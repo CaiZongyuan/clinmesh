@@ -6,10 +6,11 @@ import { setTimeout } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { parseEnv } from 'node:util'
 import type { z } from 'zod'
+import { editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema } from '../../packages/contracts/src/clinical-proposal.ts'
 import { diseasePackCatalogListSchema } from '../../packages/contracts/src/disease-pack.ts'
 import {
   PRACTITIONER_ROLE_HEADER,
-  acknowledgeLaboratoryReportResponseSchema,
+  sameVisitReportViewResponseSchema,
   billingCaseSchema,
   caseLaboratoryCatalogSearchSchema,
   clinicalCatalogSchema,
@@ -180,9 +181,8 @@ export async function runOfflineOutpatientSmoke(origin: string, password: string
     assert.ok(labRequest, '门诊病例缺少已开立的检验申请')
     if (labRequest.report !== undefined) {
       const { diagnosticReportId, diagnosticReportVersion } = labRequest.report
-      await command(doctor, `/api/his/v1/laboratory-requests/${labRequest.id}/reports/${diagnosticReportId}/actions/acknowledge`,
-        acknowledgeLaboratoryReportResponseSchema, { expectedRequestVersion: labRequest.version },
-        { [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion })
+      await command(doctor, `${encounterPath}/reports/actions/view`, sameVisitReportViewResponseSchema,
+        { reportId: diagnosticReportId, version: diagnosticReportVersion }, {})
       break
     }
     assert.ok(Date.now() < deadline, `未生成检验报告，最后状态 ${labRequest.status}`)
@@ -202,6 +202,16 @@ export async function runOfflineOutpatientSmoke(origin: string, password: string
   }, versions, 'PUT')
   await command(doctor, `${encounterPath}/prescription/actions/issue`, issuePrescriptionResponseSchema,
     { expectedDraftVersion: prescription.draftVersion }, versions)
+  // 此旅程已签正式病历，医生明确放弃本次自动整理的修订，仅在完诊时复核报告。
+  const { changeset } = await read(doctor, `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`,
+    readClinicalChangesetResponseSchema)
+  const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+  if (changeset && note) {
+    await command(doctor, '/api/his/v1/clinical-changesets/actions/edit', editClinicalChangesetResponseSchema, {
+      subjectKind: 'outpatient', subjectId: caseId, expectedRev: changeset.rev,
+      edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+    })
+  }
   const completion = await read(doctor, `${encounterPath}/completion`, encounterCompletionPreviewSchema)
   assert.ok(completion.canComplete, JSON.stringify(completion))
   versions = { [encounter]: (await readCase()).encounter.versionId }

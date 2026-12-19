@@ -363,7 +363,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'],
+      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
@@ -667,13 +667,14 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       },
     })
 
-    // 未配置功能时不自动建行，查询返回全部 26 个功能及默认优先级
+    // 未配置功能时不自动建行，查询返回全部 27 个功能及默认优先级
     const initialListRes = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas', {
       headers: { cookie: adminCookie },
     })
     expect(initialListRes.status).toBe(200)
     const initialList = modelUsageFeatureQuotasResponseSchema.parse(await initialListRes.json())
-    expect(initialList.items).toHaveLength(26)
+    expect(initialList.items).toHaveLength(27)
+    expect(initialList.items.some(item => item.feature === 'previsit_patient')).toBe(true)
     expect(initialList.items.every(item => !item.configured && item.version === 0)).toBe(true)
     expect(initialList.items.find(item => item.feature === 'clinical_digest')).toMatchObject({
       priority: 'background',
@@ -1529,7 +1530,7 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       ok: z.literal(true),
       data: modelUsageFeatureQuotasResponseSchema,
     }).parse(JSON.parse(getResult.stdout))
-    expect(getEnvelope.data.items).toHaveLength(26)
+    expect(getEnvelope.data.items).toHaveLength(27)
     expect(getEnvelope.data.items.find(item => item.feature === 'external_document_extraction')).toMatchObject({
       configured: false,
       version: 0,

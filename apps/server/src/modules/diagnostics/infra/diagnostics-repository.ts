@@ -277,6 +277,36 @@ export class DiagnosticsRepository {
     `).all(context.workspaceId, context.epoch, caseId)).map(row => row.id)
   }
 
+  queueRequests(context: RepoScope, caseIds: readonly string[]) {
+    if (caseIds.length === 0) return []
+    return z.array(z.object({
+      caseId: z.string().min(1),
+      requestId: z.string().min(1),
+      status: clinicalRequestStatusSchema,
+    })).parse(this.#database.driver.prepare(`
+      SELECT case_id AS caseId, request_id AS requestId, status FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND case_id IN (${caseIds.map(() => '?').join(',')})
+        AND status <> 'cancelled'
+    `).all(context.workspaceId, context.epoch, ...caseIds))
+  }
+
+  listCaseRequestSummaryRows(context: RepoScope, caseId: string) {
+    return z.array(z.object({
+      requestId: z.string().min(1),
+      kind: z.enum(['laboratory', 'examination', 'imaging', 'pathology']),
+      catalogItemId: z.string().min(1),
+      status: clinicalRequestStatusSchema,
+      serviceSnapshotJson: z.string().nullable(),
+      referenceJson: z.string().nullable(),
+    })).parse(this.#database.driver.prepare(`
+      SELECT request_id AS requestId, request_kind AS kind, catalog_item_id AS catalogItemId,
+             status, service_snapshot_json AS serviceSnapshotJson, reference_json AS referenceJson
+      FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status <> 'cancelled'
+      ORDER BY authored_at, request_id
+    `).all(context.workspaceId, context.epoch, caseId))
+  }
+
   listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
     const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
       this.#database.driver.prepare(`
@@ -472,11 +502,27 @@ export class DiagnosticsRepository {
     return result.changes === 1
   }
 
+  sameVisitReportViews(context: RepoScope, caseId: string, practitionerId: string) {
+    return z.array(z.object({ reportId: z.string(), version: z.string() })).parse(this.#database.driver.prepare(`
+      SELECT diagnostic_report_id AS reportId, diagnostic_report_version AS version FROM same_visit_report_view
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND practitioner_id=?
+    `).all(context.workspaceId, context.epoch, caseId, practitionerId))
+  }
+
+  recordView(context: RepoScope, caseId: string, encounterId: string, practitionerId: string,
+    input: { reportId: string; version: string }, now: string) {
+    return this.#database.driver.prepare(`
+      INSERT INTO same_visit_report_view (workspace_id, epoch, case_id, encounter_id, practitioner_id,
+        diagnostic_report_id, diagnostic_report_version, viewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO NOTHING
+    `).run(context.workspaceId, context.epoch, caseId, encounterId, practitionerId, input.reportId, input.version, now).changes === 1
+  }
+
   currentReportRequest(context: RepoScope, reportId: string) {
     return z.object({
-      requestId: z.string(), serviceRequestId: z.string(), version: z.number().int().positive(),
+      caseId: z.string(), requestId: z.string(), serviceRequestId: z.string(), version: z.number().int().positive(),
       kind: z.enum(['laboratory', 'imaging', 'pathology', 'examination']),
-    }).optional().parse(this.#database.driver.prepare(`SELECT request_id AS requestId,service_request_id AS serviceRequestId,version,request_kind AS kind
+    }).optional().parse(this.#database.driver.prepare(`SELECT case_id AS caseId,request_id AS requestId,service_request_id AS serviceRequestId,version,request_kind AS kind
       FROM laboratory_request WHERE workspace_id=? AND epoch=? AND diagnostic_report_id=?`)
       .get(context.workspaceId, context.epoch, reportId))
   }

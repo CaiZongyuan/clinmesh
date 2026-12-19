@@ -3,6 +3,7 @@ import { defineDoc } from '@earendil-works/pi-durable'
 import { commandReceiptLookupSchema, getHisOperation } from '@clinmesh/contracts/his-operations'
 import type { AgentSessionRecoveryReader } from '../ports.ts'
 import { agentSessionRecoverySchema } from '@clinmesh/contracts/agent-sessions'
+import { genUiModeSchema } from '@clinmesh/contracts/openui'
 import { clinicalChangesetSubjectKindSchema, clinicalChangesetViewSchema, readClinicalChangesetResponseSchema, type ClinicalChangesetSubjectKind } from '@clinmesh/contracts/clinical-proposal'
 import { agentActionListResponseSchema, agentActionProposeResponseSchema, type AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 
@@ -136,7 +137,7 @@ export const sessionMetaRecoverySchema = z.object({
   encounterId: z.string().min(1).nullable(), caseId: z.string().min(1).nullable(),
   patientName: z.string().min(1).max(120).nullable().optional(),
   forkedFromSessionId: z.string().min(1).nullable(), forkedFromEntryId: z.number().int().positive().nullable().optional(),
-  customInstructions: z.string().max(4_000).nullable().optional(), autoCompact: z.boolean().optional(), presentationEnabled: z.boolean().optional(),
+  customInstructions: z.string().max(4_000).nullable().optional(), autoCompact: z.boolean().optional(), presentationEnabled: z.boolean().optional(), genUiMode: genUiModeSchema.optional(),
   deleted: z.boolean(), createdAt: z.string().datetime(), updatedAt: z.string().datetime(), referenceEvidence: referenceEvidenceSchema.optional(),
 }).strict()
 type ParsedSessionMeta = z.infer<typeof sessionMetaRecoverySchema>

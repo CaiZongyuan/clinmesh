@@ -1,17 +1,26 @@
+import { useAdviceCitations } from './advice-citation.ts'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
+import { PrevisitEntry } from './previsit-entry.tsx'
+import { loadGoldenCaseEntry } from '../simulation/index.ts'
 import { useSignItemName } from './use-sign-item-name.ts'
 import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { CarePlanActions } from './care-plan-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { PrevisitSummary } from './previsit-summary.tsx'
+import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
+import { consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { apiMutation, getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
 import {
   type DoctorQueueView
 } from '@clinmesh/contracts/his'
+import {
+  isDemoProfileCapabilityDisabled,
+  isDemoProfileNoiseReductionEnabled,
+} from '@clinmesh/contracts/runtime-assembly'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
@@ -35,6 +44,7 @@ import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
+import { useExternalDocuments } from './use-external-documents.ts'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
@@ -46,12 +56,15 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
+  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
 } from '../clinical-proposal/index.ts'
 import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
 
+const GoldenCaseEntry = lazyWorkspace(loadGoldenCaseEntry)
 const loadCompletedCases = () => import('./doctor-completed-cases.tsx').then(mod => ({ default: mod.DoctorCompletedCaseLibrary }))
 const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases, props => props.navigation)
 
@@ -94,8 +107,11 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
   const actor = props.session.actor
   const outpatient = useModuleEnabled('outpatient', props.session)
   const longitudinal = useModuleEnabled('longitudinal-care', props.session)
+  const carePlanDisabled = isDemoProfileCapabilityDisabled(props.session.demoProfile, 'care-plan')
+  const demoPresetNoiseReduction = props.demoPresetNoiseReduction
+    ?? isDemoProfileNoiseReductionEnabled(props.session.demoProfile)
   if (!outpatient && longitudinal) return <section className="p-4">
-    <CarePlanActions session={props.session} locale={props.locale} />
+    {carePlanDisabled ? null : <CarePlanActions session={props.session} locale={props.locale} />}
     <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
     <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
   </section>
@@ -105,11 +121,13 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
       key={JSON.stringify([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId])}
       launchCaseId={launchCaseId}
       {...props}
+      demoPresetNoiseReduction={demoPresetNoiseReduction}
     />
   )
 }
 
 function DoctorWorkspaceScope({
+  demoPresetNoiseReduction = false,
   launchCaseId,
   locale,
   session,
@@ -126,11 +144,16 @@ function DoctorWorkspaceScope({
     if (target.isConnected && navigationHost.isConnected && 'moveBefore' in target && typeof target.moveBefore === 'function') target.moveBefore(navigationHost, null)
     else target.append(navigationHost)
   }, [navigationHost])
+  const [choosing, setChoosing] = useState(false)
+  const [compactGoldenDialog, setCompactGoldenDialog] = useState(false)
+  const [goldenDialogPending, setGoldenDialogPending] = useState(false)
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
   const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
+  const userSelectedTabRef = useRef(false)
+  const autoSwitchedEmptyActiveRef = useRef(false)
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
   >()
@@ -170,6 +193,23 @@ function DoctorWorkspaceScope({
       setActiveTab('waiting')
     }
   }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
+  useEffect(() => {
+    if (
+      launchCaseId !== undefined
+      || selectedCaseId !== undefined
+      || activeTab !== 'active'
+      || userSelectedTabRef.current
+      || autoSwitchedEmptyActiveRef.current
+      || activeQueue.data === undefined
+      || waitingQueue.data === undefined
+    ) {
+      return
+    }
+    if (activeQueue.data.items.length === 0 && waitingQueue.data.items.length > 0) {
+      autoSwitchedEmptyActiveRef.current = true
+      setActiveTab('waiting')
+    }
+  }, [activeQueue.data, activeTab, launchCaseId, selectedCaseId, waitingQueue.data])
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
     setReturnTarget(undefined)
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
@@ -182,6 +222,7 @@ function DoctorWorkspaceScope({
     locale === 'en-US' && 'h-auto flex-col whitespace-normal',
   )
   const queueLabelClassName = locale === 'en-US' ? 'min-w-0 max-w-full wrap-anywhere whitespace-normal' : undefined
+  const simulation = useModuleEnabled('case-simulation', session)
   const navigation = (
     <>
     <TabsList data-view-switch="" aria-label={messages.consultation} className="grid h-auto! w-full grid-cols-3">
@@ -189,6 +230,53 @@ function DoctorWorkspaceScope({
       <TabsTrigger aria-describedby={(waitingQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-waiting' : undefined} aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span>{(waitingQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(completedQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-completed' : undefined} aria-label={messages.doctorCompletedQueue} className={queueTabClassName} value="completed"><span className={queueLabelClassName}>{messages.doctorCompletedQueue}</span>{(completedQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(completedQueue.data?.total ?? '—'))} id="doctor-queue-count-completed" className="px-1 tabular-nums" variant="secondary">{completedQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
     </TabsList>
+    {simulation && session.worldMode === 'sandbox' && session.actor.roleCode === 'outpatient-doctor' && (
+      <Dialog
+        open={choosing}
+        pending={compactGoldenDialog && goldenDialogPending}
+        onOpenChange={(nextOpen) => {
+          setChoosing(nextOpen)
+          if (!nextOpen) {
+            setCompactGoldenDialog(false)
+            setGoldenDialogPending(false)
+          }
+        }}
+      >
+        <DialogTrigger render={<Button type="button" size="sm" variant="outline" className="mt-1 w-full" />}>
+          {locale === 'zh-CN' ? '选择黄金案例' : 'Choose a golden case'}
+        </DialogTrigger>
+        <DialogContent
+          data-agent-hidden=""
+          className={compactGoldenDialog ? 'max-w-[460px] p-0' : 'max-h-[90dvh] overflow-y-auto'}
+        >
+          {compactGoldenDialog ? null : (
+            <DialogHeader><DialogTitle>{locale === 'zh-CN' ? '沙盒演练' : 'Sandbox exercise'}</DialogTitle></DialogHeader>
+          )}
+          <GoldenCaseEntry
+            inDialog
+            session={session}
+            locale={locale}
+            onCompactChange={setCompactGoldenDialog}
+            onPendingChange={setGoldenDialogPending}
+            onCloseDialog={() => {
+              setChoosing(false)
+              setCompactGoldenDialog(false)
+              setGoldenDialogPending(false)
+            }}
+            renderPrevisit={registrationId =>
+              session.actor.practitionerRoleId && <PrevisitEntry key={registrationId} registrationId={registrationId}
+                role={session.actor.practitionerRoleId} zh={locale === 'zh-CN'} />}
+            onContinue={caseId => {
+              setChoosing(false)
+              setCompactGoldenDialog(false)
+              setGoldenDialogPending(false)
+              setActiveTab(waitingQueue.data?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
+              handleSelectedCaseIdChange(caseId)
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+    )}
     <PersonalItems session={session} locale={locale} queueTab={activeTab} selectedCaseId={selectedCaseId} onOpen={target => {
       void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', target.subjectId) })
       handleSelectedCaseIdChange(target.subjectId)
@@ -202,12 +290,13 @@ function DoctorWorkspaceScope({
   return (
     <Tabs className="min-h-0 flex-1 gap-0" onValueChange={value => {
       if (value !== 'active' && value !== 'waiting' && value !== 'completed') return
+      userSelectedTabRef.current = true
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
       setReturnTarget(undefined)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
-    }} value={activeTab}>
+    }} value={activeTab === 'testing' || activeTab === 'reports-ready' ? 'active' : activeTab}>
       <div aria-hidden="true" className="pointer-events-none fixed -left-10000 top-0" ref={navigationParking} />
       {createPortal(navigation, navigationHost)}
       {activeTab !== 'completed' ? (
@@ -219,6 +308,7 @@ function DoctorWorkspaceScope({
           queueView={activeTab}
           onQueueViewChange={setActiveTab}
           correctionNavigation={correctionNavigation}
+          demoPresetNoiseReduction={demoPresetNoiseReduction}
           key={`${session.actor.workspaceId}:${session.actor.epoch}`}
           locale={locale}
           onCorrectionNavigationHandled={() => setCorrectionNavigation(current => (
@@ -245,7 +335,7 @@ function DoctorWorkspaceScope({
   )
 }
 
-function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
+function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
   returnTarget: PersonalReturn['target'] | undefined
   onLocated: () => void
   onActiveCaseChange: (caseId: string | undefined) => void
@@ -310,6 +400,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,
@@ -321,6 +412,10 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
     canCorrectReports,
   } = model
   const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const [reading, setReading] = useState<{ caseId: string; reportId: string }>()
+  const openReport = (reportId: string) => {
+    if (activeCaseId) setReading({ caseId: activeCaseId, reportId })
+  }
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -341,7 +436,13 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
     })
   }, [clearActiveEncounter, detail.data, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
-  const completionSignature = stableViewKey(completion.data ?? {})
+  const adviceCitations = useAdviceCitations(activeCaseId ?? '', pageScope, recommendationRevision, locale === 'zh-CN')
+  const external = useExternalDocuments(activeCaseId ?? '', pageScope, false)
+  const completionSignature = stableViewKey({
+    preview: completion.data, diagnosis: detail.data?.diagnosis?.confirmation,
+    signed: detail.data?.clinicalDocument?.signed, medication: detail.data?.medicationConclusion,
+    documents: external.data,
+  })
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
@@ -353,6 +454,15 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
   const canWrite = !handoffReadonly && detail.data?.careTeamAccess?.canWrite !== false
   const consulting = !detailUnavailable && canWrite && detail.data !== undefined && detail.data.consultation !== undefined
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
+  const showPrevisitHandoff = !detailUnavailable && detail.data !== undefined
+    && detail.data.status !== 'awaiting-doctor' && detail.data.status !== 'awaiting-triage'
+  const priorDocument = detail.data?.clinicalDocument?.signed.toSorted((a, b) => b.revisionNumber - a.revisionNumber).at(0)
+  const priorNote = priorDocument && {
+    payload: Object.fromEntries(Object.entries(priorDocument.content).map(([field, value]) =>
+      [CLINICAL_DOCUMENT_TO_NOTE_FIELD[field as keyof typeof CLINICAL_DOCUMENT_TO_NOTE_FIELD], value])),
+    fieldOrigins: priorDocument.originSnapshot?.fieldOrigins,
+  }
+  const previewNoteRef = useRef<() => void>(null)
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
@@ -403,15 +513,19 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
           onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
           <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
-          {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
+          {locale === 'zh-CN' ? '完诊核对' : 'Review visit'} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
         </Button>
       }
     />
   )
   const dockConsultationPill = consulting && !completionAction.success
-    && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
     <OutpatientChangesetProvider value={{
+      adviceCitations,
+      onPreviewSign: () => previewNoteRef.current?.(),
+      previewSignDisabled: Boolean(completionReview) || changesetController.previewSignMutation.isPending
+        || changesetController.signMutation.isPending
+        || !listSignableDraftGroups(changesetController.changeset).some(group => group.groupKind === 'clinical-note'),
       controller: changesetController,
       previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
@@ -426,14 +540,18 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
         action={completionAction.success ? <section aria-label={locale === 'zh-CN' ? '完诊操作' : 'Encounter completion action'}>
           <WorkspaceActionBar tone="complete" summary={messages.encounterCompleted}
             reason={locale === 'zh-CN' ? '下一步：可在完诊列表回看病例。' : 'Next: review the case in Completed visits.'} />
-        </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <DoctorCompletionActionBar
+        </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
+          detail={detail.data} documents={external.data?.documents}
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
-          onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
+          onRead={reportId => { setCompletionReview(undefined); openReport(reportId) }}
+          onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} /></>
         : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            previewNoteRef={previewNoteRef}
+            priorNote={priorNote}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
@@ -456,9 +574,32 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               expectedRev: input.expectedRev,
               selectedGroupIds: [...input.selectedGroupIds],
               previewDigest: input.previewDigest,
+              ...(input.confirmReportReview ? { confirmReportReview: true } : {}),
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
+            paperMeta={detail.data === undefined ? undefined : (() => {
+              const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
+              const cleanClinicalLabel = (value: string | undefined) => value?.replace(/^(?:合成|Synthetic\s+)/i, '').trim()
+              const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
+              const ageText = Number.isFinite(birthYear) && birthYear >= 1900
+                ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))
+                : undefined
+              return {
+                departmentName: cleanClinicalLabel(detail.data.department?.name)
+                  || cleanClinicalLabel(activeRole?.locationName)
+                  || (locale === 'zh-CN' ? '心血管内科门诊' : 'Cardiology Outpatient'),
+                practitionerName: cleanClinicalLabel(activeRole?.practitionerName ?? session.user.name)
+                  || (locale === 'zh-CN' ? '接诊医生' : 'Attending Physician'),
+                patientName: detail.data.patient.name,
+                patientGender: messages[`gender_${detail.data.patient.gender}` as 'gender_male'],
+                patientAge: ageText,
+                registrationNumber: detail.data.registrationNumber ?? undefined,
+                visitKind: detail.data.clinicalHistory?.visitKind === 'follow-up'
+                  ? messages.clinicalVisitFollowUp
+                  : messages.clinicalVisitInitial,
+              }
+            })()}
             pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
@@ -488,13 +629,14 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           <DoctorQueueModule
             navigation={navigation}
             queueView={queueView}
+            onFilter={props.onQueueViewChange}
             activeCaseId={activeCaseId}
             messages={messages}
             onQueuePageChange={(nextPage) => {
               setPage(nextPage)
-              onSelectedCaseIdChange(undefined)
+              if (queueView !== 'testing' && queueView !== 'reports-ready') onSelectedCaseIdChange(undefined)
             }}
-            onSelectCase={caseId => { onSelectedCaseIdChange(caseId); showDetail() }}
+            onSelectCase={caseId => { model.selectQueueCase(caseId); showDetail() }}
             queueData={visibleQueue.data}
             queueError={visibleQueue.error}
             queuePending={visibleQueue.isPending}
@@ -503,7 +645,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
         )}>
         <DoctorCaseDetailRegion containerRef={caseDetailRoot} labelledBy="case-detail-heading">
           <h2 className="sr-only" id="case-detail-heading">{messages.caseDetail}</h2>
-          {consulting && detail.data && <PrevisitSummary session={session} caseId={detail.data.caseId} zh={locale === 'zh-CN'} />}
           {consulting && !clinicalProposalEnabled ? (
             <Alert data-testid="clinical-proposal-disabled-notice">
               <AlertTitle>{locale === 'zh-CN' ? '待签批变更模块未启用' : 'Clinical proposal module disabled'}</AlertTitle>
@@ -548,16 +689,19 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <CaseDetail
+              demoPresetNoiseReduction={demoPresetNoiseReduction}
+              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} completed={detail.data.encounter.status === 'completed'} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
-              investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
+              investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
+                reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
-              patientActions={!canWrite ? null : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
+              patientActions={!canWrite || demoPresetNoiseReduction ? undefined : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
                 requests={[...detail.data.laboratoryRequests?.requests ?? [], ...detail.data.examinationRequests?.requests ?? [],
                   ...detail.data.imagingRequests?.requests ?? [], ...detail.data.pathologyRequests?.requests ?? []]} />
-                <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />
-                <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
-                  patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} /></>}
+                {isDemoProfileCapabilityDisabled(session.demoProfile, 'care-plan') ? null : <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />}
+                {isDemoProfileCapabilityDisabled(session.demoProfile, 'inpatient') ? null : <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
+                  patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}</>}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}
               recommendationScope={pageScope}
@@ -629,6 +773,18 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
                 ? correctionNavigation.target
                 : undefined}
               consultationAction={{
+                ...(canWrite && session.worldMode === 'sandbox' && detail.data.status !== 'awaiting-doctor' && {
+                  participate: async (mode, expectedConsultationVersion, answer) => {
+                    const { caseId, encounter } = detail.data
+                    try {
+                      await apiMutation('/api/his/v1/doctor/consultation-participation', consultationModeResponseSchema,
+                        { input: { mode, expectedConsultationVersion, caseId, encounterId: encounter.id, confirmed: true, answer } },
+                        { idempotencyKey: crypto.randomUUID() })
+                      askQuestion.reset()
+                      retryPatientReply.reset()
+                    } finally { await refreshCaseById(caseId) }
+                  },
+                }),
                 error: retryPatientReply.variables?.caseId === detail.data.caseId && retryPatientReply.error !== null
                   ? retryPatientReply.error
                   : askQuestion.variables?.caseId === detail.data.caseId ? askQuestion.error : null,
@@ -887,6 +1043,12 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
                     : undefined,
                   success: savePrescription.isSuccess
                     && savePrescription.variables?.caseId === detail.data.caseId,
+                },
+                withdrawNoMedication: {
+                  error: withdrawCaseNoMedication.variables?.caseId === detail.data.caseId
+                    ? withdrawCaseNoMedication.error : null,
+                  onSubmit: conclusionId => withdrawCaseNoMedication.mutate({ caseId: detail.data.caseId, conclusionId }),
+                  pending: withdrawCaseNoMedication.isPending && withdrawCaseNoMedication.variables?.caseId === detail.data.caseId,
                 },
                 withdraw: {
                   error: withdrawCasePrescription.variables?.caseId === detail.data.caseId

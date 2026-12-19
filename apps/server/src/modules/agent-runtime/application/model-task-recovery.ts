@@ -233,6 +233,11 @@ export class ModelTaskRecovery {
         )
         outstanding = true
       },
+      onSchemaRejected: () => {
+        // 400 已在用量账本结算。只退还本步的结构化尝试，回退仍须重新准入。
+        this.#repo.releaseSchemaAttempt(context.workspaceId, context.epoch, context.taskId, stepKey, attemptedKind)
+        input.onSchemaRejected?.()
+      },
       onRequestComplete: () => {
         input.onRequestComplete?.()
         outstanding = false

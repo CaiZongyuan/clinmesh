@@ -23,7 +23,7 @@ import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository
 import { allocateRegistrationNumber } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { runGuidelinePrepare } from '../src/guideline-prepare.ts'
 import { createGuidelineReleaseFixture } from './fixtures/guideline-release.ts'
-import { prepareLegacyPaymentCutover } from './fixtures/payment-cutover.ts'
+import { legacyPaymentClock, prepareLegacyPaymentCutover } from './fixtures/payment-cutover.ts'
 import { preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
 const directories: string[] = []
@@ -171,7 +171,7 @@ describe('explicit synthetic payment cutover', () => {
     const { source, legacy } = await prepareLegacyPaymentCutover(prepared)
     const db = openClinMeshDatabase({ databasePath: prepared.options.databasePath, busyTimeoutMs: 5000 })
     databases.push(db)
-    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir)
+    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir, legacyPaymentClock(db))
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', actorId: 'synthetic-cutover-administrator', roleCode: 'administrator' }
     const usage = new ModelUsageService(db, commands)
     const attemptId = usage.begin({ context: { workspaceId: context.workspaceId, epoch: context.epoch, actorId: context.actorId,
@@ -274,10 +274,11 @@ describe('explicit synthetic payment cutover', () => {
     const { source } = await prepareLegacyPaymentCutover(prepared)
     const db = openClinMeshDatabase({ databasePath: prepared.options.databasePath, busyTimeoutMs: 5000 })
     databases.push(db)
-    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir)
+    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir, legacyPaymentClock(db))
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', actorId: 'synthetic-cutover-administrator', roleCode: 'administrator' }
     const scenarios = new ScenarioService(db, fhir, commands, syntheticNhsaMedicationProductSnapshot,
       syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        clockState: legacyPaymentClock(db).clockState,
         seedEpochInventoryLots: (workspaceId, epoch, lots) =>
           new PharmacyRepository(db).seedEpochInventoryLots(workspaceId, epoch, lots),
       })

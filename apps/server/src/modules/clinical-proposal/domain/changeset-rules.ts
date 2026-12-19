@@ -254,10 +254,11 @@ export function applyFieldSet(
       400,
     )
   }
-  items[existingIndex] = {
-    ...items[existingIndex],
-    [parsedPath.subField]: value,
+  const updated = { ...items[existingIndex], [parsedPath.subField]: value }
+  if (parsedPath.root === 'diagnosis' && parsedPath.subField === 'catalogItemId' && items[existingIndex]?.catalogItemId !== value) {
+    delete updated.evidence
   }
+  items[existingIndex] = updated
   next[parsedPath.listField] = items
   return next
 }
@@ -466,6 +467,18 @@ export function applyAgentDraftEntryToPayload(
     return {
       payload: applyRowDelete(payload, parsedPath, rowId),
       lockPaths: [rowCanonical],
+    }
+  }
+  // 核实状态属于原疾病，不能随着助手替换编码移交给另一诊断。
+  if (groupKind === 'diagnosis-set' && parsedPath.kind === 'list-row-field' && parsedPath.subField === 'catalogItemId') {
+    const row = readItemsArray(payload, parsedPath.listField).find(item => item.rowId === parsedPath.rowId)
+    if (row && row.catalogItemId !== entry.value) {
+      const statusPath = `${parsedPath.root}.${parsedPath.listField}[${parsedPath.rowId}].verificationStatus`
+      const changed = applyFieldSet(payload, parsedPath, entry.value)
+      return {
+        payload: applyFieldSet(changed, { ...parsedPath, subField: 'verificationStatus', canonicalPath: statusPath }, 'unconfirmed'),
+        lockPaths: [parsedPath.canonicalPath, statusPath],
+      }
     }
   }
   return {
@@ -689,6 +702,7 @@ export function legacyDiagnosisToGroupPayload(
       rowId: `legacy-dx-${index + 1}`,
       catalogItemId: entry.catalogItemId,
       role: entry.role,
+      evidence: entry.evidence, verificationStatus: entry.verificationStatus,
       ...(entry.note === undefined ? {} : { note: entry.note }),
     })),
   }
@@ -790,6 +804,7 @@ export function computePreviewPayloadDigest(
     subjectId: preview.subjectId,
     expectedVersions: preview.expectedVersions,
     selectedGroupIds: preview.selectedGroupIds,
+    ...(preview.reportReview ? { reportReview: preview.reportReview } : {}),
     results: preview.groups,
     canSign: preview.canSign,
     degraded: preview.degraded,

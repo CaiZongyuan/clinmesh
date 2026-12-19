@@ -14,6 +14,7 @@ async function setup(externalEvidence?: ExternalEvidenceSourcePort) {
   let historyScans = 0
   let recording = false
   const harness = await createPresetSmokeRuntime('full-hospital', {
+    now: () => new Date('2026-08-24T01:00:00Z'),
     ...(externalEvidence === undefined ? {} : { externalPorts: [{ token: EXTERNAL_EVIDENCE_SOURCE_PORT,
       implementation: externalEvidence, providerModuleId: 'external' }] }),
     performanceObserver: {

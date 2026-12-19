@@ -272,7 +272,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     expect(within(examSection).getByRole('region', { name: '待签批功能检查' }).textContent).toContain('既有超声草稿指征')
 
     const labSection = document.getElementById('laboratory-tab')!
-    await user.click(within(labSection).getByText('专病组套', { selector: 'summary' }))
+    await user.click(within(labSection).getByRole('button', { name: '套用组套' }))
     await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
 
     const pendingLabRegion = await screen.findByRole('region', { name: '待签批检验项目' })
@@ -281,7 +281,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     const pendingExam = within(examSection).getByRole('region', { name: '待签批功能检查' })
     await waitFor(() => expect(pendingExam.textContent).toContain(ecgIndication))
     expect(pendingExam.textContent).toContain('既有超声草稿指征')
-    await user.click(within(examSection).getByText('专病组套', { selector: 'summary' }))
+    await user.click(within(examSection).getByRole('button', { name: '套用组套' }))
     await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
     await waitFor(() => expect(recorder.current?.edits).toHaveLength(2))
     expect(pendingExam.textContent).toContain(ecgIndication)
@@ -576,7 +576,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       </QueryClientProvider>,
     )
 
-    await user.click(screen.getByText('专病组套', { selector: 'summary' }))
+    await user.click(screen.getByRole('button', { name: '套用组套' }))
     await user.click(screen.getByRole('button', { name: '套用专病组套' }))
     const pendingPanel = await screen.findByRole('region', { name: '待签批处方清单' })
     await waitFor(() => {

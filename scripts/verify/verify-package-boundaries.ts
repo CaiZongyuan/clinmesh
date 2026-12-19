@@ -2337,20 +2337,46 @@ function verifyModuleWorldsConsistency(
 }
 
 
+function isPermittedPatientSpecifier(specifier: string): boolean {
+  if (
+    specifier === 'react'
+    || specifier === 'react-dom'
+    || specifier === 'react-dom/client'
+    || specifier === 'lucide-react'
+    || specifier === 'zod/mini'
+    || specifier === '@clinmesh/contracts/patient-channel'
+    || specifier === '@clinmesh/contracts/visit-fact-display'
+    || specifier === '@clinmesh/openui/patient'
+    || specifier === '@clinmesh/ui/styles.css'
+  ) {
+    return true
+  }
+  return specifier.startsWith('@clinmesh/ui/components/')
+    || specifier.startsWith('@clinmesh/ui/hooks/')
+    || specifier.startsWith('@clinmesh/ui/lib/')
+}
+
 function checkPatientSources(root: string, errors: string[]) {
   const dir = resolve(root, 'apps/patient-h5/src')
   if (!existsSync(dir)) return
   const files = globSync('**/*.{ts,tsx,js,jsx,mjs,mts}', { cwd: dir }).map(file => resolve(dir, file))
   const contract = resolve(root, 'packages/contracts/src/patient-channel.ts')
   if (existsSync(contract)) files.push(contract)
-  const permitted = new Set(['preact', 'preact/hooks', '@preact/signals', 'zod/mini', '@clinmesh/contracts/patient-channel'])
+  // 患者端与医生端共用的就诊事实展示文件：只允许对就诊事实合同做类型引用，不得把合同运行时带进患者包
+  const factDisplay = resolve(root, 'packages/contracts/src/visit-fact-display.ts')
+  if (existsSync(factDisplay)) files.push(factDisplay)
   for (const file of files) {
     const source = extractSourceSignals(file, readFileSync(file, 'utf8'))
     const local = file.replaceAll(sep, '/')
     if (source.nonLiteralDynamicImportLines.length) errors.push(local + ': dynamic import must be literal')
-    for (const { specifier } of source.imports) {
+    for (const { specifier, isTypeOnly } of source.imports) {
       if (file === contract && specifier === 'zod/mini') continue
-      if (file !== contract && (permitted.has(specifier) ||
+      if (file === factDisplay) {
+        if (isTypeOnly && specifier === './visit-facts.ts') continue
+        errors.push(local + ': forbidden patient dependency ' + specifier)
+        continue
+      }
+      if (file !== contract && (isPermittedPatientSpecifier(specifier) ||
         (specifier.startsWith('.') && resolve(file, '..', specifier).startsWith(dir + sep)))) continue
       errors.push(local + ': forbidden patient dependency ' + specifier)
     }
@@ -2424,6 +2450,7 @@ export function verifyPackageBoundaries(
     'packages/core/**/*.{ts,tsx}',
     'packages/ontology/**/*.{ts,tsx}',
     'packages/ui/**/*.{ts,tsx}',
+    'packages/openui/**/*.{ts,tsx}',
     'packages/data-foundation/**/*.{ts,tsx}',
     'packages/agent-mirage/**/*.{ts,tsx}',
     'apps/server/src/**/*.{ts,tsx}',
@@ -2465,6 +2492,7 @@ export function verifyPackageBoundaries(
     'packages/core/package.json',
     'packages/ontology/package.json',
     'packages/ui/package.json',
+    'packages/openui/package.json',
     'packages/data-foundation/package.json',
     'packages/agent-mirage/package.json',
   ]
@@ -2564,6 +2592,7 @@ export function verifyPackageBoundaries(
     const isCore = relPath.startsWith('packages/core/')
     const isOntology = relPath.startsWith('packages/ontology/')
     const isUi = relPath.startsWith('packages/ui/')
+    const isOpenUi = relPath.startsWith('packages/openui/')
     const isDataFoundation = relPath.startsWith('packages/data-foundation/')
     const isAgentMirage = relPath.startsWith('packages/agent-mirage/')
     const isLegacyServerDomain = relPath.startsWith('apps/server/src/domain/')
@@ -2583,6 +2612,7 @@ export function verifyPackageBoundaries(
       && !isCore
       && !isOntology
       && !isUi
+      && !isOpenUi
       && !isDataFoundation
       && !isAgentMirage
       && !isLegacyServerDomain
@@ -2750,6 +2780,59 @@ export function verifyPackageBoundaries(
       }
     }
 
+    if (isOpenUi && !isTestFile(relPath)) {
+      const isOpenUiValidator = relPath.startsWith('packages/openui/src/validator/')
+      const isOpenUiPatient = relPath.startsWith('packages/openui/src/patient/')
+      const isOpenUiClinical = relPath.startsWith('packages/openui/src/clinical/')
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          isWorkspacePackageSpecifier(imp.specifier, 'core')
+          || isWorkspacePackageSpecifier(imp.specifier, 'ontology')
+          || isWorkspacePackageSpecifier(imp.specifier, 'data-foundation')
+          || isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+          || isWorkspacePackageSpecifier(imp.specifier, 'server')
+          || resolved?.startsWith('apps/') === true
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: openui must not depend on business core, ontology, data-foundation, agent-mirage, or apps ("${imp.specifier}")`,
+          )
+        }
+        if (isOpenUiValidator) {
+          if (
+            isReactSpecifier(imp.specifier)
+            || imp.specifier === 'chart.js'
+            || imp.specifier.startsWith('chart.js/')
+            || imp.specifier === '@openuidev/react-lang'
+            || imp.specifier.startsWith('@openuidev/react-lang/')
+            || isWorkspacePackageSpecifier(imp.specifier, 'ui')
+            || resolved?.startsWith('packages/openui/src/clinical/') === true
+            || resolved?.startsWith('packages/openui/src/patient/') === true
+          ) {
+            errors.push(
+              `${relPath}:${imp.line}: @clinmesh/openui/validator must stay pure runtime without React, UI, chart.js, or renderer subpaths ("${imp.specifier}")`,
+            )
+          }
+        } else if (isOpenUiPatient) {
+          if (
+            imp.specifier === 'chart.js'
+            || imp.specifier.startsWith('chart.js/')
+            || resolved?.startsWith('packages/openui/src/clinical/') === true
+          ) {
+            errors.push(
+              `${relPath}:${imp.line}: @clinmesh/openui/patient must not import chart.js or clinical renderer modules ("${imp.specifier}")`,
+            )
+          }
+        } else if (isOpenUiClinical) {
+          if (resolved?.startsWith('packages/openui/src/patient/') === true) {
+            errors.push(
+              `${relPath}:${imp.line}: @clinmesh/openui/clinical must not import patient renderer modules ("${imp.specifier}")`,
+            )
+          }
+        }
+      }
+    }
+
     if (isDataFoundation) {
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
@@ -2816,8 +2899,34 @@ export function verifyPackageBoundaries(
       }
     }
 
+    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
+      for (const imp of signals.imports) {
+        if (
+          imp.specifier === '@clinmesh/openui/clinical'
+          || imp.specifier === '@clinmesh/openui/patient'
+          || imp.specifier === '@clinmesh/openui'
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: server code may only import @clinmesh/openui/validator (forbids React/DOM subpath "${imp.specifier}")`,
+          )
+        }
+      }
+    }
+
     // 4. Server kernel (L0) rules
     if (isServerKernel) {
+      if (!isTestFile(relPath)) {
+        for (const literal of signals.stringLiterals) {
+          for (const table of extractSqlTableReferences(literal.text)) {
+            const owner = lookupManifestOwner(ownershipManifest, table)?.owner
+            if (owner !== 'kernel') {
+              errors.push(
+                `${relPath}:${literal.line}: kernel (L0) must not directly query table "${table}" owned by "${owner ?? 'unregistered'}"`,
+              )
+            }
+          }
+        }
+      }
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
         if (resolved === undefined) continue

@@ -1,5 +1,7 @@
+import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackPrepareRequestSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -120,13 +122,37 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.prepareAuthoredCasePack(context, input, idempotencyKey)
   }
 
-  readGoldenCasePack(context: ActorContext) {
-    return this.scenarioData.readGoldenCasePack(context)
+  readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {
+    return this.scenarioData.readGoldenCasePack(context, selection)
   }
+
+  unfinishedGoldenCases(context: ActorContext) {
+    return this.scenarioData.unfinishedGoldenCases(context)
+  }
+
+  activeGoldenCases(context: ActorContext) {
+    return this.scenarioData.activeGoldenCases(context)
+  }
+
+  archivedGoldenCases(context: ActorContext) {
+    return this.scenarioData.archivedGoldenCases(context)
+  }
+
+  endGoldenCase(
+    context: ActorContext,
+    selection: CoronarySelection,
+    expectedEpoch: string,
+    idempotencyKey: string,
+    options?: { readonly archiveOtherCaseIds?: string[] | undefined; readonly confirmPending?: boolean | undefined },
+  ) {
+    return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey, options)
+  }
+
+  waitForPrevisit(caseId: string) { return this.caseVisits.previsitTasks.get(caseId) }
 
   prepareGoldenCasePack(
     context: ActorContext,
-    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ) {
     return this.scenarioData.prepareGoldenCasePack(context, input, idempotencyKey)
@@ -227,6 +253,8 @@ export class CaseSimulationService implements CaseSimulationPort {
   }) {
     return this.patientPersona.createRevisionFromEdit(input)
   }
+
+  advanceHandoffs() { this.scenarioData.handoff?.advance() }
 
   processNextPersonaJob(signal?: AbortSignal) {
     return this.patientPersona.processNext(signal)

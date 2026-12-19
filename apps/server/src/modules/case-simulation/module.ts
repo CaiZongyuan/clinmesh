@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import {
   createAttachablePort,
   createDisabledPortProxy,
@@ -8,11 +9,13 @@ import {
   WorkspaceRepository,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
-import { BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
+import { CoronaryHandoff } from './application/coronary-handoff.ts'
+import { BILLING_PORT, BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
 } from '../clinical-evidence/ports.ts'
+import { CLINICAL_PROPOSAL_PORT } from '../clinical-proposal/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
 import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
@@ -35,7 +38,7 @@ import {
   type LaboratoryServicePublisher,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { ACCESS_JUDGMENT_PORT, IdentityError, IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IdentityError, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import {
   INPATIENT_PORT,
   INPATIENT_SIMULATION_MATERIALIZATION_PORT,
@@ -62,6 +65,8 @@ import {
   createCaseSimulationGoldenBaselineProvider,
   type DsapGoldenBaselineRuntimeFactory,
 } from './application/dsap-golden-baseline-runner.ts'
+import { compiledCardiorenalAuthoredCasePack } from './domain/cardiorenal-authored-case-pack.ts'
+import { compiledDsapExtraGoldenCasePack } from './domain/dsap-golden-case-pack.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
@@ -69,6 +74,7 @@ import { InvestigationService, investigationFailure } from './application/invest
 import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 import { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 import { PatientPersonaService } from './application/patient-persona-service.ts'
+import { coronaryJourney } from './application/coronary-journey.ts'
 import { ScenarioDataService } from './application/scenario-data-service.ts'
 import { ScenarioService } from './application/scenario-service.ts'
 import { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
@@ -125,6 +131,7 @@ const CASE_SIMULATION_OWNED_TABLES = getTablesByOwner('case-simulation')
 
 const CASE_SIMULATION_MODULE_METADATA = {
   id: 'case-simulation',
+  registerClockCalibration,
   layer: 3,
   tier: 'domain',
   worlds: ['sandbox'],
@@ -136,6 +143,7 @@ const CASE_SIMULATION_MODULE_METADATA = {
   ],
   optionalConsumes: [
     'cds',
+    'clinical-proposal',
     'diagnostics',
     'pharmacy',
     'billing',
@@ -441,7 +449,9 @@ export function createCaseSimulationModule(
         }
       }
 
+      const coronary = coronaryJourney(hospitalCatalogRepo)
       const caseVisits = new SyntheticCaseVisitService({
+        preferredRegistration: coronary.preferredRegistration,
         briefs: patientPersonas,
         cases: syntheticCases,
         commands,
@@ -467,7 +477,9 @@ export function createCaseSimulationModule(
           },
           workspaceRepository: workspaceRepo,
           ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
+          hasPendingHandoffTasks: actor => scenarioData.handoff?.hasPendingTasks(actor) ?? false,
           replaySyntheticCases: input => {
+            coronary.replay(input.fromContext, input.toContext)
             if (outpatientEnabled) {
               attachableOutpatient.port.replaySyntheticCases(input)
             }
@@ -520,6 +532,8 @@ export function createCaseSimulationModule(
       })
 
       const scenarioData = new ScenarioDataService({
+        allowCoronaryJourney: context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital',
+        prepareCoronaryClinic: coronary.prepare,
         accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         personas: patientPersonas,
         cases: syntheticCases,
@@ -545,6 +559,10 @@ export function createCaseSimulationModule(
       })
 
       const examinationResults = new ExaminationResultResolver(database, {
+        examinationCatalog: new Map([
+          ...compiledCardiorenalAuthoredCasePack.examinationCatalog,
+          ...compiledDsapExtraGoldenCasePack.examinationCatalog,
+        ]),
         cases: syntheticCases,
         caseSources,
         diagnostics: diagnosticsRepo,
@@ -650,6 +668,9 @@ export function createCaseSimulationModule(
       })
 
       const outpatientSimulation: OutpatientSimulationPort = {
+        ownsHumanRegistration: (actor, registrationId) =>
+          scenarioData.handoff?.repository.ownsHumanRegistration(actor, registrationId) ?? false,
+        listArchivedDoctorQueueCaseIds: actor => scenarioData.handoff?.repository.archivedOutpatientCaseIds(actor) ?? [],
         readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
         resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
         readUniquePatientCaseSource: (scope, patientId) => syntheticCases.readUniquePatientCaseSource(scope, patientId),
@@ -715,6 +736,14 @@ export function createCaseSimulationModule(
 
       return {
         link(linkContext) {
+          if (context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital') {
+            scenarioData.handoff = new CoronaryHandoff(database, identity, caseVisits, attachableOutpatient.port,
+              linkContext.ports.tryResolve(BILLING_PORT), linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
+              scope => workspaceRepo.getWorkspaceState(scope.workspaceId)?.worldMode === 'sandbox'
+                && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId,
+              linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT),
+              linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT))
+          }
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')
           pharmacyRef = linkContext.isModuleEnabled('pharmacy')
@@ -742,6 +771,7 @@ export function createCaseSimulationModule(
             )
           }
 
+          clinicalEvidence.attachPatientMaterialReader?.(input => caseVisits.getPatientMaterial(input))
           clinicalEvidence.attachExternalVisibleHistoryReader(
             createSyntheticExternalVisibleHistoryReader(database),
           )
@@ -754,7 +784,21 @@ export function createCaseSimulationModule(
           diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
+          const handoffs = scenarioData.handoff?.repository
+          if (handoffs && businessClock.mode === 'virtual') {
+            diagnosticsRef?.attachReportClock?.({
+              complete(actor, caseId, service, minutes) {
+                if (minutes <= 0 || !handoffs.automatic(actor, caseId)) return undefined
+                const target = new Date(Date.parse(businessClock.now(actor)) + minutes * 60_000).toISOString()
+                const advanced = businessClock.advanceTo(actor, target)
+                handoffs.recordAdvance(actor, caseId, advanced.clockRevision, advanced.virtualTime, minutes, service)
+                return advanced.virtualTime
+              },
+              history: (actor, caseId) => handoffs.history(actor, caseId),
+            })
+          }
           scenarioData.attachAccessJudgment(linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT))
+          scenarioData.attachPatientChannel(linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT))
         },
         start(startContext) {
           if (startContext.worldMode !== 'sandbox') return
@@ -784,6 +828,7 @@ export function createCaseSimulationModule(
         shutdown: () => {
           unregisterPersonaWaitingReader?.()
           unregisterPersonaWaitingReader = undefined
+          clinicalEvidence.attachPatientMaterialReader?.(undefined)
           clinicalEvidence.attachExternalVisibleHistoryReader(undefined)
           if (options.createBaselineRuntime !== undefined) {
             clinicalEvidence.attachBaselineProvider?.(undefined)
@@ -792,6 +837,7 @@ export function createCaseSimulationModule(
           attachableInpatient.detach()
           attachableAi.detach()
           pharmacyRef = undefined
+          diagnosticsRef?.attachReportClock?.(undefined)
           diagnosticsRef = undefined
           scenarioData.attachAccessJudgment(undefined)
         },

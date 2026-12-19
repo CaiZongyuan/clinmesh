@@ -140,6 +140,71 @@ describe('provider-neutral browser capture', () => {
     expect(stopTrack).toHaveBeenCalledOnce()
     expect(opened).toBe(socket)
   })
+  it.each(['断连', '超时'] as const)('切人停麦后发生%s，保留旧尾句且不确认可以重开采集', async reason => {
+    vi.useFakeTimers()
+    const { result, socket, onFinal } = await openCapture()
+    act(() => socket.emit({ type: 'interim', text: unknownTail.text, segments: [unknownTail] }))
+    let completed!: Promise<boolean>
+    act(() => {
+      completed = result.current.stopAndWait()
+      if (reason === '断连') socket.onclose?.()
+      else vi.advanceTimersByTime(6000)
+    })
+    expect(await completed).toBe(false)
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith(unknownTail.text, [unknownTail])
+    expect(result.current.status).toBe('idle')
+    expect(stopTrack).toHaveBeenCalledOnce()
+  })
+
+  it('私语独占期间拒绝问诊抢麦，尾段各归原输入，返回问诊必须手动开启', async () => {
+    const consultation = await openCapture()
+    const onPrivate = vi.fn()
+    const whisper = renderHook(() => useVoiceCapture({
+      sttProvider: 'server', locale: 'zh-CN', privateInput: true, onFinal: onPrivate,
+    }))
+    await act(async () => whisper.result.current.startContinuous())
+    const socket = ControlledSocket.latest
+    await act(async () => socket.onopen?.())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    act(() => {
+      consultation.socket.emit({ type: 'final', text: known.text, segments: [known] })
+      consultation.socket.emit({ type: 'empty' })
+    })
+    await act(async () => consultation.result.current.startContinuous())
+    expect(ControlledSocket.latest).toBe(socket)
+    expect(consultation.result.current.error).toContain('麦克风')
+    expect(stopTrack).toHaveBeenCalledOnce()
+    act(() => {
+      whisper.result.current.stop()
+      socket.emit({ type: 'final', text: unknownTail.text, segments: [unknownTail] })
+      socket.emit({ type: 'empty' })
+    })
+    expect(consultation.onFinal).toHaveBeenCalledExactlyOnceWith(known.text, [known])
+    expect(onPrivate).toHaveBeenCalledExactlyOnceWith(unknownTail.text, [unknownTail])
+    expect(consultation.result.current.status).toBe('idle')
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
+    await act(async () => consultation.result.current.startContinuous())
+    await act(async () => ControlledSocket.latest.onopen?.())
+    expect(consultation.result.current.status).toBe('listening')
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(3)
+  })
+
+  it('助手私语先暂停诊间采集，释放设备后仍须手动恢复', async () => {
+    const pause = vi.fn()
+    const record = renderHook(() => useVoiceCapture({ sttProvider: 'server', locale: 'zh-CN', onFinal: vi.fn(), onPrivacyPause: pause }))
+    await act(async () => record.result.current.startContinuous({ caseId: 'c', sessionId: 's', revision: 1 }))
+    const socket = ControlledSocket.latest
+    await act(async () => socket.onopen?.())
+    await act(async () => socket.emit({ type: 'ready', provider: 'server', mode: 'continuous', sampleRate: 16000 }))
+    const assistant = renderHook(() => useVoiceCapture({ sttProvider: 'server', locale: 'zh-CN', onFinal: vi.fn(), privateInput: true }))
+    await act(async () => assistant.result.current.startContinuous())
+    expect(pause).toHaveBeenCalledOnce()
+    expect(socket.closed).toBe(true)
+    expect(ControlledSocket.latest).not.toBe(socket)
+    act(() => assistant.result.current.cancel())
+    expect(record.result.current.isListening).toBe(false)
+    expect(record.result.current.notice).toContain('手动恢复')
+  })
   it('waits for ambient admission before opening the single page microphone and releases it synchronously', async () => {
     const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
     await act(async () => { await hook.result.current.startContinuous({ caseId:'c',sessionId:'s',revision:1 }) })

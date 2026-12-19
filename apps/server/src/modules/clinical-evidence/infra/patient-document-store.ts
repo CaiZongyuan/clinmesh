@@ -9,7 +9,8 @@ export const digest = (bytes: Uint8Array | string) => createHash('sha256').updat
 export const mediaTypeSchema = z.enum(['image/jpeg', 'application/pdf'])
 const rowSchema = z.object({
   document_id: z.uuid(), object_id: z.uuid(), digest: z.hash('sha256'), size: z.int().positive(),
-  media_type: mediaTypeSchema, uploaded_at: z.iso.datetime(), expires_at: z.int(),
+  verified_by: z.string().nullish(), supplement_owner: z.string().nullish(),
+  media_type: mediaTypeSchema.or(z.literal('application/json')), uploaded_at: z.iso.datetime(), expires_at: z.int(),
   version: z.int().positive(), supplements: z.uuid().nullable(), registration_id: z.string(),
 })
 export type DocumentRow = z.infer<typeof rowSchema>
@@ -47,6 +48,10 @@ export class PatientDocumentStore {
       ORDER BY uploaded_at DESC, rowid DESC`).all(scope.workspaceId, scope.epoch, scope.patientId, registration ?? null, registration ?? null))
   }
 
+  ownsUpload(sessionId: string, documentId: string) {
+    return !!this.database.driver.prepare('SELECT 1 FROM patient_document WHERE session_id=? AND document_id=?').get(sessionId, documentId)
+  }
+
   used(sessionId: string) {
     return z.object({ total: z.int() }).parse(this.database.driver.prepare(
       'SELECT coalesce(sum(size),0) AS total FROM patient_document WHERE session_id=?').get(sessionId)).total
@@ -65,6 +70,20 @@ export class PatientDocumentStore {
     if (row.expires_at <= Date.now()) return
     const bytes = readFileSync(join(this.root, row.object_id))
     if (bytes.length === row.size && digest(bytes) === row.digest) return bytes
+  }
+
+  requestSupplement(scope: Subject, row: DocumentRow, actorId: string) {
+    const result = this.database.driver.prepare(`UPDATE patient_document SET supplement_owner=?
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND document_id=? AND version=1 AND supplement_owner IS NULL`)
+      .run(actorId, scope.workspaceId, scope.epoch, scope.patientId, row.document_id)
+    if (result.changes !== 1) throw new Error('Document changed')
+  }
+
+  verify(scope: Subject, row: DocumentRow, actorId: string) {
+    const result = this.database.driver.prepare(`UPDATE patient_document SET verified_by=?
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND document_id=? AND version=1`)
+      .run(actorId, scope.workspaceId, scope.epoch, scope.patientId, row.document_id)
+    if (result.changes !== 1) throw new Error('Document changed')
   }
 
   archive(scope: Subject, row: DocumentRow) {

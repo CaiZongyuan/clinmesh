@@ -1,4 +1,5 @@
 import { sameClinicalPromptActionContext, type ClinicalPromptActionContext } from '@clinmesh/contracts/clinical-prompt-context'
+import { DemoProfileCapabilityError, isDemoProfileCapabilityDisabled, type DemoProfileId } from '../../../kernel/index.ts'
 import type { PatientPackBindingService } from './patient-pack-binding-service.ts'
 import type { SubjectPackBinding } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalEvidenceDiseasePackRegistryPort, DiseasePackDeclarationContext, DiseasePackDeclarationScope } from '../ports.ts'
@@ -835,6 +836,7 @@ export interface DiseasePackOperatorExecutionFailure {
 }
 
 export interface DiseasePackRuntimeServiceOptions {
+  demoProfile?: DemoProfileId | undefined
   listEnabledEffectivePacks?: ((context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope) => readonly EffectiveDiseasePack[]) | undefined
   resolveDepartmentCode?: ((context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, departmentId: string, wardId?: string) => string | undefined) | undefined
   commands: CommandExecutor
@@ -851,6 +853,24 @@ export interface DiseasePackRuntimeServiceOptions {
   registry?: DiseasePackRegistry
 }
 
+function projectOutpatientSelection(entries: DiseasePackRuntimeEntry[]) {
+  const adopted = entries.filter(entry => entry.bindingStatus === 'adopted')
+  const eligible = (entry: DiseasePackRuntimeEntry) => entry.status === 'active' && !entry.exited
+    && !entry.reviewReason && entry.activationStatus !== 'inapplicable'
+  const available = adopted.filter(entry => eligible(entry) && entry.activationStatus === 'active')
+  const selected = available.find(entry => entry.manualOverride === 'enabled')
+    ?? available.find(entry => entry.bindingSource === 'specialist-visit') ?? available[0]
+  for (const entry of entries) {
+    const state = entry.bindingStatus === 'adopted' ? 'adopted' : !eligible(entry) ? 'unavailable'
+      : entry.bindingStatus === 'disabled' ? 'disabled' : 'candidate'
+    entry.outpatientSelection = {
+      state, forAdvice: entry === selected,
+      actions: state === 'adopted' ? ['disable'] : state === 'unavailable' ? []
+        : adopted.length ? ['replace'] : state === 'disabled' ? ['enable'] : ['enable', 'ignore'],
+    }
+  }
+}
+
 type RuntimeOverride = { override_mode: 'enabled' | 'disabled' | null; version: number; note: string | null; bindingStatus: SubjectPackBinding['status']; source: SubjectPackBinding['sourceKind']; review: SubjectPackBinding['review'] }
 
 type SubjectBindings = Pick<PatientPackBindingService, 'applySubject' | 'listLocked' | 'listEnrollments' | 'assertHumanDoctor'>
@@ -862,7 +882,7 @@ export class DiseasePackRuntimeService {
     this.#bindings = bindings
   }
 
-  readonly #scopeOptions: Pick<DiseasePackRuntimeServiceOptions, 'listEnabledEffectivePacks' | 'resolveDepartmentCode'>
+  readonly #scopeOptions: Pick<DiseasePackRuntimeServiceOptions, 'listEnabledEffectivePacks' | 'resolveDepartmentCode' | 'demoProfile'>
   readonly registry: DiseasePackRegistry
   readonly #auditQuery: AuditQuery
   readonly #commands: CommandExecutor
@@ -2017,6 +2037,16 @@ export class DiseasePackRuntimeService {
     const { registry, bindings } = this.#subjectSnapshot(context, subject)
     const effective = registry.getEffective(packId)
     const prior = bindings.get(packId)
+    const replacement = body.replace
+    if (replacement && (subject.kind !== 'outpatient' || body.overrideMode !== 'enabled' || replacement.packId === packId)) {
+      throw new DiseasePackRuntimeError('PACK_BINDING_EVIDENCE_INVALID', '更换须选择另一个门诊专病包', 422)
+    }
+    if (subject.kind === 'outpatient' && body.overrideMode === 'enabled' && prior?.status === 'adopted' && !replacement) {
+      this.#bindings?.assertHumanDoctor(context)
+      const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf: now, includeSuperseded: false })
+      const data = this.#evaluateSinglePack(context, effective, ledger, this.#resolveEncounterMap(context, subject.patientId), this.#loadOverride(prior), now)
+      return { data, effects: [] }
+    }
     const currentVersion = prior?.revision ?? 0
     if (body.expectedVersion !== currentVersion) {
       throw new DiseasePackRuntimeError(
@@ -2027,6 +2057,24 @@ export class DiseasePackRuntimeService {
     }
 
     if (!this.#bindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '主体采用能力未装配', 503)
+    const previous = replacement && bindings.get(replacement.packId)
+    if (replacement && (previous?.status !== 'adopted' || previous.revision !== replacement.expectedVersion || prior?.status === 'adopted')) {
+      throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '原专病包已变化，请刷新后重新选择', 409)
+    }
+    const capability = 'longitudinal-enrollment-and-multi-pack'
+    const demoProfile = this.#scopeOptions.demoProfile
+    if (subject.kind === 'outpatient' && body.overrideMode === 'enabled' && demoProfile
+      && isDemoProfileCapabilityDisabled(demoProfile, capability)
+      && [...bindings.values()].some(row => row.status === 'adopted' && row !== previous)) {
+      throw new DemoProfileCapabilityError({ demoProfile, capability, message: '首期演示每次就诊只能启用一个专病包，请刷新后选择“更换”。' })
+    }
+    // 两个绑定共用 Command 事务，任一写入失败都会回滚。
+    const disabled = previous && this.#bindings.applySubject(context, {
+      patientId: subject.patientId, subjectKind: subject.kind, subjectId: subject.id,
+      packId: previous.packId, packVersion: previous.packVersion, expectedRevision: previous.revision,
+      reason: '医生更换专病包',
+    }, 'disabled')
+    if (disabled) bindings.set(disabled.packId, disabled)
     const binding = this.#bindings.applySubject(context, {
       patientId: subject.patientId, subjectKind: subject.kind, subjectId: subject.id, packId, packVersion: effective.pack.manifest.version,
       expectedRevision: prior?.revision ?? 0,
@@ -2048,6 +2096,7 @@ export class DiseasePackRuntimeService {
       },
     ]
 
+    if (disabled) effects.unshift({ kind: 'updated', reference: `PatientPackBinding/${disabled.bindingId}`, versionId: String(disabled.revision) })
     if (entry.activationStatus === 'active' && entry.currentStageId !== null) {
       this.#recordStageAuditIfChanged(context, subject, binding, entry.currentStageId, ledger)
     }
@@ -2107,6 +2156,7 @@ export class DiseasePackRuntimeService {
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings = false,
   ): {
     registry: ClinicalEvidenceDiseasePackRegistryPort
     activePacks: EffectiveDiseasePack[]
@@ -2127,7 +2177,7 @@ export class DiseasePackRuntimeService {
     const allowedOrderSetIds = new Set<string>()
     let hasStageScopeRestriction = false
 
-    const { registry, bindings } = this.#subjectSnapshot(context, subject, asOf)
+    const { registry, bindings } = this.#subjectSnapshot(context, subject, currentBindings ? undefined : asOf)
     const packs = registry.listEffective()
     for (const effective of packs) {
       const packId = effective.pack.manifest.id
@@ -2151,6 +2201,7 @@ export class DiseasePackRuntimeService {
       }
     }
 
+    if (subject.kind === 'outpatient') projectOutpatientSelection(entries)
     const questionnairePacks = packs.filter((_, index) => {
       const entry = entries[index]!
       return entry.activationStatus === 'active' || (entry.bindingStatus === 'suggested' && entry.activationStatus !== 'inapplicable')
@@ -2214,7 +2265,7 @@ export class DiseasePackRuntimeService {
     asOf: string,
   ): Promise<DiseasePackRuntimeBundle> {
     const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
-    const summary = this.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+    const summary = this.activeRuntimeSummaryForSubject(context, subject, asOf, ledger, subject.kind === 'outpatient')
     const comparisons = await this.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger)
     return diseasePackRuntimeBundleSchema.parse({
       activeQuestionnaireItems: summary.activeQuestionnaireItems,

@@ -245,7 +245,7 @@ export async function startOutpatientLongitudinalJourneyServer(
   }
 }
 
-async function loginStaffPage(page: Page, origin: string, path: string, email: string, password: string) {
+export async function loginStaffPage(page: Page, origin: string, path: string, email: string, password: string) {
   await page.goto(`${origin}${path}`)
   await page.getByLabel('账户邮箱').fill(email)
   await page.getByLabel('账户密码').fill(password)
@@ -264,7 +264,7 @@ async function assertTokenNotPersisted(page: Page, token: string) {
 /**
  * 第 1 段：诊前预问诊
  * 挂号员在 `/registration` 挂号并签发 `previsit` 一次性入口 ->
- * 患者移动端上下文（360×740）完成本人填写预设卡与静态病史（含“记不清”记为 `unknown`）->
+ * 患者移动端上下文（360×740）完成本人填写通用预问诊（含“记不清”记为 `unknown`）->
  * 分诊护士登记生命体征入医生待诊队列。
  */
 export async function step1PrevisitIntake(
@@ -306,44 +306,25 @@ export async function step1PrevisitIntake(
     const scripts = observeStaffScripts(server.origin)
     patientPage.on('request', scripts.observe)
     await patientPage.goto(previsitUrl)
-    await patientPage.getByRole('button', { name: '本人填写', exact: true }).click()
+    await expect(patientPage.getByRole('button', { name: '本人', exact: true })).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(1)
     expect(new URL(patientPage.url()).hash).toBe('')
     await assertTokenNotPersisted(patientPage, previsitToken)
     expect(await patientPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     verifyPatientEntry(server.patientRoot, (await scripts.settled()).map(script => new URL(script).pathname))
 
-    // 1) 主诉（文本）
-    await patientPage.locator('input[type=text]').fill('发热伴咳嗽两天')
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 2) 起病时间（点“记不清”落盘为 unknown）
-    await expect(patientPage.locator('input[type=datetime-local]')).toBeVisible()
-    await patientPage.getByRole('button', { name: '记不清', exact: true }).click()
-    // 3) 持续时间（单选）
-    await patientPage.getByRole('button', { name: '几个小时', exact: true }).click()
-    // 4) 严重程度（数字）
-    await patientPage.locator('input[type=number]').fill('4')
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 5) 伴随症状（多选）
-    await patientPage.getByLabel('咳嗽', { exact: true }).check()
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 6) 静态病史整屏勾选（家族史勾“记不清”落盘 unknown，既往史勾“住过院”，其余勾“以上都没有”）
-    const fieldsets = patientPage.locator('fieldset')
-    const fieldsetCount = await fieldsets.count()
-    expect(fieldsetCount).toBeGreaterThanOrEqual(5)
-    for (let index = 0; index < fieldsetCount; index += 1) {
-      const group = fieldsets.nth(index)
-      const legend = (await group.locator('legend').innerText()).trim()
-      if (legend === '既往史') {
-        await group.getByLabel('住过院', { exact: true }).check()
-      } else if (legend === '家族史') {
-        await group.getByLabel('记不清', { exact: true }).check()
-      } else {
-        await group.getByLabel('以上都没有', { exact: true }).check()
-      }
-    }
-    await patientPage.getByRole('button', { name: '提交', exact: true }).click()
-    await expect(patientPage.getByText('已收到', { exact: true })).toBeVisible()
+    await patientPage.getByLabel('回复').fill('发热伴咳嗽两天，以前住过院')
+    await patientPage.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(patientPage.locator('.bubble.mine', { hasText: '发热伴咳嗽两天，以前住过院' })).toBeVisible()
+    // 预问诊不再出固定选项卡（#1045）：本旅程未配置模型，走通用补充问法，患者用自己的话继续回答。
+    await expect(patientPage.getByText('还有什么想补充给医生的？')).toBeVisible()
+    await expect(patientPage.locator('[data-cm-openui-node="ChoiceCards"]')).toHaveCount(0)
+    await patientPage.getByLabel('回复').fill('记不清')
+    await patientPage.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(patientPage.locator('.bubble.mine', { hasText: '记不清' })).toBeVisible()
+    await patientPage.getByText('查看', { exact: true }).click()
+    await patientPage.getByRole('button', { name: '交给医生', exact: true }).click()
+    await expect(patientPage.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(0)
 
     // 分诊护士经真实 HTTP 记录生命体征，将患者推进至门诊医生待诊队列
@@ -451,7 +432,7 @@ async function payLaboratoryChargeAsCashier(
 
 /**
  * 第 2 段：接诊签批开单（含在途完诊）
- * 门诊医生登录 `/consultation` 接诊患者 -> 核验诊前已答与待补问（采信前不参与评分）->
+ * 门诊医生登录 `/consultation` 接诊患者 -> 核验诊前原话（未配置模型时不推断事实）->
  * 经 W3 单轨待签批变更签署病历、诊断、开立合成检验申请与用药结论 ->
  * 缴费放行 -> 检查仍在途时由医生本人完诊，同事务建立 `in-flight-encounter` 闭环，场景运行保持 `active`。
  */
@@ -470,20 +451,20 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expectConsultationStarted(doctorPage)
   await closeQueue(doctorPage)
 
-  // 核验诊前小结与待补问可见
-  const previsitRegion = doctorPage.getByRole('region', { name: '诊前小结', exact: true })
+  // 核验诊前交接区只读交接包并展示患者提交的原话
+  const previsitRegion = doctorPage.getByRole('region', { name: '诊前交接', exact: true })
   await expect(previsitRegion).toBeVisible()
-  await expect(previsitRegion).toContainText('诊前小结 · 待采信')
-  await expect(previsitRegion).toContainText('本人填写')
-  const previsitDetails = previsitRegion.locator('details').first()
-  if ((await previsitDetails.getAttribute('open')) === null) {
-    await previsitDetails.locator('summary').click()
-  }
-  await expect(previsitRegion).toContainText('发热伴咳嗽两天')
-  await expect(previsitRegion).toContainText('住过院')
-  await expect(previsitRegion).toContainText('待补问')
+  // 本旅程未配置模型，预问诊走降级路径（#1035 决策 13、PF-10）：只保存原话、不推断事实，
+  // 交接区顶部提示未经智能整理，只列患者原话，不出现按规则拆出的“发作特点”“待补问”等条目。
+  await expect(previsitRegion).toContainText('诊前交接')
+  await expect(previsitRegion).toContainText('患者提交')
+  await expect(previsitRegion).toContainText('本次预问诊未经智能整理，以下为患者原话')
+  await expect(previsitRegion).toContainText('发热伴咳嗽两天，以前住过院')
+  await expect(previsitRegion).toContainText('记不清')
+  await expect(previsitRegion).not.toContainText('发作特点')
+  await expect(previsitRegion).not.toContainText('待补问')
 
-  // 核验临床事实总账：诊前“记不清”落盘为 unknown，且所有未采信诊前事实不参与评分/红线
+  // 核验临床事实总账：降级路径不从原话推断任何诊前事实，因而也不会有诊前事实进入评分或红线
   const ledgerResponse = await doctorPage.request.get(
     `${server.origin}/api/his/v1/outpatient/cases/${encodeURIComponent(step1.caseId)}/clinical-fact-ledger`,
   )
@@ -491,11 +472,7 @@ export async function step2ConsultationSignAndInFlightComplete(
   const previsitFacts = clinicalFactLedgerSchema
     .parse(await ledgerResponse.json())
     .facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-previsit-intake')
-  expect(previsitFacts.length).toBeGreaterThan(0)
-  expect(previsitFacts.every(fact => fact.eligibleForScoringAndRedLine === false)).toBe(true)
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'onset')?.presence).toBe('unknown')
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'family-similar')?.presence).toBe('unknown')
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'past-hospitalized')?.presence).toBe('present')
+  expect(previsitFacts).toEqual([])
 
   // 1) W3 单轨签署门诊病历
   await signInitialOutpatientRecordInWorkspace(doctorPage, {
@@ -516,6 +493,7 @@ export async function step2ConsultationSignAndInFlightComplete(
   const diagnosisComposer = doctorPage.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisComposer.getByRole('button', { name: `选择 ${primaryDiagnosis.nameZh} ${primaryDiagnosis.code}`, exact: true }).click()
   await diagnosisComposer.getByLabel('诊断备注', { exact: true }).fill('合成主诊断，结合待回检验结果进一步随访。')
+  await diagnosisComposer.getByText('已确认', { exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(diagnosisComposer).toHaveCount(0)
@@ -545,11 +523,11 @@ export async function step2ConsultationSignAndInFlightComplete(
   // 6) 刷新后在检查仍在途时由医生本人经真实 UI 完诊
   await doctorPage.reload()
   await expect(doctorPage.getByRole('region', { name: '当前患者' }).getByRole('heading', { name: step1.patientName, exact: true })).toBeVisible()
-  const finishTrigger = doctorPage.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: /^完诊 \d+\/\d+$/ })
+  const finishTrigger = doctorPage.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: /^完诊核对 \d+\/\d+$/ })
   await expect(finishTrigger).toBeEnabled()
   await finishTrigger.click()
   const completionAction = doctorPage.getByRole('region', { name: '完诊操作', exact: true })
-  const confirmFinish = completionAction.getByRole('button', { name: '确认完诊', exact: true })
+  const confirmFinish = completionAction.getByRole('button', { name: '签署并完诊', exact: true })
   await expect(confirmFinish).toHaveAttribute('data-agent-confirm', /.+/)
   const completeResponsePromise = doctorPage.waitForResponse(
     response => response.request().method() === 'POST'
@@ -1017,6 +995,7 @@ export async function step6AdvanceClockAndGenerateDueWorkItem(
     const adminPage = await adminContext.newPage()
     adminPage.on('pageerror', error => adminErrors.push(error.message))
     await loginStaffPage(adminPage, server.origin, '/scenario-data', 'admin@demo.clinmesh.local', server.password)
+    await adminPage.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
     const clockForm = adminPage.getByRole('form', { name: '场景虚拟时间', exact: true })
     await expect(clockForm).toBeVisible()
 
@@ -1115,7 +1094,7 @@ export async function step6AdvanceClockAndGenerateDueWorkItem(
 /**
  * 第 7 段：护士交付随访入口与患者 H5 回复
  * 随访护士以合成账号登录 `/care-operations`，在 `待联系` 队列认领工作项、签发 `/p/followup#<token>`、
- * 登记人工通知与入口交付（启动回复窗）-> 患者移动端上下文（360×740）核对出生日期、确认 AI 身份并同意、
+ * 登记人工通知与入口交付（启动回复窗）-> 患者移动端上下文（360×740）核对出生日期、确认院后随访说明并同意、
  * 提交结构化随访卡回复；断言令牌立即从地址栏擦除且不落本地存储。
  */
 export async function step7NurseDeliverEntryAndPatientReply(
@@ -1214,7 +1193,7 @@ export async function step7NurseDeliverEntryAndPatientReply(
   await expect(timeline.getByText('已交付', { exact: true })).toBeVisible()
   await expect(detail.getByText('等待患者回复', { exact: true })).toBeVisible()
 
-  // 4) 患者移动端上下文（360×740）核对出生日期 -> 确认 AI 身份并同意 -> 提交结构化随访卡回复
+  // 4) 患者移动端上下文（360×740）核对出生日期 -> 确认院后随访说明并同意 -> 提交结构化随访卡回复
   const patientContext = await browser.newContext({
     viewport: { width: 360, height: 740 },
     hasTouch: true,
@@ -1236,8 +1215,8 @@ export async function step7NurseDeliverEntryAndPatientReply(
     await patientPage.getByLabel('出生日期', { exact: true }).fill(step1.birthDate)
     await patientPage.getByRole('button', { name: '核对并查看', exact: true }).click()
 
-    // 未同意前展示 AI 随访助手身份，不展示随访提交按钮
-    await expect(patientPage.getByRole('heading', { name: 'ClinMesh AI 随访助手' })).toBeVisible()
+    // 未同意前展示院后随访登记说明，不展示随访提交按钮
+    await expect(patientPage.getByRole('heading', { name: 'ClinMesh 院后随访登记' })).toBeVisible()
     await expect(patientPage.getByRole('button', { name: '提交随访回复', exact: true })).toHaveCount(0)
 
     await patientPage.getByRole('button', { name: '同意并开始随访', exact: true }).click()

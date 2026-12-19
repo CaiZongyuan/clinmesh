@@ -1119,6 +1119,65 @@ export class HospitalCatalogRepository {
     return map
   }
 
+  listActiveOutpatientCatalogItemsByKindAndIds(
+    workspaceId: string,
+    epoch: string,
+    kind: 'department' | 'laboratory' | 'medication' | 'visit-type',
+    ids: readonly string[],
+  ): Map<string, {
+    code: string
+    config_json?: string | undefined
+    item_id: string
+    name_en: string
+    name_zh: string
+    price_fen: number
+    version: number
+  }> {
+    const map = new Map<string, {
+      code: string
+      config_json?: string | undefined
+      item_id: string
+      name_en: string
+      name_zh: string
+      price_fen: number
+      version: number
+    }>()
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return map
+    const chunkSize = 500
+    for (let offset = 0; offset < uniqueIds.length; offset += chunkSize) {
+      const chunk = uniqueIds.slice(offset, offset + chunkSize)
+      const rows = z.array(z.object({
+        code: z.string(),
+        config_json: z.string().nullable().optional(),
+        item_id: z.string(),
+        name_en: z.string(),
+        name_zh: z.string(),
+        price_fen: z.number(),
+        version: z.number(),
+      })).parse(
+        this.#database.driver.prepare(`
+          SELECT code, item_id, name_zh, name_en, price_fen, version, config_json
+          FROM outpatient_catalog
+          WHERE workspace_id = ? AND epoch = ? AND kind = ? AND active = 1
+            AND item_id IN (${chunk.map(() => '?').join(', ')})
+        `).all(workspaceId, epoch, kind, ...chunk),
+      )
+      for (const row of rows) {
+        map.set(row.item_id, {
+          code: row.code,
+          ...(row.config_json === null || row.config_json === undefined ? {} : { config_json: row.config_json }),
+          item_id: row.item_id,
+          name_en: row.name_en,
+          name_zh: row.name_zh,
+          price_fen: row.price_fen,
+          version: row.version,
+        })
+      }
+    }
+    return map
+  }
+
   listActiveClinicalCatalogItems(
     workspaceId: string,
     epoch: string,

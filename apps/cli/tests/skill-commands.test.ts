@@ -37,6 +37,18 @@ it('keeps ambient dictation out of the assistant and bound to the treating docto
   }
 })
 
+it('检验行示例和提案目录按检验目录项限定指征', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"investigationKind"[^\n]*\})'/)
+  expect(example).not.toBeNull()
+  const op = getHisOperation('clinical-changeset.propose')
+  expect(op.summary).toContain('allowedIndicationCodes')
+  expect(op.input.parse(JSON.parse(example![1]!))).toMatchObject({ proposals: [{ investigationKind: 'laboratory',
+    entries: [{ operation: 'list-add', value: { rowId: 'r1', catalogItemId: 'catalog-demo', indicationCode: 'code-demo' } }],
+  }] })
+  expect(getHisOperation('clinical-changeset.adopt').summary).toContain('draftIds')
+})
+
 it('checks ambientSource in the doctor proposal example and catalog', async () => {
   const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"ambientSource"[^\n]*\})'/)
@@ -302,6 +314,14 @@ const expectedSkills = [
 it('责任医生外院资料示例绑定人类专属目录，归档必须提供确切版本', async () => {
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   expect(skill.includes('复用列表查询时传入的 `caseId`')).toBe(true)
+  const finding = skill.match(/`(\{"caseId":"case-962"[^`]+\})`/)?.[1]
+  expect(finding).toBeDefined()
+  const review = getHisOperation('evidence.document.review')
+  const action = JSON.parse(finding!)
+  for (const decision of ['verify', 'adopt', 'verify-and-adopt', 'ignore', 'request-supplement']) {
+    expect(review.input.parse({ ...action, decision })).toMatchObject({ metric: 'external-report-finding', decision })
+  }
+  expect(review.input.safeParse({ ...action, finding: '不能自报原件所见' }).success).toBe(false)
   const query = { caseId: 'case-961' }
   const list = getHisOperation('evidence.document.list')
   expect(list.input.parse(query)).toEqual(query)
@@ -314,13 +334,13 @@ it('责任医生外院资料示例绑定人类专属目录，归档必须提供�
   const input = archive.input.parse({ ...query, documentId, version })
   expect(archive.http.encodeBody?.(input)).toEqual({ input: { documentId, version } })
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
-  for (const id of ['evidence.document.list', 'evidence.document.archive'] as const) {
+  for (const id of ['evidence.document.list', 'evidence.document.archive', 'evidence.document.review'] as const) {
     const operation = getHisOperation(id)
     const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
     expect(line).toBeDefined()
     expect(inspectExample(program, line!).operation?.id).toBe(id)
     expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [id], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
-    if (id === 'evidence.document.archive') {
+    if (id !== 'evidence.document.list') {
       expect(line).toContain('--yes')
       expect(operation.input.safeParse({ caseId: 'case', documentId: crypto.randomUUID() }).success).toBe(false)
     }
@@ -380,6 +400,10 @@ it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿'
   expect(operation.id).toBe('encounter.diagnosis.draft.set')
   expect(operation.version).toBe(2)
   expect(operation.summary).toContain('empty entries discard only the unconfirmed draft')
+  const diagnosis = skill.match(/`diagnosis\.json`[^]*?```json\n([^]*?)\n```/)!
+  expect(operation.input.parse(JSON.parse(diagnosis[1]!))).toMatchObject({
+    entries: [{ role: 'primary', verificationStatus: 'provisional', evidence: [{ kind: 'report', reportId: 'synthetic-report', version: '2' }] }],
+  })
   const example = skill.match(/`diagnosis-discard\.json`[^]*?```json\n([^]*?)\n```/)!
   const input = JSON.parse(example[1]!)
   expect(operation.input.parse(input)).toEqual({ encounterId: 'synthetic-encounter', encounterVersion: '3', expectedDraftVersion: 2, entries: [] })
@@ -1179,6 +1203,13 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
 })
 
 describe('ClinMesh CLI Agent Skills', () => {
+  it('医生技能与病历修订命令都说明报告后首次复签的比较基线', async () => {
+    const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+    const rule = '首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访'
+    expect(skill).toContain(rule)
+    expect(getHisOperation('clinical-document.revise').summary).toContain(rule)
+  })
+
   it('keeps document examples aligned with optional family and allergy history', async () => {
     const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
     const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
@@ -1575,8 +1606,8 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['encounter examination-request issue', 'encounter.examination-request.issue'],
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
-    ['examination-report acknowledge', 'examination-report.acknowledge'],
     ['examination-report correct', 'examination-report.correct'],
+    ['doctor case encounter-review get', 'doctor.case.encounter-review.read'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
@@ -1591,7 +1622,6 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
-    ['examination-acknowledgement.json', 'examination-report.acknowledge'],
     ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
@@ -1645,6 +1675,8 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     skill: 'clinmesh-doctor',
   })
   expect(doctorSkill).toContain('outpatient.previsit.read')
+  expect(doctorSkill).toContain('handoff.visitFacts')
+  expect(getHisOperation('outpatient.previsit.read').summary).toContain('冻结交接包')
   expect(doctorSkill).toContain('WORKFLOW_CONFLICT')
 
   const doctorJson = JSON.parse(doctorSkill.slice(doctorSkill.indexOf('`risk-assessment.json`')).match(/```json\n([^]*?)\n```/)![1]!)
@@ -1970,10 +2002,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
   for (const term of [
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
   }
@@ -2003,10 +2031,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
     'registration.create',
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
     'inpatient.investigation.acknowledge',
     'inpatient.vital-signs.record',
     'inpatient.risk-assessment.record',
@@ -2958,6 +2982,8 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
   expect(preview.summary).toContain('服务端预演基线')
   expect(sign.requirements.expectedVersions).toBe(false)
   for (const text of [sign.summary, doctorSkill]) {
+    expect(text).toContain('confirmReportReview')
+    expect(text).toContain('reportReview')
     expect(text).toContain('服务端预演基线')
     expect(text).toMatch(/expectedVersions.{0,12}省略.{0,8}完整回显/)
     expect(text).toMatch(/空表、缺键、增键或改值.{0,20}CHANGESET_PREVIEW_STALE/)
@@ -3241,4 +3267,25 @@ it('医生问诊示例区分待答与已答，真人待答禁用新补答', asyn
   expect(getHisOperation('encounter.consultation.ask').summary).toContain('pending')
   expect(skill).toContain('awaitingHuman')
   expect(skill).toContain('pending: true')
+})
+
+it('问诊参与方式仅限责任医生本人明确确认', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('doctor.consultation.participate')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  expect(operation.input.safeParse({ mode: 'face-to-face', caseId: 'case', encounterId: 'visit', expectedConsultationVersion: 2 }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
+
+it('撤回无需用药示例绑定当前结论和就诊版本', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('encounter.medication-conclusion.withdraw-none')
+  const example = JSON.parse(skill.split('填写 `withdraw-none.json`')[1]!.split('```json')[1]!.split('```')[0]!)
+  expect(operation.input.parse(example)).toEqual(example)
+  expect(operation.input.safeParse({ ...example, conclusionId: undefined }).success).toBe(false)
+  expect(operation.risk).toBe('high-risk-write')
 })

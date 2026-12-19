@@ -1,4 +1,11 @@
+import type { AmbientView } from '@clinmesh/contracts/voice'
 import type { ClinicalChangesetSubjectKind } from '@clinmesh/contracts/clinical-proposal'
+import type {
+  AmbientTriggerActionResponse,
+  AmbientTriggerKind,
+  AmbientTriggerRun,
+  EncounterReviewResponse,
+} from '@clinmesh/contracts/encounter-review'
 import type {
   AgentDevReflectionSettings,
   AgentExecutionPolicy,
@@ -921,6 +928,9 @@ export interface ModelUsageRouterPort {
 }
 
 export interface ConsultationDialoguePort {
+  readonly askPatient?: {
+    state(context: ActorContext, encounterId: string, change?: { enabled: boolean; key: string }): { available: boolean; enabled: boolean }
+  } | undefined
   readonly configured: boolean
   ask(input: {
     context: ActorContext
@@ -949,6 +959,21 @@ export interface AgentOutputScorerRouterPort {
   }): unknown
 }
 
+export interface AmbientVoiceReaderPort {
+  readAmbientScribe(actor: ActorContext, caseId: string): AmbientView | undefined
+  onAmbientSegmentSaved?(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void
+}
+
+export interface AmbientTriggerPort {
+  readEncounterReview(actor: ActorContext, caseId: string): Promise<EncounterReviewResponse>
+  retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse
+  setPaused(actor: ActorContext, caseId: string, paused: boolean): AmbientTriggerActionResponse
+  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean }): AmbientTriggerRun | undefined
+  attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
+  waitForIdle(scope: { workspaceId: string; epoch: string }, caseId: string): Promise<void>
+  stopAll(): void
+}
+
 export interface AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
@@ -957,10 +982,12 @@ export interface AgentRuntimePort {
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
   attachCollaborationCanvasBridge?(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> | void
+  attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
   close(): Promise<void>
 }
 

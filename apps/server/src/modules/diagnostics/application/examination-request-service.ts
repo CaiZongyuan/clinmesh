@@ -1,7 +1,6 @@
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeExaminationReportResponseSchema,
   caseExaminationServiceCatalogSchema,
   correctExaminationReportResponseSchema,
   examinationReportSchema,
@@ -756,8 +755,10 @@ export class ExaminationRequestService {
         }
         const serviceRequest = transaction.fhir.read(input.context, 'ServiceRequest', request.service_request_id)
         const task = transaction.fhir.read(input.context, 'Task', request.execution_task_id)
-        const now = this.#host.virtualTime(input.context)
         const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+        const now = this.#contextPort.reportClock?.complete(
+          input.context, request.case_id, service.name, service.modality === 'ECG' ? 15 : 30,
+        ) ?? this.#host.virtualTime(input.context)
         const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
           content: input.result.content,
           now,
@@ -889,6 +890,7 @@ export class ExaminationRequestService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>
   }) {
@@ -905,77 +907,9 @@ export class ExaminationRequestService {
           this.#reportContent(input.context, input.diagnosticReportId)
         },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#host.virtualTime(input.context),
-      },
-    )
-  }
-
-  acknowledge(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }) {
-    return this.#commands.execute(
-      {
-        authorize: () => {
-          this.#assertRole(input.context, ['outpatient-doctor'])
-          const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
-          if (request !== undefined) {
-            this.#requests.assertCanAcknowledge(
-              examinationRequestPolicy,
-              input.context,
-              request,
-              input.diagnosticReportId,
-            )
-          }
-        },
-        beforeReplay: () => {
-          this.#assertRole(input.context, ['outpatient-doctor'])
-          const request = this.#requiredRequest(input.context, input.requestId)
-          this.#requests.assertCanReplayAcknowledgement(
-            examinationRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        },
-        context: input.context,
-        dataSchema: acknowledgeExaminationReportResponseSchema.shape.data,
-        expectedVersions: input.expectedVersions,
-        idempotencyKey: input.idempotencyKey,
-        input: {
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          requestId: input.requestId,
-        },
-        operation: 'examination-report.acknowledge',
-      },
-      (transaction) => {
-        const acknowledgement = this.applyAcknowledgement(transaction, input)
-        return {
-          data: {
-            acknowledgementId: acknowledgement.acknowledgementId,
-            acknowledgedAt: acknowledgement.acknowledgedAt,
-            acknowledgedBy: acknowledgement.acknowledgedBy,
-            diagnosticReportId: acknowledgement.diagnosticReportId,
-            requestId: acknowledgement.requestId,
-            requestVersion: acknowledgement.requestVersion,
-            status: 'acknowledged' as const,
-          },
-          effects: acknowledgement.created
-            ? [
-                {
-                  kind: 'created' as const,
-                  reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-                  versionId: '1',
-                },
-              ]
-            : [],
-        }
       },
     )
   }

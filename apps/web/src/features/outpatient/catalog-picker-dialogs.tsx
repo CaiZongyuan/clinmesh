@@ -1,5 +1,7 @@
-import { formatMedicationFrequency, formatMedicationRoute, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
-import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
+import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
+import { evidenceKey, type EvidenceOption } from './diagnosis-evidence.tsx'
+import { formatMedicationFrequency, formatMedicationRoute, medicationScheduledHours, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
+import { medicationFrequencySchema, medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type {
   CaseLaboratoryCatalogSearch,
@@ -7,7 +9,7 @@ import type {
   DiagnosisDraftEntry,
   LaboratoryServiceSnapshot,
 } from '@clinmesh/contracts/his'
-import { prescriptionDraftItemSchema } from '@clinmesh/contracts/his'
+import { diagnosisVerificationStatusSchema, prescriptionDraftItemSchema, type DiagnosisVerificationStatus } from '@clinmesh/contracts/his'
 import { useDiagnosisComposerDraft } from './diagnosis-draft-storage.ts'
 import type {
   ReferenceConcept,
@@ -581,7 +583,15 @@ export function DiagnosisCatalogPicker({
 
 
 
+export function diagnosisStatusLabel(locale: WorkspaceLocale, status: DiagnosisVerificationStatus = 'provisional') {
+  return locale === 'zh-CN'
+    ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }[status]
+    : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }[status]
+}
+
 export interface DiagnosisComposerTarget {
+  evidence?: DiagnosisDraftEntry['evidence']
+  verificationStatus?: DiagnosisVerificationStatus | undefined
   key: string
   catalogItemId: string
   code: string
@@ -593,9 +603,10 @@ export interface DiagnosisComposerTarget {
 
 /** 同窗连续加入；页面拥有完整诊断组，未加入的输入也按就诊私有保存。 */
 export function DiagnosisComposerDialog({
-  atCapacity = false, defaultRole, disabled = false, draftScope, errorMessage, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
+  evidenceOptions = [], atCapacity = false, defaultRole, disabled = false, draftScope, errorMessage, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
+  evidenceOptions?: EvidenceOption[]
   defaultRole: DiagnosisDraftEntry['role']
   disabled?: boolean
   draftScope?: string | undefined
@@ -603,7 +614,7 @@ export function DiagnosisComposerDialog({
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
-  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean | Promise<boolean>
+  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus, evidence?: DiagnosisDraftEntry['evidence']) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode
@@ -615,6 +626,12 @@ export function DiagnosisComposerDialog({
   const composer = useDiagnosisComposerDraft(draftScope, target?.key)
   const selected = composer.value ?? undefined
   const role = selected?.role ?? defaultRole
+  const verificationStatus = selected?.verificationStatus === 'unconfirmed' ? 'provisional' : selected?.verificationStatus ?? 'provisional'
+  const evidence = selected?.evidence ?? []
+  const choices = new Map(evidenceOptions.map(option => [evidenceKey(option.ref), option]))
+  for (const ref of evidence) {
+    if (!choices.has(evidenceKey(ref))) choices.set(evidenceKey(ref), { ref, label: locale === 'zh-CN' ? '依据已失效' : 'Unavailable', text: '' })
+  }
   const note = selected?.note ?? ''
   const setRole = (role: DiagnosisDraftEntry['role']) => composer.save(previous => previous === null ? null : { ...previous, role })
   const setNote = (note: string) => composer.save(previous => previous === null ? null : { ...previous, note })
@@ -629,7 +646,7 @@ export function DiagnosisComposerDialog({
       composer.save(previous => current === undefined ? previous?.editingId === undefined ? previous : null
         : previous?.editingId === current.key ? previous : {
             catalogItemId: current.catalogItemId, code: current.code, display: current.display,
-            note: current.note, role: current.role, editingId: current.key,
+            note: current.note, evidence: current.evidence, role: current.role, editingId: current.key, verificationStatus: current.verificationStatus,
             ...(current.referenceConcept === undefined ? {} : { referenceConcept: current.referenceConcept }),
           })
     }
@@ -638,12 +655,14 @@ export function DiagnosisComposerDialog({
   const select = (selection: DiagnosisCatalogSelection | undefined) => {
     if (selection === undefined || disabled || composer.failed || atCapacity && target === undefined) return
     // 换选目录项只更换编码，保留已填的角色与备注（医生填到一半发现选错病，备注仍然适用）。
-    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole, note: previous?.note ?? '',
+    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole,
+      evidence: previous?.catalogItemId === selection.catalogItemId ? previous.evidence : undefined,
+      verificationStatus: previous?.catalogItemId === selection.catalogItemId ? previous.verificationStatus : 'provisional', note: previous?.note ?? '',
       ...(target === undefined ? {} : { editingId: target.key }) }))
   }
   const confirm = async () => {
     if (selected === undefined || disabled || composer.failed || atCapacity && target === undefined || excludedIds.has(selected.catalogItemId)) return
-    if (!await onConfirm(selected, role, note.trim())) return
+    if (!await onConfirm(selected, role, note.trim(), verificationStatus, evidence.length ? evidence : undefined)) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
@@ -675,7 +694,7 @@ export function DiagnosisComposerDialog({
                       setRole(next)
                     }
                   }} size="sm" spacing={1} value={[role]} variant="outline">
-                    <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem disabled={verificationStatus === 'refuted'} value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
                     {/* 与页面编辑器同一保护：主诊断要先让位给其他条目，才能降为次诊断。 */}
                     <ToggleGroupItem disabled={role === 'primary'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
                   </ToggleGroup>
@@ -683,6 +702,38 @@ export function DiagnosisComposerDialog({
                     ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
                     : 'Keep one primary diagnosis; all other diagnoses are secondary.'}</FieldDescription>
                 </Field>
+                <Field draftKey="diagnosis-composer-verification">
+                  <FieldTitle>{locale === 'zh-CN' ? '核实状态' : 'Verification status'}</FieldTitle>
+                  <ToggleGroup aria-label={locale === 'zh-CN' ? '核实状态' : 'Verification status'} className="max-w-full flex-wrap" disabled={disabled}
+                    onValueChange={value => {
+                      const next = diagnosisVerificationStatusSchema.safeParse(value[0])
+                      if (!next.success || next.data === verificationStatus) return
+                      markEdited('diagnosis-composer-verification')
+                      composer.save(previous => previous && { ...previous, verificationStatus: next.data })
+                    }} size="sm" spacing={1} value={[verificationStatus]} variant="outline">
+                    {diagnosisVerificationStatusSchema.options.filter(status => status !== 'unconfirmed' && (status !== 'refuted' || role === 'secondary')).map(status => (
+                      <ToggleGroupItem key={status} value={status}>{diagnosisStatusLabel(locale, status)}</ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                  {role === 'primary' && verificationStatus === 'refuted'
+                    ? <FieldDescription>{locale === 'zh-CN' ? '签署前请另选有效主诊断。' : 'Choose another primary diagnosis before signing.'}</FieldDescription>
+                    : null}
+                </Field>
+                {choices.size > 0 && <Field>
+                  <FieldTitle>{locale === 'zh-CN' ? '依据' : 'Evidence'}</FieldTitle>
+                  <div className="flex flex-wrap gap-1">
+                    {Array.from(choices, ([key, option]) => {
+                      const active = evidence.some(ref => evidenceKey(ref) === key)
+                      return <Button key={key} type="button" size="xs" disabled={disabled}
+                        aria-pressed={active} variant={active ? 'default' : 'outline'} title={option.text}
+                        onClick={() => {
+                          markEdited('diagnosis-composer-evidence')
+                          composer.save(previous => previous && { ...previous, evidence: active
+                            ? evidence.filter(ref => evidenceKey(ref) !== key) : [...evidence, option.ref] })
+                        }}>{active && <CheckIcon aria-hidden="true" />}{option.label}</Button>
+                    })}
+                  </div>
+                </Field>}
                 <Field>
                   <FieldLabel htmlFor="diagnosis-composer-note">{messages.diagnosisNote}</FieldLabel>
                   <Textarea aria-label={messages.diagnosisNote} className="min-h-28" disabled={disabled} id="diagnosis-composer-note"
@@ -709,6 +760,22 @@ export interface MedicationComposerFields {
   instructions?: string | undefined
   quantity: number | null
   routeCode: string
+}
+
+function regimenQuantity(medication: PrescriptionMedication, { doseText, frequencyCode, courseDays }: MedicationComposerFields) {
+  const frequency = medicationFrequencySchema.safeParse(frequencyCode)
+  if (!frequency.success || !courseDays || !medication.unit) return
+  const times = medicationScheduledHours(frequency.data).length
+  if (!times || !medicationRegimenDoseAllowed(medication, doseText, frequencyCode)) return
+  // 单方规格可带计量成分说明，不将浓度、复方或包装总量当作每制剂含量。
+  const strength = /^(\d+(?:\.\d+)?)\s*([a-zA-Zμµ]+)(?:[（(][按以][^()（）]+计[)）])?$/.exec(medication.strength?.trim() ?? '')
+  const dose = resolveInpatientDose({
+    unit: medication.unit, doses: [], maxDoseQuantity: 1000,
+    ...(strength && !['盒', '瓶', '包'].includes(medication.unit) ? { doseBasis: { amount: Number(strength[1]), unit: strength[2]! } } : {}),
+  }, doseText)
+  if (!('quantity' in dose)) return
+  const quantity = dose.quantity * times * courseDays
+  return medicationQuantityAllowed(medication, quantity, courseDays, frequencyCode) ? quantity : undefined
 }
 
 export interface MedicationComposerTarget {
@@ -790,7 +857,16 @@ export function MedicationComposerDialog({
   const doseText = draft?.fields.doseText ?? '', frequencyCode = draft?.fields.frequencyCode ?? '', routeCode = draft?.fields.routeCode ?? '', instructions = draft?.fields.instructions ?? ''
   const courseDays = draft?.fields.courseDays ?? null, quantity = draft?.fields.quantity ?? null
   const changeField = <Field extends keyof MedicationComposerFields>(field: Field, value: MedicationComposerFields[Field]) => {
-    if (!disabled) composer.save(previous => previous === null ? null : { ...previous, fields: { ...previous.fields, [field]: value } })
+    if (disabled) return
+    composer.save(previous => {
+      if (!previous) return null
+      const fields = { ...previous.fields, [field]: value }
+      const quantityEdited = field === 'quantity' || previous.quantityEdited === true
+      if (localMedication && !quantityEdited && (field === 'doseText' || field === 'frequencyCode' || field === 'courseDays')) {
+        fields.quantity = regimenQuantity(localMedication, fields) ?? localMedication.defaultQuantity
+      }
+      return { ...previous, fields, quantityEdited }
+    })
   }
   const setDoseText = (value: string) => changeField('doseText', value)
   const setFrequencyCode = (value: string) => changeField('frequencyCode', value)
@@ -810,6 +886,8 @@ export function MedicationComposerDialog({
         ? previous
         : previous ?? {
             catalogItemId: medicationComposerSelectionId(current.selection), fields: current.fields,
+            quantityEdited: current.selection.kind === 'local' && current.fields.quantity !==
+              (regimenQuantity(current.selection.medication, current.fields) ?? current.selection.medication.defaultQuantity),
             ...(current.selection.kind === 'reference' ? { referenceProduct: current.selection.product } : {}),
           })
     }
@@ -822,13 +900,15 @@ export function MedicationComposerDialog({
     if (selection === undefined || disabled || atCapacity && target === undefined) return
     // 换选药品时剂量/频次/途径/疗程/数量的值域随药品变化，重置为该药品默认值；重复点选同一药品保留已填内容。
     if (selected === undefined || medicationComposerSelectionId(selected) !== medicationComposerSelectionId(selection)) {
-      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection),
-        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}),
-        fields: { doseText: selection.kind === 'local' ? selection.medication.defaultDoseText : '',
-          frequencyCode: selection.kind === 'local' ? selection.medication.defaultFrequencyCode : '',
-          routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
-          courseDays: selection.kind === 'local' ? selection.medication.defaultCourseDays : 3,
-          quantity: selection.kind === 'local' ? selection.medication.defaultQuantity : 1 } }))
+      const medication = selection.kind === 'local' ? selection.medication : undefined
+      const fields = {
+        doseText: medication?.defaultDoseText ?? '', frequencyCode: medication?.defaultFrequencyCode ?? '',
+        routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
+        courseDays: medication?.defaultCourseDays ?? 3, quantity: medication?.defaultQuantity ?? 1,
+      }
+      if (medication) fields.quantity = regimenQuantity(medication, fields) ?? fields.quantity
+      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection), fields,
+        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}) }))
     }
   }
   // 字段值域复用 prescriptionDraftItemSchema 各字段 schema，避免手抄边界与合同漂移；本院药另按目录 allowed 值域收紧。

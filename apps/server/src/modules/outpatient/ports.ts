@@ -1,3 +1,4 @@
+import type { IntakeSuggestion } from './domain/previsit.ts'
 import type {
   DoctorCaseHistoryDetail,
   DoctorCaseHistoryDetailInput,
@@ -17,6 +18,7 @@ import type {
   casePathologyServiceCatalogSchema,
   ClinicalCatalog,
   ClinicalDocumentContent,
+  ClinicalDocumentOriginSnapshot,
   clinicalDocumentAgentFactSchema,
   clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
@@ -38,6 +40,7 @@ import type {
   DirectIntakeInput,
   directIntakeResponseSchema,
   DirectIntakeSource,
+  DoctorCaseDetail,
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -129,6 +132,11 @@ export interface OutpatientCatalogPort {
     kind: 'department' | 'visit-type',
     ids: readonly string[],
   ): Map<string, { item_id: string; name_en: string; name_zh: string }>
+  listActiveOutpatientItemsByKindAndIds(
+    context: RepositoryContext,
+    kind: 'department' | 'laboratory' | 'medication' | 'visit-type',
+    ids: readonly string[],
+  ): Map<string, OutpatientCatalogItemRow>
   listActiveClinicalItems(context: RepositoryContext): Array<{
     code: string
     config_json: string
@@ -211,7 +219,7 @@ export interface OutpatientExternalContextPort {
   markScenarioRunCompleted(context: ActorContext, now: string): boolean
   hasActiveInpatientAdmission(context: RepositoryContext, patientId: string): boolean
   readCasePersonaBinding(
-    context: ActorContext,
+    context: RepositoryContext,
     sourceCaseId: string,
   ): {
     readonly content: PatientPersonaRevisionContent
@@ -230,7 +238,7 @@ export interface OutpatientExternalContextPort {
     readonly virtual_timestamp: string
   }>
   readOutpatientCaseSource(
-    context: ActorContext,
+    context: RepositoryContext,
     caseId: string,
     patientId?: string,
   ): OutpatientCaseSourceBinding | undefined
@@ -297,6 +305,7 @@ export interface OutpatientExternalContextPort {
     record: z.infer<typeof doctorInpatientHistoryRecordSchema>
   }
   listSyntheticCaseReplays(context: ActorContext): SyntheticCaseReplayRecord[]
+  listArchivedDoctorQueueCaseIds?(context: ActorContext): readonly string[]
   findSyntheticCaseInstance(workspaceId: string, caseId: string): SyntheticCaseInstanceRecord | undefined
   hasSyntheticCaseMaterialization(workspaceId: string, caseId: string): boolean
   markSyntheticCaseStarted(input: {
@@ -334,6 +343,7 @@ export interface OutpatientInvestigationCatalogOfferings {
 }
 
 export interface OutpatientConsultationDialoguePort {
+  cancelAttempt?(attemptId: string): void
   ask(input: {
     context: ActorContext
     encounterId: string
@@ -378,6 +388,7 @@ export interface OutpatientLegacyDraftOwnershipGuard {
 export interface OutpatientSubjectSummary {
   readonly caseId: string
   readonly encounterId: string
+  readonly encounterStatus?: string | undefined
   readonly patientId: string
   readonly status: string
 }
@@ -410,6 +421,7 @@ export interface OutpatientChangesetSignBaseline {
   readonly patientId: string
   readonly encounterVersion: string
   readonly hasSignedClinicalNote: boolean
+  readonly latestSignedContent?: ClinicalDocumentContent
   readonly latestSignedCompositionId?: string | undefined
   readonly latestSignedCompositionVersion?: string | undefined
   readonly hasConfirmedPrimaryDiagnosis: boolean
@@ -430,6 +442,7 @@ export interface OutpatientChangesetExecutorPort {
     caseId: string,
   ): OutpatientChangesetSignBaseline
   executeClinicalNoteGroup(input: {
+    readonly originSnapshot: ClinicalDocumentOriginSnapshot
     readonly context: ActorContext
     readonly caseId: string
     readonly payload: Record<string, unknown>
@@ -450,25 +463,42 @@ export interface OutpatientChangesetExecutorPort {
 
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
-export interface PrevisitItems {
-  list(actor: ActorContext): { practitionerRoleId: string; kind: 'previsit-red-flag'; target: { reference: string; revision: number } }[]
-  canAct(actor: ActorContext, item: { practitionerRoleId: string }): boolean
-}
-
 export interface PrevisitIntakePort {
   read(session: PatientChannelSession): IntakeView
-  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput): IntakeView
+  suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined>
+  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion): IntakeView
+}
+
+export interface OutpatientClinicalEventPayload {
+  readonly kind: 'encounter-start' | 'consultation-answer' | 'diagnosis-revised'
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly encounterId: string
+}
+
+export interface OutpatientCasePendingSummary {
+  readonly signedDocumentCount: number
+  readonly hasPendingDocumentDraft: boolean
+  readonly hasPendingDiagnosisDraft: boolean
+  readonly hasPendingMedicationDraft: boolean
 }
 
 export interface OutpatientPort {
-  previsitItems?: PrevisitItems | undefined
+  simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void | (() => Promise<void>)
+  onClinicalEvent?(listener: (event: OutpatientClinicalEventPayload) => void): () => void
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
+  readCasePendingSummary?(context: ActorContext, caseId: string): OutpatientCasePendingSummary
   resolveOutpatientSubjectSummary?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): OutpatientSubjectSummary | undefined
+  resolveResponsibleDoctorRoleId?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
+  readSameVisitNoteBaseline?(context: ActorContext, caseId: string): { auxiliaryExamination: string; assessment: string; disposition: string; pendingDraft: boolean } | undefined
   readUncommittedLegacyDrafts?(
     context: ActorContext,
     caseId: string,
@@ -561,6 +591,7 @@ export interface OutpatientPort {
   applyMaterializeSyntheticOutpatientVisit(
     transaction: CommandTransaction,
     input: {
+      faceToFace?: boolean
       brief: PatientPersonaRevision
       context: ActorContext
       departmentId: string
@@ -629,6 +660,9 @@ export interface OutpatientPort {
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
   previsitSummary(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary
+  readAdviceContext(context: ActorContext, caseId: string): Pick<DoctorCaseDetail,
+    'patient' | 'triage' | 'laboratoryRequests' | 'examinationRequests' | 'imagingRequests' | 'pathologyRequests'
+  > & { signed: ClinicalDocumentContent | undefined; chiefComplaint: string }
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {
@@ -665,6 +699,9 @@ export interface OutpatientPort {
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }>
   priorConsultationAttempt(context: ActorContext, operation: 'ask' | 'retry', key: string): ConsultationReplyAttempt | undefined
   humanRoleplay(context: ActorContext, caseId: string): boolean
+  assistantConsultationTarget(context: ActorContext, encounterId: string): {
+    caseId: string; expectedConsultationVersion: number; expectedVersions: Record<string, string>
+  } | undefined
   authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string
   casePersonaBinding(
     context: ActorContext,
@@ -779,7 +816,7 @@ export interface OutpatientPort {
     encounterId: string
     expectedVersions: Record<string, string>
     idempotencyKey: string
-  }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>
+  }): Promise<CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>>
   saveFirstVisitDraft(input: {
     context: ActorContext
     draft: { assessment: string; expectedDraftVersion: number; historyOfPresentIllness: string }
@@ -921,8 +958,10 @@ export interface PatientPersonaResponderPort {
 }
 
 export interface OutpatientSimulationPort {
+  ownsHumanRegistration?(actor: ActorContext, registrationId: string): boolean
+  listArchivedDoctorQueueCaseIds?(actor: ActorContext): readonly string[]
   readCasePersonaBinding(
-    context: ActorContext,
+    context: RepositoryContext,
     sourceCaseId: string,
   ): {
     readonly content: PatientPersonaRevisionContent
@@ -930,7 +969,7 @@ export interface OutpatientSimulationPort {
     readonly syntheticCaseId: string
   } | undefined
   resolveMaterializedCaseSource(
-    context: ActorContext,
+    context: RepositoryContext,
     input: {
       readonly outpatientCaseId: string
       readonly encounterId: string
@@ -1106,6 +1145,16 @@ export const OUTPATIENT_CONSULTATION_DIALOGUE_PORT = createPortToken<OutpatientC
   },
 )
 
+// ── Frozen Previsit Clinical Context Port (re-exported from clinical-evidence to keep module DAG acyclic) ─
+
+export {
+  PREVISIT_CLINICAL_CONTEXT_PORT,
+  type PrevisitClinicalContextPort,
+  type PrevisitClinicalContextSnapshot,
+  type PrevisitMatchedPackContext,
+  type PrevisitPackQuestionHint,
+} from '../clinical-evidence/ports.ts'
+
 export interface OutpatientMedicationConclusionEvaluation {
   readonly recorded: boolean
   readonly hasPendingDraft: boolean
@@ -1147,7 +1196,7 @@ export interface OutpatientReportClosureEvaluation {
  * - 预留扩展点（`OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT`），用于注入“在途且已建检查结果闭环任务”。
  */
 export interface OutpatientReportClosurePort {
-  evaluate(context: ActorContext, caseId: string): OutpatientReportClosureEvaluation
+  evaluate(context: ActorContext, caseId: string, signing?: boolean): OutpatientReportClosureEvaluation
 }
 
 export interface OutpatientReportClosureExtensionPort {

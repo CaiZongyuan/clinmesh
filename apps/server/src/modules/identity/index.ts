@@ -34,6 +34,7 @@ export {
   type CareTeamServiceOptions,
 } from './application/care-team-service.ts'
 export {
+  LIVE_SYSTEM_PRINCIPALS,
   OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,

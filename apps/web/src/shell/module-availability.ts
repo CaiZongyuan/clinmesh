@@ -1,5 +1,11 @@
 import type { RoleCode, SessionContext } from '@clinmesh/contracts/his'
-import { contractModuleIdSchema, type ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import {
+  contractModuleIdSchema,
+  isDemoProfileCapabilityDisabled,
+  resolveDemoProfile,
+  type ContractModuleId,
+  type DemoProfileId,
+} from '@clinmesh/contracts/runtime-assembly'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useSyncExternalStore } from 'react'
@@ -174,6 +180,26 @@ export function useActiveEnabledModules(
   return session?.enabledModules ?? cachedEnabledModules
 }
 
+export function useActiveDemoProfile(
+  session?: Pick<SessionContext, 'demoProfile'> | null,
+): DemoProfileId {
+  const queryClient = useQueryClient()
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryKey[0] === sessionQueryKey[0]) {
+        onStoreChange()
+      }
+    }),
+    [queryClient],
+  )
+  const getSnapshot = useCallback(
+    () => queryClient.getQueryData<SessionContext>(sessionQueryKey)?.demoProfile,
+    [queryClient],
+  )
+  const cachedDemoProfile = useSyncExternalStore(subscribe, getSnapshot, () => undefined)
+  return resolveDemoProfile(session?.demoProfile ?? cachedDemoProfile)
+}
+
 export function useModuleEnabled(
   moduleId: ContractModuleId,
   session?: Pick<SessionContext, 'enabledModules'> | null,
@@ -250,13 +276,19 @@ export function isPathEnabled(
   rawPath: string,
   enabledModules: readonly ContractModuleId[] | undefined,
   runtimeDisabled?: readonly ContractModuleId[],
+  demoProfile?: DemoProfileId,
 ): boolean {
   const path = rawPath.split('?', 1)[0] ?? rawPath
   if (path === '/chat' || path.startsWith('/chat/')) return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (path === '/agents' || path.startsWith('/agents/')) return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
   if (path === '/research' || path.startsWith('/research/')) return isSpaceEnabled('research', enabledModules, runtimeDisabled)
   if (path === '/care-operations' || path.startsWith('/care-operations/')) {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')) return false
     return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
+  }
+  if (path === '/inpatient' || path.startsWith('/inpatient/')) {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')) return false
+    return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
   }
   return isSettingsSearchItemEnabled({ path }, enabledModules, runtimeDisabled)
 }
@@ -265,13 +297,17 @@ export function isRoleEnabled(
   roleCode: RoleCode,
   enabledModules: readonly ContractModuleId[] | undefined,
   runtimeDisabled?: readonly ContractModuleId[],
+  demoProfile?: DemoProfileId,
 ): boolean {
   switch (roleCode) {
     case 'administrator':
       return true
     case 'registrar':
       return isModuleEnabled(enabledModules, 'outpatient', runtimeDisabled)
-        || isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
+        || (
+          !isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')
+          && isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
+        )
     case 'outpatient-doctor':
       return isModuleEnabled(enabledModules, 'outpatient', runtimeDisabled)
         || isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
@@ -284,11 +320,14 @@ export function isRoleEnabled(
     case 'inpatient-doctor':
     case 'ward-nurse':
     case 'medical-records':
+      if (isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')) return false
       return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
     case 'medical-insurance':
+      if (isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')) return false
       return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
         && isModuleEnabled(enabledModules, 'drg-cn', runtimeDisabled)
     case 'followup-nurse':
+      if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-nurse')) return false
       return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
   }
 }
@@ -297,6 +336,7 @@ export function isAppSectionEnabled(
   section: AppSection,
   enabledModules: readonly ContractModuleId[] | undefined,
   runtimeDisabled?: readonly ContractModuleId[],
+  demoProfile?: DemoProfileId,
 ): boolean {
   if (section === 'chatSpace' || section === 'agentsSpace' || section === 'researchSpace') {
     return isPlatformSpaceSectionEnabled(section, enabledModules, runtimeDisabled)
@@ -317,7 +357,12 @@ export function isAppSectionEnabled(
     return isSettingsSectionEnabled(section, enabledModules, runtimeDisabled)
   }
   if (section === 'careOperations') {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')) return false
     return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
+  }
+  if (section === 'inpatient') {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')) return false
+    return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
   }
   return true
 }

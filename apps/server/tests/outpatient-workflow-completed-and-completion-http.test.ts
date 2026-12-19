@@ -1,10 +1,10 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   apiErrorSchema,
   sendConsultationMessageResponseSchema,
   billingQueueSchema,
@@ -1217,22 +1217,8 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
     if (correctedRequest?.report === undefined) {
       throw new Error('Corrected laboratory report was not available for acknowledgement')
     }
-    const acknowledgementResponse = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${correctedRequest.id}/reports/${correctedRequest.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${correctedRequest.report.diagnosticReportId}`]: correctedRequest.report.diagnosticReportVersion,
-          },
-          input: { expectedRequestVersion: correctedRequest.version },
-        }),
-        headers: commandHeaders(candidate.doctorCookie),
-        method: 'POST',
-      },
-    )
-    const acknowledgement = acknowledgeLaboratoryReportResponseSchema.parse(
-      await acknowledgementResponse.json(),
-    ).data
+    await openReport(runtime, candidate.doctorCookie, candidate.started.encounterId, correctedRequest.report)
+    await resolveReportDraft(runtime, candidate.doctorCookie, candidate.started.caseId, 'discard')
 
     setVirtualTime('2026-08-24T13:00:00+08:00')
     const completionResponse = await runtime.app.request(
@@ -1249,8 +1235,14 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       },
     )
     expect(completionResponse.status).toBe(200)
-    encounterCompletionResponseSchema.parse(await completionResponse.json())
+    const receipt = encounterCompletionResponseSchema.parse(await completionResponse.json())
+    const review = receipt.effects.find(effect => effect.reference.startsWith('ReportAcknowledgement/'))!
+    expect(review).toBeDefined()
 
+    // 生成失败后取消的申请仍保留执行错误，但归档详情不接收该字段。
+    runtime.database.driver.prepare(
+      'UPDATE laboratory_request SET generation_error_code = ?, generation_error_message = ? WHERE request_id = ?',
+    ).run('INVESTIGATION_UNSUPPORTED', '合成检验无法生成报告', requestToCancel.id)
     const libraryDetailResponse = await runtime.app.request(
       `/api/his/v1/doctor/completed-cases/${candidate.started.caseId}`,
       { headers: { cookie: candidate.doctorCookie } },
@@ -1274,7 +1266,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         revisionNumber: 1,
       }],
       report: {
-        acknowledgement: { id: acknowledgement.acknowledgementId },
+        acknowledgement: { id: review.reference.split('/')[1] },
         diagnosticReportId: correction.diagnosticReportId,
         revisionNumber: 2,
         revisionOfDiagnosticReportId: originalRequest.report.diagnosticReportId,
@@ -1321,14 +1313,14 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         reference: `DiagnosticReport/${correction.diagnosticReportId}`,
       }),
       expect.objectContaining({
-        kind: 'laboratory-report-acknowledged',
-        occurredAt: '2026-08-24T12:00:00+08:00',
-        reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-      }),
-      expect.objectContaining({
         kind: 'encounter-completed',
         occurredAt: '2026-08-24T13:00:00+08:00',
         reference: `Encounter/${candidate.started.encounterId}`,
+      }),
+      expect.objectContaining({
+        kind: 'laboratory-report-acknowledged',
+        occurredAt: '2026-08-24T13:00:00+08:00',
+        reference: review.reference,
       }),
     ])
   })
@@ -1380,7 +1372,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         {
           code: 'required-reports-acknowledged',
           status: 'complete',
-          statusText: '必要报告已全部确认已阅',
+          statusText: '必要报告已全部查看',
           target: 'laboratory',
         },
         {
@@ -1604,6 +1596,10 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         kind: 'updated',
         reference: `Encounter/${started.encounterId}`,
         versionId: expect.stringMatching(/^\d+$/),
+      }, {
+        kind: 'created',
+        reference: expect.stringMatching(/^ReportAcknowledgement\//),
+        versionId: '1',
       }],
     })
     const replay = await complete()
@@ -1635,9 +1631,23 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       { headers: { cookie: doctorCookie } },
     )).json())
     const { qualityControl: _activeQuality, ...clinicalBefore } = caseBefore
+    const { requiresReportUpdate, ...documentBefore } = clinicalBefore.clinicalDocument!
+    expect(requiresReportUpdate).toBe(true)
+    expect(caseAfter.clinicalDocument?.requiresReportUpdate).toBeUndefined()
     expect(caseAfter.qualityControl).toBeUndefined()
     expect(caseAfter).toEqual({
       ...clinicalBefore,
+      clinicalDocument: documentBefore,
+      laboratoryRequests: {
+        ...clinicalBefore.laboratoryRequests,
+        requests: clinicalBefore.laboratoryRequests!.requests.map(request => ({
+          ...request, version: request.version + 1, status: 'acknowledged',
+          report: { ...request.report, acknowledgement: {
+            id: completed.effects.find(effect => effect.kind === 'created')!.reference.split('/')[1],
+            acknowledgedAt: completed.data.completedAt, acknowledgedBy: 'practitioner-outpatient-doctor',
+          } },
+        })),
+      },
       careTeamAccess: {
         canClaim: false,
         canWrite: false,

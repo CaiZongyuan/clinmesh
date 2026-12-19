@@ -9,14 +9,23 @@ import { getDoctorCaseHistory, getDoctorCaseHistoryDetail } from '../../shell/ap
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 
 const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
 
-function DocumentEntry({ caseId, scope, zh }: { caseId: string; scope: string; zh: boolean }) {
+export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
   const [open, setOpen] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<FocusRestoreSnapshot | undefined>(undefined)
   return <>
-    <Button variant="outline" size="sm" className="shrink-0 self-end" onClick={() => setOpen(true)}>{zh ? '外院资料' : 'External documents'}</Button>
-    {open && <Documents caseId={caseId} scope={scope} close={() => setOpen(false)} />}
+    {count > 0 && <Button
+      variant="outline"
+      size="sm"
+      aria-label={zh ? '外院资料' : 'External documents'}
+      onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+      onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+      onClick={() => setOpen(true)}
+    >{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>}
+    {open && <Documents {...{ caseId, scope, zh, patientId, canWrite, restoreTarget }} close={() => { setOpen(false); setRestoreTarget(undefined) }} />}
   </>
 }
 
@@ -40,7 +49,7 @@ function OutpatientHistorySummary({ record, locale }: { record: DoctorCompletedC
   return <div className="flex min-w-0 flex-col gap-3 text-sm">
     <p>{messages.completedAt}：{formatClinicalDateTime(record.completedAt, locale)}</p>
     {record.diagnosis === undefined ? null : <section>
-      <h5 className="font-medium">{locale === 'zh-CN' ? '门诊确诊' : 'Confirmed outpatient diagnoses'}</h5>
+      <h5 className="font-medium">{locale === 'zh-CN' ? '门诊已确认诊断' : 'Confirmed outpatient diagnoses'}</h5>
       <ul>{record.diagnosis.entries.map(item => <li key={item.conditionId}>{item.display}（{item.code}）{item.note ? ` · ${item.note}` : ''}</li>)}</ul>
     </section>}
     {record.clinicalDocuments.map(document => {
@@ -82,7 +91,7 @@ export function DoctorHistoryPanel({ caseId, scope, locale }: { caseId: string; 
     queryFn: ({ signal }) => getDoctorCaseHistory(caseId, page, signal) })
   const detail = useQuery({ queryKey: ['doctor-patient-history-detail', scope, caseId, selected], enabled: open && selected !== undefined,
     queryFn: ({ signal }) => getDoctorCaseHistoryDetail(caseId, selected!, signal) })
-  return <><DocumentEntry key={`${scope}:${caseId}`} scope={scope} caseId={caseId} zh={zh} />
+  return <>
   <details className="shrink-0 border-b px-4 py-2 text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">{zh ? '本院既往诊疗（门诊与已出院住院）' : 'Previous care at this hospital (outpatient and discharged inpatient)'}</summary>
     {open ? <div className="mt-3 flex max-h-96 min-w-0 flex-col gap-3 overflow-auto">

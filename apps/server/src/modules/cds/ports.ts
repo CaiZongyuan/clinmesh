@@ -1,8 +1,19 @@
+import type { ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
+import type {
+  DismissClinicalChangesetInput,
+  DismissClinicalChangesetResponse,
+  ProposeClinicalChangesetInput,
+  ProposeClinicalChangesetResponse,
+  ReadClinicalChangesetQuery,
+  ReadClinicalChangesetResponse,
+} from '@clinmesh/contracts/clinical-proposal'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type {
+  ChestPainAssessment,
   ClinicalPromptBundle,
   ClinicalPromptCard,
   clinicalPromptDismissReplayBodySchema,
@@ -105,11 +116,33 @@ export class ClinicalPromptCardError extends Error {
   }
 }
 
+interface AdviceCommand<T> {
+  context: ActorContext
+  body: T
+  idempotencyKey: string
+}
+
+export interface AdviceProposalPort {
+  readChangeset(context: ActorContext, query: ReadClinicalChangesetQuery): ReadClinicalChangesetResponse
+  dismiss(command: AdviceCommand<DismissClinicalChangesetInput>): DismissClinicalChangesetResponse
+  propose(command: AdviceCommand<ProposeClinicalChangesetInput>): ProposeClinicalChangesetResponse
+}
+
+export interface AdviceHost {
+  proposal: AdviceProposalPort
+  diagnoses(context: ActorContext): ClinicalCatalog['diagnoses']
+  readContext(context: ActorContext, caseId: string): Pick<DoctorCaseDetail,
+    'patient' | 'triage' | 'laboratoryRequests' | 'examinationRequests' | 'imagingRequests' | 'pathologyRequests'
+  > & { signed: ClinicalDocumentContent | undefined; chiefComplaint: string }
+}
+
 export interface ClinicalPromptCardReadPort {
+  adviceFacts?(context: ActorContext, caseId: string): VisitFacts | undefined
   findOutpatientCaseByEncounter(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -518,6 +551,7 @@ export interface CdsDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings?: boolean,
   ): CdsActiveRuntimeSummary
   resolvePatientEncounterMap(
     context: ActorContext,
@@ -754,6 +788,11 @@ export interface CdsPort {
     pendingIndications?: ClinicalQualityPendingIndication[]
     receipt?: ClinicalQualityReceipt
   }
+  attachAdviceHost?(host: AdviceHost): void
+  readAdviceHistory(context: ActorContext, caseId: string): {
+    adviceHistory: NonNullable<ClinicalPromptBundle['adviceHistory']>
+    adviceRuns: NonNullable<ClinicalPromptBundle['adviceRun']>[]
+  }
   readOutpatientClinicalPrompts(
     context: ActorContext,
     caseId: string,
@@ -872,6 +911,7 @@ export interface CdsOutpatientPeerPort extends CdsOutpatientDataPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

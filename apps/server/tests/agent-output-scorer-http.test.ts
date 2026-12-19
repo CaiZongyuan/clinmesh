@@ -66,11 +66,15 @@ describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', 
       }, randomUUID(), {}),
     )).data.patient
     const catalog = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const registered = (await parsePciResponse(
       registrationResponseSchema,
       await fixture.request('registrar', '/api/his/v1/registrations/actions/register', {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: generalDepartment!.id,
+        locationId: generalLocation!.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,

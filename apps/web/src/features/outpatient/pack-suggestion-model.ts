@@ -47,8 +47,8 @@ type OrderableSuggestion = {
 function orderable(item: OrderableSuggestion): Pick<PackSuggestionRow, 'blockedReasonZh' | 'value'> {
   if (item.catalogItemKind === 'laboratory' && item.catalogItemId) {
     if (!item.reviewedService) return { blockedReasonZh: '医院目录中没有可开立的对应项目' }
-    const allowed = item.allowedIndicationCodes ?? []
-    const indicationCode = allowed.length === 0 || allowed.includes('clinical-evaluation') ? 'clinical-evaluation' : allowed[0]!
+    const indicationCode = item.allowedIndicationCodes?.[0]
+    if (!indicationCode) return { blockedReasonZh: '目录未提供可用指征' }
     return { value: { catalogItemId: item.catalogItemId, indicationCode, kind: 'laboratory', reviewedService: item.reviewedService, source: 'manual' } }
   }
   return { blockedReasonZh: item.catalogUnavailableReasonZh ?? (item.catalogItemKind === 'examination' ? examinationReasonZh : '医院目录中没有对应项目') }

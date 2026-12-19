@@ -1,5 +1,6 @@
 import { PRACTITIONER_ROLE_HEADER, workspaceCursorPosition, workspaceEventFrameSchema, type SessionContext } from '@clinmesh/contracts/his'
 import type { QueryClient } from '@tanstack/react-query'
+import { invalidateReportedFactQueries } from '../cds/index.ts'
 import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
 
 export function completedDownstreamKey(userId: string, actor: SessionContext['actor'], caseId: string) {
@@ -37,6 +38,9 @@ export function subscribeDoctorEvents(
     void client.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: ['encounter-completion', ...scope] })
     void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
+    const pageScope = JSON.stringify([userId, actor.workspaceId, actor.epoch, actor.actorId, role, caseId])
+    void client.invalidateQueries({ queryKey: ['external-documents', pageScope, caseId] })
+    void invalidateReportedFactQueries(client, pageScope, { kind: 'outpatient', caseId })
   }
 
   async function connect() {

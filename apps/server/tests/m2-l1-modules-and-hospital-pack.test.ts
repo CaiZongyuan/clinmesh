@@ -128,6 +128,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(baseline.hospital.name).toBe('ClinMesh 临床仿真医院')
     expect(baseline.catalog.departments.map(d => d.id)).toEqual([
       'department-general-medicine',
+      'department-cardiology',
       'department-laboratory',
     ])
     expect(baseline.catalog.medications.find(m => m.id === 'medication-acetaminophen')?.priceFen).toBe(120)
@@ -158,6 +159,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'outpatient',
       'pharmacy',
       'inpatient',
+      'previsit',
       'case-simulation',
       'clinical-proposal',
       'longitudinal-care',
@@ -602,6 +604,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'outpatient',
       'pharmacy',
       'inpatient',
+      'previsit',
       'case-simulation',
       'clinical-proposal',
       'longitudinal-care',
@@ -610,7 +613,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'imaging-viewer',
       'voice',
     ])
-    expect(initial.availableModules).toHaveLength(22)
+    expect(initial.availableModules).toHaveLength(23)
 
     // 2. Toggle-off blocked with dependentChains when trying to disable `billing` while `inpatient`/`outpatient` remain enabled
     const blockedToggleResp = await runtime.app.request('/api/assembly/v1/profile', {

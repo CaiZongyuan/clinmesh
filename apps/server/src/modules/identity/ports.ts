@@ -12,7 +12,7 @@ import type {
   TransferCareTeamInput,
   TransferCareTeamResponse,
 } from '@clinmesh/contracts/care-team'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import type { ContractModuleId, DemoProfileId } from '@clinmesh/contracts/runtime-assembly'
 import type {
   CreateStaffAccountInput,
   CreateStaffAccountResponse,
@@ -43,6 +43,7 @@ import type { z } from 'zod'
 import {
   createPortToken,
   type ActorContext,
+  type CommandResponse,
   type SyncTransactionResult,
   type AutoProposalVerifierPort,
   type DelegatedSessionVerifierPort,
@@ -268,6 +269,8 @@ export interface IdentityPort {
     headers: Headers,
     options?: ResolveSessionContextOptions,
   ): Promise<{ readonly authSessionId: string; readonly session: ResolvedSessionContext }>
+  consultationGrant?(context: ActorContext, encounterId: string): string | null | undefined
+  changeConsultationGrant?(context: ActorContext, encounterId: string, enabled: boolean, idempotencyKey: string): void
   hasStoredAssistantBinding?(input: StoredAssistantIdentityBinding): boolean
   verifyDelegatedSession?(input: {
     readonly actorId: string
@@ -278,6 +281,7 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  setDemoProfile?(demoProfile: DemoProfileId): void
   responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null): ActorContext | undefined
   activeStaffRoles(workspaceId: string, actorId: string): readonly {
     practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string
@@ -337,10 +341,11 @@ export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: Act
   canIssue: boolean
   visitDate?: string
   revisit?: boolean
+  canReplaceOwn?: boolean
 } | undefined
 
 export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
-export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string }
+export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string; revisit?: boolean; canReplaceOwn?: boolean }
 export type ChannelPatient = Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>
 export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'consented'; basis: string }
@@ -354,11 +359,14 @@ export type FollowupChannelOperation =
   | 'longitudinal.followup.withdraw-plan'
 
 export interface PatientChannelPort {
+  issue(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string): CommandResponse<{ sessionId: string; expiresAt: string }> & { entryToken?: string; entryPath?: string }
   withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   revokeRoleplay(target: PatientChannelTarget): void
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withFollowup<T>(cookie: string, operation: FollowupChannelOperation, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
+  withSimulatedPrevisit(actor: ActorContext, binding: PatientChannelBinding,
+    execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void, resumeSessionId?: string): void
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
   activeEntrySessionId(target: PatientChannelBinding): string | undefined

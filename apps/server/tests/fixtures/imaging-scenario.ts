@@ -174,6 +174,7 @@ export async function createImagingRuntime(bundles: unknown[], options: {
   catalog?: boolean
   performanceObserver?: SqlitePerformanceObserver
   persona?: boolean
+  ambientDraft?: (payload: unknown) => unknown
   targetedGeneration?: boolean
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-imaging-'))
@@ -185,8 +186,12 @@ export async function createImagingRuntime(bundles: unknown[], options: {
   // 患者 Persona 与患者对话共用一个记录请求的模型替身。
   const modelRequests: JsonChatCompletionInput[] = []
   const briefProvider: JsonChatCompletionsProvider = {
+    ...(options.ambientDraft && { supportsUsageAccounting: true }),
     completeJson: async (input) => {
       modelRequests.push(input)
+      if (options.ambientDraft && input.schemaName === 'background_draft') {
+        return { model: input.model, content: JSON.stringify(options.ambientDraft(input.userPayload)) }
+      }
       return {
         content: JSON.stringify(input.schemaName === 'patient_dialogue_reply' ? { reply: '好的，医生。' } : persona),
         model: 'fake-brief-model',
@@ -298,7 +303,7 @@ export async function prepareImaging(runtime: Runtime, cookie: string, caseIds?:
 }
 
 /** 生成 Persona 并由挂号员开始门诊就诊；运行时需以 `persona: true` 创建。 */
-export async function startOutpatientVisit(runtime: Runtime, administrator: string, caseId: string) {
+export async function startOutpatientVisit(runtime: Runtime, administrator: string, caseId: string, visitTypeId?: string) {
   await runtime.patientPersona.enqueue({
     caseId,
     context: adminContext,
@@ -314,15 +319,19 @@ export async function startOutpatientVisit(runtime: Runtime, administrator: stri
     '/api/his/v1/catalogs/registration',
     { headers: { cookie: registrar } },
   )).json())
+  const generalDepartment = registration.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = registration.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment, 'Expected department-general-medicine in registration catalog').toBeDefined()
+  expect(generalLocation, 'Expected location-outpatient in registration catalog').toBeDefined()
   const start = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(caseId)}/actions/start-outpatient-visit`,
     mutation(registrar, {
       activeBriefRevision: readyCase.activeBriefRevision,
-      departmentId: registration.departments[0]!.id,
+      departmentId: generalDepartment!.id,
       expectedCaseRevision: readyCase.revision,
-      locationId: registration.locations[0]!.id,
+      locationId: generalLocation!.id,
       visitDate: registration.virtualDate,
-      visitTypeId: registration.visitTypes[0]!.id,
+      visitTypeId: visitTypeId ?? registration.visitTypes[0]!.id,
     }),
   )
   expect(start.status).toBe(200)
@@ -330,8 +339,8 @@ export async function startOutpatientVisit(runtime: Runtime, administrator: stri
 }
 
 /** 从开始就诊走到医生接诊：分诊、医生开始首诊。返回医生会话与本院就诊标识。 */
-export async function startConsultation(runtime: Runtime, administrator: string, caseId: string, options: { pulseBpm?: number } = {}) {
-  const visit = await startOutpatientVisit(runtime, administrator, caseId)
+export async function startConsultation(runtime: Runtime, administrator: string, caseId: string, options: { pulseBpm?: number; visitTypeId?: string | undefined } = {}) {
+  const visit = await startOutpatientVisit(runtime, administrator, caseId, options.visitTypeId)
   const triageNurse = await signIn(runtime, 'triage@demo.clinmesh.local')
   const triageResponse = await runtime.app.request(
     `/api/his/v1/encounters/${visit.encounterId}/actions/record-triage`,

@@ -1,3 +1,4 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { actorKindSchema } from '@clinmesh/contracts/his'
 import { inpatientAngiographyReportSchema } from '@clinmesh/contracts/inpatient-angiography'
 import { inpatientDiagnosisSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -224,7 +225,7 @@ export class InpatientSurgeryRequestReasonService {
       const result = await options.provider.completeJson({
         model,
         schemaName: 'inpatient_drg_recommendation',
-        jsonSchema: z.toJSONSchema(inpatientSurgeryRequestReasonGenerationSchema) as Record<string, unknown>,
+        jsonSchema: strictOutputSchema(inpatientSurgeryRequestReasonGenerationSchema) as Record<string, unknown>,
         systemPrompt: '根据本次住院已确认 diagnosis 与最近一份正式冠脉造影 report 起草一段手术申请理由，reason 不超过2000字。只引用提供的诊断与报告事实，不推测报告未写的狭窄、适应证或患者信息，不改变诊断或治疗方向，不声明手术已完成。文字交由医生核对修改后提交；不要输出上下文、标识符或费用建议。',
         userPayload: { kind: input.kind, diagnosis: input.diagnosis, report: input.report },
         usageContext: {

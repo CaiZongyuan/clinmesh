@@ -1,7 +1,6 @@
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeImagingReportResponseSchema,
   caseImagingServiceCatalogSchema,
   correctImagingReportResponseSchema,
   imagingReportSchema,
@@ -749,8 +748,10 @@ export class ImagingRequestService {
           'The formal imaging request is not in progress',
         )
       }
-      const now = this.#host.virtualTime(input.context)
       const service = imagingServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, service.name, service.modality === 'CT' ? 60 : 30,
+      ) ?? this.#host.virtualTime(input.context)
       // 本院检查使用新生成的标识，不复用来源 UID；检查记录与报告在同一事务中创建。
       const studyId = uuidv7()
       const studyInstanceUid = `2.25.${BigInt(`0x${uuidv7().replaceAll('-', '')}`).toString()}`
@@ -894,6 +895,7 @@ export class ImagingRequestService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
   }) {
@@ -919,76 +921,11 @@ export class ImagingRequestService {
           }
         },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#host.virtualTime(input.context),
       },
     )
-  }
-
-  acknowledge(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-    /** 本次检查的影像当前是否可读；只约束新的确认，已有确认按原回执返回。 */
-    studyAvailable: boolean
-  }) {
-    return this.#commands.execute({
-      authorize: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
-        if (request !== undefined) {
-          this.#requests.assertCanAcknowledge(
-            imagingRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        }
-      },
-      beforeReplay: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#requiredRequest(input.context, input.requestId)
-        this.#requests.assertCanReplayAcknowledgement(
-          imagingRequestPolicy,
-          input.context,
-          request,
-          input.diagnosticReportId,
-        )
-      },
-      context: input.context,
-      dataSchema: acknowledgeImagingReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
-      },
-      operation: 'imaging-report.acknowledge',
-    }, (transaction) => {
-      const acknowledgement = this.applyAcknowledgement(transaction, input)
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */

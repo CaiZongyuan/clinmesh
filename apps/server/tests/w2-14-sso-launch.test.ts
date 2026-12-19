@@ -285,7 +285,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedDeterministicState(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'],
+      applied: [targetMigration, '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     const upgradedHash = canonicalStateHash(legacyDb)
@@ -1829,13 +1829,17 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(createdEncounterId).toBeTruthy()
 
     // Verify zero-registration-fee direct-intake record persisted in DB and accessible via issued session cookie
-    const regRow = z.object({ intake_source: z.string(), status: z.string() }).parse(
+    const regRow = z.object({ department_id: z.string(), intake_source: z.string(), status: z.string() }).parse(
       runtime.database.driver.prepare(`
-        SELECT intake_source, status FROM registration
-        WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND case_id = ?
+        SELECT c.department_id, r.intake_source, r.status
+        FROM registration r
+        JOIN outpatient_case c
+          ON c.workspace_id = r.workspace_id AND c.epoch = r.epoch AND c.case_id = r.case_id
+        WHERE r.workspace_id = 'workspace-demo' AND r.epoch = 'epoch-1' AND r.case_id = ?
       `).get(createdCaseId),
     )
     expect(regRow.intake_source).toBe('direct-intake')
+    expect(regRow.department_id).toBe('department-general-medicine')
 
     const doctorCookie = extractCookiePair(opRes.headers.get('set-cookie'))
     const caseDetailRes = await runtime.app.request(`/api/his/v1/doctor/cases/${createdCaseId}`, {
@@ -1904,6 +1908,122 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     const mismatchEncErr = apiErrorSchema.parse(await mismatchEncResp.json())
     expect(mismatchEncErr.error.code).toBe('WORKFLOW_CONFLICT')
     expect(mismatchEncErr.error.message).not.toContain(patientForOutpatient)
+
+    // 5. Department-scoped outpatient doctor without departmentId claim resolves to their PractitionerRole department
+    const cardioSuffix = randomUUID().slice(0, 8)
+    const cardioDoctorUserId = `user-cardio-sso-${cardioSuffix}`
+    const cardioPractitionerId = `practitioner-cardio-sso-${cardioSuffix}`
+    const cardioRoleId = `role-cardio-sso-${cardioSuffix}`
+    const cardioActorId = `actor-cardio-sso-${cardioSuffix}`
+    const cardioMembershipId = `membership-cardio-sso-${cardioSuffix}`
+    const nowIso = new Date(nowMs).toISOString()
+    runtime.database.driver.prepare(`
+      INSERT INTO user (id, name, email, email_verified, image, created_at, updated_at)
+      VALUES (?, ?, ?, 1, NULL, ?, ?)
+    `).run(cardioDoctorUserId, '心内科门诊医生', `cardio-sso-${randomUUID()}@demo.clinmesh.local`, nowMs, nowMs)
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_membership (
+        membership_id, workspace_id, user_id, actor_id, status, created_at
+      ) VALUES (?, 'workspace-demo', ?, ?, 'active', ?)
+    `).run(cardioMembershipId, cardioDoctorUserId, cardioActorId, nowIso)
+    runtime.database.driver.prepare(`
+      INSERT INTO practitioner_role_binding (
+        workspace_id, practitioner_role_id, practitioner_id, role_code,
+        organization_id, location_id, active
+      ) VALUES ('workspace-demo', ?, ?, 'outpatient-doctor', 'department-cardiology', 'location-outpatient-cardiology-302', 1)
+    `).run(cardioRoleId, cardioPractitionerId)
+    runtime.database.driver.prepare(`
+      INSERT INTO membership_practitioner_role (
+        membership_id, workspace_id, practitioner_role_id
+      ) VALUES (?, 'workspace-demo', ?)
+    `).run(cardioMembershipId, cardioRoleId)
+    runtime.fhir.forModule('identity').create(scope, {
+      active: true,
+      id: cardioPractitionerId,
+      name: [{ text: '心内科门诊医生' }],
+      resourceType: 'Practitioner',
+    })
+    if (!runtime.fhir.exists(scope, 'Organization', 'department-cardiology')) {
+      runtime.fhir.forModule('identity').create(scope, {
+        active: true,
+        id: 'department-cardiology',
+        name: '心血管内科',
+        partOf: { reference: 'Organization/organization-clinmesh' },
+        resourceType: 'Organization',
+      })
+    }
+    runtime.fhir.forModule('identity').create(scope, {
+      active: true,
+      code: [{ coding: [{ code: 'outpatient-doctor', system: 'urn:clinmesh:role' }] }],
+      id: cardioRoleId,
+      location: [{ reference: 'Location/location-outpatient-cardiology-302' }],
+      organization: { reference: 'Organization/department-cardiology' },
+      practitioner: { reference: `Practitioner/${cardioPractitionerId}` },
+      resourceType: 'PractitionerRole',
+    })
+
+    const patientForCardio = `pat-launch-cardio-${randomUUID()}`
+    const patientForUnknownDept = `pat-launch-unknown-dept-${randomUUID()}`
+    for (const [id, name] of [
+      [patientForCardio, '心内科拉起患者丙'],
+      [patientForUnknownDept, '未知科室拉起患者丁'],
+    ] as const) {
+      runtime.fhir.forModule('outpatient').create(scope, {
+        resourceType: 'Patient',
+        id,
+        active: true,
+        name: [{ text: name }],
+        gender: 'female',
+        birthDate: '1965-03-10',
+      })
+    }
+
+    const cardioTicket = await signTicket({
+      fhirUser: `Practitioner/${cardioPractitionerId}`,
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientForCardio}`,
+      sub: cardioPractitionerId,
+    })
+    const cardioRes = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: cardioTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(cardioRes.status).toBe(303)
+    const cardioLocation = new URL(cardioRes.headers.get('location')!, 'http://localhost')
+    const cardioCaseId = cardioLocation.searchParams.get('caseId')
+    expect(cardioCaseId).toBeTruthy()
+    const cardioRegRow = z.object({ department_id: z.string(), intake_source: z.string() }).parse(
+      runtime.database.driver.prepare(`
+        SELECT c.department_id, r.intake_source
+        FROM registration r
+        JOIN outpatient_case c
+          ON c.workspace_id = r.workspace_id AND c.epoch = r.epoch AND c.case_id = r.case_id
+        WHERE r.workspace_id = 'workspace-demo' AND r.epoch = 'epoch-1' AND r.case_id = ?
+      `).get(cardioCaseId),
+    )
+    expect(cardioRegRow.intake_source).toBe('direct-intake')
+    expect(cardioRegRow.department_id).toBe('department-cardiology')
+
+    // 6. Explicit unknown departmentId fails closed (rejected before creating any outpatient case)
+    const unknownDeptTicket = await signTicket({
+      departmentId: 'department-nonexistent',
+      fhirUser: `Practitioner/${cardioPractitionerId}`,
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientForUnknownDept}`,
+      sub: cardioPractitionerId,
+    })
+    const unknownDeptRes = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: unknownDeptTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(unknownDeptRes.status).toBe(403)
+    const unknownDeptCases = runtime.database.driver.prepare(`
+      SELECT case_id FROM outpatient_case
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND patient_id = ?
+    `).all(patientForUnknownDept)
+    expect(unknownDeptCases).toHaveLength(0)
   })
 
   it('hardens config parsing, empty/symmetric-only JWKS fail-closed mode, StaffIdentityPort DB-authoritative org/location, and FHIR ID / redirect URL validation', async () => {

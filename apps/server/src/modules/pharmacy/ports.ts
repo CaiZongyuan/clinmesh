@@ -16,6 +16,7 @@ import type {
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
   returnPrescriptionResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type {
@@ -69,6 +70,7 @@ export class PharmacyError extends Error {
   readonly conflict: ApiConflict | undefined
   readonly reason: string | undefined
   readonly clinicalQuality: ClinicalQualityCheck | undefined
+  readonly details: Record<string, unknown> | undefined
   readonly status: PharmacyErrorStatus
 
   constructor(
@@ -78,6 +80,7 @@ export class PharmacyError extends Error {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'PharmacyError'
@@ -85,6 +88,7 @@ export class PharmacyError extends Error {
     this.conflict = conflict
     this.reason = reason
     this.clinicalQuality = clinicalQuality
+    this.details = details
     this.status = status ?? (code === 'ROLE_NOT_ALLOWED' ? 403 : 409)
   }
 }
@@ -100,6 +104,7 @@ export interface PharmacyContextPort {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) => Error
   createInpatientError?: (
     code: string,
@@ -555,6 +560,14 @@ export interface PharmacyPort {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>>
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    conclusionId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>>
   withdrawPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number

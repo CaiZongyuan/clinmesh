@@ -1,5 +1,5 @@
 import { usePathologyServices } from './outpatient-reference-queries.ts'
-import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
+import { investigationProgress } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
@@ -45,7 +45,6 @@ import type { ImagingSummaryInsertion, ImagingViewState } from './imaging-page.t
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions, OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
@@ -109,7 +108,7 @@ export function ReportText({ locale, report }: { locale: WorkspaceLocale; report
         {zh ? ' · 签发 ' : ' · Issued '}{formatClinicalDateTime(report.issuedAt, locale)}
         {zh ? ` · 第 ${report.revisionNumber} 版` : ` · Revision ${report.revisionNumber}`}
         {report.revisionNumber === 1 ? '' : zh ? `，更正原因：${report.revisionReason}` : `: ${report.revisionReason}`}
-        {report.acknowledgement === undefined ? '' : zh ? ` · 已阅 ${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}` : ` · Acknowledged ${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
+        {report.acknowledgement === undefined ? '' : zh ? ` · 已复核 ${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}` : ` · Acknowledged ${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
       </div>
     </dl>
   )
@@ -189,8 +188,8 @@ function PathologyReportCorrection({ locale, onChanged, report, request, session
   )
 }
 
-/** 一条会诊申请：状态、报告、切片入口，以及进行中病例的取消、重试与确认已阅。 */
-function PathologyRequestItem({ actionContext, actions, active, locale, readOnly, request, selectedReportId }: {
+/** 一条会诊申请：状态、报告、切片入口，以及进行中病例的取消、重试与复核。 */
+function PathologyRequestItem({ actionContext, actions, active, locale, request, selectedReportId }: {
   actionContext?: OutpatientInvestigationActionContext | undefined
   actions: PathologyPageActions
   active: boolean
@@ -216,7 +215,7 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
     queryFn: ({ signal }) => getImagingStudy(studyId!, signal),
     queryKey: ['imaging-study', studyId ?? 'none'],
   })
-  // 显示过切片之后检查又报告不可读时（例如重新读取发现文件缺失），不再开放确认已阅。
+  // 显示过切片之后检查又报告不可读时（例如重新读取发现文件缺失），不再开放复核。
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
@@ -231,7 +230,7 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-sm font-medium">{request.service.name}</strong>
         <Badge variant={request.status === 'acknowledged' ? 'success' : request.status === 'generation-failed' ? 'warning' : 'outline'}>
-          {statusLabels[request.status][zh ? 0 : 1]}
+          {investigationProgress(request, actionContext, locale).statusLabel}
         </Badge>
         <span className="text-xs text-muted-foreground">{zh ? '送检手术：' : 'Source procedure: '}{procedureLabel(request.sourceProcedure)}</span>
         <span className="text-xs text-muted-foreground">{zh ? '会诊目的：' : 'Purpose: '}{request.purpose}</span>
@@ -246,7 +245,8 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'pathology', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || display.shown} />}
+            {actionContext?.onRead && request.report && <Button size="sm" variant="outline"
+              onClick={() => actionContext.onRead?.(request.report!.diagnosticReportId)}>{locale === 'zh-CN' ? '阅读' : 'Read'}</Button>}
             {imagingViewerEnabled ? (
               <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
                 {viewerOpen ? (zh ? '收起切片' : 'Hide slide') : (zh ? '打开切片' : 'Open slide')}
@@ -701,11 +701,6 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
       investigationKind="pathology"
       locale={locale}
-      onAdoptAll={() => {
-        if (pathologyGroup !== undefined) {
-          controller?.adoptMutation.mutate({ scope: 'section', groupId: pathologyGroup.groupId })
-        }
-      }}
       onAdoptDraft={(draft, confirmStale) => {
         if (pathologyGroup !== undefined) {
           controller?.adoptMutation.mutate({
@@ -739,14 +734,13 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="pathology" records={(state?.requests ?? []).map(request => ({ request, title: request.service.name, statusLabel: statusLabels[request.status][zh ? 0 : 1] }))} onSelectRequest={selectRequest} selectedRequestId={selectedRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}
         requests={(state?.requests ?? []).map(request => ({
           id: request.id,
           inProgress: ['issued', 'accepted', 'in-progress'].includes(request.status),
-          statusLabel: statusLabels[request.status][zh ? 0 : 1],
+          statusLabel: investigationProgress(request, actionContext, locale).statusLabel,
           title: request.service.name,
           unread: request.status === 'reported',
         }))}

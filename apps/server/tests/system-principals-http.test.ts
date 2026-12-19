@@ -208,6 +208,9 @@ describe('System principals, background auto-reporting, and administrator report
       { actor_id: 'actor-system-background', kind: 'system', status: 'active' },
       { actor_id: 'system:followup', kind: 'system', status: 'active' },
       { actor_id: 'system:patient-channel', kind: 'system', status: 'active' },
+      { actor_id: 'system:simulation-cashier', kind: 'system', status: 'active' },
+      { actor_id: 'system:simulation-registrar', kind: 'system', status: 'active' },
+      { actor_id: 'system:simulation-triage', kind: 'system', status: 'active' },
     ])
 
     // Confirm system principals have NO practitioner_role_binding entries
@@ -1353,15 +1356,7 @@ describe('System principals, background auto-reporting, and administrator report
       WHERE workspace_id = 'workspace-demo' AND kind = 'system'
       ORDER BY actor_id
     `).all())
-    expect(demoActorCreatedAts).toEqual([
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-      { created_at: fixedNow },
-    ])
+    expect(demoActorCreatedAts).toEqual(Array.from({ length: 10 }, () => ({ created_at: fixedNow })))
 
     // Outer atomic transaction wrapping install + provisionWorkspaceDiagnosticSystemActors
     const atomicCreatedAt = '2026-12-08T02:34:56.000Z'
@@ -1393,6 +1388,9 @@ describe('System principals, background auto-reporting, and administrator report
       { actor_id: 'actor-system-background', created_at: atomicCreatedAt },
       { actor_id: 'system:followup', created_at: atomicCreatedAt },
       { actor_id: 'system:patient-channel', created_at: atomicCreatedAt },
+      { actor_id: 'system:simulation-cashier', created_at: atomicCreatedAt },
+      { actor_id: 'system:simulation-registrar', created_at: atomicCreatedAt },
+      { actor_id: 'system:simulation-triage', created_at: atomicCreatedAt },
     ])
 
     // 2. Mid-flight disable TOCTOU check for laboratory.report-request + ambiguous outcome preservation

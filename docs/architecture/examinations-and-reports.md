@@ -6,7 +6,9 @@
 
 患者从[诊前入口](security-and-reliability.md#患者通道认证)提交的外院资料由 `clinical-evidence` 创建 R5 `DocumentReference`，标示患者来源和未核对状态。补件创建独立文档，`relatesTo` 指向被补充的确切历史版本。上传不会生成本院报告、观察、检验结果或医嘱。
 
-当前接诊责任医生在外院资料右栏按本次挂号检视。`evidence.document.list` 只列元数据。每次打开原件时，独立二进制接口重新校验人类身份、岗位、当前责任、病例、患者、挂号、版本和对象完整性。原件沿用列表的岗位权限，以 `evidence.document.original` 单独审计读取成功、岗位或责任拒绝、版本冲突和对象不可用。`evidence.document.archive` 按确切版本忽略归档，保留旧版本并将新版本标为 `superseded`。右栏不提供采信操作。两项目录操作均拒绝 Agent Grant，CLI 不传输原件。
+当前接诊责任医生在中部可移动的资料浮窗按本次挂号检视。`evidence.document.list` 只列元数据。每次打开原件时，独立二进制接口重新校验人类身份、岗位、当前责任、病例、患者、挂号、版本和对象完整性。原件沿用列表的岗位权限，以 `evidence.document.original` 单独审计读取成功、岗位或责任拒绝、版本冲突和对象不可用。`evidence.document.archive` 按确切版本忽略归档，保留旧版本并将新版本标为 `superseded`。
+
+`evidence.document.review` 由责任医生本人对照原件，手工核验血脂四项或血清肌酐。采信时须提供有效报告日期、页码、数值和允许的单位。系统核对患者、挂号、文档版本和上一条采信事实。更正产生替代记录，登记与核验同事务提交。忽略一次录入保留既有事实。原件过期、已补件或版本冲突须重新核对。外院资料保留来源，未经采信的值不进入正式计算。上述目录操作均拒绝 Agent Grant，CLI 不传输原件。
 
 ## 医生认领、异常随访与外送追踪
 
@@ -30,9 +32,9 @@
 
 ## 门诊检查操作入口
 
-四类检查统一显示“待执行、检查中、待阅、已阅、未出结果、已取消”；`issued` 与 `accepted` 同为待执行，不更改服务端生命周期。取消／重试默认在记录行内提供条件按钮；当前患者当前就诊对同一操作至少两项有资格时，在“更多”进入多选，选中后显示紧凑操作条。人工核对冻结集合后逐项执行，重读所属患者与就诊、申请版本、Task／ServiceRequest 版本及费用资格，逐项保留成功、确定失败或未知结果；未知时停发并按原回执恢复。离开该患者或就诊清空勾选，恢复不自动续发余项，不提供跨患者批量入口。
+门诊四类检查统一显示“待执行、检查中、待查看、已查看待复核、已复核、未出结果、已取消”；`issued` 与 `accepted` 同为待执行，不更改服务端生命周期。取消／重试默认在记录行内提供条件按钮；当前患者当前就诊对同一操作至少两项有资格时，在“更多”进入多选，选中后显示紧凑操作条。人工核对冻结集合后逐项执行，重读所属患者与就诊、申请版本、Task／ServiceRequest 版本及费用资格，逐项保留成功、确定失败或未知结果；未知时停发并按原回执恢复。离开该患者或就诊清空勾选，恢复不自动续发余项，不提供跨患者批量入口。
 
-报告正文旁提供单份已阅按钮；启用影像／切片阅片器时须由当前报告版本的当前阅片器实例成功显示后才开放。读取失败、素材不可用、关闭或卸载撤销显示资格；恢复后须由新显示代次重新成功显示，旧代次的迟到回调无效。待阅至少两份时提供连续阅读，少于两份仍可查看历史、结果与恢复原操作。已阅沿用原单项版本绑定、授权与审计合同。
+门诊报告统一由[报告阅读窗口](#门诊与住院连续阅读及集中已阅)呈现。启用影像或切片阅片器时，当前版本须由当前实例成功显示才记录查看。读取失败、素材不可用或卸载后，旧实例的迟到回调无效。
 
 ## 门诊与住院检验申请及标本送检
 
@@ -69,7 +71,7 @@
 | 上述可取消状态仍存在有效医保分配 | 拒绝取消；收费员须先撤销原医保待遇后再取消 |
 | `accepted`、`in-progress`、`reported` 或 `acknowledged` | 关闭普通临床取消；价目错误在放行前由医生取消重开，放行后仅走受控财务更正，既有执行与报告保留 |
 
-门诊与住院均支持集中取消待执行申请或集中重试可恢复的 `generation-failed` 申请（每次最多 20 项，取消与重试分立办理，逐项调用原单项 Command）。住院默认行内提供条件按钮；当前患者、当前住院中符合相应动作资格的记录达到两项时，才在“更多”中提供多选入口，选中后显示紧凑操作条并由人确认。多选不跨患者或住院，切换身份、患者、住院或重新进入页面后清空选择，逐项快照版本校验、具体失败结果与原回执恢复继续保留；未知结果停止余项，恢复不会重复已完成操作。临床取消不授予医生直接退款权限，也不代表资金已退回；存在净实收或未知退款的已取消门诊申请继续保留在收费员“已缴”待办视图供办理原路退款，且在取消退款责任完全归零前保持当前 `Scenario Run` 为 `active`（不阻断医生完诊或药房发药）。
+住院支持集中取消待执行申请或集中重试可恢复的 `generation-failed` 申请（每次最多 20 项，取消与重试分立办理，逐项调用原单项 Command），默认行内提供条件按钮；当前患者、当前住院中符合相应动作资格的记录达到两项时，才在“更多”中提供多选入口，选中后显示紧凑操作条并由人确认。多选不跨患者或住院，切换身份、患者、住院或重新进入页面后清空选择，逐项快照版本校验、具体失败结果与原回执恢复继续保留；未知结果停止余项，恢复不会重复已完成操作。门诊在检验检查首屏的未完成清单逐行办理，「取消申请」「重试」只在该申请当前允许时出现，核对后调用同一单项 Command，响应未明时先按原幂等键查回执恢复。临床取消不授予医生直接退款权限，也不代表资金已退回；存在净实收或未知退款的已取消门诊申请继续保留在收费员“已缴”待办视图供办理原路退款，且在取消退款责任完全归零前保持当前 `Scenario Run` 为 `active`（不阻断医生完诊或药房发药）。
 
 ## 无像素功能检查、放射与病理闭环
 
@@ -129,7 +131,7 @@ P-02、P-03 由 `longitudinal-care` 消费 `service-request-feed`。患者须唯
 
 `longitudinal.work-item.list`、`longitudinal.work-item.read` 与 `longitudinal.work-item.outreach.list` 按照护团队访问裁决开放给 `outpatient-doctor`、`followup-nurse` 及受权只读助手（受 `LONGITUDINAL_SCOPE_LOOKUP_PORT` 绑定患者作用域约束，外发记录查询绝不返回明文入口令牌或 Cookie）。`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 仅限有权人类本人执行：随访护士认领同步写入 `followup-claim` 照护团队记录；`record-contact` 同事务落盘权威表 `care_outreach_attempt` 并区分未接通、已通知未交付、入口已交付及电话核实摘要，未接通或未交付保持 `pending-contact` 且 `reply_deadline_at` 为空，仅在已存在有效随访入口（经 `identity.patient-channel.entry.issue` 签发且未过期/锁定/吊销）且首次实际交付登记时按交付业务时间加方案窗口写入 `delivered_at` 与 `reply_deadline_at`，同键重放与后续联系绝不续期；`escalate` 复核升级目标医生已具备该随访主体的写权（复用 `AccessJudgmentService.evaluateSubjectAccess`），目标无写权时返回 `403 WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED` 且不静默扩大照护团队；面对面工作项（`in-person-followup`）由表级约束与命令层双重禁止自动完成并返回 `422 WORK_ITEM_IN_PERSON_REQUIRED`，常规工作项自动完成前亦须核验随访卡全部必答条目及关联派生输入均已有可用答案，未补齐或含“记不清／未查”（`unknown`）等不可用答案时返回 `409 WORK_ITEM_INCOMPLETE_REPLY`。能力矩阵在 `patient-channel` 未接入外部通知端口时如实标明 `outreachMode: 'manual-contact'` 与人工触达。
 
-患者通道 `followup` 作用域绑定单个随访工作项（7 天一次性入口 `/p/followup#<token>`，换领立即作废旧入口，患者死亡或计划已终结拒绝签发）。患者在中文 H5 `/p/followup` 擦除地址栏令牌并强制核对出生日期后获得仅限 `/api/patient-channel` 的独立 Cookie 与 `X-Patient-Page`；所有随访读写经 `PatientChannelPort.withFollowup` 锁定单人单工作项与 `system:patient-channel` 白名单。首次进入 `GET /api/patient-channel/followup` 仅展示 AI 随访助手身份明示与同意按钮，未同意前不展开自动问答且 `POST /api/patient-channel/followup/reply` 返回 `409 CARE_PLAN_CONSENT_REQUIRED`；点击同意经 `POST /api/patient-channel/followup/consent` 落盘 `patient_channel_consent` 与 FHIR `Consent` 后展示当前计划个体目标与单张固定随访卡。提交 `POST /api/patient-channel/followup/reply` 在同一事务中写入 `care_outreach_attempt` 原始问答并调用 `CARE_WORK_ITEM_PORT.recordPatientReplyInTransaction` 按条目累积合并多轮患者回复、经 `CLINICAL_REPORTED_FACTS_PORT` 登记 `clinmesh-followup-reply` 待采信事实（`institutionScope: 'local'`，`provisional` + `reported-unverified`，采信前不参与临床评分与红线），并按计划 `abnormalityRules` 与派生输入执行确定性分档：命中 `urgent-red-flag` 独立于安静时段立即返回线下急诊指引并置为 `urgent-red-flag` / `pending-escalation` 升级给护士与责任医生，非红旗归 `same-day-manual` 或 `routine`；部分常规回复或必答条目仍为“记不清／未查”时保持 `awaiting-patient` 等待补答，补齐全部必答可用答案后才允许进入自动完成。患者可随时调用 `POST /api/patient-channel/followup/handoff` 转人工，或在右上角两级退订菜单经本人确认执行：① `POST /api/patient-channel/followup/withdraw-plan` 同事务将本 `care_plan` 置为 `revoked` 并记退出原因、同步 FHIR `CarePlan`、关闭计划待签批变更与照护团队责任、取消该计划未完成工作项与待投递外发，不影响其他计划与全渠道同意；② `POST /api/patient-channel/consent/opt-out` 关闭本院全部自动随访通知并保留计划。医生在 `/consultation` 打开 `CarePlanPanel` 可查看该患者随访工作项的只读摘要列表（时点、状态、分档与到期时间）。参见[随访工作项与交付计时决策](../decisions/implemented/architecture/2026-12-13-followup-work-items.md)与[随访通道人工交付与患者端 H5 决策](../decisions/implemented/architecture/2026-12-13-followup-channel-and-outreach.md)。
+患者通道 `followup` 作用域绑定单个随访工作项（7 天一次性入口 `/p/followup#<token>`，换领立即作废旧入口，患者死亡或计划已终结拒绝签发）。患者在中文 H5 `/p/followup` 擦除地址栏令牌并强制核对出生日期后获得仅限 `/api/patient-channel` 的独立 Cookie 与 `X-Patient-Page`；所有随访读写经 `PatientChannelPort.withFollowup` 锁定单人单工作项与 `system:patient-channel` 白名单。首次进入 `GET /api/patient-channel/followup` 仅展示院后随访登记说明（如实标明按规则收集并由医护团队人工复核）与同意按钮，未同意前不展开自动问答且 `POST /api/patient-channel/followup/reply` 返回 `409 CARE_PLAN_CONSENT_REQUIRED`；点击同意经 `POST /api/patient-channel/followup/consent` 落盘 `patient_channel_consent` 与 FHIR `Consent` 后展示当前计划个体目标与单张固定随访卡。提交 `POST /api/patient-channel/followup/reply` 在同一事务中写入 `care_outreach_attempt` 原始问答并调用 `CARE_WORK_ITEM_PORT.recordPatientReplyInTransaction` 按条目累积合并多轮患者回复、经 `CLINICAL_REPORTED_FACTS_PORT` 登记 `clinmesh-followup-reply` 待采信事实（`institutionScope: 'local'`，`provisional` + `reported-unverified`，采信前不参与临床评分与红线），并按计划 `abnormalityRules` 与派生输入执行确定性分档：命中 `urgent-red-flag` 独立于安静时段立即返回线下急诊指引并置为 `urgent-red-flag` / `pending-escalation` 升级给护士与责任医生，非红旗归 `same-day-manual` 或 `routine`；部分常规回复或必答条目仍为“记不清／未查”时保持 `awaiting-patient` 等待补答，补齐全部必答可用答案后才允许进入自动完成。患者可随时调用 `POST /api/patient-channel/followup/handoff` 转人工，或在右上角两级退订菜单经本人确认执行：① `POST /api/patient-channel/followup/withdraw-plan` 同事务将本 `care_plan` 置为 `revoked` 并记退出原因、同步 FHIR `CarePlan`、关闭计划待签批变更与照护团队责任、取消该计划未完成工作项与待投递外发，不影响其他计划与全渠道同意；② `POST /api/patient-channel/consent/opt-out` 关闭本院全部自动随访通知并保留计划。医生在 `/consultation` 打开 `CarePlanPanel` 可查看该患者随访工作项的只读摘要列表（时点、状态、分档与到期时间）。参见[随访工作项与交付计时决策](../decisions/implemented/architecture/2026-12-13-followup-work-items.md)与[随访通道人工交付与患者端 H5 决策](../decisions/implemented/architecture/2026-12-13-followup-channel-and-outreach.md)。
 
 ### 闭环逐版放行与更正追回
 
@@ -149,9 +151,11 @@ P-02、P-03 由 `longitudinal-care` 消费 `service-request-feed`。患者须唯
 
 ### 门诊与住院连续阅读及集中已阅
 
-门诊医生与住院医生分别在同次就诊或同次住院的统一报告阅读窗口内连续审阅检验、功能检查、放射与病理报告（住院读写校验当前责任科室与病区，转科后由新科室接管；住院报告发布不触发门诊对话卡片）。住院单份报告在原行展示并提供明确的“已阅”动作，至少两份待阅时才显示连续阅读入口；已有原未知确认意图时保留恢复入口。单纯打开或切换报告绝不隐式写入已阅事实：检验与功能检查报告须在原行完整呈现或在本轮阅读窗口实际打开，放射与病理报告还必须满足本地影像／切片素材当前可读且已在真实阅读器中成功渲染（素材缺失或损坏时仍可阅读文字报告，但禁止确认已阅；关闭窗口、刷新页面、切换患者或切换行动身份立即撤销内存中的本轮阅读资格，从 `sessionStorage` 恢复的选择草稿须重新打开核实）。
+门诊检验、功能检查、放射与病理共用一个阅读窗口。检验检查首屏优先列出待查看报告，检验按危急值、异常、未见异常排序。点「阅读」选中报告，成功呈现全文后，以当前责任医生身份向 `POST /api/his/v1/encounters/{encounterId}/reports/actions/view` 提交报告编号和资源版本。侧栏、申请列表、阅读窗口与完诊清单均按同一版本的复核事实和当前医生的查看事实显示「待查看」「已查看待复核」「已复核」。签发新版后须重新查看。查询、代理读取、查看回执重放均不能复核报告。
 
-`Report Acknowledgement` 是绑定具体 `DiagnosticReport` 版本的独立领域事实。已阅授权不再硬编码为原开单医生，而是统一由访问裁决端口（`ACCESS_JUDGMENT_PORT`）按当前执业岗位对申请所属门诊病例或住院记录的写权限裁决（住院限定 `inpatient-doctor`；交班只读窗口与其他无关医生均被拒绝并返回 `403 ROLE_NOT_ALLOWED`）；访问裁决未通过时，再咨询经 `DIAGNOSTICS_PORT.registerReportReviewAuthorizer` 注册的报告复核授权扩展点（默认空集合，供门诊完诊后复核闭环按需放行指定岗位）。已阅入口接受处于 `final`、`amended` 或 `corrected` 状态的当前最新报告，并拒绝已被更正取代的旧报告（`409 WORKFLOW_CONFLICT`）；集中确认逐份调用原 `acknowledge` Command 并携带独立幂等键，成功后将申请推进至 `acknowledged`、递增申请版本、记录 `ReportAcknowledgement/<id>` 审计与 `Action Trace`，但不修改 `DiagnosticReport` 内容或其 FHIR `meta.versionId`。同一报告版本仅保存一条确认事实：只要当前调用岗位仍有权且目标报告仍是该申请的当前报告，任何有权岗位以同幂等键重放或新幂等键重复确认均幂等返回首次已阅结果且不新建记录；同幂等键重放前同样先校验当前授权与当前报告指针，交班失权、扩展点注销或报告被取代后重试分别返回 `403 ROLE_NOT_ALLOWED` 与 `409 WORKFLOW_CONFLICT`。医生另可将放射或病理报告摘要（注明报告版本与签发时间）显式插入未签署门诊病历或进行中已签署门诊病例的病历修订草稿“辅助检查”字段（后者须在完诊前提交病历修订签名或放弃修订草稿），后续报告晚到或修订不自动改写病历正文。
+`Report Acknowledgement` 绑定具体的 `DiagnosticReport` 版本。对当前已签报告，医生在临床签批预演中确认复核清单或[签署完诊](outpatient-workflows.md#主接诊责任与七项完诊门禁)，同事务复核。复核递增申请版本并产生 `ReportAcknowledgement/<id>`，保留报告原文和 FHIR 资源版本。每版仅一条复核事实。完诊后回报走检查结果闭环授权，复用医技复核规则。放射或病理摘要可由医生插入病历草稿，未签修订须提交或放弃。
+
+住院阅读与逐项确认按住院责任科室和病区授权，转科后由新科室接管。住院报告发布不触发门诊对话卡片。确认和重放均核对当前权限与报告版本。交班失权或无授权返回 `403 ROLE_NOT_ALLOWED`，已被取代的旧版返回 `409 WORKFLOW_CONFLICT`。
 
 ### 受控不可变报告修订
 

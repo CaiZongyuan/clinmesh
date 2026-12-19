@@ -2412,6 +2412,10 @@ export function readHisCommandReceipt(
   operationId: string,
   idempotencyKey: string,
 ) {
+  if (operationId === 'same-visit-report.view') {
+    const receipt = commands.readReceipt(context, 'same-visit-report.view', idempotencyKey, 'epoch')
+    return { ...receipt, operationId }
+  }
   const operation = getHisOperation(
     operationId === 'synthetic-case.authored-pack.prepare'
       ? 'admin.authored-case-pack.prepare'

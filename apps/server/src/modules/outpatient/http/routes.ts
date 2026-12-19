@@ -48,6 +48,7 @@ interface CodedHttpError extends Error {
   readonly clinicalQuality?: unknown
   readonly code: string
   readonly conflict?: unknown
+  readonly details?: unknown
   readonly reason?: string
   readonly status: HttpErrorStatus
 }
@@ -110,6 +111,7 @@ export function outpatientErrorResponse(
         error.conflict,
         error.reason,
         error.clinicalQuality,
+        error.details,
       ),
       error.status,
     )
@@ -473,7 +475,7 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = completeEncounterRequestSchema.parse(await context.req.json())
-      return context.json(outpatient.completeEncounter({
+      return context.json(await outpatient.completeEncounter({
         clinicalOverride: body.input.clinicalOverride,
         context: await actor(context),
         encounterId: context.req.param('encounterId'),

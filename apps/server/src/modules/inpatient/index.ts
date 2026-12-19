@@ -89,6 +89,7 @@ export { InpatientAdmissionService } from './application/inpatient-admission-ser
 export { InpatientDischargeService } from './application/inpatient-discharge.ts'
 export {
   backfillMedicationPackageInsertsFromCatalog,
+  inpatientEducationServiceId,
   seedInpatientEnvironmentFromPorts,
   type SeedInpatientEnvironmentOptions,
 } from './application/inpatient-environment.ts'

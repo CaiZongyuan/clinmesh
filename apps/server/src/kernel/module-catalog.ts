@@ -108,6 +108,13 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     disabledRoutePrefixes: ['/api/data/v1/remotes'],
   },
   {
+    id: 'previsit',
+    layer: 2,
+    tier: 'domain',
+    worlds: ['sandbox', 'live'],
+    disabledRoutePrefixes: [],
+  },
+  {
     id: 'outpatient',
     layer: 2,
     tier: 'domain',
@@ -266,6 +273,9 @@ export function getPresetDefaultEnabledModuleIds(options: {
   readonly capabilityScope?: CapabilityScope | undefined
   readonly includeOutpatient?: boolean | undefined
 } = {}): readonly ClinMeshModuleId[] {
+  if (options.preset === 'previsit-only') {
+    return [...ASSEMBLY_PRESET_DEFINITIONS['previsit-only'].defaultEnabledModules]
+  }
   if (options.preset === 'full-hospital') {
     return [...DEFAULT_ENABLED_MODULE_IDS]
   }

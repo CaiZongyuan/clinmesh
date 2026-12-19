@@ -251,8 +251,8 @@ describe('runtime-assembly contracts', () => {
     }).success).toBe(false)
   })
 
-  it('defines all 5 canonical assembly presets with aligned worldMode, capabilityScope, paymentGatePolicy, and default modules', () => {
-    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
+  it('defines all 6 canonical assembly presets with aligned worldMode, capabilityScope, paymentGatePolicy, and default modules', () => {
+    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03', 'previsit-only'])
     expect(assemblyPresetIdSchema.options).toEqual([...ASSEMBLY_PRESET_IDS])
 
     const fullHospital = getAssemblyPresetDefinition('full-hospital')
@@ -269,6 +269,7 @@ describe('runtime-assembly contracts', () => {
       'diagnostics',
       'pharmacy',
       'billing',
+      'previsit',
       'outpatient',
       'inpatient',
       'clinical-proposal',
@@ -282,6 +283,14 @@ describe('runtime-assembly contracts', () => {
     ]))
     expect(fullHospital.defaultEnabledModules).not.toContain('lakehouse')
     expect(fullHospital.defaultEnabledModules).not.toContain('agent-mirage')
+
+    const previsitOnly = getAssemblyPresetDefinition('previsit-only')
+    expect(previsitOnly.worldMode).toBe('sandbox')
+    expect(previsitOnly.capabilityScope).toBe('specialist-lite')
+    expect(previsitOnly.defaultPaymentGatePolicy).toBe('external')
+    expect(previsitOnly.defaultEnabledModules).toEqual([
+      'identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'previsit', 'agent-runtime',
+    ])
 
     const specialistLite = getAssemblyPresetDefinition('specialist-lite')
     expect(specialistLite.worldMode).toBe('sandbox')

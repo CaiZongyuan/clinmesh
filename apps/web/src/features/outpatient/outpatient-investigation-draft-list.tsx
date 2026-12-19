@@ -13,11 +13,13 @@ import {
   CommittedRowRemoval,
   InlineDraftListRow,
   SectionDraftToolbar,
-  countSafeUnadoptedDraftsInGroup,
   extractRowIssues,
   filterSafeAgentDrafts,
   latestTurnIdInGroup,
 } from '../clinical-proposal/index.ts'
+
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
 
 export interface InvestigationAdoptedRowDisplay {
   readonly rowId: string
@@ -36,7 +38,7 @@ export interface InvestigationAgentRowDisplay {
 
 /**
  * 门诊四类检查（检验／功能检查／放射／病理）共享单轨待签批列表：
- * - 展示已采纳待签批行与助手原位草稿行（淡色插入 + 左侧细竖线，支持逐行采纳／丢弃与区块全部采纳／撤销本轮）；
+ * - 展示已采纳待签批行与助手原位草稿行（浅灰底显示依据，支持逐行加入／忽略与区块全部加入／撤销本轮）；
  * - 仅在存在硬性拦截、软性提示或资料过期时标示，预检通过不显示任何状态标签；
  * - 所有写入直接经 `clinical-changeset.edit` 落库，签批统一在底部签批栏完成。
  */
@@ -57,7 +59,6 @@ export function OutpatientInvestigationDraftList({
   onRemoveAdoptedRow,
   onDiscardAllAdopted,
   onAdoptDraft,
-  onAdoptAll,
   onDismissDraft,
   onUndoTurn,
 }: {
@@ -77,19 +78,23 @@ export function OutpatientInvestigationDraftList({
   readonly onRemoveAdoptedRow: (rowId: string) => void
   readonly onDiscardAllAdopted?: (() => void) | undefined
   readonly onAdoptDraft: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
-  readonly onAdoptAll: () => void
   readonly onDismissDraft: (draftId: string) => void
   readonly onUndoTurn: (turnId: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const mutation = useOutpatientChangeset()?.controller.adoptMutation
+  const adoptionError = group && mutation?.variables?.groupId === group.groupId ? mutation.error?.message : undefined
   const safeDrafts = group === undefined ? [] : filterSafeAgentDrafts(group.groupKind, group.agentDrafts)
-  const unadoptedCount = countSafeUnadoptedDraftsInGroup(group)
-  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+  const incomplete = safeDrafts.filter(draft => draft.precheck.status === 'blocked'
+    || (draft.kind === 'list-add' && !agentAddRows.some(row => row.draft.draftId === draft.draftId)))
+  const available = safeDrafts.filter(draft => !incomplete.includes(draft))
+  const eligible = available.filter(draft => !draft.stale && !draft.committedRow)
+  const visibleRows = agentAddRows.filter(row => available.some(draft => draft.draftId === row.draft.draftId))
   const latestTurnId = latestTurnIdInGroup(group)
 
-  const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
+  const expiredRemovals = available.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = new Map<string, ChangesetAgentDraftEntry>()
-  for (const draft of safeDrafts) {
+  for (const draft of available) {
     if (draft.kind === 'list-remove' && !draft.committedRow && draft.rowId !== undefined) {
       removeDraftByRowId.set(draft.rowId, draft)
     }
@@ -119,27 +124,42 @@ export function OutpatientInvestigationDraftList({
         </div>
         {readOnly ? null : (
           <SectionDraftToolbar
+            adoptAllLabel={eligible.every(draft => draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all')}
             disabled={readOnly}
-            hasNonStaleDrafts={hasNonStaleDrafts}
+            hasNonStaleDrafts={eligible.length > 0}
             latestTurnId={latestTurnId}
             locale={locale}
-            onAdoptAll={onAdoptAll}
+            onAdoptAll={() => {
+              // 只加入医生此刻看到的建议；服务端若已有新草稿，按所选编号对不上返回冲突而不是一并加入
+              if (group && eligible.length) mutation?.mutate({
+                scope: 'section', groupId: group.groupId, draftIds: eligible.map(draft => draft.draftId),
+              })
+            }}
             onUndoTurn={onUndoTurn}
             pending={pending}
-            unadoptedCount={unadoptedCount}
+            unadoptedCount={eligible.length}
           />
         )}
       </div>
 
-      {errorMessage ? (
+      {errorMessage || adoptionError ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{zh ? '待签批变更未保存' : 'Changeset update failed'}</AlertTitle>
-          <AlertDescription>{errorMessage}</AlertDescription>
+          <AlertDescription>{errorMessage || adoptionError}</AlertDescription>
         </Alert>
       ) : null}
 
-      {expiredRemovals.length === 0 && adoptedRows.length === 0 && agentAddRows.length === 0 ? (
+      {incomplete.map(draft => (
+        <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm" key={draft.draftId}>
+          <span className="min-w-0 flex-1 break-words">{draft.rationale || draft.rowId}</span>
+          <span className="text-warning">{draft.precheck.issues.find(issue => issue.severity === 'hard-block')?.message
+            ?? (zh ? '待补选项目或指征' : 'Select item or indication')}</span>
+          {!readOnly && <Button agentResponsibility disabled={pending} onClick={() => onDismissDraft(draft.draftId)}
+            type="button" size="xs" variant="ghost">{zh ? '忽略' : 'Ignore'}</Button>}
+        </div>
+      ))}
+      {incomplete.length === 0 && expiredRemovals.length === 0 && adoptedRows.length === 0 && visibleRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">{emptyText}</p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -195,24 +215,23 @@ export function OutpatientInvestigationDraftList({
             )
           })}
 
-          {agentAddRows.map((row) => {
+          {visibleRows.map((row) => {
             const issues = extractRowIssues({
               rowId: row.rowId,
               draft: row.draft,
               previewGroup,
             })
             return (
-              <InlineDraftListRow
+              <OutpatientSuggestionRow
                 disabled={readOnly}
-                fieldPath={row.draft.fieldPath}
+                draft={row.draft}
+                action={zh ? '加入' : 'Add'}
                 issues={issues}
                 key={row.draft.draftId}
                 locale={locale}
-                mode="agent-add"
                 onAdopt={confirmStale => onAdoptDraft(row.draft, confirmStale)}
                 onDismiss={() => onDismissDraft(row.draft.draftId)}
                 pending={pending}
-                stale={row.draft.stale}
               >
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
                   <span className="font-medium text-foreground break-words">{row.title}</span>
@@ -221,7 +240,7 @@ export function OutpatientInvestigationDraftList({
                   ) : null}
                   {row.extra}
                 </div>
-              </InlineDraftListRow>
+              </OutpatientSuggestionRow>
             )
           })}
         </div>

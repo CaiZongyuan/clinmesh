@@ -1,0 +1,30 @@
+@media print {
+  /* 保留文书祖先链，解除工作台和滚动视口的高度、定位约束。 */
+  :has([data-print-record]) > :not([data-print-record], :has([data-print-record])) {
+    display: none !important;
+  }
+
+  :is(html, body, body *):has([data-print-record]) {
+    display: block !important;
+    position: static !important;
+    overflow: visible !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    transform: none !important;
+    contain: none !important;
+  }
+
+  [data-print-record] {
+    border: 0;
+    padding: 0;
+    box-shadow: none;
+    zoom: 1 !important;
+  }
+}

@@ -157,3 +157,16 @@ it('手动文字提问与语音听写发送后均立即滚动对话区至最底�
   expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' })
   expect(viewport.scrollTop).toBe(1200)
 })
+
+it('不再渲染已被悬浮窗顶栏双态切换替代的旧三选一应答方工具条', () => {
+  const submit = vi.fn().mockResolvedValue(undefined)
+  renderConsultation(<ConsultationPage action={{ error: null, pending: false, onAsk: vi.fn(), onRetry: vi.fn(), participate: submit }}
+    consultation={{ mode: 'simulated-agent', version: 4, turns: [{
+      actorId: 'doctor', practitionerId: 'practitioner', id: 'doctor-turn',
+      kind: 'text', speaker: 'doctor', source: 'doctor-typed', messageText: '什么时候晕？', sequence: 3,
+      personaRevision: null, reportReference: null, recordedAt: '2026-10-20T00:00:00.000Z',
+    }] }} locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} patientName="合成患者" readOnly={false} />)
+  expect(screen.queryByRole('button', { name: '独立设备' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '确认记录回答' })).toBeNull()
+  expect(screen.queryByLabelText('当前应答方')).toBeNull()
+})

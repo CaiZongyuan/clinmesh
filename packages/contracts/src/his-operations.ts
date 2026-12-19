@@ -125,15 +125,52 @@ const closureActionMetadata = (['edit', 'preview', 'apply'] as const).map((actio
   requirements: { expectedVersions: true, idempotency: 'required' },
   summary: { edit: '编辑闭环随访动作组', preview: '预演当前版本随访动作组', apply: '医生本人原子签批预演过的随访动作组' }[action],
 }))
-const ambientMetadata = (['read', ...ambientActions] as const).map((action): HisOperationCliMetadata => ({
+const ambientMetadata = (['read', ...ambientActions, 'manual-segment'] as const).map((action): HisOperationCliMetadata => ({
   id: `voice.ambient-scribe.${action}`, cliPath: ['voice', 'ambient-scribe', action],
   identities: ['human'], roles: ['outpatient-doctor'], version: 1,
-  summary: `门诊医生本人操作：环境听写 ${action}`,
+  summary: action === 'manual-segment'
+    ? '门诊医生本人操作：面对面双说话人连续原话与口述查体录入'
+    : `门诊医生本人操作：环境听写 ${action}`,
   mode: action === 'read' ? 'query' : 'command', risk: action === 'read' ? 'read' : 'write',
   requirements: { expectedVersions: false, idempotency: action === 'read' ? 'none' : 'required' },
 }))
+const encounterReviewMetadata: HisOperationCliMetadata[] = [
+  {
+    id: 'doctor.case.encounter-review.read',
+    cliPath: ['doctor', 'case', 'encounter-review', 'get'],
+    roles: ['outpatient-doctor'],
+    mode: 'query',
+    risk: 'read',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '只读在诊或完诊病例的诊疗时间线、病历变化、助手工作记录和建议与依据，缺失来源标为未知',
+    version: 1,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.retry',
+    cliPath: ['doctor', 'case', 'ambient-trigger', 'retry'],
+    identities: ['human'],
+    roles: ['outpatient-doctor'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '手动重试当前门诊病例的后台病历整理任务',
+    version: 1,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.pause',
+    cliPath: ['doctor', 'case', 'ambient-trigger', 'pause'],
+    identities: ['human'],
+    roles: ['outpatient-doctor'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '暂停或恢复当前门诊病例的后台自动病历整理',
+    version: 1,
+  },
+]
 const operationCliMetadataList = [
   ...ambientMetadata,
+  ...encounterReviewMetadata,
   ...closureActionMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
@@ -733,6 +770,16 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['doctor', 'consultation', 'participate'],
+    id: 'doctor.consultation.participate',
+    worlds: ['sandbox'],
+    identities: ['human'], mode: 'command', risk: 'high-risk-write',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['outpatient-doctor'],
+    summary: '全院沙盒责任医生本人确认参与方式，按就诊和问诊版本交接，独立设备仍需管理员签发入口',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'consultation-mode', 'set'],
     id: 'admin.consultation-mode.set',
     worlds: ['sandbox'],
@@ -946,7 +993,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。investigation-batch 按 investigationKind 提交。laboratory 的 catalogItemId 和 indicationCode 取自 doctor_case_laboratory_catalog_search 或 catalog_clinical_read 的同一项 id 和 allowedIndicationCodes。examination、imaging 用 serviceId 和 indication，pathology 用 serviceId、purpose 和 sourceProcedureReference。字段不合格返回 400 CHANGESET_INVALID_FIELD_PATH，按字段提示修正后重提。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
     version: 1,
   },
   {
@@ -974,7 +1021,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生采纳草稿并加锁，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
+    summary: '医生采纳草稿并加锁，scope 为 section 时可传 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
     version: 1,
   },
   {
@@ -1016,7 +1063,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
+    summary: '医生签批执行所选待签批变更组。预演列出 reportReview 时，医生核对最新版本并明确复核后传 confirmReportReview=true。沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
     version: 1,
   },
   {
@@ -1066,6 +1113,12 @@ const operationCliMetadataList = [
     identities: ['human'], mode: 'query', risk: 'read', roles: ['outpatient-doctor'],
     requirements: { expectedVersions: false, idempotency: 'none' },
     summary: '责任医生查看本次挂号外院资料版本和来源，原件仅工作台检视', version: 1,
+  },
+  {
+    cliPath: ['evidence', 'document', 'review'], id: 'evidence.document.review',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write', roles: ['outpatient-doctor'],
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    summary: '责任医生核实外院文字原件并采信（支持单事务 verify-and-adopt 同时留痕查看/核实/采信 3 项独立审计事实）、逐项采信或忽略所见与指标，指标更正绑定上一条事实，版本冲突请重新核对', version: 1,
   },
   {
     cliPath: ['evidence', 'document', 'archive'], id: 'evidence.document.archive',
@@ -1239,7 +1292,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['doctor', 'case', 'previsit', 'get'], id: 'outpatient.previsit.read', mode: 'query',
     requirements: { expectedVersions: false, idempotency: 'none' }, risk: 'read', roles: ['outpatient-doctor'],
-    summary: '接诊后按照护权限读取诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
+    summary: '接诊后按照护权限读取冻结交接包、诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
   },
   {
     cliPath: ['doctor', 'case', 'clinical-scores', 'get'],
@@ -1553,7 +1606,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Save the version-protected diagnosis draft; empty entries discard only the unconfirmed draft',
+    summary: 'Save the version-protected diagnosis draft; empty entries discard only the unconfirmed draft. 每条可附 verificationStatus 和 evidence（本次报告、外院采信事实或已签病历段落）。',
     version: 2,
   },
   {
@@ -1567,7 +1620,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Confirm one primary diagnosis and optional secondary diagnoses',
+    summary: '签署一条主诊断与可选的次诊断。已排除仅用于鉴别，重新核对依据版本与就诊归属',
     version: 1,
   },
   {
@@ -1626,6 +1679,19 @@ const operationCliMetadataList = [
     version: 2,
   },
   {
+    cliPath: ['encounter', 'medication-conclusion', 'withdraw-none'],
+    id: 'encounter.medication-conclusion.withdraw-none',
+    mode: 'command',
+    requirements: {
+      expectedVersions: true,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: 'Withdraw an active no-medication conclusion while the Encounter remains in-progress, preserving withdrawal audit history and unlocking prescription drafting/issuance or re-confirming no medication',
+    version: 1,
+  },
+  {
     cliPath: ['prescription', 'withdraw'],
     id: 'prescription.withdraw',
     mode: 'command',
@@ -1663,7 +1729,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Prepare a version-bound signing preview binding the current draft, Consultation snapshot and clinical history context, including doctor-only cases without a Consultation; cancel an unconsumed preparation to return to editing. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: '首版允许暂缓处置与随访。Prepare a version-bound signing preview binding the current draft, Consultation snapshot and clinical history context, including doctor-only cases without a Consultation; cancel an unconsumed preparation to return to editing. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 6,
   },
   {
@@ -1703,7 +1769,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: '在诊期间，首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访。Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 4,
   },
   {
@@ -1771,19 +1837,6 @@ const operationCliMetadataList = [
     roles: ['outpatient-doctor'],
     summary: '沿用原申请、冻结价目及原费用重试，不重复收费；按当前模型配置重试生成，自动尝试固定该模型；INVESTIGATION_TRUTH_INCOMPATIBLE 或 INVESTIGATION_UNSUPPORTED 拒绝重试，可取消申请；控制拒绝保留有效待办，MODEL_OUTCOME_UNKNOWN 停止自动重发，仅由医生明确重试生成；返回含冻结目录采血管容器属性、危急值阈值与结果危急值标记的当前检验申请',
     version: 6,
-  },
-  {
-    cliPath: ['laboratory-report', 'acknowledge'],
-    id: 'laboratory-report.acknowledge',
-    mode: 'command',
-    requirements: {
-      expectedVersions: true,
-      idempotency: 'required',
-    },
-    risk: 'high-risk-write',
-    roles: ['outpatient-doctor'],
-    summary: 'Acknowledge the latest final laboratory report',
-    version: 1,
   },
   {
     cliPath: ['laboratory-report', 'correct'],
@@ -1875,19 +1928,6 @@ const operationCliMetadataList = [
     risk: 'write',
     roles: ['outpatient-doctor'],
     summary: '沿用原申请、冻结价目及原费用重试未取得结果的功能检查申请，不重复收费；无精确结果且不满足保守正常条件时以未取得结果结束',
-    version: 1,
-  },
-  {
-    cliPath: ['examination-report', 'acknowledge'],
-    id: 'examination-report.acknowledge',
-    mode: 'command',
-    requirements: {
-      expectedVersions: true,
-      idempotency: 'required',
-    },
-    risk: 'high-risk-write',
-    roles: ['outpatient-doctor'],
-    summary: '确认已阅当前功能检查报告及其冻结的文字和结构化结果',
     version: 1,
   },
   {
@@ -1983,19 +2023,6 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
-    cliPath: ['imaging-report', 'acknowledge'],
-    id: 'imaging-report.acknowledge',
-    mode: 'command',
-    requirements: {
-      expectedVersions: true,
-      idempotency: 'required',
-    },
-    risk: 'high-risk-write',
-    roles: ['outpatient-doctor'],
-    summary: '确认已阅当前放射报告；影像不可读时以 IMAGING_STUDY_UNAVAILABLE 拒绝',
-    version: 1,
-  },
-  {
     cliPath: ['imaging-report', 'correct'],
     id: 'imaging-report.correct',
     mode: 'command',
@@ -2085,19 +2112,6 @@ const operationCliMetadataList = [
     risk: 'write',
     roles: ['outpatient-doctor'],
     summary: '沿用原申请、冻结价目及原费用重试未取得结果的病理会诊申请，不重复收费；切片仍不可用时再次以未取得结果结束',
-    version: 1,
-  },
-  {
-    cliPath: ['pathology-report', 'acknowledge'],
-    id: 'pathology-report.acknowledge',
-    mode: 'command',
-    requirements: {
-      expectedVersions: true,
-      idempotency: 'required',
-    },
-    risk: 'high-risk-write',
-    roles: ['outpatient-doctor'],
-    summary: '确认已阅当前病理会诊报告；切片不可读时以 IMAGING_STUDY_UNAVAILABLE 拒绝',
     version: 1,
   },
   {
@@ -4005,6 +4019,7 @@ const commandOperationAliases: Readonly<Record<string, string>> = {
   'encounter.pathology-request.draft.set': 'pathology-request.save-draft',
   'encounter.pathology-request.issue': 'pathology-request.issue',
   'encounter.medication-conclusion.confirm-none': 'encounter.confirm-no-medication',
+  'encounter.medication-conclusion.withdraw-none': 'encounter.withdraw-no-medication',
   'encounter.prescription.draft.delete': 'encounter.delete-prescription-draft',
   'encounter.prescription.draft.set': 'encounter.save-prescription-draft',
   'encounter.prescription.issue': 'encounter.issue-prescription',
@@ -4021,6 +4036,7 @@ const commandOperationAliases: Readonly<Record<string, string>> = {
 
 const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillSchema>>> = {
   ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
+  ...Object.fromEntries(encounterReviewMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
   'admin.laboratory-services.candidates.search': 'clinmesh-administrator',
   'admin.laboratory-services.job.get': 'clinmesh-administrator',
   'admin.laboratory-services.publish': 'clinmesh-administrator',
@@ -4091,7 +4107,6 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'encounter.examination-request.issue': 'clinmesh-doctor',
   'examination-request.cancel': 'clinmesh-doctor',
   'examination-request.retry': 'clinmesh-doctor',
-  'examination-report.acknowledge': 'clinmesh-doctor',
   'examination-report.correct': 'clinmesh-doctor',
   'encounter.imaging-request.draft.delete': 'clinmesh-doctor',
   'encounter.imaging-request.draft.set': 'clinmesh-doctor',
@@ -4103,6 +4118,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'encounter.laboratory-request.draft.set': 'clinmesh-doctor',
   'encounter.laboratory-request.issue': 'clinmesh-doctor',
   'encounter.medication-conclusion.confirm-none': 'clinmesh-doctor',
+  'encounter.medication-conclusion.withdraw-none': 'clinmesh-doctor',
   'encounter.prescription.draft.delete': 'clinmesh-doctor',
   'encounter.prescription.draft.set': 'clinmesh-doctor',
   'encounter.prescription.issue': 'clinmesh-doctor',
@@ -4111,15 +4127,12 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'fhir.resource.read': 'clinmesh-fhir',
   'fhir.resource.search': 'clinmesh-fhir',
   'fhir.resource.vread': 'clinmesh-fhir',
-  'imaging-report.acknowledge': 'clinmesh-doctor',
   'imaging-report.correct': 'clinmesh-doctor',
   'imaging-request.cancel': 'clinmesh-doctor',
   'imaging-request.retry': 'clinmesh-doctor',
-  'pathology-report.acknowledge': 'clinmesh-doctor',
   'pathology-report.correct': 'clinmesh-doctor',
   'pathology-request.cancel': 'clinmesh-doctor',
   'pathology-request.retry': 'clinmesh-doctor',
-  'laboratory-report.acknowledge': 'clinmesh-doctor',
   'laboratory-report.correct': 'clinmesh-doctor',
   'laboratory-request.cancel': 'clinmesh-doctor',
   'laboratory-request.retry-generation': 'clinmesh-doctor',
@@ -4163,6 +4176,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
   'admin.consultation-mode.set': 'clinmesh-administrator',
+  'doctor.consultation.participate': 'clinmesh-doctor',
   'identity.patient-channel.entry.issue': 'clinmesh-registration',
   'admin.duty-roster.list': 'clinmesh-administrator',
   'admin.duty-roster.set': 'clinmesh-administrator',
@@ -4201,6 +4215,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'evidence.external-report.ingest': 'clinmesh-administrator',
   'evidence.external-report.list': 'clinmesh-administrator',
   'evidence.document.list': 'clinmesh-doctor',
+  'evidence.document.review': 'clinmesh-doctor',
   'evidence.document.archive': 'clinmesh-doctor',
   'evidence.patient.clinical-fact-verification.record': 'clinmesh-doctor',
   'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
@@ -4391,6 +4406,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
   'admin.consultation-mode.set': 'outpatient',
+  'doctor.consultation.participate': 'outpatient',
   'identity.patient-channel.entry.issue': 'identity',
   'admin.duty-roster.list': 'identity',
   'admin.duty-roster.set': 'identity',
@@ -4420,6 +4436,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'evidence.external-report.ingest': 'clinical-evidence',
   'evidence.external-report.list': 'clinical-evidence',
   'evidence.document.list': 'clinical-evidence',
+  'evidence.document.review': 'clinical-evidence',
   'evidence.document.archive': 'clinical-evidence',
   'evidence.patient.clinical-fact-verification.record': 'clinical-evidence',
   'evidence.patient.clinical-fact-ledger.read': 'clinical-evidence',
@@ -4529,7 +4546,6 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'encounter.laboratory-request.issue': 'diagnostics',
   'laboratory-request.cancel': 'diagnostics',
   'laboratory-request.retry-generation': 'diagnostics',
-  'laboratory-report.acknowledge': 'diagnostics',
   'laboratory-report.correct': 'diagnostics',
   'doctor.case.examination-services.list': 'diagnostics',
   'encounter.examination-request.draft.set': 'diagnostics',
@@ -4537,7 +4553,6 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'encounter.examination-request.issue': 'diagnostics',
   'examination-request.cancel': 'diagnostics',
   'examination-request.retry': 'diagnostics',
-  'examination-report.acknowledge': 'diagnostics',
   'examination-report.correct': 'diagnostics',
   'doctor.case.imaging-services.list': 'diagnostics',
   'encounter.imaging-request.draft.set': 'diagnostics',
@@ -4545,7 +4560,6 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'encounter.imaging-request.issue': 'diagnostics',
   'imaging-request.cancel': 'diagnostics',
   'imaging-request.retry': 'diagnostics',
-  'imaging-report.acknowledge': 'diagnostics',
   'imaging-report.correct': 'diagnostics',
   'doctor.case.pathology-services.list': 'diagnostics',
   'encounter.pathology-request.draft.set': 'diagnostics',
@@ -4553,7 +4567,6 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'encounter.pathology-request.issue': 'diagnostics',
   'pathology-request.cancel': 'diagnostics',
   'pathology-request.retry': 'diagnostics',
-  'pathology-report.acknowledge': 'diagnostics',
   'pathology-report.correct': 'diagnostics',
   'inpatient.angiography-reports.read': 'diagnostics',
   'inpatient.investigation.catalog': 'diagnostics',
@@ -4570,6 +4583,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'encounter.prescription.draft.delete': 'pharmacy',
   'encounter.prescription.issue': 'pharmacy',
   'encounter.medication-conclusion.confirm-none': 'pharmacy',
+  'encounter.medication-conclusion.withdraw-none': 'pharmacy',
   'prescription.withdraw': 'pharmacy',
   'pharmacy.queue.list': 'pharmacy',
   'prescription.return': 'pharmacy',
@@ -4692,6 +4706,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.authored-case-pack.prepare': 'case-simulation',
   'registration.synthetic-case.start-inpatient': 'case-simulation',
   // agent-runtime
+  ...Object.fromEntries(encounterReviewMetadata.map(({ id }) => [id, 'agent-runtime' as const])),
   'admin.model-usage.feature-quotas.read': 'agent-runtime',
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal
@@ -4900,6 +4915,12 @@ export const excludedHisRoutes = [
   },
   {
     method: 'POST',
+    ownerModule: 'diagnostics',
+    path: '/api/his/v1/encounters/:encounterId/reports/actions/view',
+    reason: '只由责任医生工作台在主动打开并呈现报告全文后记录查看，不向 CLI 或助手授予查看回执写权限。',
+  },
+  {
+    method: 'POST',
     ownerModule: 'agent-runtime',
     path: '/api/his/v1/evaluation/agent-output-score',
     reason: '仅用于离线与仿真基准 Agent 输出双轨评测接口，不暴露为临床 CLI 命令或在线 Agent Grant',
@@ -4924,7 +4945,8 @@ const previewableOperationKeys: ReadonlySet<string> = new Set(
 )
 
 export function isHisOperationPreviewable(operationIdOrCommandOperation: string): boolean {
-  return previewableOperationKeys.has(operationIdOrCommandOperation)
+  // Internal-only subcommand of a signed clinical group. It has no standalone HTTP, CLI or agent operation.
+  return operationIdOrCommandOperation === 'same-visit-report.review' || previewableOperationKeys.has(operationIdOrCommandOperation)
 }
 const operationRoutes = hisOperationCatalog.map(operation => ({
   method: operation.http.method,
@@ -4941,6 +4963,8 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'longitudinal.closure.review',
   ...closureActionMetadata.map(({ id }) => id),
   ...ambientMetadata.map(({ id }) => id),
+  'doctor.case.ambient-trigger.pause',
+  'doctor.case.ambient-trigger.retry',
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
@@ -4976,12 +5000,14 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'evidence.patient.clinical-fact-verification.record',
   'inpatient.clinical-fact-verification.record',
   'evidence.external-report.ingest',
+  'evidence.document.review',
   'evidence.document.archive',
   'evidence.document.list',
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',
   'identity.staff-account.create',
   'admin.consultation-mode.set',
+  'doctor.consultation.participate',
   'identity.patient-channel.entry.issue',
   'inbound.dead-letter.discard',
   'prescription.return',

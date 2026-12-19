@@ -320,10 +320,10 @@ export class OutpatientDocumentRepository {
     return z.array(signedClinicalDocumentRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT document_id, composition_id, bundle_id, provenance_id,
-          revision_of_document_id, signed_at
+          revision_of_document_id, signed_at, origin_snapshot_json
         FROM signed_clinical_document
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        ORDER BY signed_at, document_id
+        ORDER BY julianday(signed_at), document_id
       `).all(context.workspaceId, context.epoch, caseId),
     )
   }
@@ -410,13 +410,14 @@ export class OutpatientDocumentRepository {
       provenanceId: string
       signedBy: string
       signedAt: string
+      originSnapshotJson?: string | undefined
     },
   ): void {
     this.#database.driver.prepare(`
       INSERT INTO signed_clinical_document (
         workspace_id, epoch, document_id, case_id, composition_id, bundle_id,
-        provenance_id, signed_by, signed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        provenance_id, signed_by, signed_at, origin_snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -427,6 +428,7 @@ export class OutpatientDocumentRepository {
       input.provenanceId,
       input.signedBy,
       input.signedAt,
+      input.originSnapshotJson ?? null,
     )
   }
 
@@ -440,14 +442,15 @@ export class OutpatientDocumentRepository {
       provenanceId: string
       signedBy: string
       signedAt: string
+      originSnapshotJson?: string | undefined
     },
   ): void {
     this.#database.driver.prepare(`
       INSERT INTO signed_clinical_document (
         workspace_id, epoch, document_id, case_id, composition_id, bundle_id,
-        provenance_id, revision_of_document_id, signed_by, signed_at
+        provenance_id, revision_of_document_id, signed_by, signed_at, origin_snapshot_json
       )
-      SELECT workspace_id, epoch, ?, case_id, ?, ?, ?, document_id, ?, ?
+      SELECT workspace_id, epoch, ?, case_id, ?, ?, ?, document_id, ?, ?, ?
       FROM signed_clinical_document
       WHERE workspace_id = ? AND epoch = ? AND document_id = ?
     `).run(
@@ -457,6 +460,7 @@ export class OutpatientDocumentRepository {
       input.provenanceId,
       input.signedBy,
       input.signedAt,
+      input.originSnapshotJson ?? null,
       context.workspaceId,
       context.epoch,
       input.sourceDocumentId,

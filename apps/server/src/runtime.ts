@@ -1,3 +1,4 @@
+import { previsitModule } from './modules/previsit/index.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -81,6 +82,7 @@ import {
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
+  resolveDemoProfile,
   resolveDeploymentPolicy,
   type ActorContext,
   type AgentActionProposalFaultHooks,
@@ -95,6 +97,7 @@ import {
   type ClinMeshModuleId,
   type ClinMeshTelemetryOptions,
   type DelegatedSessionVerifierPort,
+  type DemoProfileId,
   type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
@@ -334,6 +337,8 @@ export interface CreateClinMeshRuntimeOptions {
   guidelineLocalEvaluation?: boolean
   /** 仅 sandbox 演示账号使用；真实世界（live）禁止配置。 */
   demoPassword?: string | undefined
+  /** 仅 sandbox × full-hospital 可选配置维度：'full-hospital'（默认全院）或 'm1-outpatient'（首期演示配置）。 */
+  demoProfile?: DemoProfileId | undefined
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   inboundReliability?: {
@@ -364,6 +369,7 @@ export interface CreateClinMeshRuntimeOptions {
   catalogEnrichmentModel?: string
   consultationModel?: string
   patientPersonaModel?: string
+  businessNow?: () => Date
   now?: () => Date
   outboxRetryDelayMs?: number
   performanceObserver?: SqlitePerformanceObserver
@@ -399,6 +405,7 @@ export interface ClinMeshSliceRuntime {
   readonly businessClock: BusinessClock
   readonly commands: CommandExecutor
   readonly database: ClinMeshDatabase
+  readonly demoProfile: DemoProfileId
   readonly dispatcher: OutboxDispatcher
   readonly dispatchPending: () => Promise<void>
   readonly fhir: FhirRepository
@@ -453,7 +460,7 @@ interface WorkflowCompatFacade {
   readonly completeEncounter: OutpatientService['completeEncounter']
   readonly saveLaboratoryRequestDraft: DiagnosticsService['saveLaboratoryRequestDraft']
   readonly issueLaboratoryRequest: DiagnosticsService['issueLaboratoryRequest']
-  readonly acknowledgeLaboratoryReport: DiagnosticsService['acknowledgeLaboratoryReport']
+  readonly viewReport: DiagnosticsService['viewReport']
   readonly acceptLaboratoryRequest: DiagnosticsService['acceptLaboratoryRequest']
   readonly startLaboratoryRequest: DiagnosticsService['startLaboratoryRequest']
   readonly reportLaboratoryRequest: DiagnosticsService['reportLaboratoryRequest']
@@ -484,6 +491,7 @@ export interface ClinMeshFullRuntime {
   readonly commands: CommandExecutor
   readonly dataGovernance: DataGovernanceService
   readonly database: ClinMeshDatabase
+  readonly demoProfile: DemoProfileId
   readonly diagnostics: DiagnosticsService
   readonly diseasePacks: ClinicalEvidenceService['diseasePacks']
   readonly dispatchLaboratoryServicePublicationJobs: () => Promise<void>
@@ -591,7 +599,7 @@ function buildWorkflowCompatFacade(input: {
     completeEncounter: req => outpatient.completeEncounter(req),
     saveLaboratoryRequestDraft: req => diagnostics.saveLaboratoryRequestDraft(req),
     issueLaboratoryRequest: req => diagnostics.issueLaboratoryRequest(req),
-    acknowledgeLaboratoryReport: req => diagnostics.acknowledgeLaboratoryReport(req),
+    viewReport: (...args) => diagnostics.viewReport(...args),
     acceptLaboratoryRequest: req => diagnostics.acceptLaboratoryRequest(req),
     startLaboratoryRequest: req => diagnostics.startLaboratoryRequest(req),
     reportLaboratoryRequest: req => diagnostics.reportLaboratoryRequest(req),
@@ -725,6 +733,16 @@ async function bootClinMeshRuntime(
   const activeCapabilityScope: CapabilityScope = sliceMode
     ? (sliceAssembly?.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
     : (preBootProfile?.capabilityScope ?? presetDefinition?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
+  const configuredDemoProfile: DemoProfileId | undefined = options.demoProfile ?? preBootProfile?.demoProfile
+  const effectiveDemoProfile: DemoProfileId = resolveDemoProfile(configuredDemoProfile)
+  if (
+    effectiveDemoProfile === 'm1-outpatient'
+    && (configuredWorldMode !== 'sandbox' || activeCapabilityScope !== 'full-hospital')
+  ) {
+    throw new RangeError(
+      `DEMO_PROFILE_REQUIRES_SANDBOX_FULL_HOSPITAL: demoProfile "m1-outpatient" requires worldMode "sandbox" and capabilityScope "full-hospital" (got worldMode="${configuredWorldMode}", capabilityScope="${activeCapabilityScope}")`,
+    )
+  }
 
   if (configuredWorldMode === 'live' && activeCapabilityScope === 'full-hospital') {
     throw new WorldModeBootError(
@@ -971,7 +989,7 @@ async function bootClinMeshRuntime(
     }
     const businessClock = configuredWorldMode === 'live'
       ? createBusinessClock({ mode: 'wall', dueWork, ...clockOptions })
-      : createBusinessClock({ mode: 'virtual', database, dueWork })
+      : createBusinessClock({ mode: 'virtual', database, dueWork, ...clockOptions, ...(options.businessNow && { now: options.businessNow }) })
     clockForCleanup = businessClock
     telemetry.setRuntimeMetricsCollector(() => {
       let sqliteWalBytes = 0
@@ -1020,6 +1038,11 @@ async function bootClinMeshRuntime(
       telemetry,
       workspaces: workspaceRepo,
     })
+
+    if (businessClock.mode === 'virtual') {
+      // Hold committed ticks until module scanners have registered.
+      businessClock.beginTransactionTickScope()
+    }
 
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {
       guidelineCorpus = new GuidelineCorpus({
@@ -1206,6 +1229,7 @@ async function bootClinMeshRuntime(
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
+          ...(configuredDemoProfile === undefined ? {} : { demoProfile: configuredDemoProfile }),
           enabledModules: desiredEnabledModules,
           ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
         }
@@ -1214,6 +1238,7 @@ async function bootClinMeshRuntime(
             worldMode: configuredWorldMode,
             capabilityScope: activeCapabilityScope,
             ...(activePreset === undefined ? {} : { preset: activePreset }),
+            ...(configuredDemoProfile === undefined ? {} : { demoProfile: configuredDemoProfile }),
             enabledModules: desiredEnabledModules,
             ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
             ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
@@ -1560,6 +1585,7 @@ async function bootClinMeshRuntime(
           workspaceRepo,
         }),
         createPharmacyModule(),
+        previsitModule,
         createOutpatientModule({
           tokenSecret: options.cursorSecret,
           ...clockOptions,
@@ -1618,7 +1644,7 @@ async function bootClinMeshRuntime(
       ...(bootAssemblyStore === undefined ? {} : { assemblyStore: bootAssemblyStore }),
       profile: bootProfileForHost,
       enabledModules: desiredEnabledModules,
-      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite',
+      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite' || (serverMode && preBootProfile !== undefined),
       ...(externalPorts.length === 0 ? {} : { externalPorts }),
       ...(sliceAssembly?.externalOutboxHandlers === undefined
         ? {}
@@ -1632,6 +1658,7 @@ async function bootClinMeshRuntime(
       ...clockOptions,
     })
 
+    if (businessClock.mode === 'virtual') businessClock.commitTransactionTickScope({ isolateErrors: true })
     if (moduleHost.bootedModules.includes('drg-cn') && drgCnPortToken === undefined) {
       drgCnPortToken = (await loadOptionalPluginEntry<{ DRG_CN_PORT: PortToken<RuntimeDrgCnHandle> }>('drg-cn', pluginLocationOptions)).DRG_CN_PORT
     }
@@ -1833,31 +1860,29 @@ async function bootClinMeshRuntime(
         },
       })
     }
-    if (businessClock.mode === 'wall') {
-      kernelTasks.push({
-        name: 'business-clock-pump',
-        start: () => {
-          const timer = setInterval(() => {
-            let contexts: ReturnType<WorkspaceRepository['listLiveClockContexts']>
+    kernelTasks.push({
+      name: 'business-clock-pump',
+      start: () => {
+        const timer = setInterval(() => {
+          let contexts: ReturnType<WorkspaceRepository['listClockContexts']>
+          try {
+            contexts = workspaceRepo.listClockContexts(configuredWorldMode)
+          } catch (error) {
+            reportRuntimeError({ error, scope: 'business-clock-pump' })
+            return
+          }
+          for (const context of contexts) {
             try {
-              contexts = workspaceRepo.listLiveClockContexts()
+              businessClock.triggerTick(context)
             } catch (error) {
               reportRuntimeError({ error, scope: 'business-clock-pump' })
-              return
             }
-            for (const context of contexts) {
-              try {
-                businessClock.triggerTick(context)
-              } catch (error) {
-                reportRuntimeError({ error, scope: 'business-clock-pump' })
-              }
-            }
-          }, businessClock.tickIntervalMs)
-          timer.unref()
-          return () => clearInterval(timer)
-        },
-      })
-    }
+          }
+        }, businessClock.tickIntervalMs)
+        timer.unref()
+        return () => clearInterval(timer)
+      },
+    })
     if (modelExec?.subscribeModelUsage !== undefined) {
       kernelTasks.push({
         name: 'model-usage-recovery-subscription',
@@ -1881,6 +1906,7 @@ async function bootClinMeshRuntime(
               if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
                 billing?.refreshPendingMaterialEstimates()
               }
+              caseSimulation?.advanceHandoffs?.()
               identity.purgeExpiredLaunchTickets?.()
             } catch (error) {
               reportRuntimeError({ error, scope: 'outbox-dispatch' })
@@ -2129,6 +2155,7 @@ async function bootClinMeshRuntime(
         close,
         commands,
         database,
+        demoProfile: moduleHost.demoProfile,
         dispatcher,
         dispatchPending,
         fhir,
@@ -2217,6 +2244,7 @@ async function bootClinMeshRuntime(
       commands,
       dataGovernance: resolvedDataGovernance,
       database,
+      demoProfile: moduleHost.demoProfile,
       diagnostics,
       diseasePacks: clinicalEvidence.diseasePacks,
       dispatchLaboratoryServicePublicationJobs,

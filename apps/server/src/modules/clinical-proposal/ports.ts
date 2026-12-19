@@ -99,6 +99,8 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export type ReadDraftSourceVersion = (actor: ActorContext, caseId: string, reference: string) => string | undefined
+
 export interface AmbientSourcePort {
   resolve(context: ActorContext, subject: { subjectId: string; patientId: string }, locator: AmbientSourceLocator): AmbientDraftSource | undefined
   register(context: ActorContext, subject: { subjectId: string; patientId: string }, source: AmbientDraftSource): import('@clinmesh/contracts/clinical-reported-fact').ClinicalReportedFactReference
@@ -106,13 +108,26 @@ export interface AmbientSourcePort {
 
 export { collectPersonalItems, type PersonalItemSource } from './domain/personal-items.ts'
 
+export interface OpenChangesetDraftGroupSummary {
+  readonly groupKind: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetGroupKind
+  readonly investigationKind: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetInvestigationKind | null
+  readonly status: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetGroupStatus
+}
+
 export interface ClinicalProposalPort {
+  attachDraftSourceReader?(reader: ReadDraftSourceVersion | undefined): void
   attachAmbientSource?(port: AmbientSourcePort | undefined): void
   registerPersonalItemSource(source: PersonalItemSource): () => void
   personalItems(context: ActorContext, key?: string): PersonalItemsResponse
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined
+  listOpenDraftGroups?(
+    scope: { workspaceId: string; epoch: string },
+    subjectKind: ClinicalChangesetSubjectKind,
+    subjectId: string,
+  ): readonly OpenChangesetDraftGroupSummary[]
+  readDraftChiefComplaint(context: ActorContext, caseId: string): string | undefined
   readChangeset(
     context: ActorContext,
     query: ReadClinicalChangesetQuery,

@@ -21,13 +21,14 @@ import {
   LLM_RUNTIME_HEADERS,
 } from '@clinmesh/contracts/agent-sessions'
 import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
-import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { adoptClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { ambientSessionSchema } from '@clinmesh/contracts/voice'
 import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
 import {
   PRACTITIONER_ROLE_HEADER,
   apiErrorSchema,
+  clinicalCatalogSchema,
   doctorCaseDetailSchema,
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
@@ -381,7 +382,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(readAssistantActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'],
+      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(legacyDb)).toEqual({
@@ -471,6 +472,53 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     })
   })
 
+  it('受控助手收到检验字段错误后同轮重提，医生一次采纳整组', async () => {
+    let caseId = ''
+    let laboratory: Array<{ id: string; allowedIndicationCodes: string[] }> = []
+    const results: string[] = []
+    const { runtime } = await createManagedRuntime({ mockResponder: context => {
+      const last = context.messages.findLast(m => m.role === 'toolResult')
+      if (last?.role === 'toolResult') results.push(JSON.stringify(last.content))
+      if (results.length >= 2) return fauxAssistantMessage([fauxText('请核对检验。')])
+      const entries = laboratory.map((item, i) => {
+        const rowId = 'lab-' + i
+        return { rowId, fieldPath: 'investigation.items', operation: 'list-add',
+          value: results.length === 0 ? { rowId, serviceId: item.id, indication: 'synthetic' }
+            : { rowId, catalogItemId: item.id, indicationCode: item.allowedIndicationCodes[0]! } }
+      })
+      return fauxAssistantMessage([fauxToolCall('clinical_changeset_propose', {
+        subjectKind: 'outpatient', subjectId: caseId, expectedRev: 0, turnId: 'lab',
+        proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
+      })], { stopReason: 'toolUse' })
+    } })
+    const started = await startConsultationCase(runtime, DEMO_PASSWORD)
+    caseId = started.outpatientCaseId
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local', DEMO_PASSWORD)
+    const practitionerRoleId = 'practitioner-role-outpatient-doctor'
+    await claimTriagedOutpatientCase(runtime, { cookie, doctorTaskId: started.doctorTaskId, encounterId: started.encounterId,
+      encounterVersion: started.encounterVersion, practitionerRoleId })
+    const headers = { ...commandHeaders(cookie), [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }
+    const post = (url: string, body: unknown) => runtime.app.request(url, { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID(), [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify(body) })
+    laboratory = clinicalCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers })).json()).laboratory.slice(0, 2)
+    expect(laboratory).toHaveLength(2)
+    const created = agentSessionDetailSchema.parse(await (await post('/api/agents/sessions', { caseId, encounterId: started.encounterId })).json())
+    const sessionId = created.session.sessionId
+    expect((await post(`/api/agents/sessions/${sessionId}/messages`, { content: '请起草检验' })).status).toBe(202)
+    await waitForSessionIdle(runtime, sessionId, cookie, practitionerRoleId)
+    const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`, { headers })
+    const changeset = readClinicalChangesetResponseSchema.parse(await read.json()).changeset
+    expect(results[0]).toContain('catalogItemId')
+    expect(results[0]).toContain('indicationCode')
+    expect(changeset?.rev).toBe(1)
+    const group = changeset!.groups[0]!
+    expect(group.agentDrafts).toHaveLength(2)
+    const response = await post('/api/his/v1/clinical-changesets/actions/adopt', { input: { subjectKind: 'outpatient', subjectId: caseId,
+      expectedRev: changeset!.rev, scope: 'section', groupId: group.groupId } })
+    expect(response.status).toBe(200)
+    expect(adoptClinicalChangesetResponseSchema.parse(await response.json()).data.adoptedEntries).toHaveLength(2)
+  })
+
   it('受控助手引用专道定稿，原位采纳前后总账分别待核实和已核实', async () => {
     const value = '双肺呼吸音清'
     const ambientSource = { sessionId: '', seq: 0, streamId: randomUUID(), startMs: 10, endMs: 200 }
@@ -497,7 +545,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     ambientSource.sessionId = z.object({ data: ambientSessionSchema }).parse(await session.json()).data.sessionId
     const actor = await runtime.identity.resolveRequestActor(new Headers(headers), 'POST', '/api/his/v1/voice/ambient-scribe/start')
     new AmbientRepository(runtime.database.driver).saveSegment([actor.workspaceId, actor.epoch, ambientSource.sessionId], ambientSource.streamId,
-      { id: 'exam', text: value, finalized: true, timing: { status: 'known', startMs: 10, endMs: 200 } }, true)
+      { id: 'exam', text: value, finalized: true, timing: { status: 'known', startMs: 10, endMs: 200 } }, true, '2026-08-24T01:00:00.010Z')
     const created = agentSessionDetailSchema.parse(await (await post('/api/agents/sessions', { caseId, encounterId: started.encounterId })).json())
     const sessionId = created.session.sessionId
     expect((await post(`/api/agents/sessions/${sessionId}/messages`, { content: `请从口述查体起草：${value}` })).status).toBe(202)

@@ -48,6 +48,8 @@ import {
   ListFilterIcon,
   PencilIcon,
   SearchIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   TriangleAlertIcon,
   UserPlusIcon,
@@ -81,6 +83,7 @@ import { PathologyCoveragePanel, PatientPathologyPreparation } from './pathology
 import { PatientCaseTruth } from './patient-case-truth.tsx'
 
 import { ScenarioResetControl } from './scenario-reset-control.tsx'
+import { GoldenCaseEntry } from './golden-case-entry.tsx'
 import { VirtualTimeControl } from './virtual-time-control.tsx'
 import { WorkspaceCard, WorkspaceCardLayout, WorkspaceHeaderPatient, WorkspaceQueueCard, WorkspaceTabs, useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
 
@@ -597,7 +600,7 @@ function readyVisitTarget(profile: SyntheticPatientProfileDetail) {
 function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element {
   const messages = copy[locale]
   const view = useWorkspaceCardView('scenario-data-sections')
-  const section = view.tab === 'library' ? 'library' : 'preparation'
+  const section = view.tab === 'library' ? 'library' : view.tab === 'environment' ? 'environment' : 'preparation'
   const queryClient = useQueryClient()
   const scope = patientLibraryScope(session)
   const [page, setPage] = useState(1)
@@ -606,7 +609,16 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
   const [selectedProfileId, setSelectedProfileId] = useState<string>()
   const [editOpen, setEditOpen] = useState(false)
   const profiles = useQuery({ queryFn: ({ signal }) => getSyntheticPatientProfiles(signal, page, submittedSearch), queryKey: [...profileListKey, scope, page, submittedSearch] })
-  const scenario = useQuery({ queryFn: ({ signal }) => getCurrentScenario(signal), queryKey: [...currentScenarioKey, scope] })
+  const scenario = useQuery({ refetchInterval: section !== 'library' ? 15_000 : false, queryFn: ({ signal }) => getCurrentScenario(signal), queryKey: [...currentScenarioKey, scope] })
+  const activity = scenario.data?.handoffs ?? []
+  const activeRuns = activity.filter(item => item.stage !== 'finished' && item.stage !== 'ended')
+  const abnormalRuns = activity.filter(item => ['unknown', 'declined', 'blocked'].includes(item.stage))
+  const runLabels = {
+    registration: ['挂号台', 'Registration'], triage: ['分诊台', 'Triage'], doctor: ['医生站', 'Clinic'],
+    payment: ['收费台', 'Cashier'], unknown: ['待核单', 'Reconcile'], declined: ['拒付', 'Declined'],
+    diagnostics: ['医技执行', 'Diagnostics'], blocked: ['待接管', 'Needs attention'],
+    finished: ['已完诊', 'Completed'], ended: ['已结束演练', 'Ended'],
+  }
   const referenceDate = scenario.data?.virtualTime.slice(0, 10) ?? profiles.data?.items[0]?.createdAt.slice(0, 10) ?? '1970-01-01'
   const effectiveProfileId = selectedProfileId ?? profiles.data?.items[0]?.profileId
   if (selectedProfileId === undefined && effectiveProfileId !== undefined) setSelectedProfileId(effectiveProfileId)
@@ -711,15 +723,72 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
     <WorkspaceHeaderPatient>{section === 'library' ? profile.data?.identity.displayName : null}</WorkspaceHeaderPatient>
     <WorkspaceTabs id="scenario-data-sections" locale={locale} value={section} onValueChange={view.setTab} items={[
       { value: 'preparation', label: locale === 'zh-CN' ? '演示准备' : 'Demo preparation' },
+      { value: 'environment', label: locale === 'zh-CN' ? '数据与环境管理' : 'Data & environment' },
       { value: 'library', label: locale === 'zh-CN' ? '患者库' : 'Patient library' },
     ]}>
+      {/* 管理员首页降噪：仅保留黄金案例卡片、当前运行与异常状态、以及二级管理与系统设置入口 */}
       <TabsContent className={cn('min-h-0 flex-1 overflow-auto', section !== 'preparation' && 'hidden')} keepMounted value="preparation">
         <div className="flex flex-col gap-3">
-          <VirtualTimeControl locale={locale} session={session} />
-          <WorkspaceCard title={locale === 'zh-CN' ? '演示准备' : 'Demo preparation'} description={locale === 'zh-CN' ? '准备固定编排演示病例或重置当前模拟进度。' : 'Prepare curated authored demo cases or reset the current simulation run.'}
-            actions={<div className="flex flex-wrap gap-2"><ScenarioResetControl disabled={scenario.data === undefined} error={reset.error} locale={locale} onReset={clear => reset.mutateAsync(clear)} pending={reset.isPending} /></div>}>
-            <p className="text-sm text-muted-foreground">{locale === 'zh-CN' ? '准备好患者后，到患者库查看档案、来源历史并开始就诊。' : 'After preparing patients, open Patient library to review personas and source history or start a visit.'}</p>
+          <GoldenCaseEntry locale={locale} session={session} />
+          <WorkspaceCard
+            title={locale === 'zh-CN' ? '运行状态与系统管理' : 'Run status & management'}
+            actions={(
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" type="button" variant="outline" onClick={() => view.setTab('environment')}>
+                  <SlidersHorizontalIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '数据与环境管理' : 'Data & environment'}</span>
+                </Button>
+                <Button size="sm" variant="outline" render={<a href="/settings" />}>
+                  <SettingsIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '系统管理' : 'System settings'}</span>
+                </Button>
+              </div>
+            )}
+          >
+            <div className="flex flex-wrap items-center gap-2.5 text-sm">
+              <Badge variant="outline">{locale === 'zh-CN' ? `轮次 ${session.actor.epoch}` : `Epoch ${session.actor.epoch}`}</Badge>
+              <Badge variant={activeRuns.length > 0 ? 'info' : 'secondary'}>
+                {locale === 'zh-CN' ? `进行中演练 ${activeRuns.reduce((sum, item) => sum + item.count, 0)}` : `Active runs ${activeRuns.reduce((sum, item) => sum + item.count, 0)}`}
+              </Badge>
+              {abnormalRuns.length > 0 ? (
+                <Badge variant="warning">
+                  {locale === 'zh-CN' ? `异常待办 ${abnormalRuns.reduce((sum, item) => sum + item.count, 0)}` : `Attention ${abnormalRuns.reduce((sum, item) => sum + item.count, 0)}`}
+                </Badge>
+              ) : null}
+              {activity.map(({ stage, count }) => (
+                <Badge key={stage} variant={['unknown', 'declined', 'blocked'].includes(stage) ? 'warning' : 'secondary'}>
+                  {runLabels[stage][locale === 'zh-CN' ? 0 : 1]} · {count}
+                </Badge>
+              ))}
+              {activity.length === 0 ? (
+                <span className="text-xs text-muted-foreground">
+                  {locale === 'zh-CN' ? '当前无进行中的演练，可在上方选择黄金案例开始体验。' : 'No active exercises. Choose a golden case above to start.'}
+                </span>
+              ) : null}
+            </div>
           </WorkspaceCard>
+        </div>
+      </TabsContent>
+
+      {/* 二级页「数据与环境管理」：承载轮次重置、虚拟时钟、PCI/影像/病理准备 */}
+      <TabsContent className={cn('min-h-0 flex-1 overflow-auto', section !== 'environment' && 'hidden')} keepMounted value="environment">
+        <div className="flex flex-col gap-3">
+          <WorkspaceCard title={locale === 'zh-CN' ? '仿真管理' : 'Simulation'} actions={
+            <ScenarioResetControl disabled={!scenario.data || activeRuns.length > 0 || scenario.isError}
+              error={reset.error} locale={locale} onReset={clear => reset.mutateAsync(clear)} pending={reset.isPending} />
+          }>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-muted-foreground">{session.actor.epoch}</span>
+              {activity.map(({ stage, count }) => <Badge key={stage}
+                variant={['unknown', 'declined', 'blocked'].includes(stage) ? 'warning' : 'secondary'}>
+                {runLabels[stage][locale === 'zh-CN' ? 0 : 1]} · {count}
+              </Badge>)}
+              {activeRuns.length > 0 && <span className="text-xs text-muted-foreground">
+                {locale === 'zh-CN' ? '仍有未结束的门诊演练，请先处理原任务。' : 'Finish outstanding encounters before resetting.'}
+              </span>}
+            </div>
+          </WorkspaceCard>
+          <VirtualTimeControl locale={locale} session={session} />
           <WorkspaceCard><PciPreparation locale={locale} session={session} onSourcePrepared={async profileId => {
             setSelectedProfileId(profileId); setPage(1); setSearch(''); setSubmittedSearch(''); view.setTab('library')
             await queryClient.invalidateQueries({ queryKey: profileListKey })

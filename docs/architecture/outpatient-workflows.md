@@ -4,11 +4,33 @@
 
 ## 诊前补充病史
 
-挂号回执可签发 `/p/previsit` 一次性入口。本人或家属选择身份后，页面只显示当前问题。医院科室代码和本次主诉决定是否追加部位、性质，人口学信息与门诊病史规则决定是否展示月经婚育组。常规五次对话，详细七次，静态分组共占一轮。每张卡都可提前结束。首次就诊和未经核对的入口均不回显既往自述。
+全院挂号在同一事务内经 [预问诊端口](../../apps/server/src/modules/previsit/ports.ts) 创建任务。患者提交时冻结[交接包](../../packages/contracts/src/previsit-task.ts)。接诊时门诊接收这一版，尚未提交的任务按接诊时刻自动交出并标记患者未核对。交出后拒绝新增回答与更正。已兑换的入口可独立补充资料，至完诊、退号或入口失效为止。医生接诊后可从 `outpatient.previsit.read` 的 `handoff` 读取，未问项按事实 ID 引用同版 `visitFacts`。
 
-`GET /api/patient-channel/previsit` 只返回身份步骤、当前卡或收讫状态。`POST` 接受选择身份、回答当前卡或结束。红旗立即结束采集并提示尽快线下就医，分诊与医生候诊队列优先显示该挂号。跨日命中会记录当前科室分诊及值班岗位，查看本人事项时再按时窗核对。岗位提醒只提供挂号引用。
+`previsit-only` 预设由创建方指定本院患者、就诊标识和就诊日，可选提供挂号卡。创建接口仅供进程内使用。签发和兑换沿用患者通道。带页面标识和患者 Cookie 的 `GET /api/patient-channel/previsit/task` 返回任务进度、原话及交出后的回执。独立预设通过同路径 `POST` 携带当前 `revision` 发送 `message` 或 `submit`。全院患者继续经下述会话提交。隔离与版本取舍见[预问诊任务与交接](../decisions/implemented/architecture/2026-12-17-previsit-task.md)。
 
-首次接诊在同一事务绑定本次挂号已答内容，缺少会话也可接诊。`outpatient.previsit.read` 按门诊医生岗位和当前病例照护权限返回逐轮原话、填写人、待补问与红旗。`clinmesh-previsit-intake` 的本院事实在采信前不进入评分和红线。授权与回执见[患者通道认证](security-and-reliability.md#患者通道认证)。
+挂号回执可签发 `/p/previsit` 一次性入口。`GET /api/patient-channel/previsit` 返回身份步骤、当前对话或收讫状态。全院沙盒可另附本次患者角色卡。`POST` 接受选择身份、文字回答、更正或提交。核对前可继续补充，问答关闭后仍按原有权限补传资料。
+
+`GET /api/patient-channel/previsit/task` 返回开场、患者原话、每轮回复和任务可见的事实版本。模型判断下一问、意图、事实修订、需现场处理和收束。服务端核对出处、权限和输出边界。需现场处理时以普通文字提示患者马上求助，交接记录优先原话。模型不可用时仅留原话，任务内部按轮记录降级类别，患者通道与交接包不返回这些诊断。会话隔离和恢复见[预问诊会话与事实批次](../decisions/implemented/architecture/2026-12-18-previsit-agent.md)。
+
+首次接诊在同一事务绑定本次挂号已答内容，缺少会话也可接诊。`outpatient.previsit.read` 按门诊医生岗位和当前病例照护权限返回冻结交接包、填写人和逐轮原话。患者自述在采信前不进入评分和红线。授权与回执见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
+## 冠心病门诊首例
+
+全院沙盒由医生或管理员选择一个合成主例或同主诉对照。合成岗位可自动挂号和分诊，医生本人开始首诊后才按专病号别绑定适用的专病包。签署初步诊断和首诊记录后可以按条件开具检查。冠心病专病号要求至少一项未取消的检查，处方与完诊均要求医生确认主诊断。不开药也要满足完诊条件。
+
+### 已阅报告与同诊修订
+
+门诊责任医生主动打开报告全文，按就诊、责任医生、报告与版本记录查看。已有签署病历且必要报告均已查看时，将检验原值和单位、功能检查与影像所见、病理报告原文按报告编号和版本整理成辅助检查建议。阅读只保存建议和依据。医生在病历头部一次采纳安全项，或逐条采纳、修改或忽略。报告决定与后台整理字段共用一次带预期版本的变更集编辑，签署另行执行。签署预演列明待复核报告，医生明确确认后同次签署并复核，版本冲突或失败不放行。
+
+诊前随挂号提交的合成外院文字报告可由医生核对身份、日期、页码和原件，再单独采信所见。缺页时由责任医生登记人工补件待办。本院回报不会生成外院原件。胸痛建议回顾展示最近 30 个证据版本，当前建议可带入助手对话，旧建议只回放原版本解释及局限，不送入当前会话。
+
+修订报告会使旧预演失效。重阅后沿同一申请的报告历史生成新版建议，保留其他报告的决定。只替换完整旧行，夹有批注的旧行须手动核对。签署时校验当前报告版本、旧摘要和逐字段复核状态，并冻结字段来源。原修订草稿中已变更的评估和处置需要分别核对。临床建议依赖当次有效线索，医生主动选择后才写入。依据、例外和验证见[同次门诊决策](../decisions/implemented/architecture/2026-12-14-same-visit-review.md)。
+
+### 演示与岗位切换
+
+[黄金案例](simulation.md)默认亲自体验预问诊，诊间默认 AI 患者，岗位自动办理。医生可在医患浮窗切换应答方，真人入口须由有权职工本人签发，诊前与诊间分别授权。真人面对面记录由医生确认。遇支付不明、拒付或风险提示时停在原任务人工处理。工作区重置复查活动演练及原就诊在途任务。
+
+`pnpm dev:journey` 仍用于多窗口岗位脚本回归。脚本会话与独立患者端不共享登录，自动仿真不依赖脚本窗口。详情见[同次门诊决策](../decisions/implemented/architecture/2026-12-14-same-visit-review.md)。
 
 ## 闭环回诊
 
@@ -27,7 +49,7 @@
   -> 挂号员选择待挂号病例与科室/号别/诊室 -> Registration + Encounter + Account + 挂号 ChargeItem + Consultation (awaiting-triage)
   -> 分诊录入体征 Observation + Queue Task ready (awaiting-doctor) -> 负责医生接诊绑定责任
   -> 受控问诊 + 12 字段首版病历整理与正式电子签名 -> 确认主次诊断 Condition
-  -> 独立医技申请收齐放行与报告已阅 + 本院/外延处方或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
+  -> 独立医技申请收齐放行与报告查看 + 本院/外延处方或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
   -> 七项完诊门禁与事中质控通过 -> Encounter completed -> 药房发药与取消检查退款收敛 -> Scenario Run completed
 ```
 
@@ -55,7 +77,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ### 待答互斥、请求复用与未知结果恢复
 
-未回答的医生发言阻止追加下一条医生发言，但病历、医技、诊断与处方模块保持可用。检验报告签发或更正时追加引用固定 `DiagnosticReport` 版本的报告卡片，卡片不充当文本回答，也不阻断在途生成。每次回答尝试共享自开始起的 30 秒期限，失败或结果未知时保留已落库医生发言。
+未回答的医生发言阻止追加下一条医生发言，但病历、医技、诊断与处方模块保持可用。检验报告签发或更正时追加引用固定 `DiagnosticReport` 版本的报告卡片，卡片不充当文本回答，也不阻断在途生成。患者代理接收实际对话与采血经历，自动插入的报告卡、检验值和结论不随回报或医生已阅进入患者模型。医生在对话中告知结果后，患者可依据该轮原话回答。每次回答尝试共享自开始起的 30 秒期限，失败或结果未知时保留已落库医生发言。
 
 回答执行按受信 `Workspace/Epoch` 与待答医生轮次协调：`ask`、同键重发及重叠补答共同复用单次生成，各自独立校验授权、输入冲突并保存自身回执。在途回执状态为 `executing` 并含已存发言；相同幂等键回放已终止意图时直接返回原回答或原失败／未知终态（含档案缺失 `404` 与档案过期 `409`），绝不重新推理。
 
@@ -83,11 +105,11 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ### 专科动态病史策略与不可变文书签署修订
 
-`clinical_document_draft` 以 `expectedDraftVersion` 与 `Encounter` expected version 做 CAS 更新；十二字段每项上限 4,000 字，留空表示未记录（不自动补阴性／未孕或创建 `AllergyIntolerance`），正式签署校验核心六项完整性与动态专科病史策略 `outpatient-history-v2`（通过 `clinicalHistory` 返回）：男性及未满 10 周岁女童默认收起（不隐藏已有内容），10 至不足 12 周岁可填；满 12 周岁（按挂号就诊日计）女性在 `GYN`、`OB`、`OBGYN`、`REPRO`、`BREAST` 专科且明确为临床初诊时，`menstrualHistory` 与 `obstetricHistory` 在签署预览、提交与修订中必填（缺失返回 `WORKFLOW_CONFLICT` / `CLINICAL_HISTORY_REQUIRED`）；普通门诊、专科随访及分类未知时可填并提示核实而不阻断。负责医生仅可在首次签署前通过 `PUT /api/his/v1/encounters/:encounterId/clinical-document/visit-kind`（不入 Agent Catalog）选定初诊／随访并附依据，写入专用 `Encounter.type` coding 并使旧预览失效；挂号费别与流程步骤不得推定临床初复诊，两项病史也不跨次自动复制。取舍见[动态病史要求决策](../decisions/implemented/feature/2026-11-09-contextual-clinical-history.md)。
+`clinical_document_draft` 以 `expectedDraftVersion` 与 `Encounter` expected version 做 CAS 更新；十二字段每项上限 4,000 字，留空表示未记录（不自动补阴性／未孕或创建 `AllergyIntolerance`），首版签署允许处置与随访留空，填写时各至少两字。修订时两项必填，在诊期间，首份本院报告回传后的首次复签须与回传前最后一份已签病历比较，评估、处置、随访均须更新。病例详情以 `clinicalDocument.requiresReportUpdate` 提示该要求，提交时在事务内重新校验。回传前的勘误、此次复签后的修订和完诊后的修订沿用一般修订规则。各版沿用动态专科病史策略 `outpatient-history-v2`（通过 `clinicalHistory` 返回）：男性及未满 10 周岁女童默认收起（不隐藏已有内容），10 至不足 12 周岁可填；满 12 周岁（按挂号就诊日计）女性在 `GYN`、`OB`、`OBGYN`、`REPRO`、`BREAST` 专科且明确为临床初诊时，`menstrualHistory` 与 `obstetricHistory` 在签署预览、提交与修订中必填（缺失返回 `WORKFLOW_CONFLICT` / `CLINICAL_HISTORY_REQUIRED`）；普通门诊、专科随访及分类未知时可填并提示核实而不阻断。负责医生仅可在首次签署前通过 `PUT /api/his/v1/encounters/:encounterId/clinical-document/visit-kind`（不入 Agent Catalog）选定初诊／随访并附依据，写入专用 `Encounter.type` coding 并使旧预览失效；挂号费别与流程步骤不得推定临床初复诊，两项病史也不跨次自动复制。取舍见[动态病史要求决策](../decisions/implemented/feature/2026-11-09-contextual-clinical-history.md)。
 
 签署预览固定 Actor 上下文、`Encounter` 版本、草稿正文与版本及问诊与临床病史上下文快照；正式提交重验依赖与 token，原子创建带稳定章节编码的不可变 FHIR R5 `Composition`、首 `entry` 为该 `Composition` 的自包含 `document Bundle` 与 `Provenance`，不直接完成 `Encounter`。每个病例仅允许一个根文书，`signed_clinical_document` 维护仅接受最新 `Composition` 的线性替代修订链，历史原件永久可读。
 
-现代 `Consultation` 门诊病例将“已签署首版根文书”与“已确认有效主诊断”作为正式开单与确认用药结论的统一前置门禁（门诊工作台主区按 `病历记录 -> 诊断 -> 检验检查 -> 处方` 排列，诊室实时问诊默认收起于底部操作栏居中位置与完诊按钮同行，并可展开为非模态可拖拽悬浮窗）：未签署首版病历时先返回 `409 CLINICAL_DOCUMENT_UNSIGNED`，已签署首版病历但尚无有效已确认主诊断时返回 `409 DIAGNOSIS_UNCONFIRMED`，统一约束四类医技申请签发、处方签发、无需用药结论确认及临床变更签批（草稿保存删除与专病医嘱组套预填在门禁前保持开放；无 `Consultation` 聚合的首期兼容门诊路径与住院医技不受影响）。首版根文书签署后，只要 `Encounter` 仍处于 `in-progress`，主接诊责任医生仍可经 `encounter.clinical-document.draft.set` 保存签后病历修订草稿（含插入放射／病理报告摘要），并在补充辅助检查、评估、处置或随访后经 `clinical-document.revise` 签署线性替代修订并同步草稿基线。取舍见[门诊首版病历签署与诊断前置开单门禁决策](../decisions/implemented/architecture/2026-11-23-outpatient-initial-document-signing-order-gate.md)。
+现代 `Consultation` 门诊病例将“已签署首版根文书”与“已签署的有效主诊断”作为开单前提，检查允许初步诊断，处方、用药结论与完诊要求主诊断核实状态为已确认（门诊工作台主区按 `病历记录 -> 诊断 -> 检验检查 -> 处方` 排列，诊室实时问诊默认收起于底部操作栏居中位置与完诊按钮同行，并可展开为非模态可拖拽悬浮窗）：未签署首版病历时先返回 `409 CLINICAL_DOCUMENT_UNSIGNED`，已签署首版病历但尚无符合相应核实状态要求的主诊断时返回 `409 DIAGNOSIS_UNCONFIRMED`，统一约束四类医技申请签发、处方签发、无需用药结论确认及临床变更签批（草稿保存删除与专病医嘱组套预填在门禁前保持开放；无 `Consultation` 聚合的首期兼容门诊路径与住院医技不受影响）。首版根文书签署后，只要 `Encounter` 仍处于 `in-progress`，主接诊责任医生仍可经 `encounter.clinical-document.draft.set` 保存签后病历修订草稿（含插入放射／病理报告摘要），并在补充辅助检查、评估、处置或随访后经 `clinical-document.revise` 签署线性替代修订并同步草稿基线。取舍见[门诊首版病历签署与诊断前置开单门禁决策](../decisions/implemented/architecture/2026-11-23-outpatient-initial-document-signing-order-gate.md)。
 
 ## 门诊工作面与次要入口
 
@@ -95,7 +117,11 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 闭环报告的本人事项按闭环、报告和版本生成，顶栏与列表点击后以事项键复查，再打开[同一版本的报告详情](examinations-and-reports.md#闭环报告逐版复核)。切换岗位、患者或队列时关闭旧详情。未启用门诊的纵向预设只显示本人事项，直接按闭环读取报告。
 
-门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。完诊清单只在底部与签批共用位置呈现；诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
+门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。底部的核对入口显示签署对象与数量，医生在中部窗口核对后签署或返回修改。诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
+
+病历记录、诊断、检验检查、处方使用文字页签，活动页以下划线标识。病历在主工作面单列逐行编辑。诊间问答可按语义归类为自述补充，逐字段提供原话、撤销和手改保护。暂停只影响病历整理。医生编辑过的字段需由本人选择是否追加。助手对话和诊疗建议分开，建议仅进入待签草稿，不能代为确认、签发或确认已阅。
+
+队列在「在诊」内提供全部、等检查和报告已回三个筛选项。队列按授权后的当前页批量读取检查与付款进度，区分待缴费、检查中、部分回报和报告已回。新报告不替医生切换患者。医生主动选择已回病例时定位原就诊的待阅申请。
 
 ## 门诊诊断草稿与线性确认修订
 
@@ -103,7 +129,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，医生编辑与采纳的智能体草稿统一保存到临床变更，由底部签批栏预演并提交。原推荐批量确认及其专用回执 HTTP 入口不再提供；已经提交的原命令回执保持不可变，检查取消／重试和已阅继续使用通用回执查询恢复。
 
-正式确认要求恰有一个主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
+诊断的主次角色与核实状态分开记录。医生选择初步（`provisional`）、已确认（`confirmed`）或仅限鉴别的已排除（`refuted`）。兼容状态 `unconfirmed` 显示为初步。医生可确认症状诊断，无需查明病因。助手不能代为确认。每条诊断的 `evidence` 可引用本次报告版本、外院采信事实及原件版本、已签署病历段落。保存和签署均核对归属与有效性，修订沿用原引用。正式确认要求恰有一个有效主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
 
 ## 主接诊责任、完诊门禁与已完诊病例时间线
 
@@ -111,7 +137,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 一个普通门诊 `Encounter` 同时只能有一名主接诊医生，由 `outpatient_case_responsibility` 按 `Workspace`、`Epoch` 与病例唯一记录首次分配的 `Practitioner Role` 与虚拟时间。无责任人的 `awaiting-doctor` 病例须先由接诊 Command 分配责任才开放临床写入，他人抢占接管返回权限冲突，完诊后纠错同样校验该持久责任。
 
-`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（已出报告均须已阅；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
+`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已查看（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已查看；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，预览中 `reports` 列出当前报告版本与复核状态，完诊核对展示其中尚未复核的报告。责任医生签署完诊时一并复核，提交失败时复核事实随完诊回滚。通过后更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 
@@ -119,6 +145,8 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ## 沙盘真人问诊
 
-管理员本人通过 `admin.consultation-mode.set` 按个案 ID 和问诊版本切换模式。切换会递增版本、终止旧仿真尝试并撤销该问诊的旧入口。真人模式下通过 `identity.patient-channel.entry.issue` 签发 roleplay 事项，scopeId 为门诊个案 ID。首次签发返回带一次性片段的 `/p/roleplay` 链接。正式工作区不提供对讲页、操作或事项解析。
+选例的 AI 或真人设置仅决定问诊初值，真人默认面对面。接诊后，全院沙盒责任医生本人在医患浮窗确认 `doctor.consultation.participate`，提交当前个案、就诊与问诊版本，可切换 AI 患者、面对面或独立设备。浮窗确认切换时丢弃未提交录音尾段。助手私语取得麦克风前暂停诊间采集，结束后由医生手动恢复。面对面回答须核对末条未答问题并确认患者原话，记录为 `patient-in-person`，保留医生身份和时间。切换与回答共用版本门禁，冲突须重读核对。
 
-医生提问返回含 `pending: true` 的回执。手机持独立 Cookie 和页面绑定轮询当前问题，提交时按事项、问题和版本复核，以受限患者通道身份写入 `patient-channel` 轮次。医生端从原问诊窗刷新查看。切回仿真仅对末条未答医生提问发起一次重答。详见[问诊应答互斥决策](../decisions/implemented/feature/2026-12-13-consultation-roleplay.md)。
+管理员本人通过 `admin.consultation-mode.set` 按个案 ID 和问诊版本切换模式。切换会递增版本、终止旧仿真尝试并撤销该问诊的旧入口。独立设备模式下仅管理员本人通过 `identity.patient-channel.entry.issue` 签发 roleplay 事项，scopeId 为门诊个案 ID。首次签发返回带一次性片段的 `/p/roleplay` 链接。正式工作区不提供对讲页、操作或事项解析。
+
+真人模式中医生提问返回含 `pending: true` 的回执。手机持独立 Cookie 和页面绑定轮询当前问题，提交时按事项、问题和版本复核，以受限患者通道身份写入 `patient-channel` 轮次。医生端从原问诊窗刷新查看。切回仿真仅对末条未答医生提问发起一次重答。详见[问诊应答互斥决策](../decisions/implemented/feature/2026-12-13-consultation-roleplay.md)。

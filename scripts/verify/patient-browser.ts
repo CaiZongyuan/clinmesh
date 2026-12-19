@@ -1,10 +1,50 @@
 import { writeFileSync } from 'node:fs'
-import { chromium } from '@playwright/test'
+import { chromium, type Page } from '@playwright/test'
 import { expect } from 'vitest'
+import { documentReceiptSchema, patientDocumentsSchema, patientSessionSchema } from '../../packages/contracts/src/patient-channel.ts'
 import { observeStaffScripts } from './staff-entry-scripts.ts'
 import { syntheticGuidelinePdf } from '../../apps/server/tests/fixtures/synthetic-guideline-pdf.ts'
 
 const launchOptions = process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined
+
+async function checkSupplement(page: Page, origin: string, original: { documentId: string; version: number }) {
+  const endpoint = origin + '/api/patient-channel'
+  const listing = () => page.waitForResponse(res => res.url() === endpoint + '/documents' && res.request().method() === 'GET')
+  const initial = listing()
+  await page.getByRole('button', { name: '添加资料' }).click()
+  expect(patientDocumentsSchema.parse(await (await initial).json())).toMatchObject({ canVerify: true, verified: false, documents: [] })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('复诊核对与补件（可选）').click()
+  const birth = dialog.getByLabel('出生日期')
+  await birth.fill('1990-05-10')
+  const verification = page.waitForResponse(res => res.url() === endpoint + '/verify')
+  const verifiedList = listing()
+  await dialog.getByRole('button', { name: '核对本人信息' }).click()
+  const verified = await verification
+  expect(await verified.request().headerValue('x-patient-page')).toBeTruthy()
+  expect(patientSessionSchema.parse(await verified.json()).verified).toBe(true)
+  const documents = patientDocumentsSchema.parse(await (await verifiedList).json())
+  expect(documents.verified).toBe(true)
+  expect(documents.documents).toContainEqual(expect.objectContaining(original))
+  const target = dialog.getByRole('article').filter({ hasText: original.documentId.slice(0, 8) })
+  await target.getByRole('button', { name: '补交完整报告' }).click()
+  await dialog.getByLabel('选择图片或 PDF').setInputFiles({
+    name: 'supplement.pdf', mimeType: 'application/pdf', buffer: Buffer.from(syntheticGuidelinePdf([['Synthetic']])),
+  })
+  const uploaded = page.waitForResponse(res => res.url() === endpoint + '/documents' && res.request().method() === 'POST')
+  const refreshed = listing()
+  await dialog.getByRole('button', { name: '提交补件' }).click()
+  const upload = await uploaded
+  expect(upload.status()).toBe(200)
+  expect(await upload.request().headerValue('x-supplements')).toBe(original.documentId)
+  expect(await upload.request().headerValue('x-document-version')).toBe(String(original.version))
+  const receipt = documentReceiptSchema.parse(await upload.json())
+  expect(patientDocumentsSchema.parse(await (await refreshed).json()).documents[0]).toMatchObject({
+    ...receipt, version: 1, supplements: original.documentId,
+  })
+  await dialog.getByText('已上传，等待医生核对。').waitFor()
+  await dialog.getByRole('article').filter({ hasText: receipt.documentId.slice(0, 8) }).waitFor()
+}
 
 export async function checkPrevisitPage(origin: string, issue: () => Promise<string>, expire: () => void) {
   const browser = await chromium.launch(launchOptions)
@@ -16,12 +56,21 @@ export async function checkPrevisitPage(origin: string, issue: () => Promise<str
       const scripts = observeStaffScripts(origin)
       page.on('request', scripts.observe)
       const path = await issue()
-      try { await page.goto(origin + path) } catch { throw new Error('诊前导航失败') }
-      await page.getByRole('button', { name: '进入诊前上传' }).click()
-      const picker = page.getByLabel('选择图片或 PDF')
-      await picker.waitFor()
+      const entry = await page.goto(origin + path).catch(() => null)
+      if (!entry?.ok()) throw new Error('诊前导航失败')
+      expect(entry.headers()).toMatchObject({
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': expect.stringContaining("frame-ancestors 'none'"),
+      })
+      const add = page.getByRole('button', { name: '添加资料' })
+      await add.click()
+      const picker = page.getByLabel('相册', { exact: true })
+      await picker.waitFor({ state: 'attached' })
       expect(page.url() === origin + '/p/previsit').toBe(true)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      const uploaded = page.waitForResponse(res => res.url() === origin + '/api/patient-channel/documents' && res.request().method() === 'POST')
       await picker.evaluate(async element => {
         const canvas = document.createElement('canvas')
         canvas.width = canvas.height = 8
@@ -32,23 +81,21 @@ export async function checkPrevisitPage(origin: string, issue: () => Promise<str
         element.files = files.files
         element.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      await page.getByRole('button', { name: '上传资料' }).click()
-      await page.getByText('已上传，等待医生核对。').waitFor()
+      const response = await uploaded
+      expect(response.status()).toBe(200)
+      const original = documentReceiptSchema.parse(await response.json())
+      expect(original.version).toBe(1)
+      const receipt = page.getByRole('button', { name: /synthetic\.png · 1 页 待医生核对/ })
+      await receipt.waitFor()
       await page.reload()
-      await picker.waitFor()
-      expect(await page.getByText('已上传，等待医生核对。').count()).toBe(0)
+      await add.waitFor()
+      expect(await receipt.count()).toBe(0)
       if (width === 768) {
-        expect(await page.getByText('补交完整报告').count()).toBe(0)
-        await page.getByText('复诊核对与补件（可选）').click()
-        await page.getByLabel('出生日期').fill('1990-05-10')
-        await page.getByRole('button', { name: '核对本人信息' }).click()
-        await page.getByRole('button', { name: '补交完整报告' }).first().click()
-        await picker.setInputFiles({ name: 'synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from(syntheticGuidelinePdf([['Synthetic']])) })
-        await page.getByRole('button', { name: '提交补件' }).click()
-        await page.getByText(/补件 1 · 第 1 版/).waitFor()
+        await checkSupplement(page, origin, original)
         expire()
         await page.reload()
-        await page.getByText('请联系医院重新获取链接。').waitFor()
+        await page.getByRole('heading', { name: '本次就诊已结束' }).waitFor()
+        expect(await add.count()).toBe(0)
         expect(await picker.count()).toBe(0)
       }
       for (const url of await scripts.settled()) paths.add(new URL(url).pathname)
@@ -63,6 +110,7 @@ export async function checkPatientPage(origin: string, issue: (otherPatient?: bo
   try {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true,
       isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })
+    await context.clock.install()
     const resources: string[] = []
     const open = async (width: number) => {
       const page = await context.newPage()
@@ -154,6 +202,8 @@ export async function checkPatientPage(origin: string, issue: (otherPatient?: bo
     await tablet.getByText('已确认知晓本次说明').waitFor()
     expect(await button.count()).toBe(0)
     await correct()
+    // 推进一轮结果页的自动轮询，仍由页面发起真实请求并渲染更正后的结果。
+    await tablet.clock.fastForward(2000)
     await tablet.getByText('暂无已放行的说明').waitFor()
     await tablet.reload()
     await tablet.getByText('暂无已放行的说明').waitFor()

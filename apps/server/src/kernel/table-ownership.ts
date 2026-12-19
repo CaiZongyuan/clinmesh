@@ -115,6 +115,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_investigation: { owner: 'diagnostics' },
   inpatient_postoperative_investigation: { owner: 'diagnostics' },
   laboratory_report_acknowledgement: { owner: 'diagnostics' },
+  same_visit_report_view: { owner: 'diagnostics' },
   laboratory_report_revision: { owner: 'diagnostics' },
   laboratory_request: { owner: 'diagnostics' },
   laboratory_request_state: { owner: 'diagnostics' },
@@ -134,6 +135,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inventory_lot: { owner: 'pharmacy' },
   inventory_movement: { owner: 'pharmacy' },
   no_medication_conclusion: { owner: 'pharmacy' },
+  no_medication_conclusion_withdrawal: { owner: 'pharmacy' },
   prescription: { owner: 'pharmacy' },
   prescription_authorship: { owner: 'pharmacy' },
   prescription_draft_state: { owner: 'pharmacy' },
@@ -184,6 +186,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
 
   // L2: clinical-evidence (clinical fact ledger verification, external report receipts, cross-period finding links, disease packs, local ingestion & identity quarantine)
   clinical_reported_fact: { owner: 'clinical-evidence' },
+  visit_fact_snapshot: { owner: 'clinical-evidence' },
+  previsit_task: { owner: 'previsit' },
   clinical_fact_verification: { owner: 'clinical-evidence' },
   clinical_finding_link: { owner: 'clinical-evidence' },
   disease_pack_activation_override: { owner: 'clinical-evidence' },
@@ -205,6 +209,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   bedside_questionnaire_answers: { owner: 'cds' },
   clinical_prompt_card_dismissal: { owner: 'cds' },
   clinical_prompt_card_snapshot: { owner: 'cds' },
+  outpatient_advice_revision: { owner: 'cds' },
+  outpatient_advice_run: { owner: 'cds' },
   clinical_prompt_safety_block_audit: { owner: 'cds' },
   clinical_quality_override: { owner: 'cds' },
   clinical_risk_assessment: { owner: 'cds' },
@@ -280,6 +286,9 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   scenario_hidden_fact: { owner: 'case-simulation' },
   scenario_reveal_policy: { owner: 'case-simulation' },
   scenario_simulator_rule: { owner: 'case-simulation' },
+  coronary_handoff: { owner: 'case-simulation' },
+  coronary_time_advance: { owner: 'case-simulation' },
+  coronary_visit_date: { owner: 'case-simulation' },
   synthetic_case_instance: { owner: 'case-simulation' },
   synthetic_case_materialization: { owner: 'case-simulation' },
   synthetic_case_truth: { owner: 'case-simulation' },
@@ -291,6 +300,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
   // L4: agent-runtime (artifacts, model bindings, usage & task recovery)
+  ambient_trigger_run: { owner: 'agent-runtime' },
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
   ai_model_binding: { owner: 'agent-runtime' },

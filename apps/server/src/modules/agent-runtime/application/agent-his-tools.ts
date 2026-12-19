@@ -1,3 +1,9 @@
+import {
+  clinicalChangesetGroupKindSchema, laboratoryBatchItemSchema, pathologyBatchItemSchema,
+  proposeClinicalChangesetInputSchema, proposeDraftEntryInputSchema, proposeGroupDraftInputSchema,
+  serviceIndicationBatchItemSchema,
+} from '@clinmesh/contracts/clinical-proposal'
+import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { bool, obj, opt, str } from '@earendil-works/pi-schema'
@@ -132,7 +138,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   'outpatient-e2e-write': [
     '# 门诊草稿与提议',
     '读取病例与目录后，通过 clinical_changeset_propose 提出临床草稿；医生在中栏采纳并签批。',
-    '问诊追问通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
+    '问诊追问在提供 ask_patient 时可直接代问，否则通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院草稿与提议',
@@ -195,6 +201,28 @@ function classifyDomain(op: HisOperationDefinition): 'clinical_case' | 'diagnost
   }
   return 'clinical_case'
 }
+
+function investigationToolGroup(kind: 'laboratory' | 'examination' | 'imaging' | 'pathology', row: z.ZodType) {
+  return proposeGroupDraftInputSchema.extend({
+    groupKind: z.literal('investigation-batch'),
+    investigationKind: z.literal(kind),
+    entries: z.array(z.union([
+      proposeDraftEntryInputSchema.extend({ operation: z.literal('list-add'), value: row }),
+      proposeDraftEntryInputSchema.extend({ operation: z.literal('list-remove') }).omit({ value: true }),
+      proposeDraftEntryInputSchema.extend({ operation: z.literal('set'), value: z.union([z.string(), row, z.array(row)]) }),
+    ])).min(1).max(64),
+  })
+}
+
+const proposalToolInput = proposeClinicalChangesetInputSchema.extend({
+  proposals: z.array(z.union([
+    proposeGroupDraftInputSchema.extend({ groupKind: clinicalChangesetGroupKindSchema.exclude(['investigation-batch']) }),
+    investigationToolGroup('laboratory', laboratoryBatchItemSchema),
+    investigationToolGroup('examination', serviceIndicationBatchItemSchema),
+    investigationToolGroup('imaging', serviceIndicationBatchItemSchema),
+    investigationToolGroup('pathology', pathologyBatchItemSchema),
+  ])).min(1).max(16),
+})
 
 function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(zodSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
@@ -436,7 +464,9 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
       } : undefined,
       diagnosis: diagnosis ? {
         draftVersion: diagnosis.draftVersion,
-        confirmed: diagnosis.confirmation !== undefined && diagnosis.confirmation !== null,
+        confirmed: diagnosisConfirmationSchema.safeParse(diagnosis.confirmation).data?.entries.some(
+          entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+        ) === true,
         confirmation: diagnosis.confirmation ?? null,
         draft: diagnosis.draft ?? null,
       } : undefined,
@@ -504,7 +534,7 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
           code: it.code,
           nameZh: it.nameZh ?? it.name,
           orderable: it.doctorOrderable ?? true,
-          allowedIndications: it.allowedIndicationCodes ?? ['clinical-evaluation'],
+          allowedIndicationCodes: it.allowedIndicationCodes,
         }))
       : []
     return { total: obj.total ?? items.length, items }
@@ -572,7 +602,10 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
           allowedRouteCodes: m.allowedRouteCodes,
         }))
       : []
-    return { diagnoses, medications }
+    const laboratory = Array.isArray(obj.laboratory)
+      ? obj.laboratory.slice(0, 20).map(({ id, nameZh, allowedIndicationCodes }) => ({ id, nameZh, allowedIndicationCodes }))
+      : []
+    return { diagnoses, medications, laboratory }
   }
 
   if (opId === 'doctor.case.clinical-scores.read') {
@@ -1082,7 +1115,7 @@ export function createProductionHisToolsBundle(
 
   for (const op of exposableOps) {
     const domain = classifyDomain(op)
-    const schema = sanitizeJsonSchema(op.input)
+    const schema = sanitizeJsonSchema(op.id === 'clinical-changeset.propose' ? proposalToolInput : op.input)
     const toolName = hisOpToToolName(op.id)
     toolNameToOp.set(toolName, op)
     const tool = defineTool({

@@ -1,7 +1,9 @@
+import { clinicalDocumentOriginSnapshotSchema } from './clinical-document-origin.ts'
+export { clinicalDocumentOriginSnapshotSchema, type ClinicalDocumentOriginSnapshot } from './clinical-document-origin.ts'
 import { medicationPackageInsertSchema, medicationRouteSchema, medicationSafetyRuleSchema } from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
-import { contractModuleIdSchema, worldModeSchema } from './module-ids.ts'
+import { contractModuleIdSchema, demoProfileIdSchema, worldModeSchema } from './module-ids.ts'
 import { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export type { CatalogInsuranceCoverage, OutpatientInvestigationBilling, OutpatientInvestigationPrice } from './investigation-billing.ts'
@@ -207,6 +209,7 @@ export const sessionContextSchema = z.object({
     practitionerId: z.string().min(1),
     practitionerName: z.string().min(1),
   })),
+  demoProfile: demoProfileIdSchema.optional(),
   enabledModules: z.array(contractModuleIdSchema).optional(),
   user: z.object({
     email: z.email(),
@@ -224,7 +227,13 @@ export const resetScenarioRequestSchema = z.object({
   clearPatientLibrary: z.boolean().default(false),
 }).strict()
 
+export const scenarioHandoffsSchema = z.array(z.strictObject({
+  stage: z.enum(['registration', 'triage', 'doctor', 'payment', 'unknown', 'declined', 'diagnostics', 'blocked', 'finished', 'ended']),
+  count: z.int().positive(),
+}))
+
 export const scenarioStateSchema = z.object({
+  handoffs: scenarioHandoffsSchema.optional(),
   clinicalReview: z.record(z.string(), z.unknown()).nullable(),
   epoch: z.string().min(1),
   initialStateHash: z.string().min(1),
@@ -712,7 +721,25 @@ export const caseLaboratoryCatalogSearchSchema = z.object({
   total: z.number().int().nonnegative(),
 }).strict()
 
+export const diagnosisVerificationStatusSchema = z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted'])
+export type DiagnosisVerificationStatus = z.infer<typeof diagnosisVerificationStatusSchema>
+
+export const clinicalDocumentFieldSchema = z.enum([
+  'chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory',
+  'menstrualHistory', 'obstetricHistory',
+  'physicalExamination', 'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
+])
+
+export const diagnosisEvidenceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('section'), compositionId: z.uuid(), field: clinicalDocumentFieldSchema }),
+  z.strictObject({ kind: z.literal('external'), documentId: z.uuid(), version: z.int().positive(), factId: z.uuid() }),
+  z.strictObject({ kind: z.literal('report'), reportId: z.string().min(1).max(64), version: z.string().regex(/^[1-9]\d*$/) }),
+])
+export type DiagnosisEvidence = z.infer<typeof diagnosisEvidenceSchema>
+
 export const diagnosisDraftEntrySchema = z.object({
+  evidence: z.array(diagnosisEvidenceSchema).max(32).optional(),
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
   catalogItemId: z.string().min(1),
   note: z.string().trim().min(1).max(500).optional(),
   referenceConcept: referenceConceptSnapshotSchema.optional(),
@@ -804,6 +831,11 @@ export const prescriptionConflictReasonSchema = z.enum([
 ])
 export type PrescriptionConflictReason = z.infer<typeof prescriptionConflictReasonSchema>
 
+/** `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED` 错误 `details`：全部适应证不符的药品目录项。 */
+export const prescriptionDiagnosisNotAllowedDetailsSchema = z.object({
+  medicationCatalogItemIds: z.array(z.string().min(1)).min(1).max(8),
+})
+
 export const prescriptionDraftContentSchema = z.object({
   items: z.array(prescriptionDraftItemSchema).min(1).max(8),
 }).strict()
@@ -874,12 +906,22 @@ export const issuePrescriptionResponseSchema = commandResponseSchema(z.object({
   prescription: issuedPrescriptionSchema,
 }).strict())
 
+export const noMedicationConclusionWithdrawalSchema = z.object({
+  conclusionId: z.string().min(1),
+  id: z.string().min(1),
+  version: z.number().int().positive(),
+  withdrawnAt: z.iso.datetime({ offset: true }),
+  withdrawnByActorId: z.string().min(1),
+  withdrawnByPractitionerRoleId: z.string().min(1),
+}).strict()
+
 export const noMedicationConclusionSchema = z.object({
   authoredAt: z.iso.datetime({ offset: true }),
   authoredByActorId: z.string().min(1),
   authoredByPractitionerRoleId: z.string().min(1),
   id: z.string().min(1),
   version: z.number().int().positive(),
+  withdrawal: noMedicationConclusionWithdrawalSchema.optional(),
 }).strict()
 
 export const confirmNoMedicationRequestSchema = z.object({
@@ -909,6 +951,21 @@ export const returnPrescriptionResponseSchema = commandResponseSchema(z.object({
   status: z.literal('returned'),
 }).strict())
 
+export const withdrawNoMedicationRequestSchema = z.object({
+  expectedVersions: fhirExpectedVersionsSchema,
+  input: z.object({
+    conclusionId: z.string().min(1),
+    expectedConclusionVersion: z.number().int().positive(),
+  }).strict(),
+}).strict()
+
+export const withdrawNoMedicationResponseSchema = commandResponseSchema(z.object({
+  conclusionId: z.string().min(1),
+  conclusionVersion: z.number().int().positive(),
+  status: z.literal('withdrawn'),
+  withdrawal: noMedicationConclusionWithdrawalSchema,
+}).strict())
+
 export const withdrawPrescriptionRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
@@ -931,7 +988,9 @@ export const medicationConclusionStateSchema = z.object({
   draft: prescriptionDraftContentSchema.optional(),
   draftVersion: z.number().int().positive(),
   noMedication: noMedicationConclusionSchema.optional(),
+  noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
   prescription: issuedPrescriptionSchema.optional(),
+  prescriptionHistory: z.array(issuedPrescriptionSchema).optional(),
 }).strict()
 
 export const registrationCatalogSchema = z.object({
@@ -1102,6 +1161,7 @@ const triageSummarySchema = z.object({
 })
 
 const triageVitalSummarySchema = triageSummarySchema.extend({
+  recordedAt: z.iso.datetime({ offset: true }).optional(),
   bloodPressure: z.object({
     diastolicMmHg: z.number(),
     systolicMmHg: z.number(),
@@ -1113,7 +1173,7 @@ const triageVitalSummarySchema = triageSummarySchema.extend({
   weightKg: z.number().finite().min(1).max(400).optional(),
 })
 
-export const doctorQueueViewSchema = z.enum(['active', 'waiting'])
+export const doctorQueueViewSchema = z.enum(['active', 'waiting', 'testing', 'reports-ready'])
 export type DoctorQueueView = z.infer<typeof doctorQueueViewSchema>
 
 export const doctorQueueStatusSchema = z.enum([
@@ -1125,8 +1185,11 @@ export const doctorQueueStatusSchema = z.enum([
 ])
 export type DoctorQueueStatus = z.infer<typeof doctorQueueStatusSchema>
 
+const activeDoctorStatuses = ['first-visit', 'awaiting-report', 'revisit-draft'] as const
 export const doctorQueueViewStatusGroups: Record<DoctorQueueView, readonly DoctorQueueStatus[]> = {
-  active: ['first-visit', 'awaiting-report', 'revisit-draft'],
+  active: activeDoctorStatuses,
+  testing: activeDoctorStatuses,
+  'reports-ready': activeDoctorStatuses,
   waiting: ['awaiting-doctor', 'awaiting-revisit'],
 }
 
@@ -1134,8 +1197,14 @@ export const patientPayerTypeSchema = z.enum(['social-insurance', 'self-pay'])
 export type PatientPayerType = z.infer<typeof patientPayerTypeSchema>
 
 export const doctorQueueItemSchema = z.object({
+  investigationProgress: z.enum(['awaiting-payment', 'in-progress', 'partial-reports', 'reports-ready']).optional(),
   arrivedAt: z.iso.datetime({ offset: true }).optional(),
   caseId: z.string().min(1),
+  department: z.object({
+    id: z.string().min(1),
+    code: z.string().min(1),
+    name: z.string().min(1),
+  }).optional(),
   registrationNumber: z.string().min(1).nullable(),
   diagnosticReportId: z.string().min(1).optional(),
   encounterId: z.string().min(1),
@@ -1206,7 +1275,21 @@ export const encounterCompletionItemSchema = z.object({
 const coreEncounterCompletionItemCodes = coreEncounterCompletionItemCodeSchema.options
 const encounterCompletionItemCodes = encounterCompletionItemCodeSchema.options
 
+export function outpatientReportStatus(
+  report: { diagnosticReportId: string; diagnosticReportVersion: string; acknowledgement?: unknown },
+  views: readonly { reportId: string; version: string }[] = [],
+) {
+  if (report.acknowledgement) return '已复核'
+  return views.some(view => view.reportId === report.diagnosticReportId && view.version === report.diagnosticReportVersion)
+    ? '已查看待复核' : '待查看'
+}
+
 export const encounterCompletionPreviewSchema = z.object({
+  reports: z.array(z.object({
+    reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
+    name: z.string().min(1), revision: z.number().int().positive(),
+    status: z.enum(['待查看', '已查看待复核', '已复核']),
+  }).strict()).optional(),
   canComplete: z.boolean(),
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
@@ -1266,6 +1349,7 @@ export const allergyWarningSchema = z.object({
 }).strict()
 
 export const consultationTurnSchema = z.object({
+  assistantGrantId: z.uuid().optional(),
   actorId: z.string().min(1).nullable().default(null),
   practitionerId: z.string().min(1).nullable().default(null),
   id: z.string().min(1),
@@ -1282,6 +1366,7 @@ export const consultationTurnSchema = z.object({
     'report-card',
     'legacy-question-answer',
     'patient-channel',
+    'patient-in-person',
     'asr-import',
     'external-sync',
   ]),
@@ -1347,14 +1432,16 @@ export const confirmClinicalVisitKindResponseSchema = commandResponseSchema(z.ob
   encounterVersion: z.string().regex(/^\d+$/),
 }).strict())
 
+const deferredSectionSchema = z.string().trim().max(4_000).refine(value => value.length !== 1)
+
 export const clinicalDocumentContentSchema = z.object({
   allergyHistory: z.string().trim().max(4_000).optional(),
   assessment: z.string().trim().min(2).max(4_000),
   auxiliaryExamination: z.string().trim().min(2).max(4_000).optional(),
   chiefComplaint: z.string().trim().min(2).max(1_000),
-  disposition: z.string().trim().min(2).max(4_000),
+  disposition: deferredSectionSchema,
   familyHistory: z.string().trim().max(4_000).optional(),
-  followUp: z.string().trim().min(2).max(4_000),
+  followUp: deferredSectionSchema,
   historyOfPresentIllness: z.string().trim().min(2).max(5_000),
   menstrualHistory: z.string().trim().max(4_000).optional(),
   obstetricHistory: z.string().trim().max(4_000).optional(),
@@ -1383,11 +1470,6 @@ export const consultationHistorySourceSchema = z.object({
   quote: z.string().trim().min(2).max(2_000),
 }).strict()
 
-export const clinicalDocumentFieldSchema = z.enum([
-  'chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory',
-  'menstrualHistory', 'obstetricHistory',
-  'physicalExamination', 'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
-])
 export const clinicalDocumentAgentFactSchema = z.object({
   field: clinicalDocumentFieldSchema,
   text: z.string().trim().min(1).max(5_000),
@@ -1560,6 +1642,7 @@ export const clinicalDocumentSignResponseSchema = commandResponseSchema(z.object
 }).strict())
 
 export const signedClinicalDocumentSchema = z.object({
+  originSnapshot: clinicalDocumentOriginSnapshotSchema.optional(),
   bundleId: z.string().min(1),
   compositionId: z.string().min(1),
   compositionVersion: z.string().regex(/^\d+$/),
@@ -1586,6 +1669,7 @@ export const completedCaseClinicalDocumentSchema = signedClinicalDocumentSchema.
 }).strict()
 
 export const clinicalDocumentStateSchema = z.object({
+  requiresReportUpdate: z.boolean().optional(),
   draft: clinicalDocumentDraftContentSchema.extend({
     updatedAt: z.string().min(1),
     version: z.number().int().positive(),
@@ -1784,23 +1868,6 @@ export const laboratoryReportSchema = z.object({
   specimenId: z.string().min(1),
   status: signedDiagnosticReportStatusSchema,
 }).strict().superRefine(validateLaboratoryReportRevision)
-
-export const acknowledgeLaboratoryReportRequestSchema = z.object({
-  expectedVersions: fhirExpectedVersionsSchema,
-  input: z.object({
-    expectedRequestVersion: z.number().int().positive(),
-  }).strict(),
-}).strict()
-
-export const acknowledgeLaboratoryReportResponseSchema = commandResponseSchema(z.object({
-  acknowledgementId: z.string().min(1),
-  acknowledgedAt: z.string().datetime({ offset: true }),
-  acknowledgedBy: z.string().min(1),
-  diagnosticReportId: z.string().min(1),
-  requestId: z.string().min(1),
-  requestVersion: z.number().int().positive(),
-  status: z.literal('acknowledged'),
-}).strict())
 
 const laboratoryReportCorrectionResultSchema = z.object({
   code: z.string().min(1),
@@ -2069,7 +2136,6 @@ export const imagingRequestStateSchema = z.object({
 export const issueImagingRequestRequestSchema = issueLaboratoryRequestRequestSchema
 export const cancelImagingRequestRequestSchema = cancelLaboratoryRequestRequestSchema
 export const retryImagingRequestRequestSchema = retryLaboratoryResultGenerationRequestSchema
-export const acknowledgeImagingReportRequestSchema = acknowledgeLaboratoryReportRequestSchema
 
 export const issueImagingRequestResponseSchema = commandResponseSchema(z.object({
   caseId: z.string().min(1),
@@ -2081,7 +2147,6 @@ export const imagingRequestActionResponseSchema = commandResponseSchema(z.object
   request: imagingRequestSchema,
 }).strict())
 
-export const acknowledgeImagingReportResponseSchema = acknowledgeLaboratoryReportResponseSchema
 
 /** 管理员更正只能从同一素材已核对发布的报告内容修订中选择，不接受自由改写。 */
 export const correctImagingReportRequestSchema = z.object({
@@ -2137,9 +2202,7 @@ export const deleteExaminationRequestDraftRequestSchema = deleteImagingRequestDr
 export const issueExaminationRequestRequestSchema = issueImagingRequestRequestSchema
 export const cancelExaminationRequestRequestSchema = cancelImagingRequestRequestSchema
 export const retryExaminationRequestRequestSchema = retryImagingRequestRequestSchema
-export const acknowledgeExaminationReportRequestSchema = acknowledgeImagingReportRequestSchema
 export const examinationRequestDraftResponseSchema = imagingRequestDraftResponseSchema
-export const acknowledgeExaminationReportResponseSchema = acknowledgeImagingReportResponseSchema
 export const correctExaminationReportRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
@@ -2276,7 +2339,6 @@ export const pathologyRequestStateSchema = z.object({
 export const issuePathologyRequestRequestSchema = issueLaboratoryRequestRequestSchema
 export const cancelPathologyRequestRequestSchema = cancelLaboratoryRequestRequestSchema
 export const retryPathologyRequestRequestSchema = retryLaboratoryResultGenerationRequestSchema
-export const acknowledgePathologyReportRequestSchema = acknowledgeLaboratoryReportRequestSchema
 
 export const issuePathologyRequestResponseSchema = commandResponseSchema(z.object({
   caseId: z.string().min(1),
@@ -2288,7 +2350,6 @@ export const pathologyRequestActionResponseSchema = commandResponseSchema(z.obje
   request: pathologyRequestSchema,
 }).strict())
 
-export const acknowledgePathologyReportResponseSchema = acknowledgeLaboratoryReportResponseSchema
 
 /** 管理员更正只能从同一切片素材已核对发布的报告内容修订中选择，不接受自由改写。 */
 export const correctPathologyReportRequestSchema = correctImagingReportRequestSchema
@@ -2328,6 +2389,7 @@ export const doctorCompletedCaseTimelineKindSchema = z.enum([
   'prescription-issued',
   'prescription-withdrawn',
   'no-medication-confirmed',
+  'no-medication-withdrawn',
   'encounter-completed',
 ])
 
@@ -2366,7 +2428,9 @@ export const doctorCompletedCaseDetailSchema = z.object({
   pathologyRequests: z.array(pathologyRequestSchema).default([]),
   medicationConclusion: z.object({
     noMedication: noMedicationConclusionSchema.optional(),
+    noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
     prescription: completedCasePrescriptionSchema.optional(),
+    prescriptionHistory: z.array(completedCasePrescriptionSchema).optional(),
   }).strict().optional(),
   patient: patientSummarySchema,
   timeline: z.array(doctorCompletedCaseTimelineEventSchema),
@@ -2381,11 +2445,28 @@ export const careTeamAccessSchema = z.object({
 
 export type CareTeamAccess = z.infer<typeof careTeamAccessSchema>
 
+export const sameVisitReportViewSchema = z.object({
+  reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
+}).strict()
+export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisitReportViewSchema)
+
 export const doctorCaseDetailSchema = z.object({
+  timeAdvances: z.array(z.object({
+    calibration: z.boolean().optional(),
+    minutes: z.number().int().positive(),
+    occurredAt: z.iso.datetime({ offset: true }),
+    title: z.string().min(1),
+  }).strict()).optional(),
+  sameVisitReportViews: z.array(sameVisitReportViewSchema).optional(),
   payerType: patientPayerTypeSchema.optional(),
   allergies: z.array(allergyWarningSchema),
   careTeamAccess: careTeamAccessSchema.optional(),
   caseId: z.string().min(1),
+  department: z.object({
+    id: z.string().min(1),
+    code: z.string().min(1),
+    name: z.string().min(1),
+  }).optional(),
   registrationNumber: z.string().min(1).nullable(),
   clinicalDocument: clinicalDocumentStateSchema.optional(),
   clinicalHistory: clinicalHistoryRequirementsSchema.extend({ classificationEditable: z.boolean() }).optional(),
@@ -2393,6 +2474,7 @@ export const doctorCaseDetailSchema = z.object({
   consultation: z.object({
     turns: z.array(consultationTurnSchema),
     version: z.number().int().positive(),
+    mode: z.enum(['human-roleplay', 'simulated-agent', 'face-to-face']).optional(),
     awaitingHuman: z.literal(true).optional(),
     replyAttempt: consultationReplyAttemptSchema.optional(),
   }).strict().optional(),

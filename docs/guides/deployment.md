@@ -8,7 +8,7 @@
 | --- | --- |
 | 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；配置完整参考库后的初次同步需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
 | 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包无需外部模型即可跑通完整门诊与住院闭环） |
-| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`；未配置时自动降级为浏览器 Web Speech API） |
+| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY` 和 `bailian_api_key`，未配置时自动降级为浏览器 Web Speech API） |
 
 ## 1. 获取代码与安装依赖
 
@@ -33,6 +33,8 @@ cp .env.example .env
 已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`（至少 32 字符）、`CLINMESH_CURSOR_SECRET`（至少 32 字符）、`CLINMESH_DATABASE_PATH`（必须为文件型 SQLite 路径，禁止 `:memory:`）、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`（至少 12 字符）；默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
 
 显式配置 `sandbox` 时，`CLINMESH_DEMO_PASSWORD` 用于初始化全部合成岗位账号，`.env.example` 提供的默认值为 `ClinMesh-demo-password-2026!`。绕过开发自举启动 `sandbox` 时，须通过 `.env` 或 shell 环境变量设置此变量。
+
+在 `sandbox × full-hospital` 下，可通过环境变量 `CLINMESH_DEMO_PROFILE` 或 `runtime-assembly.json` 的 `demoProfile` 字段切换演示配置（`CLINMESH_DEMO_PROFILE` 优先级更高）：`m1-outpatient`（本地源码开发启动默认）统一收口首期门诊演示范围，关闭照护计划、随访工作项与运营台、随访护士岗、患者随访与结果页、长期入组与多包并行、病理会诊与住院能力；设为 `full-hospital` 则开放完整医院全能力。`m1-outpatient` 仅允许用于 `sandbox × full-hospital`，在 `live` 或其他预设组合下启动将直接拒绝。详见[首期门诊演示配置决策](../decisions/implemented/architecture/2026-12-17-m1-demo-profile-configuration.md)。
 
 ## 3. 参考目录、DRG 与指南同步
 
@@ -121,7 +123,9 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 
 ### 语音识别与合成（阿里云百炼）
 
-门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（服务端也兼容阿里云常用变量名 `DASHSCOPE_API_KEY`）：
+录音文件试用默认关闭。仅在 `sandbox` 启用百炼 STT 且允许云语音时，可显式配置 `CLINMESH_VOICE_FILE_TRIAL=true` 后重启。责任医生在“听写与口述 → 环境听写”选择单声道 16 kHz PCM16 标准 WAV（44 字节文件头，最多 30 秒），逐次确认患者同意后交北京地域 `paraformer-v2` 转写。仅限已授权外发的合成录音。禁止真实患者资料、生产及压测使用。[百炼临时地址](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)有效 48 小时，取消无法撤回已上传内容。转写失败时仍可文字输入。
+
+门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（也可使用 `DASHSCOPE_API_KEY` 或 `bailian_api_key`，同一来源内优先使用 `BAILIAN_TOKEN`）：
 
 ```dotenv
 BAILIAN_TOKEN=replace-with-bailian-api-key

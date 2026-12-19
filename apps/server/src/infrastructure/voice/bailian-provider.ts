@@ -5,6 +5,7 @@ import {
   type ConnectVoiceUpstream, type ServerVoiceConfig, type VoiceCredentialOverrides,
 } from './bailian-voice-config.ts'
 import { CURATED_SAMBERT_VOICES, selectPatientSambertVoice } from './bailian-voices.ts'
+import { transcribeRecording } from './paraformer-file-client.ts'
 import { createParaformerSession } from './paraformer-realtime-client.ts'
 import type { SttProviderPort, SttSessionInput, TtsProviderPort } from './provider-ports.ts'
 import { synthesizeSambertWav } from './sambert-tts-client.ts'
@@ -84,6 +85,15 @@ export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
 
   assertExecutionAllowed(overrides?: VoiceCredentialOverrides): void {
     this.#credentials(overrides)
+  }
+
+  async transcribeFile(wav: ArrayBuffer, overrides: VoiceCredentialOverrides, signal: AbortSignal, valid: () => boolean) {
+    const credentials = this.#credentials(overrides)
+    return transcribeRecording(wav, credentials, signal, () => {
+      if (!valid() || credentials.token !== this.#credentials(overrides).token) {
+        throw new VoiceServiceError('VOICE_SESSION_ABORTED', '听写授权失效')
+      }
+    })
   }
 
   async openSession(input: SttSessionInput) {

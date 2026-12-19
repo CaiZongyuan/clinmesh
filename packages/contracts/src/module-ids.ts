@@ -11,6 +11,7 @@ export const CONTRACT_MODULE_IDS = [
   'billing',
   'drg-cn',
   'remote-distribution',
+  'previsit',
   'outpatient',
   'inpatient',
   'clinical-proposal',
@@ -41,9 +42,57 @@ export type CapabilityScope = z.infer<typeof capabilityScopeSchema>
 export const paymentGatePolicySchema = z.enum(['required', 'external', 'waived'])
 export type PaymentGatePolicy = z.infer<typeof paymentGatePolicySchema>
 
-export const ASSEMBLY_PRESET_IDS = ['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'] as const
+export const ASSEMBLY_PRESET_IDS = ['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03', 'previsit-only'] as const
 export const assemblyPresetIdSchema = z.enum(ASSEMBLY_PRESET_IDS)
 export type AssemblyPresetId = z.infer<typeof assemblyPresetIdSchema>
+
+export const DEMO_PROFILE_IDS = ['full-hospital', 'm1-outpatient'] as const
+export const demoProfileIdSchema = z.enum(DEMO_PROFILE_IDS)
+export type DemoProfileId = z.infer<typeof demoProfileIdSchema>
+
+export const DEMO_PROFILE_ERROR_CODE = 'DEMO_PROFILE_CAPABILITY_DISABLED' as const
+
+export const DEMO_PROFILE_CAPABILITY_KEYS = [
+  'care-plan',
+  'followup-work-items',
+  'followup-nurse',
+  'patient-followup-and-results',
+  'longitudinal-enrollment-and-multi-pack',
+  'pathology-consultation',
+  'inpatient',
+] as const
+export const demoProfileCapabilityKeySchema = z.enum(DEMO_PROFILE_CAPABILITY_KEYS)
+export type DemoProfileCapabilityKey = z.infer<typeof demoProfileCapabilityKeySchema>
+
+export const DEMO_PROFILE_CAPABILITY_LABELS_ZH: Readonly<Record<DemoProfileCapabilityKey, string>> = Object.freeze({
+  'care-plan': '照护计划',
+  'followup-work-items': '随访工作项与运营台',
+  'followup-nurse': '随访护士岗',
+  'patient-followup-and-results': '患者随访与结果页',
+  'longitudinal-enrollment-and-multi-pack': '长期入组与多包操作',
+  'pathology-consultation': '病理会诊',
+  inpatient: '住院岗位',
+})
+
+export const DEMO_PROFILE_DISABLED_CAPABILITIES: Readonly<Record<DemoProfileId, readonly DemoProfileCapabilityKey[]>> = Object.freeze({
+  'full-hospital': Object.freeze([]),
+  'm1-outpatient': Object.freeze([...DEMO_PROFILE_CAPABILITY_KEYS]),
+})
+
+export function resolveDemoProfile(profile: DemoProfileId | undefined): DemoProfileId {
+  return profile ?? 'full-hospital'
+}
+
+export function isDemoProfileCapabilityDisabled(
+  profile: DemoProfileId | undefined,
+  capability: DemoProfileCapabilityKey,
+): boolean {
+  return DEMO_PROFILE_DISABLED_CAPABILITIES[resolveDemoProfile(profile)].includes(capability)
+}
+
+export function isDemoProfileNoiseReductionEnabled(profile: DemoProfileId | undefined): boolean {
+  return resolveDemoProfile(profile) === 'm1-outpatient'
+}
 
 export interface AssemblyPresetDefinition {
   readonly id: AssemblyPresetId
@@ -65,6 +114,7 @@ const FULL_HOSPITAL_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Object
   'pharmacy',
   'billing',
   'drg-cn',
+  'previsit',
   'outpatient',
   'inpatient',
   'clinical-proposal',
@@ -111,8 +161,16 @@ const LIVE_PILOT_P02_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freez
   'agent-runtime',
 ])
 
-/** 5 套规范装配预设切片定义（全院全景、专科轻切面及 P-01 / P-02 / P-03 真实世界试点预设）。 */
+/** 规范装配预设。 */
 export const ASSEMBLY_PRESET_DEFINITIONS: Readonly<Record<AssemblyPresetId, AssemblyPresetDefinition>> = Object.freeze({
+  'previsit-only': Object.freeze({
+    id: 'previsit-only',
+    labelZh: '独立预问诊',
+    worldMode: 'sandbox',
+    capabilityScope: 'specialist-lite',
+    defaultPaymentGatePolicy: 'external',
+    defaultEnabledModules: Object.freeze(['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'previsit', 'agent-runtime'] as const),
+  }),
   'full-hospital': Object.freeze({
     id: 'full-hospital',
     labelZh: '全院全景',

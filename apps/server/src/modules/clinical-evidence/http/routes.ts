@@ -37,15 +37,18 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import {
   apiErrorBody,
+  demoProfileCapabilityErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  DemoProfileCapabilityError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type DemoProfileId,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { buildFactQueryFromHttp } from '../application/clinical-fact-ledger-service.ts'
@@ -67,6 +70,7 @@ export interface ClinicalEvidenceRouterDeps {
   readonly patientPackBindings?: PatientPackBindingService | undefined
   readonly packInstall?: DiseasePackInstallService | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
+  readonly demoProfile?: DemoProfileId | undefined
   readonly identity: IdentityPort
   readonly clinicalEvidence: ClinicalEvidenceRouterPort
 }
@@ -189,6 +193,9 @@ function clinicalEvidenceErrorResponse(
 ) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
     return invalidInputResponse(context, invalidInputMessage)
+  }
+  if (error instanceof DemoProfileCapabilityError) {
+    return demoProfileCapabilityErrorResponse(context, error)
   }
   if (error instanceof DiseasePackValidationError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
@@ -846,10 +853,13 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = diseasePackToggleRequestBodySchema.parse(await context.req.json())
+      const actor = await resolveActor(context)
+      const caseId = context.req.param('caseId')
+      const packId = diseasePackSlugSchema.parse(context.req.param('packId'))
       return context.json(clinicalEvidence.toggleOutpatientDiseasePack(
-        await resolveActor(context),
-        context.req.param('caseId'),
-        diseasePackSlugSchema.parse(context.req.param('packId')),
+        actor,
+        caseId,
+        packId,
         body,
         requestIdempotencyKey(context),
       ))

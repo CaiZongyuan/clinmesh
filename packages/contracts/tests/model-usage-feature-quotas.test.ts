@@ -35,7 +35,8 @@ describe('W4-5 model usage feature quota contracts', () => {
       'external_document_extraction',
     ] as const
 
-    expect(modelUsageFeatureSchema.options).toHaveLength(26)
+    expect(modelUsageFeatureSchema.options).toHaveLength(27)
+    expect(modelUsageFeatureSchema.options).toContain('previsit_patient')
     expect([...DEFAULT_BACKGROUND_MODEL_USAGE_FEATURES]).toEqual([...newBackgroundFeatures])
     expect(DEFAULT_BACKGROUND_SHARE_PERCENT).toBe(50)
     expect(modelUsagePrioritySchema.options).toEqual(['interactive', 'background'])

@@ -1,3 +1,4 @@
+import { waitForAdvice } from './wait-for-advice.ts'
 import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -31,6 +32,7 @@ import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
+import { AGENT_RUNTIME_PORT } from '../src/modules/agent-runtime/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { createReferenceMedicationListAdapter } from '../src/adapters/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -137,6 +139,21 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         const payload = JSON.parse(body.messages[1]!.content) as unknown
         modelCalls.push({ payload, schemaName })
         if (!options.onModelCall) {
+          if (schemaName === 'doctor_recommendations') {
+            const advice = { judgment: '现有资料待核对', questions: [], missing: [], candidateIds: [], citedGuidelineIds: [], keyEvidenceIds: [] }
+            return Response.json({
+              choices: [{ message: { content: JSON.stringify(advice) } }], id: 'syn-advice-' + modelCalls.length,
+              model: 'synthetic-s8-model', usage: { completion_tokens: 20, prompt_tokens: 100, total_tokens: 120 },
+            })
+          }
+          if (schemaName === 'background_draft') {
+            return Response.json({
+              choices: [{ message: { content: JSON.stringify({ summaryZh: '后台整理已核对', proposals: [] }) } }],
+              id: `syn-s8-${modelCalls.length}`,
+              model: 'synthetic-s8-model',
+              usage: { completion_tokens: 12, prompt_tokens: 60, total_tokens: 72 },
+            })
+          }
           throw new Error(`Unexpected LLM invocation on zero-LLM path: ${schemaName}`)
         }
         const content = options.onModelCall(schemaName, payload, modelCalls.length)
@@ -168,6 +185,28 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     return { epoch: row.epoch, virtualTime: timeRow.virtual_time, workspaceId: row.workspace_id }
   }
 
+  const expectOnlyDraftAndAdvice = (
+    calls: ReadonlyArray<{ payload: unknown; schemaName: string }>,
+    expectedTriggerKinds: readonly string[],
+    adviceCount: number,
+  ) => {
+    const advice = calls.filter(call => call.schemaName === 'doctor_recommendations')
+    expect(advice).toHaveLength(adviceCount)
+    for (const call of advice) {
+      expect(call.payload).toMatchObject({ visitFacts: { version: 0, facts: [] }, verifiedEvidence: expect.any(Array) })
+    }
+    expect(calls.filter(call => call.schemaName !== 'doctor_recommendations')
+      .map(call => [call.schemaName, (call.payload as { triggerKind?: string }).triggerKind]),
+    ).toEqual(expectedTriggerKinds.map(kind => ['background_draft', kind]))
+  }
+
+  async function waitForAmbientIdle(fixture: PciPaymentDrgFixture, caseId: string) {
+    await fixture.runtime.moduleHost.ports
+      .tryResolve(AGENT_RUNTIME_PORT)
+      ?.ambientTrigger
+      ?.waitForIdle(currentScope(fixture), caseId)
+  }
+
   async function createOutpatientVisit(
     fixture: PciPaymentDrgFixture,
     chiefComplaint = '胸闷胸痛 2 小时',
@@ -183,11 +222,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       }, randomUUID(), {}),
     )).data.patient
     const catalog = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const registered = (await parsePciResponse(
       registrationResponseSchema,
       await fixture.request('registrar', '/api/his/v1/registrations/actions/register', {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: generalDepartment!.id,
+        locationId: generalLocation!.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
@@ -221,6 +264,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     const queue = await fixture.read('doctor', '/api/his/v1/doctor/queue', doctorQueueSchema)
     const item = queue.items.find(row => row.encounterId === registered.encounterId)!
+    await waitForAmbientIdle(fixture, item.caseId)
     const detail = await fixture.read('doctor', `/api/his/v1/doctor/cases/${item.caseId}`, doctorCaseDetailSchema)
     return { caseId: item.caseId, detail, encounterId: registered.encounterId, patientId: registered.patientId }
   }
@@ -469,7 +513,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const withdrawn = await fixture.read('doctor', `${basePath}?timing=report-arrived`, clinicalPromptBundleSchema)
     expect(withdrawn.cards.filter(card => card.category === 'longitudinal-comparison' && !card.stale)).toEqual([])
     expect(withdrawn.cards.some(card => card.category !== 'longitudinal-comparison')).toBe(true)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
   })
 
   it('已采信病例来源历史作为最早基线，与本院复查经真实沙箱比较并保留事实版本', async () => {
@@ -558,7 +602,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       kind: 'comparison', unit: 'mmol/L', baseline: { value: 3.6 }, latest: { value: 1.25 }, delta: -2.35,
     })
     expect(cards[0]!.basedOnFactVersions.map(ref => ref.factId).sort()).toEqual(facts.map(fact => fact.factId).sort())
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
   })
 
   it('比较沙箱失败只降级当前包算子，其他提示继续可用', async () => {
@@ -589,7 +633,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(prompts.cards.length).toBeGreaterThan(0)
     const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ version: '2099.0.0', degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 2, detail: expect.stringContaining('synthetic comparison failure') }] } })
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
   })
 
   it.each(['hospital', 'department'] as const)('表型提示按 %s 范围停用，并使用启用快照的精确版本', async kind => {
@@ -603,7 +647,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`
     const before = await fixture.read('doctor', path, clinicalPromptBundleSchema)
     expect(before.cards.some(card => card.packId === packId)).toBe(true)
-    const departmentId = (await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)).departments[0]!.id
+    const departmentId = (await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema))
+      .departments.find(department => department.id === 'department-general-medicine')!.id
     const current = currentScope(fixture)
     const departmentCode = fixture.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(current.workspaceId, current.epoch)!.organization.departments.find(department => department.id === departmentId)!.code
     const scope = kind === 'hospital' ? { kind } : { kind, departmentCode }
@@ -620,11 +665,11 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         scope, packVersion: artifact.manifest.version, expectedRevision: 1,
       }))
     }
-    const after = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const after = await waitForAdvice(() => fixture.read('doctor', path, clinicalPromptBundleSchema))
     const recognition = after.cards.filter(card => card.packId === packId)
     expect(recognition.length).toBeGreaterThan(0)
     expect(recognition.every(card => card.packVersion === artifact.manifest.version)).toBe(true)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
   })
 
   it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
@@ -664,10 +709,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       expect(cards.every(card => card.packVersion === '2099.0.0')).toBe(true)
     }
     if (action === 'disable') expect(snapshots()).toEqual(expect.arrayContaining(retained))
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
   })
 
-  it('sync encounter-open and order-draft-select timings run with 0 LLM calls, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
+  it('接诊与事实变化各生成一次建议，开单提示零模型调用, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
     const { fixture, modelCalls } = await setupFixture({
       withGuidelineCorpus: true,
       withSyntheticPack: true,
@@ -705,8 +750,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expect(openBundle.llmInvocationCount).toBe(1)
+    await waitForAdvice(() => fixture.read('doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema))
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     // 门诊不出床旁缺项卡；排雷清单照常出现
     expect(openBundle.cards.some(c => c.category === 'missing-fact')).toBe(false)
@@ -739,7 +786,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderDraftBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     const daptCard = orderDraftBundle.cards.find(
       c => c.category === 'order-set-risk' && c.riskTags.some(t => t.id === 'dapt-bleeding-risk'),
@@ -891,6 +938,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const visit = await createOutpatientVisit(fixture, '胸闷评估合并严重肾功能不全')
     const doctorCookie = await fixture.login('doctor')
     const gate = await satisfyOutpatientOrderPrerequisites(fixture.runtime, doctorCookie, visit.caseId)
+    await waitForAmbientIdle(fixture, visit.caseId)
     insertCondition(fixture, {
       code: 'I25.1',
       display: '冠状动脉粥样硬化性心脏病',
@@ -949,7 +997,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderSignPrompts.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start', 'diagnosis-revised'], 2)
     const gateCards = orderSignPrompts.cards.filter(c => c.category === 'quality-gate')
     expect(gateCards.some(c => c.blockingTier === 'red-line' && c.indicator === 'critical')).toBe(true)
     expect(gateCards.length).toBe(expectedRxQuality.redLines.length + expectedRxQuality.alerts.length)
@@ -1224,7 +1272,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(replayBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
     expect(replayBundle.historicalReplay).toMatchObject({
       asOf: '2026-06-15T00:00:00Z',
       baselineSnapshotVersions: { 'coronary-cad': '2026.06.v1' },
@@ -1274,7 +1322,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openPrompts.llmInvocationCount).toBe(0)
+    expect(openPrompts.llmInvocationCount).toBe(1)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'synthetic-test-syndrome')).toBe(true)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'coronary-cad' && c.summary.includes('超出本包范围，请医生自行决策'))).toBe(true)
 
@@ -2412,11 +2460,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       }, randomUUID(), {}),
     )).data.patient
     const catalog = await slice.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const registered = (await parsePciResponse(
       registrationResponseSchema,
       await slice.request('registrar', '/api/his/v1/registrations/actions/register', {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: generalDepartment!.id,
+        locationId: generalLocation!.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,

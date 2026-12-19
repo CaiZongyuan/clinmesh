@@ -321,10 +321,10 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     const examQuote = '双肺呼吸音清，未闻及啰音。'
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '0', finalized: true, text: examQuote, timing: { status: 'known', startMs: 0, endMs: 1200 },
-    }, true)
+    }, true, '2026-08-24T01:00:00.000Z')
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '1', finalized: true, text: hpiQuote, timing: { status: 'known', startMs: 1300, endMs: 2600 },
-    }, false)
+    }, false, '2026-08-24T01:00:01.300Z')
 
     // 医生手写基础病历字段
     const editRes = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/edit`, {
@@ -372,11 +372,11 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
 
-    // 既往史已有基线，普通建议以补充建议方式展示 -> 展开比对并点击「替换」采纳 Agent A
+    // 既往史已有基线，普通建议以补充建议方式展示 -> 直接比对并点击「替换」采纳 Agent A
     await expect(page.locator('[data-changeset-field="clinicalNote.pastHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'suggestion')
-    await page.getByTestId('draft-suggestion-trigger-clinicalNote.pastHistory').click()
-    await page.getByTestId('draft-suggestion-compare-clinicalNote.pastHistory').getByRole('button', { name: '替换', exact: true }).click()
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.pastHistory')).toHaveCount(0)
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.pastHistory')).toContainText('普通建议既往史：高血压 5 年。')
+    await page.locator('[data-changeset-field="clinicalNote.pastHistory"]').getByRole('button', { name: '替换', exact: true }).click()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.pastHistory')).toHaveCount(0)
 
     // 现病史为分诊预填槽位，听写建议以填空草稿方式展示 -> 点击「采纳」采纳 Agent C
     const hpiContainer = page.locator('[data-changeset-field="clinicalNote.presentIllness"]')
@@ -392,10 +392,11 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await expect(page.getByLabel('既往史', { exact: true })).toHaveValue('普通建议既往史：高血压 5 年。')
     await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(hpiQuote)
     await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeVisible()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.physicalExamination')).toBeVisible()
 
     // 签批（确认汇总提示仍有 2 条未处理草稿）
-    const { confirm } = await reviewInpatientChangeset(page, 1)
+    await page.getByRole('button', { name: '核对门诊病历', exact: true }).click()
+    const confirm = page.getByRole('alertdialog', { name: '签署前核对' }).getByRole('button', { name: '签署门诊病历', exact: true })
     await expect(page.getByText('另有 2 条未处理草稿', { exact: false })).toBeVisible()
     const signResponse = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/sign') && r.request().method() === 'POST')
     await confirm.click()
@@ -406,7 +407,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
     await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeVisible()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.physicalExamination')).toBeVisible()
 
     const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
     expect(detail.clinicalDocument?.signed).toHaveLength(1)

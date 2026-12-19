@@ -311,6 +311,7 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
               const bootstrapAccounts = identity.listBootstrapAccounts?.() ?? []
               const locations: Array<readonly [string, string, string]> = [
                 ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'],
+                ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'],
                 ['location-laboratory', '合成检验科', 'Synthetic laboratory'],
                 ...bootstrapAccounts
                   .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
@@ -329,7 +330,7 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
                   name: nameZh,
                   alias: [nameEn],
                   managingOrganization: { reference: 'Organization/organization-clinmesh' },
-                  ...(id === 'location-outpatient'
+                  ...(id === 'location-outpatient' || id === 'location-outpatient-cardiology-302'
                     ? {
                         type: [{
                           coding: [{

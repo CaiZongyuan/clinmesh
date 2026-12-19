@@ -68,6 +68,7 @@ const caseRowSchema = z.object({
 const countRowSchema = z.object({ count: z.number().int().nonnegative() }).strict()
 
 const registrationCaseRowSchema = z.object({
+  package_id: z.string().nullable(),
   active_brief_revision: z.number().int().positive(),
   case_id: z.string().min(1),
   case_type: z.enum(['new-problem', 'follow-up', 'preventive']),
@@ -82,6 +83,7 @@ const registrationCaseRevisionRowSchema = z.object({
 }).strict()
 
 const registrationCaseColumns = `
+  json_extract(profile.authoring_json, '$.packageId') AS package_id,
   synthetic_case.case_id, synthetic_case.revision,
   synthetic_case.case_type, synthetic_case.profile_revision,
   synthetic_case.active_brief_revision,
@@ -90,6 +92,8 @@ const registrationCaseColumns = `
 
 const registrationCaseSource = `
   FROM synthetic_case_instance AS synthetic_case
+  JOIN synthetic_patient_profile AS profile
+    ON profile.workspace_id = synthetic_case.workspace_id AND profile.profile_id = synthetic_case.profile_id
   JOIN synthetic_patient_profile_revision AS profile_revision
     ON profile_revision.workspace_id = synthetic_case.workspace_id
    AND profile_revision.profile_id = synthetic_case.profile_id
@@ -100,6 +104,8 @@ const registrationCaseSource = `
    AND active_brief.revision = synthetic_case.active_brief_revision
   WHERE synthetic_case.workspace_id = ?
     AND synthetic_case.status = 'brief-ready'
+    AND NOT EXISTS (SELECT 1 FROM coronary_handoff h WHERE h.workspace_id = synthetic_case.workspace_id
+      AND h.case_id = synthetic_case.case_id AND h.stage = 'ended')
 `
 
 const historyRowSchema = z.object({
@@ -392,6 +398,12 @@ export class SyntheticCaseRepository {
     return restored
   }
 
+  registrationCancelled(workspaceId: string, caseId: string) {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM coronary_handoff WHERE workspace_id=? AND case_id=? AND stage='ended'
+    `).get(workspaceId, caseId) !== undefined
+  }
+
   hasMaterialization(workspaceId: string, epoch: string, caseIdValue: string): boolean {
     return this.#database.driver.prepare(`
       SELECT 1 AS present
@@ -431,6 +443,30 @@ export class SyntheticCaseRepository {
       outpatientCaseId: row.outpatient_case_id,
       encounterId: row.encounter_id,
     }
+  }
+
+  visitDate(workspaceId: string, epoch: string, scope: string) {
+    return z.object({ visit_date: z.iso.date() }).optional().parse(this.#database.driver.prepare(`
+      SELECT visit_date FROM coronary_visit_date WHERE workspace_id=? AND epoch=? AND selection_hash=?
+    `).get(workspaceId, epoch, scope))?.visit_date
+  }
+
+  saveVisitDate(workspaceId: string, epoch: string, scope: string, caseId: string, date: string) {
+    this.#database.driver.prepare(`
+      INSERT INTO coronary_visit_date VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING
+    `).run(workspaceId, epoch, scope, caseId, date)
+  }
+
+  registrationAuthoring(input: { workspaceId: string; epoch: string; registrationId: string }) {
+    const row = this.#database.driver.prepare(`
+      SELECT p.authoring_json, d.visit_date FROM synthetic_case_materialization m
+      JOIN coronary_visit_date d ON d.workspace_id=m.workspace_id AND d.epoch=m.epoch AND d.case_id=m.case_id
+      JOIN synthetic_patient_profile p ON p.workspace_id = m.workspace_id AND p.profile_id = m.profile_id
+      WHERE m.workspace_id = ? AND m.epoch = ? AND m.registration_id = ? AND p.provider_id = 'clinmesh-authored'
+    `).get(input.workspaceId, input.epoch, input.registrationId)
+    if (!row) return undefined
+    const { authoring_json, visit_date } = z.object({ authoring_json: z.string(), visit_date: z.iso.date() }).parse(row)
+    return { visitDate: visit_date, ...z.object({ packageId: z.string(), packageVersion: z.string(), draftId: z.string() }).parse(JSON.parse(authoring_json)) }
   }
 
   findMaterializationForOutpatientCase(
@@ -647,6 +683,7 @@ export class SyntheticCaseRepository {
   }
 
   listForRegistration(input: {
+    preferred?: { packageIds: string[]; visitTypeId: string } | undefined
     page: number
     pageSize: number
     search?: string
@@ -669,15 +706,18 @@ export class SyntheticCaseRepository {
     const rows = z.array(registrationCaseRowSchema).parse(this.#database.driver.prepare(`
       SELECT ${registrationCaseColumns}
       ${fromAndFilter}
-      ORDER BY synthetic_case.updated_at DESC, synthetic_case.case_id
+      ORDER BY (package_id IN (SELECT value FROM json_each(?))) DESC, synthetic_case.updated_at DESC, synthetic_case.case_id
       LIMIT ? OFFSET ?
     `).all(
       ...filterBindings,
+      JSON.stringify(input.preferred?.packageIds ?? []),
       input.pageSize,
       (input.page - 1) * input.pageSize,
     ))
     return syntheticCaseRegistrationListSchema.parse({
-      items: rows.map(registrationCaseSummary),
+      items: rows.map(row => row.package_id && input.preferred?.packageIds.includes(row.package_id)
+        ? { ...registrationCaseSummary(row), suggestedVisitTypeId: input.preferred.visitTypeId }
+        : registrationCaseSummary(row)),
       page: input.page,
       pageSize: input.pageSize,
       total,
@@ -1124,6 +1164,13 @@ export class SyntheticCaseRepository {
         WHERE materialization.workspace_id = ? AND materialization.epoch = ?
           AND materialization.outpatient_case_id IS NOT NULL
           AND materialization.registration_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM coronary_handoff AS handoff
+            WHERE handoff.workspace_id = materialization.workspace_id
+              AND handoff.epoch = materialization.epoch
+              AND handoff.case_id = materialization.case_id
+          )
         ORDER BY materialization.created_at, materialization.case_id
       `).all(context.workspaceId, context.epoch),
     )

@@ -1,3 +1,4 @@
+import { NoteOrigins, noteSignReview } from './note-sign-review.tsx'
 import { currentPreview, invalidatesPreview, matchesPreviewScope } from './current-preview.ts'
 import type { AgentActionApproveResponseData, AgentActionProposal, AgentActionRejectResponseData } from '@clinmesh/contracts/agent-actions'
 import {
@@ -41,8 +42,9 @@ import {
   ShieldAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { locateSignIssues, signFacts, type SignItemName } from './sign-facts.ts'
+import { useImperativeHandle, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
+import { ClinicalSignPaperSheet, type ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -191,10 +193,13 @@ export interface ClinicalSignBarProps {
   readonly previewPending?: boolean | undefined
   readonly signPending?: boolean | undefined
   readonly approvalPending?: boolean | undefined
+  readonly priorNote?: Pick<ClinicalChangesetGroupView, 'payload' | 'fieldOrigins'> | undefined
+  readonly previewNoteRef?: React.Ref<() => void>
   readonly onPreviewSign: (selectedGroupIds: readonly string[]) => Promise<ClinicalChangesetSignPreviewResult>
   readonly onSign: (input: {
     readonly expectedRev: number
     readonly selectedGroupIds: readonly string[]
+    readonly confirmReportReview?: boolean
     readonly previewDigest: string
     readonly expectedVersions: Record<string, string>
     readonly groupOverrides?: readonly ChangesetGroupClinicalOverrideInput[]
@@ -208,14 +213,15 @@ export interface ClinicalSignBarProps {
   readonly center?: ReactNode
   readonly getItemName?: SignItemName
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
+  readonly paperMeta?: ClinicalSignPaperMeta | undefined
   readonly className?: string | undefined
 }
 
 /**
  * 共享中栏底部签批栏（供门诊、住院与退回处理复用）：
  * - 无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）；
- * - 仅呈现非零项：“签批 (N)”与可展开的“待批准 M”；
- * - 单组且预演无提示时原位确认，多组／有提示／预演降级／一并签署时弹出汇总确认；
+ * - 门诊在固定入口核对已选项目，由医生在汇总中签署；
+ * - 住院单组且预演无提示时原位确认，多组／有提示／预演降级／一并签署时弹出汇总确认；
  * - 签批与批准按钮均标记 `data-agent-confirm`。
  */
 export function ClinicalSignBar({
@@ -226,6 +232,8 @@ export function ClinicalSignBar({
   signPending: mutationPending = false,
   approvalPending = false,
   onPreviewSign,
+  priorNote,
+  previewNoteRef,
   onSign,
   onApproveActionProposals,
   onRejectActionProposal,
@@ -236,6 +244,7 @@ export function ClinicalSignBar({
   ariaLabel,
   getGroupLabel,
   getItemName,
+  paperMeta,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -275,6 +284,10 @@ export function ClinicalSignBar({
   const [overrideReasonCode, setOverrideReasonCode] = useState<ClinicalOverrideReason>('clinical-judgement')
   const [overrideNote, setOverrideNote] = useState('')
   const [actionError, setActionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setActionError(null)
+  }, [changeset?.changesetId, changeset?.rev])
 
   useEffect(() => {
     setUnselectedIds((prev) => {
@@ -347,14 +360,14 @@ export function ClinicalSignBar({
 
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
+  const outpatient = changeset?.subjectKind === 'outpatient'
+  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh).review : null
+  const signLabel = outpatient && activePreview
+    ? outpatientSignAction(signableGroups.filter(group => activePreview.selectedGroupIds.includes(group.groupId)), zh).sign
+    : null
   const pendingApprovalCount = pendingActionProposals.length
   const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
   const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
-
-  // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
-  if (signableCount === 0 && pendingApprovalCount === 0) {
-    return feedback || fallback ? <>{feedback}{fallback}</> : null
-  }
 
   const toggleGroupSelection = (groupId: string, checked: boolean) => {
     setUnselectedIds((prev) => {
@@ -380,7 +393,8 @@ export function ClinicalSignBar({
     try {
       const preview = await onPreviewSign(groupIds)
       setConfirmation({ preview, source: changeset })
-      const shouldOpenSummary = options?.forceSummaryModal === true
+      const shouldOpenSummary = preview.subjectKind === 'outpatient'
+        || options?.forceSummaryModal === true
         || preview.requiresSummaryConfirmation
         || preview.degraded
         || !preview.canSign
@@ -406,11 +420,28 @@ export function ClinicalSignBar({
     }
   }
 
+  const currentNote = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const noteGroup = currentNote && priorNote ? {
+    ...currentNote,
+    payload: { ...priorNote.payload, ...currentNote.payload },
+    fieldOrigins: { ...priorNote.fieldOrigins, ...currentNote.fieldOrigins },
+  } : currentNote
+  useImperativeHandle(previewNoteRef, () => () => {
+    if (noteGroup && !previewPending && !signPending) void runPreviewForGroups([noteGroup.groupId])
+  })
+  const reviewingNote = outpatient && noteGroup && activePreview?.selectedGroupIds.includes(noteGroup.groupId)
+    ? noteSignReview(noteGroup, zh) : null
+  const conflicts = reviewingNote?.conflicts ?? 0
+
+  // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
+  if (signableCount === 0 && pendingApprovalCount === 0) {
+    return feedback || fallback ? <>{feedback}{fallback}</> : null
+  }
+
   const handleBundlePrerequisiteSign = async () => {
     if (prerequisiteNotice === null) return
     const extraIds: string[] = []
     if (!prerequisiteNotice.clinicalNoteSigned) {
-      const noteGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
       if (noteGroup !== undefined) extraIds.push(noteGroup.groupId)
     }
     if (!prerequisiteNotice.primaryDiagnosisConfirmed) {
@@ -448,7 +479,7 @@ export function ClinicalSignBar({
         namesReady = false
         continue
       }
-      const facts = signFacts(selected, zh, getItemName)
+      const facts = signFacts(noteGroup?.groupId === id ? noteGroup : selected, zh, getItemName)
       factsByGroup.set(id, facts)
       if (facts.some(fact => fact.unresolved)) namesReady = false
     }
@@ -457,6 +488,9 @@ export function ClinicalSignBar({
   const executeSign = async () => {
     if (signPending || activePreview === null || !activePreview.canSign || !namesReady || !overrideReady) return
     setSubmitting(true)
+    // 单组无风险的门诊提交不阻塞切换页签。放行说明仍留在核对窗口等待回执。
+    if (outpatient && !activePreview.degraded && !activePreview.requiresSummaryConfirmation
+      && activePreview.groups.length === 1 && activePreview.groups[0]?.issues.length === 0) resetConfirmation()
     setActionError(null)
     const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
       ({ group, alertCodes }) => ({
@@ -473,6 +507,7 @@ export function ClinicalSignBar({
         expectedRev: activePreview.rev,
         selectedGroupIds: activePreview.selectedGroupIds,
         previewDigest: activePreview.payloadDigest,
+        ...(activePreview.reportReview ? { confirmReportReview: true } : {}),
         expectedVersions: activePreview.expectedVersions,
         ...(groupOverrides.length > 0 ? { groupOverrides } : {}),
       })
@@ -523,7 +558,7 @@ export function ClinicalSignBar({
   }
 
   const hasAttentionBlocker = attentionGroups.length > 0
-  const noteDraftGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const noteDraftGroup = noteGroup
   const diagnosisDraftGroup = signableGroups.find(group => group.groupKind === 'diagnosis-set')
   const canBundleSignMissingPrerequisites = prerequisiteNotice !== null
     && (prerequisiteNotice.clinicalNoteSigned || noteDraftGroup !== undefined)
@@ -532,6 +567,24 @@ export function ClinicalSignBar({
   const singleInlineGroup: ClinicalChangesetGroupView | undefined = confirmationMode === 'inline' && activePreview !== null
     ? signableGroups.find(group => group.groupId === activePreview.selectedGroupIds[0])
     : undefined
+
+  const correction = (group: ChangesetSignPreviewGroupResult) => {
+    if (!onNavigateToSection || !outpatient) return null
+    const primary = group.issues.some(issue => issue.code === 'DIAGNOSIS_PRIMARY_REQUIRED')
+    const field = group.issues.find(issue => issue.fieldPath?.startsWith('clinicalNote.') && issue.severity === 'hard-block')?.fieldPath
+    if (!primary && !field) return null
+    return <Button type="button" size="xs" variant="outline" onClick={() => {
+      resetConfirmation()
+      onNavigateToSection(primary ? 'diagnosis' : 'record')
+      requestAnimationFrame(() => {
+        const target = primary
+          ? document.querySelector<HTMLElement>('[data-diagnosis-action], [data-diagnosis-edit], [data-primary-verification]')
+          : document.querySelector<HTMLElement>(`[data-changeset-field="${CSS.escape(field!)}"] textarea`)
+        target?.focus()
+        target?.scrollIntoView?.({ block: 'center' })
+      })
+    }}>{primary ? (zh ? '核对主诊断' : 'Review primary') : (zh ? '更新病历' : 'Update note')}</Button>
+  }
 
   const restoredIssues = confirmationMode === 'idle'
     ? latest?.groups.filter(group => group.issues.length > 0) ?? []
@@ -555,9 +608,9 @@ export function ClinicalSignBar({
               <li key={group.groupId} data-preview-group-id={group.groupId}>
                 <span className="font-medium">{labelForGroup(group)}</span>
                 <ul>{rows.filter(row => row.issues.length > 0).map(row => (
-                  <li key={row.rowId}><span>{row.text}</span><SignIssues issues={row.issues} /></li>
+                  <li key={row.rowId}><span className="whitespace-pre-wrap">{row.text}</span><SignIssues issues={row.issues} /></li>
                 ))}</ul>
-                <SignIssues issues={groupIssues} />
+                <SignIssues issues={groupIssues} />{correction(group)}
               </li>
             )
           })}
@@ -761,7 +814,7 @@ export function ClinicalSignBar({
               {signableCount > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <FileSignatureIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                  {changeset?.subjectKind !== 'inpatient' || signableCount === 1 || selectedCount === 0 ? <span className="text-foreground">
+                  {(outpatient ? selectedCount > 1 : signableCount === 1 || selectedCount === 0) ? <span className="text-foreground">
                     {signableGroups
                       .filter(group => !unselectedIds.has(group.groupId))
                       .map(group => labelForGroup(group))
@@ -841,15 +894,15 @@ export function ClinicalSignBar({
               type="button"
               size="sm"
               data-agent-confirm
-              aria-busy={previewPending || undefined}
+              aria-busy={previewPending || signPending || undefined}
               data-busy={previewPending || undefined}
               disabled={!selection.success || previewPending || signPending || hasAttentionBlocker}
               onClick={() => { void runPreviewForGroups(selectedGroups.map(group => group.groupId)) }}
             >
-              {previewPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
+              {previewPending || signPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
               {previewPending
                 ? (zh ? '校验中…' : 'Checking…')
-                : (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
+                : reviewLabel ?? (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
             </Button>
           ) : null}
         </div>}
@@ -864,10 +917,10 @@ export function ClinicalSignBar({
           }
         }}
       >
-        <AlertDialogContent className="sm:max-w-lg">
+        <AlertDialogContent className={reviewingNote ? "data-[size=default]:sm:max-w-4xl" : outpatient ? "data-[size=default]:sm:max-w-2xl" : "sm:max-w-lg"}>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {zh
+              {outpatient ? (zh ? '签署前核对' : 'Review before signing') : zh
                 ? `签批确认（${activePreview?.groups.length ?? 0} 项）`
                 : `Confirm signing (${activePreview?.groups.length ?? 0})`}
             </AlertDialogTitle>
@@ -879,7 +932,13 @@ export function ClinicalSignBar({
           </AlertDialogHeader>
 
           {activePreview !== null ? (
-            <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
+            <div className="flex max-h-[65vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
+              {activePreview.reportReview && <section className="rounded-lg border border-info/40 bg-info/5 p-3">
+                <h3 className="font-semibold text-info">{zh ? '本次签署同时复核以下最新报告' : 'Review these current reports with this signature'}</h3>
+                {activePreview.reportReview.reports.map(report => <p className="mt-0.5 text-xs text-foreground" key={report.reportId}>
+                  {report.name} · {zh ? `第 ${report.revision} 版` : `Revision ${report.revision}`}
+                </p>)}
+              </section>}
               {activePreview.degraded ? (
                 <Alert className="border-warning/40 bg-warning/10 py-2">
                   <AlertDescription className="text-xs text-foreground">
@@ -901,6 +960,47 @@ export function ClinicalSignBar({
                   const { rows, groupIssues } = locateSignIssues(facts, group.issues)
                   const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
                   const warnings = group.issues.filter(issue => issue.severity === 'warning')
+                  const statusBadge = hardBlocks.length > 0 ? (
+                    <Badge variant="destructive">{zh ? '拦截' : 'Blocked'}</Badge>
+                  ) : warnings.length > 0 ? (
+                    <Badge variant="outline" className="border-warning text-warning">
+                      {zh ? '需确认提示' : 'Warning'}
+                    </Badge>
+                  ) : null
+                  if (outpatient && group.groupKind === 'clinical-note') {
+                    return (
+                      <li
+                        key={group.groupId}
+                        data-preview-group-id={group.groupId}
+                        aria-label={label}
+                      >
+                        <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+                        <ClinicalSignPaperSheet
+                          label={label}
+                          locale={locale}
+                          meta={paperMeta}
+                          statusBadge={statusBadge}
+                        >
+                          {rows.length > 0 ? (
+                            <ul className="space-y-1.5 wrap-anywhere">
+                              {rows.map(row => (
+                                <li key={row.rowId} className="border-b border-border/50 pb-1.5 last:border-b-0 last:pb-0">
+                                  <span className="whitespace-pre-wrap">{row.text}</span>
+                                  <SignIssues issues={row.issues} />
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {reviewingNote?.omitted.map(item => <p className="wrap-anywhere text-muted-foreground" key={item.id}>
+                            {item.label} · <del>{item.text}</del>
+                          </p>)}
+                          <SignIssues issues={groupIssues} />{correction(group)}
+                        </ClinicalSignPaperSheet>
+                        {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} />}
+                        </div>
+                      </li>
+                    )
+                  }
                   return (
                     <li
                       key={group.groupId}
@@ -910,13 +1010,7 @@ export function ClinicalSignBar({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-foreground">{label}</span>
-                        {hardBlocks.length > 0 ? (
-                          <Badge variant="destructive">{zh ? '拦截' : 'Blocked'}</Badge>
-                        ) : warnings.length > 0 ? (
-                          <Badge variant="outline" className="border-warning text-warning">
-                            {zh ? '需确认提示' : 'Warning'}
-                          </Badge>
-                        ) : null}
+                        {statusBadge}
                       </div>
 
                       {rows.length === 0 && (group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge') ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
@@ -924,13 +1018,13 @@ export function ClinicalSignBar({
                         <ul className="space-y-1 wrap-anywhere">
                           {rows.map(row => (
                             <li key={row.rowId}>
-                              <span>{row.text}</span>
+                              <span className="whitespace-pre-wrap">{row.text}</span>
                               <SignIssues issues={row.issues} />
                             </li>
                           ))}
                         </ul>
                       ) : null}
-                      <SignIssues issues={groupIssues} />
+                      <SignIssues issues={groupIssues} />{correction(group)}
                     </li>
                   )
                 })}
@@ -994,15 +1088,19 @@ export function ClinicalSignBar({
               disabled={
                 activePreview === null
                 || !namesReady
+                || conflicts > 0
                 || !activePreview.canSign
                 || !overrideReady
                 || signPending
               }
               onClick={() => { void executeSign() }}
             >
-              {signPending
+              {conflicts > 0 ? (zh ? `还差：处理 ${conflicts} 处冲突` : `Resolve ${conflicts} conflicts`) : signPending
                 ? (zh ? '签批中…' : 'Signing…')
-                : (zh ? '确认签批' : 'Confirm sign')}
+                : activePreview?.reportReview
+                  ? zh ? `复核 ${activePreview.reportReview.reports.length} 份报告并${signLabel}`
+                    : `Review ${activePreview.reportReview.reports.length} reports and ${signLabel}`
+                  : signLabel ?? (zh ? '确认签批' : 'Confirm sign')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

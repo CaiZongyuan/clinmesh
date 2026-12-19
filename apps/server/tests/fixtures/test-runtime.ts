@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
@@ -120,6 +120,12 @@ const ensureMigratedTemplatePath = createWorkerTemplateCache(
   },
 )
 
+/** 只复制已迁移的空库，保留真实运行时的账号初始化与权限校验。 */
+export async function createMigratedTestDatabase(databasePath: string): Promise<string> {
+  copyFileSync(await ensureMigratedTemplatePath(), databasePath, constants.COPYFILE_EXCL)
+  return databasePath
+}
+
 const ensureCatalogTemplatePath = createWorkerTemplateCache(
   'clinmesh-catalog-template-',
   async directory => {
@@ -130,6 +136,8 @@ const ensureCatalogTemplatePath = createWorkerTemplateCache(
     return targetPath
   },
 )
+
+const fixedBusinessTime = () => new Date('2026-08-24T01:00:00Z')
 
 const ensureSeededTemplatePath = createWorkerTemplateCache(
   'clinmesh-seeded-template-',
@@ -148,6 +156,7 @@ const ensureSeededTemplatePath = createWorkerTemplateCache(
       },
       databasePath: targetPath,
       databaseSynchronous: 'OFF',
+      businessNow: fixedBusinessTime,
       demoPassword: TEMPLATE_DEMO_PASSWORD,
       imagingAssetDirectory: join(seededDir, 'imaging-assets'),
       imagingCatalogDirectory: join(seededDir, 'imaging-catalog'),
@@ -175,6 +184,7 @@ function canUseSeededTemplate(options: CreateClinMeshRuntimeOptions): boolean {
   return canUseMigratedTemplate(options)
     && options.passwordHasher === undefined
     && options.now === undefined
+    && options.businessNow === undefined
     && options.referenceDatabasePath === undefined
     && options.activeReferenceReleaseId === undefined
     && options.guidelineDatabasePath === undefined
@@ -266,7 +276,9 @@ export async function createTestClinMeshRuntime(
   }
 
   const runtime = await createClinMeshRuntime({
+    businessNow: fixedBusinessTime,
     ...runtimeOptions,
+    demoProfile: runtimeOptions.demoProfile ?? 'full-hospital',
     createBaselineRuntime: runtimeOptions.createBaselineRuntime ?? createTestClinMeshRuntime,
     databaseSynchronous,
     passwordHasher,

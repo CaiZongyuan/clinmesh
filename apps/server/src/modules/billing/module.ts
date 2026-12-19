@@ -193,6 +193,7 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           readCaseBindingsByIds(scope, caseIds) {
             return outpatientPeerRef?.readCaseBindingsByIds(scope, caseIds) ?? new Map()
           },
+          listArchivedCaseIds: actor => outpatientPeerRef?.listArchivedCaseIds?.(actor) ?? [],
           listCaseIdsForScenarioRun(actor) {
             return outpatientPeerRef?.listCaseIdsForScenarioRun(actor) ?? []
           },

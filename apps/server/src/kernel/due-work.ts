@@ -153,7 +153,7 @@ export class DueWorkScheduler {
     const scope = this.#scopes.get(key)
     if (scope !== undefined) {
       if (event.revision > scope.latest.revision || (
-        scope.sweep === undefined && event.revision === scope.latest.revision
+        (event.mode === 'virtual' || scope.sweep === undefined) && event.revision === scope.latest.revision
         && Date.parse(event.now) > Date.parse(scope.latest.now)
       )) {
         scope.latest = event
@@ -215,7 +215,7 @@ export class DueWorkScheduler {
       priority: 'urgent',
       positions: {
         urgent: Array.from(this.#scanners)
-          .filter(scanner => (scanner.lastScanned.get(scope.key) ?? -Infinity) < event.revision)
+          .filter(scanner => (scanner.lastScanned.get(scope.key) ?? -Infinity) < scanPosition(event.mode, event.revision, event.now))
           .map(scanner => ({ scanner })),
         high: [],
         routine: [],
@@ -279,7 +279,7 @@ export class DueWorkScheduler {
         // while another scanner still has higher-priority pages.
         sweep.positions[laterPriority].push(position)
       } else if (nextCursor === undefined) {
-        scanner.lastScanned.set(scope.key, sweep.input.clockRevision)
+        scanner.lastScanned.set(scope.key, scanPosition(sweep.input.mode, sweep.input.clockRevision, sweep.input.businessTime))
       } else {
         sweep.positions[sweep.priority].push({ scanner, afterCursor: nextCursor })
       }
@@ -332,7 +332,8 @@ export class DueWorkScheduler {
       return
     }
     if (scope.pendingKeys.size > 0) return
-    if (scope.inactive !== true && scope.latest.revision > sweep.input.clockRevision) {
+    if (scope.inactive !== true && (scope.latest.revision > sweep.input.clockRevision ||
+      (scope.latest.mode === 'virtual' && Date.parse(scope.latest.now) > Date.parse(sweep.input.businessTime)))) {
       delete scope.sweep
       this.#readyScopes.add(scope)
       return
@@ -367,4 +368,8 @@ export class DueWorkScheduler {
       this.#scopes.clear()
     }
   }
+}
+
+function scanPosition(mode: BusinessClockTickEvent['mode'], revision: number, now: string): number {
+  return mode === 'virtual' ? Date.parse(now) : revision
 }

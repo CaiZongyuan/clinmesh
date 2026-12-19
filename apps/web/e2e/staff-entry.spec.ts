@@ -68,6 +68,14 @@ test('门诊病例深链冷启动只下载当前岗位资源 @staff-entry-budget
   await panel.getByRole('button', { name: '查看原件' }).click()
   expect((await original).headers()['cache-control']).toContain('no-store')
   await expect(panel.locator('iframe[title="外院 PDF 原件"]')).toHaveCount(1)
+  await panel.getByLabel('报告日期').fill('2026-08-23')
+  await panel.getByLabel('指标值').fill('3.8')
+  await panel.getByLabel('报告机构').fill('合成体检中心')
+  await panel.getByRole('button', { name: '采信此项' }).click()
+  await panel.getByRole('button', { name: '确认采信' }).click()
+  await expect(panel.getByText(/已采信.*3.8/)).toBeVisible()
+  await panel.getByRole('button', { name: '返回列表' }).click()
+  await expect(panel.locator('iframe')).toHaveCount(0)
   await panel.getByRole('button', { name: '忽略归档' }).click()
   await expect(panel.getByText('暂无待核对资料')).toBeVisible()
   await expect(panel.locator('iframe')).toHaveCount(0)
@@ -108,6 +116,7 @@ test('挂号生产块首次请求失败后可在原页面重试', async ({ page,
 test('sandbox 管理员切回场景后迟到的挂号块不挂载旧岗位', async ({ page, browserApp }) => {
   await login(page, browserApp, 'admin')
   await page.goto(`${browserApp.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const scenario = page.getByRole('form', { name: '场景虚拟时间' })
   await expect(scenario).toBeVisible()
   let release!: () => void

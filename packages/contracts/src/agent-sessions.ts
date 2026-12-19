@@ -6,6 +6,7 @@ import {
   focusedArtifactContextSchema,
 } from './artifacts.ts'
 import { openArtifactPendingWakeSchema } from './open-artifact.ts'
+import { genUiModeSchema, widgetFormatSchema } from './openui.ts'
 
 import { llmModeSchema, llmProviderKindSchema, llmReasoningEffortSchema, llmThinkingModeSchema } from './llm-runtime.ts'
 export * from './llm-runtime.ts'
@@ -140,11 +141,14 @@ export const agentContentBlockSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('widget'),
     callId: z.string().min(1),
+    format: widgetFormatSchema.optional(),
     title: z.string().max(ARTIFACT_MAX_TITLE_LENGTH),
     status: z.enum(['streaming', 'ready', 'error', 'cancelled']),
     runtimeVersion: z.string().min(1),
+    libraryVersion: z.string().min(1).optional(),
     revision: z.number().int().nonnegative(),
     previewHtml: z.string().optional(),
+    previewProgram: z.string().optional(),
     contentRef: z.string().min(1).optional(),
     sources: artifactSourcesArraySchema.optional(),
     contentBytes: z.number().int().nonnegative().optional(),
@@ -431,6 +435,7 @@ export const agentSessionSummarySchema = z.object({
   customInstructions: z.string().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
   status: z.enum(['idle', 'running', 'error']),
   recovery: agentSessionRecoverySchema.optional(),
   lastError: agentSessionErrorSchema.nullable(),
@@ -623,6 +628,7 @@ export const createAgentSessionRequestSchema = z.object({
   customInstructions: z.string().trim().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
 }).strict()
 export type CreateAgentSessionRequest = z.infer<typeof createAgentSessionRequestSchema>
 
@@ -631,6 +637,7 @@ export const renameAgentSessionRequestSchema = z.object({
   customInstructions: z.string().trim().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
 }).strict()
 export type RenameAgentSessionRequest = z.infer<typeof renameAgentSessionRequestSchema>
 

@@ -30,7 +30,7 @@ test('住院检查从两项到一项和零项按资格显示更多入口，选�
   } finally { await app.close() }
 })
 
-test('门诊医生在真实检验入口选择同次就诊两项申请集中取消', async ({ page, webRoot }) => {
+test('门诊医生在真实检验入口的未完成清单逐项取消同次就诊两项申请', async ({ page, webRoot }) => {
   const app = await startInvestigationBillingServer(webRoot)
   try {
     const subject = await prepareOutpatientInvestigationCancel(page, app)
@@ -50,7 +50,7 @@ test('住院医生将两项明确失败的检查集中重新生成，原申请�
   }
 })
 
-test('门诊集中取消第二项丢响应即停止，刷新按原回执恢复后人工重审余项', async ({ page, webRoot }) => {
+test('门诊行内取消第二项丢响应即阻止其余行，刷新按原回执恢复后逐项确认余项', async ({ page, webRoot }) => {
   const app = await startInvestigationBillingServer(webRoot, false, { includeCbc: true })
   try {
     const subject = await prepareOutpatientInvestigationCancel(page, app, 3)

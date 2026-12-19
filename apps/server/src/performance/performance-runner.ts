@@ -7,6 +7,7 @@ import { planListOutput } from '@clinmesh/contracts/care-plan'
 import { workItemListOutput, workItemReadOutput } from '@clinmesh/contracts/care-work-item'
 import {
   editClinicalChangesetResponseSchema,
+  readClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   signClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -27,6 +28,7 @@ import {
   type ActorContext,
   type ClinMeshTelemetryOptions,
 } from '../kernel/index.ts'
+import { AGENT_RUNTIME_PORT } from '../modules/agent-runtime/index.ts'
 import { ACCESS_JUDGMENT_PORT } from '../modules/identity/index.ts'
 import { OutpatientCaseRepository } from '../modules/outpatient/index.ts'
 import type { CustomMockResponder } from '../infrastructure/agents/byok-provider-resolver.ts'
@@ -837,13 +839,18 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
         name: '热路径预算患者',
       },
     }).data.patient
+    const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const location = catalog.locations.find(item => item.id === 'location-outpatient')
+    if (department === undefined || location === undefined) {
+      throw new Error('Performance hot-path requires department-general-medicine and location-outpatient')
+    }
     const registered = runtime.workflow.register({
       context: registrarContext,
       expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
       idempotencyKey: 'performance-hotpath-register',
       registration: {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: department.id,
+        locationId: location.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
@@ -1042,6 +1049,9 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       `/api/his/v1/longitudinal/work-items/${encodedWorkItemId}`,
     ] as const
 
+    const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+    await ambientTrigger?.waitForIdle(doctorContext, matchedCase.caseId)
+
     const beforeTrace = readActionTraceMetrics(runtime.database)
     const beforeModelUsageAttempts = countModelUsageAttempts()
     const beforeBytes = await databaseBytes(databasePath)
@@ -1130,10 +1140,16 @@ async function seedOutpatientAccessCases(
     new Headers({ cookie: doctorCookie }),
   )).actor
   const catalog = runtime.workflow.registrationCatalog(registrarContext)
-  const departmentId = catalog.departments[0]!.id
-  const locationId = catalog.locations[0]!.id
+  const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const location = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (department === undefined || location === undefined) {
+    throw new Error('Performance access seed requires department-general-medicine and location-outpatient')
+  }
+  const departmentId = department.id
+  const locationId = location.id
   const visitTypeId = catalog.visitTypes[0]!.id
   const searchQuery = '性能访问检索患者'
+  const startedEncounterIds: string[] = []
 
   for (let index = 0; index < 8; index += 1) {
     const patient = runtime.workflow.createPatient({
@@ -1187,6 +1203,21 @@ async function seedOutpatientAccessCases(
         },
         idempotencyKey: `perf-access-start-${index}`,
       })
+      startedEncounterIds.push(registered.encounterId)
+    }
+  }
+  const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+  if (ambientTrigger !== undefined && startedEncounterIds.length > 0) {
+    const queueResponse = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&view=active', {
+      headers: { cookie: doctorCookie },
+    })
+    if (queueResponse.ok) {
+      const queue = doctorQueueSchema.parse(await queueResponse.json())
+      for (const item of queue.items) {
+        if (startedEncounterIds.includes(item.encounterId)) {
+          await ambientTrigger.waitForIdle(doctorContext, item.caseId)
+        }
+      }
     }
   }
   return { departmentId, doctorContext, doctorCookie, searchQuery }
@@ -1684,16 +1715,8 @@ export async function runTrajectoryPerformanceProfile() {
     ))
     if (reported?.report === undefined) throw new Error('Performance trajectory report is missing')
     const report = reported.report
-    await measure(() => runtime.workflow.acknowledgeLaboratoryReport({
-      context: doctorContext,
-      diagnosticReportId: report.diagnosticReportId,
-      expectedRequestVersion: reported.version,
-      expectedVersions: {
-        [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion,
-      },
-      idempotencyKey: 'performance-trajectory-lab-acknowledge',
-      requestId: reported.id,
-    }))
+    await measure(() => runtime.workflow.viewReport(doctorContext, started.encounterId,
+      { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }, 'performance-trajectory-lab-view'))
     const prescriptionDraft = (await measure(() => runtime.workflow.savePrescriptionDraft({
       context: doctorContext,
       encounterId: started.encounterId,
@@ -1716,6 +1739,27 @@ export async function runTrajectoryPerformanceProfile() {
       expectedVersions: { [encounterReference]: diagnosis.encounterVersion },
       idempotencyKey: 'performance-trajectory-prescription-issue',
     }))
+    // 轨迹中由医生手写修订，先放弃同一病历的自动整理草稿。
+    const changesetPath = '/api/his/v1/clinical-changesets'
+    const subjectId = started.outpatientCaseId
+    const draft = await runtime.app.request(`${changesetPath}?subjectKind=outpatient&subjectId=${subjectId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    const { changeset } = readClinicalChangesetResponseSchema.parse(await draft.json())
+    const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+    if (changeset && note) {
+      const discarded = await runtime.app.request(`${changesetPath}/actions/edit`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, 'content-type': 'application/json', origin: performanceOrigin,
+          ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
+          'idempotency-key': 'performance-trajectory-discard-summary' },
+        body: JSON.stringify({ input: {
+          subjectKind: 'outpatient', subjectId, expectedRev: changeset.rev,
+          edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+        } }),
+      })
+      editClinicalChangesetResponseSchema.parse(await discarded.json())
+    }
     await measure(() => runtime.workflow.reviseClinicalDocument({
       compositionId: initialSigned.compositionId,
       context: doctorContext,
@@ -1731,6 +1775,7 @@ export async function runTrajectoryPerformanceProfile() {
           assessment: '多次血压升高，诊断为高血压。',
           auxiliaryExamination: '血常规已报告并确认。',
           disposition: '门诊启动氨氯地平治疗。',
+          followUp: '两周后携家庭血压记录复诊，复查血压和外周水肿。',
         },
       },
     }))

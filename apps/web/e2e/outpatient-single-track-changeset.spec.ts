@@ -1,8 +1,9 @@
+import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, proposeClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
 import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../../server/src/modules/diagnostics/ports.ts'
-import { issueClinicalAssistGrant, reviewInpatientChangeset, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
@@ -81,6 +82,46 @@ async function openStartedOutpatientCase(
   await closeQueue(page)
 }
 
+test('检验一次加入完整建议，待补指征项保留', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const token = await issueClinicalAssistGrant(server)
+  const catalog = clinicalCatalogSchema.parse(await (await page.request.get(server.origin + '/api/his/v1/catalogs/clinical')).json())
+  const entries = catalog.laboratory.slice(0, 2).map((item, i) => ({
+    draftId: 'lab-' + i, rowId: 'row-' + i, fieldPath: 'investigation.items', operation: 'list-add',
+    value: { rowId: 'row-' + i, catalogItemId: item.id, indicationCode: item.allowedIndicationCodes[0] },
+  }))
+  expect(entries).toHaveLength(2)
+  const response = await page.request.post(server.origin + '/api/his/v1/clinical-changesets/actions/propose', {
+    headers: { origin: server.origin, authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+    data: { input: { subjectKind: 'outpatient', subjectId, expectedRev: 0, turnId: randomUUID(),
+      proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
+    } },
+  })
+  expect(response.status(), await response.text()).toBe(200)
+  const group = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset.groups[0]!
+  const legacy = { ...group.agentDrafts[0]!, draftId: 'incomplete', rowId: 'missing',
+    fieldPath: 'investigation.items[missing]', value: { rowId: 'missing', serviceId: 'old', indication: 'synthetic' },
+    rationale: '合成待核对项目', precheck: { ...group.agentDrafts[0]!.precheck, status: 'blocked', issues: [{
+      code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID', severity: 'hard-block', source: 'schema', message: '待补选项目或指征',
+    }] } }
+  server.runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+    .run(JSON.stringify([...group.agentDrafts, legacy]), group.groupId)
+  await openWorkspaceTab(page, '检验检查')
+  const panel = page.getByRole('region', { name: '待签批检验项目' })
+  await expect(panel.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(2)
+  const adoption = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/adopt'))
+  await panel.getByRole('button', { name: '全部加入' }).click()
+  const adopted = await adoption
+  expect(adopted.status(), await adopted.text()).toBe(200)
+  expect(adopted.request().postDataJSON().input.draftIds).toEqual(['lab-0', 'lab-1'])
+  await expect(panel.getByRole('button', { name: '全部加入' })).toHaveCount(0)
+  await expect(panel.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
+  await expect(panel.getByText('待补选项目或指征')).toBeVisible()
+  await expect(panel.getByText('合成待核对项目')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('all-added.png') })
+})
+
 test('W3-23 门诊预填遇新报告后保留修改，医生核对并追加才采纳', async ({ page, singleTrackServer: server, outpatientCase }) => {
   await openStartedOutpatientCase(page, server.origin, server.password)
   const subjectId = outpatientCase.outpatientCaseId
@@ -108,7 +149,7 @@ test('W3-23 门诊预填遇新报告后保留修改，医生核对并追加才�
   expect((await rejected).status()).toBe(409)
   expect(await (await rejected).json()).toMatchObject({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED' } })
   await expect(history).toHaveValue('医生核对意见')
-  await page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness').click()
+  await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness').locator('ins')).toHaveText('合成病史补充')
   const saved = edit()
   await page.getByRole('button', { name: '核对并追加', exact: true }).click()
   const result = editClinicalChangesetResponseSchema.parse(await (await saved).json()).data
@@ -196,7 +237,8 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await expect(page.getByRole('region', { name: '待签批处方清单', exact: true })).toBeVisible()
   await page.reload()
   await openWorkspaceTab(page, '处方')
-  await signInpatientChangeset(page, 1)
+  await expect(page.getByRole('button', { name: '核对处方（1 种药）', exact: true })).toBeEnabled()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(bell).toHaveCount(0)
   await openQueue(page)
   await expect(list).toHaveCount(0)
@@ -365,7 +407,8 @@ test('W3-30 部分采纳结转 → 药师退回 → 浏览器丢弃剩余建议 
   await returned.getByRole('button', { name: '修改后重签', exact: true }).click()
   await expect(returned.getByRole('alert')).toHaveCount(0)
   await expect(page.getByRole('region', { name: '待签批处方清单', exact: true })).toBeVisible()
-  await signInpatientChangeset(page, 1)
+  await expect(page.getByRole('button', { name: '核对处方（1 种药）', exact: true })).toBeEnabled()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.locator('[data-downstream-returns] summary')).toContainText('退回历史 (1)')
   const finalChangeset = await readCurrent()
   expect(finalChangeset.groups.find(group => group.groupId === rxGroup.groupId)).toMatchObject({
@@ -561,7 +604,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await chiefInput.blur()
   await expect(noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   await expect(signBar).toBeVisible()
-  await expect(signBar.getByRole('button', { name: '签批 (1)', exact: true })).toBeVisible()
+  await expect(signBar.getByRole('button', { name: '核对门诊病历', exact: true })).toBeVisible()
   await expect(page.locator('.clinmesh-card-action')).toHaveCount(1)
   await expect(signBar.locator('[data-consultation-pill]')).toHaveAttribute('data-consultation-pill-placement', 'action-bar')
   await openFloatingConsultation(page)
@@ -612,6 +655,13 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
             groupKind: 'clinical-note',
             entries: [
               {
+                // 与在途评估同时写同一字段，必须保留医生裁决；仅更新主诉可直接合并。
+                draftId: 'draft-assessment-suggest-2',
+                fieldPath: 'clinicalNote.assessment',
+                operation: 'set',
+                value: '咳嗽伴发热，待排呼吸道感染',
+              },
+              {
                 draftId: 'draft-cc-suggest-2',
                 fieldPath: 'clinicalNote.chiefComplaint',
                 operation: 'set',
@@ -626,9 +676,12 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect(propose2.status(), await propose2.text()).toBe(200)
 
   await refreshed
-  const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
-  await expect(suggestionTrigger).toBeVisible({ timeout: 10_000 })
-  await expect(suggestionTrigger).toHaveText('有补充建议 · 查看')
+  const suggestionStrip = page.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')
+  await expect(suggestionStrip).toBeVisible({ timeout: 10_000 })
+  await expect(suggestionStrip.locator('del')).toContainText('阵发性咳嗽伴发热两天，夜间加重')
+  await expect(suggestionStrip).toContainText('咳嗽发热伴咽痛两天')
+  const compareBox = noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')
+  await expect(compareBox.getByRole('button', { name: '保留', exact: true })).toBeVisible()
   await expect(chiefInput).toBeFocused()
   expect(await scrollOffsets()).toEqual(beforeRefresh)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
@@ -639,6 +692,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect((await conflict).status()).toBe(409)
   const retry = page.getByRole('button', { name: '核对后重试保存', exact: true })
   await expect(retry).toBeVisible()
+  await expect(page.getByText(/助手已更新.*评估/)).toBeVisible()
   await expect(assessment).toHaveValue(pendingText)
   expect(saves).toBe(1)
   const saved = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
@@ -646,17 +700,15 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect((await saved).status()).toBe(200)
   await page.unroute(editPath)
 
-  // 展开对比视图，验证替换 / 追加 / 忽略，选择忽略后不留任何痕迹行
-  await suggestionTrigger.click()
-  const compareBox = page.getByTestId('draft-suggestion-compare-clinicalNote.chiefComplaint')
+  // 冲突直接对照原文与建议，只允许替换或保留。
   await expect(compareBox).toBeVisible()
-  await expect(compareBox).toContainText('阵发性咳嗽伴发热两天，夜间加重')
+  await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
   await expect(compareBox).toContainText('咳嗽发热伴咽痛两天')
   await expect(compareBox.getByRole('button', { name: '替换', exact: true })).toBeVisible()
-  await expect(compareBox.getByRole('button', { name: '追加', exact: true })).toBeVisible()
-  await compareBox.getByRole('button', { name: '忽略', exact: true }).click()
-  await expect(compareBox).toHaveCount(0)
-  await expect(suggestionTrigger).toHaveCount(0)
+  await expect(compareBox.getByRole('button', { name: '追加', exact: true })).toHaveCount(0)
+  await compareBox.getByRole('button', { name: '保留', exact: true }).click()
+  await expect(compareBox.getByRole('button', { name: '保留', exact: true })).toHaveCount(0)
+  await expect(suggestionStrip).toHaveCount(0)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
 
   // 诊断页签：助手新增行淡色插入，区块顶部点击「全部采纳」后转为已采纳行，底部签批栏变为 2 组
@@ -666,14 +718,14 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await dxRegion.getByRole('button', { name: '全部采纳', exact: true }).click()
   await expect(dxRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(0)
   await expect(dxRegion.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
-  await expect(signBar.getByRole('button', { name: '签批 (2)', exact: true })).toBeVisible()
+  await expect(signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true })).toBeVisible()
 
   // 检验页签：助手新增行可通过区块顶部「撤销本轮」撤回
   await openWorkspaceTab(page, '检验检查')
   const labRegion = page.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
-  await signBar.getByRole('button', { name: '签批 (2)', exact: true }).click()
-  const preview = page.getByRole('alertdialog', { name: '签批确认（2 项）', exact: true })
+  await signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true }).click()
+  const preview = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
   await expect(preview).toContainText('阵发性咳嗽伴发热两天，夜间加重')
   await expect(preview).toContainText(fever.nameZh)
   await expect(preview).not.toContainText('咳嗽发热伴咽痛两天')
@@ -726,26 +778,26 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
 
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
-  await expect(signBar.getByRole('button', { name: '签批 (3)', exact: true })).toBeVisible()
+  await expect(signBar.getByRole('button', { name: '核对3 组医嘱与记录', exact: true })).toBeVisible()
 
   // 仅勾选「功能检查」发起签批：触发 409 CHANGESET_PREREQUISITE_UNSIGNED，原位出现「一并签署病历与诊断」入口
   await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
   const selector = signBar.locator('[data-changeset-group-selector="true"]')
   await selector.getByRole('checkbox', { name: '门诊病历', exact: true }).click()
   await selector.getByRole('checkbox', { name: '诊断', exact: true }).click()
-  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+  await signBar.getByRole('button', { name: '核对1 项检验检查', exact: true }).click()
 
   const prerequisiteNotice = signBar.locator('[data-changeset-prerequisite-notice="true"]')
   await expect(prerequisiteNotice).toBeVisible()
   await prerequisiteNotice.getByRole('button', { name: '一并签署病历与诊断', exact: true }).click()
 
-  const summaryDialog = page.getByRole('alertdialog', { name: '签批确认（3 项）', exact: true })
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
   await expect(summaryDialog).toBeVisible()
   await expect(summaryDialog).toContainText(fever.nameZh)
   await expect(summaryDialog).toContainText('常规十二导联心电图')
   const signResp = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign')
-  await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
+  await summaryDialog.getByRole('button', { name: /^签(?:发|署)/ }).click()
   expect((await signResp).status()).toBe(200)
   await expect(summaryDialog).toHaveCount(0)
   await expect(signBar).toHaveCount(0)
@@ -790,16 +842,16 @@ test('W3-24 直接修改当前预填后独立手写，另一位提出者的建�
   }
   const direct = await edit('第二份合成病史，医生核对')
   expect(direct.adoptedEntries).toMatchObject([{ groupId, draftId: 'history-two', proposedByActorId: agentDrafts[1]!.proposedByActorId }])
-  const suggestion = page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')
+  const suggestion = page.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness')
   await expect(suggestion).toBeVisible()
   const manual = await edit('医生独立手写病史')
   expect(manual.adoptedEntries).toEqual([])
   expect(manual.changeset.groups[0]!.agentDrafts).toEqual([agentDrafts[0]])
-  await suggestion.click()
-  const compare = page.getByTestId('draft-suggestion-compare-clinicalNote.presentIllness')
+  const compare = page.locator('[data-changeset-field="clinicalNote.presentIllness"]')
+  await expect(compare.getByRole('button', { name: '替换', exact: true })).toBeVisible()
   await expect(compare).toContainText('第一份合成病史')
   const dismissed = page.waitForResponse(response => response.url() === `${endpoint}/dismiss` && response.request().method() === 'POST')
-  await compare.getByRole('button', { name: '忽略', exact: true }).click()
+  await compare.getByRole('button', { name: '保留', exact: true }).click()
   const response = await dismissed
   expect(response.status()).toBe(200)
   expect(response.request().postDataJSON()).toMatchObject({ input: { groupId, mode: 'entries', draftIds: ['history-one'] } })
@@ -858,7 +910,10 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
     await expect(container).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   }
   const sign = async (remaining: number) => {
-    const { confirm } = await reviewInpatientChangeset(page, 1)
+    await page.getByRole('button', { name: '核对门诊病历', exact: true }).click()
+    const dialog = page.getByRole('alertdialog', { name: '签署前核对' })
+    await expect(dialog.locator('[data-preview-group-id]')).toHaveCount(1)
+    const confirm = dialog.getByRole('button', { name: '签署门诊病历', exact: true })
     if (remaining) await expect(page.getByText('另有 1 条未处理草稿', { exact: false })).toBeVisible()
     const response = page.waitForResponse(result => result.url() === `${baseUrl}/clinical-changesets/actions/sign` && result.request().method() === 'POST')
     await confirm.click()
@@ -914,11 +969,11 @@ test('first-note prefilled baseline survives leaving the record tab and signs wi
   await composer.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
   await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
   await composer.getByRole('button', { name: '完成选择', exact: true }).click()
-  await page.getByRole('button', { name: '签批 (2)', exact: true }).click()
-  const confirmation = page.getByRole('alertdialog', { name: '签批确认（2 项）', exact: true })
+  await page.getByRole('button', { name: '核对2 组医嘱与记录', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
   await expect(confirmation).toBeVisible()
   const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/clinical-changesets/actions/sign') && result.request().method() === 'POST')
-  await confirmation.getByRole('button', { name: '确认签批', exact: true }).click()
+  await confirmation.getByRole('button', { name: /^签(?:发|署)/ }).click()
   expect((await response).status()).toBe(200)
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${outpatientCase.outpatientCaseId}`)).json())
   expect(detail.clinicalDocument?.signed[0]?.content).toMatchObject({ ...baseline, assessment: defaultE2eOutpatientGateDocument.assessment, disposition: defaultE2eOutpatientGateDocument.disposition, followUp: defaultE2eOutpatientGateDocument.followUp })

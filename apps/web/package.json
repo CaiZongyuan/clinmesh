@@ -26,6 +26,7 @@
   "dependencies": {
     "@clinmesh/contracts": "workspace:*",
     "@clinmesh/core": "workspace:*",
+    "@clinmesh/openui": "workspace:*",
     "@clinmesh/ui": "workspace:*",
     "@dicebear/core": "9.4.2",
     "@dicebear/lorelei": "9.4.2",

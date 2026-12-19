@@ -59,16 +59,22 @@ export function VitalSummary({ label, value }: {
 }
 
 export function PatientBanner({
+  headerActions,
   patientActions,
   assistant,
   detail,
+  liveChiefComplaint,
+  liveChiefComplaintPending,
   messages,
   statusText,
   workingDocument,
 }: {
+  headerActions?: React.ReactNode
   patientActions?: React.ReactNode
   assistant?: React.ReactNode
   detail: DoctorCaseDetail
+  liveChiefComplaint?: string | undefined
+  liveChiefComplaintPending?: boolean | undefined
   messages: WorkspaceMessages
   statusText: string
   workingDocument?: ClinicalDocumentContent | undefined
@@ -76,9 +82,13 @@ export function PatientBanner({
   const signed = detail.clinicalDocument?.signed
     .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
   const savedChiefComplaint = createWorkingClinicalDocument(detail).chiefComplaint
-  const chiefComplaint = signed?.content.chiefComplaint ?? workingDocument?.chiefComplaint ?? savedChiefComplaint
-  const unsavedChiefComplaint = signed === undefined && workingDocument !== undefined
-    && workingDocument.chiefComplaint !== savedChiefComplaint
+  const chiefComplaint = liveChiefComplaint !== undefined
+    ? liveChiefComplaint
+    : signed?.content.chiefComplaint ?? workingDocument?.chiefComplaint ?? savedChiefComplaint
+  const unsavedChiefComplaint = signed === undefined && !liveChiefComplaintPending
+    && (liveChiefComplaint !== undefined
+      ? liveChiefComplaint !== savedChiefComplaint
+      : workingDocument !== undefined && workingDocument.chiefComplaint !== savedChiefComplaint)
   const handoffReadonly = detail.careTeamAccess?.handoffReadonly === true
   const claimableAwaitingDoctor = detail.status === 'awaiting-doctor'
     && !handoffReadonly
@@ -96,11 +106,11 @@ export function PatientBanner({
   const genderLabel = messages[`gender_${detail.patient.gender}` as 'gender_male']
   const ageLabel = age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))
   return (
-    <section aria-label={messages.selectedPatient} className="min-w-0 shrink-0 border-b [overflow-wrap:anywhere]"><WorkspacePatientCard className=" overflow-visible rounded-none bg-transparent py-1 ring-0">
-      <div className="flex flex-col gap-1 px-4 py-1.5">
+    <section aria-label={messages.selectedPatient} className="min-w-0 shrink-0 pt-1 [overflow-wrap:anywhere]"><WorkspacePatientCard className=" overflow-visible rounded-none bg-transparent py-1 ring-0">
+      <div className="flex flex-col gap-1 px-4 py-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <span aria-label={`${detail.patient.name} ${messages.patient}`} className="sr-only" role="img" />
-          <h2 className="truncate text-[15px] font-semibold">{detail.patient.name}</h2>
+          <h2 className="truncate text-xl font-semibold tracking-tight">{detail.patient.name}</h2>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="text-xs text-muted-foreground">{ageLabel === undefined ? genderLabel : `${genderLabel} · ${ageLabel}`}</span>
             {detail.payerType === undefined ? null : <Badge variant="outline">{detail.payerType === 'social-insurance' ? messages.payerSocialInsurance : messages.payerSelfPay}</Badge>}
@@ -119,20 +129,27 @@ export function PatientBanner({
             ) : readOnly ? (
               <Badge variant="outline"><LockKeyholeIcon aria-hidden="true" />{messages.encounterReadOnly}</Badge>
             ) : (
-              <Badge variant="secondary">{statusText}</Badge>
+              <Badge className="border-transparent bg-info/10 text-info" variant="secondary">{statusText}</Badge>
             )}
           </div>
-          {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
-            <details key={detail.caseId} className="ml-auto shrink-0 text-xs">
-              <summary className="cursor-pointer">{messages.patient === '患者' ? '更多' : 'More'}</summary>
-              <div className="flex flex-wrap gap-2 pt-2">{patientActions}</div>
-            </details>
-          )}
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+            {headerActions}
+            {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
+              <details key={detail.caseId} className="shrink-0 text-xs">
+                <summary className="cursor-pointer">{messages.patient === '患者' ? '更多' : 'More'}</summary>
+                <div className="flex flex-wrap gap-2 pt-2">{patientActions}</div>
+              </details>
+            )}
+          </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <RegistrationNumber key={detail.caseId} messages={messages} registrationNumber={detail.registrationNumber} />
           <span className="min-w-0 flex-1 basis-36 truncate" title={chiefComplaint?.trim() ? chiefComplaint : messages.clinicalHistoryNotRecorded}>{messages.chiefComplaint}：{chiefComplaint?.trim() ? chiefComplaint : messages.clinicalHistoryNotRecorded}</span>
-          {unsavedChiefComplaint ? <Badge title={messages.clinicalDocumentDraftUnsaved} variant="outline">{messages.clinicalDocumentDraftUnsavedShort}</Badge> : null}
+          {liveChiefComplaintPending ? (
+            <Badge variant="outline">{messages.patient === '患者' ? '待核对' : 'Pending review'}</Badge>
+          ) : unsavedChiefComplaint ? (
+            <Badge title={messages.clinicalDocumentDraftUnsaved} variant="outline">{messages.clinicalDocumentDraftUnsavedShort}</Badge>
+          ) : null}
         </div>
       </div>
       {assistant}

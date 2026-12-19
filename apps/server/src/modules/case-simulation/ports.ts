@@ -1,3 +1,4 @@
+import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
   InvestigationGenerationCapability,
 } from '@clinmesh/contracts/his'
@@ -9,6 +10,7 @@ import type {
 import type { advanceVirtualTimeResponseSchema } from '@clinmesh/contracts/inpatient'
 import type {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackPrepareRequestSchema,
   authoredCasePackSummarySchema,
   pciCaseSourcePrepareRequestSchema,
   pciCaseSourceSchema,
@@ -122,18 +124,7 @@ export {
   type ResolvedInstalledCasePack,
 }
 
-export interface ScenarioState {
-  clinicalReview: null | Record<string, unknown>
-  epoch: string
-  initialStateHash: string
-  kind: 'candidate' | 'density' | 'golden'
-  scenarioId: string
-  scenarioRunId: string
-  seed: number
-  status: 'active' | 'closed' | 'completed'
-  virtualTime: string
-  workspaceId: string
-}
+export type ScenarioState = import('@clinmesh/contracts/his').ScenarioState
 
 // ── Narrow Injected AI / Model Governance Port ──────────────────────────────
 
@@ -196,10 +187,21 @@ export interface CaseSimulationPort {
     input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
-  readGoldenCasePack(context: ActorContext): z.infer<typeof authoredCasePackSummarySchema>
+  readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
+  unfinishedGoldenCases?(context: ActorContext): CoronarySelection[]
+  activeGoldenCases?(context: ActorContext): import('@clinmesh/contracts/inpatient-pci-data').CoronaryActiveRun[]
+  archivedGoldenCases?(context: ActorContext): import('@clinmesh/contracts/inpatient-pci-data').CoronaryActiveRun[]
+  endGoldenCase?(
+    context: ActorContext,
+    selection: CoronarySelection,
+    expectedEpoch: string,
+    idempotencyKey: string,
+    options?: { readonly archiveOtherCaseIds?: string[] | undefined; readonly confirmPending?: boolean | undefined },
+  ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  waitForPrevisit?(caseId: string): Promise<void> | undefined
   prepareGoldenCasePack(
     context: ActorContext,
-    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   materializeCasePack(input: {
@@ -269,6 +271,7 @@ export interface CaseSimulationPort {
     forceDiagnosisLeakOverride: boolean
     idempotencyKey: string
   }): CommandResponse<PatientPersonaRevision>
+  advanceHandoffs?(): void
   processNextPersonaJob(signal?: AbortSignal): Promise<PatientPersonaJob | undefined>
   listActivePersonaJobIds(workspaceId: string): readonly string[]
 

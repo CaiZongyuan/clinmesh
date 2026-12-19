@@ -1,3 +1,4 @@
+import { outpatientAdviceRunSchema, type OutpatientAdviceRun, outpatientAdviceRevisionSchema, type OutpatientAdvice } from '@clinmesh/contracts/clinical-prompt-cards'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -50,6 +51,89 @@ export class ClinicalPromptCardRepository {
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+  }
+
+  listAdviceRuns(context: Scope, caseId: string): OutpatientAdviceRun[] {
+    return this.#database.driver.prepare(`
+      SELECT run_json FROM outpatient_advice_run
+      WHERE workspace_id=? AND epoch=? AND case_id=? ORDER BY seq DESC
+    `).pluck().all(context.workspaceId, context.epoch, caseId)
+      .map(json => outpatientAdviceRunSchema.parse(JSON.parse(z.string().parse(json))))
+  }
+
+  latestAdviceRun(context: Scope, caseId: string) {
+    const row = this.#database.driver.prepare(`
+      SELECT seq, input_hash, run_json FROM outpatient_advice_run
+      WHERE workspace_id=? AND epoch=? AND case_id=? ORDER BY seq DESC LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId)
+    if (!row) return undefined
+    const { seq, input_hash, run_json } = z.strictObject({
+      seq: z.int(), input_hash: z.string(), run_json: z.string(),
+    }).parse(row)
+    return { seq, digest: input_hash, run: outpatientAdviceRunSchema.parse(JSON.parse(run_json)) }
+  }
+
+  startAdviceRun(context: Scope, caseId: string, digest: string, run: OutpatientAdviceRun) {
+    const result = this.#database.driver.prepare(`
+      INSERT INTO outpatient_advice_run(workspace_id, epoch, case_id, input_hash, run_json)
+      VALUES(?,?,?,?,?)
+    `).run(context.workspaceId, context.epoch, caseId, digest, JSON.stringify(run))
+    return Number(result.lastInsertRowid)
+  }
+
+  finishAdviceRun(seq: number, run: OutpatientAdviceRun) {
+    this.#database.driver.prepare('UPDATE outpatient_advice_run SET run_json=? WHERE seq=?')
+      .run(JSON.stringify(run), seq)
+    return run
+  }
+
+  listAdviceRevisions(context: Scope, caseId: string, encounterId: string, patientId: string, limit = 30) {
+    const key = [context.workspaceId, context.epoch, caseId, encounterId, patientId]
+    const rows = this.#database.driver.prepare(`
+      SELECT revision, content_hash, recorded_at, snapshot_json FROM outpatient_advice_revision
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+      ORDER BY revision DESC LIMIT ?
+    `).all(...key, limit)
+    let latestContentHash: string | null = null
+    const revisions = rows.map((row, index) => {
+      const { revision, content_hash, recorded_at, snapshot_json } = z.strictObject({
+        revision: z.int().positive(), content_hash: z.string(), recorded_at: z.string(), snapshot_json: z.string(),
+      }).parse(row)
+      if (index === 0) latestContentHash = content_hash
+      const value = outpatientAdviceRevisionSchema.parse({ ...JSON.parse(snapshot_json), revision, recordedAt: recorded_at })
+      if (value.encounterId !== encounterId || value.patientId !== patientId) throw new Error('Invalid advice scope')
+      return value
+    })
+    return { latestContentHash, revisions }
+  }
+
+  recordAdvice(context: Scope, caseId: string, at: string, digest: string, snapshot: OutpatientAdvice) {
+    const key = [context.workspaceId, context.epoch, caseId, snapshot.encounterId, snapshot.patientId]
+    // Append only on a transition. Returning to earlier evidence is a new revision.
+    this.#database.driver.prepare(`
+      WITH last AS (
+        SELECT revision, content_hash FROM outpatient_advice_revision
+        WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+        ORDER BY revision DESC LIMIT 1
+      )
+      INSERT INTO outpatient_advice_revision
+        (workspace_id, epoch, case_id, encounter_id, patient_id, revision, content_hash, recorded_at, snapshot_json)
+      SELECT ?,?,?,?, ?, COALESCE((SELECT revision FROM last),0)+1, ?,?,?
+      WHERE NOT EXISTS(SELECT 1 FROM last WHERE content_hash=?)
+    `).run(...key, ...key, digest, at, JSON.stringify(snapshot), digest)
+    const rows = this.#database.driver.prepare(`
+      SELECT revision, recorded_at, snapshot_json FROM outpatient_advice_revision
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+      ORDER BY revision DESC LIMIT 30
+    `).all(...key)
+    return rows.map(row => {
+      const { revision, recorded_at, snapshot_json } = z.strictObject({
+        revision: z.int().positive(), recorded_at: z.string(), snapshot_json: z.string(),
+      }).parse(row)
+      const value = outpatientAdviceRevisionSchema.parse({ ...JSON.parse(snapshot_json), revision, recordedAt: recorded_at })
+      if (value.encounterId !== snapshot.encounterId || value.patientId !== snapshot.patientId) throw new Error('Invalid advice scope')
+      return value
+    })
   }
 
   listPromptCardSnapshotsBySubject(

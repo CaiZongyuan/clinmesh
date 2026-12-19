@@ -39,6 +39,22 @@ afterEach(() => {
 })
 
 describe('verifyPackageBoundaries', () => {
+  it('内核只允许直接访问登记给内核的表，拒绝跨模块读取、写入和未知表', () => {
+    const fixture = createFixture({
+      'apps/server/src/kernel/clock-calibration.ts': `
+        const reports = 'SELECT content_json FROM fhir_resource'
+        const events = 'SELECT arrived_at FROM outpatient_case UNION ALL SELECT signed_at FROM prescription'
+        const advance = 'INSERT INTO coronary_time_advance (minutes) VALUES (?)'
+        const unknown = 'UPDATE unregistered_event SET occurred_at = ?'
+      `,
+    })
+    const errors = verifyPackageBoundaries(fixture).errors
+    expect(errors).toHaveLength(4)
+    for (const table of ['outpatient_case', 'prescription', 'coronary_time_advance', 'unregistered_event']) {
+      expect(errors).toContainEqual(expect.stringContaining('kernel (L0) must not directly query table "' + table + '"'))
+    }
+  })
+
   it('运行时拒绝作者构建签名及源码审计入口，离线作者可复用只读运行时', () => {
     const fixture = createFixture({
       'apps/server/src/disease-pack-author.ts': "import { verify } from './modules/clinical-evidence/index.ts'\nexport const author = verify\n",
@@ -413,6 +429,16 @@ export const q7 = 'INSERT INTO charge_record (id) VALUES (?)'
       'apps/server/src/modules/billing/http/bad-routes.ts': `
 export const q8 = 'DELETE FROM charge_record WHERE id = ?'
 `,
+      'apps/server/src/modules/outpatient/infra/leak-truth.ts': `
+export const q9 = 'SELECT * FROM synthetic_case_truth WHERE case_id = ?'
+export const q10 = 'SELECT * FROM scenario_hidden_fact WHERE case_id = ?'
+`,
+      'apps/server/src/modules/case-simulation/application/leak-app.ts': `
+export const q11 = 'SELECT * FROM synthetic_case_truth WHERE case_id = ?'
+`,
+      'apps/server/src/modules/case-simulation/infra/allowed-truth.ts': `
+export const q12 = 'SELECT * FROM synthetic_case_truth WHERE case_id = ?'
+`,
     })
 
     const result = verifyPackageBoundaries(fixture)
@@ -423,6 +449,10 @@ export const q8 = 'DELETE FROM charge_record WHERE id = ?'
     expect(result.errors.some(e => e.includes('bad-repo.ts') && e.includes('"triage_record"') && e.includes('"outpatient"'))).toBe(true)
     expect(result.errors.some(e => e.includes('bad-service.ts') && e.includes('"charge_record"') && e.includes('outside modules/billing/infra/'))).toBe(true)
     expect(result.errors.some(e => e.includes('bad-routes.ts') && e.includes('"charge_record"') && e.includes('outside modules/billing/infra/'))).toBe(true)
+    expect(result.errors.some(e => e.includes('leak-truth.ts') && e.includes('"synthetic_case_truth"') && e.includes('"case-simulation"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('leak-truth.ts') && e.includes('"scenario_hidden_fact"') && e.includes('"case-simulation"'))).toBe(true)
+    expect(result.errors.some(e => e.includes('leak-app.ts') && e.includes('"synthetic_case_truth"') && e.includes('outside modules/case-simulation/infra/'))).toBe(true)
+    expect(result.errors.some(e => e.includes('allowed-truth.ts'))).toBe(false)
   })
 
   it('enforces strict subModule SQL isolation: rejects billing/infra/ querying drg-cn tables while allowing drg-cn/infra/', () => {
@@ -2296,10 +2326,72 @@ export async function loadAllowlistedPlugin(url: string) {
   })
 })
 
-it.each(['react', 'zod', '@ui-sdk/react', '../../web/src/app.tsx', '@clinmesh/contracts'])('blocks indirect patient dependency %s', dep => {
+it.each(['preact', 'zod', 'chart.js', '@clinmesh/openui/clinical', '@tanstack/react-query', '../../web/src/app.tsx', '@clinmesh/contracts', '@clinmesh/core'])('blocks indirect patient dependency %s', dep => {
   const root = createFixture({
     'apps/patient-h5/src/main.tsx': "import './helper.ts'",
     'apps/patient-h5/src/helper.ts': 'void import(' + JSON.stringify(dep) + ')',
   })
   expect(verifyPackageBoundaries(root).errors.join('\n')).toContain('patient-h5/src/helper.ts')
+})
+
+it('allows React 19, @clinmesh/ui, lucide-react, and @clinmesh/openui/patient in patient-h5', () => {
+  const root = createFixture({
+    'apps/patient-h5/src/main.tsx': `
+import '@clinmesh/ui/styles.css'
+import { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Sparkles } from 'lucide-react'
+import { LazyPatientOpenUiRenderer } from '@clinmesh/openui/patient'
+export { useState, createRoot, Badge, Sparkles, LazyPatientOpenUiRenderer }
+`,
+  })
+  expect(verifyPackageBoundaries(root).errors.filter(e => e.includes('patient-h5'))).toEqual([])
+})
+
+it('allows the shared visit fact display file in patient-h5 only with type-only contract imports', () => {
+  const entry = "import { factLine } from '@clinmesh/contracts/visit-fact-display'\nexport { factLine }"
+  const allowed = createFixture({
+    'apps/patient-h5/src/main.tsx': entry,
+    'packages/contracts/src/visit-fact-display.ts': "import type { VisitFact } from './visit-facts.ts'\nexport const factLine = (fact: VisitFact) => fact",
+  })
+  expect(verifyPackageBoundaries(allowed).errors.filter(e => e.includes('forbidden patient dependency'))).toEqual([])
+
+  const runtime = createFixture({
+    'apps/patient-h5/src/main.tsx': entry,
+    'packages/contracts/src/visit-fact-display.ts': "import { visitFactVocabulary } from './visit-facts.ts'\nimport { z } from 'zod'\nexport const factLine = () => [visitFactVocabulary, z]",
+  })
+  const errors = verifyPackageBoundaries(runtime).errors.join('\n')
+  expect(errors).toContain('visit-fact-display.ts: forbidden patient dependency ./visit-facts.ts')
+  expect(errors).toContain('visit-fact-display.ts: forbidden patient dependency zod')
+})
+
+it('enforces 3-subpath isolation for packages/openui and server validator-only access', () => {
+  const root = createFixture({
+    'packages/openui/src/validator/bad.ts': `
+import React from 'react'
+import { Chart } from 'chart.js'
+export { React, Chart }
+`,
+    'packages/openui/src/patient/bad.tsx': `
+import { Chart } from 'chart.js'
+import { LazyOpenUiWidgetRenderer } from '../clinical/lazy-openui-renderer.tsx'
+export { Chart, LazyOpenUiWidgetRenderer }
+`,
+    'apps/server/src/modules/outpatient/application/good.ts': `
+import { validateClinMeshOpenUiProgram } from '@clinmesh/openui/validator'
+export { validateClinMeshOpenUiProgram }
+`,
+    'apps/server/src/modules/outpatient/application/bad.ts': `
+import { LazyPatientOpenUiRenderer } from '@clinmesh/openui/patient'
+export { LazyPatientOpenUiRenderer }
+`,
+  })
+  const errors = verifyPackageBoundaries(root).errors
+  expect(errors.some(e => e.includes('packages/openui/src/validator/bad.ts') && e.includes('react'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/validator/bad.ts') && e.includes('chart.js'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/patient/bad.tsx') && e.includes('chart.js'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/patient/bad.tsx') && e.includes('clinical'))).toBe(true)
+  expect(errors.some(e => e.includes('apps/server/src/modules/outpatient/application/bad.ts') && e.includes('@clinmesh/openui/patient'))).toBe(true)
+  expect(errors.some(e => e.includes('apps/server/src/modules/outpatient/application/good.ts'))).toBe(false)
 })

@@ -61,17 +61,22 @@ export const authoredLabObservationSchema = z.object({
   value: z.number().finite(),
 }).strict()
 
+const ecgFinding = (max: number) => z.object({
+  text: z.string().trim().min(1).max(max),
+  interpretation: z.enum(['N', 'A']),
+}).strict()
+
 export const authoredEcgTruthSchema = z.object({
   conclusion: z.string().trim().min(1).max(1000),
   effectiveDateTime: isoDateTimeSchema.optional(),
   prIntervalMs: z.number().finite().min(0).max(1000),
   qrsDurationMs: z.number().finite().min(0).max(1000),
   qtcIntervalMs: z.number().finite().min(0).max(1000),
-  rhythm: z.string().trim().min(1).max(200),
+  rhythm: ecgFinding(200),
   stage: stageSchema.optional(),
-  stTAnterior: z.string().trim().min(1).max(500),
-  stTInferior: z.string().trim().min(1).max(500),
-  stTLateral: z.string().trim().min(1).max(500),
+  stTAnterior: ecgFinding(500),
+  stTInferior: ecgFinding(500),
+  stTLateral: ecgFinding(500),
   ventricularRateBpm: z.number().finite().min(0).max(1000),
 }).strict()
 
@@ -150,6 +155,7 @@ export const authoredCaseDefinitionSchema = z.object({
 }).strict()
 
 export const authoredCasePackDefinitionSchema = z.object({
+  interpretationSource: z.enum(['inline', 'catalog']).default('inline'),
   cases: z.array(authoredCaseDefinitionSchema).min(1),
   id: idSchema,
   name: z.string().trim().min(1).max(200),
@@ -178,6 +184,7 @@ export interface CompiledAuthoredCase {
 }
 
 export interface CompiledAuthoredCasePack {
+  examinationCatalog: ReadonlyMap<string, ReadonlyMap<string, unknown>>
   cases: readonly CompiledAuthoredCase[]
   contentHash: string
   id: string
@@ -258,6 +265,7 @@ function buildLabObservationResource(input: {
 }
 
 function examMetricComponent(input: {
+  interpretation?: 'N' | 'A'
   code: string
   display: string
   loincCode?: string
@@ -274,6 +282,7 @@ function examMetricComponent(input: {
       ],
       text: input.display,
     },
+    ...(input.interpretation ? { interpretation: [{ coding: [{ code: input.interpretation, system: interpretationSystem }] }] } : {}),
     ...(typeof input.value === 'number'
       ? { valueQuantity: { code: input.unit!, system: ucumSystem, unit: input.unit!, value: input.value } }
       : { valueString: input.value }),
@@ -302,14 +311,14 @@ function buildEcgEntries(input: {
           text: '常规十二导联心电图',
         },
         component: [
-          examMetricComponent({ code: 'rhythm', display: '心律', system: ecgSystem, value: input.ecg.rhythm }),
+          examMetricComponent({ code: 'rhythm', display: '心律', system: ecgSystem, value: input.ecg.rhythm.text, interpretation: input.ecg.rhythm.interpretation }),
           examMetricComponent({ code: 'ventricular-rate', display: '心室率', loincCode: '8867-4', system: ecgSystem, unit: '/min', value: input.ecg.ventricularRateBpm }),
           examMetricComponent({ code: 'pr-interval', display: 'PR 间期', loincCode: '8625-6', system: ecgSystem, unit: 'ms', value: input.ecg.prIntervalMs }),
           examMetricComponent({ code: 'qrs-duration', display: 'QRS 时限', loincCode: '8633-0', system: ecgSystem, unit: 'ms', value: input.ecg.qrsDurationMs }),
           examMetricComponent({ code: 'qtc-interval', display: 'QTc 间期', loincCode: '8636-3', system: ecgSystem, unit: 'ms', value: input.ecg.qtcIntervalMs }),
-          examMetricComponent({ code: 'st-t-anterior', display: '前壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTAnterior }),
-          examMetricComponent({ code: 'st-t-inferior', display: '下壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTInferior }),
-          examMetricComponent({ code: 'st-t-lateral', display: '侧壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTLateral }),
+          examMetricComponent({ code: 'st-t-anterior', display: '前壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTAnterior.text, interpretation: input.ecg.stTAnterior.interpretation }),
+          examMetricComponent({ code: 'st-t-inferior', display: '下壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTInferior.text, interpretation: input.ecg.stTInferior.interpretation }),
+          examMetricComponent({ code: 'st-t-lateral', display: '侧壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTLateral.text, interpretation: input.ecg.stTLateral.interpretation }),
         ],
         effectiveDateTime: time,
         encounter: { reference: input.encounterRef },
@@ -340,7 +349,7 @@ function buildEcgEntries(input: {
         valueString: input.ecg.conclusion,
       },
     },
-  ]
+  ] as const
 }
 
 function buildTteEntries(input: {
@@ -500,6 +509,10 @@ function assertUniqueExamStages(caseId: string, label: string, items: readonly {
 }
 
 export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput): CompiledAuthoredCase {
+  return compileCase(rawDefinition)
+}
+
+function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<string, ReadonlyMap<string, unknown>>): CompiledAuthoredCase {
   const definition = authoredCaseDefinitionSchema.parse(rawDefinition)
   assertUniqueExamStages(definition.id, 'ECG', definition.ecgs)
   assertUniqueExamStages(definition.id, 'TTE', definition.ttes)
@@ -657,15 +670,25 @@ export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput):
     }))
   }
 
+  const codedPanels = new Map<string, unknown>()
   for (const [index, ecg] of definition.ecgs.entries()) {
-    entries.push(...buildEcgEntries({
+    const [panel, conclusion] = buildEcgEntries({
       caseId: definition.id,
       ecg,
       encounterRef: indexEncounterRef,
       fallbackTime: definition.indexDateTime,
       index,
       patientRef,
-    }))
+    })
+    if (catalog) {
+      // 旧版来源保持原始组件，判读码只随匹配该来源和整份检查的报告目录提供。
+      const component = panel.resource.component.map(({ interpretation: _interpretation, ...metric }) => metric)
+      const resource = { ...panel.resource, component }
+      codedPanels.set(canonicalJsonHash(resource), panel.resource)
+      entries.push({ ...panel, resource }, conclusion)
+    } else {
+      entries.push(panel, conclusion)
+    }
   }
 
   for (const [index, tte] of definition.ttes.entries()) {
@@ -735,6 +758,7 @@ export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput):
   }
 
   const hash = canonicalJsonHash(raw)
+  if (codedPanels.size) catalog?.set(hash, codedPanels)
   return {
     compiled,
     definition,
@@ -767,9 +791,11 @@ export function compileAuthoredCasePack(rawPack: AuthoredCasePackDefinitionInput
     caseIds.add(item.id)
     patientIds.add(item.patient.id)
   }
-  const cases = pack.cases.map(compileAuthoredCase)
+  const examinationCatalog = new Map<string, ReadonlyMap<string, unknown>>()
+  const cases = pack.cases.map(item => compileCase(item, pack.interpretationSource === 'catalog' ? examinationCatalog : undefined))
   return {
     cases,
+    examinationCatalog,
     contentHash: canonicalJsonHash({
       cases: cases.map(item => ({
         draftId: item.definition.id,

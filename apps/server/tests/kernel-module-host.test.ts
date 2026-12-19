@@ -1,3 +1,4 @@
+import { previsitModule } from '../src/modules/previsit/index.ts'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -228,6 +229,7 @@ describe('table-ownership manifest', () => {
       'local_ingestion_record',
       'patient_document',
       'patient_pack_binding',
+      'visit_fact_snapshot',
     ])
 
     expect(getTablesByOwner('cds')).toEqual([
@@ -238,6 +240,8 @@ describe('table-ownership manifest', () => {
       'clinical_quality_override',
       'clinical_risk_assessment',
       'inpatient_guideline_advice',
+      'outpatient_advice_revision',
+      'outpatient_advice_run',
     ])
 
     const drgOwnership = getTableOwnership('inpatient_drg_review')
@@ -1502,8 +1506,8 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 22 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(22)
+  it('declares all 23 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(23)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1515,6 +1519,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'billing',
       'drg-cn',
       'remote-distribution',
+      'previsit',
       'outpatient',
       'inpatient',
       'clinical-proposal',
@@ -1544,6 +1549,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'billing',
       'drg-cn',
       'remote-distribution',
+      'previsit',
       'outpatient',
       'inpatient',
     ])
@@ -1592,7 +1598,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }
 
     const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
-    expect(nonOptionalModules).toHaveLength(14)
+    expect(nonOptionalModules).toHaveLength(15)
     for (const entry of nonOptionalModules) {
       expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
     }
@@ -1638,6 +1644,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       billingModule,
       drgCnModule,
       remoteDistributionModule,
+      previsitModule,
       outpatientModule,
       inpatientModule,
       clinicalProposalModule,

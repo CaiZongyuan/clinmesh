@@ -56,11 +56,24 @@ export class VoiceService implements VoicePort {
     const { serverTokenConfigured, storedCredentialConfigured } = this.#stt !== this.#cloud && this.#tts !== this.#cloud
       ? { serverTokenConfigured: false, storedCredentialConfigured: false }
       : this.#cloud.credentialStatus(overrides)
-    return buildVoiceConfigResponse({
+    const config = buildVoiceConfigResponse({
       sttAvailable: this.#stt.isAvailable(overrides), ttsAvailable: this.#tts.isAvailable(overrides),
       browserFallbackAllowed, serverTokenConfigured, storedCredentialConfigured, voices: [...this.#tts.voices],
       defaultVoice: this.#tts.defaultVoice, ttsOptions: this.#tts.options,
     })
+    if (this.#fileEnabled() && config.sttAvailable) config.fileTrial = true
+    return config
+  }
+
+  #fileEnabled() {
+    return this.#options.config?.fileTrial === true && this.#stt === this.#cloud
+      && this.#options.deploymentPolicy?.worldMode === 'sandbox'
+  }
+
+  async transcribeFile(wav: ArrayBuffer, overrides: VoiceCredentialOverrides, signal: AbortSignal, valid: () => boolean) {
+    this.#assertClientSettings(overrides)
+    if (!this.#fileEnabled()) throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', '录音文件转写未开放')
+    return this.#cloud.transcribeFile(wav, overrides, signal, valid)
   }
 
   async synthesize(request: VoiceSynthesizeRequest, overrides?: VoiceCredentialOverrides, signal?: AbortSignal) {

@@ -152,6 +152,14 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const banner = await screen.findByRole('region', { name: '当前患者' })
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
     if (!hasTriage) expect(within(banner).getByText('主诉：未记录', { exact: true })).toBeTruthy()
+    const sections = within(screen.getByRole('tablist', { name: '工作分区' }))
+    const recordTab = sections.getByRole('tab', { name: '病历记录' })
+    expect(recordTab.querySelector('svg')).toBeNull()
+    expect(recordTab.getAttribute('aria-selected')).toBe('true')
+    for (const name of ['诊断', '检验检查', '处方']) {
+      expect(sections.getByRole('tab', { name, hidden: true }).querySelector('svg')).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: '暂停整理' })).toBeTruthy()
     const consultationRegion = await openRoleConsultationWindow(user)
     expect(within(consultationRegion).getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     const composer = within(consultationRegion).getByRole('group', { name: '向患者提问' })
@@ -167,7 +175,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     await openRoleWorkspaceTab(user, '病历记录')
-    const record = await screen.findByRole('region', { name: '结构化病历' })
+    const record = await screen.findByRole('region', { name: '门诊病历' })
     expect(record).toBeTruthy()
     if (!hasTriage) {
       expect((within(record).getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('')
@@ -359,7 +367,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await screen.findAllByText('当前没有在诊病例')
     await userEvent.setup().click(await screen.findByRole('tab', { name: '待诊' }))
     expect(await screen.findAllByText('当前无待诊病例')).toBeTruthy()
-    expect(screen.getByText('已完成的交接会从当前队列移除。')).toBeTruthy()
+    expect(screen.queryByText('已完成的交接会从当前队列移除。')).toBeNull()
     expect(screen.queryByRole('tab', { name: /候选患者/ })).toBeNull()
     expect(document.body.textContent).not.toMatch(forbiddenChineseClinicalUiTerms)
   })
@@ -427,8 +435,9 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.click(screen.getByRole('tab', { name: '放射检查' }))
     expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
-    expect(await screen.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 待阅` })).toBeTruthy()
+    const imagingDetail = within(screen.getByRole('region', { name: '放射申请详情' }))
+    expect(await imagingDetail.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 待查看` })).toBeTruthy()
   }, 15_000)
 
   it('uses clinical operator language for the English doctor empty state', async () => {
@@ -443,7 +452,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await screen.findAllByText('No cases in care')
     await userEvent.setup().click(await screen.findByRole('tab', { name: 'Waiting' }))
     expect(await screen.findAllByText('No cases awaiting consultation')).toBeTruthy()
-    expect(screen.getByText('Completed handoffs leave the active queue.')).toBeTruthy()
+    expect(screen.queryByText('Completed handoffs leave the active queue.')).toBeNull()
     expect(screen.queryByRole('tab', { name: /Candidate patients/ })).toBeNull()
     expect(screen.getByRole('main').textContent).not.toMatch(forbiddenEnglishClinicalUiTerms)
   })
@@ -570,8 +579,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const otherCategory = category === 'imaging' ? '病理会诊' : '放射检查'
     const otherField = category === 'imaging' ? '会诊目的' : '检查指征'
     await user.click(screen.getByRole('tab', { name: `${originalCategory} 1` }))
-    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
-    await user.click(await screen.findByRole('button', { name: '确认签批' }))
+    await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     await waitFor(() => expect(releaseIssue).toBeDefined())
     expect(screen.queryByRole('dialog')).toBeNull()
     await user.click(screen.getByRole('tab', { name: otherCategory }))
@@ -659,9 +668,9 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await laboratoryComposer.findByLabelText('搜索检验目录')).toBeTruthy()
     await user.click(laboratoryComposer.getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(screen.getByText('尚未选择检验项目')).toBeTruthy()
+    expect(screen.queryByText('尚未选择检验项目')).toBeNull()
     expect(screen.queryByRole('region', { name: '申请列表' })).toBeNull()
-    expect(within(screen.getByRole('tabpanel', { name: '检验' })).getByText('暂无已开具申请，可取消或重试的申请将在这里显示。')).toBeTruthy()
+    expect(screen.queryByText(/暂无已开具申请/)).toBeNull()
     await user.click(within(categories).getByRole('tab', { name: '放射检查' }))
     expect(screen.queryByRole('textbox', { name: '搜索检验目录' })).toBeNull()
     // 弹窗合同：放射目录在「添加放射检查」弹窗内检索。
@@ -677,7 +686,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await user.click(within(categories).getByRole('tab', { name: '检验' }))
-    expect(screen.getByText('尚未选择检验项目')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
   }, 15_000)
 
   const laboratoryTestCatalog = {
@@ -890,6 +899,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         message: 'The requested investigation cannot be generated by the structured Investigation Agent',
       },
     }
+    const views: { reportId: string; version: string }[] = []
     let requests: LaboratoryRequest[] = [
       request('issued', 1),
       request('accepted', 2),
@@ -980,6 +990,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
           caseId: 'case-virtual-1',
           consultation: { turns: [], version: 1 },
           encounter: { id: 'encounter-virtual-1', status: 'in-progress', versionId: '1' },
+          sameVisitReportViews: views,
           laboratoryRequests: {
             draftVersion,
             reportingSupported: true,
@@ -1052,36 +1063,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
           { kind: 'updated', reference: 'ServiceRequest/service-request-1', versionId: '2' },
         ] })
       }
-      if (url.pathname === '/api/his/v1/laboratory-requests/laboratory-request-4/reports/diagnostic-report-cbc-1/actions/acknowledge') {
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'DiagnosticReport/diagnostic-report-cbc-1': '1' },
-          input: { expectedRequestVersion: 2 },
-        })
-        const current = requests.find(request => request.id === 'laboratory-request-4')
-        if (current?.report === undefined) throw new Error('Reported laboratory request was not found')
-        const acknowledged = {
-          ...current,
-          report: {
-            ...current.report,
-            acknowledgement: {
-              acknowledgedAt: '2026-08-24T09:06:00+08:00',
-              acknowledgedBy: 'practitioner-outpatient-doctor',
-              id: 'acknowledgement-cbc-1',
-            },
-          },
-          status: 'acknowledged' as const,
-          version: 3,
-        }
-        requests = requests.map(request => request.id === acknowledged.id ? acknowledged : request)
-        return Response.json(commandResponse({
-          acknowledgementId: acknowledged.report.acknowledgement.id,
-          acknowledgedAt: acknowledged.report.acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledged.report.acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledged.report.diagnosticReportId,
-          requestId: acknowledged.id,
-          requestVersion: acknowledged.version,
-          status: acknowledged.status,
-        }))
+      if (url.pathname === '/api/his/v1/encounters/encounter-virtual-1/reports/actions/view') {
+        const view = { reportId: 'diagnostic-report-cbc-1', version: '1' }
+        expect(JSON.parse(String(init?.body))).toEqual({ input: view })
+        views.push(view)
+        return Response.json(commandResponse(view))
       }
       if (url.pathname === '/api/his/v1/laboratory-requests/laboratory-request-7/actions/retry-generation') {
         expect(JSON.parse(String(init?.body))).toEqual({
@@ -1110,83 +1096,88 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '检验检查')
-    await screen.findByRole('region', { name: '申请列表' })
-    const select = async (name: RegExp) => user.click(within(await screen.findByRole('region', { name: '申请列表' })).getByRole('button', { name }))
+    // 有报告时开单区收起，申请详情在展开后查看。
+    await user.click(await screen.findByRole('button', { name: /^继续开单/ }))
+    const select = async (name: RegExp) => user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name }))
     return { effects, select, user }
   }
 
   it('shows laboratory request statuses and retries only supported result generation', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
     const list = screen.getByRole('region', { name: '申请列表' })
-    for (const [label, count] of [['待执行', 2], ['检查中', 1], ['待阅', 1], ['已阅', 1], ['已取消', 1], ['未出结果', 2]] as const) {
+    for (const [label, count] of [['待执行', 2], ['检查中', 1], ['待查看', 1], ['已复核', 1], ['已取消', 1], ['未出结果', 2]] as const) {
       expect(within(list).getAllByRole('button', { name: new RegExp(` ${label}$`) })).toHaveLength(count)
     }
     expect(within(list).queryAllByRole('checkbox')).toHaveLength(0)
-    await select(/血常规 未出结果/)
-    expect(screen.getByText('未出结果，请取消或调整申请。')).toBeTruthy()
-    expect(within(list).queryAllByRole('button', { name: '重试：血常规' })).toHaveLength(0)
     await select(/C 反应蛋白 未出结果/)
-    expect(screen.getByText('未出结果，可重试或取消申请。')).toBeTruthy()
-    await user.click(within(list).getByRole('button', { name: '重试：C 反应蛋白' }))
-    await user.click(within(screen.getByRole('dialog', { name: '集中重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
-    await waitFor(() => expect(screen.queryByText('未出结果，可重试或取消申请。')).toBeNull())
+    const pending = screen.getByRole('region', { name: /^未完成 / })
+    expect(within(pending).getByText('该病例缺少此检验的合成结果底账，无法生成结果。')).toBeTruthy()
+    // 页面行与阅读窗口一致，按申请的检验服务快照命名；本夹具没有快照，显示目录项标识。
+    expect(within(pending).queryByRole('button', { name: '重试：lab-cbc' })).toBeNull()
+    expect(within(pending).getByText('生成结果未通过校验，请重试。')).toBeTruthy()
+    await user.click(within(pending).getByRole('button', { name: '重试：lab-crp' }))
+    await user.click(within(screen.getByRole('dialog', { name: '重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请结果' }).textContent).toContain('lab-crp：办理成功'))
+    await waitFor(() => expect(screen.queryByText('生成结果未通过校验，请重试。')).toBeNull())
     expect(screen.queryByRole('button', { name: /重试结果生成/ })).toBeNull()
     expect(screen.getByText('等待检验结果')).toBeTruthy()
   })
 
-  it('acknowledges a laboratory report and preserves superseded report history', async () => {
+  it('打开检验报告后仅记查看，保留历史版本', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
-    await select(/血常规 待阅/)
-    expect(screen.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
+    await select(/血常规 待查看/)
+    const bloodCount = within(screen.getByRole('region', { name: '血常规' }))
+    expect(bloodCount.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
     const wbcRow = screen.getByRole('row', { name: /白细胞计数/ })
     expect(within(wbcRow).getByRole('cell', { name: '11.2' })).toBeTruthy()
     expect(within(wbcRow).getByRole('cell', { name: '10^9/L' })).toBeTruthy()
     expect(screen.getByRole('cell', { name: '3.5-9.5 x10^9/L' })).toBeTruthy()
     expect(screen.getByText('偏高')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
-    expect(screen.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
-    expect(screen.queryByRole('button', { name: '连续阅读报告' })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '确认已阅' }))
-    await waitFor(() => expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已阅/ })).toBeTruthy())
-    await select(/C 反应蛋白 已阅/)
+    expect(bloodCount.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
+    expect(screen.getByText('复核后 C 反应蛋白正常。').closest('section')).toBe(
+      screen.getByRole('heading', { name: '本院报告' }).closest('section'),
+    )
+    await user.click(screen.getByRole('button', { name: '阅读：lab-cbc' }))
+    const reader = await screen.findByRole('dialog', { name: /本次报告/ })
+    expect(within(reader).queryByRole('checkbox')).toBeNull()
+    await waitFor(() => expect(within(reader).getByRole('button', { name: '打开报告：lab-cbc' }).textContent).toContain('已查看待复核'))
+    await user.keyboard('{Escape}')
+    await select(/C 反应蛋白 已复核/)
     expect(screen.getByText('第 2 版（当前）')).toBeTruthy()
-    expect(screen.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
+    const crp = within(screen.getByRole('region', { name: 'C 反应蛋白' }))
+    expect(crp.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
     expect(screen.queryByRole('cell', { name: /12 mg\/L/ })).toBeNull()
     await user.click(screen.getByText('历史版本'))
     expect(screen.getByText('第 1 版（已替代）')).toBeTruthy()
-    expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+    expect(crp.getByText('C 反应蛋白升高。')).toBeTruthy()
   })
 
   it('recovers a laboratory cancellation conflict after switching patients', async () => {
-    const { effects, select, user } = await renderLaboratoryRequestCorrections()
-    await select(/C 反应蛋白 待执行/)
-    await user.click(within(screen.getByRole('button', { name: /C 反应蛋白 待执行/ }).closest('li')!).getByRole('button', { name: '取消：C 反应蛋白' }))
-    const cancelDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
+    const { effects, user } = await renderLaboratoryRequestCorrections()
+    const issuedCancel = () => screen.getAllByRole('button', { name: '取消申请：lab-crp' }).find(button => !button.parentElement!.parentElement!.textContent!.includes('未出结果'))!
+    await user.click(issuedCancel())
+    const cancelDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
     expect(effects.cancellations).toBe(0)
-    expect(within(cancelDialog).getByText('C 反应蛋白')).toBeTruthy()
+    expect(within(cancelDialog).getByText('lab-crp')).toBeTruthy()
     expect(within(cancelDialog).getByText(/取消原因：不再需要/)).toBeTruthy()
     await user.click(within(cancelDialog).getByRole('button', { name: '确认取消申请' }))
-    const result = await screen.findByRole('region', { name: '取消申请逐项结果' })
-    expect(await within(result).findByText('C 反应蛋白：申请已变化，请重新核对')).toBeTruthy()
+    const result = await screen.findByRole('region', { name: '取消申请结果' })
+    expect(await within(result).findByText('取消 lab-crp：申请已变化，请重新核对')).toBeTruthy()
     expect(screen.queryByText(/The laboratory request cannot be cancelled/)).toBeNull()
     expect(effects.cancellations).toBe(1)
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
     await openRoleWorkspaceTab(user, '检验检查')
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
-    expect(screen.queryByRole('region', { name: '取消申请逐项结果' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '集中取消申请' })).toBeNull()
-    expect(screen.queryByRole('region', { name: '申请列表' })).toBeNull()
+    expect(await screen.findByRole('tab', { name: '检验' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '取消申请结果' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^取消申请：/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者林晓' }))
     await openRoleWorkspaceTab(user, '检验检查')
-    await select(/C 反应蛋白 待执行/)
-    expect(screen.queryByRole('button', { name: '集中取消申请' })).toBeNull()
-    expect(screen.queryAllByRole('checkbox', { name: /^选择取消：/ })).toHaveLength(0)
-    await user.click(within(screen.getByRole('button', { name: /C 反应蛋白 待执行/ }).closest('li')!).getByRole('button', { name: '取消：C 反应蛋白' }))
-    const retryCancelDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
+    await user.click(await waitFor(issuedCancel))
+    const retryCancelDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
     expect(effects.cancellations).toBe(1)
     await user.click(within(retryCancelDialog).getByRole('button', { name: '确认取消申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请结果' }).textContent).toContain('lab-crp：办理成功'))
     expect(effects.cancellations).toBe(2)
     const list = screen.getByRole('region', { name: '申请列表' })
     expect(within(list).queryByRole('button', { name: /C 反应蛋白 待执行$/ })).toBeNull()
@@ -1198,10 +1189,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const pending = await screen.findByRole('region', { name: '待签批检验项目' })
     await user.click(within(pending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(effects.draftDeletions).toBe(1))
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
+    expect(await screen.findByText('暂无待签批检验项目')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
     await openRoleWorkspaceTab(user, '检验检查')
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.queryByText('检验草稿已删除')).toBeNull()
   }, 15_000)
 
   it('keeps polling an in-progress laboratory request until its report arrives', async () => {
@@ -1213,7 +1205,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await screen.findByText('等待检验结果')).toBeTruthy()
     polling.makeReportReady()
     await waitFor(() => {
-      expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: 'C 反应蛋白' })).getByText('C 反应蛋白升高。')).toBeTruthy()
     }, { timeout: 3_000 })
     const referenceRangeCell = screen.getByRole('cell', { name: '0-8 mg/L' })
     expect(referenceRangeCell.textContent).toBe('0-8 mg/L')

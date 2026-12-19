@@ -6,7 +6,7 @@
 
 ## 外院资料权限
 
-`evidence.document.list` 与 `evidence.document.archive` 仅限当前责任门诊医生本人使用，均不向助手或委托会话开放。原件检视只在[接诊右栏](examinations-and-reports.md#外院资料原件)提供，原件内容不得进入模型上下文。
+`evidence.document.list`、`evidence.document.review` 与 `evidence.document.archive` 仅限当前责任门诊医生本人使用，均不向助手或委托会话开放。原件检视只在[接诊资料浮窗](examinations-and-reports.md#外院资料原件)提供，原件内容不得进入模型上下文。
 
 ## 检查结果闭环查询
 
@@ -46,6 +46,14 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 - **句段与人工口述边界**：识别回调及 wire 的临时文本、最终提交均携带稳定会话内标识、原文本、上游 `finalized` 与 `timing`。已知时间只接受本音频会话内合法相对整数毫秒；缺失或非法时间标为 `unknown`，不携带起止值。连续模式逐句提交，按住口述只向人工输入提交一次合并文本，逐句状态保持独立。停止、结束超时、上游断连及浏览器本地停止兜底保留已收到的未定稿尾句；这些文本可进入医生本人的问诊输入和助手草稿，但未定稿或时间未知的原句段均不具备环境听写事实或查体出处资格，人工编辑不能提升原出处资格。显式取消、切患者及卸载丢弃未提交输入；传输中断不恢复从未送达的文本，不保存音频。协议取舍见[语音端口与句段出处决策](../decisions/implemented/architecture/2026-12-10-neutral-voice-ports-and-segment-provenance.md)。
 
 <a id="72-page-context"></a>
+
+### 本次就诊的助手代问
+
+沙盘中的责任医生在诊室问诊浮窗开启或收回“允许助手直接提问”。仅在诊且绑定有效 AI 患者时可开启。职工会话通过 `GET /api/agents/consultation/:encounterId/grant` 读取状态，通过同路径的 `POST` 提交带幂等键的显式命令。服务端校验来源与医生身份，复用 `Agent Capability Grant` 记录工作区、运行、就诊、医生和执业岗位，限定 `encounter.consultation.ask`。内置授权不签发外部令牌。完诊、退号、真人模式和 live 世界均不可用。
+
+临床助手配置对话工具时按委托会话检查授权，仅向已授权的助手提供 `ask_patient`。模型只提交问题文本，服务端绑定就诊和版本，执行和患者回答写入前复核授权。收回后保留已提交的问题，再次授权产生新编号，旧回答不能写入。授权变更和代问均由 Command 审计，代问的问答轮次以 `assistantGrantId` 关联 `audit_log.agent_grant_id`，委托医生由 `delegating_actor_id` 标识。
+
+代问与医生输入共用诊中问答、模型额度、超时、就诊事实和后台整理。患者代理保留独立工具集，只接收人设、亲历和已告知的对话。右栏展示工具返回的原问原答，浮窗按来源标注助手代问。
 
 ### SSE 与 Park + Signal UI 桥接
 
@@ -111,7 +119,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 `clinmesh identity patient-channel entry issue` 只允许经授权的人类职工执行。`identity.patient-channel.entry.issue` 不可授予任何 Agent Grant（包括 sandbox evaluation），也不投影为助手工具。一次性令牌只在首次成功响应中返回，幂等重放与持久回执都不能恢复明文，详见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
-`outpatient.previsit.read`（`clinmesh doctor case previsit get --case-id <case-id>`）是仅限 `outpatient-doctor` 岗位的只读查询，允许人类门诊医生、受委托的内置临床助手及获授权智能体在接诊后按照当前病例照护权限读取已绑定的诊前小结、填写人、逐轮原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`，越权读取返回权限拒绝。诊前登记的本院自报事实在医生采信或采纳草稿前保持待采信状态，不得直接进入评分或红线规则，详见[诊前补充病史](outpatient-workflows.md#诊前补充病史)。
+`outpatient.previsit.read`（`clinmesh doctor case previsit get --case-id <case-id>`）是仅限 `outpatient-doctor` 岗位的只读查询，允许人类门诊医生、受委托的内置临床助手及获授权智能体在接诊后按照当前病例照护权限读取冻结交接包、已绑定的诊前小结、填写人、逐轮原话出处、优先风险与待补问；接诊前返回 `WORKFLOW_CONFLICT`，越权读取返回权限拒绝。诊前登记的本院自报事实在医生采信或采纳草稿前保持待采信状态，不得直接进入评分或红线规则，详见[诊前补充病史](outpatient-workflows.md#诊前补充病史)。
 
 `apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 

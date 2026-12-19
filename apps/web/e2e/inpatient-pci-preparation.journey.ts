@@ -19,6 +19,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const s = app.fixture
   await loginPciBrowser(page, app, 'admin')
   await page.goto(`${app.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const preparation = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await preparation.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
   await expect(preparation).toContainText('目录已准备')
@@ -27,7 +28,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const source = pciCaseSourceResponseSchema.parse(await (await sourceResponse).json()).data
   expect(source.case).toMatchObject({ status: 'brief-ready', activeBriefRevision: 1 })
   await expect(page.getByRole('tab', { name: '患者库', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('tab', { name: '演示准备', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await expect(preparation).toContainText('患者档案已就绪，可办理入院')
   await page.getByRole('tab', { name: '患者库', exact: true }).click()
   await expect(page.getByText('当前使用', { exact: true })).toBeVisible()
@@ -41,6 +42,8 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   await page.getByRole('option', { name: /合成冠脉病例甲/ }).click()
   await page.getByRole('button', { name: '办理住院', exact: true }).click()
   await expect(page.getByRole('heading', { name: '合成冠脉病例甲', exact: true })).toBeVisible()
+  // 待登记时已显示患者姓名，登记摘要只在写入完成后出现。
+  await expect(page.getByRole('region', { name: '登记摘要', exact: true })).toBeVisible()
   const admissions = await s.read('registrar', '/api/his/v1/inpatient/admissions', inpatientListSchema)
   expect(admissions.items).toHaveLength(1)
   const admission = admissions.items[0]!
@@ -106,6 +109,10 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   }
   page.on('response', receiveAcknowledgement)
   await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
+  // 九份报告串行提交，逐笔等待回执后再核对最终展示。
+  for (const index of laboratories.keys()) {
+    await expect.poll(() => acknowledgements[index], `第 ${index + 1} 份报告已阅回执`).toBe(200)
+  }
   await expect(reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('本次办理已结束 · 成功 9/9')
   page.off('response', receiveAcknowledgement)
   expect(acknowledgements).toEqual(Array.from({ length: 9 }, () => 200))

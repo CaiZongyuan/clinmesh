@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,6 @@ import { clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { fhirBundleSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   apiErrorSchema,
   billingCaseSchema,
   caseLaboratoryCatalogSearchSchema,
@@ -750,6 +750,8 @@ it('病例①完成门诊首诊、患者问诊防泄漏、复测肌钙蛋白、�
 
   const ecgInitial = await s.runOutpatientExam(op.caseId, op.encounterId, 'examination-ecg-12-lead')
   expect(ecgInitial.report!.impression).toContain('ST段压低')
+  expect(ecgInitial.report!.results.find(r => r.code === 'st-t-anterior')?.interpretation).toBe('abnormal')
+  expect(ecgInitial.report!.results.find(r => r.code === 'st-t-inferior')?.interpretation).toBe('normal')
   expect(ecgInitial.report!.results.find(r => r.code === 'st-t-anterior')?.value).toContain('ST 段水平型压低')
   expect(ecgInitial.report!.results.find(r => r.code === 'ventricular-rate')?.value).toBe(96)
 
@@ -794,23 +796,15 @@ it('病例①完成门诊首诊、患者问诊防泄漏、复测肌钙蛋白、�
   // Acknowledge all outpatient reports, confirm no outpatient medication, revise signed note, and complete initial outpatient visit
   for (const labReq of opDetail.laboratoryRequests?.requests ?? []) {
     if (labReq.status === 'reported' && labReq.report !== undefined) {
-      const ack = await s.mutate('doctor', `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report.diagnosticReportId}/actions/acknowledge`, {
-        expectedVersions: { [`DiagnosticReport/${labReq.report.diagnosticReportId}`]: labReq.report.diagnosticReportVersion },
-        input: { expectedRequestVersion: labReq.version },
-      })
-      expect(ack.status, await ack.clone().text()).toBe(200)
-      acknowledgeLaboratoryReportResponseSchema.parse(await ack.json())
+      await openReport(s.runtime, await s.login('doctor'), op.encounterId, labReq.report)
     }
   }
   for (const examReq of opDetail.examinationRequests?.requests ?? []) {
     if (examReq.status === 'reported' && examReq.report !== undefined) {
-      const ack = await s.mutate('doctor', `/api/his/v1/examination-requests/${examReq.id}/reports/${examReq.report.diagnosticReportId}/actions/acknowledge`, {
-        expectedVersions: { [`DiagnosticReport/${examReq.report.diagnosticReportId}`]: examReq.report.diagnosticReportVersion },
-        input: { expectedRequestVersion: examReq.version },
-      })
-      expect(ack.status, await ack.clone().text()).toBe(200)
+      await openReport(s.runtime, await s.login('doctor'), op.encounterId, examReq.report)
     }
   }
+  await resolveReportDraft(s.runtime, await s.login('doctor'), op.caseId, 'discard')
   const opForClose = () => s.get('doctor', `/api/his/v1/doctor/cases/${op.caseId}`).then(async r => doctorCaseDetailSchema.parse(await r.json()))
   const d2 = await opForClose()
   const noMed = await s.mutate('doctor', `/api/his/v1/encounters/${op.encounterId}/medication-conclusion/actions/confirm-no-medication`, {
@@ -1001,14 +995,10 @@ it('病例⑤（64 岁女性 T2DM+高血压+CKD 4 期）门诊算出 eGFR=26.0 �
   const detailBeforeAck = doctorCaseDetailSchema.parse(await (await s.get('doctor', `/api/his/v1/doctor/cases/${op.caseId}`)).json())
   for (const labReq of detailBeforeAck.laboratoryRequests?.requests ?? []) {
     if (labReq.status === 'reported' && labReq.report !== undefined) {
-      const ack = await s.mutate('doctor', `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report.diagnosticReportId}/actions/acknowledge`, {
-        expectedVersions: { [`DiagnosticReport/${labReq.report.diagnosticReportId}`]: labReq.report.diagnosticReportVersion },
-        input: { expectedRequestVersion: labReq.version },
-      })
-      expect(ack.status, await ack.clone().text()).toBe(200)
+      await openReport(s.runtime, await s.login('doctor'), op.encounterId, labReq.report)
     }
   }
-
+  await resolveReportDraft(s.runtime, await s.login('doctor'), op.caseId, 'discard')
   // Confirm T2DM + hypertension diagnoses then attempt to prescribe metformin & dapagliflozin -> hard red-line block!
   const detail = doctorCaseDetailSchema.parse(await (await s.get('doctor', `/api/his/v1/doctor/cases/${op.caseId}`)).json())
   const diagDraft = await s.mutate('doctor', `/api/his/v1/encounters/${op.encounterId}/diagnosis/draft`, {

@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import * as apiClient from './api-client.ts'
-import { apiGet, apiMutation, configureApiBasePath, getSyntheticCaseHistory, onAuthenticationFailure, previewPayment } from './api-client.ts'
+import { apiGet, apiMutation, configureApiBasePath, getSyntheticCaseHistory, newIdempotencyKey, onAuthenticationFailure, previewPayment } from './api-client.ts'
 
 describe('Web API client errors', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('读取 400 与提交 400 使用不同提示', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'INVALID_INPUT', message: 'invalid' } }, { status: 400 }))
+    await expect(apiGet('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_READ_REQUEST' })
+    await expect(apiMutation('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_INPUT' })
   })
 
   it('reads a Patient through the configured DSH host while standalone keeps its FHIR URL', async () => {
@@ -238,5 +244,24 @@ describe('Web API client errors', () => {
     await vi.advanceTimersByTimeAsync(30_000)
 
     await assertion
+  })
+
+  it('newIdempotencyKey uses crypto.randomUUID when available and falls back to RFC 4122 v4 via getRandomValues on non-HTTPS origins', () => {
+    const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    expect(newIdempotencyKey()).toMatch(uuidV4Pattern)
+
+    const originalCrypto = globalThis.crypto
+    const getRandomValues = vi.fn((array: Uint8Array) => originalCrypto.getRandomValues(array))
+    vi.stubGlobal('crypto', {
+      getRandomValues,
+      randomUUID: undefined,
+    })
+
+    const first = newIdempotencyKey()
+    const second = newIdempotencyKey()
+    expect(first).toMatch(uuidV4Pattern)
+    expect(second).toMatch(uuidV4Pattern)
+    expect(first).not.toBe(second)
+    expect(getRandomValues).toHaveBeenCalledTimes(2)
   })
 })

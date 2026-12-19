@@ -1,3 +1,5 @@
+import type { AskPatient } from './ask-patient.ts'
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { respondAsSimulatedPatient } from './simulated-patient.ts'
 import {
   actorKindSchema,
@@ -63,7 +65,7 @@ const resumeInputSchema = z.object({
   operation: z.enum(['ask', 'retry']), previouslyAccepted: z.boolean(), idempotencyKey: z.string(),
 }).strict()
 
-const replyOutputSchema = z.object({
+export const replyOutputSchema = z.object({
   reply: z.string().trim().min(1).max(600),
 }).strict()
 
@@ -112,6 +114,7 @@ function mapPiDurableErrorToDialogueError(errorMessage: string): ConsultationDia
 }
 
 export class ConsultationDialogueService {
+  readonly askPatient: AskPatient | undefined
   readonly #commands: CommandExecutor
   readonly #fhir: FhirRepository
   #personaResponder: PatientPersonaResponderPort | undefined
@@ -122,6 +125,7 @@ export class ConsultationDialogueService {
   readonly #agentSessions: AgentSessionService | undefined
   readonly #workflow: ConsultationDialogueOutpatientPort
   readonly #patientSessions = new Map<string, Promise<void>>()
+  readonly #cancellations = new Map<string, AbortController>()
   readonly #inflight = new Map<string, Promise<ReturnType<ConsultationDialogueOutpatientPort['appendPatientConsultationTurn']>['data']>>()
   readonly #waits: ModelReplyWaitRepository
   readonly #shutdown = new AbortController()
@@ -130,6 +134,7 @@ export class ConsultationDialogueService {
   readonly #contextStatus: (context: ActorContext) => string
 
   constructor(input: {
+    askPatient?: AskPatient
     database: ClinMeshDatabase
     personaResponder?: PatientPersonaResponderPort | (() => PatientPersonaResponderPort | undefined) | undefined
     commands: CommandExecutor
@@ -142,6 +147,7 @@ export class ConsultationDialogueService {
     canResume?: (workspaceId: string, taskId: string) => boolean
     contextStatus?: (context: ActorContext) => string
   }) {
+    this.askPatient = input.askPatient
     this.#database = input.database
     this.#canResume = input.canResume ?? (() => true)
     this.#contextStatus = input.contextStatus ?? (() => 'active')
@@ -260,6 +266,10 @@ export class ConsultationDialogueService {
     }
   }
 
+  cancelAttempt(attemptId: string) {
+    this.#cancellations.get(attemptId)?.abort()
+  }
+
   async ask(input: {
     context: ActorContext
     encounterId: string
@@ -271,6 +281,7 @@ export class ConsultationDialogueService {
   }): Promise<z.infer<typeof consultationQuestionResponseSchema>> {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId)
+    this.askPatient?.assertActive(input.context, input.encounterId)
     const doctorTurnKey = `${input.idempotencyKey}:doctor-turn`
     const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', doctorTurnKey)
     const human = this.#workflow.humanRoleplay(input.context, caseId)
@@ -436,8 +447,10 @@ export class ConsultationDialogueService {
     attempt: ConsultationReplyAttempt,
     llmHeaders: Headers | undefined,
   ) {
+    const cancellation = new AbortController()
+    this.#cancellations.set(attempt.attempt_id, cancellation)
     const signal = AbortSignal.any([
-      this.#shutdown.signal, AbortSignal.timeout(Math.max(0, Date.parse(attempt.deadline_at) - Date.now())),
+      cancellation.signal, this.#shutdown.signal, AbortSignal.timeout(Math.max(0, Date.parse(attempt.deadline_at) - Date.now())),
     ])
     // pi-durable rejects overlapping submissions for the same encounter. A switch
     // retires the old attempt immediately but its provider can still be unwinding.
@@ -494,7 +507,10 @@ export class ConsultationDialogueService {
         const unknown = signal.aborted || !(error instanceof ConsultationDialogueError) || error.replyOutcome === 'unknown'
         this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, unknown ? 'unknown' : 'failed', safeCode)
         throw error instanceof ConsultationDialogueError ? error : this.#attemptError(safeCode)
-      }).finally(() => this.#inflight.delete(attempt.attempt_id))
+      }).finally(() => {
+        this.#cancellations.delete(attempt.attempt_id)
+        this.#inflight.delete(attempt.attempt_id)
+      })
     const settled = execution.then(() => undefined, () => undefined)
     this.#patientSessions.set(key, settled)
     void settled.then(() => {
@@ -529,6 +545,7 @@ export class ConsultationDialogueService {
     signal: AbortSignal,
     llmHeaders: Headers | undefined,
   ) {
+    this.askPatient?.assertActive(input.context, input.encounterId)
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId, input.doctorSequence, attempt.attempt_id)
     const binding = this.#workflow.casePersonaBinding(input.context, caseId)
     if (binding === undefined) {
@@ -626,6 +643,7 @@ export class ConsultationDialogueService {
     }
     signal.throwIfAborted()
     this.#workflow.authorizeConsultation(input.context, input.encounterId, input.doctorSequence, attempt.attempt_id)
+    this.askPatient?.assertActive(input.context, input.encounterId)
     return this.#workflow.appendPatientConsultationTurn({
       context: input.context,
       encounterId: input.encounterId,
@@ -657,33 +675,17 @@ export class ConsultationDialogueService {
     persona: PatientPersonaContent,
   ) {
     const detail = this.#workflow.doctorCaseDetail(context, caseId)
-    const turns = (detail.consultation?.turns ?? []).slice(-dialogueContextTurnLimit)
+    // 报告卡是医护工作台自动插入的事件。患者只听到实际说出口的内容。
+    const turns = (detail.consultation?.turns ?? []).filter(turn => turn.kind === 'text').slice(-dialogueContextTurnLimit)
     const payload = {
       allergies: detail.allergies,
-      dialogue: turns.map(turn => ({
-        speaker: turn.speaker,
-        text: turn.messageText,
-        ...(turn.kind === 'report-card' ? { reportCard: turn.reportReference } : {}),
-      })),
+      dialogue: turns.map(turn => ({ speaker: turn.speaker, text: turn.messageText })),
       // 放射检查只告知“做过哪项检查、何时做的”；所见、印象和报告正文不进入患者模型。
       examinationExperiences: (detail.imagingRequests?.requests ?? []).flatMap(request => (
         request.report === undefined ? [] : [{ examinedAt: request.report.examinedAt, name: request.service.name }]
       )),
-      heldReports: (detail.laboratoryRequests?.requests ?? [])
-        .filter(request => request.status === 'reported' || request.status === 'acknowledged')
-        .map(request => ({
-          conclusion: request.report?.conclusion,
-          name: request.laboratoryService?.nameZh
-            ?? request.referenceConcept?.display
-            ?? request.catalogItemId,
-          values: request.report?.results.map(result => ({
-            display: result.display,
-            interpretation: result.interpretation,
-            referenceRange: result.referenceRange,
-            ...('unit' in result ? { unit: result.unit } : {}),
-            value: typeof result.value === 'object' ? result.value.display : result.value,
-          })) ?? [],
-        })),
+      // 签发和医生已阅都不能证明患者已知晓。已告知的内容通过对话进入上下文。
+      heldReports: [],
       identity: {
         ...(detail.patient.address === undefined ? {} : { address: detail.patient.address }),
         birthDate: detail.patient.birthDate,
@@ -739,6 +741,7 @@ export class ConsultationDialogueService {
       usageKind: 'initial' | 'format-repair',
     ): Promise<string> => {
       this.#workflow.authorizeConsultation(context, detail.encounter.id, doctorSequence, attemptId)
+      this.askPatient?.assertActive(context, detail.encounter.id)
       const payload = { ...isolated, knownConditions }
       const userPayloadJson = JSON.stringify(payload)
       const requestId = `patient:${attemptId}:${usageKind}:${randomUUID()}`
@@ -783,6 +786,7 @@ export class ConsultationDialogueService {
         const result = await this.#provider!.completeJson({
           onBeforeRequest: () => {
             signal.throwIfAborted()
+            this.askPatient?.assertActive(context, detail.encounter.id)
             this.#workflow.authorizeConsultation(context, detail.encounter.id, doctorSequence, attemptId)
           },
           usageKind,
@@ -792,7 +796,7 @@ export class ConsultationDialogueService {
             sources: [{ kind: 'turn', id: `${detail.encounter.id}:${doctorSequence}`, relationship: 'trigger' }],
           },
           signal,
-          jsonSchema: z.toJSONSchema(replyOutputSchema) as Record<string, unknown>,
+          jsonSchema: strictOutputSchema(replyOutputSchema) as Record<string, unknown>,
           model: input.modelForInjected!,
           schemaName: 'patient_dialogue_reply',
           systemPrompt,

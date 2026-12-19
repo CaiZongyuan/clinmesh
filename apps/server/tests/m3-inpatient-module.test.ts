@@ -471,6 +471,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'longitudinal-care',
       'outpatient',
       'pharmacy',
+      'previsit',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(INPATIENT_PORT)).toBe(runtime.inpatient)
@@ -915,6 +916,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'longitudinal-care',
       'outpatient',
       'pharmacy',
+      'previsit',
     ])
     expect(runtime.drgCn).toBeUndefined()
     expect(runtime.inpatient.drgEnabled).toBe(false)

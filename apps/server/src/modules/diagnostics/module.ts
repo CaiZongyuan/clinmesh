@@ -65,6 +65,7 @@ import {
   DIAGNOSTICS_OUTPATIENT_PEER_PORT,
   DIAGNOSTICS_PORT,
   DIAGNOSTICS_REPORT_CORRECTED_HOOK,
+  DIAGNOSTICS_REPORT_VIEWED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_REQUEST_CANCELLED_HOOK,
   DIAGNOSTICS_SCOPE_LOOKUP_PORT,
@@ -115,7 +116,7 @@ const DIAGNOSTICS_MODULE_METADATA = {
     CDS_DIAGNOSTICS_PEER_PORT,
   ],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
-  publishesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
+  publishesHooks: [DIAGNOSTICS_REPORT_VIEWED_HOOK, DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function disabledPeer(
@@ -262,6 +263,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           if (accessJudgment === undefined) return false
           return accessJudgment.evaluateSubjectAccess(actor, subject).canWrite
         },
+        requiresSameVisitReview: (actor, caseId) => outpatientPeer?.requiresSameVisitReview?.(actor, caseId) ?? false,
         assertOutpatientOrderPrerequisites(actor, caseId) {
           outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)
         },
@@ -304,6 +306,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             throw new DiagnosticsError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action', 403)
           }
         },
+        requiresSameVisitReview: (actor, caseId) => outpatientPeer?.requiresSameVisitReview?.(actor, caseId) ?? false,
         assertCaseResponsibility(actor, caseId) {
           requireOutpatientPeer('assertCaseResponsibility').assertCaseResponsibility(actor, caseId)
         },
@@ -611,6 +614,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       }
 
       const diagnostics = new DiagnosticsService({
+        commands, repository, contextPort,
         requests,
         laboratory,
         examination,

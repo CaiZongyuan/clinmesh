@@ -94,7 +94,7 @@ function seedCleanExamDatabase(db: ClinMeshDatabase): void {
     workspaceId: 'ws-exam',
     workspaceName: 'DSAP 离线评测空间',
   })
-  createBusinessClock({ mode: 'virtual', database: db }).state.seedEpochState({
+  createBusinessClock({ mode: 'virtual', database: db, now: () => new Date(0) }).state.seedEpochState({
     workspaceId: 'ws-exam', epoch: 'epoch-exam', scenarioRunId: 'run-exam-1', scenarioId: 'dsap-exam-harness',
     deterministicSeed: 1, virtualTime: '0000-01-01T00:00:00Z', clockRevision: 1, initialStateHash: '0'.repeat(64),
   })
@@ -132,7 +132,7 @@ export function createEphemeralExamHarness(options: EphemeralExamHarnessOptions)
 }
 
 function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamHarnessOptions): EphemeralExamHarness {
-  const businessClock = createBusinessClock({ mode: 'virtual', database: db })
+  const businessClock = createBusinessClock({ mode: 'virtual', database: db, now: () => new Date(0) })
   businessClock.advanceTo({ workspaceId: 'ws-exam', epoch: 'epoch-exam' }, options.nowIso)
   const fixedNow = () => new Date(options.nowIso)
   const fhir = new FhirRepository(db, { cursorSecret: options.tokenSecret, now: fixedNow })

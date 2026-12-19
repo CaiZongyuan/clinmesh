@@ -44,6 +44,14 @@ _Avoid_: Registration, queue ticket, Encounter
 医院接受患者进入某次门诊或住院流程的业务事实，可来自预约、现场、加号或急诊入口。
 _Avoid_: Appointment, check-in
 
+**Previsit Task**:
+预问诊任务，围绕一次就诊收集患者或代述人的叙述、疑问与资料，可由挂号触发。
+_Avoid_: Registration, Appointment
+
+**Previsit Handoff**:
+预问诊交接包，保存患者交给医生时的原话、对应版本的就诊事实和待核对事项。接诊时自动交出的内容标明患者未核对。
+_Avoid_: 已签署病历
+
 **Encounter**:
 患者与医院发生的一次实际或计划中的诊疗互动。
 _Avoid_: Patient, Appointment, Episode
@@ -102,9 +110,17 @@ _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 **Correction Recall**:
 更正追回。报告更正撤回已触达的放行后，责任医生须按原放行记录追回处理结果。未受影响的说明继续有效。
 
+**Report View**:
+责任医生主动打开并成功呈现一份已签发诊断报告全文时，按就诊、医生、报告与版本记录的查看事实。页签切换、默认选中、后台预取或智能体读取均不构成 **Report View**，它也不等同于正式的 **Report Acknowledgement**。
+_Avoid_: Report Acknowledgement, page open, auto-read
+
 **Report Acknowledgement**:
-当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
-_Avoid_: Report status, report approval, read receipt
+当前有权执业医生对一份确切版本已签发诊断报告完成正式临床复核的业务事实，权限来自病例或住院记录写权限或另行授予的报告复核授权。它独立于 **Report View**，门诊由医生在签批或完诊时一并确认当前已查看的版本；每份报告版本仅保留一条复核事实，报告修订升版后新版本须重新查看与复核。详细裁决见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
+_Avoid_: Report View, report status, report approval, passive read receipt
+
+**External Document Verification**:
+责任医生对照患者提交的外院原件，独立记录原件查看、身份与完整性核实及逐项采信或忽略所见的业务事实。它独立于本院的 **Report View** 与 **Report Acknowledgement**，未采信前不参与正式临床评分或决策。
+_Avoid_: Local report acknowledgement, auto-import, patient self-report
 
 **Encounter Completion**:
 负责医生确认一次 **Encounter** 已满足临床收尾条件并结束本次诊疗责任的业务事实。它不等同于收费、发药、外部场景结束或病案归档。

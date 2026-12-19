@@ -146,7 +146,9 @@ export class PatientChannelService implements PatientChannelPort {
       if (!this.#repository.consume(session, usage)) limited()
     }
     const verified = !!session.verifiedAt && (scopeKind !== 'previsit' || subject.revisit === true)
-    return { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt, verified }
+    return { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt, verified,
+      ...(scopeKind === 'previsit' && subject.canReplaceOwn && { canReplaceOwn: true }),
+      ...(scopeKind === 'previsit' && subject.revisit && { revisit: true }) }
   }
 
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>) {
@@ -156,18 +158,44 @@ export class PatientChannelService implements PatientChannelPort {
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, undefined, 'write')
-      const { workspaceId, epoch, patientId, sessionId } = session
-      if (session.scopeKind !== 'previsit' || page !== sessionId) denied()
-      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
-      const context = { workspaceId, epoch, scenarioRunId }
-      const answer = 'outpatient.previsit.answer'
-      const record = 'outpatient.previsit.record'
-      return withChannelScope(context, answer, { patientId, requestId: sessionId }, rawScope =>
-        withChannelScope(context, record, { patientId, requestId: sessionId }, systemScope =>
-          execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
-            operation: answer, resource: 'previsit-intake', systemScope: rawScope }),
-          this.identity.resolveSystemActor({ ...context, actorId: 'actor-previsit-intake-system',
-            operation: record, resource: 'previsit-intake', systemScope }), session)))
+      if (session.scopeKind !== 'previsit' || page !== session.sessionId) denied()
+      return this.#withAnswerActors(session, execute)
+    }, { auditFailedCommand: true })
+  }
+
+  #withAnswerActors<T>(session: PatientChannelSession, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => T) {
+    const { workspaceId, epoch, patientId, sessionId } = session
+    const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+    const context = { workspaceId, epoch, scenarioRunId }
+    const answer = 'outpatient.previsit.answer'
+    const record = 'outpatient.previsit.record'
+    return withChannelScope(context, answer, { patientId, requestId: sessionId }, rawScope =>
+      withChannelScope(context, record, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+          operation: answer, resource: 'previsit-intake', systemScope: rawScope }),
+        this.identity.resolveSystemActor({ ...context, actorId: 'actor-previsit-intake-system',
+          operation: record, resource: 'previsit-intake', systemScope }), session)))
+  }
+
+  withSimulatedPrevisit(actor: ActorContext, binding: PatientChannelBinding,
+    execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void, resumeSessionId?: string) {
+    this.unit.runInTransaction(() => {
+      const { workspaceId, epoch, patientId } = binding
+      if (actor.workspaceId !== workspaceId || actor.epoch !== epoch || (actor.roleCode !== 'registrar' && !(actor.actorKind === 'system' && actor.actorId === 'system:simulation-registrar'))
+        || binding.scopeKind !== 'previsit' || this.unit.workspaces.getWorkspaceState(workspaceId)?.worldMode !== 'sandbox'
+        || actor.scenarioRunId !== this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
+        || this.activeEntrySessionId(binding)) denied()
+      const subject = this.#subject(binding) ?? denied()
+      if (subject.patientId !== patientId) denied()
+      // No exchangeable credential or persisted browser session is created.
+      const sessionId = resumeSessionId ?? randomUUID()
+      const session = { ...binding, sessionId, verified: false, expiresAt: subject.expiresAt }
+      const context = { workspaceId, epoch, scenarioRunId: actor.scenarioRunId }
+      const operation = 'clinical.document.upload'
+      this.#withAnswerActors(session, (raw, recorder) =>
+        withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+          execute(raw, recorder, this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+            operation, resource: 'external-document', systemScope }), session)))
     }, { auditFailedCommand: true })
   }
 

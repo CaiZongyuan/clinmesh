@@ -8,7 +8,7 @@ import { createBusinessClock } from '../src/kernel/index.ts'
 
 const createPaymentCollection = (database: Parameters<typeof createBillingContextAdapter>[0]) => new PaymentCollection({
   repository: new BillingRepository(database),
-  contextPort: createBillingContextAdapter(database, createBusinessClock({ mode: 'virtual', database })),
+  contextPort: createBillingContextAdapter(database, createBusinessClock({ mode: 'virtual', database, now: () => new Date(0) })),
   simulator: createBillingSimulatorAdapter(database),
 })
 import { applyMigrations, openClinMeshDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -30,8 +30,8 @@ async function fixture() {
   database.driver.prepare(`INSERT INTO scenario_definition (scenario_id,version,kind,schema_version)
     VALUES ('collection','1','candidate','1')`).run()
   database.driver.prepare(`INSERT INTO scenario_epoch_state
-    (workspace_id,epoch,scenario_run_id,scenario_id,deterministic_seed,virtual_time,initial_state_hash)
-    VALUES (?,?,'run-1','collection',1,?,?)`).run(context.workspaceId, context.epoch, now, '0'.repeat(64))
+    (workspace_id,epoch,scenario_run_id,scenario_id,deterministic_seed,virtual_time,initial_state_hash,wall_anchor_ms)
+    VALUES (?,?,'run-1','collection',1,?,?,0)`).run(context.workspaceId, context.epoch, now, '0'.repeat(64))
   database.driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en)
     VALUES (?,?,'department','department','general','合成科室','Synthetic department')`).run(context.workspaceId, context.epoch)
   database.driver.prepare(`INSERT INTO outpatient_case (

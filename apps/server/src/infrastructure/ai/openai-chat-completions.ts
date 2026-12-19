@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome, type ModelUsageUrgency } from '@clinmesh/contracts/model-usage'
@@ -30,6 +31,7 @@ export type ChatCompletionsErrorCode =
 
 export class ChatCompletionsError extends Error {
   readonly code: ChatCompletionsErrorCode
+  readonly cancelled: boolean
   readonly httpStatus: number | undefined
   readonly validationIssues: Array<{ code: string; path: string }> | undefined
 
@@ -37,6 +39,7 @@ export class ChatCompletionsError extends Error {
     code: ChatCompletionsErrorCode,
     message: string,
     options?: ErrorOptions & {
+      cancelled?: boolean
       httpStatus?: number
       validationIssues?: Array<{ code: string; path: string }>
     },
@@ -44,6 +47,7 @@ export class ChatCompletionsError extends Error {
     super(message, options)
     this.name = 'ChatCompletionsError'
     this.code = code
+    this.cancelled = options?.cancelled === true
     this.httpStatus = options?.httpStatus
     this.validationIssues = options?.validationIssues
   }
@@ -135,6 +139,8 @@ export interface JsonChatCompletionInput {
   onBeforeRequest?: () => void
   /** Owning task recovery keeps its original attempt envelope in the same admission transaction. */
   onBeforeUsageRequest?: (metadata: { kind: 'initial' | 'format-repair' | 'rate-limit-retry' }) => void
+  /** 严格格式在推理前被拒，且该请求已结算。 */
+  onSchemaRejected?: () => void
   /** A complete transport outcome arrived and its usage settlement committed, when accounting is enabled. */
   onRequestComplete?: () => void
   maxAttempts?: 1 | 2
@@ -145,6 +151,7 @@ export interface JsonChatCompletionInput {
   onFirstText?: (elapsedMs: number) => void
   jsonSchema: Record<string, unknown>
   model: string
+  reasoningEffort?: 'medium'
   schemaName: string
   signal?: AbortSignal
   systemPrompt: string
@@ -216,7 +223,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
   readonly #assertEndpointAllowed: ((targetUrl?: URL) => void) | undefined
   readonly #endpoint: URL
   readonly #fetch: CompletionFetch
-  readonly #jsonSchemaRejectedModels = new Set<string>()
+  readonly #rejectedSchemas = new Set<string>()
   readonly #maxRequestBytes: number
   readonly #maxResponseBytes: number
   readonly #timeoutMs: number
@@ -253,7 +260,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         content: JSON.stringify(input.userPayload),
       }],
       model: input.model,
-      temperature: 0,
+      ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : { temperature: 0 }),
     }
     const jsonSchemaBody = {
       ...commonBody,
@@ -279,7 +286,10 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           : () => this.#assertEndpointAllowed!(this.#endpoint),
       )
       if (attempts >= (input.maxAttempts ?? 3)) {
-        throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted')
+        throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted', {
+          validationIssues: [{ code: validationError instanceof SyntaxError ? 'invalid_json'
+            : validationError ? 'invalid_schema' : 'empty_result', path: '' }],
+        })
       }
       attempts += 1
       const body = JSON.stringify(payload)
@@ -289,7 +299,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           'The AI request exceeds the configured size limit',
         )
       }
-      if (signal.aborted) throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request was cancelled or timed out')
+      if (signal.aborted) throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request was cancelled or timed out', { cancelled: !!input.signal?.aborted })
       const attemptId = beginChatCompletionUsage(input, { provider: this.#endpoint.hostname, model: input.model,
         outputLimit: null, kind: attempts === 1 ? input.usageKind ?? 'initial' : 'format-repair',
         // The response byte guard cannot bound provider output or hidden reasoning tokens.
@@ -350,7 +360,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         if (error instanceof ChatCompletionsError) throw error
         if (signal.aborted) {
           throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request timed out', {
-            cause: error,
+            cause: error, cancelled: !!input.signal?.aborted,
           })
         }
         throw new ChatCompletionsError('AI_REQUEST_FAILED', 'The AI provider request failed', {
@@ -405,13 +415,17 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       let parsed: z.infer<typeof providerResponseSchema> | undefined
       let content: string | undefined
       let contentPath: string | undefined
-      if (this.#jsonSchemaRejectedModels.has(input.model)) {
-        // 该模型此前对 JSON-schema 请求返回 400，确定性失败不再重付学费。
-      } else {
+      // 同名结构升级后重新尝试严格输出。缓存不持有请求正文或完整 schema。
+      const schemaKey = createHash('sha256').update(JSON.stringify([input.model, jsonSchemaBody.response_format])).digest('hex')
+      if (!this.#rejectedSchemas.has(schemaKey)) {
         response = await request(jsonSchemaBody)
         if (response.status === 400) {
-          this.#jsonSchemaRejectedModels.add(input.model)
-          console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400; skipping it for future calls`)
+          this.#rejectedSchemas.add(schemaKey)
+          if (this.#rejectedSchemas.size > 256) this.#rejectedSchemas.delete(this.#rejectedSchemas.values().next().value!)
+          // Capability rejection (HTTP 400 before inference) does not consume a structured-output attempt.
+          invokeChatCompletionRequestControl(input.onSchemaRejected)
+          attempts -= 1
+          console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400 (schema ${input.schemaName}); skipping only this schema`)
         } else {
           parsed = await parseResponse(response)
           contentPath = 'JSON-schema request'
@@ -431,9 +445,13 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
             },
           }],
         })
-        parsed = await parseResponse(response)
-        contentPath = 'required tool request'
-        content = structuredJsonContent(contentPath, parsed)
+        if (response.status === 400) {
+          console.warn(`[ai-chat-completions] model ${input.model} rejected the required tool request with HTTP 400; falling back to prompt JSON`)
+        } else {
+          parsed = await parseResponse(response)
+          contentPath = 'required tool request'
+          content = structuredJsonContent(contentPath, parsed)
+        }
       }
       if (content === undefined) {
         response = await request({

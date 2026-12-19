@@ -1,3 +1,4 @@
+import { optionalModelField, strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   laboratoryServiceCandidateSearchSchema,
@@ -252,25 +253,24 @@ const systemPrompt = [
   '价格仅用于合成医院仿真，不得声称是真实医院价格。',
 ].join('\n')
 
-const enrichmentResultSchema = z.object({
+export const enrichmentResultSchema = z.object({
   services: z.array(z.object({
     conclusionTemplate: z.string().trim().min(1).max(1_000),
     nameEn: z.string().trim().min(1).max(1_000),
     nameZh: z.string().trim().min(1).max(1_000),
     priceFen: z.number().int().nonnegative().max(1_000_000),
     results: z.array(z.object({
-      allowedValues: z.array(z.union([
+      allowedValues: optionalModelField(z.array(z.union([
         z.boolean(),
         z.string().min(1).max(256),
         investigationCodeableValueSchema,
       ]))
         .min(1)
-        .max(64)
-        .optional(),
+        .max(64)),
       conceptId: z.string().min(1).max(512),
       referenceRange: z.object({
-        high: z.number().finite().optional(),
-        low: z.number().finite().optional(),
+        high: optionalModelField(z.number().finite()),
+        low: optionalModelField(z.number().finite()),
         text: z.string().trim().min(1).max(500),
       }).strict(),
       valueType: z.enum(['boolean', 'codeable', 'quantity', 'string']),
@@ -887,7 +887,7 @@ export class LaboratoryServicePublisher {
             actorId: claimed.actorContext.actorId, taskId: claimed.jobId, stage: 'catalog-enrichment', trigger: 'manual',
             sources: [{ kind: 'job', id: claimed.jobId, relationship: 'trigger' }],
           },
-          jsonSchema: z.toJSONSchema(enrichmentResultSchema) as Record<string, unknown>,
+          jsonSchema: strictOutputSchema(enrichmentResultSchema) as Record<string, unknown>,
           model: claimed.model,
           schemaName: 'laboratory_service_enrichment',
           ...(signal === undefined ? {} : { signal }),

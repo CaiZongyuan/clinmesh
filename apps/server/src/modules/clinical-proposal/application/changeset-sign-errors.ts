@@ -4,6 +4,7 @@ import type {
   EnabledChangesetGroupKind,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
+import { prescriptionDiagnosisNotAllowedDetailsSchema } from '@clinmesh/contracts/his'
 import {
   CommandNotPreviewableError,
   ExpectedVersionConflictError,
@@ -26,6 +27,7 @@ interface CodedErrorLike {
   readonly catalogItemId?: string | undefined
   readonly clinicalQuality?: ClinicalQualityCheck | undefined
   readonly code: string
+  readonly details?: Record<string, unknown> | undefined
   readonly message: string
   readonly reason?: string | undefined
   readonly status?: number | undefined
@@ -102,6 +104,10 @@ export function classifyPreviewExecutionError(
   }
 
   const location = (id?: string) => {
+    if (plan.groupKind === 'clinical-note' && isCodedDomainError(error)) {
+      const field = error.details?.revisionField
+      if (field === 'assessment' || field === 'disposition' || field === 'followUp') return { fieldPath: 'clinicalNote.' + field }
+    }
     if (plan.groupKind === 'investigation-batch' && error instanceof Error
       && 'investigationRowId' in error && typeof error.investigationRowId === 'string') {
       return { fieldPath: `investigation.items[${error.investigationRowId}]` }
@@ -153,6 +159,21 @@ export function classifyPreviewExecutionError(
 
   if (isCodedDomainError(error)) {
     const code = error.reason ?? error.code
+    if (code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED') {
+      const parsedDetails = prescriptionDiagnosisNotAllowedDetailsSchema.safeParse(error.details)
+      if (parsedDetails.success && parsedDetails.data.medicationCatalogItemIds.length > 0) {
+        return {
+          issues: parsedDetails.data.medicationCatalogItemIds.map(medicationCatalogItemId => ({
+            severity: 'hard-block',
+            code,
+            ...location(medicationCatalogItemId),
+            message: `The confirmed diagnosis does not allow ${medicationCatalogItemId}`,
+            overridable: false,
+            source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
+          })),
+        }
+      }
+    }
     const allergyMessage = code === 'PRESCRIPTION_ALLERGY_CONFLICT'
       ? error.clinicalQuality?.redLines.find(item => item.code === 'MEDICATION_ALLERGY_CONFLICT'
         && item.catalogItemId === error.catalogItemId)?.message ?? '处方药品与患者当前有效的过敏记录冲突，请核实过敏记录。'
@@ -162,7 +183,7 @@ export function classifyPreviewExecutionError(
         severity: 'hard-block',
         code,
         ...location(error.catalogItemId),
-        message: allergyMessage ?? error.message,
+        message: code === 'DIAGNOSIS_PRIMARY_REQUIRED' ? '必须且只能选择一个主诊断。' : allergyMessage ?? error.message,
         overridable: false,
         source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
       }],

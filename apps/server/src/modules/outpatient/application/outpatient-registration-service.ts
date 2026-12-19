@@ -93,14 +93,16 @@ export class OutpatientRegistrationService {
   }
 
   registrationCatalog(context: ActorContext) {
-    this.#context.assertRole(context, ['administrator', 'registrar'])
+    if (!(context.actorKind === 'system' && context.actorId === 'system:simulation-registrar')) this.#context.assertRole(context, ['administrator', 'registrar'])
     const rows = this.#context.catalog.listActiveRegistrationItems(context)
     const virtualTime = this.#context.virtualTime(context)
     const locations = this.#context.fhir.search(
       context,
       'Location',
       new URLSearchParams({ _count: '100' }),
-    ).resources.filter(location => isRegistrationLocation(location))
+    ).resources
+      .filter(location => isRegistrationLocation(location))
+      .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
     return {
       departments: rows.filter(row => row.kind === 'department').map(row => ({
         id: row.item_id,
@@ -129,7 +131,9 @@ export class OutpatientRegistrationService {
 
   registrationQueue(context: ActorContext, pageSize: number, page = 1) {
     this.#context.assertRole(context, ['registrar'])
-    const { total, rows } = this.#context.cases.listRegistrationQueuePage(context, page, pageSize)
+    const { total, rows } = this.#context.cases.listRegistrationQueuePage(
+      context, page, pageSize, this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context),
+    )
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', rows.map(row => row.initial_task_id))
@@ -488,7 +492,8 @@ export class OutpatientRegistrationService {
         intakeSource: intake.intakeSource,
         createdAt: now,
       })
-      const packEffects = intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+      const packEffects = !isFirstVisit || intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+      this.#context.previsitTasks()?.create(input.context, { visitId: registrationId, patientId: patient.id, visitDate })
       this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
         caseId,
         patientId: patient.id,
@@ -632,6 +637,7 @@ export class OutpatientRegistrationService {
   applyMaterializeSyntheticOutpatientVisit(
     transaction: CommandTransaction,
     input: {
+      faceToFace?: boolean
       brief: PatientPersonaRevision
       context: ActorContext
       departmentId: string
@@ -644,6 +650,7 @@ export class OutpatientRegistrationService {
     },
   ) {
     const materialized = this.#materializeSyntheticCaseVisit({
+      faceToFace: input.faceToFace === true,
       brief: input.brief,
       caseId: input.syntheticCase.caseId,
       caseRevision: input.expectedCaseRevision,
@@ -680,7 +687,7 @@ export class OutpatientRegistrationService {
     },
     materialize: (transaction: CommandTransaction) => { data: Data; effects: CommandEffect[] },
   ): { data: Data; effects: CommandEffect[] } {
-    this.#context.assertRole(input.context, ['administrator', 'registrar'])
+    if (!(input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-registrar' && input.context.systemScope?.requestId === input.syntheticCase.caseId)) this.#context.assertRole(input.context, ['administrator', 'registrar'])
     const current = this.#context.externalContext.findSyntheticCaseInstance(
       input.context.workspaceId,
       input.syntheticCase.caseId,
@@ -733,6 +740,7 @@ export class OutpatientRegistrationService {
   }
 
   #materializeSyntheticCaseVisit(input: {
+    faceToFace?: boolean
     brief: Pick<PatientPersonaRevision, 'content' | 'revision'>
     caseId: string
     caseRevision: number
@@ -748,6 +756,7 @@ export class OutpatientRegistrationService {
     const now = this.#context.virtualTime(input.context)
     const registered = this.#registerPatient(input.transaction, input.context, {
       materializingSyntheticCase: true,
+      faceToFace: input.faceToFace === true,
       departmentId: input.departmentId,
       locationId: input.locationId,
       patientId: patient.id,
@@ -793,6 +802,7 @@ export class OutpatientRegistrationService {
     context: ActorContext,
     registration: {
       materializingSyntheticCase?: boolean
+      faceToFace?: boolean
       departmentId: string
       locationId: string
       patientId: string
@@ -895,7 +905,7 @@ export class OutpatientRegistrationService {
       this.#context.cases.insertOutpatientCaseSource(context, caseId, source.case_id)
     }
     if (registration.materializingSyntheticCase === true || source !== undefined) {
-      this.#context.consultations.insertConsultation(context, caseId)
+      this.#context.consultations.insertConsultation(context, caseId, registration.faceToFace)
     }
     this.#context.cases.insertRegistration(context, {
       registrationId,
@@ -908,7 +918,7 @@ export class OutpatientRegistrationService {
       intakeSource: 'registrar',
       createdAt: now,
     })
-    const packEffects = this.#context.packSelection?.visitCreated(context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+    this.#context.previsitTasks()?.create(context, { visitId: registrationId, patientId: patient.id, visitDate: registration.visitDate })
     this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
       caseId,
       patientId: patient.id,
@@ -943,11 +953,11 @@ export class OutpatientRegistrationService {
         status: 'awaiting-triage' as const,
         totalFen: requiresLocalPayment ? visitType.price_fen : 0,
       },
-      effects: [...[encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
+      effects: [encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
         kind: 'created' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      })), ...packEffects],
+      })),
       outpatientCaseId: caseId,
     }
   }

@@ -120,6 +120,11 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Optional artifact remote registry and remote pack push/pull distribution plugin',
   },
+  previsit: {
+    dependsOn: ['identity', 'clinical-evidence'],
+    implementedInModuleHost: true,
+    summary: '预问诊任务、患者填写与交接包',
+  },
   outpatient: {
     dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'],
     implementedInModuleHost: true,

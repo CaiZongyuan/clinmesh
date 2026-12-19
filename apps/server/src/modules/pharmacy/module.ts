@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import { z } from 'zod'
 import {
   MEDICATION_LIST_PORT,
@@ -80,6 +81,7 @@ function registerPharmacyOutboxHandlers(registry: OutboxHandlerRegistry): Array<
 
 const PHARMACY_MODULE_METADATA = {
   id: 'pharmacy',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
@@ -221,7 +223,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           }
           return true
         },
-        createWorkflowError(code, message, conflict, reason, clinicalQuality) {
+        createWorkflowError(code, message, conflict, reason, clinicalQuality, details) {
           return new PharmacyError(
             code,
             message,
@@ -229,6 +231,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
             conflict,
             reason,
             clinicalQuality,
+            details,
           )
         },
         createInpatientError(code, message, status = 409, reason, clinicalQuality) {

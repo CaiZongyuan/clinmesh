@@ -70,9 +70,9 @@ test('covers Models settings BYOK/Mock/Local CLI providers, 临床右栏瘦身�
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toHaveCount(0)
 
-    // 2. Assistant sidebar is collapsed by default; expand it and verify explicit LLM_PROVIDER_UNCONFIGURED error
+    // 2. Assistant chat pane is inactive by default (advice pane leads); switch to chat and verify explicit LLM_PROVIDER_UNCONFIGURED error
     await expect(page.locator('[data-clinmesh-assistant-sidebar]')).toHaveCount(0)
-    await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
     const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
     await expect(sidebar).toBeVisible()
 
@@ -117,7 +117,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, 临床右栏瘦身�
     // 5. Type an unsaved draft in the consultation composer and verify expand/collapse preserves it without reload
     const unsavedDraft = '未发送的临床问诊草稿-STEP3-PRESERVE'
     await consultationPanel.getByRole('textbox', { name: '向患者提问', exact: true }).fill(unsavedDraft)
-    await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
     await expect(sidebar).toBeVisible()
     await expect(consultationPanel.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue(unsavedDraft)
 
@@ -211,7 +211,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, 临床右栏瘦身�
 
     // Reload browser page and verify pi-durable SQLite session history, Compaction divider & Context Ring restore seamlessly
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
     await expect(sidebar.getByText('当前病例摘要（Mock 模式）').first()).toBeVisible({ timeout: 10_000 })
 
     // Verify administrator DOES see host local CLI providers in both /settings/models and inline /chat Model Picker (still zero secret leakage)

@@ -81,7 +81,7 @@ function matchesDocsPortalTriggerPath(path: string): boolean {
   return docsPortalTriggerMatchers.some(matcher => matcher.test(path))
 }
 
-const stages = ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const
+const stages = ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'] as const
 export type CiStage = typeof stages[number]
 
 const testPackages = [
@@ -122,7 +122,7 @@ function testOwner(path: string) {
   return testPackages.find(([directory]) => path.startsWith(`${directory}/`))
 }
 
-function testStage(path: string): Exclude<CiStage, 'checks'> | undefined {
+function testStage(path: string): Exclude<CiStage, 'checks' | 'boot-matrix'> | undefined {
   if (!isSafePath(path)) return
   if (/^apps\/web\/src\/.*\.browser\.test\.ts$/.test(path)) return 'browser'
   if (/^apps\/web\/e2e\/[^/]+\.spec\.ts$/.test(path)) return 'e2e'
@@ -237,13 +237,14 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
 }
 
 export function requiredStages(plan: CiPlan): CiStage[] {
-  if (plan.mode === 'docs') return ['checks']
+  if (plan.mode === 'docs') return ['checks', 'boot-matrix']
   if (plan.mode === 'tests') return stages
-    .filter(stage => stage === 'checks' || plan.tests.some(path => testStage(path) === stage))
-  if (plan.mode === 'frontend') return ['checks', 'unit', 'browser', 'e2e']
+    .filter(stage => stage === 'checks' || stage === 'boot-matrix' || plan.tests.some(path => testStage(path) === stage))
+  if (plan.mode === 'frontend') return ['checks', 'boot-matrix', 'unit', 'browser', 'e2e']
   if (plan.mode === 'backend-packages') {
     return [
       'checks',
+      'boot-matrix',
       'unit-server',
       'unit',
       ...(backendE2eTests(plan.packages).length > 0 ? (['e2e'] as const) : []),
@@ -258,14 +259,19 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
       ? ['1/4', '2/4', '3/4', '4/4']
       : ['1/1']
   }
-  if (stage === 'unit' || stage === 'browser') {
+  if (stage === 'unit') {
+    return plan.mode === 'full' || plan.mode === 'frontend'
+      ? ['1/4', '2/4', '3/4', '4/4']
+      : ['1/1']
+  }
+  if (stage === 'browser') {
     return plan.mode === 'full' || plan.mode === 'frontend'
       ? ['1/2', '2/2']
       : ['1/1']
   }
   if (stage === 'e2e') {
     return plan.mode === 'full' || plan.mode === 'frontend'
-      ? ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
+      ? ['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13']
       : ['1/1']
   }
   return ['1/1']
@@ -292,6 +298,9 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
   }
+  if (stage === 'boot-matrix') {
+    return [['test:boot-matrix']]
+  }
   if (stage === 'unit-server') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
       const owner = testOwner(path)
@@ -306,12 +315,15 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
+    // Turbo 和 Vitest 分别控制包间与包内并发，避免同机多个 jsdom 任务争用 CPU。
+    const turbo = ['exec', 'turbo', 'run', 'test', '--concurrency=1']
+    const workers = '--maxWorkers=1'
     if (plan.mode === 'frontend') {
       const filters = ['--filter=@clinmesh/ui', '--filter=@clinmesh/web',
         ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : [])]
       return [
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs],
-        ...(plan.docsPortal && (shard === '1/1' || shard.startsWith('1/')) ? [['test:scripts:docs']] : []),
+        [...turbo, ...filters, '--', workers, ...shardArgs],
+        ...(plan.docsPortal && shard === '1/4' ? [['test:scripts:docs', workers]] : []),
       ]
     }
     if (plan.mode === 'backend-packages') {
@@ -324,9 +336,16 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
         ...(plan.docsPortal ? [['test:scripts:docs']] : []),
       ]
     }
-    const filters = ['--filter=!@clinmesh/server', ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
+    // Vitest 拒绝分片数大于文件数的套件，两个小包在末片各完整运行一次。
+    const smallPackages = ['@clinmesh/agent-mirage', '@clinmesh/ontology']
+    const filters = ['--filter=!@clinmesh/server', ...smallPackages.map(name => `--filter=!${name}`),
+      ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
     const scriptsTask = plan.docsPortal ? 'test:scripts' : 'test:scripts:core'
-    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs], [scriptsTask, ...shardArgs]]
+    return [
+      [...turbo, ...filters, '--', workers, ...shardArgs],
+      ...(shard === '4/4' ? [[...turbo, ...smallPackages.map(name => `--filter=${name}`), '--', workers]] : []),
+      [scriptsTask, workers, ...shardArgs],
+    ]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],
@@ -409,8 +428,12 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
     throw new Error('检查计划没有成功完成')
   }
   const requiredJobs = new Set<string>(requiredStages(plan))
-  if (plan.mode === 'full') requiredJobs.add('offline-smoke')
-  for (const stage of [...stages, 'offline-smoke']) {
+  requiredJobs.add('acceptance-cases')
+  if (plan.mode === 'full') {
+    requiredJobs.add('offline-smoke')
+    requiredJobs.add('release-artifacts')
+  }
+  for (const stage of [...stages, 'acceptance-cases', 'offline-smoke', 'release-artifacts']) {
     const job = results[stage]
     const allowed = requiredJobs.has(stage) ? ['success'] : ['success', 'skipped']
     if (!isObject(job) || typeof job.result !== 'string' || !allowed.includes(job.result)) {
@@ -571,6 +594,7 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
 
 function successIdentity(plan: CiPlan, stage: CiStage, shard: string,
   environment: NodeJS.ProcessEnv = process.env): SuccessIdentity | { reason: string } {
+  if (stage === 'boot-matrix') return { reason: '启动矩阵每次合入必跑，不复用成功记录' }
   if (environment.GITHUB_EVENT_NAME !== 'pull_request') return { reason: '主线 push 不复用成功记录' }
   const runner = runnerIdentity.map(name => environment[name])
   if (runner.some(value => !value)) return { reason: '运行环境无法识别' }
@@ -842,6 +866,7 @@ async function main(): Promise<void> {
       `selection=${JSON.stringify(plan)}\n` + stages
         .map(name => `${name.replace('-', '_')}=${requiredStages(plan).includes(name)}\n`).join('')
         + `offline_smoke=${plan.mode === 'full'}\n`
+        + `release_artifacts=${plan.mode === 'full'}\n`
         + `unit_server_shards=${JSON.stringify(stageShards(plan, 'unit-server'))}\n`
         + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\n`
         + `browser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { CLINICAL_EVIDENCE_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { PatientDocumentStore } from '../src/modules/clinical-evidence/infra/patient-document-store.ts'
@@ -40,6 +43,7 @@ afterEach(async () => {
 async function boot(path?: string, limit?: number, browserOrigin?: string) {
   if (!path) roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     databasePath: path ?? join(roots.at(-1)!, 'main.sqlite'), migrationMode: 'apply',
     ...(limit && { deploymentPolicy: { ...createDefaultDeploymentPolicy('sandbox'), patientDocuments: { fileBytes: limit, sessionBytes: limit, retentionDays: 1 } } }),
     authBaseUrl: origin, trustedOrigins: browserOrigin ? [origin, browserOrigin] : [origin], demoPassword: password,
@@ -156,6 +160,31 @@ async function documentSetup(limited = false) {
   return { ...state, headers, upload, image }
 }
 
+it('识别只按受控摘要返回本次授权外院资料，重放稳定，撤下后停止引用', async () => {
+  const { runtime, headers, upload, image, channel } = await documentSetup()
+  const evidence = runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT)
+  const session = channel.authenticate(headers.cookie.split('=')[1]!)
+  const recognized = { name: '门诊检验报告', source: '合成检验中心', date: '2026-08-20' }
+  const key = { 'idempotency-key': crypto.randomUUID() }
+  const selfReported = { 'x-document-institution': encodeURIComponent('自填机构'), 'x-document-date': '2026-08-22' }
+  const ordinary = documentReceiptSchema.parse(await (await upload(selfReported)).json())
+  expect(ordinary.recognition).toBeUndefined()
+  expect(evidence.submittedMaterials?.(session)).toEqual([])
+  evidence.attachDocumentRecognition?.(new Map([[createHash('sha256').update(image).digest('hex'), recognized]]))
+  const receipt = documentReceiptSchema.parse(await (await upload(key)).json())
+  expect(receipt.recognition).toEqual(recognized)
+  evidence.attachDocumentRecognition?.(new Map())
+  expect(await (await upload(key)).json()).toEqual(receipt)
+  expect(evidence.submittedMaterials?.(session)).toEqual([
+    { ...recognized, type: 'document', origin: 'external', id: receipt.documentId },
+  ])
+  expect(evidence.submittedMaterials?.({ ...session, scopeId: 'other' })).toEqual([])
+  expect(evidence.submittedMaterials?.({ ...session, patientId: 'other' })).toEqual([])
+  const removed = await runtime.app.request(`${prefix}/documents/${receipt.documentId}/withdraw`, { method: 'POST', headers })
+  expect(removed.status).toBe(200)
+  expect(evidence.submittedMaterials?.(session)).toEqual([])
+})
+
 it('诊前上传绑定已兑换页面，同一意图仅登记一次且未核对不返回既往', async () => {
   const { upload, headers, runtime } = await documentSetup()
   const key = { 'idempotency-key': crypto.randomUUID() }
@@ -169,7 +198,7 @@ it('诊前上传绑定已兑换页面，同一意图仅登记一次且未核对�
   const different = jpeg.encode({ data: Buffer.alloc(16, 150), width: 2, height: 2 }).data
   await rejected(await upload(key, different), 409, 'DOCUMENT_CONFLICT')
   const status = await runtime.app.request(`${prefix}/documents`, { headers })
-  expect(await status.json()).toMatchObject({ verified: false, documents: [] })
+  expect(await status.json()).toMatchObject({ canVerify: false, verified: false, documents: [] })
   await rejected(await runtime.app.request(`${prefix}/documents`, { headers: { ...headers, origin: 'https://other.invalid' } }), 403)
   await rejected(await runtime.app.request(`${prefix}/verify`, { method: 'POST', headers: { ...headers,
     'content-type': 'application/json', 'x-patient-page': crypto.randomUUID() }, body: JSON.stringify({ birthDate: '1990-05-10' }) }), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
@@ -284,9 +313,10 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
   expect(audits('evidence.document.archive', 'success')).toEqual({ total: 1 })
 })
 
-it('外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
+it('PF-04 完诊拒绝上传，外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
   roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     databasePath: join(roots.at(-1)!, 'main.sqlite'), migrationMode: 'apply',
     authBaseUrl: origin, trustedOrigins: [origin], demoPassword: password,
     authSecret: 'test-auth-secret-with-at-least-32-characters',
@@ -401,6 +431,8 @@ it('外院资料归档成功后完诊，同键重放优先返回原回执，新�
     body: JSON.stringify({ expectedVersions: { [encounterRef]: latestEncounterVersion }, input: {} }),
   })
   expect(completeRes.status, JSON.stringify(await completeRes.clone().json())).toBe(200)
+  await rejected(await uploadDoc(), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
+  await rejected(await uploadDoc(supplementHeaders), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
 
   // 完诊后，用原幂等键重放已成功的归档意图必须原样返回原回执
   const replayArchive = await runtime.app.request(archivePath, {
@@ -523,6 +555,7 @@ async function liveSetup() {
   const initialized = await initializeLiveWorld({ databasePath, adminEmail, adminPassword: password, adminDisplayName: '合成管理员', passwordHasher })
   async function open(path: string) {
     const runtime = await createClinMeshRuntime({
+      businessNow: () => new Date('2026-08-24T01:00:00Z'),
       databasePath: path, migrationMode: 'verify', passwordHasher, patientRoot: root,
       assembly: { preset: 'p-01', enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-01' }) },
       authBaseUrl: origin, trustedOrigins: [origin], authSecret: 'synthetic-auth-secret-898-at-least-32',
@@ -964,6 +997,12 @@ it('复诊在兑换后可选核对，挂号失效后即使已核对也不能访�
   expect(channel.authenticate(secret).verified).toBe(true)
   runtime.database.driver.prepare("UPDATE registration SET status='cancelled' WHERE registration_id=?").run(registration.registrationId)
   expect(() => channel.authenticate(secret)).toThrowError(expect.objectContaining({ status: 401 }))
+  await rejected(await runtime.app.request(prefix + '/documents', {
+    method: 'POST',
+    headers: { origin, cookie, 'x-patient-page': response.headers.get('x-patient-page')!,
+      'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() },
+    body: new Uint8Array(jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data),
+  }), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
 })
 
 it('业务时间到就诊日结束和七天边界立即失效，切代后旧入口无效', async () => {
@@ -997,4 +1036,124 @@ it('live 不提供对讲网页、受限会话读写或切换操作', async () =>
   ] as const) {
     expect((await runtime.app.request(path, { method })).status).toBe(404)
   }
+})
+
+it('逐项采信原件时核实本人、版本和单位，核验与入账同事务，归档后退出计算', async () => {
+  const runtime = await boot()
+  const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, password)
+  const { entryToken } = await issued(await runtime.app.request(issuePath, { method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }) }))
+  const exchange = await runtime.app.request(`${prefix}/exchange`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }) })
+  const session = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const scope = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT).authenticate(session.split('=')[1]!)
+  const baseline = hospitalProjections(runtime)
+  const image = jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data
+  const uploaded = await runtime.app.request(`${prefix}/documents`, { method: 'POST', headers: { origin, cookie: session,
+    'x-document-institution': encodeURIComponent('合成体检中心'), 'x-document-date': '2026-08-23',
+    'x-patient-page': scope.sessionId, 'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() }, body: new Uint8Array(image) })
+  const { documentId } = documentReceiptSchema.parse(await uploaded.json())
+  expect(hospitalProjections(runtime)).toEqual(baseline)
+  const path = `/api/his/v1/doctor/cases/${caseId}/external-documents`
+  const read = (version: string | number = 1, cookie = doctorCookie) => runtime.app.request(`/api/clinical-evidence/cases/${caseId}/originals/${documentId}/${version}`, { headers: { cookie } })
+  await rejected(await read(), 403)
+  const start = await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ expectedVersions: {
+      [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {} }),
+  })
+  expect(start.status).toBe(200)
+  const list = () => runtime.app.request(path, { headers: { cookie: doctorCookie } })
+  expect(await (await list()).json()).toMatchObject({ documents: [{ documentId, institution: '合成体检中心', date: '2026-08-23' }] })
+  const key = crypto.randomUUID()
+  const input = { documentId, version: 1, patientId: scope.patientId, metric: '2160-0', value: 1.2, unit: 'mg/dL', page: 1,
+    institution: '合成体检中心', date: '2026-08-23', decision: 'adopt', previousFactId: null }
+  const review = (patch: object, id = crypto.randomUUID(), cookie = doctorCookie) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: { ...commandHeaders(cookie), 'idempotency-key': id }, body: JSON.stringify({ input: { ...input, ...patch } }),
+  })
+  const facts = async () => {
+    const result = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers: { cookie: doctorCookie } })
+    return clinicalFactLedgerSchema.parse(await result.json()).facts.filter(item => item.provenance.recordId === 'DocumentReference/' + documentId)
+  }
+  expect((await review({ unit: 'mmol/L' })).status).toBe(400)
+  expect((await review({ patientId: 'another' })).status).toBe(403)
+  expect((await review({ version: 2 })).status).toBe(409)
+  expect((await review({}, crypto.randomUUID(), registrarCookie)).status).toBe(403)
+  expect((await review({ decision: 'ignore' })).status).toBe(200)
+  expect(await facts()).toEqual([])
+  const db = runtime.database.driver
+  db.exec("CREATE TEMP TRIGGER reject_verify BEFORE INSERT ON clinical_fact_verification BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+  expect((await review({}, key)).status).toBeGreaterThanOrEqual(400)
+  expect(await facts()).toEqual([])
+  db.exec('DROP TRIGGER reject_verify')
+  const accepted = await review({}, key)
+  const result = await accepted.json()
+  expect(accepted.status, JSON.stringify(result)).toBe(200)
+  expect(await (await review({}, key)).json()).toEqual(result)
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: true, institutionScope: 'external',
+    value: { normalizedValue: { value: 1.2, unit: 'mg/dL' } } }])
+  expect((await review({ value: 1.3 })).status).toBe(409)
+  expect((await review({ value: 1.3, previousFactId: result.data.factId })).status).toBe(200)
+  expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine)).toMatchObject([{ value: { normalizedValue: { value: 1.3 } } }])
+  const originalExpiry = db.prepare('SELECT expires_at FROM patient_document WHERE document_id=?').get(documentId) as { expires_at: number }
+  db.prepare('UPDATE patient_document SET expires_at=0 WHERE document_id=?').run(documentId)
+  expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)
+  expect((await review({ metric: '13457-7' })).status).toBe(409)
+  db.prepare('UPDATE patient_document SET expires_at=? WHERE document_id=?').run(originalExpiry.expires_at, documentId)
+  expect((await runtime.app.request(path + '/archive', { method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ input: { documentId, version: 1 } }) })).status).toBe(200)
+  expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)
+})
+
+it.each(['前降支近段可见斑块', '未见明显斑块', null])('本次挂号文字原件在接诊后单独核实与采信，缺页仅建人工补件任务 · %s', async finding => {
+  const runtime = await boot()
+  const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, password)
+  const material = { institution: '合成医院', title: '冠脉 CTA', date: '2026-08-23', page: 2, finding }
+  runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
+    input.registrationId === registration.registrationId ? material : undefined)
+  const { entryToken } = await issued(await runtime.app.request(issuePath, { method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }) }))
+  const exchange = await runtime.app.request(`${prefix}/exchange`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }) })
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const scope = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT).authenticate(cookie.split('=')[1]!)
+  const headers = { origin, cookie, 'x-patient-page': scope.sessionId, 'idempotency-key': crypto.randomUUID() }
+  const available = await runtime.app.request(prefix + '/documents', { headers })
+  expect(await available.json()).toMatchObject({ materialTitle: material.title, documents: [] })
+  const submit = () => runtime.app.request(prefix + '/documents/material', { method: 'POST', headers })
+  const receipt = documentReceiptSchema.parse(await (await submit()).json())
+  expect(await (await submit()).json()).toEqual(receipt)
+  const path = `/api/his/v1/doctor/cases/${caseId}/external-documents`
+  const list = () => runtime.app.request(path, { headers: { cookie: doctorCookie } })
+  await rejected(await list(), 403)
+  const start = await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ expectedVersions: {
+      [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {} }),
+  })
+  expect(start.status).toBe(200)
+  expect(await (await list()).json()).toMatchObject({ documents: [{ ...receipt, institution: material.institution, accepted: [] }] })
+  const original = await runtime.app.request(`/api/clinical-evidence/cases/${caseId}/originals/${receipt.documentId}/1`, { headers: { cookie: doctorCookie } })
+  expect(await original.json()).toEqual({ ...material, patientId: scope.patientId })
+  const submitReview = (decision: string, key = crypto.randomUUID()) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: { ...commandHeaders(doctorCookie), 'idempotency-key': key },
+    body: JSON.stringify({ input: { ...receipt, patientId: scope.patientId, metric: 'external-report-finding', decision, page: material.page } }),
+  })
+  const facts = async () => {
+    const result = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers: { cookie: doctorCookie } })
+    return clinicalFactLedgerSchema.parse(await result.json()).facts.filter(item => item.provenance.recordId === 'DocumentReference/' + receipt.documentId)
+  }
+  expect((await submitReview('adopt')).status).toBe(409)
+  if (finding === null) {
+    expect((await submitReview('verify')).status).toBe(409)
+    expect((await submitReview('request-supplement')).status).toBe(200)
+    expect(await (await list()).json()).toMatchObject({ documents: [{ ...receipt, supplementOwner: expect.any(String), accepted: [] }] })
+    expect(await facts()).toEqual([])
+    return
+  }
+  expect((await submitReview('verify')).status).toBe(200)
+  expect(await facts()).toEqual([])
+  const key = crypto.randomUUID()
+  const review = await submitReview('adopt', key)
+  expect(review.status).toBe(200)
+  expect(await (await submitReview('adopt', key)).json()).toEqual(await review.json())
+  expect(await facts()).toMatchObject([{ category: 'examination', eligibleForScoringAndRedLine: true,
+    provenance: { reportedFact: { subjectId: caseId }, sourceSystemId: 'clinmesh-external-manual-entry' },
+    value: { rawText: expect.stringContaining(finding) } }])
 })

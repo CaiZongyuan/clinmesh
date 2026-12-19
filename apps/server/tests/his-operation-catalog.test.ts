@@ -53,6 +53,7 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.patient.disease-pack-binding.subject.read',
   'evidence.document.archive',
   'evidence.document.list',
+  'evidence.document.review',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
   'evidence.finding-link.list',
@@ -86,6 +87,7 @@ const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
   'admin.consultation-mode.set',
   'admin.disease-packs.dev-reload',
   'admin.pci-case.prepare',
+  'doctor.consultation.participate',
   'encounter.consultation.ask',
   'encounter.consultation.reply.retry',
   'registration.synthetic-case.list',
@@ -147,10 +149,27 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(350)
+    expect(operations).toHaveLength(353)
+    expect(operations.filter(operation => operation.ownerModule === 'pharmacy')).toHaveLength(27)
+    expect(operations.filter(operation => operation.roles.includes('outpatient-doctor'))).toHaveLength(151)
+    expect(operations.filter(operation => operation.skill === 'clinmesh-doctor')).toHaveLength(133)
+    expect(operations.find(operation => operation.id === 'encounter.medication-conclusion.withdraw-none')).toMatchObject({
+      ownerModule: 'pharmacy',
+      skill: 'clinmesh-doctor',
+      roles: ['outpatient-doctor'],
+      mode: 'command',
+      risk: 'high-risk-write',
+      commandOperation: 'encounter.withdraw-no-medication',
+      requirements: { expectedVersions: true, idempotency: 'required' },
+      http: {
+        method: 'POST',
+        path: '/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication',
+      },
+    })
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/doctor/cases/:caseId/external-documents',
       'POST /api/his/v1/doctor/cases/:caseId/external-documents/archive',
+      'POST /api/his/v1/doctor/cases/:caseId/external-documents/review',
       'POST /api/his/v1/admin/consultation-mode',
       'GET /api/his/v1/doctor/cases/:caseId/previsit',
       'GET /api/his/v1/workspace/events',
@@ -278,7 +297,6 @@ describe('HIS operation route coverage', () => {
       'GET /api/his/v1/doctor/cases/:caseId/history',
       'GET /api/his/v1/doctor/cases/:caseId/history/detail',
       'GET /api/his/v1/doctor/cases/:caseId/examination-services',
-      'POST /api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
       'POST /api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct',
       'GET /api/his/v1/inpatient/pci-data',
       'POST /api/his/v1/inpatient/pci-data/prepare',
@@ -290,10 +308,11 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/inpatient/admissions/:admissionId/pci-selection/save',
       'GET /api/his/v1/inpatient/admissions/:admissionId/guideline-topics',
     ]))
-    expect(excludedHisRoutes).toHaveLength(21)
+    expect(excludedHisRoutes).toHaveLength(22)
     expect(excludedRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/operations',
       'POST /api/his/v1/launch/context-exchange',
+      'POST /api/his/v1/encounters/:encounterId/reports/actions/view',
       'GET /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/offline/knowledge-claims/draft-pipeline',

@@ -41,8 +41,17 @@ export function previsitRoutes(identity: IdentityPort, channel: PatientChannelPo
     rejectScopeOverrides(body)
     const input = intakeInputSchema.safeParse(body)
     if (!input.success) return invalidInputResponse(context)
-    return context.json(channel.withPrevisitAnswer(getCookie(context, 'cm_patient') ?? '', context.req.header('x-patient-page') ?? '',
-      (raw, recorder, session) => intake.write(raw, recorder, session, input.data)))
+    const cookie = getCookie(context, 'cm_patient') ?? ''
+    const page = context.req.header('x-patient-page') ?? ''
+    const session = channel.authenticate(cookie)
+    if (session.scopeKind !== 'previsit' || page !== session.sessionId) {
+      throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+    }
+    // Do not hold a clinical write lock during inference. Revalidate session,
+    // registration and revision in the original synchronous write transaction.
+    const suggestion = await intake.suggest(session, input.data)
+    return context.json(channel.withPrevisitAnswer(cookie, page,
+      (raw, recorder, current) => intake.write(raw, recorder, current, input.data, suggestion)))
   })
   return router
 }

@@ -9,6 +9,7 @@ interface BilingualLabel {
 }
 
 const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
+  ask_patient: { zh: '向患者提问', en: 'Ask the patient' },
   clinical_changeset_propose: { zh: '在中栏起草临床建议', en: 'Draft clinical suggestions' },
   clinical_changeset_read: { zh: '核对待签批内容', en: 'Review pending changes' },
   agent_action_propose: { zh: '提出操作建议', en: 'Propose an action' },
@@ -58,6 +59,11 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   show_widget: {
     zh: '生成对话内交互视图',
     en: 'Render inline interactive widget',
+    phase: 'visualizing',
+  },
+  show_openui_widget: {
+    zh: '生成智能视图',
+    en: 'Render Intelligence UI view',
     phase: 'visualizing',
   },
   create_artifact: {
@@ -119,6 +125,7 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
 const PRESENTATION_TOOL_NAMES = new Set([
   'load_ui_guidelines',
   'show_widget',
+  'show_openui_widget',
   'create_artifact',
   'read_artifact',
   'update_artifact',
@@ -194,17 +201,23 @@ export function summarizeToolArguments(
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
     const obj = parsed as Record<string, unknown>
 
-    if (toolName === 'show_widget' || toolName === 'create_artifact' || toolName === 'update_artifact') {
+    if (toolName === 'show_widget' || toolName === 'show_openui_widget' || toolName === 'create_artifact' || toolName === 'update_artifact') {
       const title = typeof obj.title === 'string' && obj.title.trim().length > 0 ? obj.title.trim() : null
-      const kind = typeof obj.kind === 'string' ? obj.kind : null
+      const kind = toolName === 'show_openui_widget'
+        ? (zh ? '智能视图' : 'Intelligence UI')
+        : typeof obj.kind === 'string'
+          ? obj.kind
+          : null
       const bodyStr = typeof obj.html === 'string'
         ? obj.html
-        : typeof obj.content === 'string'
-          ? obj.content
-          : null
+        : typeof obj.program === 'string'
+          ? obj.program
+          : typeof obj.content === 'string'
+            ? obj.content
+            : null
       const parts: string[] = []
       if (title) parts.push(title)
-      if (kind) parts.push(kind.toUpperCase())
+      if (kind) parts.push(toolName === 'show_openui_widget' ? kind : kind.toUpperCase())
       if (bodyStr !== null) {
         parts.push(formatByteSize(new TextEncoder().encode(bodyStr).byteLength))
       }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import '../../shell/workspace-catalogs.ts'
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
-import type { SessionContext, PathologyRequest, ImagingRequest, ImagingServiceSnapshot } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, type SessionContext, type PathologyRequest, type ImagingRequest, type ImagingServiceSnapshot } from '@clinmesh/contracts/his'
+import { InvestigationOverview } from './investigation-overview.tsx'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -338,7 +339,7 @@ describe('doctor imaging page', () => {
     const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
     expect(await pending.findByText('胸部 CT 平扫')).toBeTruthy()
     expect(pending.getByText('助手建议胸部 CT 排查肺结节')).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-img-1', draftId: 'draft-img-1' }])
   })
 
@@ -391,7 +392,7 @@ describe('doctor imaging page', () => {
     expect(screen.getByText(/第 1 版/)).toBeTruthy()
     expect(screen.queryByText('胸片报告结论。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加放射检查' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: /胸片.*待阅/ }))
+    await user.click(screen.getByRole('button', { name: /胸片.*待查看/ }))
     expect(screen.getByText('胸片报告结论。')).toBeTruthy()
     expect(screen.queryByText(report.impression)).toBeNull()
   })
@@ -723,22 +724,22 @@ describe('doctor imaging page', () => {
       return new Response('{}', { status: 404 })
     })
     const user = userEvent.setup()
-    renderPage(<Page actionContext={actionContext} onChanged={() => undefined} state={{ draftVersion: 4, requests }} />)
+    renderPage(<><Page actionContext={actionContext} onChanged={() => undefined} state={{ draftVersion: 4, requests }} /><InvestigationOverview context={actionContext} detail={doctorCaseDetailSchema.parse(actionCase('imaging', requests))} locale="zh-CN" onRead={() => undefined} readOnly={false} /></>)
     const reported = (await within(screen.getByRole('region', { name: '放射申请详情' })).findByText('胸部 CT 平扫')).closest('li')!
     await user.click(within(reported).getByRole('button', { name: '打开影像' }))
     expect(await within(reported).findByText(/影像暂不可用/)).toBeTruthy()
-    expect(within(reported).getByRole('button', { name: '确认已阅' })).toHaveProperty('disabled', true)
+    expect(within(reported).queryByRole('button', { name: '确认已阅' })).toBeNull()
     expect(within(reported).getByText('右肺见一实性肿块（Im 85），长径约 31 mm，未见钙化。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: /胸片.*未出结果/ }))
     const failed = within(screen.getByRole('region', { name: '放射申请详情' })).getByText('胸片').closest('li')!
     expect(within(failed).getByText(/没有取得结果/)).toBeTruthy()
     expect(within(failed).queryByText(/IMAGING_RESULT_UNAVAILABLE/)).toBeNull()
-    expect(screen.getByRole('button', { name: '取消：胸片' })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: '取消申请：胸片' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '重试：胸片' }))
-    const preview = within(screen.getByRole('dialog', { name: '集中重试申请核对' }))
+    const preview = within(screen.getByRole('dialog', { name: '重试申请核对' }))
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
     await user.click(preview.getByRole('button', { name: '确认重试申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请结果' }).textContent).toContain('办理成功'))
     expect(calls.filter(call => call.method === 'POST')).toEqual([{ body: { expectedVersions: { 'Task/task-1': '5' }, input: { expectedRequestVersion: 4 } },
       method: 'POST', path: '/api/his/v1/imaging-requests/request-2/actions/retry' }])
   })})

@@ -10,10 +10,15 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { CDS_PORT } from '../cds/ports.ts'
-import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
+import {
+  CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
+  CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  CLINICAL_REPORTED_FACTS_PORT,
+} from '../clinical-evidence/ports.ts'
 import {
   DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
   DIAGNOSTICS_PORT,
+  DIAGNOSTICS_REPORT_VIEWED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsPort,
 } from '../diagnostics/ports.ts'
@@ -72,7 +77,9 @@ const CLINICAL_PROPOSAL_MODULE_METADATA = {
   ],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT],
   subscribesHooks: [
+    DIAGNOSTICS_REPORT_VIEWED_HOOK,
     CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+    CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
     DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -91,6 +98,7 @@ export function createClinicalProposalModule(
       const { businessClock, commands, database, workspaces, fhir: rootFhir } = context.unitOfWork
       const fhir = rootFhir.forModule('clinical-proposal')
       const service = new ClinicalProposalService({
+        demoProfile: context.demoProfile,
         accessJudgment,
         businessClock,
         commands,
@@ -116,6 +124,7 @@ export function createClinicalProposalModule(
       context.mountRoutes('/', createClinicalProposalRouter({
         identity,
         clinicalProposal: service,
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
       }))
 
       let linkedOutpatient: OutpatientPort | undefined
@@ -138,7 +147,6 @@ export function createClinicalProposalModule(
           const careTeam = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
           const cds = linkContext.ports.tryResolve(CDS_PORT)
           const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)
-          if (outpatient?.previsitItems) unregisterHooks.push(service.registerPersonalItemSource(outpatient.previsitItems))
           const outpatientExecutor = linkContext.ports.tryResolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
           const outpatientScopeLookup = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           const inpatient = linkContext.ports.tryResolve(INPATIENT_PORT)
@@ -258,10 +266,27 @@ export function createClinicalProposalModule(
                     service.onExternalReportIngested(payload)
                   },
                 }),
+                inTransactionHooks.register(CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: (payload) => {
+                    service.onExternalDocumentChanged(payload)
+                  },
+                }),
               )
             }
             if (linkContext.isModuleEnabled('diagnostics')) {
               unregisterHooks.push(
+                inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: ({ context, caseId, recordAudit }) => {
+                    if (context.roleCode !== 'outpatient-doctor') return
+                    const actor = identity.tryResolveSystemActor({
+                      ...context, actorId: 'actor-system-background',
+                      operation: 'clinical-changeset.summarize-reports', resource: 'clinical-note',
+                    })
+                    if (actor) service.summarizeReviewedReports(context, caseId, actor, recordAudit)
+                  },
+                }),
                 inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
                   subscriberModuleId: 'clinical-proposal',
                   handler: (payload) => {

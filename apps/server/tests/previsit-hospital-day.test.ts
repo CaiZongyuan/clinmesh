@@ -39,7 +39,7 @@ async function setup(worldMode: 'sandbox' | 'live', { onTestFinished }: TestCont
     ...options, now: () => new Date(instant),
     assembly: { capabilityScope: 'specialist-lite', worldMode: 'live',
       enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'outpatient'] },
-  }) : await createClinMeshRuntime({ ...options, demoPassword: password })
+  }) : await createClinMeshRuntime({ ...options, businessNow: () => new Date('2026-08-24T01:00:00Z'), demoPassword: password })
   onTestFinished(() => runtime.close())
   if (live) {
     runtime.fhir.forModule('identity').create(live, {

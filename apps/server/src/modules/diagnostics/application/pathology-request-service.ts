@@ -2,7 +2,6 @@ import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/co
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import {
-  acknowledgePathologyReportResponseSchema,
   casePathologyServiceCatalogSchema,
   correctPathologyReportResponseSchema,
   issuePathologyRequestResponseSchema,
@@ -772,8 +771,10 @@ export class PathologyRequestService {
           'The formal pathology request is not in progress',
         )
       }
-      const now = this.#host.virtualTime(input.context)
       const service = pathologyServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, service.name, 4320,
+      ) ?? this.#host.virtualTime(input.context)
       const sourceProcedure = pathologySourceProcedureSchema.parse(JSON.parse(request.source_procedure_json))
       // 标本是患者带来的既往手术切片：采集时间取所选来源手术的时间，接收时间是本院收片时间。
       // 来源手术没有本院 Procedure，不写 collection.procedure；R5 的容器须引用 Device，玻片数量写在说明中。
@@ -945,6 +946,7 @@ export class PathologyRequestService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
   }) {
@@ -970,76 +972,11 @@ export class PathologyRequestService {
           }
         },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#host.virtualTime(input.context),
       },
     )
-  }
-
-  acknowledge(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-    /** 本次会诊的切片当前是否可读；只约束新的确认，已有确认按原回执返回。 */
-    studyAvailable: boolean
-  }) {
-    return this.#commands.execute({
-      authorize: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
-        if (request !== undefined) {
-          this.#requests.assertCanAcknowledge(
-            pathologyRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        }
-      },
-      beforeReplay: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#requiredRequest(input.context, input.requestId)
-        this.#requests.assertCanReplayAcknowledgement(
-          pathologyRequestPolicy,
-          input.context,
-          request,
-          input.diagnosticReportId,
-        )
-      },
-      context: input.context,
-      dataSchema: acknowledgePathologyReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
-      },
-      operation: 'pathology-report.acknowledge',
-    }, (transaction) => {
-      const acknowledgement = this.applyAcknowledgement(transaction, input)
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */

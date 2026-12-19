@@ -53,6 +53,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await page.getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosis = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosis.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
+  await diagnosis.getByText('已确认', { exact: true }).click()
   await diagnosis.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosis.getByRole('button', { name: '完成选择', exact: true }).click()
   await signChangesetInWorkspace(page, { expectedGroups: 1 })
@@ -102,8 +103,8 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
   await openWorkspaceTab(page, '诊断')
   await expect(signBar).toBeVisible()
-  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
-  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
   await expect(summaryDialog).toBeVisible()
   const medicationFact = (medication: (typeof medications)[number], doseText: string) =>
     `${medication.nameZh} · ${doseText} · 频次 ${medication.defaultFrequencyCode} · 途径 ${medication.defaultRouteCode} · 数量 ${medication.defaultQuantity} · 疗程 ${medication.defaultCourseDays} 天`
@@ -114,10 +115,11 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   }).last()
   await expect(blockedRow.getByRole('listitem')).toHaveCount(1)
   await expect(summaryDialog.getByText('拦截', { exact: true })).toBeVisible()
-  await expect(summaryDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+  await expect(summaryDialog.getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
   await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
   await expect(summaryDialog).toHaveCount(0)
   await openWorkspaceTab(page, '处方')
+  await expect(pending.getByText('1 味药不能开具', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const before = await readCase()
@@ -149,16 +151,12 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     await route.abort('failed')
   }, { times: 1 })
   await expect(signBar).toBeVisible()
-  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
-  const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
-  await expect(inlineConfirm.or(summaryDialog)).toBeVisible()
-  const confirmation = await summaryDialog.isVisible() ? summaryDialog : signBar
-  await expect(confirmation).toContainText(medicationFact(medications[0]!, revisedDose))
-  await expect(confirmation).not.toContainText(medicationFact(medications[0]!, changedDose))
-  await expect(confirmation).toContainText(medicationFact(medications[1]!, medications[1]!.defaultDoseText))
-  const confirm = await summaryDialog.isVisible()
-    ? summaryDialog.getByRole('button', { name: '确认签批', exact: true })
-    : inlineConfirm
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+  await expect(summaryDialog).toBeVisible()
+  await expect(summaryDialog).toContainText(medicationFact(medications[0]!, revisedDose))
+  await expect(summaryDialog).not.toContainText(medicationFact(medications[0]!, changedDose))
+  await expect(summaryDialog).toContainText(medicationFact(medications[1]!, medications[1]!.defaultDoseText))
+  const confirm = summaryDialog.getByRole('button', { name: '签发处方（2 种药）', exact: true })
   const [failedConfirmation] = await Promise.all([
     page.waitForEvent('requestfailed', {
       predicate: request => request.method() === 'POST'

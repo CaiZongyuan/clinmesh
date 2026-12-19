@@ -8,10 +8,11 @@ import {
   type PrescriptionGroupItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
-import type {
-  ClinicalCatalog,
-  DoctorCaseDetail,
-  PrescriptionDraftItem,
+import {
+  prescriptionDiagnosisNotAllowedDetailsSchema,
+  type ClinicalCatalog,
+  type DoctorCaseDetail,
+  type PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
@@ -90,6 +91,7 @@ import {
   type MedicationComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
@@ -108,6 +110,11 @@ function ErrorAlert({ message, title }: { message: string; title: string }): Rea
 }
 
 export interface PrescriptionPageActions {
+  withdrawNoMedication?: {
+    error: Error | null
+    onSubmit: (conclusionId: string) => void
+    pending: boolean
+  }
   confirmNoMedication: {
     error: Error | null
     onSubmit: () => void
@@ -200,6 +207,8 @@ function PrescriptionPageContent({
   recommendationScope?: string
   referenceSearch: ReferenceCatalogSearches['medications']
 }): React.JSX.Element {
+  const primary = detail.diagnosis?.confirmation?.entries.find(entry => entry.role === 'primary')
+  const needsConfirmation = primary !== undefined && primary.verificationStatus !== 'refuted' && primary.verificationStatus !== 'confirmed'
   const zh = locale === 'zh-CN'
   const dismissDraftItem = useDoctorDraftItemEdit()
   const changesetContext = useOutpatientChangeset()
@@ -212,6 +221,7 @@ function PrescriptionPageContent({
     && (detail.clinicalDocument?.signed.length ?? 0) > 0
     && onReviseRecord !== undefined
 
+  const withdrawNone = actions.withdrawNoMedication
   const state = detail.medicationConclusion
   const prescription = state?.prescription
   const noMedicationConclusion = state?.noMedication
@@ -239,10 +249,11 @@ function PrescriptionPageContent({
   const rxUnadoptedCount = countSafeUnadoptedDraftsInGroup(rxGroup)
   const noMedUnadoptedCount = countSafeUnadoptedDraftsInGroup(noMedGroup)
 
+  const decisionDrafts = safeNoMedDrafts.filter(draft => draft.fieldPath === 'medicationConclusion.decision' && draft.value === 'no-medication')
   const [modeOverride, setModeOverride] = useState<'prescription' | 'no-medication' | null>(null)
   const mode: 'prescription' | 'no-medication' = noMedicationConclusion !== undefined
     ? 'no-medication'
-    : noMedGroup !== undefined
+    : noMedGroup?.payload.decision === 'no-medication' || typeof noMedGroup?.payload.reason === 'string' || (decisionDrafts.length === 0 && safeNoMedDrafts.length > 0)
       ? 'no-medication'
       : rxGroup !== undefined
         ? 'prescription'
@@ -259,6 +270,7 @@ function PrescriptionPageContent({
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
   const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
+  const [deleteDraftOpen, setDeleteDraftOpen] = useState(false)
   const recordListRef = useRef<HTMLElement>(null)
 
   const referenceProductCache = useRef<Map<string, ReferenceMedicationCatalogItem>>(new Map())
@@ -486,11 +498,17 @@ function PrescriptionPageContent({
     return saved
   }
 
+  const removingLast = useRef(false)
   const removeMedicationRow = (rowId: string) => {
     if (!canEditDraft || mutationPending) return
     const remaining = adoptedItems.filter(item => item.rowId !== rowId)
     if (remaining.length === 0 && rxUnadoptedCount === 0) {
-      void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }])
+      if (removingLast.current || !rxGroup) return
+      removingLast.current = true
+      void runEdits(
+        [{ groupKind: 'prescription-sheet', groupId: rxGroup.groupId, action: 'discard-group' }],
+        { expectedRev: controller?.changeset?.rev ?? 0 },
+      ).finally(() => { removingLast.current = false })
       return
     }
     void runEdits([
@@ -678,30 +696,25 @@ function PrescriptionPageContent({
   }
 
   const conclusionModeControl = readOnly || noMedicationConclusion !== undefined || hasActivePrescription ? null : (
-    <Field className="min-w-0 flex-wrap items-center justify-between gap-2" orientation="horizontal">
-      <FieldLabel className="shrink-0 text-xs text-muted-foreground" id="medication-conclusion-mode-label">
-        {messages.medicationConclusionMode}
-      </FieldLabel>
-      <ToggleGroup
-        aria-labelledby="medication-conclusion-mode-label"
-        className="max-w-full flex-wrap"
-        data-view-switch=""
-        disabled={mutationPending}
-        onValueChange={(value) => {
-          const selectedMode = value[0]
-          if (selectedMode === 'prescription' || selectedMode === 'no-medication') {
-            void switchMode(selectedMode)
-          }
-        }}
-        size="sm"
-        spacing={1}
-        value={[mode]}
-        variant="outline"
-      >
-        <ToggleGroupItem value="prescription">{messages.prescriptionMode}</ToggleGroupItem>
-        <ToggleGroupItem value="no-medication">{messages.noMedicationMode}</ToggleGroupItem>
-      </ToggleGroup>
-    </Field>
+    <ToggleGroup
+      aria-labelledby="medication-conclusion-heading"
+      className="max-w-full flex-wrap"
+      data-view-switch=""
+      disabled={mutationPending}
+      onValueChange={(value) => {
+        const selectedMode = value[0]
+        if (selectedMode === 'prescription' || selectedMode === 'no-medication') {
+          void switchMode(selectedMode)
+        }
+      }}
+      size="sm"
+      spacing={1}
+      value={[mode]}
+      variant="outline"
+    >
+      <ToggleGroupItem value="prescription">{messages.prescriptionMode}</ToggleGroupItem>
+      <ToggleGroupItem value="no-medication">{messages.noMedicationMode}</ToggleGroupItem>
+    </ToggleGroup>
   )
 
   const serverNoMedReason = typeof noMedGroup?.payload.reason === 'string' ? noMedGroup.payload.reason : undefined
@@ -796,149 +809,218 @@ function PrescriptionPageContent({
           if (reason && noMedEditRef.current === reason) void flushNoMedReason(reason.value, reason.adoptedFromDraftId, true, reviewReason ? true : reason.confirmStale)
         }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
       </div> : null}
-      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
     </section>
   )
 
-  const draftEntrySection = (
+  const draftEntrySection = !canEditDraft ? null : (
     <section aria-label={zh ? '填写处方' : 'Enter prescription'} className="flex min-w-0 flex-col gap-3">
-      {hasActivePrescription ? (
-        <p className="text-xs text-muted-foreground">
-          {zh
-            ? '本次就诊已有有效处方；如需调整，请先按处方状态撤回。'
-            : 'This encounter has an active prescription. Withdraw it before adjusting.'}
-        </p>
-      ) : null}
-      {canEditDraft ? (
-        <>
-          <OrderSetSelectorBar
-            disabled={!canEditDraft || mutationPending}
-            itemKinds={['medication']}
-            locale={locale}
-            onApply={handleApplyOrderSet}
-            target={{ caseId: detail.caseId, scope: 'outpatient' }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                data-agent-catalog-trigger="medication"
-                disabled={mutationPending || adoptedItems.length >= 8}
-                onClick={() => {
-                  setComposerEditRowId(undefined)
-                  setComposerOpen(true)
-                }}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                <PlusIcon data-icon="inline-start" />
-                {zh ? '添加药品' : 'Add medication'}
-              </Button>
-              {adoptedItems.length > 0 ? (
-                <Button data-agent-responsibility=""
-                  disabled={mutationPending}
-                  onClick={() => { void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }]) }}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Trash2Icon aria-hidden="true" data-icon="inline-start" />
-                  {zh ? '清空待签批处方' : 'Clear pending prescription'}
-                </Button>
-              ) : null}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {zh ? `最多 8 条 · 待签批 ${adoptedItems.length} 条` : `Up to 8 · ${adoptedItems.length} pending`}
-            </p>
-          </div>
-          <DoctorDraftEditorScope
-            id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId}
-            open={composerOpen}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h4 className="text-sm font-medium">{zh ? `处方草稿 ${adoptedItems.length} 味` : `Prescription draft · ${adoptedItems.length}`}</h4>
+        <span className="flex-1" />
+        <Button
+          data-agent-catalog-trigger="medication"
+          disabled={mutationPending || adoptedItems.length >= 8}
+          onClick={() => {
+            setComposerEditRowId(undefined)
+            setComposerOpen(true)
+          }}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <PlusIcon data-icon="inline-start" />
+          {zh ? '添加药品' : 'Add medication'}
+        </Button>
+        <OrderSetSelectorBar
+          className="order-last basis-full"
+          collapsible
+          disabled={!canEditDraft || mutationPending}
+          itemKinds={['medication']}
+          locale={locale}
+          onApply={handleApplyOrderSet}
+          target={{ caseId: detail.caseId, scope: 'outpatient' }}
+        />
+        {adoptedItems.length > 0 ? (
+          <Button data-agent-responsibility=""
+            disabled={mutationPending}
+            onClick={() => setDeleteDraftOpen(true)}
+            size="sm"
+            type="button"
+            variant="ghost"
           >
-            {commit => (
-              <MedicationComposerDialog
-                atCapacity={adoptedItems.length >= 8}
-                disabled={mutationPending}
-                draftItems={draftLinesForComposer}
-                errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
-                excludedIds={composerExcludedIds}
-                localCatalog={composerLocalCatalog}
-                locale={locale}
-                lockedSource={composerLockedSource}
-                onConfirm={async (selection, fields) => {
-                  const id = selection.kind === 'reference' ? selection.product.id : selection.medication.id
-                  const previous = composerEditRowId === undefined
-                    ? undefined
-                    : adoptedItems.find(item => item.rowId === composerEditRowId)
-                  const accepted = await upsertMedication(selection, fields, composerEditRowId)
-                  if (!accepted) return false
-                  commit()
-                  if (previous?.catalogItemId !== id) dismissDraftItem(id)
-                  return true
-                }}
-                onOpenChange={(open) => {
-                  if (!open) commit()
-                  setComposerOpen(open)
-                }}
-                open={composerOpen}
-                pendingItems={openInsert => (
-                  <section aria-label={zh ? '处方待签批清单' : 'Pending prescription'} className="flex flex-col gap-2 border-b p-4">
-                    <p className="text-sm font-medium">
-                      {zh ? `待签批 ${adoptedItems.length} 项` : `${adoptedItems.length} pending`}
-                    </p>
-                    {adoptedItems.map((item) => {
-                      const { label, summary, refProd } = formatMedicationRowSummary(item)
-                      return (
-                        <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={item.rowId}>
-                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <Button data-agent-responsibility=""
-                              aria-label={`${zh ? '编辑待签批药品' : 'Edit pending medicine'} ${label}`}
-                              className="h-auto min-w-0 justify-start whitespace-normal text-left"
-                              disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
-                              onClick={() => setComposerEditRowId(item.rowId)}
-                              type="button"
-                              variant="ghost"
-                            >
-                              {label}
-                            </Button>
-                            <p className="break-words px-2.5 text-xs text-muted-foreground">{summary}</p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <MedicationInsertTriggerButton
-                              locale={locale}
-                              onOpen={() => openInsert(insertTargetFor(item.catalogItemId, refProd))}
-                            />
-                            <Button data-agent-responsibility=""
-                              aria-label={`${zh ? '移除待签批药品' : 'Remove pending medicine'} ${label}`}
-                              disabled={mutationPending}
-                              onClick={() => {
-                                removeMedicationRow(item.rowId)
-                                if (composerEditRowId === item.rowId) setComposerEditRowId(undefined)
-                              }}
-                              type="button"
-                              variant="ghost"
-                            >
-                              {zh ? '移除' : 'Remove'}
-                            </Button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </section>
-                )}
-                search={referenceSearch}
-                target={composerTarget}
-              />
+            <Trash2Icon aria-hidden="true" data-icon="inline-start" />
+            {messages.deletePrescriptionDraft}
+          </Button>
+        ) : null}
+      </div>
+      <DoctorDraftEditorScope
+        id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId}
+        open={composerOpen}
+      >
+        {commit => (
+          <MedicationComposerDialog
+            atCapacity={adoptedItems.length >= 8}
+            disabled={mutationPending}
+            draftItems={draftLinesForComposer}
+            errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
+            excludedIds={composerExcludedIds}
+            localCatalog={composerLocalCatalog}
+            locale={locale}
+            lockedSource={composerLockedSource}
+            onConfirm={async (selection, fields) => {
+              const id = selection.kind === 'reference' ? selection.product.id : selection.medication.id
+              const previous = composerEditRowId === undefined
+                ? undefined
+                : adoptedItems.find(item => item.rowId === composerEditRowId)
+              const accepted = await upsertMedication(selection, fields, composerEditRowId)
+              if (!accepted) return false
+              commit()
+              if (previous?.catalogItemId !== id) dismissDraftItem(id)
+              return true
+            }}
+            onOpenChange={(open) => {
+              if (!open) commit()
+              setComposerOpen(open)
+            }}
+            open={composerOpen}
+            pendingItems={openInsert => (
+              <section aria-label={zh ? '处方待签批清单' : 'Pending prescription'} className="flex flex-col gap-2 border-b p-4">
+                <p className="text-sm font-medium">
+                  {zh ? `待签批 ${adoptedItems.length} 项` : `${adoptedItems.length} pending`}
+                </p>
+                {adoptedItems.length > 0 ? (
+                  <Button data-agent-responsibility="" disabled={mutationPending} onClick={() => setDeleteDraftOpen(true)} size="sm" type="button" variant="ghost">
+                    {messages.deletePrescriptionDraft}
+                  </Button>
+                ) : null}
+                {adoptedItems.map((item) => {
+                  const { label, summary, refProd } = formatMedicationRowSummary(item)
+                  return (
+                    <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={item.rowId}>
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <Button data-agent-responsibility=""
+                          aria-label={`${zh ? '编辑待签批药品' : 'Edit pending medicine'} ${label}`}
+                          className="h-auto min-w-0 justify-start whitespace-normal text-left"
+                          disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
+                          onClick={() => setComposerEditRowId(item.rowId)}
+                          type="button"
+                          variant="ghost"
+                        >
+                          {label}
+                        </Button>
+                        <p className="break-words px-2.5 text-xs text-muted-foreground">{summary}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <MedicationInsertTriggerButton
+                          locale={locale}
+                          onOpen={() => openInsert(insertTargetFor(item.catalogItemId, refProd))}
+                        />
+                        <Button data-agent-responsibility=""
+                          aria-label={`${zh ? '移除待签批药品' : 'Remove pending medicine'} ${label}`}
+                          disabled={mutationPending}
+                          onClick={() => {
+                            removeMedicationRow(item.rowId)
+                            if (composerEditRowId === item.rowId) setComposerEditRowId(undefined)
+                          }}
+                          type="button"
+                          variant="ghost"
+                        >
+                          {zh ? '移除' : 'Remove'}
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </section>
             )}
-          </DoctorDraftEditorScope>
-        </>
-      ) : null}
+            search={referenceSearch}
+            target={composerTarget}
+          />
+        )}
+      </DoctorDraftEditorScope>
     </section>
   )
 
-  const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined ? null : (
+  const confirmedDiagnosisSummary = (detail.diagnosis?.confirmation?.entries ?? [])
+    .filter(entry => entry.verificationStatus === undefined || entry.verificationStatus === 'confirmed')
+    .map(entry => `${entry.display} ${entry.code}`)
+    .join('、')
+  const diagnosisNotAllowedText = confirmedDiagnosisSummary.length > 0
+    ? (zh ? `诊断「${confirmedDiagnosisSummary}」不在这味药的适应证内` : `The diagnosis "${confirmedDiagnosisSummary}" is outside this medication's indications`)
+    : undefined
+  const signError = controller?.signMutation.error ?? null
+  const signErrorVariables = controller?.signMutation.variables
+  const currentChangesetRev = controller?.changeset?.rev
+  const currentRxGroupId = rxGroup?.groupId
+  const directDisallowedCatalogIds = useMemo(() => {
+    const ids = new Set<string>()
+    const collect = (error: unknown) => {
+      if (!(error instanceof ApiClientError)) return
+      if (error.reason !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && error.code !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED') return
+      const parsed = prescriptionDiagnosisNotAllowedDetailsSchema.safeParse(error.details)
+      if (parsed.success) {
+        for (const id of parsed.data.medicationCatalogItemIds) ids.add(id)
+      }
+    }
+    collect(editError)
+    if (
+      currentRxGroupId !== undefined
+      && currentChangesetRev !== undefined
+      && signErrorVariables?.expectedRev === currentChangesetRev
+      && signErrorVariables.selectedGroupIds.includes(currentRxGroupId)
+    ) {
+      collect(signError)
+    }
+    return ids
+  }, [currentChangesetRev, currentRxGroupId, editError, signError, signErrorVariables])
+  const formatPrescriptionIssues = (item: PrescriptionGroupItem, rawIssues: ReturnType<typeof extractRowIssues>) => {
+    const mapped = rawIssues.map(issue => (
+      issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && diagnosisNotAllowedText !== undefined
+        ? { ...issue, message: diagnosisNotAllowedText }
+        : issue
+    ))
+    if (
+      directDisallowedCatalogIds.has(item.catalogItemId)
+      && !mapped.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')
+    ) {
+      mapped.push({
+        severity: 'hard-block',
+        code: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        message: diagnosisNotAllowedText ?? messages.prescriptionIssueReason_diagnosisNotAllowed,
+      })
+    }
+    return mapped
+  }
+  const adoptedRowIssues = adoptedItems.map(item => ({
+    item,
+    issues: formatPrescriptionIssues(item, extractRowIssues({
+      rowId: item.rowId,
+      draft: removeDraftByRowId.get(item.rowId),
+      previewGroup: rxPreviewGroup,
+    })),
+  }))
+  const agentRowIssues = agentAddRxRows.map(({ draft, item }) => ({
+    draft,
+    item,
+    issues: formatPrescriptionIssues(item, extractRowIssues({
+      rowId: item.rowId,
+      draft,
+      previewGroup: rxPreviewGroup,
+    })),
+  }))
+  const rejectedIndicationCount = adoptedRowIssues.filter(entry => entry.issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')).length
+    + agentRowIssues.filter(entry => entry.issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')).length
+
+  const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined
+    || (hasActivePrescription && expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0) ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
       {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
+      {rejectedIndicationCount === 0 ? null : (
+        <Alert variant="destructive">
+          <AlertDescription>{zh ? `${rejectedIndicationCount} 味药不能开具` : `${rejectedIndicationCount} medications cannot be issued`}</AlertDescription>
+        </Alert>
+      )}
       {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
         <SectionDraftToolbar
           disabled={readOnly}
@@ -968,14 +1050,10 @@ function PrescriptionPageContent({
               pending={mutationPending} onDismiss={draftId => rxGroup && controller?.dismissDraft(rxGroup.groupId, draftId)}
             />
           ))}
-          {adoptedItems.map((item) => {
+          {adoptedRowIssues.map(({ item, issues }) => {
             const { label, summary, refProd } = formatMedicationRowSummary(item)
             const removeDraft = removeDraftByRowId.get(item.rowId)
-            const issues = extractRowIssues({
-              rowId: item.rowId,
-              draft: removeDraft,
-              previewGroup: rxPreviewGroup,
-            })
+            const hasIndicationError = issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')
             return (
               <InlineDraftListRow
                 actions={
@@ -995,7 +1073,7 @@ function PrescriptionPageContent({
                           }}
                           size="xs"
                           type="button"
-                          variant="ghost"
+                          variant={hasIndicationError ? 'outline' : 'ghost'}
                         >
                           {zh ? '编辑' : 'Edit'}
                         </Button>
@@ -1036,6 +1114,7 @@ function PrescriptionPageContent({
                     : () => rxGroup && controller?.dismissDraft(rxGroup.groupId, removeDraft.draftId)
                 }
                 pending={mutationPending}
+                rowLabel={label}
                 stale={removeDraft?.stale ?? false}
               >
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
@@ -1048,13 +1127,8 @@ function PrescriptionPageContent({
             )
           })}
 
-          {agentAddRxRows.map(({ draft, item }) => {
+          {agentRowIssues.map(({ draft, item, issues }) => {
             const { label, summary, refProd } = formatMedicationRowSummary(item)
-            const issues = extractRowIssues({
-              rowId: item.rowId,
-              draft,
-              previewGroup: rxPreviewGroup,
-            })
             return (
               <InlineDraftListRow
                 actions={
@@ -1082,6 +1156,7 @@ function PrescriptionPageContent({
                   if (rxGroup) controller?.dismissDraft(rxGroup.groupId, draft.draftId)
                 }}
                 pending={mutationPending}
+                rowLabel={label}
                 stale={draft.stale}
               >
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
@@ -1093,7 +1168,7 @@ function PrescriptionPageContent({
           })}
         </div>
       )}
-      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
     </section>
   )
 
@@ -1110,6 +1185,7 @@ function PrescriptionPageContent({
           }}
         />
       )}
+      {/* 终态收敛为一行：状态徽章为主行，编号、时间与条目说明为辅，撤回动作就近；进度条继续承载发放链路。 */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-status="">
         <Badge className="shrink-0 gap-1" variant={prescription.status === 'returned' ? 'warning' : prescription.status === 'withdrawn' ? 'outline' : 'secondary'}>
           {prescription.status === 'withdrawn'
@@ -1122,7 +1198,7 @@ function PrescriptionPageContent({
           {prescription.authoredByName === undefined ? null : ` · ${zh ? '开方医生' : 'Prescribed by'} ${prescription.authoredByName}`}
           {prescription.status === 'withdrawn'
             ? prescription.withdrawal === undefined ? null : ` · ${formatClinicalDateTime(prescription.withdrawal.withdrawnAt, locale)}`
-            : ` · ${zh ? `${prescription.items.length} 条药品医嘱 · 已开具处方不可直接编辑` : `${prescription.items.length} medication orders · Issued prescriptions are read only`}`}
+            : ` · ${zh ? `${prescription.items.length} 味药` : `${prescription.items.length} medications`}`}
         </p>
         {canNavigateToRecordRevision && prescription.status !== 'withdrawn' ? (
           <Button
@@ -1215,13 +1291,69 @@ function PrescriptionPageContent({
       id={elementId}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <AlertDialog pending={mutationPending} onOpenChange={setDeleteDraftOpen} open={deleteDraftOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{messages.deletePrescriptionDraftTitle}</AlertDialogTitle>
+            <AlertDialogDescription>{zh ? `将删除 ${adoptedItems.length} 味待签批药品。已开具的处方不受影响。` : `Delete ${adoptedItems.length} pending medications. Issued prescriptions remain valid.`}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {adoptedItems.length === 0 ? null : <ul className="flex flex-col gap-1.5 text-sm">
+            {adoptedItems.map(item => {
+              const { label } = formatMedicationRowSummary(item)
+              return (
+                <li className="flex flex-wrap justify-between gap-2" key={item.rowId}>
+                  <span className="font-medium">{label}</span>
+                  <span className="text-muted-foreground">{messages.quantity} {item.quantity}</span>
+                </li>
+              )
+            })}
+          </ul>}
+          <AlertDialogFooter>
+            <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
+            <AlertDialogAction
+              data-agent-responsibility=""
+              disabled={mutationPending}
+              onClick={() => {
+                void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }]).then((ok) => {
+                  if (ok) {
+                    setComposerEditRowId(undefined)
+                    setDeleteDraftOpen(false)
+                  }
+                })
+              }}
+              variant="destructive"
+            >
+              <Trash2Icon data-icon="inline-start" />{messages.confirmDelete}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-sm font-semibold" id="medication-conclusion-heading">
           {messages.medicationConclusion}
         </h3>
+        {conclusionModeControl}
       </div>
+      {noMedGroup && !hasActivePrescription && noMedicationConclusion === undefined ? decisionDrafts.map(draft => (
+        <OutpatientSuggestionRow
+          key={draft.draftId}
+          draft={draft}
+          action={zh ? '采用' : 'Adopt'}
+          locale={locale}
+          issues={draft.precheck.issues}
+          disabled={readOnly}
+          pending={mutationPending}
+          onAdopt={confirmStale => controller?.adoptMutation.mutate({
+            scope: 'entry', groupId: noMedGroup.groupId, draftId: draft.draftId,
+            ...(confirmStale ? { confirmStale: true } : {}),
+          })}
+          onDismiss={() => controller?.dismissDraft(noMedGroup.groupId, draft.draftId)}
+        >
+          {zh ? '建议：' : 'Suggested: '}{messages.noMedicationMode}
+        </OutpatientSuggestionRow>
+      )) : null}
 
-      {editError === null || composerOpen ? null : (
+      {editError === null || composerOpen || (directDisallowedCatalogIds.size > 0 && rejectedIndicationCount > 0) ? null : (
         <ErrorAlert
           message={getWorkspaceErrorMessage(editError, messages)}
           title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
@@ -1231,8 +1363,7 @@ function PrescriptionPageContent({
       <DoctorOrderWorkspace
         details={null}
         entry={readOnly || noMedicationConclusion !== undefined ? null : (
-          <div className="flex min-w-0 flex-col gap-3">
-            {conclusionModeControl}
+          <div className="flex min-w-0 flex-col gap-3 empty:hidden">
             {mode === 'prescription' ? draftEntrySection : noMedicationPanel}
           </div>
         )}
@@ -1241,7 +1372,7 @@ function PrescriptionPageContent({
         records={prescription === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
             {issuedSummary}
-            <section ref={recordListRef} tabIndex={-1} aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3">
+            <section ref={recordListRef} tabIndex={-1} aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3 outline-none">
               {visibleRecords.length === 0 ? null : (
                 <div className="min-w-0 overflow-x-auto">
                   <Table>
@@ -1275,6 +1406,7 @@ function PrescriptionPageContent({
                   </Table>
                 </div>
               )}
+              {readOnly || !hasActivePrescription ? null : <p className="text-xs text-muted-foreground">{zh ? '要改药先撤回处方。' : 'Withdraw the prescription before changing medications.'}</p>}
             </section>
           </div>
         )}
@@ -1286,6 +1418,26 @@ function PrescriptionPageContent({
           <AlertTitle>{messages.noMedicationConfirmed}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</span>
+            {withdrawNone && allowWithdrawal && !readOnly && detail.encounter.status === 'in-progress' && (
+              <AlertDialog pending={withdrawNone.pending}>
+                <AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={withdrawNone.pending} />}>
+                  <RotateCcwIcon data-icon="inline-start" />{messages.timeline_noMedicationWithdrawn}
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{zh ? '确认撤回无需用药' : 'Withdraw no-medication conclusion?'}</AlertDialogTitle>
+                    <AlertDialogDescription>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
+                    <AlertDialogAction data-agent-confirm={messages.timeline_noMedicationWithdrawn}
+                      disabled={withdrawNone.pending} onClick={() => withdrawNone.onSubmit(noMedicationConclusion.id)}>
+                      {messages.confirmWithdrawal}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
             {canNavigateToRecordRevision ? (
               <Button
                 className="h-auto max-w-full whitespace-normal py-1 text-left"
@@ -1301,6 +1453,20 @@ function PrescriptionPageContent({
         </Alert>
       )}
 
+      {withdrawNone?.error && <ErrorAlert title={messages.operationFailed} message={getWorkspaceErrorMessage(withdrawNone.error, messages)} />}
+      {state?.noMedicationHistory?.map(item => item.withdrawal && (
+        <p key={item.id} className="text-sm text-muted-foreground">
+          <span>{zh ? '无需用药 · 已撤回' : 'No medication · Withdrawn'}</span> · {formatClinicalDateTime(item.withdrawal.withdrawnAt, locale)}
+        </p>
+      ))}
+      {state?.prescriptionHistory?.map(item => item.id !== prescription?.id && (
+        <details key={item.id} className="text-sm">
+          <summary className="cursor-pointer">{item.number} · {prescriptionStatusLabel(item.status, messages)} · {formatClinicalDateTime(item.withdrawal?.withdrawnAt ?? item.authoredAt, locale)}</summary>
+          {item.items.map(drug => <p key={drug.medicationRequestId} className="mt-1 text-muted-foreground">
+            {drug.display} · {drug.doseText} · {formatMedicationFrequency(drug.frequencyCode, locale)} · {formatMedicationRoute(drug.routeCode, locale)} · {drug.courseDays} {messages.days} · {messages.quantity} {drug.quantity}
+          </p>)}
+        </details>
+      ))}
       <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )

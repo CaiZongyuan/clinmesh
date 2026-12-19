@@ -141,6 +141,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
   }
 
   #assertCashier(context: ActorContext): void {
+    if (context.actorKind === 'system' && context.actorId === 'system:simulation-cashier' && context.systemScope?.subjectKind === 'outpatient' && context.systemScope.subjectId) return
     if (context.roleCode !== 'cashier') {
       throw new BillingError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action', 403)
     }
@@ -304,6 +305,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       refundChargeIds,
       excludedWithdrawnSourceRefs,
       excludedCancelledChargeItemIds,
+      excludedCaseIds: this.#outpatientContext.listArchivedCaseIds?.(input.context) ?? [],
       page: input.page,
       pageSize: input.pageSize,
     })
@@ -730,9 +732,13 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
         simulatorRule: input.simulatorRule,
         tenders: input.tenders,
       },
-      operation: 'payment.preview',
+      operation: input.context.actorKind === 'system' ? 'simulation.investigation-payment.preview' : 'payment.preview',
       authorize: () => {
         this.#assertCashier(input.context)
+        if (input.context.actorKind === 'system' && (input.context.systemScope?.subjectId !== input.caseId
+          || !input.chargeItemId || input.tenders || !['laboratory', 'examination', 'imaging', 'pathology'].includes(input.category))) {
+          throw new BillingError('ROLE_NOT_ALLOWED', 'Simulation is limited to this encounter’s investigation charge', 403)
+        }
         const binding = this.#outpatientContext.readCaseBinding(input.context, input.caseId)
         if (binding !== undefined) {
           this.#contextPort.assertSubjectAccess?.(
@@ -852,10 +858,13 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
       input: { commitToken: input.commitToken, previewId: input.previewId },
-      operation: 'payment.confirm',
+      operation: input.context.actorKind === 'system' ? 'simulation.investigation-payment.confirm' : 'payment.confirm',
       authorize: () => {
         this.#assertCashier(input.context)
         const caseId = this.#repository.findPaymentPreviewCaseId(input.context, input.previewId)
+        if (input.context.actorKind === 'system' && (!caseId || caseId !== input.context.systemScope?.subjectId)) {
+          throw new BillingError('ROLE_NOT_ALLOWED', 'Mismatched simulation payment', 403)
+        }
         if (caseId !== undefined) {
           this.#contextPort.assertSubjectAccess?.(
             input.context,

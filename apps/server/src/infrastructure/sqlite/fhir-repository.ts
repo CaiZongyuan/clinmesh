@@ -565,6 +565,13 @@ export interface FhirChangeFeedPage {
   readonly latestSequence: number | undefined
 }
 
+const batchRowSchema = z.strictObject({
+  content_json: z.string().nullable(),
+  resource_id: z.string().min(1),
+  resource_type: z.string().min(1),
+  version_id: z.int().positive(),
+})
+
 const searchCursorSchema = z.object({
   epoch: z.string().min(1),
   expiresAt: z.number().int().positive(),
@@ -1330,6 +1337,21 @@ export class FhirRepository {
     return rows.map(row => row.content_json)
   }
 
+  compositionPrecedesFirstReport(context: RepositoryContext, compositionId: string, reportIds: string[]): boolean {
+    if (!reportIds.length) return false
+    // 虚拟时钟可能停在同一刻，报告签发时间也可能早于回传。只在同一历史表内比较首次写入的顺序。
+    const row = this.#database.driver.prepare(`
+      SELECT MIN(c.rowid) < MIN(r.rowid) AS precedes
+      FROM fhir_history AS c JOIN fhir_history AS r
+        ON r.workspace_id = c.workspace_id AND r.epoch = c.epoch
+      WHERE c.workspace_id = ? AND c.epoch = ?
+        AND c.resource_type = 'Composition' AND c.resource_id = ? AND c.version_id = 1
+        AND r.resource_type = 'DiagnosticReport' AND r.version_id = 1
+        AND r.resource_id IN (SELECT value FROM json_each(?))
+    `).get(context.workspaceId, context.epoch, compositionId, JSON.stringify(reportIds))
+    return z.object({ precedes: z.union([z.literal(0), z.literal(1)]) }).parse(row).precedes === 1
+  }
+
   readRawContentJson(
     context: RepositoryContext,
     resourceType: string,
@@ -1626,6 +1648,93 @@ export class FhirRepository {
       }
     }
     return result
+  }
+
+  readMultiTypeBatch(
+    context: RepositoryContext,
+    input: {
+      readonly resources?: ReadonlyArray<{ readonly resourceType: string; readonly ids: readonly string[] }>
+      readonly versionIds?: ReadonlyArray<{ readonly resourceType: string; readonly ids: readonly string[] }>
+    },
+  ): {
+    readonly resources: Map<string, Map<string, FhirResource>>
+    readonly versionIds: Map<string, Map<string, string>>
+  } {
+    const resources = new Map<string, Map<string, FhirResource>>()
+    const versionIds = new Map<string, Map<string, string>>()
+    const fullIdsByType = new Map<string, Set<string>>()
+    const versionIdsByType = new Map<string, Set<string>>()
+    const allIdsByType = new Map<string, Set<string>>()
+
+    for (const entry of input.resources ?? []) {
+      const target = resources.get(entry.resourceType) ?? new Map<string, FhirResource>()
+      resources.set(entry.resourceType, target)
+      const fullSet = fullIdsByType.get(entry.resourceType) ?? new Set<string>()
+      const allSet = allIdsByType.get(entry.resourceType) ?? new Set<string>()
+      for (const id of entry.ids) {
+        fullSet.add(id)
+        allSet.add(id)
+      }
+      if (fullSet.size > 0) fullIdsByType.set(entry.resourceType, fullSet)
+      if (allSet.size > 0) allIdsByType.set(entry.resourceType, allSet)
+    }
+
+    for (const entry of input.versionIds ?? []) {
+      const target = versionIds.get(entry.resourceType) ?? new Map<string, string>()
+      versionIds.set(entry.resourceType, target)
+      const versionSet = versionIdsByType.get(entry.resourceType) ?? new Set<string>()
+      const allSet = allIdsByType.get(entry.resourceType) ?? new Set<string>()
+      for (const id of entry.ids) {
+        versionSet.add(id)
+        allSet.add(id)
+      }
+      if (versionSet.size > 0) versionIdsByType.set(entry.resourceType, versionSet)
+      if (allSet.size > 0) allIdsByType.set(entry.resourceType, allSet)
+    }
+
+    let totalRequestedIds = 0
+    for (const set of allIdsByType.values()) totalRequestedIds += set.size
+    if (totalRequestedIds === 0) return { resources, versionIds }
+
+    if (totalRequestedIds > 500) {
+      for (const [resourceType, ids] of fullIdsByType) {
+        resources.set(resourceType, this.#readBatch(context, resourceType, [...ids], false))
+      }
+      for (const [resourceType, ids] of versionIdsByType) {
+        versionIds.set(resourceType, this.readVersionIdsBatch(context, resourceType, [...ids]))
+      }
+      return { resources, versionIds }
+    }
+
+    const fullTypes = [...fullIdsByType.keys()]
+    const contentExpr = fullTypes.length === 0
+      ? 'NULL AS content_json'
+      : `CASE WHEN resource_type IN (${fullTypes.map(() => '?').join(', ')}) THEN content_json ELSE NULL END AS content_json`
+    const clauses: string[] = []
+    const params: Array<string> = [...fullTypes, context.workspaceId, context.epoch]
+    for (const [resourceType, ids] of allIdsByType) {
+      const idList = [...ids]
+      clauses.push(`(resource_type = ? AND resource_id IN (${idList.map(() => '?').join(', ')}))`)
+      params.push(resourceType, ...idList)
+    }
+    const rows = this.#database.driver.prepare(`
+      SELECT resource_type, resource_id, version_id, ${contentExpr}
+      FROM fhir_resource
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND deleted = 0
+        AND (${clauses.join(' OR ')})
+    `).all(...params)
+    for (const raw of rows) {
+      const row = batchRowSchema.parse(raw)
+      if (fullIdsByType.get(row.resource_type)?.has(row.resource_id) && row.content_json !== null) {
+        resources.get(row.resource_type)?.set(row.resource_id, parseStoredResource(row.content_json))
+      }
+      if (versionIdsByType.get(row.resource_type)?.has(row.resource_id)) {
+        versionIds.get(row.resource_type)?.set(row.resource_id, String(row.version_id))
+      }
+    }
+    return { resources, versionIds }
   }
 
   hasExactSearchValue(
@@ -2212,7 +2321,7 @@ export class FhirRepository {
       const sequences = writeSequences.get(this.#database.driver)
       sequences?.set(committed.resourceType, (sequences.get(committed.resourceType) ?? 0) + 1)
       this.#assertLocalReferences(context, committed)
-      this.#replaceSearchIndexes(context, committed)
+      this.#replaceSearchIndexes(context, committed, versionId)
       if (ownsTransaction) this.#database.driver.exec('COMMIT')
       return committed
     } catch (error) {
@@ -2324,11 +2433,14 @@ export class FhirRepository {
     return entries
   }
 
-  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource): void {
-    this.#database.driver.prepare(`
-      DELETE FROM fhir_sp_string
-      WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
-    `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
+  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource, versionId: number): void {
+    // 首版没有旧索引。更新和删除后重建都会递增版本，仍需清理旧值。
+    if (versionId > 1) {
+      this.#database.driver.prepare(`
+        DELETE FROM fhir_sp_string
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+      `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
+    }
     const entries = this.#collectSearchIndexEntries(resource)
     if (entries.length === 0) return
     const insert = this.#database.driver.prepare(`

@@ -892,6 +892,7 @@ export const syntheticCaseInstanceSchema = z.object({
 }).strict()
 
 export const syntheticCaseRegistrationSummarySchema = z.object({
+  suggestedVisitTypeId: z.string().min(1).max(128).optional(),
   activeBriefRevision: z.number().int().positive(),
   birthDate: localDateSchema,
   caseId: z.string().min(1).max(128),

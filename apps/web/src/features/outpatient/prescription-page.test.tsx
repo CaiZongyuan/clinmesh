@@ -533,7 +533,119 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     ])
   })
 
-  it('移除最后一条待签批药品或清空待签批处方时直接丢弃处方组', async () => {
+  it('适应证不符时只标红服务端点名的药品行，顶部只给出不能开具的味数', () => {
+    const oseltamivir: Medication = { ...medication, allowedCombinationIds: [medication.id], id: 'medication-b', nameEn: 'Synthetic oseltamivir', nameZh: '合成奥司他韦' }
+    const rxGroup = makePrescriptionGroup([
+      { rowId: 'rx-1', catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+      { rowId: 'rx-2', catalogItemId: oseltamivir.id, courseDays: 3, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 },
+    ])
+    const initialChangeset = makeChangesetWithGroups([rxGroup])
+    renderPage(
+      {
+        catalog: [medication, oseltamivir],
+        detail: {
+          ...detail,
+          diagnosis: {
+            draftVersion: 2,
+            confirmation: {
+              id: 'confirmation-1',
+              confirmedAt: '2026-12-10T09:00:00+08:00',
+              provenanceId: 'provenance-1',
+              revisionNumber: 1,
+              entries: [{
+                catalogItemId: 'diagnosis-uri',
+                role: 'primary',
+                code: 'J06.9',
+                conditionId: 'condition-1',
+                conditionVersion: '1',
+                display: '急性上呼吸道感染',
+                system: 'http://hl7.org/fhir/sid/icd-10',
+              }],
+            },
+          },
+        },
+        previewResult: {
+          changesetId: initialChangeset.changesetId,
+          subjectKind: 'outpatient',
+          subjectId: 'case-1',
+          rev: initialChangeset.rev,
+          selectedGroupIds: [rxGroup.groupId],
+          payloadDigest: '0'.repeat(64),
+          expectedVersions: {},
+          checkedAt: NOW,
+          degraded: false,
+          degradedMessage: null,
+          canSign: false,
+          requiresSummaryConfirmation: false,
+          unadoptedAgentDraftCount: 0,
+          groups: [{
+            groupId: rxGroup.groupId,
+            groupKind: 'prescription-sheet',
+            investigationKind: null,
+            orderAction: null,
+            stepNo: 0,
+            executionBinding: 'internal-command',
+            catalogOperationId: 'outpatient-prescription.confirm',
+            commandOperation: 'outpatient-prescription.confirm',
+            payloadSha256: '0'.repeat(64),
+            status: 'blocked',
+            unadoptedAgentDraftCount: 0,
+            issues: [{
+              severity: 'hard-block',
+              code: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+              fieldPath: 'prescription.items[rx-2]',
+              rowId: 'rx-2',
+              message: 'The confirmed diagnosis does not allow medication-b',
+              overridable: false,
+              source: 'executor',
+            }],
+          }],
+        },
+      },
+      { initialChangeset },
+    )
+    const panel = within(screen.getByRole('region', { name: '待签批处方清单' }))
+    const reason = '诊断「急性上呼吸道感染 J06.9」不在这味药的适应证内'
+    const rejectedRow = panel.getByRole('group', { name: '合成奥司他韦' })
+    const allowedRow = panel.getByRole('group', { name: '合成对乙酰氨基酚' })
+    expect(within(rejectedRow).getByText(reason)).toBeTruthy()
+    expect(rejectedRow.className).toContain('border-destructive/40')
+    expect(within(allowedRow).queryByText(reason)).toBeNull()
+    expect(allowedRow.className).not.toContain('border-destructive/40')
+    expect(panel.getByText('1 味药不能开具')).toBeTruthy()
+  })
+
+  it('草稿区一行标题放齐味数与添加、组套、删除入口，点击删除草稿一次确认后丢弃处方组', async () => {
+    const initialChangeset = makeChangesetWithGroups([
+      makePrescriptionGroup([{
+        rowId: 'rx-1',
+        catalogItemId: medication.id,
+        doseText: '500 mg',
+        frequencyCode: 'PRN',
+        routeCode: 'PO',
+        courseDays: 3,
+        quantity: 6,
+      }]),
+    ])
+    const mounted = renderPage({}, { initialChangeset })
+    const user = userEvent.setup()
+    const form = within(screen.getByRole('region', { name: '填写处方' }))
+    const title = form.getByRole('heading', { name: '处方草稿 1 味' })
+    const row = within(title.parentElement as HTMLElement)
+    expect(row.getByRole('button', { name: '添加药品' })).toBeTruthy()
+    expect(row.getByRole('button', { name: '套用组套' })).toBeTruthy()
+    expect(row.getByRole('button', { name: '删除草稿' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '删除草稿' })).toHaveLength(1)
+    await user.click(row.getByRole('button', { name: '删除草稿' }))
+    const dialog = within(await screen.findByRole('alertdialog', { name: '确认删除处方草稿' }))
+    expect(dialog.getByText('合成对乙酰氨基酚')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
+    expect(screen.getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull()
+  })
+
+  it('移除最后一条待签批药品时直接丢弃处方组', async () => {
     const initialChangeset = makeChangesetWithGroups([
       makePrescriptionGroup([{
         rowId: 'rx-1',
@@ -551,7 +663,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     await user.click(pending.getByRole('button', { name: '移除 合成对乙酰氨基酚' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
     expect(mounted.recorder.current?.edits.at(-1)).toEqual([
-      { groupKind: 'prescription-sheet', action: 'discard-group' },
+      { groupKind: 'prescription-sheet', groupId: 'grp-rx-1', action: 'discard-group' },
     ])
     expect(mounted.props.actions.deleteDraft.onSubmit).not.toHaveBeenCalled()
     expect(screen.getByText(/暂无待签批处方药品/)).toBeTruthy()
@@ -636,6 +748,24 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
     expect(screen.getByRole('region', { name: '填写处方' })).toBeTruthy()
     expect(mounted.props.actions.confirmNoMedication.onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each(['采用', '忽略'] as const)('mid-rx 用药结论显示依据，%s后仅采用切换处方模式', async action => {
+    const initialChangeset = makeChangesetWithGroups([makeNoMedicationGroup({}, [{
+      draftId: 'decision', fieldPath: 'medicationConclusion.decision', kind: 'fill', value: 'no-medication',
+      turnId: 'turn-1', proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: NOW,
+      sourceReferences: [], rationale: '合成用药指南第三页', stale: false, staleReason: null, staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: NOW, issues: [] },
+    }])])
+    renderPage({}, { initialChangeset })
+    expect(screen.getByText('建议：无需用药')).toBeTruthy()
+    expect(screen.getByText('依据 合成用药指南第三页')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: '无需用药说明（选填）' })).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: action }))
+    await waitFor(() => expect(screen.queryByText('建议：无需用药')).toBeNull())
+    const reason = screen.queryByRole('textbox', { name: '无需用药说明（选填）' })
+    if (action === '采用') expect(reason).toBeTruthy()
+    else expect(reason).toBeNull()
   })
 
   it('助手起草的药品行与无需用药说明支持原位采纳、逐条丢弃与区块全部采纳/撤销本轮', async () => {
@@ -816,7 +946,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.queryByRole('button', { name: '切换至国家参考目录' })).toBeNull()
   })
 
-  it('支持直接浏览已开具处方完整记录且无表内搜索，并保持只读状态无普通写入口', async () => {
+  it('已开具只保留处方卡片与药品表，不再提供搜索或空的待签批区', async () => {
     const { props } = renderPage({
       detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
     })
@@ -827,6 +957,10 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(list.getByText(/500 mg/)).toBeTruthy()
     expect(list.getByRole('cell', { name: '合成奥司他韦' })).toBeTruthy()
     expect(list.getByText(/75 mg/)).toBeTruthy()
+    expect(list.getByText('要改药先撤回处方。')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '待签批处方清单' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '填写处方' })).toBeNull()
+    expect(screen.queryByText(/本次就诊已有有效处方/)).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
 
     expect(list.getAllByRole('row')).toHaveLength(3)
@@ -842,10 +976,11 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
       readOnly: true,
     })
     expect(within(screen.getByRole('region', { name: '药品列表' })).getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
+    expect(screen.queryByText('要改药先撤回处方。')).toBeNull()
     expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
     expect(screen.queryByRole('textbox', { name: '搜索药品目录' })).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
-    for (const name of ['添加药品', '清空待签批处方', '撤回处方', '确认无需用药']) {
+    for (const name of ['添加药品', '删除草稿', '撤回处方', '确认无需用药']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
   })
@@ -873,16 +1008,17 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 })
 
 describe('处方页签布局、双源目录与安全规则', () => {
-  it('将「用药结论方式」置于左主列顶部并配合待签批清单呈现', () => {
+  it('用药结论切换位于处方页签顶部，先于草稿区与待签批清单呈现', () => {
     renderPage()
+    const mode = screen.getByRole('group', { name: '用药结论' })
+    expect(document.querySelector('[data-doctor-order-workspace]')?.contains(mode)).toBe(false)
     const entry = document.querySelector('[data-order-entry]')
     expect(entry).not.toBeNull()
-    const mode = within(entry as HTMLElement).getByRole('group', { name: '用药结论方式' })
     expect(mode.compareDocumentPosition(screen.getByRole('region', { name: '填写处方' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(mode.compareDocumentPosition(screen.getByRole('region', { name: '待签批处方清单' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(entry as HTMLElement).getByText('最多 8 条 · 待签批 0 条')).toBeTruthy()
+    expect(within(entry as HTMLElement).getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy()
   })
 
   it('目录条目与开具记录行的包装信息降噪并保留工艺悬停全文', async () => {
@@ -945,7 +1081,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(within(statusRow as HTMLElement).getByText('已支付')).toBeTruthy()
     expect(screen.getAllByText('已支付')).toHaveLength(1)
     expect(within(statusRow as HTMLElement).getByText(/处方号 RX-SYNTHETIC-1 ·/)).toBeTruthy()
-    expect(within(statusRow as HTMLElement).getByText(/已开具处方不可直接编辑/)).toBeTruthy()
+    expect(within(statusRow as HTMLElement).getByText(/2 味药/)).toBeTruthy()
     expect(within(statusRow as HTMLElement).getByRole('button', { name: '撤回处方' })).toBeTruthy()
     expect(screen.getByRole('list', { name: '处方进度' })).toBeTruthy()
     unmount()
@@ -977,8 +1113,8 @@ describe('处方页签布局、双源目录与安全规则', () => {
   it('提供英文界面（待签批态、双源跨源禁选与已开具态）', async () => {
     const user = userEvent.setup()
     const first = renderPage({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
-    expect(screen.getByText('Up to 8 · 0 pending')).toBeTruthy()
-    expect(screen.getByRole('group', { name: 'Medication conclusion mode' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Prescription draft · 0' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Medication conclusion' })).toBeTruthy()
     first.unmount()
 
     const second = renderPage(

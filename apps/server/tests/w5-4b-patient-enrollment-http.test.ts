@@ -5,7 +5,7 @@ import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/di
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
-import { bindInProcessDelegatedSessionRequest, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
+import { bindInProcessDelegatedSessionRequest, createBusinessClock, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
@@ -49,6 +49,7 @@ async function open(existingRoot?: string, beforePackReviewCommit?: (taskKey: st
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), 'clinmesh-866-'))
   if (!roots.includes(root)) roots.push(root)
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     ...(packBindingPlanImpact ? { packBindingPlanImpact } : {}),
     databasePath: join(root, 'main.sqlite'), authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-secret-866-at-least-32',
     cursorSecret: 'synthetic-cursor-secret-866-at-least-32', demoPassword: 'Synthetic-Password-Aa1!', migrationMode: 'apply',
@@ -88,8 +89,12 @@ async function startCase(w: Awaited<ReturnType<typeof open>>, chiefComplaint = '
   const patient = createPatientResponseSchema.parse(await w.post(registrar, '/api/his/v1/patients', { birthDate: '1964-06-15', gender: 'male', identifier: `SYN-866-${randomUUID()}`, name: '合成入组患者' })).data.patient
   const session = await w.login(registrar)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: session.cookie } })).json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment).toBeDefined()
+  expect(generalLocation).toBeDefined()
   const registered = registrationResponseSchema.parse(await w.post(registrar, '/api/his/v1/registrations/actions/register', {
-    departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, patientId: patient.id,
+    departmentId: generalDepartment!.id, locationId: generalLocation!.id, patientId: patient.id,
     visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id,
   }, { [`Patient/${patient.id}`]: patient.versionId })).data
   const triaged = triageResponseSchema.parse(await w.post('triage@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
@@ -298,6 +303,7 @@ it('W5-4e 登记号别按目录编码和版本自动采用', async () => {
   const response = await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, { headers: { cookie: world.doctor.cookie } })
   const entry = diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === 'coronary-cad')
   expect(entry).toMatchObject({ bindingSource: 'specialist-visit', activationReason: 'automatic-adoption', manualOverride: null })
+  expect(entry?.outpatientSelection).toEqual({ state: 'adopted', actions: ['disable'], forAdvice: true })
   expect(entry?.manualOverrideNote).toBeUndefined()
 })
 
@@ -338,8 +344,12 @@ it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原�
   world.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
   const registrar = await world.login('registrar@demo.clinmesh.local')
   const catalog = registrationCatalogSchema.parse(await (await world.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrar.cookie } })).json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment).toBeDefined()
+  expect(generalLocation).toBeDefined()
   const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId, departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId, departmentId: generalDepartment!.id, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { [`Patient/${patientId}`]: '1' })).data
   expect(read(caseId)).toEqual(first)
   expect(read(second.caseId).enrollments).toEqual(first.enrollments)
@@ -482,6 +492,23 @@ it('W5-4e 医院入组只接受匹配的就诊，撤销后保留长期决定并�
   expect(declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items).toContainEqual(expect.objectContaining({ binding: expect.objectContaining({ status: 'adopted', review: expect.objectContaining({ reason: 'hospital-revoked' }) }) }))
 })
 
+it('疑似主诊断和已排除次诊断不构成专病正式入组证据', async () => {
+  const world = await open()
+  const { patientId, encounterId, encounterVersion } = await startCase(world, '胸痛')
+  const path = `/api/his/v1/encounters/${encounterId}/diagnosis`
+  const expectedVersions = { [`Encounter/${encounterId}`]: encounterVersion }
+  const draft = await world.runtime.app.request(`${path}/draft`, {
+    method: 'PUT', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, entries: [
+      { catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'unconfirmed' },
+      { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary', verificationStatus: 'refuted' },
+    ] } }),
+  })
+  expect(draft.status, await draft.clone().text()).toBe(200)
+  confirmDiagnosisResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', `${path}/actions/confirm`, { expectedDraftVersion: 1 }, expectedVersions))
+  expect(readPatientPackBindingsResponseSchema.parse(await (await world.read(patientId)).json()).items).toEqual([])
+})
+
 it('W5-4e 门诊诊断草稿不入组，确诊后锁版，更正诊断时旧复查晚到也只标记复查', async () => {
   const gates: ReturnType<typeof barrier>[] = []
   const world = await open(undefined, () => {
@@ -598,8 +625,10 @@ it('旧病例转换失败保留来源，修复后按科室与医生独立锁版�
   runtime.fhir.create(doctor.actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${doctor.actor.organizationId}` } })
   driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-868','合成第二科室','Synthetic')`).run(workspaceId, epoch, departmentId)
   driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalLocation).toBeDefined()
   const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId, departmentId, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId, departmentId, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { [`Patient/${patientId}`]: '1' })).data
   const time = '2026-01-01T00:00:00.000Z'
   const packId = 'coronary-cad'
@@ -609,7 +638,9 @@ it('旧病例转换失败保留来源，修复后按科室与医生独立锁版�
   roots.push(root)
   const legacy = openLegacyDatabase(world.root, root)
   const { databasePath } = legacy
-  const commands = new CommandExecutor(legacy, new FhirRepository(legacy))
+  const commands = new CommandExecutor(legacy, new FhirRepository(legacy), {
+    businessClock: createBusinessClock({ mode: 'wall', now: () => new Date('2026-08-24T01:00:00Z') }),
+  })
   const ids = [caseId, second.caseId]
   for (const subjectId of ids) {
     const actor = subjectId === caseId ? doctor.actor : other
@@ -1164,11 +1195,20 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
         target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
       }
     })()
-    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'])
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql'])
     target.transaction(() => {
+      target.exec(`UPDATE main.scenario_epoch_state AS target SET wall_anchor_ms = source.wall_anchor_ms
+        FROM fixture.scenario_epoch_state AS source
+        WHERE target.workspace_id = source.workspace_id AND target.epoch = source.epoch`)
       const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
       expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)
       expect(target.prepare('INSERT INTO care_plan_revision SELECT * FROM fixture.care_plan_revision').run().changes).toBe(2)
+      // 0177 之前的库没有运行记录和文书来源列，升级后再装入这两份合成快照。
+      target.exec('INSERT INTO ambient_trigger_run SELECT * FROM fixture.ambient_trigger_run')
+      target.exec('INSERT INTO outpatient_advice_run SELECT * FROM fixture.outpatient_advice_run')
+      target.exec('INSERT INTO outpatient_advice_revision SELECT * FROM fixture.outpatient_advice_revision')
+      target.exec('INSERT OR REPLACE INTO signed_clinical_document SELECT * FROM fixture.signed_clinical_document')
+      expect(target.prepare('INSERT INTO previsit_task SELECT * FROM fixture.previsit_task').run().changes).toBe(1)
     })()
     target.exec('DETACH DATABASE fixture')
     expect(target.pragma('foreign_key_check')).toEqual([])
@@ -1453,7 +1493,7 @@ it('真实主体科室停用阻止新确认而保留入组；模型提案／未�
   expect(confirmPatientPackBindingResponseSchema.parse(await accepted.clone().json()).data.binding.evidence[0]).toMatchObject({ basis: body.evidence })
   const admin = await w.login('admin@demo.clinmesh.local')
   const catalog = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
-  const departmentCode = catalog.getEpochBoundPack(admin.actor.workspaceId, admin.actor.epoch)!.organization.departments[0]!.code
+  const departmentCode = catalog.getEpochBoundPack(admin.actor.workspaceId, admin.actor.epoch)!.organization.departments.find(item => item.id === 'department-general-medicine')!.code
   const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/disable', { method: 'POST', headers: { cookie: admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': admin.actor.practitionerRoleId! }, body: JSON.stringify({ scope: { kind: 'department', departmentCode }, expectedRevision: 0 }) })
   expect(response.status).toBe(200)
   expect((await w.confirm(subject.patientId, confirmation(subject.caseId, 1))).status).toBe(404)
@@ -1490,7 +1530,7 @@ it('获授权智能体可查询入组但不能确认或退出，跨工作区患�
   const original = w.doctor.actor
   const scope = { workspaceId: 'other-866', epoch: original.epoch, scenarioRunId: 'run-other-866', scenarioId: 'synthetic', workspaceName: '另一工作区' }
   new WorkspaceRepository(database).install(scope)
-  database.driver.prepare(`INSERT INTO scenario_epoch_state VALUES (?,?,?,?,1,'2026-08-24T00:00:00.000Z',1,'initial')`).run(scope.workspaceId, scope.epoch, scope.scenarioRunId, scope.scenarioId)
+  database.driver.prepare(`INSERT INTO scenario_epoch_state VALUES (?,?,?,?,1,'2026-08-24T00:00:00.000Z',1,'initial',1787533200000)`).run(scope.workspaceId, scope.epoch, scope.scenarioRunId, scope.scenarioId)
   const registrar = await w.login('registrar@demo.clinmesh.local')
   database.driver.prepare("UPDATE workspace_membership SET status='suspended' WHERE workspace_id=? AND actor_id=?").run(original.workspaceId, registrar.actor.actorId)
   database.driver.prepare(`INSERT INTO workspace_membership SELECT 'other-member', ?, user_id, ?, 'active', created_at FROM workspace_membership WHERE workspace_id=? AND actor_id=?`).run(scope.workspaceId, original.actorId, original.workspaceId, registrar.actor.actorId)
@@ -1547,12 +1587,14 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: (await w.login('registrar@demo.clinmesh.local')).cookie } })).json())
   const departmentId = 'department-other-866'
-  expect(departmentId).not.toBe(catalog.departments[0]!.id)
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalLocation).toBeDefined()
+  expect(catalog.departments.some(item => item.id === departmentId)).toBe(false)
   w.runtime.fhir.create(w.doctor.actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${w.doctor.actor.organizationId}` } })
   w.runtime.database.driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-866','合成第二科室','Synthetic')`).run(w.doctor.actor.workspaceId, w.doctor.actor.epoch, departmentId)
   w.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(subject.caseId)
   const second = directIntakeResponseSchema.parse(await w.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId: subject.patientId, departmentId, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId: subject.patientId, departmentId, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { ['Patient/' + subject.patientId]: '1' })).data
   expect(second.patientId).toBe(subject.patientId)
   expect(second.caseId).not.toBe(subject.caseId)
@@ -1580,7 +1622,7 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
 it('患者责任所属科室的明确停用不能被全院启用绕过，科室来自责任记录', async () => {
   const w = await open()
   const subject = await startCase(w)
-  const department = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(w.doctor.actor.workspaceId, w.doctor.actor.epoch)!.organization.departments[0]!
+  const department = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(w.doctor.actor.workspaceId, w.doctor.actor.epoch)!.organization.departments.find(item => item.id === 'department-general-medicine')!
   const careTeam = w.runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
   w.runtime.commands.runInTransaction(() => careTeam.recordBackupDoctorTakeover(w.doctor.actor, { subjectKind: 'patient', subjectId: subject.patientId, patientId: subject.patientId, organizationId: department.id, practitionerRoleId: w.doctor.actor.practitionerRoleId! }))
   const admin = await w.login('admin@demo.clinmesh.local')

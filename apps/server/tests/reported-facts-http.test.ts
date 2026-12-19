@@ -106,7 +106,7 @@ async function ambientFixture() {
     repository.saveSegment([context.workspaceId, context.epoch, sessionId], streamId, {
       id: String(seq), finalized: seq !== 2, text: value,
       timing: seq === 3 ? { status: 'unknown' } : { status: 'known', startMs: 0, endMs: 100 },
-    }, seq === 0)
+    }, seq === 0, '2026-08-24T01:00:00.000Z')
   }
   const ambientSource = { sessionId, streamId, seq: 0, startMs: 0, endMs: 100 }
   const exam = { draftId: 'exam', fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value, ambientSource }
@@ -120,7 +120,7 @@ it('同一助手连续提议不同查体原句，逐条采纳只核验选中的�
   const next = { ...exam, draftId: 'exam-next', value: '腹软', ambientSource: { ...exam.ambientSource, seq: 4, startMs: 200, endMs: 300 } }
   new AmbientRepository(runtime.database.driver).saveSegment(
     [context.workspaceId, context.epoch, next.ambientSource.sessionId], next.ambientSource.streamId,
-    { id: '4', finalized: true, text: next.value, timing: { status: 'known', startMs: 200, endMs: 300 } }, true)
+    { id: '4', finalized: true, text: next.value, timing: { status: 'known', startMs: 200, endMs: 300 } }, true, '2026-08-24T01:00:00.200Z')
   const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
   const second = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([next], first.rev)).json()).data.changeset
   expect(second.groups[0]!.agentDrafts.map(entry => entry.ambientSource?.text)).toEqual([exam.value, next.value])
@@ -375,7 +375,7 @@ it('听写拒绝幽灵、跨诊次、非专道、非定稿、时间或内容失�
   repository.save(context, { sessionId: foreign, caseId: `${visit.caseId}-other`, status: 'ended', businessDate: '2026-08-24',
     examActive: false, pauseCount: 0, declinedAt: null, revision: 1 }, '2026-08-24T00:00:00.000Z')
   repository.saveSegment([context.workspaceId, context.epoch, foreign], exam.ambientSource.streamId,
-    { id: 'foreign', finalized: true, text: exam.value, timing: { status: 'known', startMs: 0, endMs: 100 } }, true)
+    { id: 'foreign', finalized: true, text: exam.value, timing: { status: 'known', startMs: 0, endMs: 100 } }, true, '2026-08-24T01:00:00.000Z')
   const reject = async (entry: unknown, rev = 0) => {
     const response = await proposeEntries([entry], rev)
     expect(response.status).toBe(422)

@@ -12,6 +12,7 @@ runs:
   using: composite
   steps:
     - id: fingerprint
+      if: inputs.stage != 'boot-matrix'
       run: node scripts/ci/ci.ts fingerprint "$CI_STAGE" "$CI_SHARD"
       shell: bash
       env:
@@ -19,7 +20,7 @@ runs:
         CI_SHARD: ${{ inputs.shard }}
     # restore 抛出的异常会令步骤失败；缓存故障只放弃复用，仍须执行检查。
     - id: ci-success
-      if: steps.fingerprint.outputs.key != ''
+      if: inputs.stage != 'boot-matrix' && steps.fingerprint.outputs.key != ''
       continue-on-error: true
       uses: actions/cache/restore@v4
       with:
@@ -41,7 +42,7 @@ runs:
         CI_SHARD: ${{ inputs.shard }}
         CI_SUCCESS_DIR: ${{ runner.temp }}/ci-success
         CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
-    - if: steps.run.outputs.saved == 'true'
+    - if: inputs.stage != 'boot-matrix' && steps.run.outputs.saved == 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/ci-success

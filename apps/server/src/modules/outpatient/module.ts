@@ -1,4 +1,9 @@
-import { IntakeService } from './application/previsit.ts'
+import { registerClockCalibration } from './infra/clock-calibration.ts'
+import { readPrevisitRecords } from './application/previsit-records.ts'
+import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
+import type { PatientChannelSession } from '../identity/ports.ts'
+import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
+import { IntakeService, rowSchema } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
 import { roleplayRoutes } from './http/roleplay.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
@@ -54,7 +59,6 @@ import {
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
-  DUTY_ROSTER_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   PATIENT_CHANNEL_PORT,
@@ -96,11 +100,13 @@ import {
   OUTPATIENT_REPORT_CLOSURE_PORT,
   OUTPATIENT_SCOPE_LOOKUP_PORT,
   OUTPATIENT_SIMULATION_PORT,
+  PREVISIT_CLINICAL_CONTEXT_PORT,
   type OutpatientCatalogPort,
   type OutpatientExternalContextPort,
   type OutpatientInpatientPeerPort,
   type OutpatientPort,
   type OutpatientSimulationPort,
+  type PrevisitClinicalContextPort,
 } from './ports.ts'
 
 export interface CreateOutpatientModuleOptions {
@@ -114,11 +120,12 @@ const OUTPATIENT_OWNED_TABLES = getTablesByOwner('outpatient')
 
 const OUTPATIENT_MODULE_METADATA = {
   id: 'outpatient',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'hospital-catalog', 'clinical-evidence'],
-  optionalConsumes: ['cds', 'diagnostics', 'pharmacy', 'billing', 'inpatient'],
+  optionalConsumes: ['previsit', 'cds', 'diagnostics', 'pharmacy', 'billing', 'inpatient'],
   ownedTables: OUTPATIENT_OWNED_TABLES,
   providesPorts: [
     OUTPATIENT_PORT,
@@ -149,9 +156,22 @@ function createUnlinkedPortPlaceholder<T extends object>(token: PortToken<T>): T
 
 function createOutpatientSubjectResolver(
   cases: OutpatientCaseRepository | undefined,
+  consultations?: OutpatientConsultationRepository,
 ): OutpatientSubjectResolverPort {
   return {
     listOpenVisits: (scope, patientId) => cases?.listOpenPackVisits(scope, patientId).map(row => ({ ...row, kind: 'outpatient' as const })) ?? [],
+    readPatientTurn(actor, visit, sessionId, turn) {
+      if (sessionId === visit.caseId) {
+        return consultations?.listConsultationTurns(actor, visit.caseId)
+          .find(row => row.sequence === turn && row.kind === 'text' && row.speaker === 'patient'
+            && row.source !== 'persona-opening')?.message_text
+      }
+      const session = cases?.boundPrevisit(actor, visit.caseId, visit.patientId)
+        .map(row => rowSchema.parse(row))
+        .find(row => row.session_id === sessionId && row.visit_id === visit.registrationId)
+      const answer = session?.turns_json[turn - 1]?.answer.value
+      return typeof answer === 'string' ? answer : undefined
+    },
     resolveOutpatientSubject(scope, caseId) {
       if (cases === undefined) return undefined
       const row = cases.findSubjectBinding(scope, caseId)
@@ -276,16 +296,116 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       const cases = new OutpatientCaseRepository(database)
       const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      const previsitTasks = () => context.ports.tryResolve(PREVISIT_TASK_PORT)
+      function patientPersona(session: PatientChannelSession) {
+        if (context.worldMode !== 'sandbox' || context.capabilityScope !== 'full-hospital') return
+        const outpatientCaseId = session.scopeKind === 'previsit' ? cases.previsitRegistration(session)?.caseId
+          : session.scopeKind === 'roleplay' ? session.scopeId : undefined
+        if (!outpatientCaseId) return
+        const binding = externalContext.readOutpatientCaseSource(session, outpatientCaseId, session.patientId)
+        if (!binding) return
+        const persona = simulationPort?.readCasePersonaBinding(session, binding.case_id)?.content
+        if (!persona || !('symptomExperience' in persona)) return
+        return persona
+      }
+      function roleCard(session: PatientChannelSession): PatientRoleCard | undefined {
+        const persona = patientPersona(session)
+        if (!persona) return
+        const { openingStatement, symptomExperience, knownHistorySummary, medicationMemory } = persona
+        return { openingStatement, symptomExperience, knownHistorySummary, medicationMemory }
+      }
       const facts = context.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
-      const intake = facts && new IntakeService(context.unitOfWork, cases, facts, context.ports.tryResolve(DUTY_ROSTER_PORT),
-        (scope, departmentId) => hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId))
+      let modelExecution: KernelModelExecutionPort | undefined
+      let previsitClinicalContext: PrevisitClinicalContextPort | undefined
+      const resolveSessionPeriod = (iso: string | null): string | undefined => {
+        if (!iso) return undefined
+        const timestamp = Date.parse(iso)
+        if (!Number.isFinite(timestamp)) return undefined
+        const shanghaiHour = new Date(timestamp + 8 * 60 * 60 * 1000).getUTCHours()
+        if (shanghaiHour < 12) return '上午'
+        if (shanghaiHour < 18) return '下午'
+        return '晚间'
+      }
+      const resolveHospitalName = (scope: { workspaceId: string; epoch: string }): string => {
+        const packName = context.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(scope.workspaceId, scope.epoch)?.raw.hospital.name
+        if (packName && packName.trim().length > 0) return packName.trim()
+        const org = fhir.tryRead(scope, 'Organization', 'organization-clinmesh')
+        if (typeof org?.name === 'string' && org.name.trim().length > 0) return org.name.trim()
+        return 'ClinMesh 医院'
+      }
+      const displayContext: ConstructorParameters<typeof IntakeService>[2] = (scope, visit) => {
+          const dept = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.departmentId, 'department')
+          const department = dept?.name_zh ?? '门诊'
+          const slot = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.slot, 'visit-type')
+          const slotLabel = slot?.name_zh
+          const location = visit.locationId ? fhir.tryRead(scope, 'Location', visit.locationId) : undefined
+          const room = typeof location?.name === 'string' && location.name.trim().length > 0 ? location.name.trim() : undefined
+          const sessionPeriod = resolveSessionPeriod(visit.arrivedAt)
+          const excludedCaseIds = simulationPort?.listArchivedDoctorQueueCaseIds?.({
+            actorId: 'actor-previsit-intake-system',
+            roleCode: 'system-background',
+            workspaceId: scope.workspaceId,
+            epoch: scope.epoch,
+            scenarioRunId: visit.scenarioRunId,
+          }) ?? []
+          const aheadCount = visit.arrivedAt
+            ? cases.countPrevisitQueueAhead(scope, {
+                scenarioRunId: visit.scenarioRunId,
+                departmentId: visit.departmentId,
+                arrivedAt: visit.arrivedAt,
+                caseId: visit.caseId,
+                excludedCaseIds,
+              })
+            : 0
+          const ticketNumber = visit.registrationNumber && visit.registrationNumber.trim().length > 0
+            ? visit.registrationNumber.trim()
+            : undefined
+          const statusLabel = visit.caseStatus === 'awaiting-triage' ? '待分诊' : '候诊中'
+          return {
+            department, departmentCode: dept?.code, clinicCode: slot?.code,
+            voiceAllowed: context.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? false,
+            sandbox: context.worldMode === 'sandbox' ? true : undefined,
+            registration: {
+              hospital: resolveHospitalName(scope),
+              department,
+              visitDate: visit.visitDate,
+              ...(slotLabel ? { slotLabel } : {}),
+              ...(sessionPeriod ? { sessionPeriod } : {}),
+              ...(room ? { room } : {}),
+            },
+            queue: {
+              ...(ticketNumber ? { ticketNumber } : {}),
+              aheadCount,
+              statusLabel,
+            },
+          }
+        }
+      const intake = facts && new IntakeService(
+        context.unitOfWork, cases, displayContext,
+        () => modelExecution,
+        roleCard,
+        () => previsitClinicalContext,
+        previsitTasks,
+      )
       if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
       patientChannel?.registerResolver('previsit', (target, issuer) => {
-        const visit = cases.previsitRegistration(target)
+        const visit = issuer ? cases.previsitRegistration(target) : cases.activePrevisitSessionRegistration(target)
         if (!visit) return undefined
+        // 独立问诊完诊后，挂号和病例可能仍在等待结算。
+        if ('encounterId' in visit) {
+          const encounter = fhir.tryRead(target, 'Encounter', visit.encounterId)
+          if (!encounter || encounter.status === 'completed' || encounter.status === 'cancelled') return undefined
+        }
         const canIssue = issuer?.roleCode === 'registrar'
           || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
             && issuer.organizationId === visit.departmentId)
+          || ((issuer?.roleCode === 'outpatient-doctor' || issuer?.roleCode === 'administrator')
+            && context.worldMode === 'sandbox'
+            && context.capabilityScope === 'full-hospital'
+            && simulationPort?.ownsHumanRegistration?.(issuer, target.scopeId) === true
+            && (issuer.roleCode === 'administrator' || context.ports.tryResolve(ACCESS_JUDGMENT_PORT)?.evaluateSubjectAccess(issuer, {
+              subjectKind: 'outpatient', subjectId: visit.caseId, patientId: visit.patientId,
+            }).canClaim === true))
         return { ...visit, canIssue }
       })
       const consultations = new OutpatientConsultationRepository(database)
@@ -294,7 +414,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       let inpatientPeer: OutpatientInpatientPeerPort | undefined
       let simulationPort: OutpatientSimulationPort | undefined
-      let modelExecution: KernelModelExecutionPort | undefined
 
       const catalogPort: OutpatientCatalogPort = {
         findActiveOutpatientItem(scope, itemId, kind) {
@@ -308,6 +427,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
         listOutpatientItemsByKindAndIds(scope, kind, ids) {
           return hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(scope.workspaceId, scope.epoch, kind, ids)
+        },
+        listActiveOutpatientItemsByKindAndIds(scope, kind, ids) {
+          return hospitalCatalog.listActiveOutpatientCatalogItemsByKindAndIds(scope.workspaceId, scope.epoch, kind, ids)
         },
         listActiveClinicalItems(scope) {
           return hospitalCatalog.listActiveClinicalCatalogItems(scope.workspaceId, scope.epoch)
@@ -473,6 +595,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             }]
           })
         },
+        listArchivedDoctorQueueCaseIds(actor) {
+          return simulationPort?.listArchivedDoctorQueueCaseIds?.(actor) ?? []
+        },
         findSyntheticCaseInstance(workspaceId, caseId) {
           return simulationPort?.findSyntheticCaseInstance(workspaceId, caseId)
         },
@@ -512,6 +637,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const workflowContext = new OutpatientWorkflowContext({
         agentActionProposalLifecycle: context.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
+        previsitTasks,
         bindPrevisit: intake ? (actor, caseId, now) => intake.bindForCase(actor, caseId, now) : undefined,
         careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         catalog: catalogPort,
@@ -567,7 +693,40 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         replyAttempts,
       })
 
-      if (intake) outpatient.previsitItems = intake.items
+      if (intake && patientChannel && context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital') {
+        const evidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+        outpatient.simulatePrevisit = (actor, { registrationId, runId }) => {
+          const { workspaceId, epoch } = actor
+          const target = { workspaceId, epoch, scopeId: registrationId, scopeKind: 'previsit' as const }
+          const visit = cases.previsitRegistration(target)
+          const source = visit && externalContext.readOutpatientCaseSource(actor, visit.caseId, visit.patientId)
+          if (!source || !visit || source.case_id !== runId || !cases.findCaseInScenarioRun(actor, visit.caseId)) {
+            throw new WorkflowError('WORKFLOW_CONFLICT', '当前挂号不属于本次仿真')
+          }
+          const binding = { ...target, patientId: visit.patientId }
+          let followup: (() => Promise<void>) | undefined
+          patientChannel.withSimulatedPrevisit(actor, binding, (raw, recorder, uploader, session) => {
+            const card = patientPersona(session)
+            if (!card) throw new WorkflowError('WORKFLOW_CONFLICT', '当前患者角色卡不可用')
+            const runLoop = intake.simulate(raw, recorder, session, card)
+            evidence.submitMaterial?.(uploader, session)
+            if (runLoop) followup = async () => {
+              await runLoop(execute => {
+                try {
+                  patientChannel.withSimulatedPrevisit(actor, binding, (patient, system, _uploader, current) => {
+                    execute(patient, system, current)
+                  }, session.sessionId)
+                  return true
+                } catch {
+                  // 医生已抢先接诊或会话已绑定时优雅中止，保留既有原话。
+                  return false
+                }
+              })
+            }
+          })
+          return followup
+        }
+      }
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
       context.ports.register(OUTPATIENT_RETURN_VISIT_PORT, {
         start: (actor, patientId, encounterId) => registration.returnVisit(actor, patientId, encounterId),
@@ -579,7 +738,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       )
       context.ports.register(
         OUTPATIENT_SUBJECT_RESOLVER_PORT,
-        createOutpatientSubjectResolver(cases),
+        createOutpatientSubjectResolver(cases, consultations),
         { providerModuleId: 'outpatient' },
       )
       context.ports.register(
@@ -616,6 +775,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           },
           readCaseBinding: (scope, caseId) => cases.readBillingCaseBinding(scope, caseId),
           readCaseBindingsByIds: (scope, caseIds) => cases.readBillingCaseBindingsByIds(scope, caseIds),
+          listArchivedCaseIds: actor => simulationPort?.listArchivedDoctorQueueCaseIds?.(actor) ?? [],
           listCaseIdsForScenarioRun: (actor) => cases.listCaseIdsForScenarioRun(actor),
           completeScenarioIfReady: (actor) => workflowContext.completeScenarioIfReady(actor).effects,
         },
@@ -643,7 +803,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readCaseSnapshotFacts: (scope, caseId) => cases.readCaseSnapshotFacts(scope, caseId),
           patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
           confirmedDiagnosisCodes: (actor, caseId) => (
-            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.map(entry => entry.code) ?? []
+            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.filter(entry => entry.verificationStatus === 'confirmed').map(entry => entry.code) ?? []
           ),
           virtualTime: (actor) => workflowContext.virtualTime(actor),
           createConflictError: (code, message) => new WorkflowError(code, message),
@@ -652,6 +812,34 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             const row = cases.findCaseByEncounter(scope, encounterId)
             if (row === undefined) return undefined
             return { case_id: row.case_id, encounter_id: row.encounter_id, patient_id: row.patient_id }
+          },
+          readBoundComplaint: (actor, caseId, concept) => {
+            const visit = cases.findCaseInScenarioRun(actor, caseId)
+            if (!visit || ['completed', 'cancelled', 'awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return
+            const handoff = previsitTasks()?.handoff(actor, { visitId: visit.registration_id, patientId: visit.patient_id })
+            const symptom = handoff?.visitFacts.facts.find(fact =>
+              fact.subject === 'self' && fact.status === 'present' && fact.concept === concept)
+            if (!symptom || handoff?.priority) return
+            const sessions = cases.boundPrevisit(actor, caseId, visit.patient_id)
+            if (sessions.length !== 1) return
+            const intake = rowSchema.parse(sessions[0])
+            const facts = symptom.sources.flatMap(source => {
+              if (source.kind !== 'patient' || source.sessionId !== intake.session_id) return []
+              const turn = intake.turns_json[source.turn - 1]
+              return turn ? [{ item: 'complaint' as const, quote: source.quote, turn: source.turn,
+                version: turn.card.version, answerId: turn.answerId }] : []
+            })
+            const first = facts.at(0)
+            if (!first) return
+            return {
+              sessionId: intake.session_id, respondent: intake.respondent,
+              complaint: { answerId: first.answerId, turn: first.turn, version: first.version, quote: first.quote, facts },
+              interview: consultations.listConsultationTurns(actor, caseId)
+                .filter(row => row.kind === 'text' && row.source !== 'persona-opening')
+                .slice(-40).map(row => ({
+                  turnId: row.turn_id, sequence: row.sequence, speaker: row.speaker, text: row.message_text,
+                })),
+            }
           },
           findOutpatientCaseById: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)
@@ -779,9 +967,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           hasReferenceLaboratoryItem: (actor, catalogItemId) => (
             referenceData?.laboratoryById(actor, catalogItemId) !== undefined
           ),
+          requiresSameVisitReview: (actor, caseId) => workflowContext.requiresSameVisitReview(actor, caseId),
           assertOutpatientOrderPrerequisites: (actor, caseId) => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
-            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'investigation')
           },
         },
         { providerModuleId: 'outpatient' },
@@ -801,7 +990,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           ),
           assertOutpatientOrderPrerequisites: (actor, caseId) => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
-            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'medication')
           },
           requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
           caseByEncounter: (actor, encounterId) => workflowContext.caseByEncounter(actor, encounterId),
@@ -974,8 +1163,45 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
               const departments = catalogPort.listActiveRegistrationItems(scope).filter(item => item.kind === 'department')
               const claims = [input.departmentId, input.encounterSnapshot?.departmentCode].filter((value): value is string => !!value)
-              const matched = departments.filter(item => claims.every(code => item.item_id === code || catalogPort.findOutpatientDepartmentCode(scope, item.item_id) === code))
-              const resolvedDepartmentId = matched.length === 1 ? matched[0]?.item_id : undefined
+              const matchesDepartmentCode = (item: (typeof departments)[number], code: string) =>
+                item.item_id === code || catalogPort.findOutpatientDepartmentCode(scope, item.item_id) === code
+              let resolvedDepartmentId: string | undefined
+              if (claims.length > 0) {
+                const matched = departments.filter(item => claims.every(code => matchesDepartmentCode(item, code)))
+                resolvedDepartmentId = matched.length === 1 ? matched[0]?.item_id : undefined
+              } else {
+                const actorOrgId = input.actor.organizationId?.trim()
+                const byRoleDepartment = actorOrgId
+                  ? departments.filter(item => matchesDepartmentCode(item, actorOrgId))
+                  : []
+                if (byRoleDepartment.length === 1) {
+                  resolvedDepartmentId = byRoleDepartment[0]?.item_id
+                } else if (departments.length === 1) {
+                  resolvedDepartmentId = departments[0]?.item_id
+                } else if (actorOrgId) {
+                  const actorOrg = fhir.tryRead(scope, 'Organization', actorOrgId)
+                  const isHospitalRoot = actorOrg === undefined
+                    ? actorOrgId === 'organization-clinmesh'
+                    : actorOrg.active !== false && actorOrg.partOf === undefined
+                  if (isHospitalRoot) {
+                    const packDepartments = context.ports
+                      .tryResolve(HOSPITAL_CATALOG_PORT)
+                      ?.getEpochBoundPack(scope.workspaceId, scope.epoch)
+                      ?.organization.departments ?? []
+                    const displayOrderById = new Map(packDepartments.map(dept => [dept.id, dept.displayOrder]))
+                    const ranked = departments
+                      .map(item => ({ id: item.item_id, order: displayOrderById.get(item.item_id) }))
+                      .filter((entry): entry is { id: string; order: number } => typeof entry.order === 'number')
+                      .toSorted((left, right) => left.order - right.order)
+                    if (
+                      ranked.length > 0
+                      && (ranked.length === 1 || ranked[0]!.order < ranked[1]!.order)
+                    ) {
+                      resolvedDepartmentId = ranked[0]!.id
+                    }
+                  }
+                }
+              }
               if (resolvedDepartmentId === undefined) {
                 return undefined
               }
@@ -1046,7 +1272,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       if (context.worldMode === 'sandbox' && channel) {
         channel.registerResolver('roleplay', (target, issuer) => consultation.roleplaySubject(target, issuer))
-        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient))
+        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient, context.capabilityScope === 'full-hospital', roleCard))
       }
       context.mountRoutes('/', createOutpatientRouter({
         identity,
@@ -1057,12 +1283,43 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       return {
         link(linkContext) {
+          if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn)
+          previsitTasks()?.bindHospitalRecords(session => {
+            if (!session.verified || !session.revisit) return []
+            const visit = cases.previsitRegistration(session)
+            if (!visit?.revisit || visit.patientId !== session.patientId) return []
+            return readPrevisitRecords(session, cases.recentCompletedVisits(session, session.patientId, visit.visitDate), {
+              fhir, hospital: resolveHospitalName(session),
+              catalogName: (id, kind) => hospitalCatalog.findActiveOutpatientCatalogItem(session.workspaceId, session.epoch, id, kind)?.name_zh,
+              diagnostics: linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
+              pharmacy: linkContext.ports.tryResolve(PHARMACY_PORT),
+            })
+          })
+          previsitTasks()?.bindWaitingRoom(session => {
+            const visit = cases.previsitRegistration(session, true)
+            if (!visit || visit.patientId !== session.patientId) return
+            const display = displayContext(session, visit)
+            const role = cases.findCaseResponsibility(session, visit.caseId)?.practitioner_role_id
+            const practitioner = role && fhir.tryRead(session, 'PractitionerRole', role)?.practitioner
+            const doctor = practitioner && typeof practitioner === 'object' && 'display' in practitioner
+              && typeof practitioner.display === 'string' ? practitioner.display : undefined
+            const received = !['awaiting-doctor', 'awaiting-triage'].includes(visit.caseStatus)
+            return {
+              registration: display.registration, departmentCode: display.departmentCode, clinicCode: display.clinicCode,
+              revisit: visit.revisit, waiting: {
+                doctor, voiceAllowed: display.voiceAllowed, phase: received ? 'received' : 'waiting',
+                ticketNumber: display.queue?.ticketNumber,
+                aheadCount: visit.arrivedAt && visit.caseStatus === 'awaiting-doctor' ? display.queue?.aheadCount : undefined,
+              },
+            }
+          })
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
           unregisterAccessContributor?.()
           unregisterAccessContributor = accessJudgment?.registerTaskContributor(
             createOutpatientAccessContributor(database),
           )
           workflowContext.attachPorts({
+            factLedger: linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)?.factLedger,
             packSelection: linkContext.ports.tryResolve(PACK_SELECTION_PORT),
             accessJudgment,
             agentActionProposalLifecycle: linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
@@ -1081,6 +1338,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           inpatientPeer = linkContext.ports.tryResolve(OUTPATIENT_INPATIENT_PEER_PORT)
           simulationPort = linkContext.ports.tryResolve(OUTPATIENT_SIMULATION_PORT)
           modelExecution = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+          previsitClinicalContext = linkContext.ports.tryResolve(PREVISIT_CLINICAL_CONTEXT_PORT)
           const consultationDialogue = linkContext.ports.tryResolve(OUTPATIENT_CONSULTATION_DIALOGUE_PORT)
           if (consultationDialogue !== undefined) {
             outpatient.attachConsultationDialogue(consultationDialogue)
@@ -1156,6 +1414,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           inpatientPeer = undefined
           simulationPort = undefined
           modelExecution = undefined
+          previsitClinicalContext = undefined
         },
       }
     },

@@ -21,6 +21,11 @@ import {
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
+  DEMO_PROFILE_CAPABILITY_KEYS,
+  DEMO_PROFILE_CAPABILITY_LABELS_ZH,
+  DEMO_PROFILE_DISABLED_CAPABILITIES,
+  DEMO_PROFILE_ERROR_CODE,
+  DEMO_PROFILE_IDS,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   agentWriteApprovalConfigSchema,
@@ -40,13 +45,18 @@ import {
   capabilityScopeSchema,
   capabilitySyncStatusSchema,
   createDefaultDeploymentPolicy,
+  demoProfileCapabilityKeySchema,
+  demoProfileIdSchema,
   deploymentPolicyKeySchema,
   deploymentPolicyResponseSchema,
   deploymentPolicySchema,
   getAssemblyPresetDefinition,
+  isDemoProfileCapabilityDisabled,
+  isDemoProfileNoiseReductionEnabled,
   isDeploymentPolicyKeyAllowed,
   launchSignatureModeSchema,
   paymentGatePolicySchema,
+  resolveDemoProfile,
   resolveDeploymentPolicy,
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
@@ -68,6 +78,8 @@ import {
   type CapabilityProvider,
   type CapabilityScope,
   type CapabilitySyncStatus,
+  type DemoProfileCapabilityKey,
+  type DemoProfileId,
   type DeploymentPolicy,
   type DeploymentPolicyKey,
   type DeploymentPolicyResponse,
@@ -109,6 +121,11 @@ export {
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
+  DEMO_PROFILE_CAPABILITY_KEYS,
+  DEMO_PROFILE_CAPABILITY_LABELS_ZH,
+  DEMO_PROFILE_DISABLED_CAPABILITIES,
+  DEMO_PROFILE_ERROR_CODE,
+  DEMO_PROFILE_IDS,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   MODULE_LAYER_MAP,
@@ -130,15 +147,20 @@ export {
   capabilitySyncStatusSchema,
   clinMeshModuleIdSchema,
   createDefaultDeploymentPolicy,
+  demoProfileCapabilityKeySchema,
+  demoProfileIdSchema,
   deploymentPolicyKeySchema,
   deploymentPolicyResponseSchema,
   deploymentPolicySchema,
   getAssemblyPresetDefinition,
   getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
+  isDemoProfileCapabilityDisabled,
+  isDemoProfileNoiseReductionEnabled,
   isDeploymentPolicyKeyAllowed,
   launchSignatureModeSchema,
   paymentGatePolicySchema,
+  resolveDemoProfile,
   resolveDeploymentPolicy,
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
@@ -163,6 +185,8 @@ export {
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
+  type DemoProfileCapabilityKey,
+  type DemoProfileId,
   type DeploymentPolicy,
   type DeploymentPolicyKey,
   type DeploymentPolicyResponse,
@@ -288,6 +312,7 @@ const runtimeAssemblyProfileV2BaseSchema = z.object({
   worldMode: worldModeSchema,
   capabilityScope: capabilityScopeSchema,
   preset: assemblyPresetIdSchema.optional(),
+  demoProfile: demoProfileIdSchema.optional(),
   enabledModules: z.array(clinMeshModuleIdSchema),
   paymentGatePolicy: paymentGatePolicySchema.default('required'),
   capabilityBindings: capabilityBindingsSchema,
@@ -323,6 +348,16 @@ export const runtimeAssemblyProfileV2Schema = runtimeAssemblyProfileV2BaseSchema
         message: `PRESET_CAPABILITY_SCOPE_MISMATCH: preset "${profile.preset}" requires capabilityScope "${presetDefinition.capabilityScope}", got "${profile.capabilityScope}"`,
       })
     }
+  }
+  if (
+    profile.demoProfile === 'm1-outpatient'
+    && (profile.worldMode !== 'sandbox' || profile.capabilityScope !== 'full-hospital')
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['demoProfile'],
+      message: `DEMO_PROFILE_REQUIRES_SANDBOX_FULL_HOSPITAL: demoProfile "m1-outpatient" requires worldMode "sandbox" and capabilityScope "full-hospital" (got worldMode="${profile.worldMode}", capabilityScope="${profile.capabilityScope}")`,
+    })
   }
 })
 
@@ -522,6 +557,7 @@ export function createDefaultRuntimeAssemblyProfile(
     readonly worldMode?: ModuleWorld
     readonly capabilityScope?: CapabilityScope
     readonly preset?: AssemblyPresetId
+    readonly demoProfile?: DemoProfileId
     readonly paymentGatePolicy?: PaymentGatePolicy
     readonly capabilityBindings?: CapabilityBindings
     readonly deploymentPolicy?: DeploymentPolicy
@@ -549,6 +585,7 @@ export function createDefaultRuntimeAssemblyProfile(
     worldMode,
     capabilityScope,
     ...(options.preset === undefined ? {} : { preset: options.preset }),
+    ...(options.demoProfile === undefined ? {} : { demoProfile: options.demoProfile }),
     enabledModules: [...new Set(enabledModules)],
     paymentGatePolicy,
     capabilityBindings: options.capabilityBindings ?? createDefaultInternalCapabilityBindings(),
@@ -614,7 +651,9 @@ export function diffAssemblyChanges(
     }
   }
 
-  const requiresRestart = addedModules.length > 0 || removedModules.length > 0
+  const requiresRestart = addedModules.length > 0
+    || removedModules.length > 0
+    || resolveDemoProfile(active.demoProfile) !== resolveDemoProfile(desired.demoProfile)
   const hotApplicableOnNewEpoch = packChanges.length > 0
 
   return {

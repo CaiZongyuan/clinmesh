@@ -39,9 +39,25 @@ async function post(page: Page, app: App, path: string, input: unknown) {
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : /^(连续阅读报告|查看报告)$/, exact: true }).click()
+  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^阅读：/ }).first().click()
+  if (!inpatient) {
+    // 门诊现使用统一阅读器：打开报告全文即记录同次查看，正式复核并入临床签署。
+    const dialog = page.getByRole('dialog', { name: '本次报告', exact: true })
+    await expect(dialog).toBeVisible()
+    for (const name of names) {
+      const reportButton = dialog.getByRole('button', { name: `打开报告：${name}`, exact: true })
+      await reportButton.click()
+      await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
+        name.includes('心电') ? '心室率' : 'LVEF',
+      )
+      await expect(reportButton).toContainText('已查看待复核')
+    }
+    await dialog.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    return
+  }
   const dialog = page.getByRole('dialog', {
-    name: inpatient ? '住院报告阅读与已阅确认' : '报告阅读与已阅确认',
+    name: '住院报告阅读与已阅确认',
     exact: true,
   })
   await expect(dialog.getByRole('checkbox', { name: /^选择已阅：/ })).toHaveCount(2)
@@ -56,7 +72,7 @@ async function acknowledgeReports(page: Page, inpatient = false) {
     await choice.check()
   }
   await dialog.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  const review = page.getByRole('dialog', { name: inpatient ? '住院报告已阅核对' : '报告已阅核对', exact: true })
+  const review = page.getByRole('dialog', { name: '住院报告已阅核对', exact: true })
   await expect(review.getByRole('article')).toHaveCount(2)
   await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
   await expect(page.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('成功 2/2')
@@ -152,13 +168,10 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
         await page.reload()
       }),
   )
-  await page.getByRole('tab', { name: /^功能检查/ }).click()
   await acknowledgeReports(page)
-  expect(
-    (await readDoctorBillingCase(page, app)).examinationRequests?.requests.every(
-      (request) => request.status === 'acknowledged',
-    ),
-  ).toBe(true)
+  const after = await readDoctorBillingCase(page, app)
+  const expectedReportIds = new Set(before.examinationRequests?.requests.map(request => request.report!.diagnosticReportId))
+  expect(new Set(after.sameVisitReportViews?.map(view => view.reportId))).toEqual(expectedReportIds)
   return before
 }
 

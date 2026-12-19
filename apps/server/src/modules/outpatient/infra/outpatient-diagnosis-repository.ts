@@ -1,3 +1,4 @@
+import { diagnosisDraftEntrySchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 import { diagnosisStateRowSchema } from '../domain/outpatient-rules.ts'
@@ -11,6 +12,8 @@ const diagnosisConfirmationRowSchema = z.object({
 })
 
 const diagnosisEntryRowSchema = z.object({
+  coding_snapshot_json: z.string().transform(value =>
+    z.object({ evidence: diagnosisDraftEntrySchema.shape.evidence }).parse(JSON.parse(value))),
   catalog_item_id: z.string().min(1),
   condition_id: z.string().min(1),
   ordinal: z.number().int().positive(),
@@ -122,37 +125,12 @@ export class OutpatientDiagnosisRepository {
   listEntriesForConfirmation(context: RepositoryContext, confirmationId: string) {
     return z.array(diagnosisEntryRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT condition_id, catalog_item_id, role, ordinal
+        SELECT condition_id, catalog_item_id, role, ordinal, coding_snapshot_json
         FROM diagnosis_entry
         WHERE workspace_id = ? AND epoch = ? AND confirmation_id = ?
         ORDER BY ordinal
       `).all(context.workspaceId, context.epoch, confirmationId),
     )
-  }
-
-  hasConfirmedPrimaryDiagnosis(context: RepositoryContext, caseId: string): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1
-      FROM diagnosis_confirmation AS confirmation
-      JOIN diagnosis_entry AS entry
-        ON entry.workspace_id = confirmation.workspace_id
-       AND entry.epoch = confirmation.epoch
-       AND entry.confirmation_id = confirmation.confirmation_id
-      WHERE confirmation.workspace_id = ? AND confirmation.epoch = ? AND confirmation.case_id = ?
-        AND confirmation.revision_number = (
-          SELECT MAX(revision_number) FROM diagnosis_confirmation
-          WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        )
-        AND entry.role = 'primary'
-      LIMIT 1
-    `).get(
-      context.workspaceId,
-      context.epoch,
-      caseId,
-      context.workspaceId,
-      context.epoch,
-      caseId,
-    ) !== undefined
   }
 
   hasCurrentConfirmedCatalogItem(
@@ -177,6 +155,7 @@ export class OutpatientDiagnosisRepository {
             AND current_confirmation.case_id = diagnosis_confirmation.case_id
         )
         AND diagnosis_entry.catalog_item_id = ?
+        AND COALESCE(json_extract(diagnosis_entry.coding_snapshot_json, '$.verificationStatus'), 'confirmed') = 'confirmed'
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId, catalogItemId) !== undefined
   }

@@ -1,5 +1,5 @@
 import './assistant-panel.css'
-export { deferAmbientQuotes, quoteAmbientSegment } from './ambient-quote.ts'
+export { askAdvice, deferAmbientQuotes, quoteAmbientSegment } from './ambient-quote.ts'
 export { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 export { agentQueryKeys, isAgentSessionQueryKey, patchSessionSummaryInDetailCache, patchSessionSummaryInLists, removeSessionFromCaches, writeSessionDetailCache, type AgentActorScope } from './agent-query-keys.ts'
 export { compactAgentSession, createAgentSession, createClinicianMemory, deleteAgentSession, deleteClinicianMemory, exportAgentSession, forkAgentSession, getAgentCapabilities, getAgentExecutionPolicy, getAgentSession, getLlmProviderCatalog, getLlmProviderStatus, listAgentSessions, listClinicalEntities, listClinicianMemories, mergeNewerSessionDetail, recallQueuedAgentInput, renameAgentSession, resetAgentSession, resolveAgentApproval, retryLatestAgentMessage, searchAgentSessions, sendAgentMessage, stopAgentSession, subscribeAgentSessionEvents, testLlmProvider, updateAgentExecutionPolicy, updateAgentSession, updateClinicianMemory } from './agent-sessions-api.ts'
@@ -24,4 +24,5 @@ export { type AssistantMessageEnter, type AssistantOngoingIndicator, type Assist
 export const loadClinicianAssistantSidebar = () => import('./clinician-assistant-sidebar.tsx').then(mod => ({ default: mod.ClinicianAssistantSidebar }))
 export { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 export { GenerativeWidgetCard } from './generative-widget.tsx'
+export { formatToolDisplayName } from './tool-display-labels.ts'
 export { composeOutgoingAgentMessage, useClinicianChatController, type ClinicianChatController, type ClinicianChatNewSessionScope, type FocusedArtifactContext, type PendingBranchEdit, type ReadyArtifactBlock, type UseClinicianChatControllerOptions } from './use-clinician-chat-controller.ts'

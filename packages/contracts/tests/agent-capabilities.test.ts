@@ -194,10 +194,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'registration.create',
       'doctor.case.bedside-questionnaire.record',
       'encounter.risk-assessment.record',
-      'laboratory-report.acknowledge',
-      'examination-report.acknowledge',
-      'imaging-report.acknowledge',
-      'pathology-report.acknowledge',
       'inpatient.investigation.acknowledge',
       'inpatient.vital-signs.record',
       'inpatient.risk-assessment.record',
@@ -213,7 +209,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
-      'evidence.document.archive',
+      'evidence.document.archive', 'evidence.document.review',
       'longitudinal.closure.review',
       'longitudinal.action.edit', 'longitudinal.action.preview', 'longitudinal.action.apply',
       'admin.disease-packs.dev-reload',
@@ -237,6 +233,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
       'admin.consultation-mode.set',
+      'doctor.consultation.participate',
       'identity.patient-channel.entry.issue',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',
@@ -245,6 +242,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
       'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
       'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
+      'voice.ambient-scribe.manual-segment',
+      'doctor.case.ambient-trigger.pause', 'doctor.case.ambient-trigger.retry',
       'longitudinal.closure.claim-orphan',
       'longitudinal.closure.return-visit',
       'longitudinal.closure.abnormal-followup',

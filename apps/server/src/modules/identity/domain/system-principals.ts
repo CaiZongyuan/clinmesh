@@ -25,6 +25,7 @@ export const BACKGROUND_SYSTEM_PRINCIPAL = {
     'inbound.external-clinical-write.status.ingest': ['inbound-event'],
     'inbound.patient-channel.callback.ingest': ['inbound-event'],
     'inbound.patient-encounter.ingest': ['inbound-event'],
+    'clinical-changeset.summarize-reports': ['clinical-note'],
     'clinical-evidence.pack-review': ['patient-pack-binding'],
     'inbound.service-request.ingest': ['inbound-event'],
     'outpatient.case.direct-intake': ['outpatient-case'],
@@ -115,7 +116,28 @@ export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
 
 export type OutpatientIntakeSystemActorId = (typeof OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS)[number]['actorId']
 
-export const WORKSPACE_SYSTEM_PRINCIPALS = [
+const SIMULATION_SYSTEM_PRINCIPALS = [
+  {
+    actorId: 'system:simulation-registrar', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: { 'synthetic-case.start-outpatient-visit': ['synthetic-case'] },
+  },
+  {
+    actorId: 'system:simulation-triage', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: { 'encounter.record-triage': ['encounter'] },
+  },
+  {
+    actorId: 'system:simulation-cashier', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'simulation.investigation-payment.preview': ['charge'], 'simulation.investigation-payment.confirm': ['charge'],
+    },
+  },
+] as const satisfies readonly SystemPrincipalDefinition[]
+
+export function isSimulationSystemActor(actorId: string): boolean {
+  return SIMULATION_SYSTEM_PRINCIPALS.some(principal => principal.actorId === actorId)
+}
+
+export const LIVE_SYSTEM_PRINCIPALS = [
   ...DIAGNOSTIC_SYSTEM_PRINCIPALS,
   ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   {
@@ -148,6 +170,11 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
     },
   },
 ] as const satisfies readonly SystemPrincipalDefinition[]
+
+export const WORKSPACE_SYSTEM_PRINCIPALS = [
+  ...LIVE_SYSTEM_PRINCIPALS,
+  ...SIMULATION_SYSTEM_PRINCIPALS,
+] as const
 
 const SYSTEM_PRINCIPALS_BY_ACTOR_ID: ReadonlyMap<string, SystemPrincipalDefinition> = new Map(
   WORKSPACE_SYSTEM_PRINCIPALS.map(principal => [principal.actorId, principal]),

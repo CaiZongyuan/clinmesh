@@ -75,8 +75,9 @@ export function useDiseasePacks(target: DiseasePackTarget, scope: unknown, optio
 }
 
 export function useClinicalPrompts(target: DiseasePackTarget, scope: unknown, query: ClinicalPromptReadQuery, options: DiseasePackReadOptions = {}) {
-  return useQuery({
+  return useQuery<ClinicalPromptBundle>({
     enabled: options.enabled ?? true,
+    refetchInterval: current => current.state.data?.adviceRun?.status === 'running' ? 1000 : false,
     queryFn: ({ signal }) => getClinicalPrompts(target, query, signal),
     queryKey: diseasePackKeys.prompts(scope, target, query, options.revision),
     placeholderData: keepOnRevisionChange(diseasePackKeys.prompts(scope, target, query, options.revision)),

@@ -1,3 +1,4 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { randomUUID } from 'node:crypto'
 import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
 import {
@@ -87,7 +88,7 @@ export async function generatePatientPersona(input: {
 }) {
   const completion = await input.provider.completeJson({
     ...(input.usageContext === undefined ? {} : { usageContext: input.usageContext }),
-    jsonSchema: z.toJSONSchema(patientPersonaContentSchema) as Record<string, unknown>,
+    jsonSchema: strictOutputSchema(patientPersonaContentSchema) as Record<string, unknown>,
     model: input.model,
     schemaName: 'patient_persona',
     ...(input.signal === undefined ? {} : { signal: input.signal }),

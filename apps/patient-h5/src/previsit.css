@@ -1,0 +1,1258 @@
+body:has(main.patient) {
+  --stage: var(--color-stone-900);
+  background: radial-gradient(ellipse, var(--color-stone-800), var(--stage));
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+}
+.patient {
+  --background: color-mix(in oklab, var(--color-orange-50) 45%, var(--color-stone-100));
+  --card: color-mix(in oklab, var(--color-orange-50) 28%, var(--color-white));
+  --foreground: var(--color-stone-900);
+  --muted: var(--color-stone-100);
+  --muted-foreground: var(--color-stone-500);
+  --border: color-mix(in oklab, var(--color-stone-300) 65%, var(--card));
+  --border-strong: var(--color-stone-300);
+  --info: var(--color-cyan-700);
+  --info-soft: color-mix(in oklab, var(--info) 11%, var(--card));
+  --info-ink: var(--color-cyan-900);
+  --success: var(--color-green-700);
+  --success-soft: color-mix(in oklab, var(--success) 12%, var(--card));
+  --warning: var(--color-yellow-800);
+  --warning-soft: var(--color-orange-100);
+  --radius: 14px;
+  --dur: 260ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  font: 16px/1.5 var(--font-sans, system-ui, sans-serif);
+  background: var(--background);
+  color: var(--foreground);
+  padding: 0;
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  overflow: hidden;
+  :where(button:not([data-slot]), form, input, small, textarea) {
+    width: auto;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border: none;
+    box-shadow: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    border-radius: 0;
+  }
+  :where(button:not([data-slot]), small) {
+    display: inline-block;
+  }
+  button:disabled {
+    opacity: 0.55;
+  }
+  .app {
+    position: absolute;
+    inset: env(safe-area-inset-top, 0) 0 env(safe-area-inset-bottom, 0);
+    display: flex;
+    flex-direction: column;
+  }
+  .app {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .appbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 16px 10px 20px;
+  }
+  .appbar .where {
+    min-width: 0;
+  }
+  .appbar .hosp {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    line-height: 1.3;
+  }
+  .appbar .dept {
+    font-size: 16.5px;
+    font-weight: 650;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 10px 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    font-size: 13.5px;
+    color: var(--foreground);
+  }
+  .who.proxy {
+    border-color: color-mix(in oklab, var(--info) 35%, var(--border));
+    background: var(--info-soft);
+    color: var(--info-ink);
+  }
+
+  /* 挂号卡：展开 */
+  .reg {
+    margin: 4px 16px 4px;
+    padding: 16px 18px 14px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .reg .row1 {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .reg .visit {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .reg .num {
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .reg .num small {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    margin-left: 2px;
+  }
+  .reg .meta {
+    margin-top: 8px;
+    font-size: 13.5px;
+    color: var(--muted-foreground);
+    line-height: 1.65;
+  }
+  .reg .queue {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--muted-foreground);
+    flex: none;
+  }
+  .dot.live {
+    background: var(--info);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--info) 50%, transparent);
+    animation: pulse 2.4s infinite;
+  }
+  .dot.soon {
+    background: var(--warning);
+  }
+  .dot.ok {
+    background: var(--success);
+  }
+  @keyframes pulse {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--info) 45%, transparent);
+    }
+    70% {
+      box-shadow: 0 0 0 7px transparent;
+    }
+    100% {
+      box-shadow: 0 0 0 0 transparent;
+    }
+  }
+
+  /* 挂号条：收起 */
+  .regbar {
+    flex: none;
+    margin: 0 16px 6px;
+    height: 40px;
+    padding: 0 12px 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-radius: 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 13.5px;
+    width: calc(100% - 32px);
+    text-align: left;
+  }
+  .regbar .sep {
+    width: 1px;
+    height: 12px;
+    background: var(--border-strong);
+  }
+  .regbar .grow {
+    flex: 1;
+    min-width: 0;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .regbar.soon {
+    background: var(--warning-soft);
+    border-color: color-mix(in oklab, var(--warning) 30%, var(--border));
+  }
+  .regbar.called {
+    background: var(--info-soft);
+    border-color: color-mix(in oklab, var(--info) 30%, var(--border));
+  }
+  .regbar.done {
+    background: var(--success-soft);
+    border-color: color-mix(in oklab, var(--success) 25%, var(--border));
+  }
+  .regbar .chev {
+    color: var(--muted-foreground);
+  }
+  .thread {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 16px 18px;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .thread::-webkit-scrollbar {
+    display: none;
+  }
+  .thread.readonly .widget,
+  .thread.readonly .actions {
+    pointer-events: none;
+    opacity: 0.55;
+  }
+  .msg {
+    margin: 14px 0;
+    animation: rise var(--dur) var(--ease) both;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .msg.a {
+    padding-right: 18px;
+    font-size: 16px;
+    line-height: 1.62;
+  }
+  .msg.a p {
+    margin: 0 0 6px;
+  }
+  .msg.p {
+    display: flex;
+    justify-content: flex-end;
+    padding-left: 52px;
+  }
+  .bubble {
+    padding: 10px 14px;
+    border-radius: 18px 18px 6px 18px;
+    background: var(--info-soft);
+    color: var(--info-ink);
+    font-size: 16px;
+    line-height: 1.55;
+  }
+  .msg.p .att {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .time {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    margin: 18px 0 4px;
+  }
+
+  .actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .btn {
+    height: 44px;
+    padding: 0 16px;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .btn.primary {
+    background: var(--foreground);
+    color: var(--card);
+  }
+  .btn.accent {
+    background: var(--info);
+    color: var(--card);
+  }
+  .btn.ghost {
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--foreground);
+  }
+  .btn.block {
+    width: 100%;
+  }
+  .doc {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 12px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    margin-top: 10px;
+  }
+  .thumb {
+    width: 44px;
+    height: 56px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    position: relative;
+    flex: none;
+    overflow: hidden;
+  }
+  .doc.replace {
+    cursor: pointer;
+    color: var(--foreground);
+    .thumb {
+      display: grid;
+      place-items: center;
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+    .badge { display: inline-flex; align-items: center; gap: 4px; }
+    &:focus-within { outline: 2px solid currentColor; }
+  }
+  .doc .t {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .doc .s {
+    display: block;
+    text-wrap: balance;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge.pending {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  /* 回执 */
+  .receipt {
+    margin: 16px 0;
+    padding: 14px 16px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+  .receipt .ico {
+    width: 34px;
+    height: 34px;
+    border-radius: 99px;
+    background: var(--success-soft);
+    color: var(--success);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .receipt .t {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .receipt .s {
+    font-size: 13px;
+    color: var(--muted-foreground);
+    margin-top: 1px;
+  }
+  .receipt .go {
+    margin-left: auto;
+    color: var(--muted-foreground);
+  }
+
+  /* ── Bottom ────────────────────────────────────────────── */
+  .bottom {
+    flex: none;
+    background: linear-gradient(to bottom, transparent, var(--background) 18px);
+    padding: 6px 12px 26px;
+  }
+  .sumbar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 12px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 13.5px;
+    color: var(--muted-foreground);
+    text-align: left;
+  }
+  .sumbar b {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+  .sumbar .go {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--info);
+    font-weight: 600;
+  }
+  .sumbar.fresh {
+    animation: fresh 1.6s var(--ease) 1;
+  }
+  @keyframes fresh {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--info) 22%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 8px transparent;
+    }
+  }
+  .composer {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 24px;
+    background: var(--card);
+    border: 1px solid var(--border-strong);
+  }
+  .composer .field {
+    flex: 1;
+    min-height: 36px;
+    padding: 8px 4px;
+    font-size: 16px;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+  }
+  .composer .field.has {
+    color: var(--foreground);
+  }
+  .composer .ic {
+    width: 36px;
+    height: 36px;
+    border-radius: 99px;
+    display: grid;
+    place-items: center;
+    color: var(--muted-foreground);
+    flex: none;
+  }
+  .composer .ic.send {
+    background: var(--info);
+    color: var(--card);
+  }
+  .composer .ic:hover:not(.send) {
+    background: var(--muted);
+    color: var(--foreground);
+  }
+  .readonly-bar {
+    display: flex;
+    gap: 8px;
+  }
+
+  .scrim {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in oklab, var(--foreground) 32%, transparent);
+    z-index: 20;
+    animation: fade var(--dur) both;
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 21;
+    background: var(--background);
+    border-radius: 22px 22px 0 0;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - 60px);
+    animation: up var(--dur) var(--ease) both;
+  }
+  .sheet.full {
+    height: calc(100% - 60px);
+  }
+  @keyframes up {
+    from {
+      transform: translateY(40px);
+      opacity: 0;
+    }
+  }
+  .sheet .grab {
+    width: 38px;
+    height: 5px;
+    border-radius: 9px;
+    background: var(--border-strong);
+    margin: 8px auto 2px;
+    flex: none;
+  }
+  .sheet header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px 8px 20px;
+    flex: none;
+  }
+  .sheet header h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 650;
+  }
+  .sheet header .x {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 99px;
+    color: var(--muted-foreground);
+  }
+  .sheet header .x:hover {
+    background: var(--muted);
+  }
+  .sheet .body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 16px 16px;
+    scrollbar-width: none;
+  }
+  .sheet footer {
+    flex: none;
+    padding: 12px 16px 28px;
+    border-top: 1px solid var(--border);
+    background: var(--background);
+  }
+  .sheet footer .who-sees {
+    font-size: 13px;
+    color: var(--muted-foreground);
+    text-align: center;
+    margin-bottom: 10px;
+  }
+  .sec {
+    margin-top: 14px;
+  }
+  .sec h3 {
+    margin: 0 4px 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .list {
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    padding: 13px 14px;
+    font-size: 15.5px;
+    line-height: 1.45;
+    border-top: 1px solid var(--border);
+  }
+  .item:first-child {
+    border-top: 0;
+  }
+  .item:hover {
+    background: color-mix(in oklab, var(--muted) 55%, transparent);
+  }
+  .item .txt {
+    flex: 1;
+    min-width: 0;
+  }
+  .item .sub {
+    display: block;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .item .edited {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--success);
+    margin-left: 8px;
+    vertical-align: middle;
+    position: relative;
+    top: -1px;
+  }
+  .item .chev {
+    color: var(--border-strong);
+  }
+  .item.add {
+    color: var(--info);
+    font-weight: 600;
+    font-size: 14.5px;
+  }
+  .item.quote {
+    align-items: flex-start;
+  }
+  .item.quote .tm {
+    font-size: 12px;
+    color: var(--muted-foreground);
+    width: 40px;
+    flex: none;
+    padding-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 原话回查 */
+  .src-fact {
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .src-fact .label {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+  .src-fact .v {
+    font-size: 20px;
+    font-weight: 650;
+    margin-top: 4px;
+  }
+  .src-fact .edit {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .src-fact .edit .inp {
+    flex: 1;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    font-size: 15.5px;
+    background: var(--background);
+  }
+  .trail {
+    margin-top: 16px;
+    position: relative;
+    padding-left: 18px;
+  }
+  .trail::before {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 8px;
+    bottom: 8px;
+    width: 1.5px;
+    background: var(--border);
+  }
+  .trail .step {
+    position: relative;
+    margin-bottom: 14px;
+  }
+  .trail .step::before {
+    content: '';
+    position: absolute;
+    left: -17px;
+    top: 7px;
+    width: 9px;
+    height: 9px;
+    border-radius: 99px;
+    background: var(--card);
+    border: 2px solid var(--border-strong);
+  }
+  .trail .step.now::before {
+    border-color: var(--info);
+    background: var(--info);
+  }
+  .trail .meta {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+  .trail blockquote {
+    margin: 4px 0 0;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--info-soft);
+    color: var(--info-ink);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .trail blockquote mark {
+    background: color-mix(in oklab, var(--warning) 22%, transparent);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  .trail .step.old blockquote {
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  /* 未发内容提醒 */
+  .unsent {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--warning-soft);
+    margin-bottom: 10px;
+  }
+  .unsent .t {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--warning);
+  }
+  .unsent .q {
+    font-size: 14.5px;
+    color: var(--foreground);
+    margin-top: 4px;
+  }
+  .unsent .actions {
+    margin-top: 10px;
+  }
+  .unsent .btn {
+    height: 38px;
+    font-size: 14px;
+  }
+
+  /* 上传 */
+  .pick {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  .pick button {
+    height: 88px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 14px;
+  }
+  .pick button svg {
+    width: 24px;
+    height: 24px;
+    color: var(--info);
+  }
+
+  /* 菜单 */
+  .menu {
+    position: absolute;
+    top: 92px;
+    right: 14px;
+    z-index: 22;
+    width: 220px;
+    padding: 6px;
+    border-radius: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: 0 14px 36px color-mix(in oklab, var(--foreground) 18%, transparent);
+    animation: rise var(--dur) var(--ease) both;
+  }
+  .menu button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border-radius: 10px;
+    font-size: 15px;
+    text-align: left;
+  }
+  .menu button:hover {
+    background: var(--muted);
+  }
+  .menu button .ck {
+    margin-left: auto;
+    color: var(--info);
+  }
+
+  /* 整页状态 */
+  .full-state {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 40px;
+    text-align: center;
+  }
+  .full-state .ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 99px;
+    margin: 0 auto 18px;
+    display: grid;
+    place-items: center;
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+  .full-state .ico svg {
+    width: 26px;
+    height: 26px;
+  }
+  .full-state h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 650;
+  }
+  .full-state p {
+    margin: 8px 0 0;
+    font-size: 15px;
+    color: var(--muted-foreground);
+    line-height: 1.6;
+  }
+
+  .up {
+    display: flex;
+    gap: 8px;
+  }
+  .up .uf {
+    width: 74px;
+  }
+  .up .uf .ph {
+    height: 96px;
+    border-radius: 10px;
+    background: var(--muted);
+    position: relative;
+    overflow: hidden;
+  }
+  .up .uf .bar i {
+    display: block;
+    height: 100%;
+    background: var(--info);
+    border-radius: 3px;
+  }
+  .up .uf .ph .ov {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in oklab, var(--foreground) 35%, transparent);
+    display: grid;
+    place-items: center;
+    color: var(--card);
+  }
+  .up .uf.fail .ph .ov {
+    background: color-mix(in oklab, var(--foreground) 45%, transparent);
+  }
+  .viewer {
+    position: absolute;
+    inset: 0;
+    background: var(--foreground);
+    color: var(--background);
+    display: flex;
+    flex-direction: column;
+    z-index: 30;
+  }
+  .viewer .statusbar {
+    color: var(--background);
+  }
+  .app:has(> .viewer) > :not(.viewer) {
+    visibility: hidden;
+  }
+  .viewer .vh {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 14px 12px;
+  }
+  .viewer .vh .t {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .viewer .dots i.on {
+    background: var(--background);
+  }
+  .viewer .vf {
+    display: flex;
+    gap: 10px;
+    padding: 10px 16px 34px;
+  }
+  .viewer .vf .btn {
+    flex: 1;
+    background: color-mix(in oklab, var(--foreground) 8%, transparent);
+    color: var(--background);
+    border: 0;
+  }
+  .sugg {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin: -4px 0 14px;
+    padding-left: 44px;
+    animation: rise var(--dur) var(--ease) both;
+  }
+  .sugg button {
+    min-height: 36px;
+    padding: 6px 14px;
+    border-radius: 18px 18px 6px 18px;
+    border: 1px solid color-mix(in oklab, var(--info) 30%, transparent);
+    background: color-mix(in oklab, var(--info-soft) 40%, transparent);
+    color: var(--info-ink);
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition:
+      background var(--dur),
+      border-color var(--dur);
+  }
+  .sugg button:hover {
+    background: var(--info-soft);
+    border-color: color-mix(in oklab, var(--info) 45%, transparent);
+  }
+  .thread.readonly .sugg {
+    display: none;
+  }
+  .sumbar.cta {
+    border-color: color-mix(in oklab, var(--info) 35%, var(--border));
+    background: color-mix(in oklab, var(--info-soft) 55%, var(--card));
+  }
+  .meta {
+    display: block;
+  }
+  .ahead {
+    margin-left: auto;
+    color: var(--muted-foreground);
+  }
+  .reg {
+    text-align: left;
+    flex: none;
+  }
+  .reg .num {
+    font-size: 26px;
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .regbar b {
+    max-width: 62%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .menu {
+    top: 46px;
+  }
+  .scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+  }
+  .composer textarea.field {
+    color: var(--foreground);
+    min-width: 0;
+    resize: none;
+    field-sizing: content;
+    max-height: 128px;
+  }
+  .composer textarea::placeholder {
+    color: var(--muted-foreground);
+  }
+  .composer:focus-within {
+    border-color: var(--info);
+  }
+  .msg {
+    white-space: pre-wrap;
+  }
+  .msg .previsit-card {
+    white-space: normal;
+  }
+  .thread {
+    min-height: 0;
+  }
+  .bottom {
+    padding-bottom: max(26px, env(safe-area-inset-bottom));
+  }
+  .sumbar b {
+    animation: fresh 1.6s var(--ease) 1;
+  }
+  .sheet {
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    top: auto;
+    color: inherit;
+    border: none;
+    padding: 0;
+  }
+  .sheet::backdrop {
+    background: color-mix(in oklab, var(--foreground) 32%, transparent);
+  }
+  .actions .btn {
+    flex: 1;
+  }
+  .btn svg,
+  .menu svg {
+    width: 16px;
+    height: 16px;
+  }
+  .edit .inp {
+    min-width: 0;
+  }
+  .sheet .grab {
+    display: block;
+  }
+  [role='alert'],
+  [role='status'] {
+    text-align: center;
+    font-size: 14px;
+  }
+  [role='alert'] {
+    color: var(--destructive);
+  }
+}
+@media (min-width: 641px) {
+  .patient {
+    width: 390px;
+    height: min(844px, calc(100dvh - 42px));
+    border-radius: 47px;
+    box-shadow:
+      0 0 0 11px var(--color-stone-950),
+      0 0 0 13px var(--color-stone-700),
+      0 32px 58px var(--color-black);
+    .app {
+      top: 54px;
+    }
+    .sheet {
+      position: fixed;
+      bottom: max(21px, calc(50dvh - 422px));
+      width: 390px;
+      left: calc(50vw - 195px);
+      border-radius: 22px 22px 47px 47px;
+      max-height: min(784px, calc(100dvh - 102px));
+    }
+  }
+  .patient::before {
+    content: '';
+    position: absolute;
+    top: 11px;
+    left: 134px;
+    width: 122px;
+    height: 35px;
+    border-radius: 20px;
+    background: var(--color-black);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .patient * {
+    animation: none;
+    scroll-behavior: auto;
+  }
+}
+.patient {
+  .pick label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-direction: column;
+    cursor: pointer;
+    min-height: 90px;
+    margin: 0;
+    border-radius: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 15px;
+    color: inherit;
+  }
+  input[hidden] {
+    display: none;
+  }
+  .doc {
+    text-align: left;
+    width: 100%;
+    font-size: 14px;
+  }
+  .supplements {
+    font-size: 14px;
+    summary { cursor: pointer; padding: 12px 0; }
+    article { box-shadow: none; margin-bottom: 0; }
+    article .btn { flex: none; margin: 0 0 0 auto; padding: 0 8px; font-size: 13px; }
+    .pick { grid-template-columns: repeat(2, 1fr); }
+    input:not([type=file]) {
+      display: block;
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 6px 0 12px;
+      padding: 10px;
+    }
+    [role=status]:not(:empty) { margin-top: 10px; color: var(--info-ink); }
+  }
+  .doc .badge,
+  .viewer .badge {
+    margin-left: auto;
+    flex: none;
+  }
+  .up {
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .ph {
+    width: 100%;
+  }
+  .ph img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  progress {
+    display: block;
+    width: 100%;
+    height: 6px;
+    accent-color: var(--info);
+  }
+  .retry {
+    color: var(--destructive);
+  }
+  .viewer .vb {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 20px;
+  }
+  .viewer img {
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .viewer .dots {
+    display: flex;
+    justify-content: center;
+  }
+  .viewer .dots button {
+    padding: 8px;
+  }
+  .viewer .dots button::before {
+    content: '';
+    display: block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted-foreground);
+  }
+  .viewer .dots button[aria-pressed='true']::before {
+    background: var(--card);
+  }
+  .viewer .vf .btn {
+    background: color-mix(in oklab, var(--background) 8%, transparent);
+  }
+}
+
+.patient {
+  .regbar.done b {
+    color: var(--success);
+  }
+  .regbar.called b {
+    color: var(--info-ink);
+  }
+  .regbar.soon b {
+    color: var(--warning);
+  }
+  .composer textarea:focus-visible {
+    outline: none;
+  }
+  .pick label svg {
+    color: var(--info);
+  }
+  .up .retry {
+    font-size: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+  }
+  .viewer .vh {
+    padding-top: 14px;
+  }
+  .viewer img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .viewer .vb {
+    overflow: hidden;
+  }
+  .up .uf.failed .ph {
+    outline: 2px solid var(--destructive);
+  }
+  .up .uf.failed img {
+    opacity: 0.55;
+  }
+  .previsit-card {
+    font-size: 16px;
+  }
+  .previsit-card button {
+    min-height: 44px;
+  }
+  .sheet .btn:disabled {
+    opacity: 0.4;
+  }
+  .composer .ic {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .sheet .body {
+    overscroll-behavior: contain;
+  }
+}

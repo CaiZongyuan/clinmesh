@@ -25,6 +25,8 @@ export function useAssistantDictation({
   const capture = useVoiceCapture({
     sttProvider: config.sttProvider,
     resetKey,
+    destination: 'assistant-whisper',
+    privateInput: true,
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
     disabled: disabled || moduleDisabled,
@@ -129,7 +131,7 @@ export function AssistantDictationBanner({
         <span className="truncate text-foreground">
           {interimText.length > 0
             ? interimText
-            : (zh ? '语音听写中，请直接口述指令…（按 Esc 结束）' : 'Dictating… speak your request (Esc to stop)')}
+            : (zh ? '助手私语中（不入病历或患者端）…按 Esc 结束' : 'Private assistant whisper (not added to record)… Esc to stop')}
         </span>
       </div>
       <Button

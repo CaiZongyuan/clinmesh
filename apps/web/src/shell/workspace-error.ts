@@ -182,7 +182,7 @@ export function getWorkspaceErrorMessage(
       ? error.message || (red ? '触发药事安全红线，不可越权放行。' : '存在临床质控警示，请补齐依据或登记原因后重新提交。')
       : red ? 'Medication safety red-line block; adjust or remove the blocked item.' : 'Clinical quality alert requires workup/orders or an override reason.'
   }
-  const byReason = prescriptionIssueReasonMessage(error.reason, messages)
+  const byReason = prescriptionIssueReasonMessage(error.reason ?? error.code, messages)
   if (byReason !== null) return byReason
   if (error.status === 401 || error.code === 'AUTHENTICATION_REQUIRED') {
     return messages.authenticationRequiredDescription
@@ -288,6 +288,7 @@ export function getWorkspaceErrorMessage(
   const inpatientMessage = inpatientMessages[error.code]
   if (inpatientMessage !== undefined) return inpatientMessage
   if (error.code === 'SCENARIO_GENERATION_RUNNING') return messages.scenarioGenerationRunningDescription
+  if (error.code === 'INVALID_READ_REQUEST') return messages.invalidReadDescription
   if (error.code === 'INVALID_INPUT') return messages.invalidInputDescription
   if (error.code === 'NETWORK_ERROR') return messages.networkErrorDescription
   if (error.code === 'REQUEST_TIMEOUT') return messages.requestTimeoutDescription
@@ -348,6 +349,11 @@ export function getWorkspaceErrorMessage(
       ? '患者入口签发或核对过于频繁，请稍后重试。'
       : 'Too many patient channel requests. Wait a moment and try again.'
   }
+  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
+      : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }
@@ -363,7 +369,7 @@ export function getBatchFailureMessage(
     MEDICATION_ONCE_REQUIRES_TEMPORARY: ['ONCE 仅允许用于临时医嘱', 'ONCE requires a temporary order.'],
     MEDICATION_DOSAGE_NOT_ALLOWED: ['剂量、频次或每次数量超出药品安全范围', 'The dose, frequency or quantity exceeds the medication safety limits.'],
     MEDICATION_ROUTE_NOT_ALLOWED: ['给药途径不在该药品允许范围内', 'The administration route is not allowed for this medication.'],
-    MEDICATION_DIAGNOSIS_NOT_ALLOWED: ['当前确诊不符合药品适应证', 'The current diagnoses do not match the medication indications.'],
+    MEDICATION_DIAGNOSIS_NOT_ALLOWED: ['当前已确认的诊断不符合药品适应证', 'The current diagnoses do not match the medication indications.'],
     MEDICATION_ALLERGY_CONFLICT: ['药品与已确认的药物过敏冲突', 'The medication conflicts with a confirmed allergy.'],
     MEDICATION_COMBINATION_NOT_ALLOWED: ['药品组合存在药理类别互斥，请调整医嘱', 'The medications have mutually exclusive pharmacology classes. Adjust the orders.'],
   }

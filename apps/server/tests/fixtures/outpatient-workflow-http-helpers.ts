@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './visit-reports.ts'
 import { useSyntheticLaboratoryCatalog } from './consultation.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './outpatient-order-gate.ts'
 import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
@@ -9,7 +10,6 @@ import {
   fhirResourceSchema,
 } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   billingCaseSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
@@ -30,6 +30,7 @@ import {
   paymentResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  registrationCatalogSchema,
   registrationResponseSchema,
   revisitDraftResponseSchema,
   triageResponseSchema,
@@ -358,7 +359,8 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
     },
   })
   const generated = await runtime.scenarioData.processNextGenerationJob()
-  const syntheticCaseId = generated?.caseIds[0]
+  if (generated?.caseIds.length !== 1) throw new Error('Expected one synthetic patient')
+  const [syntheticCaseId] = generated.caseIds
   if (syntheticCaseId === undefined) throw new Error('Synthetic Case was not generated')
   await runtime.patientPersona.enqueue({
     caseId: syntheticCaseId,
@@ -378,15 +380,20 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
   )
   expect(caseResponse.status).toBe(200)
   const syntheticCase = await caseResponse.json() as { activeBriefRevision: number; revision: number }
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (!generalDepartment || !generalLocation) {
+    throw new Error('Expected department-general-medicine and location-outpatient in registration catalog')
+  }
   const startResponse = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(syntheticCaseId)}/actions/start-outpatient-visit`, {
       body: JSON.stringify({
         activeBriefRevision: syntheticCase.activeBriefRevision,
-        departmentId: catalog.departments[0]!.id,
+        departmentId: generalDepartment.id,
         expectedCaseRevision: syntheticCase.revision,
-        locationId: catalog.locations[0]!.id,
+        locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
-        visitTypeId: catalog.visitTypes[0]!.id,
+        visitTypeId: 'visit-general',
       }),
       headers: commandHeaders(registrarCookie),
       method: 'POST',
@@ -841,20 +848,8 @@ export async function createCompletionReadyConsultation(
         await detailResponse.json(),
       ).laboratoryRequests?.requests.find(candidate => candidate.id === issued.request.id)
       if (request?.report === undefined) throw new Error('Completion test report was not created')
-      const acknowledgeResponse = await runtime.app.request(
-        `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-        {
-          body: JSON.stringify({
-            expectedVersions: {
-              [`DiagnosticReport/${request.report.diagnosticReportId}`]: request.report.diagnosticReportVersion,
-            },
-            input: { expectedRequestVersion: request.version },
-          }),
-          headers: commandHeaders(doctorCookie),
-          method: 'POST',
-        },
-      )
-      acknowledgeLaboratoryReportResponseSchema.parse(await acknowledgeResponse.json())
+      await openReport(runtime, doctorCookie, started.encounterId, request.report)
+      await resolveReportDraft(runtime, doctorCookie, started.caseId, 'discard')
     }
   }
   if (options.pendingLaboratoryDraft === true) {
@@ -1018,6 +1013,11 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
     method: 'POST',
   })
   const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
+  const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', {
+    headers: { cookie: registrarCookie },
+  })
+  expect(catalogResponse.status).toBe(200)
+  const { virtualDate } = registrationCatalogSchema.parse(await catalogResponse.json())
   const registrationResponse = await runtime.app.request('/api/his/v1/registrations/actions/register', {
     body: JSON.stringify({
       expectedVersions: { [`Patient/${patient.id}`]: patient.versionId },
@@ -1025,7 +1025,7 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
         departmentId: 'department-general-medicine',
         locationId: 'location-outpatient',
         patientId: patient.id,
-        visitDate: '2026-08-24',
+        visitDate: virtualDate,
         visitTypeId: 'visit-general',
       },
     }),
@@ -1406,7 +1406,7 @@ export const completionBlockerCases: Array<{
   },
   {
     expectedCodes: ['required-reports-acknowledged'],
-    expectedStatusTexts: ['待确认必要报告已阅'],
+    expectedStatusTexts: ['待查看必要报告'],
     name: 'a required report is unacknowledged',
     options: { laboratory: 'reported' },
   },

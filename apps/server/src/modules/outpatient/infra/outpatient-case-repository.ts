@@ -2,11 +2,6 @@ import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext, SqlPredicate } from '../../../kernel/index.ts'
 import { caseEncounterRowSchema, triageRecordContentSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
 
-const priority = `EXISTS(SELECT 1 FROM previsit_intake_session intake
-  WHERE intake.workspace_id=outpatient_case.workspace_id AND intake.epoch=outpatient_case.epoch
-  AND intake.visit_kind='registration' AND intake.visit_id=outpatient_case.registration_id
-  AND intake.patient_id=outpatient_case.patient_id AND intake.status='submitted' AND json_array_length(intake.flags_json)>0) DESC`
-
 const activeOutpatientCaseRowSchema = z.object({
   case_id: z.string().min(1),
   doctor_task_id: z.string().min(1).nullable(),
@@ -59,6 +54,7 @@ const triageQueueRowSchema = z.object({
 })
 
 const doctorCaseJoinRowSchema = z.object({
+  triage_recorded_at: z.string().nullable(),
   acuity_code: z.string().nullable(),
   arrived_at: z.string(),
   case_id: z.string(),
@@ -87,19 +83,84 @@ const responsibleCaseRowSchema = z.object({
 export class OutpatientCaseRepository {
   readonly #database: ClinMeshDatabase
 
-  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
-    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
-      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }, includeReceived = false) {
+    const row = z.object({
+      patientId: z.string(),
+      departmentId: z.string(),
+      locationId: z.string().nullable(),
+      registrationNumber: z.string().nullable(),
+      arrivedAt: z.string().nullable(),
+      caseStatus: z.string(),
+      scenarioRunId: z.string(),
+      visitDate: z.iso.date(),
+      caseId: z.string(),
+      slot: z.string(),
+      prior: z.number(),
+    }).optional().parse(this.#database.driver.prepare(`
       SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
+        r.registration_number AS registrationNumber,
+        c.department_id AS departmentId, c.location_id AS locationId,
+        c.arrived_at AS arrivedAt, c.status AS caseStatus, c.scenario_run_id AS scenarioRunId,
+        r.visit_date AS visitDate,
+        EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
+          AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
+      FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+        AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND (
+        (r.status IN ('registered','triaged') AND c.status IN ('awaiting-triage','awaiting-doctor'))
+        OR (? = 1 AND r.status='in-progress' AND c.status NOT IN ('completed','cancelled')))
+    `).get(target.workspaceId, target.epoch, target.scopeId, Number(includeReceived)))
+    return row && { ...row, revisit: row.prior === 1 }
+  }
+
+  /** 既有已兑换诊前会话在当次就诊未完诊、未退号期间仍可按原权限补传替换外院原件（预问诊问答仍由 previsitRegistration 在接诊后关闭）。 */
+  activePrevisitSessionRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
+    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
+      caseId: z.string(), encounterId: z.string(), slot: z.string(), prior: z.number(), received: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.status='in-progress' AS received, r.case_id AS caseId, r.encounter_id AS encounterId, r.visit_type_id AS slot, r.patient_id AS patientId,
         c.department_id AS departmentId, r.visit_date AS visitDate,
         EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
       FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
         AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
-      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged')
-        AND c.status IN ('awaiting-triage','awaiting-doctor')
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged','in-progress')
+        AND c.status NOT IN ('completed','cancelled')
     `).get(target.workspaceId, target.epoch, target.scopeId))
-    return row && { ...row, revisit: row.prior === 1 }
+    return row && { ...row, revisit: row.prior === 1, canReplaceOwn: row.received === 1 }
+  }
+
+  countPrevisitQueueAhead(
+    scope: RepositoryContext,
+    input: {
+      readonly scenarioRunId: string
+      readonly departmentId: string
+      readonly arrivedAt: string
+      readonly caseId: string
+      readonly excludedCaseIds?: readonly string[] | undefined
+    },
+  ): number {
+    const excluded = input.excludedCaseIds ?? []
+    const row = z.object({ count: z.number().int().nonnegative() }).parse(this.#database.driver.prepare(`
+      SELECT COUNT(*) AS count
+      FROM outpatient_case
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND department_id=?
+        AND status IN ('awaiting-triage','awaiting-doctor')
+        AND case_id<>?
+        AND (arrived_at < ? OR (arrived_at = ? AND case_id < ?))
+        AND (? = '[]' OR case_id NOT IN (SELECT value FROM json_each(?)))
+    `).get(
+      scope.workspaceId,
+      scope.epoch,
+      input.scenarioRunId,
+      input.departmentId,
+      input.caseId,
+      input.arrivedAt,
+      input.arrivedAt,
+      input.caseId,
+      JSON.stringify(excluded),
+      JSON.stringify(excluded),
+    ))
+    return row.count
   }
 
   bindPrevisit(context: RepositoryContext, caseId: string, now: string) {
@@ -118,12 +179,18 @@ export class OutpatientCaseRepository {
   }
 
   boundPrevisit(context: RepositoryContext, caseId: string, patientId: string) {
+    return this.boundPrevisitBatch(context, [caseId], patientId)
+  }
+
+  boundPrevisitBatch(context: RepositoryContext, caseIds: readonly string[], patientId?: string) {
+    if (!caseIds.length) return []
     return this.#database.driver.prepare(`SELECT intake.* FROM previsit_intake_session intake
       JOIN registration r ON r.workspace_id=intake.workspace_id AND r.epoch=intake.epoch AND r.patient_id=intake.patient_id
         AND r.registration_id=intake.visit_id AND r.case_id=intake.case_id AND r.visit_date=intake.visit_date AND r.visit_type_id=intake.slot_kind
       JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch AND c.case_id=r.case_id AND c.department_id=intake.department_id
-      WHERE intake.workspace_id=? AND intake.epoch=? AND intake.case_id=? AND intake.patient_id=? AND intake.status='bound'
-      ORDER BY intake.updated_at, intake.session_id`).all(context.workspaceId, context.epoch, caseId, patientId)
+      WHERE intake.workspace_id=? AND intake.epoch=? AND intake.case_id IN (SELECT value FROM json_each(?))
+        AND c.patient_id=intake.patient_id AND (? IS NULL OR intake.patient_id=?) AND intake.status='bound'
+      ORDER BY intake.updated_at, intake.session_id`).all(context.workspaceId, context.epoch, JSON.stringify(caseIds), patientId ?? null, patientId ?? null)
   }
 
   constructor(database: ClinMeshDatabase) {
@@ -186,6 +253,19 @@ export class OutpatientCaseRepository {
     )?.arrived_at
   }
 
+  recentCompletedVisits(scope: RepositoryContext, patientId: string, visitDate: string) {
+    return z.array(z.object({ caseId: z.string(), encounterId: z.string(), departmentId: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT r.case_id AS caseId, r.encounter_id AS encounterId, c.department_id AS departmentId
+        FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+          AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+        WHERE r.workspace_id=? AND r.epoch=? AND r.patient_id=? AND r.status='completed'
+          AND r.visit_date BETWEEN date(?, '-90 days') AND ?
+        ORDER BY r.created_at DESC, r.registration_id DESC LIMIT 10
+      `).all(scope.workspaceId, scope.epoch, patientId, visitDate, visitDate),
+    )
+  }
+
   listPatientOutpatientEncounters(
     context: RepositoryContext,
     patientId: string,
@@ -215,15 +295,16 @@ export class OutpatientCaseRepository {
   findCaseInScenarioRun(
     context: RepositoryContext & { scenarioRunId: string },
     caseId: string,
-  ): { case_id: string; encounter_id: string; patient_id: string; status: string } | undefined {
+  ): { registration_id: string; case_id: string; encounter_id: string; patient_id: string; status: string } | undefined {
     return z.object({
+      registration_id: z.string(),
       case_id: z.string(),
       encounter_id: z.string(),
       patient_id: z.string(),
       status: z.string(),
     }).optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id, encounter_id, patient_id, status
+        SELECT registration_id, case_id, encounter_id, patient_id, status
         FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND scenario_run_id = ?
       `).get(context.workspaceId, context.epoch, caseId, context.scenarioRunId),
@@ -707,12 +788,14 @@ export class OutpatientCaseRepository {
     ).map(row => row.patient_id)
   }
 
-  listRegistrationQueuePage(context: RepositoryContext, page: number, pageSize: number) {
+  listRegistrationQueuePage(context: RepositoryContext, page: number, pageSize: number, excludedCaseIds: readonly string[] = []) {
+    const excluded = JSON.stringify(excludedCaseIds)
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS count FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ?
-      `).get(context.workspaceId, context.epoch),
+          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))
+      `).get(context.workspaceId, context.epoch, excluded),
     ).count
     const rows = z.array(registrationQueueRowSchema).parse(
       this.#database.driver.prepare(`
@@ -726,9 +809,10 @@ export class OutpatientCaseRepository {
          AND registration.epoch = outpatient_case.epoch
          AND registration.registration_id = outpatient_case.registration_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
+          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))
         ORDER BY outpatient_case.arrived_at DESC, outpatient_case.case_id
         LIMIT ? OFFSET ?
-      `).all(context.workspaceId, context.epoch, pageSize, (page - 1) * pageSize),
+      `).all(context.workspaceId, context.epoch, excluded, pageSize, (page - 1) * pageSize),
     )
     return { total, rows }
   }
@@ -739,6 +823,7 @@ export class OutpatientCaseRepository {
     page: number,
     pageSize: number,
     options?: {
+      readonly excludedCaseIds?: readonly string[] | undefined
       readonly completedWindow?: {
         readonly dayStartIso: string
         readonly nextDayStartIso: string
@@ -769,6 +854,10 @@ export class OutpatientCaseRepository {
             AND triage_record.case_id = outpatient_case.case_id
         )`
     }
+    if (options?.excludedCaseIds?.length) {
+      filterSql += ' AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))'
+      filterParams.push(JSON.stringify(options.excludedCaseIds))
+    }
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS count FROM outpatient_case
@@ -793,7 +882,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
-        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(context.workspaceId, context.epoch, ...filterParams, pageSize, (page - 1) * pageSize),
     )
@@ -804,6 +893,7 @@ export class OutpatientCaseRepository {
     context: RepositoryContext,
     statuses: readonly string[],
     accessPredicate?: SqlPredicate,
+    excludedCaseIds?: readonly string[],
   ): { readonly whereSql: string; readonly params: Array<string | number> } {
     const placeholders = statuses.map(() => '?').join(', ')
     const params: Array<string | number> = [context.workspaceId, context.epoch, ...statuses]
@@ -812,14 +902,31 @@ export class OutpatientCaseRepository {
       accessSql = `\n          AND (${accessPredicate.sql})`
       params.push(...accessPredicate.params)
     }
+    let excludeSql = ''
+    if (excludedCaseIds !== undefined && excludedCaseIds.length > 0) {
+      excludeSql = '\n          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))'
+      params.push(JSON.stringify(excludedCaseIds))
+    }
     return {
       whereSql: `
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
           AND outpatient_case.status IN (${placeholders})
-          AND outpatient_case.doctor_task_id IS NOT NULL${accessSql}
+          AND outpatient_case.doctor_task_id IS NOT NULL${accessSql}${excludeSql}
       `,
       params,
     }
+  }
+
+  authorizedDoctorQueueIds(
+    context: RepositoryContext,
+    statuses: readonly string[],
+    accessPredicate?: SqlPredicate,
+    excludedCaseIds?: readonly string[],
+  ) {
+    const { whereSql, params } = this.#buildDoctorQueueWhere(context, statuses, accessPredicate, excludedCaseIds)
+    return z.array(z.object({ case_id: z.string() })).parse(this.#database.driver.prepare(
+      'SELECT case_id FROM outpatient_case ' + whereSql,
+    ).all(...params)).map(row => row.case_id)
   }
 
   listDoctorQueuePage(
@@ -827,26 +934,25 @@ export class OutpatientCaseRepository {
     input: {
       readonly statuses: readonly string[]
       readonly accessPredicate?: SqlPredicate | undefined
+      readonly caseIds?: string[] | undefined
+      readonly excludedCaseIds?: readonly string[] | undefined
       readonly page: number
       readonly pageSize: number
     },
   ) {
     if (input.statuses.length === 0) return { total: 0, rows: [] }
-    const { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
-    const total = z.object({ count: z.number().int().nonnegative() }).parse(
-      this.#database.driver.prepare(`
-        SELECT COUNT(*) AS count
-        FROM outpatient_case
-        ${whereSql}
-      `).get(...params),
-    ).count
+    let { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate, input.excludedCaseIds)
+    if (input.caseIds) {
+      whereSql += ' AND outpatient_case.case_id IN (SELECT value FROM json_each(?))'
+      params.push(JSON.stringify(input.caseIds))
+    }
     const rows = z.array(doctorCaseJoinRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id
@@ -857,10 +963,19 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         ${whereSql}
-        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
     )
+    const total = input.page === 1 && rows.length < input.pageSize
+      ? rows.length
+      : z.object({ count: z.number().int().nonnegative() }).parse(
+          this.#database.driver.prepare(`
+            SELECT COUNT(*) AS count
+            FROM outpatient_case
+            ${whereSql}
+          `).get(...params),
+        ).count
     return { total, rows }
   }
 
@@ -881,7 +996,7 @@ export class OutpatientCaseRepository {
         outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
         outpatient_case.doctor_task_id, outpatient_case.arrived_at,
         registration.registration_number,
-        triage.acuity_code, triage.chief_complaint, triage.vital_json
+        triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
       FROM outpatient_case
       LEFT JOIN registration
         ON registration.workspace_id = outpatient_case.workspace_id
@@ -962,6 +1077,7 @@ export class OutpatientCaseRepository {
                 AND dc2.case_id = outpatient_case.case_id
             )
             AND de.catalog_item_id = ?
+            AND COALESCE(json_extract(de.coding_snapshot_json, '$.verificationStatus'), 'confirmed') = 'confirmed'
         )${legacyClause}
       )`)
       params.push(input.diagnosisFilter.catalogItemId)
@@ -1068,7 +1184,7 @@ export class OutpatientCaseRepository {
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id
@@ -1086,6 +1202,26 @@ export class OutpatientCaseRepository {
     )
   }
 
+  findAdviceCase(context: RepositoryContext, caseId: string) {
+    // 与 listSignedDocumentsForCase 的签署顺序一致，最新在前，供批读后跳过旧式文书。
+    return z.object({
+      patient_id: z.string(), doctor_task_id: z.string().nullable(), vital_json: z.string().nullable(),
+      draft_json: z.string().nullable(), has_consultation: z.number(),
+      composition_ids: z.string().transform(value => z.array(z.string()).parse(JSON.parse(value))),
+    }).optional().parse(this.#database.driver.prepare(`
+      SELECT c.patient_id, c.doctor_task_id, t.vital_json, d.content_json AS draft_json,
+        EXISTS (SELECT 1 FROM consultation v
+          WHERE v.workspace_id = c.workspace_id AND v.epoch = c.epoch AND v.case_id = c.case_id) AS has_consultation,
+        (SELECT json_group_array(s.composition_id ORDER BY julianday(s.signed_at) DESC, s.document_id DESC)
+          FROM signed_clinical_document s
+          WHERE s.workspace_id = c.workspace_id AND s.epoch = c.epoch AND s.case_id = c.case_id) AS composition_ids
+      FROM outpatient_case c
+      LEFT JOIN triage_record t ON t.workspace_id = c.workspace_id AND t.epoch = c.epoch AND t.case_id = c.case_id
+      LEFT JOIN clinical_document_draft d ON d.workspace_id = c.workspace_id AND d.epoch = c.epoch AND d.case_id = c.case_id
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+    `).get(context.workspaceId, context.epoch, caseId))
+  }
+
   findDoctorCaseJoinRow(context: RepositoryContext, caseId: string) {
     return doctorCaseJoinRowSchema.optional().parse(
       this.#database.driver.prepare(`
@@ -1093,7 +1229,7 @@ export class OutpatientCaseRepository {
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id

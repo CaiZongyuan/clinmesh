@@ -1,3 +1,5 @@
+import { createVisitFactsPort } from './infra/visit-facts.ts'
+import { visitFactRoutes } from './http/visit-facts.ts'
 import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
 import { PackSelection } from './application/pack-selection.ts'
@@ -38,6 +40,7 @@ import {
 } from '../hospital-catalog/index.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { defaultPatientDocumentPolicy } from '@clinmesh/contracts/runtime-assembly'
+import { patientMaterials } from './application/upload-document.ts'
 import { patientDocumentRoutes } from './http/patient-documents.ts'
 import { doctorDocumentRoutes } from './http/doctor-documents.ts'
 import { PatientDocumentStore } from './infra/patient-document-store.ts'
@@ -81,14 +84,17 @@ import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
 import { DiseasePackVersionRepository } from './infra/disease-pack-version-repository.ts'
 import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
+import { createPrevisitClinicalContextAdapter } from './application/previsit-clinical-context.ts'
 import {
   CLINICAL_REPORTED_FACTS_PORT,
+  VISIT_FACTS_PORT,
   LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
   CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
+  CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
   SUBJECT_PACK_TRANSACTION_PORT,
@@ -99,6 +105,7 @@ import {
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  PREVISIT_CLINICAL_CONTEXT_PORT,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   type ClinicalEvidenceCdsReadPort,
   type ClinicalEvidenceDiagnosticsReadPort,
@@ -106,6 +113,8 @@ import {
   type ClinicalEvidencePort,
   type DiseasePackDeclarationReadPort,
   type DiseasePackGoldenBaselineProvider,
+  type ExternalDocumentEvidenceChangedHookPayload,
+  type ExternalDocumentEvidenceChangeListener,
   type ExternalEvidenceSourcePort,
   type InpatientSubjectResolverPort,
   type OutpatientSubjectResolverPort,
@@ -263,7 +272,10 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   ownedTables: getTablesByOwner('clinical-evidence'),
   providesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
-  publishesHooks: [CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK],
+  publishesHooks: [
+    CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+    CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
+  ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 export function createClinicalEvidenceModule(
@@ -274,7 +286,7 @@ export function createClinicalEvidenceModule(
     providesPorts: isInjectedClinicalEvidenceOptions(options) && options.clinicalEvidence.reportedFacts === undefined
       ? CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts
       : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT,
-          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT])],
+          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT, PREVISIT_CLINICAL_CONTEXT_PORT, VISIT_FACTS_PORT])],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -295,7 +307,14 @@ export function createClinicalEvidenceModule(
       let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
       let cdsReadRef: ClinicalEvidenceCdsReadPort | undefined
       let outpatientContextRef: ClinicalEvidenceOutpatientContext | undefined
+      let materials: ReturnType<typeof patientMaterials> | undefined
       let documentStore: PatientDocumentStore | undefined
+      const externalDocumentChangeListeners = new Set<ExternalDocumentEvidenceChangeListener>()
+      const notifyExternalDocumentChanged = (payload: ExternalDocumentEvidenceChangedHookPayload) => {
+        for (const listener of externalDocumentChangeListeners) {
+          listener(payload)
+        }
+      }
 
       if (isInjectedClinicalEvidenceOptions(options)) {
         clinicalEvidence = options.clinicalEvidence
@@ -304,17 +323,25 @@ export function createClinicalEvidenceModule(
           throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
         }
         const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        documentStore = new PatientDocumentStore(database)
+        const visitFacts = createVisitFactsPort(context.unitOfWork)
+        context.ports.register(VISIT_FACTS_PORT, visitFacts, { providerModuleId: 'clinical-evidence' })
+        context.mountRoutes('/', visitFactRoutes(context.unitOfWork, identity, visitFacts, documentStore, (actor, caseId) => {
+          if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
+          outpatientContextRef.assertCaseResponsibility(actor, caseId)
+          return outpatientResolverRef
+        }))
         const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
         if (channel) {
-          documentStore = new PatientDocumentStore(database)
-          context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, (actor, caseId) => {
+          context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, () => clinicalFactLedger, (actor, caseId) => {
             if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
             outpatientContextRef.assertCaseResponsibility(actor, caseId)
             const visit = outpatientResolverRef?.resolveOutpatientSubject(actor, caseId)
             return visit?.writable ? visit : undefined
-          }))
-          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore,
-            () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy))
+          }, notifyExternalDocumentChanged))
+          const policy = () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy
+          materials = patientMaterials(context.unitOfWork, documentStore, policy)
+          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore, policy, materials, notifyExternalDocumentChanged))
         }
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
@@ -527,6 +554,7 @@ export function createClinicalEvidenceModule(
           ...(mergedPrivateOps?.hospitalOverlays ?? []),
         ]
         const diseasePacks: DiseasePackRuntimeService = new DiseasePackRuntimeService({
+          demoProfile: context.demoProfile,
           listEnabledEffectivePacks: (scope, range) => enablements.selected(scope.workspaceId, range)
             .filter(row => diseasePacks.registry.startupDemotionReasons(row.packId, row.packVersion) === undefined)
             .map(row => ({ ...diseasePacks.registry.getEffective(row.packId, row.packVersion), effectiveStatus: 'active' as const })),
@@ -704,6 +732,42 @@ export function createClinicalEvidenceModule(
           ...(documentStore === undefined ? {} : { collectPatientDocuments: documentStore.collect.bind(documentStore) }),
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
+        const attachments = documentStore
+        if (attachments) {
+          selfAssembledService.listVisitAttachments = (actor, scope) =>
+            attachments.list({ ...actor, patientId: scope.patientId }, scope.visitId).map(row => ({
+              documentId: row.document_id, version: row.version,
+              status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired'
+                : row.verified_by ? 'verified' : 'pending-verification',
+            }))
+        }
+        if (materials) {
+          selfAssembledService.attachDocumentRecognition = materials.attachRecognition
+          selfAssembledService.attachPatientMaterialReader = materials.attach
+          selfAssembledService.submitMaterial = materials.submit
+          selfAssembledService.submittedMaterials = materials.submitted
+        }
+        selfAssembledService.onExternalDocumentChanged = (listener) => {
+          externalDocumentChangeListeners.add(listener)
+          return () => { externalDocumentChangeListeners.delete(listener) }
+        }
+        context.ports.register(
+          PREVISIT_CLINICAL_CONTEXT_PORT,
+          createPrevisitClinicalContextAdapter({
+            packDeclarations: selfAssembledService.packDeclarations,
+            fhir,
+            externalEvidenceSource: () => selfAssembledService!.externalEvidenceSource,
+            outpatientResolver: () => outpatientResolverRef,
+            resolveDepartmentCode: (scope, departmentId) => {
+              const code = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
+              if (code !== undefined) return code
+              return hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization.departments.find(
+                department => department.id === departmentId,
+              )?.code
+            },
+          }),
+          { providerModuleId: 'clinical-evidence' },
+        )
         clinicalEvidence = selfAssembledService
       }
 
@@ -722,6 +786,7 @@ export function createClinicalEvidenceModule(
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
         clinicalEvidence,
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
         diseasePackTrustStore: options.diseasePackTrustStore,
         packInstall,
         patientPackBindings,
@@ -795,6 +860,7 @@ export function createClinicalEvidenceModule(
           review?.start()
         },
         shutdown() {
+          externalDocumentChangeListeners.clear()
           unregisterFeed?.()
           review?.close()
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)
@@ -851,6 +917,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,
       clinicalEvidence,
+      ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
     }))
 
     return {

@@ -1,4 +1,5 @@
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicianParticipationInput } from '@clinmesh/contracts/patient-channel-issue'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { resolvePortalContainer, usePortalContainer } from '@clinmesh/ui/components/portal-context'
@@ -6,7 +7,6 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ChevronDownIcon,
   ChevronUpIcon,
-  EyeIcon,
   GripHorizontalIcon,
   Maximize2Icon,
   MessagesSquareIcon,
@@ -16,29 +16,33 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
-import type { ConsultationPageAction } from './consultation-page.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
-import { useConsultationSpeech } from './use-consultation-speech.ts'
-import { useDoctorDictation } from './use-doctor-dictation.tsx'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { interruptClinicalCapture, useUnifiedVoiceButton } from '../voice/index.ts'
+import type { ConsultationPageAction } from './consultation-page.tsx'
+import { FaceToFaceScribePanel, type ScribeDisplay } from './face-to-face-scribe-panel.tsx'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
   FLOATING_CONSULTATION_DEFAULTS,
   resolveFloatingConsultationSize,
   useFloatingConsultationStore,
-  type FloatingConsultationSnap,
   type ViewportSize,
 } from './floating-consultation-store.ts'
+import { ConsultationGrantSwitch } from './consultation-grant-switch.tsx'
+import { useConsultationInput } from './use-consultation-input.ts'
+import { useConsultationSpeech } from './use-consultation-speech.ts'
 
 const loadConsultation = () => import('./consultation-page.tsx').then(mod => ({ default: mod.ConsultationPage }))
 const ConsultationPage = lazyWorkspace(loadConsultation)
+
+type ParticipationMode = ClinicianParticipationInput['mode']
 
 export interface FloatingConsultationWidgetProps {
   action: ConsultationPageAction
   caseId: string
   consultation: NonNullable<DoctorCaseDetail['consultation']>
+  grantTarget?: { scope: string; encounterId: string } | undefined
   documentUpdateCount: number
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
@@ -60,67 +64,39 @@ function readViewport(): ViewportSize {
 }
 
 function ConsultationCollapsedPill({
-  dictation,
   action,
-  caseId,
+  input,
+  scribe,
   consultation,
   documentUpdateCount,
   inline = false,
   locale,
   onExpand,
-  onInterruptSpeech,
   onOpenRecord,
   patientName,
   readOnly,
 }: {
-  dictation: ReturnType<typeof useDoctorDictation>
   action: ConsultationPageAction
-  caseId: string
+  input: ReturnType<typeof useConsultationInput>
+  scribe?: ScribeDisplay | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   documentUpdateCount: number
   inline?: boolean
   locale: WorkspaceLocale
   onExpand: () => void
-  onInterruptSpeech: () => void
   onOpenRecord: () => void
   patientName: string
   readOnly: boolean
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
-  const voiceSettings = useVoiceSettings()
-  const setDraft = useFloatingConsultationStore(state => state.setDraft)
-
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
+  const capture = scribe?.capture ?? input.capture
+  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled,
+    policyDisabled: voicePolicyDisabled, unanswered, replyStatus, replyExecuting } = input
+  const isFaceToFace = consultation.mode === 'face-to-face'
   const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
 
-  const capture = useVoiceCapture({
-    sttProvider: voiceConfig.sttProvider,
-    locale,
-    resetKey: caseId,
-    deviceId: voiceSettings.selectedDeviceId,
-    disabled: readOnly || voiceModuleDisabled || dictation.exclusive,
-    policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
-    browserFallbackAllowed: voiceConfig.browserFallbackAllowed,
-    onSpeechStart: onInterruptSpeech,
-    onFinal: transcript => {
-      const cleaned = transcript.trim()
-      if (cleaned.length === 0) return
-      if (!action.pending && !unanswered) {
-        onInterruptSpeech()
-        action.onAsk(cleaned)
-      } else {
-        const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
-        setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
-      }
-    },
-  })
-
-  const voiceActive = capture.isListening || capture.status === 'connecting' || capture.status === 'committing'
+  const { handlers, slideCancelling } = useUnifiedVoiceButton(input.capture, isFaceToFace || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable', zh)
+  const voiceActive = capture.isListening
   const clampedLevel = Math.min(1, Math.max(0, capture.level))
   const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
     ? { '--voice-level': clampedLevel.toFixed(3) }
@@ -131,11 +107,14 @@ function ConsultationCollapsedPill({
   if (voiceActive || capture.interimText.length > 0) {
     previewText = capture.interimText.length > 0
       ? capture.interimText
-      : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
+      : isFaceToFace ? (zh ? '面诊记录中' : 'Recording')
+        : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
     previewTone = 'font-medium text-info'
   } else if (capture.error !== null) {
     previewText = capture.error
     previewTone = 'text-destructive'
+  } else if (isFaceToFace) {
+    previewText = zh ? '真人面对面模式 · 点击展开进行面诊录音或原话记录' : 'Face-to-face mode — expand to record'
   } else if (action.pending || replyExecuting) {
     previewText = zh ? '患者正在输入回复…' : 'Patient is typing a reply…'
     previewTone = 'text-info'
@@ -158,7 +137,7 @@ function ConsultationCollapsedPill({
     <div
       aria-label={zh ? '诊室问诊收起胶囊条' : 'Collapsed consultation pill'}
       className={cn(
-        'flex w-full items-center justify-between gap-2 rounded-full border transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
+        'flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-full border transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
         inline
           ? 'min-h-9 bg-muted/35 px-2 py-0.5 pl-2.5 shadow-xs'
           : 'pointer-events-auto min-h-10.5 max-w-[660px] bg-card/95 px-2.5 py-1 pl-3 shadow-lg backdrop-blur-sm',
@@ -172,7 +151,7 @@ function ConsultationCollapsedPill({
       role="region"
       style={recordingStyle}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <Badge className={cn('shrink-0', voiceActive ? 'gap-1.5 overflow-visible' : 'gap-1')} variant="info">
           {voiceActive ? (
             <span
@@ -190,7 +169,13 @@ function ConsultationCollapsedPill({
           ) : (
             <MessagesSquareIcon aria-hidden="true" className="size-3" />
           )}
-          <span>{inline ? (zh ? '诊室问诊' : 'Consult') : (zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`)}</span>
+          <span className="truncate">
+            {isFaceToFace
+              ? (zh ? '面对面面诊' : 'Face-to-face')
+              : inline
+                ? (zh ? '诊室问诊' : 'Consult')
+                : (zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`)}
+          </span>
         </Badge>
         <span className={cn('min-w-0 flex-1 truncate text-xs', previewTone)} title={previewText}>
           {previewText}
@@ -211,21 +196,20 @@ function ConsultationCollapsedPill({
           </Button>
         ) : null}
 
-        {dictation.controls}
-        {readOnly || voiceModuleDisabled || dictation.exclusive ? null : (
+        {scribe && voiceActive && capture.activeMode === 'continuous' ? (
+          <Button agentResponsibility size="xs" type="button" variant="outline" onClick={scribe.pause}>
+            {zh ? '隐私暂停' : 'Privacy pause'}
+          </Button>
+        ) : null}
+        {readOnly || voiceModuleDisabled || isFaceToFace ? null : (
           <Button
             aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
-            aria-pressed={voiceActive}
+            {...handlers}
             className={cn(
-              'rounded-full gap-1',
+              'rounded-full gap-1 touch-none select-none',
               voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
-            disabled={capture.isPaused || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable'}
-            onClick={() => {
-              if (voiceActive) capture.stop()
-              else void capture.startContinuous()
-            }}
             size="xs"
             type="button"
             variant="outline"
@@ -233,7 +217,10 @@ function ConsultationCollapsedPill({
             {voiceActive
               ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
               : <MicIcon aria-hidden="true" className="size-3.5" />}
-            <span>{voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
+            <span>{slideCancelling ? (zh ? '松开取消' : 'Cancel')
+              : capture.activeMode === 'hold' ? (zh ? '松开发送' : 'Release')
+                : capture.isPaused ? (zh ? '恢复' : 'Resume')
+                  : voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
           </Button>
         )}
 
@@ -266,6 +253,7 @@ function ConsultationCollapsedPill({
 }
 
 export function FloatingConsultationWidget({
+  grantTarget,
   action,
   caseId,
   consultation,
@@ -280,10 +268,14 @@ export function FloatingConsultationWidget({
   readOnly,
 }: FloatingConsultationWidgetProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const dictation = useDoctorDictation(caseId, locale, readOnly)
   const portalContainer = usePortalContainer()
   const anchorRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
+  const [maximized, setMaximized] = useState(false)
+  const [pendingMode, setPendingMode] = useState<ParticipationMode | undefined>(undefined)
+  const [switchingMode, setSwitchingMode] = useState(false)
+  const [modeError, setModeError] = useState(false)
+
   const speech = useConsultationSpeech({
     caseId,
     consultation,
@@ -295,19 +287,19 @@ export function FloatingConsultationWidget({
 
   const expanded = useFloatingConsultationStore(state => state.expanded)
   const compact = useFloatingConsultationStore(state => state.compact)
-  const peek = useFloatingConsultationStore(state => state.peek)
   const defaultSnap = useFloatingConsultationStore(state => state.defaultSnap)
   const peekOpacityPct = useFloatingConsultationStore(state => state.peekOpacityPct)
   const snap = useFloatingConsultationStore(state => state.snap)
   const rect = useFloatingConsultationStore(state => state.rect)
-  const draft = useFloatingConsultationStore(state => state.draftsByCaseId[caseId] ?? '')
+  const input = useConsultationInput({ action, caseId, consultation, locale, readOnly }, speech.interrupt)
   const setExpanded = useFloatingConsultationStore(state => state.setExpanded)
   const setCompact = useFloatingConsultationStore(state => state.setCompact)
-  const toggleCompact = useFloatingConsultationStore(state => state.toggleCompact)
-  const togglePeek = useFloatingConsultationStore(state => state.togglePeek)
-  const setSnap = useFloatingConsultationStore(state => state.setSnap)
   const setRect = useFloatingConsultationStore(state => state.setRect)
-  const setDraft = useFloatingConsultationStore(state => state.setDraft)
+
+  useEffect(() => {
+    setPendingMode(undefined)
+    setModeError(false)
+  }, [caseId, consultation.mode])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -318,14 +310,23 @@ export function FloatingConsultationWidget({
 
   const isNarrow = viewport.width < FLOATING_CONSULTATION_DEFAULTS.narrowBreakpoint
   const resolvedSize = resolveFloatingConsultationSize(rect, compact, viewport)
-  const effectiveRect = isNarrow
+  const baseRect = isNarrow
     ? computeFloatingConsultationSnapRect('mid-bottom', resolvedSize, viewport)
     : snap !== 'custom' || rect.x === null || rect.y === null
       ? computeFloatingConsultationSnapRect(snap === 'custom' ? defaultSnap : snap, resolvedSize, viewport)
       : clampFloatingConsultationRect({ x: rect.x, y: rect.y, w: resolvedSize.w, h: resolvedSize.h }, viewport)
 
+  const effectiveRect = maximized
+    ? {
+      w: Math.min(720, Math.max(320, viewport.width - 32)),
+      h: Math.min(640, Math.max(360, viewport.height - 96)),
+      x: Math.max(16, Math.round((viewport.width - Math.min(720, Math.max(320, viewport.width - 32))) / 2)),
+      y: Math.max(52, Math.round((viewport.height - Math.min(640, Math.max(360, viewport.height - 96))) / 2)),
+    }
+    : baseRect
+
   const handleDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || event.button !== 0) return
+    if (isNarrow || maximized || event.button !== 0) return
     if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="button"]')) return
     event.preventDefault()
     const startX = event.clientX
@@ -351,7 +352,7 @@ export function FloatingConsultationWidget({
   }
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || event.button !== 0) return
+    if (isNarrow || maximized || event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const startX = event.clientX
@@ -376,64 +377,68 @@ export function FloatingConsultationWidget({
     window.addEventListener('pointercancel', onUp)
   }
 
-  const handleSnap = (targetSnap: Exclude<FloatingConsultationSnap, 'custom'>) => {
-    const next = computeFloatingConsultationSnapRect(targetSnap, resolvedSize, readViewport())
-    setSnap(targetSnap, { x: next.x, y: next.y })
+  const currentMode: ParticipationMode = consultation.mode ?? 'simulated-agent'
+  const isFaceToFace = currentMode === 'face-to-face'
+
+  const confirmModeSwitch = async (nextMode: ParticipationMode) => {
+    if (!action.participate) return
+    setSwitchingMode(true)
+    setModeError(false)
+    try {
+      interruptClinicalCapture()
+      speech.interrupt()
+      await action.participate(nextMode, consultation.version, undefined)
+      setPendingMode(undefined)
+    } catch {
+      setModeError(true)
+    } finally {
+      setSwitchingMode(false)
+    }
   }
 
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
-
+  const { unanswered, replyExecuting } = input
   const portalTarget = resolvePortalContainer(portalContainer)
     ?? anchorRef.current?.ownerDocument.body
     ?? (typeof document === 'undefined' ? undefined : document.body)
 
-  const snapButtons: ReadonlyArray<{ value: Exclude<FloatingConsultationSnap, 'custom'>; label: string }> = [
-    { value: 'left-bottom', label: zh ? '左下' : 'Left' },
-    { value: 'mid-bottom', label: zh ? '中下' : 'Center' },
-    { value: 'right-bottom', label: zh ? '右下' : 'Right' },
-  ]
+  const modeLabels: Record<ParticipationMode, string> = {
+    'simulated-agent': zh ? 'AI 患者' : 'AI Patient',
+    'face-to-face': zh ? '真人面对面' : 'Face-to-face',
+    'human-roleplay': zh ? '独立设备' : 'Device',
+  }
 
-  const collapsedPill = (
+  const collapsedPill = (scribe?: ScribeDisplay) => (
     <ConsultationCollapsedPill
-      dictation={dictation}
       action={action}
-      caseId={caseId}
+      input={input}
+      scribe={scribe}
       consultation={consultation}
       documentUpdateCount={documentUpdateCount}
       inline={pillContainer !== undefined}
       locale={locale}
       onExpand={() => setExpanded(true)}
-      onInterruptSpeech={speech.interrupt}
       onOpenRecord={onOpenRecord}
       patientName={patientName}
       readOnly={readOnly}
     />
   )
 
-  return (
+  const renderDisplay = (scribe?: ScribeDisplay) => (
     <div ref={anchorRef}>
       {!expanded ? (
         pillContainer === undefined
-          ? collapsedPill
+          ? collapsedPill(scribe)
           : pillContainer === null
             ? null
-            : createPortal(collapsedPill, pillContainer)
+            : createPortal(collapsedPill(scribe), pillContainer)
       ) : portalTarget === undefined ? null : createPortal(
         <aside
           aria-label={zh ? '诊室问诊悬浮窗' : 'Floating consultation window'}
-          className={cn(
-            '@container/pip fixed z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground transition-[opacity,box-shadow] duration-150 motion-reduce:transition-none',
-            peek
-              ? 'clinmesh-consultation-pip-peek shadow-md hover:shadow-2xl focus-within:shadow-2xl'
-              : 'shadow-2xl',
-          )}
+          className="@container/pip fixed z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl"
           data-consultation-pip=""
           data-consultation-pip-compact={compact ? 'true' : 'false'}
-          data-consultation-pip-peek={peek ? 'true' : 'false'}
+          data-consultation-pip-maximized={maximized ? 'true' : 'false'}
+          data-consultation-pip-mode={currentMode}
           data-consultation-pip-peek-opacity={String(peekOpacityPct)}
           data-consultation-pip-snap={snap}
           style={{
@@ -444,24 +449,24 @@ export function FloatingConsultationWidget({
             '--consultation-peek-opacity': (peekOpacityPct / 100).toFixed(2),
           } as CSSProperties & { '--consultation-peek-opacity'?: string }}
         >
-          {/* Drag header */}
+          {/* Single crisp drag header with mode switcher, maximize/restore, collapse */}
           <div
             className={cn(
-              'flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/40 px-2.5 select-none',
-              !isNarrow && 'cursor-move',
+              'flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-muted/40 px-2.5 py-1 select-none',
+              !isNarrow && !maximized && 'cursor-move',
             )}
             data-consultation-pip-drag=""
             onPointerDown={handleDragPointerDown}
-            title={isNarrow ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
+            title={isNarrow || maximized ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              {isNarrow ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+              {isNarrow || maximized ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="truncate text-xs font-semibold">
                 {zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`}
               </span>
               {action.pending || replyExecuting ? (
                 <Badge className="shrink-0" variant="info">{zh ? '回复中…' : 'Replying…'}</Badge>
-              ) : unanswered ? (
+              ) : unanswered && !isFaceToFace ? (
                 <Badge className="shrink-0" variant="warning">{zh ? '待处理' : 'Pending'}</Badge>
               ) : readOnly ? (
                 <Badge className="shrink-0" variant="outline">{zh ? '只读' : 'Read-only'}</Badge>
@@ -475,113 +480,107 @@ export function FloatingConsultationWidget({
                 >
                   {zh ? `+${documentUpdateCount} 病历同步` : `+${documentUpdateCount} EMR`}
                 </Button>
-              ) : (
-                <Badge className="shrink-0" variant="success">{zh ? '病历联动' : 'Synced'}</Badge>
-              )}
+              ) : null}
             </div>
 
-            <Button
-              aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
-              className="shrink-0 gap-1"
-              data-consultation-pip-collapse=""
-              onClick={() => setExpanded(false)}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Minimize'}</span>
-            </Button>
-          </div>
-
-          {/* Snap & view controls sub-bar */}
-          <div
-            className="flex shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-border bg-card px-2 py-1 text-xs text-muted-foreground"
-            data-consultation-pip-subbar=""
-          >
-            {isNarrow ? (
-              <span className="truncate text-[11px]">{zh ? '悬浮问诊' : 'Floating view'}</span>
-            ) : (
-              <div aria-label={zh ? '快捷贴边吸附' : 'Snap position'} className="inline-flex shrink-0 items-center gap-0.5" role="group">
-                <span className="hidden text-[11px] @[360px]/pip:inline">{zh ? '贴边：' : 'Snap:'}</span>
-                {snapButtons.map(item => (
-                  <Button
-                    aria-pressed={snap === item.value}
-                    className="h-5 shrink-0 px-1.5 text-[11px]"
-                    data-consultation-pip-snap-btn={item.value}
-                    key={item.value}
-                    onClick={() => handleSnap(item.value)}
-                    size="xs"
-                    type="button"
-                    variant={snap === item.value ? 'secondary' : 'ghost'}
-                  >
-                    {item.label}
-                  </Button>
-                ))}
-              </div>
+            {!readOnly && currentMode === 'simulated-agent' && grantTarget && (
+              <ConsultationGrantSwitch key={grantTarget.scope} {...grantTarget} zh={zh} />
             )}
+            <div className="flex shrink-0 items-center gap-1">
+              {!readOnly && action.participate ? (
+                <div className="inline-flex items-center gap-0.5 rounded-md border border-border/80 bg-background/80 p-0.5" role="group" aria-label={zh ? '问诊模式切换' : 'Consultation mode'}>
+                  {(['simulated-agent', 'face-to-face'] as const).map(mode => (
+                    <Button
+                      key={mode}
+                      type="button"
+                      size="xs"
+                      aria-pressed={currentMode === mode}
+                      className="h-5 px-1.5 text-[11px]"
+                      variant={currentMode === mode ? 'secondary' : 'ghost'}
+                      disabled={switchingMode || currentMode === mode}
+                      onClick={() => setPendingMode(mode)}
+                    >
+                      {modeLabels[mode]}
+                    </Button>
+                  ))}
+                  {currentMode === 'human-roleplay' ? (
+                    <Badge variant="outline" className="px-1.5 py-0 text-[10px]">{modeLabels['human-roleplay']}</Badge>
+                  ) : null}
+                </div>
+              ) : null}
 
-            <div className="inline-flex shrink-0 items-center gap-0.5">
               <Button
-                aria-pressed={compact}
-                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
-                data-consultation-pip-compact-btn=""
-                onClick={toggleCompact}
+                aria-label={maximized ? (zh ? '还原问诊悬浮窗' : 'Restore consultation window') : (zh ? '放大问诊悬浮窗' : 'Maximize consultation window')}
+                className="size-6 p-0"
+                data-consultation-pip-maximize=""
+                onClick={() => setMaximized(current => !current)}
                 size="xs"
-                title={zh ? '精简模式缩小悬浮窗尺寸，仍可滚动查看全部问诊记录' : 'Compact mode shrinks the window while keeping all messages scrollable'}
                 type="button"
-                variant={compact ? 'secondary' : 'ghost'}
+                variant="ghost"
               >
-                {compact
-                  ? <Maximize2Icon aria-hidden="true" className="size-3" />
-                  : <Minimize2Icon aria-hidden="true" className="size-3" />}
-                <span>{compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}</span>
+                {maximized
+                  ? <Minimize2Icon aria-hidden="true" className="size-3.5" />
+                  : <Maximize2Icon aria-hidden="true" className="size-3.5" />}
               </Button>
+
               <Button
-                aria-pressed={peek}
-                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
-                data-consultation-pip-peek-btn=""
-                onClick={event => {
-                  togglePeek()
-                  if (!peek && event.detail > 0) event.currentTarget.blur()
-                }}
+                aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
+                className="shrink-0 gap-1"
+                data-consultation-pip-collapse=""
+                onClick={() => setExpanded(false)}
                 size="xs"
-                title={zh
-                  ? `移开鼠标且失焦时以 ${peekOpacityPct}% 不透明度穿看背后病历，悬停或聚焦恢复清晰（可在「设置 → 外观」调节）`
-                  : `Translucent at ${peekOpacityPct}% opacity when unfocused and unhovered (adjustable in Settings → Appearance)`}
                 type="button"
-                variant={peek ? 'secondary' : 'ghost'}
+                variant="ghost"
               >
-                <EyeIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? '轻透' : 'Peek'}</span>
+                <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Minimize'}</span>
               </Button>
             </div>
           </div>
 
-          {dictation.controls}
-          {/* Embedded ConsultationPage */}
+          {pendingMode ? (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-info/5 px-3 py-1.5 text-xs" data-agent-hidden="">
+              <span className="text-foreground">
+                {zh ? `切换到${modeLabels[pendingMode]}模式？切换时将停止当前录音并保持已有问诊记录。` : `Switch to ${modeLabels[pendingMode]} mode?`}
+              </span>
+              <div className="flex items-center gap-1">
+                <Button type="button" size="xs" data-agent-confirm="" disabled={switchingMode} onClick={() => { void confirmModeSwitch(pendingMode) }}>
+                  {zh ? '确认切换' : 'Confirm'}
+                </Button>
+                <Button type="button" size="xs" variant="ghost" disabled={switchingMode} onClick={() => setPendingMode(undefined)}>
+                  {zh ? '取消' : 'Cancel'}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {modeError ? (
+            <p role="alert" className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-1 text-xs text-destructive">
+              {zh ? '模式切换失败，请重试。' : 'Unable to switch mode. Please retry.'}
+            </p>
+          ) : null}
+
+          {/* Embedded Consultation body: FaceToFaceScribePanel or AI-patient ConsultationPage */}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
-            <ConsultationPage
-              suppressVoice={dictation.exclusive}
-              action={action}
-              caseId={caseId}
-              compact
-              consultation={consultation}
-              draft={draft}
-              key={`consultation:${caseId}`}
-              locale={locale}
-              messages={messages}
-              onDraftChange={next => setDraft(caseId, next)}
-              patientBirthDate={patientBirthDate}
-              patientGender={patientGender}
-              patientName={patientName}
-              readOnly={readOnly}
-              speech={speech}
-            />
+            {scribe?.panel ?? (
+              <ConsultationPage
+                action={action}
+                compact
+                consultation={consultation}
+                input={input}
+                key={`consultation:${caseId}`}
+                locale={locale}
+                messages={messages}
+                patientBirthDate={patientBirthDate}
+                patientGender={patientGender}
+                patientName={patientName}
+                readOnly={readOnly}
+                speech={speech}
+              />
+            )}
           </div>
 
           {/* Bottom-right corner resize handle */}
-          {isNarrow ? null : (
+          {isNarrow || maximized ? null : (
             <div
               aria-hidden="true"
               className="absolute right-0 bottom-0 z-10 flex size-4 cursor-nwse-resize items-end justify-end p-0.5 select-none"
@@ -597,4 +596,16 @@ export function FloatingConsultationWidget({
       )}
     </div>
   )
+
+  return isFaceToFace ? (
+    <FaceToFaceScribePanel
+      key={caseId}
+      caseId={caseId}
+      consultation={consultation}
+      locale={locale}
+      patientName={patientName}
+      readOnly={readOnly}
+      renderDisplay={renderDisplay}
+    />
+  ) : renderDisplay()
 }

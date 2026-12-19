@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { Server as HttpServer } from 'node:http'
-import { serve } from '@hono/node-server'
+import type { Server as HttpServer, ServerResponse } from 'node:http'
+import { serve, type ServerType } from '@hono/node-server'
 import { Hono } from 'hono'
 import { createApp, type CreateAppOptions } from './app.ts'
 import type { ClinMeshTelemetry } from './kernel/index.ts'
@@ -9,6 +9,8 @@ export const SUPERVISED_RESTART_EXIT_CODE = 75
 export const DEFAULT_METRICS_HOST = '127.0.0.1'
 export const DEFAULT_METRICS_PORT = 9464
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
+const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
+const HTTP_HEADERS_TIMEOUT_MS = 66_000
 
 const restartResponse = new AsyncLocalStorage<Promise<void>>()
 
@@ -143,6 +145,50 @@ export function createSupervisedRestartController(
   }
 }
 
+function attachKeepAliveCloseDrain(server: ServerType): void {
+  if (!('closeIdleConnections' in server)) return
+  const httpServer = server as HttpServer
+  const activeResponses = new Set<ServerResponse>()
+  let closing = false
+
+  const closeIdleIfClosing = (): void => {
+    if (closing || !httpServer.listening) {
+      httpServer.closeIdleConnections()
+    }
+  }
+
+  const originalClose = httpServer.close.bind(httpServer)
+  httpServer.close = function closeWithKeepAliveDrain(
+    this: HttpServer,
+    callback?: (error?: Error) => void,
+  ): HttpServer {
+    closing = true
+    for (const response of activeResponses) {
+      response.shouldKeepAlive = false
+      if (!response.headersSent) {
+        response.setHeader('connection', 'close')
+      }
+    }
+    const result = callback === undefined ? originalClose() : originalClose(callback)
+    httpServer.closeIdleConnections()
+    return result
+  }
+
+  httpServer.on('request', (_request, response) => {
+    if (closing || !httpServer.listening) {
+      response.shouldKeepAlive = false
+      if (!response.headersSent) {
+        response.setHeader('connection', 'close')
+      }
+    }
+    activeResponses.add(response)
+    response.once('close', () => {
+      activeResponses.delete(response)
+      closeIdleIfClosing()
+    })
+  })
+}
+
 export function startServer(options: StartServerOptions) {
   const app = options.app ?? createApp(options)
 
@@ -160,6 +206,12 @@ export function startServer(options: StartServerOptions) {
     hostname: options.hostname,
     port: options.port,
   })
+
+  if ('keepAliveTimeout' in server) {
+    server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS
+    server.headersTimeout = Math.max(server.headersTimeout, HTTP_HEADERS_TIMEOUT_MS)
+  }
+  attachKeepAliveCloseDrain(server)
 
   if (options.identity !== undefined && options.voice !== undefined) {
     options.voice.attachSttWebSocket?.(server as HttpServer, options.identity)
@@ -194,9 +246,11 @@ export function createMetricsApp(telemetry: ClinMeshTelemetry): Hono {
  */
 export function startMetricsServer(options: StartMetricsServerOptions) {
   const metricsApp = createMetricsApp(options.telemetry)
-  return serve({
+  const server = serve({
     fetch: metricsApp.fetch,
     hostname: options.hostname ?? DEFAULT_METRICS_HOST,
     port: options.port,
   })
+  attachKeepAliveCloseDrain(server)
+  return server
 }

@@ -1,58 +1,114 @@
-import { useState } from 'preact/hooks'
-import { intakeInputSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+import { useAttachments } from './attachments.tsx'
+import { useState } from 'react'
+import { Check, ChevronRight, Paperclip } from 'lucide-react'
+import { Review, SummaryBar } from './review.tsx'
+import { time } from './task.ts'
+import { recipient, Registration } from './registration-header.tsx'
+import { Composer, Conversation } from './conversation.tsx'
+import type { Task, Send } from './task.ts'
 
-export async function previsitRequest(page: string, signal: AbortSignal, input?: IntakeInput) {
-  const response = await fetch('/api/patient-channel/previsit', {
-    cache: 'no-store', signal, headers: { 'X-Patient-Page': page, 'Content-Type': 'application/json' },
-    ...(input && { method: 'POST', body: JSON.stringify(intakeInputSchema.parse(input)) }),
-  })
-  if (response.status === 401 || response.status === 403) return undefined
-  if (!response.ok) throw new Error()
-  return intakeViewSchema.parse(await response.json())
-}
+export function Previsit({ view, send, page }: { view: Task; page: string; send: Send }) {
+  const [review, setReview] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
 
-type Send = (input: IntakeInput) => void
-function Question({ card, revision, send, busy }: { card: Card; revision: number; send: Send; busy: boolean }) {
-  const [answers, setAnswers] = useState<Record<string, string[]>>({})
-  const history = card.kind === 'history'
-  const groups = history ? card.groups : card.kind === 'multiple' ? [{ id: card.id, label: '可多选', options: card.options }] : []
-  const exclusive = (id: string) => ['none', 'unsure', 'unchecked'].includes(id)
-  function choose(group: string, id: string) {
-    const values = answers[group] ?? []
-    const next = values.includes(id) ? values.filter(value => value !== id)
-      : exclusive(id) ? [id] : [...values.filter(value => !exclusive(value)), id]
-    setAnswers({ ...answers, [group]: next })
+  async function submit() {
+    setSubmitting(true)
+    if (await send({ action: 'submit' })) {
+      update('')
+      setReview(false)
+    } else setError(true)
+    setSubmitting(false)
   }
-  function answer(value: string | number | string[] | Record<string, string[]>) {
-    send({ action: 'answer', revision, cardId: card.id, version: card.version, value })
+  const [manual, change] = useState<boolean>()
+  const family = manual ?? (!!view.speakingFor && view.speakingFor !== 'self')
+  const [text, update] = useState('')
+  const [pending, setPending] = useState('')
+  const [error, setError] = useState(false)
+  const [dismissed, setDismissed] = useState<number>()
+  const dismiss = () => setDismissed(view.revision)
+  const { upload, overlay, thread, documents, count, active } = useAttachments(page, dismiss, view.messages.length + Number(!!view.receipt), view.waiting?.phase, view.visitFacts.clues)
+  async function answer(value: string, guide = false) {
+    if (pending || view.receipt || !value.trim()) return
+    dismiss()
+    setError(false)
+    setPending(value.trim())
+    const keepDraft = value !== text && !!text
+    if (!keepDraft) update('')
+    const ok = await send({
+      action: 'message',
+      text: value.trim(),
+      ...(guide && { source: 'guide' }),
+      ...(manual !== undefined && { respondent: manual ? 'family' : 'self' }),
+    })
+    if (!ok) {
+      if (!keepDraft) update(value)
+      setError(true)
+    }
+    setPending('')
   }
-  return <form autoComplete="off" onSubmit={event => {
-    event.preventDefault()
-    if (groups.length) return answer(history ? answers : answers[card.id]!)
-    const field = event.currentTarget.querySelector('input')
-    if (field) answer(card.kind === 'number' ? field.valueAsNumber : field.value)
-  }}>
-    <h2>{card.question}</h2>
-    {groups.map(group => <fieldset key={group.id} disabled={busy}>
-      <legend>{group.label}</legend>
-      {group.options.map(option => <label key={option.id}><input type="checkbox" checked={answers[group.id]?.includes(option.id) ?? false}
-        onChange={() => choose(group.id, option.id)} />{option.label}</label>)}
-    </fieldset>)}
-    {!groups.length && card.kind !== 'single' && <label>{card.unit ? `程度（${card.unit}）` : card.kind === 'time' ? '起病时间' : '请用自己的话描述'}
-      <input required disabled={busy} autoComplete="off" type={card.kind === 'time' ? 'datetime-local' : card.kind === 'number' ? 'number' : 'text'}
-        {...(card.kind === 'number' ? { min: 0, max: 10, step: 'any' } : { maxLength: 500 })} /></label>}
-    {card.kind !== 'single' && <button disabled={busy || groups.some(group => !answers[group.id]?.length)}>{history ? '提交' : '下一题'}</button>}
-    {!groups.length && card.options.map(option => <button key={option.id} type="button" disabled={busy}
-      class={exclusive(option.id) ? 'secondary' : ''} onClick={() => answer(option.id)}>{option.label}</button>)}
-    <button type="button" class="secondary" disabled={busy} onClick={() => send({ action: 'submit', revision })}>先提交，进诊室当面说</button>
-  </form>
-}
-
-export function Previsit({ view, send, busy }: { view: IntakeView; send: Send; busy: boolean }) {
-  if (view.status === 'submitted') return <article>{view.urgent && <p role="alert">请尽快线下就医，不要等待线上回复。</p>}<h2>已收到</h2></article>
-  if (view.status === 'identity') return <article><h2>谁来填写这次就诊信息？</h2>
-    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'self' })}>本人填写</button>
-    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family' })}>家属代填</button>
-  </article>
-  return <Question key={view.revision} card={view.card} revision={view.revision} busy={busy} send={send} />
+  return (
+    <div className="app">
+      <Registration view={view} compact={!!view.messages.length || !!pending} family={family} change={change} />
+      <Conversation thread={thread} draft={!!text} view={view} show={!text && dismissed !== view.revision} pending={pending} answer={answer}>
+        {view.receipt && (
+          <div className="receipt">
+            <div className="ico">
+              <Check />
+            </div>
+            <div>
+              <div className="t">已交给医生 · {time(view.receipt.handedAt)}</div>
+              <div className="s">{recipient(view)}</div>
+            </div>
+            <button className="go" aria-label="查看" onClick={() => setReview(true)}>
+              <ChevronRight />
+            </button>
+          </div>
+        )}
+        {view.receipt && thread.get(view.messages.length + 1)}
+      </Conversation>
+      {overlay}
+      {review && !active && (
+        <Review
+          view={view}
+          close={() => setReview(false)}
+          submit={submit}
+          reply={(value) => {
+            setReview(false)
+            void answer(value)
+          }}
+          text={text}
+          upload={upload}
+          documents={documents}
+          busy={submitting || !!pending}
+        />
+      )}
+      <div className="bottom">
+        {view.receipt ? (
+          <div className="readonly-bar">
+            <button className="btn ghost block" onClick={upload}>
+              <Paperclip />
+              补充资料
+            </button>
+          </div>
+        ) : (
+          (!!view.messages.length || count > 0) && <SummaryBar view={view} documents={count} open={() => setReview(true)} />
+        )}
+        {error && <p role="alert">发送未能送达，您的输入已保留，请点击发送重试。</p>}
+        {!view.receipt && (
+          <Composer
+            text={text}
+            update={(value) => {
+              dismiss()
+              update(value)
+            }}
+            dismiss={dismiss}
+            upload={upload}
+            send={() => void answer(text)}
+            busy={!!pending}
+            voiceAllowed={!!view.waiting?.voiceAllowed}
+          />
+        )}
+      </div>
+    </div>
+  )
 }

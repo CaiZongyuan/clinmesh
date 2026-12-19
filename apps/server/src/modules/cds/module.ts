@@ -1,12 +1,16 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
+  KERNEL_MODEL_EXECUTION_PORT,
   MEDICATION_LIST_PORT,
   createDisabledPortProxy,
   getTablesByOwner,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import {
+  VISIT_FACTS_PORT,
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
@@ -69,6 +73,7 @@ function isInjectedCdsOptions(
 
 const CDS_MODULE_METADATA = {
   id: 'cds',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
@@ -289,6 +294,16 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           findOutpatientCaseByEncounter(scope, encounterId) {
             return outpatientPeerRef?.findOutpatientCaseByEncounter(scope, encounterId)
           },
+          adviceFacts(actor, caseId) {
+            const visit = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)?.resolveOutpatientSubject(actor, caseId)
+            if (!visit?.registrationId || !visit.writable) return
+            return context.ports.tryResolve(VISIT_FACTS_PORT)?.read(actor, {
+              visitId: visit.registrationId, patientId: visit.patientId,
+            }) ?? { version: 0, facts: [], clues: [] }
+          },
+          readBoundComplaint(actor, caseId, concept) {
+            return outpatientPeerRef?.readBoundComplaint?.(actor, caseId, concept)
+          },
           findOutpatientCaseById(scope, caseId) {
             return outpatientPeerRef?.findOutpatientCaseById(scope, caseId)
           },
@@ -393,13 +408,16 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
             promptCardsRef.setInpatient(inpatientPeerRef.promptCardsHost)
           }
           promptCardsRef?.setMedicationListPort(linkContext.ports.tryResolve(MEDICATION_LIST_PORT))
+          promptCardsRef?.setModelExecution(linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
         },
         start(startContext) {
           promptCardsRef?.setMedicationListPort(startContext.ports.tryResolve(MEDICATION_LIST_PORT))
+          promptCardsRef?.setModelExecution(startContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
         },
         shutdown() {
           promptCardsRef?.setInpatient(undefined)
           promptCardsRef?.setMedicationListPort(undefined)
+          promptCardsRef?.setModelExecution(undefined)
           diagnosticsPeerRef = undefined
           pharmacyPeerRef = undefined
           outpatientPeerRef = undefined

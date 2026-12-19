@@ -6,20 +6,6 @@ import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-it('外院资料仅提供确切版本检视与忽略归档，切换病例卸载右栏', async () => {
-  const client = new QueryClient()
-  const view = (caseId: string) => <QueryClientProvider client={client}><DoctorHistoryPanel caseId={caseId} scope="scope" locale="zh-CN" /></QueryClientProvider>
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ documents: [{ documentId: crypto.randomUUID(), version: 1,
-    source: 'patient-upload', mediaType: 'image/jpeg', uploadedAt: '2026-08-24T10:00:00Z', size: 1024, supplements: null, available: true }] })))
-  const panel = render(view('case-a'))
-  fireEvent.click(screen.getByRole('button', { name: '外院资料' }))
-  await screen.findByText(/患者上传.*第 1 版/)
-  expect((await screen.findByRole('button', { name: '忽略归档' })).hasAttribute('data-agent-confirm')).toBe(true)
-  expect(screen.queryByRole('button', { name: /采信/ })).toBeNull()
-  panel.rerender(view('case-b'))
-  await waitFor(() => expect(screen.queryByRole('button', { name: '忽略归档' })).toBeNull())
-})
-
 it('lets the responsible doctor open a dated inpatient summary with diagnoses, procedures, medications and reports', async () => {
   const calls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

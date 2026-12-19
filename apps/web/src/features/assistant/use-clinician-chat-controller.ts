@@ -1,3 +1,4 @@
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import type {
   AgentContentBlock,
   AgentSessionDetail,
@@ -116,6 +117,8 @@ export interface UseClinicianChatControllerOptions {
   readonly open: boolean
   /** Default `presentationEnabled` for brand-new draft sessions (`false` in sidebar, `true` in `/chat`). */
   readonly defaultPresentationEnabled: boolean
+  /** Default `genUiMode` for brand-new draft sessions (defaults to `'auto'`). */
+  readonly defaultGenUiMode?: GenUiMode | undefined
   /**
    * Clinical entity query mode:
    * - `'workbench'`: sidebar — supports draft scope via `listScopeClinicalEntities`
@@ -195,6 +198,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     listEncounterId,
     open,
     defaultPresentationEnabled,
+    defaultGenUiMode = 'auto',
     clinicalEntitiesMode,
     newSessionScope,
     autoSelectMode,
@@ -239,6 +243,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
   const [draftAutoCompact, setDraftAutoCompact] = useState(true)
   const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(defaultPresentationEnabled)
+  const [draftGenUiMode, setDraftGenUiMode] = useState<GenUiMode>(defaultGenUiMode)
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [composerText, setComposerText] = useState('')
   const [composerScope, setComposerScope] = useState(scopeResetKey)
@@ -587,6 +592,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
             ...(branchEdit.customInstructions ? { customInstructions: branchEdit.customInstructions } : {}),
             autoCompact: branchEdit.autoCompact,
             presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
+            genUiMode: activeDetail?.session.genUiMode ?? draftGenUiMode,
           })
           createdFreshBaseline = toFreshBaseline(created)
           targetSessionId = createdFreshBaseline.sessionId
@@ -601,6 +607,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           ...(draftCustomInstructions ? { customInstructions: draftCustomInstructions } : {}),
           autoCompact: draftAutoCompact,
           presentationEnabled: draftPresentationEnabled,
+          genUiMode: draftGenUiMode,
         })
         createdFreshBaseline = toFreshBaseline(created)
         targetSessionId = createdFreshBaseline.sessionId
@@ -762,17 +769,20 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       customInstructions,
       autoCompact,
       presentationEnabled,
+      genUiMode,
     }: {
       sessionId: string
       customInstructions?: string | null
       autoCompact?: boolean
       presentationEnabled?: boolean
+      genUiMode?: GenUiMode
     }) => {
       assertSessionRunnable(sessionId)
       return updateAgentSession(sessionId, {
         ...(customInstructions === undefined ? {} : { customInstructions }),
         ...(autoCompact === undefined ? {} : { autoCompact }),
         ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
+        ...(genUiMode === undefined ? {} : { genUiMode }),
       })
     },
     onSuccess: ({ session: updated }) => {
@@ -982,6 +992,9 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const effectivePresentationEnabled = selectedSessionId !== null
     ? (activeDetail?.session.presentationEnabled ?? defaultPresentationEnabled)
     : draftPresentationEnabled
+  const effectiveGenUiMode: GenUiMode = selectedSessionId !== null
+    ? (activeDetail?.session.genUiMode ?? defaultGenUiMode)
+    : draftGenUiMode
 
   useDocumentSleepAttribute()
   const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
@@ -1233,10 +1246,27 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
 
+  const handleChangeGenUiMode = useCallback((mode: GenUiMode) => {
+    if (selectedSessionId !== null) {
+      updateSettingsMutation.mutate({
+        sessionId: selectedSessionId,
+        genUiMode: mode,
+      })
+    } else {
+      setDraftGenUiMode(mode)
+      flashNotice(
+        mode === 'html'
+          ? (zh ? '已为新会话切换为交互画布模式。' : 'Switched next session to HTML canvas mode.')
+          : (zh ? '已为新会话切换为智能视图模式。' : 'Switched next session to Intelligence UI mode.'),
+      )
+    }
+  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+
   const handleSaveSessionSettings = useCallback((input: {
     customInstructions?: string | null
     autoCompact?: boolean
     presentationEnabled?: boolean
+    genUiMode?: GenUiMode
   }) => {
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({
@@ -1247,6 +1277,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       if (input.customInstructions !== undefined) setDraftCustomInstructions(input.customInstructions)
       if (input.autoCompact !== undefined) setDraftAutoCompact(input.autoCompact)
       if (input.presentationEnabled !== undefined) setDraftPresentationEnabled(input.presentationEnabled)
+      if (input.genUiMode !== undefined) setDraftGenUiMode(input.genUiMode)
       flashNotice(zh ? '已为新会话保存默认配置。' : 'Saved defaults for next session.')
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
@@ -1315,6 +1346,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     autoCompactEnabled,
     effectiveCustomInstructions,
     effectivePresentationEnabled,
+    effectiveGenUiMode,
     // Stream motion & refs
     scrollerViewportRef,
     scrollerContentRef,
@@ -1340,6 +1372,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     requestReset,
     handleToggleAutoCompact,
     handleTogglePresentation,
+    handleChangeGenUiMode,
     handleSaveSessionSettings,
     handleExportSession,
     // Mutations

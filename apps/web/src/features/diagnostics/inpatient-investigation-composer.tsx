@@ -13,7 +13,7 @@ import { OrderCatalogCandidate, OrderComposerFooter, OrderComposerLayout, OrderC
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatFen } from '../../shell/workspace-format.ts'
 import { applyInpatientOrderSet, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from '../clinical-proposal/index.ts'
-import { indicationLabel } from './laboratory-indication.ts'
+import { indicationLabel } from '../../shell/laboratory-indication.ts'
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
 
 type CatalogItem = z.infer<typeof inpatientInvestigationCatalogSchema>['items'][number]

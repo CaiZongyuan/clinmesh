@@ -12,7 +12,7 @@ it('0170 rejects duplicate open sessions, false acoustic provenance and invalid 
     expect(() => session.run('s','paused',1)).toThrow(/CHECK/)
     session.run('s','recording',0)
     expect(() => session.run('x','paused',0)).toThrow(/UNIQUE/)
-    const segment = sql.prepare(`INSERT INTO ambient_scribe_segment VALUES ('w','e','s',0,'stream','id','合成',NULL,?,?,?,?,?,?)`)
+    const segment = sql.prepare(`INSERT INTO ambient_scribe_segment VALUES ('w','e','s',0,'stream','id','合成',NULL,?,?,?,?,?,?,NULL)`)
     expect(() => segment.run(0,'unknown',0,0,0,'[]')).toThrow(/CHECK/)
     expect(() => segment.run(1,'known',2,1,0,'[]')).toThrow(/CHECK/)
     expect(() => segment.run(1,'unknown',null,null,1,'[]')).toThrow(/CHECK/)

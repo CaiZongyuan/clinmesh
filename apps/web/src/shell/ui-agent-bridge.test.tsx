@@ -199,7 +199,6 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
               group={undefined}
               investigationKind="laboratory"
               locale="zh-CN"
-              onAdoptAll={vi.fn()}
               onAdoptDraft={vi.fn()}
               onDismissDraft={vi.fn()}
               onRemoveAdoptedRow={onRemove}

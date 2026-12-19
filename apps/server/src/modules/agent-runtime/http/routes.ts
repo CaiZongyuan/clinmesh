@@ -27,6 +27,9 @@ import {
   restoreArtifactVersionRequestSchema,
 } from '@clinmesh/contracts/artifacts'
 import {
+  ambientTriggerPauseRequestSchema,
+} from '@clinmesh/contracts/encounter-review'
+import {
   modelUsageControlUpdateSchema,
   modelUsageFeatureQuotaUpdateBodySchema,
   modelUsageFeatureSchema,
@@ -197,6 +200,25 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       availableRoleCodes,
       ...(authSessionId === undefined ? {} : { delegatedSessionId: authSessionId }),
     }
+  }
+
+  const askPatient = agentRuntime.consultationDialogue?.askPatient
+  if (askPatient) {
+    router.on(['GET', 'POST'], '/api/agents/consultation/:encounterId/grant', async context => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const write = context.req.method === 'POST'
+        if (write) identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const change = write ? {
+          enabled: z.object({ enabled: z.boolean() }).strict().parse(await context.req.json()).enabled,
+          key: requestIdempotencyKey(context),
+        } : undefined
+        return context.json(askPatient.state(actor, context.req.param('encounterId')!, change))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
   }
 
   // ── Model Usage Routes (/api/model-usage/*) ────────────────────────────────
@@ -1081,6 +1103,52 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         return context.json(mutation, mutation.replayed ? 200 : 201)
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The artifact restore payload is invalid')
+      }
+    })
+  }
+
+  if (agentRuntime.ambientTrigger !== undefined) {
+    const ambientTrigger = agentRuntime.ambientTrigger
+
+    router.get('/api/his/v1/doctor/cases/:caseId/encounter-review', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
+      } catch (error) {
+        if (error instanceof z.ZodError || error instanceof SyntaxError) {
+          const body = apiErrorBody(context, 'INTERNAL_ERROR', '诊疗回顾数据读取失败')
+          console.error('诊疗回顾数据读取失败', body.error.correlationId, error instanceof z.ZodError
+            ? error.issues.map(({ path, code }) => ({ path, code })) : error.name)
+          return context.json(body, 500)
+        }
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(ambientTrigger.retry(actor, caseId))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger retry payload is invalid')
+      }
+    })
+
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/pause', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        const body = ambientTriggerPauseRequestSchema.parse(await context.req.json())
+        return context.json(ambientTrigger.setPaused(actor, caseId, body.paused))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger pause payload is invalid')
       }
     })
   }

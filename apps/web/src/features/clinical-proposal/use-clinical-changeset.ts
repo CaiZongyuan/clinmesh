@@ -47,6 +47,7 @@ export interface UseClinicalChangesetOptions {
 export interface ClinicalEditOptions {
   readonly expectedRev?: number | undefined
   readonly automatic?: boolean | undefined
+  readonly canRebase?: (current: ClinicalChangesetView) => boolean
 }
 
 interface SubjectEditQueue {
@@ -254,7 +255,17 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           return response.data.changeset
         }
         try {
-          return await executeOnce()
+          try {
+            return await executeOnce()
+          } catch (error) {
+            if (!editOptions.canRebase || !(error instanceof ApiClientError)
+              || error.status !== 409 || error.code !== CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT) throw error
+            const fresh = await refreshChangeset().catch(() => null)
+            if (!fresh || fresh.rev <= expectedRev || !editOptions.canRebase(fresh)) throw error
+            // 仅对已确认互不重叠的字段重试一次，仍由服务端检查修订号。
+            expectedRev = fresh.rev
+            return await executeOnce()
+          }
         } catch (error) {
           editFailureRef.current = { version: editFailureRef.current.version + 1, error }
           if (

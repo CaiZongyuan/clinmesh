@@ -179,7 +179,7 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
 
     const observedScripts = new Set<string>()
 
-    // 2. 移动端微信内置浏览器视口（360×740）：核对出生日期 -> AI 身份同意 -> 常规随访回复（含“记不清”）
+    // 2. 移动端微信内置浏览器视口（360×740）：核对出生日期 -> 随访说明同意 -> 常规随访回复（含“记不清”）
     const mobileContext = await browser.newContext({
       viewport: { width: 360, height: 740 },
       hasTouch: true,
@@ -237,8 +237,8 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     await mobilePage.getByLabel('出生日期').fill(birthDate)
     await verifyBtn.click()
 
-    // 未同意前明确展示 AI 随访助手身份与同意按钮，不展开随访问答提交按钮
-    await expect(mobilePage.getByRole('heading', { name: 'ClinMesh AI 随访助手' })).toBeVisible()
+    // 未同意前明确展示院后随访登记说明（规则收集+人工复核）与同意按钮，不展开随访问答提交按钮
+    await expect(mobilePage.getByRole('heading', { name: 'ClinMesh 院后随访登记' })).toBeVisible()
     expect(await mobilePage.getByRole('button', { name: '提交随访回复' }).count()).toBe(0)
     expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 

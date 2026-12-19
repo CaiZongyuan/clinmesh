@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import { z } from 'zod'
 import { PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { WorkspaceContextError } from '../../infrastructure/sqlite/workspace-repository.ts'
@@ -136,6 +137,7 @@ function resolvePractitionerRoleDisplayName(
 
 const INPATIENT_MODULE_METADATA = {
   id: 'inpatient',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],

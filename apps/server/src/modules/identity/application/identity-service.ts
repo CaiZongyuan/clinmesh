@@ -1,7 +1,15 @@
+import { z } from 'zod'
+import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../domain/system-principals.ts'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import {
+  isDemoProfileCapabilityDisabled,
+  resolveDemoProfile,
+  type ContractModuleId,
+  type DemoProfileCapabilityKey,
+  type DemoProfileId,
+} from '@clinmesh/contracts/runtime-assembly'
 import {
   launchRoleSelectionResponseSchema,
   type LaunchSignatureMode,
@@ -53,6 +61,7 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  assertDemoProfileCapabilityAllowed,
   getInProcessDelegatedSessionRequest,
   getInProcessProposalDispatchContext,
   readFromDatabaseFileReadOnly,
@@ -84,7 +93,7 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
-import { assertChannelScope, assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
+import { assertChannelScope, assertSystemPrincipalOperationAllowed, isSimulationSystemActor } from '../domain/system-principals.ts'
 import {
   extractRequestPractitionerRoleId,
   requiresPractitionerRoleHeader,
@@ -369,6 +378,7 @@ function defaultDepartmentWorkspaceLocationId(departmentId: string): string {
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   #bootedModules: readonly ContractModuleId[] | undefined = undefined
+  #demoProfile: DemoProfileId = 'full-hospital'
   readonly #authBaseUrl: string
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
@@ -383,7 +393,6 @@ export class IdentityService implements IdentityPort {
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
   readonly #passwordHasher: BetterAuthPasswordHasher | undefined
   readonly #repository: IdentityRepository
-  readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
   readonly #defaultDelegatedSessionVerifier: DelegatedSessionVerifierPort
   readonly #workspaces: WorkspaceRepository
@@ -412,7 +421,6 @@ export class IdentityService implements IdentityPort {
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
     this.#now = options.now ?? (() => new Date())
-    this.#trustedOrigin = options.trustedOrigins[0] ?? new URL(options.authBaseUrl).origin
     this.#trustedOrigins = new Set(options.trustedOrigins)
     this.auth = createBetterAuth(database, {
       authBaseUrl: options.authBaseUrl,
@@ -432,6 +440,54 @@ export class IdentityService implements IdentityPort {
 
   attachDelegatedSessionVerifier(verifier: DelegatedSessionVerifierPort | undefined): void {
     this.#delegatedSessionVerifier = verifier ?? this.#defaultDelegatedSessionVerifier
+  }
+
+  consultationGrant(context: ActorContext, encounterId: string) {
+    const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
+    if (!workspace || this.#resolveWorldMode(workspace.worldMode) !== 'sandbox'
+      || context.roleCode !== 'outpatient-doctor' || !context.practitionerRoleId
+      || this.modelTaskContextStatus(context) !== 'active') return undefined
+    return this.#repository.consultationGrant(context, encounterId, workspace.policyVersion,
+      this.#catalogHash, this.#now().toISOString()) ?? null
+  }
+
+  changeConsultationGrant(context: ActorContext, encounterId: string, enabled: boolean, idempotencyKey: string) {
+    const practitionerRoleId = context.practitionerRoleId
+    if ((context.actorKind ?? 'human') !== 'human' || !practitionerRoleId || context.delegatingActorId) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '仅医生本人可更改代问授权')
+    }
+    this.#commands.execute({
+      context, idempotencyKey, expectedVersions: {}, input: { encounterId, enabled },
+      operation: enabled ? 'consultation.assistant.grant' : 'consultation.assistant.revoke',
+      dataSchema: z.object({ grantId: z.uuid().nullable() }),
+    }, () => {
+      const current = this.consultationGrant(context, encounterId)
+      const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
+      if (current === undefined || !workspace) throw new IdentityError('ROLE_NOT_ALLOWED', '无法更改代问授权')
+      if (!!current === enabled) return { data: { grantId: current }, effects: [] }
+      const createdAt = this.#now().toISOString()
+      const grantId = current ?? randomUUID()
+      if (enabled) {
+        let agentClientId = this.#repository.assistantClientId(context.workspaceId)
+        if (!agentClientId) {
+          agentClientId = randomUUID()
+          this.#repository.insertAgentClient({ agentClientId, workspaceId: context.workspaceId,
+            actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID, name: '内置临床助手', createdAt, createdByActorId: context.actorId })
+        }
+        // 内置授权只随就诊有效，不签发可供外部客户端使用的令牌。
+        this.#repository.insertAgentGrant({
+          agentClientId, grantId, createdAt, createdByActorId: context.actorId, practitionerRoleId,
+          workspaceId: context.workspaceId, epoch: context.epoch, scenarioRunId: context.scenarioRunId,
+          consultationEncounterId: encounterId, operationIds: ['encounter.consultation.ask'], purpose: 'assist',
+          catalogHash: this.#catalogHash, policyVersion: workspace.policyVersion,
+          tokenHash: randomBytes(32).toString('hex'), expiresAt: '9999-12-31T23:59:59.999Z',
+        })
+      } else {
+        this.#repository.revokeAgentGrant(context.workspaceId, context.epoch, grantId, createdAt)
+      }
+      return { data: { grantId }, effects: [{ kind: enabled ? 'created' : 'updated',
+        reference: `AgentGrant/${grantId}`, versionId: enabled ? '1' : '2' }] }
+    })
   }
 
   hasStoredAssistantBinding(input: Parameters<IdentityRepository['hasStoredAssistantBinding']>[0]): boolean {
@@ -1013,6 +1069,15 @@ export class IdentityService implements IdentityPort {
           currentWorld: session.worldMode,
         })
       }
+      if (canonicalTargetOperationId === 'same-visit-report.view') {
+        if (session.actor.roleCode !== 'outpatient-doctor') {
+          throw new IdentityError(
+            'ROLE_NOT_ALLOWED',
+            `Operation ${canonicalTargetOperationId} is not available to Practitioner Role ${session.actor.roleCode}`,
+          )
+        }
+        return session.actor
+      }
       this.#assertHumanOperationAllowed(session.actor, canonicalTargetOperationId, {
         auditDeniedRead: false,
         currentWorld: session.worldMode,
@@ -1089,6 +1154,9 @@ export class IdentityService implements IdentityPort {
   tryResolveSystemActor(input: ResolveSystemActorInput): ActorContext | undefined {
     const actorRow = this.#repository.findWorkspaceActor(input.workspaceId, input.actorId)
     if (actorRow === undefined || actorRow.kind !== 'system' || actorRow.status !== 'active') return undefined
+    if (isSimulationSystemActor(input.actorId) && (
+      this.#currentWorldOverride === 'live' || this.#workspaces.getWorkspaceState(input.workspaceId)?.worldMode !== 'sandbox'
+    )) return undefined
     const definition = assertSystemPrincipalOperationAllowed({
       actorId: input.actorId,
       operation: input.operation,
@@ -1277,23 +1345,20 @@ export class IdentityService implements IdentityPort {
         }
         if (accountsToSignUp.length > 0) {
           // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
+          // Use Better Auth's server-side API instead of HTTP `auth.handler` so NODE_ENV=production HTTP rate
+          // limiting on `/sign-up/email` does not reject internal sandbox seeding after the 3rd demo account.
           await Promise.all(accountsToSignUp.map(async (account) => {
-            const response = await this.auth.handler(new Request(
-              new URL('/api/auth/sign-up/email', this.#trustedOrigin),
-              {
-                body: JSON.stringify({
+            try {
+              await this.auth.api.signUpEmail({
+                body: {
                   email: account.email,
                   name: account.name,
                   password: input.password,
-                }),
-                headers: {
-                  'content-type': 'application/json',
-                  origin: this.#trustedOrigin,
                 },
-                method: 'POST',
-              },
-            ))
-            if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
+              })
+            } catch (error) {
+              throw new Error(`Synthetic account seed failed for ${account.roleCode}`, { cause: error })
+            }
           }))
           for (const account of accountsToSignUp) {
             const userId = this.#repository.findUserIdByEmail(account.email)
@@ -1340,6 +1405,7 @@ export class IdentityService implements IdentityPort {
     })
     const candidates = this.#repository.listMembershipRolesForUser(authSession.user.id, practitionerRoleId)
     let matchedMembershipId: string | undefined
+    let matchedRoleCode: RoleCode | undefined
     for (const candidate of candidates) {
       const workspace = this.#workspaces.getWorkspaceState(candidate.workspace_id)
       if (workspace?.activeEpoch === null || workspace === undefined) continue
@@ -1350,11 +1416,16 @@ export class IdentityService implements IdentityPort {
       )
       if (currentRole !== undefined) {
         matchedMembershipId = candidate.membership_id
+        matchedRoleCode = candidate.role_code
         break
       }
     }
     if (matchedMembershipId === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The Practitioner Role is not granted to this account')
+    }
+    const blockedCapability = this.#disabledRoleCapability(matchedRoleCode)
+    if (blockedCapability !== undefined) {
+      assertDemoProfileCapabilityAllowed(this.#demoProfile, blockedCapability, `role:${matchedRoleCode}`)
     }
     this.#repository.upsertAuthSessionContext(
       authSession.session.id,
@@ -1485,6 +1556,8 @@ export class IdentityService implements IdentityPort {
         workspaceId: selectedRole.workspaceId,
       },
       availableRoles: workspaceRoles
+        .filter(role => role.practitionerRoleId === selectedRole.practitionerRoleId
+          || this.#disabledRoleCapability(role.roleCode) === undefined)
         .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
         .map(role => ({
           code: role.roleCode,
@@ -1495,6 +1568,7 @@ export class IdentityService implements IdentityPort {
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
         })),
+      demoProfile: this.#demoProfile,
       ...(this.#bootedModules === undefined ? {} : { enabledModules: [...this.#bootedModules] }),
       user: {
         email: authSession.user.email,
@@ -1507,6 +1581,24 @@ export class IdentityService implements IdentityPort {
 
   setBootedModules(modules: readonly ContractModuleId[]): void {
     this.#bootedModules = [...modules]
+  }
+
+  setDemoProfile(demoProfile: DemoProfileId): void {
+    this.#demoProfile = resolveDemoProfile(demoProfile)
+  }
+
+  #disabledRoleCapability(roleCode: RoleCode | undefined): DemoProfileCapabilityKey | undefined {
+    if (roleCode === undefined) return undefined
+    if (roleCode === 'followup-nurse' && isDemoProfileCapabilityDisabled(this.#demoProfile, 'followup-nurse')) {
+      return 'followup-nurse'
+    }
+    if (
+      (roleCode === 'inpatient-doctor' || roleCode === 'ward-nurse' || roleCode === 'medical-records' || roleCode === 'medical-insurance')
+      && isDemoProfileCapabilityDisabled(this.#demoProfile, 'inpatient')
+    ) {
+      return 'inpatient'
+    }
+    return undefined
   }
 
   hasActiveAdministrator(workspaceId: string): boolean {

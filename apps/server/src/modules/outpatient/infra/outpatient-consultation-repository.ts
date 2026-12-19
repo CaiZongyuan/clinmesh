@@ -36,14 +36,14 @@ export class OutpatientConsultationRepository {
 
   // ── Consultation & Turns ───────────────────────────────────────────────────
 
-  switchMode(context: RepositoryContext, caseId: string, version: number, mode: 'human-roleplay' | 'simulated-agent') {
+  switchMode(context: RepositoryContext, caseId: string, version: number, mode: 'human-roleplay' | 'simulated-agent' | 'face-to-face') {
     return this.#database.driver.prepare(`UPDATE consultation SET mode=?,version=version+1
       WHERE workspace_id=? AND epoch=? AND case_id=? AND version=?`)
       .run(mode, context.workspaceId, context.epoch, caseId, version).changes === 1
   }
 
   findConsultationState(context: RepositoryContext, caseId: string) {
-    return z.object({ version: z.number().int().positive(), mode: z.enum(['human-roleplay','simulated-agent']) }).optional().parse(
+    return z.object({ version: z.number().int().positive(), mode: z.enum(['human-roleplay', 'simulated-agent', 'face-to-face']) }).optional().parse(
       this.#database.driver.prepare(`
         SELECT version, mode FROM consultation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
@@ -55,8 +55,12 @@ export class OutpatientConsultationRepository {
     return this.findConsultationState(context, caseId) !== undefined
   }
 
-  insertConsultation(context: RepositoryContext, caseId: string): void {
-    this.#database.driver.prepare(`
+  insertConsultation(context: RepositoryContext, caseId: string, faceToFace = false): void {
+    // 0180 之前的支付切换源库没有 mode 列，新库默认值同为 simulated-agent。
+    this.#database.driver.prepare(faceToFace ? `
+      INSERT INTO consultation (workspace_id, epoch, case_id, version, mode)
+      VALUES (?, ?, ?, 1, 'face-to-face')
+    ` : `
       INSERT INTO consultation (workspace_id, epoch, case_id, version)
       VALUES (?, ?, ?, 1)
     `).run(context.workspaceId, context.epoch, caseId)
@@ -87,7 +91,7 @@ export class OutpatientConsultationRepository {
     return z.array(consultationTurnRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY sequence
@@ -109,7 +113,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND turn_id = ?
       `).get(context.workspaceId, context.epoch, caseId, turnId),
@@ -120,7 +124,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
           AND sequence > ? AND kind = 'text'
@@ -133,7 +137,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND kind = 'text'
         ORDER BY sequence DESC LIMIT 1
@@ -164,6 +168,7 @@ export class OutpatientConsultationRepository {
       actorId: string | null
       practitionerId: string | null
       personaRevision: number | null
+      assistantGrantId?: string | undefined
       reportReference: string | null
       recordedAt: string
     },
@@ -171,8 +176,8 @@ export class OutpatientConsultationRepository {
     this.#database.driver.prepare(`
       INSERT INTO consultation_turn (
         workspace_id, epoch, turn_id, case_id, sequence, speaker, kind, source,
-        message_text, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        message_text, assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -183,6 +188,7 @@ export class OutpatientConsultationRepository {
       input.kind,
       input.source,
       input.messageText,
+      input.assistantGrantId ?? null,
       input.actorId,
       input.practitionerId,
       input.personaRevision,

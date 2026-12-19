@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -281,12 +282,16 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
 
   async function startOutpatientByGrant(caseId: string, revision: number, activeBriefRevision: number, chiefComplaint: string) {
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const started = (await grantOp('registrar', 'registration.synthetic-case.start', {
       activeBriefRevision,
       caseId,
-      departmentId: regCatalog.departments[0]!.id,
+      departmentId: generalDepartment!.id,
       expectedCaseRevision: revision,
-      locationId: regCatalog.locations[0]!.id,
+      locationId: generalLocation!.id,
       visitDate: regCatalog.virtualDate,
       visitTypeId: regCatalog.visitTypes[0]!.id,
     }, z.object({ data: startSyntheticCaseResultSchema }).passthrough())).data
@@ -434,12 +439,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.laboratoryRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status, JSON.stringify(reported.generationError)).toBe('reported')
-    await grantOp('doctor', 'laboratory-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 
@@ -464,12 +465,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.examinationRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status).toBe('reported')
-    await grantOp('doctor', 'examination-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 
@@ -774,9 +771,13 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const patients = await grantOp('registrar', 'patient.search', { query: patientName }, patientSearchSchema)
     const patient = patients.items.find(item => item.id === patientId)!
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const reg = (await grantOp('registrar', 'registration.create', {
-      departmentId: regCatalog.departments[0]!.id,
-      locationId: regCatalog.locations[0]!.id,
+      departmentId: generalDepartment!.id,
+      locationId: generalLocation!.id,
       patientId,
       patientVersion: patient.versionId,
       visitDate: regCatalog.virtualDate,

@@ -124,6 +124,8 @@ function extractSqlTableIdentifiers(source: string): string[] {
   const tables = new Set<string>()
   const pattern = /\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
   for (const match of source.matchAll(pattern)) {
+    // json_each(...) 是 SQLite 表值函数，同名实体表仍按原规则检查。
+    if (/^(?:FROM|JOIN)\s+json_each$/i.test(match[0]) && /^\s*\(/.test(source.slice(match.index + match[0].length))) continue
     const candidate = match[1]?.toLowerCase()
     if (
       candidate !== undefined
@@ -349,7 +351,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     return { databasePath, directory, login, mutate, options, password, runtime }
   }
 
-  it('enforces pure domain/, strict 21-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
+  it('enforces pure domain/, strict 24-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
     // 1. Repository boundary verification gate passes cleanly
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
     const boundaryResult = verifyRepositoryPackageBoundaries(repoRoot)
@@ -369,9 +371,11 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       expect(source, `domain/${rel} must not read process.env`).not.toMatch(/\bprocess\.env\b/)
     }
 
-    // 3. Strict 21-table SQL ownership in infra/ ONLY (8 platform tables -> clinical-evidence, 3 prompt card tables -> cds)
+    // 3. Strict 24-table SQL ownership in infra/ ONLY (8 platform tables -> clinical-evidence, 3 prompt card tables -> cds)
     const ownedTables = getTablesByOwner('case-simulation')
-    expect(ownedTables).toHaveLength(21)
+    expect(ownedTables).toHaveLength(24)
+    expect(ownedTables).toContain('coronary_handoff')
+    expect(ownedTables).toEqual(expect.arrayContaining(['coronary_time_advance', 'coronary_visit_date']))
     expect(ownedTables).not.toContain('scenario_epoch_state')
     expect(ownedTables).not.toContain('clinical_fact_verification')
     expect(ownedTables).not.toContain('clinical_prompt_card_snapshot')
@@ -574,7 +578,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
         ok: true,
         message: 'Case simulation module ready',
         details: {
-          ownedTableCount: 21,
+          ownedTableCount: 24,
           outboxHandlerCount: 0,
         },
       })
@@ -594,7 +598,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ok: true,
       message: 'Case simulation module ready',
       details: {
-        ownedTableCount: 21,
+        ownedTableCount: 24,
         outboxHandlerCount: 0,
       },
     })

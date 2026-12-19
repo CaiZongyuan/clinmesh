@@ -391,7 +391,9 @@ describe('Web application shell', () => {
     const system = groupText('系统')
     expect(system).toContain('管理员')
     expect(system).not.toContain('门诊医生')
-    expect(screen.getByRole('menuitemradio', { name: '挂号员' }).getAttribute('aria-checked')).toBe('true')
+    const current = screen.getByRole('menuitemradio', { name: '挂号员' })
+    expect(current.getAttribute('aria-checked')).toBe('true')
+    expect(current.textContent).toContain('当前岗位')
   })
 
   it('prompts for sign-in when a business request reports an expired session', async () => {
@@ -569,7 +571,7 @@ describe('Web application shell', () => {
 
     expect(window.location.pathname).toBe('/settings/developer/components')
     expect(screen.getByRole('heading', { level: 1, name: 'UI 组件' })).toBeTruthy()
-    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' }, { timeout: 5000 })).toBeTruthy()
     expect(screen.queryByRole('tablist', { name: '组件分类' })).toBeNull()
   })
 

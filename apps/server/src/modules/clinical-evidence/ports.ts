@@ -1,3 +1,4 @@
+import type { VisitFacts, VisitFactSource, VisitFactWrite } from '@clinmesh/contracts/visit-facts'
 import type { SubjectPackBinding, SubjectPackKey, SubjectPackWriteInput, PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
 import type { packBindingPlanInventorySchema, packBindingPlanSnapshotSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
@@ -202,6 +203,26 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
   'clinical-evidence.reported-facts', { owner: 'clinical-evidence', description: 'Trusted in-process registration and clinician verification in the caller command transaction' },
 )
 
+export interface VisitFactScope {
+  readonly patientId: string
+  readonly visitId: string
+}
+
+type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
+
+export class InvalidVisitFactSource extends Error {}
+
+export interface VisitFactsPort {
+  pendingClues(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, clues: VisitFacts['clues']): VisitFacts['clues']
+  read(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, version?: number): VisitFacts | undefined
+  writeInCurrentTransaction(actor: ActorContext, scope: VisitFactScope, input: VisitFactWrite,
+    resolveSource: (source: SourceLocator<VisitFactSource>) => string | undefined): VisitFacts
+}
+
+export const VISIT_FACTS_PORT = createPortToken<VisitFactsPort>(
+  'clinical-evidence.visit-facts', { owner: 'clinical-evidence', description: '按就诊版本读取，在调用方命令事务中核对出处并写入' },
+)
+
 export interface OutpatientSubjectResolution {
   readonly triage?: { id: string; version: number; chiefComplaint: string } | undefined
   readonly registrationId?: string | undefined
@@ -216,6 +237,7 @@ export interface OutpatientSubjectResolution {
 }
 
 export interface OutpatientSubjectResolverPort {
+  readPatientTurn?(actor: ActorContext, visit: OutpatientSubjectResolution, sessionId: string, turn: number): string | undefined
   listOpenVisits?(scope: DiseasePackDeclarationContext, patientId?: string): PackVisit[]
   resolveOutpatientSubject(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -394,6 +416,48 @@ export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectR
   {
     owner: 'clinical-evidence',
     description: 'Consumer-defined inpatient subject resolver port implemented by inpatient when enabled',
+  },
+)
+
+// ── Previsit Clinical Context Port (provided by clinical-evidence, consumed by outpatient) ─
+
+export interface PrevisitPackQuestionHint {
+  readonly itemId: string
+  readonly promptZh: string
+  readonly priority: 'high' | 'normal'
+}
+
+export interface PrevisitMatchedPackContext {
+  readonly packId: string
+  readonly displayNameZh: string
+  readonly questionHints: readonly PrevisitPackQuestionHint[]
+  readonly ruleOutChecklist: readonly string[]
+}
+
+export interface PrevisitClinicalContextSnapshot {
+  /** Server-only silent guidance; NEVER echo matched pack names or prior diagnoses to unverified mobile clients. */
+  readonly matchedPacks: readonly PrevisitMatchedPackContext[]
+  readonly visiblePriorConditions: readonly string[]
+  readonly visiblePriorMedications: readonly string[]
+  readonly visibleAllergies: readonly string[]
+  readonly priorVisitCount: number
+}
+
+export interface PrevisitClinicalContextPort {
+  resolveContext(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly departmentId: string
+    readonly departmentCode?: string | undefined
+    readonly chiefComplaintText?: string | undefined
+  }): PrevisitClinicalContextSnapshot
+}
+
+export const PREVISIT_CLINICAL_CONTEXT_PORT = createPortToken<PrevisitClinicalContextPort>(
+  'outpatient.previsit-clinical-context',
+  {
+    owner: 'clinical-evidence',
+    description: 'Data-driven silent disease-pack and visible patient history context port for Previsit Assistant (zero hardcoded pack IDs; stripped before reaching unverified mobile clients)',
   },
 )
 
@@ -611,6 +675,7 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings?: boolean,
   ): ClinicalEvidenceActiveRuntimeSummary
   evaluateComparisonResults(
     context: ActorContext,
@@ -872,7 +937,18 @@ export interface ExternalOrderTracking {
   publish(actor: ActorContext, receipt: ExternalReportReceipt): readonly CommandEffect[]
 }
 
+export type PatientMaterialReader = (input: {workspaceId: string; epoch: string; registrationId: string}) =>
+  import('zod').infer<typeof import('@clinmesh/contracts/external-documents').patientMaterialSchema> | undefined
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  attachDocumentRecognition?(results: ReadonlyMap<string, import('@clinmesh/contracts/patient-channel').DocumentRecognition>): void
+  attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
+  listVisitAttachments?(actor: ActorContext, scope: { patientId: string; visitId: string }): readonly {
+    documentId: string; version: number; status: 'pending-verification' | 'verified' | 'expired' | 'archived'
+  }[]
+  submittedMaterials?(session: Pick<import('../identity/ports.ts').PatientChannelSession, 'workspaceId' | 'epoch' | 'scopeKind' | 'scopeId' | 'patientId'>): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
+  submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
+  onExternalDocumentChanged?(listener: ExternalDocumentEvidenceChangeListener): () => void
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined
   registerOrphanClaims(reader: OrphanClaims): () => void
   reconcileOrder(actor: ActorContext, patient: string, no: string): void
@@ -926,3 +1002,31 @@ export const CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK = createInTransactionHookTok
     description: '外部诊断报告入账创建或修订时在命令事务内同步触发的同事务钩子',
   },
 )
+
+export interface ExternalDocumentEvidenceChangedHookPayload {
+  readonly context: ActorContext
+  readonly patientId: string
+  readonly caseId?: string | undefined
+  readonly registrationId?: string | undefined
+  readonly documentId: string
+  readonly documentVersion: number
+  readonly changeKind: 'adopted' | 'replaced' | 'archived'
+  readonly supersededDocumentId?: string | undefined
+  readonly factId?: string | undefined
+  readonly invalidatedFactIds?: readonly string[] | undefined
+  readonly metric?: string | undefined
+  readonly recordedAt: string
+}
+
+export type ExternalDocumentEvidenceChangeListener = (
+  payload: ExternalDocumentEvidenceChangedHookPayload,
+) => void
+
+export const CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK =
+  createInTransactionHookToken<ExternalDocumentEvidenceChangedHookPayload>(
+    'clinical-evidence.external-document.changed',
+    {
+      publisherModuleId: 'clinical-evidence',
+      description: '患者外院资料采信、原件替换失效或归档提交时在命令事务内同步触发的临床证据变更钩子，供变更集失效与 L4 Ambient Trigger 订阅',
+    },
+  )

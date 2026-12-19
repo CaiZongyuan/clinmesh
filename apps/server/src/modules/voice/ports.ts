@@ -1,11 +1,12 @@
 import type { Server as HttpServer } from 'node:http'
 import type {
+  AmbientView,
   VoiceCaptureMode,
   VoiceConfigResponse,
   VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
 import type { WebSocketServer } from 'ws'
-import { createPortToken } from '../../kernel/index.ts'
+import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import type {
   ConnectVoiceUpstream,
   ServerVoiceConfig,
@@ -45,6 +46,7 @@ export interface VoicePort {
     overrides?: VoiceCredentialOverrides,
     signal?: AbortSignal,
   ): Promise<SynthesizedSpeechResult>
+  transcribeFile?(wav: ArrayBuffer, overrides: VoiceCredentialOverrides, signal: AbortSignal, valid: () => boolean): Promise<string>
   openSttSession(input: {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined
@@ -53,6 +55,8 @@ export interface VoicePort {
     signal?: AbortSignal | undefined
   }): Promise<SttSession>
   attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
+  readAmbientScribe?(actor: ActorContext, caseId: string): AmbientView | undefined
+  onAmbientSegmentSaved?(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void
 }
 
 export const VOICE_PORT = createPortToken<VoicePort>('voice.port', {

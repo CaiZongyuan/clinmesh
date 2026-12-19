@@ -103,6 +103,7 @@ roles:
       - PERM-DOCTOR-DIAGNOSIS
       - PERM-DOCTOR-INVESTIGATION
       - PERM-DOCTOR-CLOSURE
+      - PERM-DOCTOR-EXTERNAL-REVIEW
       - PERM-DOCTOR-EXTERNAL-DOCUMENT
       - PERM-CARE-PLAN-READ
       - PERM-WORK-ITEM-READ
@@ -311,7 +312,7 @@ permissions:
     uiControlledElements:
       - btnIssueLabRequest
       - btnCancelLabRequest
-      - btnAckLabReport
+      - btnReviewAtCompletion
   - id: PERM-CHANNEL-UPLOAD
     name: 诊前渠道代办上传
     code: clinical.document.upload
@@ -321,6 +322,16 @@ permissions:
     targetAggregate: AGG-EXTERNAL-DOCUMENT
     allowedBehaviors: [BEH-UPLOAD-EXTERNAL-DOCUMENT]
     abacCondition: workspace_epoch_match && active_previsit_session && patient_registration_match
+  - id: PERM-DOCTOR-EXTERNAL-REVIEW
+    name: 责任医生逐项核验外院指标
+    code: evidence.document.review
+    targetType: BEHAVIOR
+    targetRef: BEH-REVIEW-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-REVIEW-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && human_actor && active_case_responsibility && patient_registration_match
+    uiControlledElements: [btnReviewDocument]
   - id: PERM-DOCTOR-EXTERNAL-DOCUMENT
     name: 责任医生检视与忽略归档外院资料
     code: evidence.document.archive

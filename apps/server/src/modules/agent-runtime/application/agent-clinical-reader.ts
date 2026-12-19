@@ -192,11 +192,13 @@ export function createVisibleCaseReader(
     const lines: string[] = []
     lines.push(`- 过敏史：${detail.allergies.length > 0 ? detail.allergies.map(a => a.display).join('；') : '未报告过敏史'}`)
 
-    const confirmedEntries = detail.diagnosis?.confirmation?.entries ?? []
-    if (confirmedEntries.length > 0) {
-      const primary = confirmedEntries.find(item => item.role === 'primary') ?? confirmedEntries[0]!
-      const secondary = confirmedEntries.filter(item => item !== primary)
-      lines.push(`- 已确认诊断：${primary.display}（${primary.code}）${secondary.length > 0 ? `；次要诊断：${secondary.map(item => item.display).join('、')}` : ''}`)
+    const diagnoses = detail.diagnosis?.confirmation?.entries ?? []
+    if (diagnoses.length > 0) {
+      const status = { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
+      for (const entry of diagnoses) {
+        const verification = entry.verificationStatus === undefined ? '核实状态未知' : status[entry.verificationStatus]
+        lines.push(`- ${entry.role === 'primary' ? '主诊断' : '次诊断'}（${verification}）：${entry.display}（${entry.code}）`)
+      }
     } else if (isRecord(detail.drafts?.revisit) && isRecord(detail.drafts.revisit.diagnosis)) {
       const display = readStringField(detail.drafts.revisit.diagnosis, 'display') ?? ''
       const code = readStringField(detail.drafts.revisit.diagnosis, 'code') ?? ''

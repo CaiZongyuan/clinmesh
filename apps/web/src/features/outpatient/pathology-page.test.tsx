@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import '../../shell/workspace-catalogs.ts'
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
-import type { SessionContext, ImagingRequest, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, type SessionContext, type ImagingRequest, type PathologyRequest, type PathologyServiceSnapshot } from '@clinmesh/contracts/his'
+import { InvestigationOverview } from './investigation-overview.tsx'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -374,7 +375,7 @@ describe('doctor pathology consultation page', () => {
     expect(await pending.findByText('乳腺切片病理会诊')).toBeTruthy()
     expect(pending.getByText('助手建议复核病灶切除切片')).toBeTruthy()
     expect(pending.getByText(/乳腺病灶切除术/)).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-path-1', draftId: 'draft-path-1' }])
   })
 
@@ -383,14 +384,14 @@ describe('doctor pathology consultation page', () => {
     const user = userEvent.setup()
     renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [
       request({ report }),
-      request({ id: 'request-2', status: 'acknowledged', report: { ...report, diagnosticReportId: 'report-2', diagnosis: '第二份切片会诊诊断。' } }),
+      request({ id: 'request-2', status: 'acknowledged', report: { ...report, acknowledgement: { acknowledgedAt: report.issuedAt, acknowledgedBy: 'practitioner-1', id: 'ack-2' }, diagnosticReportId: 'report-2', diagnosis: '第二份切片会诊诊断。' } }),
     ] }} />)
 
     expect(await screen.findByText(report.diagnosis)).toBeTruthy()
     expect(screen.queryByText('第二份切片会诊诊断。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加病理会诊' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已复核/ }))
     expect(screen.getByText('第二份切片会诊诊断。')).toBeTruthy()
     expect(screen.queryByText(report.diagnosis)).toBeNull()
   })
@@ -478,7 +479,7 @@ describe('doctor pathology consultation page', () => {
     )
 
     const item = await screen.findByRole('region', { name: '申请详情' })
-    expect(within(item).getByText('待阅')).toBeTruthy()
+    expect(within(item).getByText('待查看')).toBeTruthy()
     expect(within(item).getByText(/第 1 版/)).toBeTruthy()
     expect(within(item).getByText('送检手术：乳房肿块切除术 · 2022-04-01')).toBeTruthy()
     expect(within(item).getByText('既往手术：乳房肿块切除术 · 2022-04-01；HE 染色切片 1 张')).toBeTruthy()
@@ -530,13 +531,16 @@ describe('doctor pathology consultation page', () => {
     const onChanged = vi.fn()
     const user = userEvent.setup()
     renderPage(
-      <Page
-        actionContext={actionContext}
-        canCorrect
-        onChanged={onChanged}
-        session={adminAsDoctorSession}
-        state={{ draftVersion: 2, requests }}
-      />,
+      <>
+        <Page
+          actionContext={actionContext}
+          canCorrect
+          onChanged={onChanged}
+          session={adminAsDoctorSession}
+          state={{ draftVersion: 2, requests }}
+        />
+        <InvestigationOverview context={actionContext} detail={doctorCaseDetailSchema.parse(actionCase('pathology', requests))} locale="zh-CN" onRead={() => undefined} readOnly={false} />
+      </>,
     )
 
     const failed = await screen.findByRole('region', { name: '申请详情' })
@@ -544,18 +548,18 @@ describe('doctor pathology consultation page', () => {
     expect(within(failed).getByText('本次会诊没有取得结果，未生成报告。可以重试，或取消该申请。')).toBeTruthy()
     // 失败原因的内部代码不显示给医生。
     expect(within(failed).queryByText(/PATHOLOGY_RESULT_UNAVAILABLE/)).toBeNull()
-    expect(screen.getAllByRole('button', { name: '取消：乳腺切片病理会诊' })[0]!).toHaveProperty('disabled', false)
-    await user.click(screen.getAllByRole('button', { name: '重试：乳腺切片病理会诊' })[0]!)
+    expect(screen.getByRole('button', { name: '取消申请：乳腺切片病理会诊' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '重试：乳腺切片病理会诊' }))
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
-    await user.click(within(screen.getByRole('dialog', { name: '集中重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await user.click(within(screen.getByRole('dialog', { name: '重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请结果' }).textContent).toContain('办理成功'))
     expect(calls.find(call => call.path.endsWith('/actions/retry'))).toEqual({ body: { expectedVersions: { 'Task/task-1': '4' }, input: { expectedRequestVersion: 4 } },
       method: 'POST', path: '/api/his/v1/pathology-requests/request-1/actions/retry' })
 
     const postCountBeforeCorrection = calls.filter(call => call.method === 'POST').length
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已复核/ }))
     const acknowledged = screen.getByRole('region', { name: '申请详情' })
-    expect(within(acknowledged).getByText('已阅')).toBeTruthy()
+    expect(within(acknowledged).getByText('已复核')).toBeTruthy()
     expect(within(acknowledged).queryByRole('button', { name: '确认已阅' })).toBeNull()
     await user.click(within(acknowledged).getByText('更正报告（管理员）'))
     await user.type(within(acknowledged).getByLabelText('报告内容修订号'), '2')

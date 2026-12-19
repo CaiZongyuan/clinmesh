@@ -30,7 +30,7 @@ import {
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
 import { syntheticAccounts } from '../../identity/ports.ts'
-import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
+import { inpatientEducationServiceId, seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
 import type { PharmacySeedInventoryLotInput } from '../../pharmacy/ports.ts'
 import { ScenarioError } from '../domain/errors.ts'
 import {
@@ -108,7 +108,9 @@ function installedServiceConfigJson(
   service: HospitalBaseline['catalog']['services'][number],
 ) {
   return JSON.stringify({
-    availableScopes: service.availableScopes,
+    ...(service.id === inpatientEducationServiceId
+      ? { availableScopes: ['outpatient', 'inpatient'], inpatientBillingTrigger: 'execution' }
+      : { availableScopes: service.availableScopes }),
     billingUnit: service.billingUnit,
     category: service.category,
     chargeDefinition: service.chargeDefinition,
@@ -187,7 +189,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'candidate-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
   density: {
     clinicalReview: null,
@@ -209,7 +210,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'density-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
 } as const
 
@@ -276,7 +276,6 @@ interface ScenarioBlueprint {
   seed: number
   simulatorRules: ReadonlyArray<{ code: string; outcome: string; simulator: string }>
   version: string
-  virtualTime: string
 }
 
 function blueprintHash(blueprint: ScenarioBlueprint): string {
@@ -296,6 +295,7 @@ export interface ScenarioServiceOptions {
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
   referenceReleaseId?: string
+  hasPendingHandoffTasks?: (actor: ActorContext) => boolean
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
   seedEpochInventoryLots?: (
@@ -340,6 +340,7 @@ export class ScenarioService {
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
   readonly #referenceReleaseId: string | undefined
+  readonly #hasPendingHandoffTasks: ScenarioServiceOptions['hasPendingHandoffTasks']
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
 
   constructor(
@@ -382,6 +383,7 @@ export class ScenarioService {
             { investigationLoincCoding, resolveUcumUnit },
           ),
         }
+    this.#hasPendingHandoffTasks = options.hasPendingHandoffTasks
     this.#replaySyntheticCases = options.replaySyntheticCases
   }
 
@@ -503,7 +505,10 @@ export class ScenarioService {
     if (definition === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    return this.#mapState(epochState, definition, runStatus, context)
+    const state = this.#mapState(epochState, definition, runStatus, context)
+    if (context.roleCode !== 'administrator') return state
+    const handoffs = this.#scenarioRepo.handoffs(context.workspaceId, context.epoch, context.scenarioRunId)
+    return handoffs.length ? { ...state, handoffs } : state
   }
 
   reset(input: {
@@ -535,6 +540,10 @@ export class ScenarioService {
         throw new ScenarioError('SCENARIO_GENERATION_RUNNING', '患者或梗概正在生成，请等待完成后再清空患者库。')
       }
       const currentState = this.current(input.context)
+      if (currentState.handoffs?.some(item => item.stage !== 'finished' && item.stage !== 'ended')
+        || this.#hasPendingHandoffTasks?.(input.context)) {
+        throw new ScenarioError('SCENARIO_RUN_CONFLICT', '本工作区仍有门诊演练或未办结的交接，请先处理原任务。')
+      }
       const blueprint = knownScenarioBlueprints.find(
         candidate => candidate.scenarioId === currentState.scenarioId,
       ) ?? installableScenarioBlueprints.candidate
@@ -633,13 +642,7 @@ export class ScenarioService {
       scenarioRunId,
       seed: blueprint.seed,
       status: 'active',
-      virtualTime: this.#businessClock.mode === 'virtual'
-        ? blueprint.virtualTime
-        : this.#businessClock.now({
-            workspaceId: context.workspaceId,
-            epoch,
-            scenarioRunId,
-          }),
+      virtualTime: this.#businessClock.now({ workspaceId: context.workspaceId, epoch, scenarioRunId }),
       workspaceId: context.workspaceId,
     }
     return {
@@ -679,9 +682,7 @@ export class ScenarioService {
       scenarioRunId: epochState.scenarioRunId,
       seed: epochState.deterministicSeed,
       status,
-      virtualTime: this.#businessClock.mode === 'virtual'
-        ? epochState.virtualTime
-        : this.#businessClock.now(context),
+      virtualTime: this.#businessClock.now(context),
       workspaceId: epochState.workspaceId,
     }
   }
@@ -699,7 +700,6 @@ export class ScenarioService {
       scenarioRunId: input.scenarioRunId,
       scenarioId: blueprint.scenarioId,
       deterministicSeed: blueprint.seed,
-      virtualTime: blueprint.virtualTime,
       initialStateHash: blueprintHash(blueprint),
     })
     this.#scenarioRepo.seedEpochScenarioRows({
@@ -893,6 +893,7 @@ export class ScenarioService {
     const context = { epoch: input.epoch, workspaceId: input.workspaceId }
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
+      ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'] as const,
       ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
       ...syntheticAccounts
         .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
@@ -921,7 +922,7 @@ export class ScenarioService {
         name: nameZh,
         alias: [nameEn],
         managingOrganization: { reference: 'Organization/organization-clinmesh' },
-        ...(id === 'location-outpatient'
+        ...(id === 'location-outpatient' || id === 'location-outpatient-cardiology-302'
           ? {
               type: [{
                 coding: [{

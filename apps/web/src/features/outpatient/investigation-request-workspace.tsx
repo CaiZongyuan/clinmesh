@@ -16,7 +16,7 @@ interface RequestSummary {
 }
 
 /** 只组织正式申请的显示与选择；准备清单由各页面拥有。 */
-export function InvestigationRequestWorkspace({ children, entry, pending, locale, onSelectRequest, requests, selectedRequestId, actionRecords }: {
+export function InvestigationRequestWorkspace({ children, entry, pending, locale, onSelectRequest, requests, selectedRequestId }: {
   children: ReactNode
   entry: ReactNode
   pending: ReactNode
@@ -24,7 +24,6 @@ export function InvestigationRequestWorkspace({ children, entry, pending, locale
   onSelectRequest?: ((id: string) => void) | undefined
   requests: RequestSummary[]
   selectedRequestId?: string | undefined
-  actionRecords?: ReactNode
 }) {
   const zh = locale === 'zh-CN'
   const [query, setQuery] = useState('')
@@ -39,13 +38,13 @@ export function InvestigationRequestWorkspace({ children, entry, pending, locale
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h4 className="text-sm font-semibold">{zh ? '已开具' : 'Issued'}</h4>
         <p className="text-xs text-muted-foreground">
-          {zh ? `共 ${requests.length} 份申请 · ${requests.filter(request => request.unread).length} 份待阅` : `${requests.length} requests · ${requests.filter(request => request.unread).length} unread`}
+          {zh ? `共 ${requests.length} 份申请 · ${requests.filter(request => request.unread).length} 份待查看` : `${requests.length} requests · ${requests.filter(request => request.unread).length} unread`}
         </p>
       </div>
       <Input aria-label={zh ? '搜索申请' : 'Search requests'} onChange={event => setQuery(event.target.value)} placeholder={zh ? '搜索申请名称' : 'Search request names'} value={query} />
       <ToggleGroup data-view-switch="" aria-label={zh ? '筛选申请' : 'Filter requests'} className="max-w-full flex-wrap" onValueChange={values => { if (values[0] !== undefined) setFilter(values[0]) }} size="sm" value={[filter]} variant="outline">
         <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
-        <ToggleGroupItem value="unread">{zh ? '待阅' : 'Unread'}</ToggleGroupItem>
+        <ToggleGroupItem value="unread">{zh ? '待查看' : 'Unread'}</ToggleGroupItem>
         <ToggleGroupItem value="progress">{zh ? '进行中' : 'In progress'}</ToggleGroupItem>
       </ToggleGroup>
       {visible.length === 0 ? (
@@ -77,8 +76,6 @@ export function InvestigationRequestWorkspace({ children, entry, pending, locale
       )}
     </section>
   )
-  return <DoctorOrderWorkspace entry={entry} pending={<>{pending}{requests.length === 0 && actionRecords != null
-    ? <p className="text-sm text-muted-foreground">{zh ? '暂无已开具申请，可取消或重试的申请将在这里显示。' : 'No issued requests. Eligible cancellations and retries will appear here.'}</p> : null}</>}
-    records={actionRecords ?? records} hasRecords={requests.length > 0}
+  return <DoctorOrderWorkspace entry={entry} pending={pending} records={records} hasRecords={requests.length > 0}
     details={<section aria-label={zh ? '申请详情' : 'Request detail'} className="min-w-0 rounded-lg border p-4">{children}</section>} />
 }

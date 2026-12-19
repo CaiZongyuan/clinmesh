@@ -14,6 +14,8 @@ import {
   prescriptionReviewResponseSchema,
   returnPrescriptionResponseSchema,
   prescriptionWithdrawalSchema,
+  noMedicationConclusionWithdrawalSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
   type ApiConflict,
   type PrescriptionConflictReason,
@@ -155,8 +157,9 @@ export class OutpatientPrescriptionService {
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
     catalogItemId?: string,
+    details?: Record<string, unknown>,
   ): Error {
-    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality, details)
     if (catalogItemId && Object.isExtensible(error)) Object.defineProperty(error, 'catalogItemId', { value: catalogItemId })
     return error
   }
@@ -348,8 +351,10 @@ export class OutpatientPrescriptionService {
   medicationConclusionState(context: ActorContext, caseId: string) {
     const prescriptionDraftState = this.#repository.findPrescriptionDraftState(context, caseId)
     if (prescriptionDraftState === undefined) return undefined
-    const issuedPrescription = this.issuedPrescription(context, caseId)
-    const noMedication = this.noMedicationConclusion(context, caseId)
+    const prescriptionHistory = this.issuedPrescriptions(context, caseId)
+    const issuedPrescription = prescriptionHistory[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => !item.withdrawal)
     return {
       ...(prescriptionDraftState.draft_json === null
         ? {}
@@ -360,28 +365,28 @@ export class OutpatientPrescriptionService {
           }),
       draftVersion: prescriptionDraftState.version,
       ...(noMedication === undefined ? {} : { noMedication }),
-      ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription }),
+      ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
+      ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription, prescriptionHistory }),
     }
   }
 
   completedCaseMedicationConclusion(context: ActorContext, caseId: string) {
-    const prescription = this.issuedPrescription(context, caseId)
-    const completedPrescription = prescription === undefined
-      ? undefined
-      : {
-          ...prescription,
-          withdrawalSupported: this.prescriptionConclusionSupportedInContext(context)
-            && (
-              prescription.status === 'signed' || prescription.status === 'paid'
-            )
-            && !this.prescriptionHasDispensedQuantity(context, prescription.id)
-            && (!this.#isLocalPaymentRequired() || !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id)),
-        }
-    const noMedication = this.noMedicationConclusion(context, caseId)
-    if (completedPrescription === undefined && noMedication === undefined) return undefined
+    const supported = this.prescriptionConclusionSupportedInContext(context)
+    const prescriptionHistory = this.issuedPrescriptions(context, caseId).map(prescription => ({
+      ...prescription,
+      withdrawalSupported: supported
+        && (prescription.status === 'signed' || prescription.status === 'paid')
+        && !this.prescriptionHasDispensedQuantity(context, prescription.id)
+        && (!this.#isLocalPaymentRequired() || !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id)),
+    }))
+    const completedPrescription = prescriptionHistory[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => !item.withdrawal)
+    if (completedPrescription === undefined && !noMedicationHistory.length) return undefined
     return {
       ...(noMedication === undefined ? {} : { noMedication }),
-      ...(completedPrescription === undefined ? {} : { prescription: completedPrescription }),
+      ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
+      ...(completedPrescription === undefined ? {} : { prescription: completedPrescription, prescriptionHistory }),
     }
   }
 
@@ -902,8 +907,9 @@ export class OutpatientPrescriptionService {
       input.context,
       outpatientCase.case_id,
     )
-    const confirmedDiagnosisIds = new Set(confirmedDiagnoses?.entries.map(entry => entry.catalogItemId))
-    if (confirmedDiagnosisIds.size === 0) {
+    const definitive = confirmedDiagnoses?.entries.filter(entry => entry.verificationStatus === 'confirmed') ?? []
+    const confirmedDiagnosisIds = new Set(definitive.map(entry => entry.catalogItemId))
+    if (!definitive.some(entry => entry.role === 'primary')) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'A confirmed diagnosis is required to issue a prescription',
@@ -911,26 +917,26 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED',
       )
     }
-    const confirmedCodes = confirmedDiagnoses?.entries.map(entry => entry.code) ?? []
-    for (const medication of medications) {
-      if (medication.external) continue
+    const confirmedCodes = definitive.map(entry => entry.code)
+    const disallowedIds = medications.filter(medication => {
+      if (medication.external) return false
       const config = prescriptionMedicationCatalogConfigSchema.parse(
         JSON.parse(medication.catalog.config_json ?? '{}') as unknown,
       )
-      if (
-        config.safety
-          ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
-          : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
-      ) {
-        throw this.#workflowError(
-          'CATALOG_CONFLICT',
-          `The confirmed diagnosis does not allow ${medication.catalogItemId}`,
-          undefined,
-          'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
-          undefined,
-          medication.catalogItemId,
-        )
-      }
+      return config.safety
+        ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
+        : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
+    }).map(medication => medication.catalogItemId)
+    if (disallowedIds.length > 0) {
+      throw this.#workflowError(
+        'CATALOG_CONFLICT',
+        `The confirmed diagnosis does not allow ${disallowedIds.join(', ')}`,
+        undefined,
+        'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        undefined,
+        disallowedIds.length === 1 ? disallowedIds[0] : undefined,
+        { medicationCatalogItemIds: disallowedIds },
+      )
     }
     const quality = this.#cds.enforceClinicalQuality(input.context, {
       check: this.#cds.evaluateOutpatientPrescriptionQuality(input.context, {
@@ -1475,6 +1481,110 @@ export class OutpatientPrescriptionService {
       warnings: confirmResult.warnings,
       updatedVersions: {},
     }
+  }
+
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    conclusionId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>> {
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
+      context: input.context,
+      dataSchema: withdrawNoMedicationResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: {
+        encounterId: input.encounterId,
+        conclusionId: input.conclusionId,
+        expectedConclusionVersion: input.expectedConclusionVersion,
+      },
+      operation: 'encounter.withdraw-no-medication',
+    }, () => {
+      this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+      this.assertPrescriptionConclusionSupported(input.context)
+      if (input.context.practitionerRoleId === undefined) {
+        throw this.#workflowError(
+          'ROLE_NOT_ALLOWED',
+          'A Practitioner Role is required to withdraw a no-medication conclusion',
+        )
+      }
+      const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+      const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
+      if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'The Encounter is not available for withdrawing a no-medication conclusion',
+        )
+      }
+      this.#outpatient.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
+      const activeConclusion = this.#repository.findNoMedicationConclusion(input.context, outpatientCase.case_id)
+      if (activeConclusion === undefined) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'No active no-medication conclusion exists for this Encounter',
+        )
+      }
+      if (activeConclusion.conclusion_id !== input.conclusionId || activeConclusion.version !== input.expectedConclusionVersion) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'The active no-medication conclusion has changed',
+        )
+      }
+      const withdrawnAt = this.#contextPort.virtualTime(input.context)
+      const withdrawalId = uuidv7()
+      this.#repository.insertNoMedicationConclusionWithdrawal(input.context, {
+        withdrawalId,
+        conclusionId: activeConclusion.conclusion_id,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+        withdrawnAt,
+      })
+      const updated = this.#repository.bumpNoMedicationConclusionVersionForWithdrawal(
+        input.context,
+        activeConclusion.conclusion_id,
+        input.expectedConclusionVersion,
+      )
+      if (!updated) {
+        throw this.#workflowError('WORKFLOW_CONFLICT', 'The no-medication conclusion changed concurrently')
+      }
+      const nextVersion = input.expectedConclusionVersion + 1
+      const withdrawal = noMedicationConclusionWithdrawalSchema.parse({
+        conclusionId: activeConclusion.conclusion_id,
+        id: withdrawalId,
+        version: 1,
+        withdrawnAt,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+      })
+      return {
+        data: {
+          conclusionId: activeConclusion.conclusion_id,
+          conclusionVersion: nextVersion,
+          status: 'withdrawn' as const,
+          withdrawal,
+        },
+        effects: [
+          {
+            kind: 'created' as const,
+            reference: `NoMedicationConclusionWithdrawal/${withdrawalId}`,
+            versionId: '1',
+          },
+          {
+            kind: 'updated' as const,
+            reference: `NoMedicationConclusion/${activeConclusion.conclusion_id}`,
+            versionId: String(nextVersion),
+          },
+        ],
+      }
+    })
   }
 
   withdrawPrescription(input: {
@@ -2179,6 +2289,33 @@ export class OutpatientPrescriptionService {
     return state.draft_json === null ? 'empty' : 'draft'
   }
 
+  noMedicationConclusionHistory(
+    context: ActorContext,
+    caseId: string,
+  ): Array<z.infer<typeof noMedicationConclusionSchema>> {
+    return this.#repository.listNoMedicationConclusionsByCase(context, caseId).map(row =>
+      noMedicationConclusionSchema.parse({
+        authoredAt: row.authored_at,
+        authoredByActorId: row.authored_by_actor_id,
+        authoredByPractitionerRoleId: row.authored_by_practitioner_role_id,
+        id: row.conclusion_id,
+        version: row.version,
+        ...(row.withdrawal_id === null
+          ? {}
+          : {
+              withdrawal: noMedicationConclusionWithdrawalSchema.parse({
+                conclusionId: row.conclusion_id,
+                id: row.withdrawal_id,
+                version: row.withdrawal_version!,
+                withdrawnAt: row.withdrawn_at!,
+                withdrawnByActorId: row.withdrawn_by_actor_id!,
+                withdrawnByPractitionerRoleId: row.withdrawn_by_practitioner_role_id!,
+              }),
+            }),
+      }),
+    )
+  }
+
   noMedicationConclusion(
     context: ActorContext,
     caseId: string,
@@ -2307,13 +2444,20 @@ export class OutpatientPrescriptionService {
         && config.safety
         && !medicationIndicationMatches(config.safety.indicationPrefixes, diagnosisCodes)
       ) {
+        // 首个不符药品触发报错时一并列出其余适应证不符的药品，供医生逐行处理。
+        const disallowedIds = medications.filter(candidate => {
+          const candidateConfig = legacyMedicationCatalogConfigSchema.safeParse(JSON.parse(candidate.configJson ?? '{}'))
+          return candidateConfig.success && candidateConfig.data.safety !== undefined
+            && !medicationIndicationMatches(candidateConfig.data.safety.indicationPrefixes, diagnosisCodes)
+        }).map(candidate => candidate.catalogItemId)
         throw this.#workflowError(
           'CATALOG_CONFLICT',
-          `The diagnosis does not allow ${medication.catalogItemId}`,
+          `The diagnosis does not allow ${disallowedIds.join(', ')}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
           undefined,
-          medication.catalogItemId,
+          disallowedIds.length === 1 ? disallowedIds[0] : undefined,
+          { medicationCatalogItemIds: disallowedIds },
         )
       }
       const otherMedicationIds = medications
@@ -2482,12 +2626,20 @@ export class OutpatientPrescriptionService {
     return prescription.status
   }
 
-  issuedPrescription(
+  issuedPrescription(context: ActorContext, caseId: string) {
+    const row = this.#repository.listIssuedPrescriptionsByCase(context, caseId)[0]
+    return row && this.#projectIssuedPrescription(context, row)
+  }
+
+  private issuedPrescriptions(context: ActorContext, caseId: string) {
+    return this.#repository.listIssuedPrescriptionsByCase(context, caseId)
+      .map(row => this.#projectIssuedPrescription(context, row))
+  }
+
+  #projectIssuedPrescription(
     context: ActorContext,
-    caseId: string,
-  ): z.infer<typeof issuedPrescriptionSchema> | undefined {
-    const prescription = this.#repository.findIssuedPrescriptionByCase(context, caseId)
-    if (prescription === undefined) return undefined
+    prescription: ReturnType<PharmacyRepository['listIssuedPrescriptionsByCase']>[number],
+  ): z.infer<typeof issuedPrescriptionSchema> {
     const withdrawal = this.prescriptionWithdrawal(
       context,
       prescription.prescription_id,

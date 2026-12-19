@@ -21,6 +21,14 @@ export const noMedicationConclusionRowSchema = z.object({
   version: z.number().int().positive(),
 })
 
+export const noMedicationConclusionHistoryRowSchema = noMedicationConclusionRowSchema.extend({
+  withdrawal_id: z.string().min(1).nullable(),
+  withdrawal_version: z.number().int().positive().nullable(),
+  withdrawn_at: z.string().datetime({ offset: true }).nullable(),
+  withdrawn_by_actor_id: z.string().min(1).nullable(),
+  withdrawn_by_practitioner_role_id: z.string().min(1).nullable(),
+})
+
 export const prescriptionWithdrawalRowSchema = z.object({
   version: z.number().int().positive(),
   withdrawal_id: z.string().min(1),
@@ -234,8 +242,15 @@ export class PharmacyRepository {
 
   hasNoMedicationConclusion(context: ScopeContext, caseId: string): boolean {
     return this.#database.driver.prepare(`
-      SELECT 1 AS present FROM no_medication_conclusion
-      WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      SELECT 1 AS present
+      FROM no_medication_conclusion AS conclusion
+      LEFT JOIN no_medication_conclusion_withdrawal AS withdrawal
+        ON withdrawal.workspace_id = conclusion.workspace_id
+       AND withdrawal.epoch = conclusion.epoch
+       AND withdrawal.conclusion_id = conclusion.conclusion_id
+      WHERE conclusion.workspace_id = ? AND conclusion.epoch = ?
+        AND conclusion.case_id = ?
+        AND withdrawal.withdrawal_id IS NULL
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId) !== undefined
   }
@@ -243,11 +258,41 @@ export class PharmacyRepository {
   findNoMedicationConclusion(context: ScopeContext, caseId: string): NoMedicationConclusionRow | undefined {
     return noMedicationConclusionRowSchema.optional().parse(
       this.#database.driver.prepare(`
-        SELECT conclusion_id, version, authored_by_actor_id,
-          authored_by_practitioner_role_id, authored_at
-        FROM no_medication_conclusion
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        SELECT conclusion.conclusion_id, conclusion.version, conclusion.authored_by_actor_id,
+          conclusion.authored_by_practitioner_role_id, conclusion.authored_at
+        FROM no_medication_conclusion AS conclusion
+        LEFT JOIN no_medication_conclusion_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = conclusion.workspace_id
+         AND withdrawal.epoch = conclusion.epoch
+         AND withdrawal.conclusion_id = conclusion.conclusion_id
+        WHERE conclusion.workspace_id = ? AND conclusion.epoch = ?
+          AND conclusion.case_id = ?
+          AND withdrawal.withdrawal_id IS NULL
+        ORDER BY conclusion.authored_at DESC, conclusion.rowid DESC
+        LIMIT 1
       `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  listNoMedicationConclusionsByCase(context: ScopeContext, caseId: string) {
+    return z.array(noMedicationConclusionHistoryRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT conclusion.conclusion_id, conclusion.version, conclusion.authored_by_actor_id,
+          conclusion.authored_by_practitioner_role_id, conclusion.authored_at,
+          withdrawal.withdrawal_id, withdrawal.version AS withdrawal_version,
+          withdrawal.withdrawn_at, withdrawal.withdrawn_by_actor_id,
+          withdrawal.withdrawn_by_practitioner_role_id
+        FROM no_medication_conclusion AS conclusion
+        LEFT JOIN no_medication_conclusion_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = conclusion.workspace_id
+         AND withdrawal.epoch = conclusion.epoch
+         AND withdrawal.conclusion_id = conclusion.conclusion_id
+        WHERE conclusion.workspace_id = ? AND conclusion.epoch = ?
+          AND conclusion.case_id = ?
+        ORDER BY CASE WHEN withdrawal.withdrawal_id IS NULL THEN 0 ELSE 1 END,
+          conclusion.authored_at DESC,
+          conclusion.rowid DESC
+      `).all(context.workspaceId, context.epoch, caseId),
     )
   }
 
@@ -275,6 +320,45 @@ export class PharmacyRepository {
       input.authoredByPractitionerRoleId,
       input.authoredAt,
     )
+  }
+
+  insertNoMedicationConclusionWithdrawal(
+    context: ScopeContext,
+    input: {
+      readonly withdrawalId: string
+      readonly conclusionId: string
+      readonly withdrawnByActorId: string
+      readonly withdrawnByPractitionerRoleId: string
+      readonly withdrawnAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO no_medication_conclusion_withdrawal (
+        workspace_id, epoch, withdrawal_id, conclusion_id, version,
+        withdrawn_by_actor_id, withdrawn_by_practitioner_role_id, withdrawn_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.withdrawalId,
+      input.conclusionId,
+      input.withdrawnByActorId,
+      input.withdrawnByPractitionerRoleId,
+      input.withdrawnAt,
+    )
+  }
+
+  bumpNoMedicationConclusionVersionForWithdrawal(
+    context: ScopeContext,
+    conclusionId: string,
+    expectedVersion: number,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE no_medication_conclusion
+      SET version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND conclusion_id = ? AND version = ?
+    `).run(context.workspaceId, context.epoch, conclusionId, expectedVersion)
+    return result.changes === 1
   }
 
   // ── Outpatient prescriptions, items, reviews, withdrawals & dispenses ───────
@@ -492,8 +576,8 @@ export class PharmacyRepository {
     )
   }
 
-  findIssuedPrescriptionByCase(context: ScopeContext, caseId: string): IssuedPrescriptionRow | undefined {
-    return issuedPrescriptionRowSchema.optional().parse(
+  listIssuedPrescriptionsByCase(context: ScopeContext, caseId: string): IssuedPrescriptionRow[] {
+    return z.array(issuedPrescriptionRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT prescription.prescription_id, prescription.prescription_number,
           prescription.status, prescription.version, prescription.authored_at,
@@ -506,8 +590,7 @@ export class PharmacyRepository {
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
           AND prescription.case_id = ? AND prescription.status != 'draft'
         ORDER BY prescription.status IN ('withdrawn', 'returned'), prescription.authored_at DESC, prescription.prescription_id DESC
-        LIMIT 1
-      `).get(context.workspaceId, context.epoch, caseId),
+      `).all(context.workspaceId, context.epoch, caseId),
     )
   }
 

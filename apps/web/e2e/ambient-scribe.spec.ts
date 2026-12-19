@@ -10,31 +10,43 @@ import { expect, test } from './fixtures.ts'
 import { pageRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
-async function openDictation(page: Page, server: Awaited<ReturnType<typeof startBrowserServer>>) {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
-      const context = new AudioContext()
-      const target = context.createMediaStreamDestination()
-      const oscillator = context.createOscillator()
-      oscillator.connect(target)
-      oscillator.start()
-      const track = target.stream.getAudioTracks()[0]!
-      const stop = track.stop.bind(track)
-      track.stop = () => { stop(); oscillator.stop(); void context.close() }
-      return target.stream
-    } })
-  })
+async function openFaceToFaceScribe(page: Page, server?: Awaited<ReturnType<typeof startBrowserServer>>) {
   const button = (name: string) => page.getByRole('button', { name, exact: true })
-  await page.goto(`${server.origin}/consultation`)
-  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
-  await page.getByLabel('账户密码').fill(server.password)
-  await button('登录').click()
-  await page.getByRole('tab', { name: '待诊', exact: true }).click()
-  await page.getByText('张琴', { exact: true }).first().click()
-  await button('开始首诊').click()
-  await openWorkspaceTab(page, '病历记录')
-  await button('听写与口述').click()
-  return button
+  if (server !== undefined) {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+        const context = new AudioContext()
+        const target = context.createMediaStreamDestination()
+        const oscillator = context.createOscillator()
+        oscillator.connect(target)
+        oscillator.start()
+        const track = target.stream.getAudioTracks()[0]!
+        const stop = track.stop.bind(track)
+        track.stop = () => { stop(); oscillator.stop(); void context.close() }
+        return target.stream
+      } })
+    })
+    await page.goto(`${server.origin}/consultation`)
+    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+    await page.getByLabel('账户密码').fill(server.password)
+    await button('登录').click()
+    await page.getByRole('tab', { name: '待诊', exact: true }).click()
+    await page.getByText('张琴', { exact: true }).first().click()
+    await button('开始首诊').click()
+    await openWorkspaceTab(page, '病历记录')
+  }
+  const panel = page.getByTestId('face-to-face-scribe-panel')
+  if (!await panel.isVisible()) {
+    const expand = button('展开问诊记录')
+    if (await expand.isVisible()) await expand.click()
+    const switchBtn = page.locator('[data-consultation-pip]').getByRole('button', { name: '真人面对面', exact: true })
+    if (await switchBtn.isVisible() && await switchBtn.isEnabled()) {
+      await switchBtn.click()
+      await page.locator('[data-consultation-pip]').getByRole('button', { name: '确认切换', exact: true }).click()
+    }
+    await expect(panel).toBeVisible()
+  }
+  return { button, panel }
 }
 
 for (const provider of ['院内','受控云']) test(`${provider}：医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述查体`, async ({ page, webRoot }) => {
@@ -46,48 +58,72 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
   })
   try {
     await startConsultationCase(server.runtime, server.password, server.origin)
-    const button = await openDictation(page, server)
-    await button('患者同意开启').evaluate(element => (element as HTMLElement).click())
+    const { panel } = await openFaceToFaceScribe(page, server)
+    const panelButton = (name: string) => panel.getByRole('button', { name, exact: true })
+    await panelButton('患者同意开启录音').evaluate(element => (element as HTMLElement).click())
     expect(voice.starts).toBe(0)
-    await button('患者同意开启').click()
-    await expect(page.getByText('未定稿尾句',{ exact:true })).toBeVisible()
-    await page.keyboard.press('Escape')
-    await button('展开问诊记录').click()
+    await panelButton('患者同意开启录音').click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await expect(panel.getByText('院内口述。', { exact: true })).toBeVisible()
     await expect(page.getByTestId('voice-hold-btn')).toHaveCount(0)
-    await page.locator('[data-consultation-pip-compact-btn]').click()
-    await button('隐私暂停').click()
-    await button('听写与口述').click()
-    await expect(button('恢复听写')).toBeEnabled()
+    await expect(page.getByTestId('voice-continuous-btn')).toHaveCount(0)
+    await panelButton('隐私暂停').click()
+    await expect(panelButton('恢复录音')).toBeEnabled()
     const frames = voice.audioFrames
     await page.waitForTimeout(400)
     expect(voice.audioFrames).toBe(frames)
-    await button('患者拒绝录音').click()
-    await expect(button('记录撤回拒绝')).toBeEnabled()
+    await panelButton('拒绝录音').click()
+    await expect(panelButton('撤回拒绝')).toBeEnabled()
     await page.reload()
-    await openWorkspaceTab(page,'病历记录')
-    await button('听写与口述').click()
-    await expect(button('记录撤回拒绝')).toBeEnabled()
-    await expect(button('患者同意开启')).toHaveCount(0)
+    await openWorkspaceTab(page, '病历记录')
+    await openFaceToFaceScribe(page)
+    await expect(panelButton('撤回拒绝')).toBeEnabled()
+    await expect(panelButton('患者同意开启录音')).toHaveCount(0)
+    await expect(panelButton('按住口述')).toHaveCount(0)
     expect(voice.starts).toBe(1)
-    await button('按住口述').click()
-    await page.keyboard.press('Escape')
+    // 患者拒绝录音后，不重启录音，仍可通过面对面双说话人快捷录入记录医生口述查体
+    await panelButton('医生发言').click()
+    await panel.getByRole('checkbox', { name: '标记为医生口述查体', exact: true }).check()
+    await panel.getByRole('textbox', { name: '输入面对面原话', exact: true }).fill('听诊双肺呼吸音清。')
+    const recorded = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/voice/ambient-scribe/manual-segment')
+    await panelButton('记录').click()
+    expect((await recorded).status()).toBe(200)
+    await page.reload()
+    await openWorkspaceTab(page, '病历记录')
+    await openFaceToFaceScribe(page)
+    await expect(panelButton('撤回拒绝')).toBeEnabled()
+    await expect(panel.getByText('听诊双肺呼吸音清。', { exact: true })).toBeVisible()
+    expect(voice.starts).toBe(1)
+
+    // 撤回拒绝回到授权状态后，启用面对面「按住口述」：语音帧转写落到目标病历字段，切换焦点字段不串写。
+    await panelButton('撤回拒绝').click()
+    await expect(panelButton('按住口述')).toBeEnabled()
+    await panelButton('按住口述').click()
+    await expect(panelButton('按住口述')).toHaveAttribute('aria-pressed', 'true')
     const field = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
-    await expect(field).toHaveValue('T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。')
+    await expect(field).toHaveValue('分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。')
     await field.selectText()
-    await page.keyboard.down('Alt'); await page.keyboard.down('Space')
+    await page.keyboard.down('Alt')
+    await page.keyboard.down('Space')
     await expect.poll(() => voice.audioFrames).toBeGreaterThan(frames)
     await page.waitForTimeout(900)
-    await page.keyboard.up('Space'); await page.keyboard.up('Alt')
+    await page.keyboard.up('Space')
+    await page.keyboard.up('Alt')
     await expect(field).toHaveValue('院内口述。未定稿尾句')
     expect(voice.starts).toBe(2)
-    const other = page.getByLabel('家族史',{exact:true})
+
+    await page.getByRole('button', { name: '家族史', exact: true }).press('Enter')
+    const other = page.getByLabel('家族史', { exact: true })
     const prior = await other.inputValue()
     const before = voice.audioFrames
     await field.focus()
-    await page.keyboard.down('Alt'); await page.keyboard.down('Space')
-    await expect.poll(() => voice.audioFrames).toBeGreaterThan(before+3)
+    await page.keyboard.down('Alt')
+    await page.keyboard.down('Space')
+    await expect.poll(() => voice.audioFrames).toBeGreaterThan(before + 3)
     await other.focus()
-    await page.keyboard.up('Space'); await page.keyboard.up('Alt')
+    await page.keyboard.up('Space')
+    await page.keyboard.up('Alt')
     await page.waitForTimeout(700)
     await expect(field).toHaveValue('院内口述。未定稿尾句')
     await expect(other).toHaveValue(prior)
@@ -123,12 +159,13 @@ for (const exam of [false, true]) test(exam
       assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
       patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
     })))
-    const button = await openDictation(page, server)
-    await button('患者同意开启').click()
-    if (exam) await button('开启口述查体').click()
-    await expect(page.getByText(text, { exact: true })).toBeVisible()
-    await expect(page.getByText('未定稿尾句', { exact: true })).toBeVisible()
-    await expect(button('引用到助手')).toHaveCount(1)
+    const { panel } = await openFaceToFaceScribe(page, server)
+    const panelButton = (name: string) => panel.getByRole('button', { name, exact: true })
+    await panelButton('患者同意开启录音').click()
+    if (exam) await panelButton('口述查体').click()
+    await expect(panel.getByText(text, { exact: true })).toBeVisible()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await expect(panelButton('引用到助手')).toHaveCount(1)
     const read = async (path: string) => {
       const response = await page.request.get(`${server.origin}/api/his/v1/${path}`, {
         headers: await pageRoleHeader(page, server.origin),
@@ -140,9 +177,9 @@ for (const exam of [false, true]) test(exam
     const { sessionId, streamId, seq } = view.segments[0]!
     const endMs = startMs! + 600
     expect(view.segments[0]).toMatchObject({ text, seq: 0, finalized: true, examLane: exam, timing: { status: 'known', startMs, endMs } })
-    await button('引用到助手').click()
-    await page.keyboard.press('Escape')
-    await button('隐私暂停').click()
+    await panelButton('引用到助手').click()
+    await panelButton('隐私暂停').click()
+    await page.locator('[data-consultation-pip-collapse]').click()
     const composer = page.locator('#clinician-assistant-composer')
     await expect(composer).toHaveValue(exam ? /口述查体 clinicalNote.physicalExamination/ : /病史相关字段，不得起草查体/)
     const ambientSource = { sessionId, seq, streamId, startMs, endMs }
@@ -152,13 +189,14 @@ for (const exam of [false, true]) test(exam
     const fieldPath = exam ? 'clinicalNote.physicalExamination' : 'clinicalNote.presentIllness'
     const field = page.locator(`[data-changeset-section="record"] [data-changeset-field="${fieldPath}"]`)
     const physical = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
-    const vitals = 'T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
+    const vitals = '分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
     await expect(field).toHaveAttribute('data-changeset-draft-mode', exam ? 'suggestion' : 'fill')
-    const source = field.locator('details').filter({ hasText: streamId })
-    await expect(source.locator('summary')).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)
-    await source.locator('summary').click()
+    await field.getByRole('button', { name: '听写' }).click()
+    const source = page.getByRole('dialog', { name: '来源' })
+    await expect(source.locator('p').first()).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)
     await expect(source.locator('blockquote')).toHaveText(text)
     await expect(source.getByText(`会话 ${sessionId} · 版本 ${streamId}`, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(physical).toHaveValue(vitals)
     const note = async () => readClinicalChangesetResponseSchema.parse(await read(
       `clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`)).changeset!.groups.find(group => group.groupKind === 'clinical-note')!
@@ -170,15 +208,15 @@ for (const exam of [false, true]) test(exam
       reportedFactReferences: [{ sourceReference: `AmbientScribeSegment/${sessionId}:${seq}`, sourceVersion: streamId }] })
     const factId = draft.reportedFactReferences![0]!.factId
     if (exam) {
-      await page.getByTestId(`draft-suggestion-trigger-${fieldPath}`).click()
-      await expect(page.getByTestId(`draft-suggestion-compare-${fieldPath}`)).toContainText(text)
+      await expect(field.locator('ins')).toHaveText(text)
+      await expect(page.getByTestId(`draft-suggestion-strip-${fieldPath}`)).toContainText(text)
     } else {
       expect(proposed.agentDrafts.map(entry => entry.fieldPath)).not.toContain('clinicalNote.physicalExamination')
       await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(text)
     }
     await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
     expect(await facts()).toMatchObject([{ factId, eligibleForScoringAndRedLine: false, clinicianVerification: { verified: false } }])
-    const confirm = exam ? page.getByTestId(`draft-suggestion-compare-${fieldPath}`) : page.getByTestId(`draft-field-actions-${fieldPath}`)
+    const confirm = page.getByTestId(`draft-field-actions-${fieldPath}`)
     await confirm.getByRole('button', { name: exam ? '追加' : '采纳', exact: true }).click()
     await expect(field).not.toHaveAttribute('data-changeset-draft-mode', /fill|suggestion/)
     await expect(page.locator('[data-changeset-sign-bar="true"]')).toBeVisible()
@@ -200,5 +238,83 @@ for (const exam of [false, true]) test(exam
       }])
       await expect(physical).toHaveValue(vitals)
     }
+  } finally { await server.close(); await voice.close() }
+})
+
+test('面对面切换说话人及停止时，受控云识别的尾段归切换前的说话人', async ({ page, webRoot }) => {
+  const voice = await startControlledCloudDictation()
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'voice'], syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
+    voice: voice.voice,
+  })
+  try {
+    const { outpatientCaseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const { panel, button } = await openFaceToFaceScribe(page, server)
+    await button('患者同意开启录音').click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await page.locator('[data-consultation-pip-collapse]').click()
+    await expect(page.locator('[data-consultation-pill]')).toHaveAttribute('data-recording', 'true')
+    await button('展开问诊记录').click()
+    await expect(button('隐私暂停')).toBeEnabled()
+    expect(voice.starts).toBe(1)
+    await button('医生发言').click()
+    await expect.poll(() => voice.starts).toBe(2)
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toHaveCount(2)
+    await panel.getByRole('button', { name: '结束', exact: true }).click()
+    await expect(panel.getByText('已结束记录')).toBeVisible()
+    const response = await page.request.get(`${server.origin}/api/his/v1/voice/ambient-scribe?caseId=${outpatientCaseId}`, {
+      headers: await pageRoleHeader(page, server.origin),
+    })
+    expect(response.status()).toBe(200)
+    const { segments } = ambientViewSchema.parse(await response.json())
+    expect(segments.map(({ text, speaker, finalized }) => [text, speaker, finalized])).toEqual([
+      ['院内口述。', 'patient', true], ['未定稿尾句', 'patient', false],
+      ['院内口述。', 'doctor', true], ['未定稿尾句', 'doctor', false],
+    ])
+  } finally { await server.close(); await voice.close() }
+})
+
+test('助手私语立即暂停面诊，私语不写入面诊或问诊，结束后手动返回原说话人', async ({ page, webRoot }) => {
+  const voice = await startControlledCloudDictation()
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'voice'], syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
+    voice: voice.voice,
+  })
+  try {
+    const { outpatientCaseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const { panel, button } = await openFaceToFaceScribe(page, server)
+    const read = async () => {
+      const response = await page.request.get(`${server.origin}/api/his/v1/voice/ambient-scribe?caseId=${outpatientCaseId}`, {
+        headers: await pageRoleHeader(page, server.origin),
+      })
+      expect(response.status()).toBe(200)
+      return ambientViewSchema.parse(await response.json())
+    }
+    await button('医生发言').click()
+    await button('患者同意开启录音').click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await button('助手对话').click()
+    const whisper = page.getByTestId('assistant-voice-dictate-btn')
+    await whisper.click()
+    await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('未定稿尾句')
+    const resume = button('恢复录音')
+    await expect(resume).toBeVisible()
+    await expect(resume).toBeDisabled()
+    await expect.poll(async () => (await read()).segments.map(s => s.speaker)).toEqual(['doctor', 'doctor'])
+    await whisper.click()
+    await expect(page.getByLabel('向临床助手提问', { exact: true })).toHaveValue('院内口述。 未定稿尾句')
+    await expect(resume).toBeEnabled()
+    const paused = await read()
+    expect(paused.session?.status).toBe('paused')
+    expect(paused.segments).toHaveLength(2)
+    expect(voice.starts).toBe(2)
+    await resume.click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toHaveCount(2)
+    await panel.getByRole('button', { name: '结束', exact: true }).click()
+    await expect(panel.getByText('已结束记录')).toBeVisible()
+    expect((await read()).segments.map(s => s.speaker)).toEqual(['doctor', 'doctor', 'doctor', 'doctor'])
+    expect(voice.starts).toBe(3)
   } finally { await server.close(); await voice.close() }
 })

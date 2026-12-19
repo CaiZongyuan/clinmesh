@@ -43,6 +43,7 @@ const OWNER_MODULE_LABELS: Readonly<Record<OperationOwnerModule, { readonly zh: 
   billing: { zh: '收费、耗材预计与预留', en: 'Billing, Estimates & Reservations' },
   'drg-cn': { zh: 'DRG 分组与病案复核', en: 'DRG Grouping & Review' },
   'remote-distribution': { zh: '远端分发', en: 'Remote Distribution' },
+  previsit: { zh: '预问诊', en: 'Previsit' },
   outpatient: { zh: '门诊诊疗', en: 'Outpatient Clinical' },
   inpatient: { zh: '住院与手术', en: 'Inpatient & Surgery' },
   'longitudinal-care': { zh: '纵向照护', en: 'Longitudinal Care' },

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { planServerShards } from './server-shards.ts'
 import {
   DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
@@ -74,14 +75,15 @@ function parseDocsWorkflowPullRequestPaths(workflowContent: string): string[] {
 }
 
 describe('CI checks selected for a pull request', () => {
-  it('checks ordinary documentation without starting business tests', () => {
+  it('checks ordinary documentation with doc checks and required boot-matrix without starting business tests', () => {
     const plan = createCiPlan('pull_request', [
       { status: 'M', path: 'docs/TESTING.md' },
       { status: 'A', path: 'docs/decisions/proposed/process/synthetic-ci-example.md' },
     ])
 
     expect(plan.mode).toBe('docs')
-    expect(requiredStages(plan)).toEqual(['checks'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix'])
+    expect(ciCommands(plan, 'boot-matrix')).toEqual([['test:boot-matrix']])
   })
 
   it.each(['A', 'M', 'D'])('checks engineering skill configuration in full for status %s', status => {
@@ -91,7 +93,7 @@ describe('CI checks selected for a pull request', () => {
     ])
 
     expect(plan.mode).toBe('full')
-    expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit', 'browser', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'])
   })
 
   it('runs complete changed test files through their owning runners', () => {
@@ -104,7 +106,7 @@ describe('CI checks selected for a pull request', () => {
     expect(plan.mode).toBe('tests')
     expect(plan.tests).toEqual(files)
     expect(plan.docs).toBe(false)
-    expect(requiredStages(plan)).toEqual(['checks', 'unit', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit', 'e2e'])
   })
 
   it('checks frontend production changes with both complete browser projects without Server unit suite', () => {
@@ -115,7 +117,7 @@ describe('CI checks selected for a pull request', () => {
     ])
 
     expect(plan.mode).toBe('frontend')
-    expect(requiredStages(plan)).toEqual(['checks', 'unit', 'browser', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit', 'browser', 'e2e'])
   })
 
   it('routes pure data-foundation changes to checks, server unit shards, data-foundation tests, and targeted data-governance E2E without agent-mirage', () => {
@@ -126,7 +128,7 @@ describe('CI checks selected for a pull request', () => {
 
     expect(plan.mode).toBe('backend-packages')
     expect(plan.packages).toEqual(['@clinmesh/data-foundation'])
-    expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'unit', 'e2e'])
     expect(stageShards(plan, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(plan, 'unit')).toEqual(['1/1'])
     expect(stageShards(plan, 'e2e')).toEqual(['1/1'])
@@ -149,7 +151,7 @@ describe('CI checks selected for a pull request', () => {
     expect(withDocsPlan.mode).toBe('backend-packages')
     expect(withDocsPlan.packages).toEqual(['@clinmesh/agent-mirage'])
     expect(withDocsPlan.docsPortal).toBe(true)
-    expect(requiredStages(withDocsPlan)).toEqual(['checks', 'unit-server', 'unit'])
+    expect(requiredStages(withDocsPlan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'unit'])
     expect(ciCommands(withDocsPlan, 'checks')).toContainEqual(['build'])
     expect(ciCommands(withDocsPlan, 'unit')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/docs'],
@@ -163,7 +165,7 @@ describe('CI checks selected for a pull request', () => {
     expect(purePlan.mode).toBe('backend-packages')
     expect(purePlan.packages).toEqual(['@clinmesh/agent-mirage'])
     expect(purePlan.docsPortal).toBe(false)
-    expect(requiredStages(purePlan)).toEqual(['checks', 'unit-server', 'unit'])
+    expect(requiredStages(purePlan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'unit'])
     expect(ciCommands(purePlan, 'unit')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage'],
     ])
@@ -177,7 +179,7 @@ describe('CI checks selected for a pull request', () => {
 
     expect(plan.mode).toBe('backend-packages')
     expect(plan.packages).toEqual(['@clinmesh/data-foundation', '@clinmesh/agent-mirage'])
-    expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'unit', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'unit', 'e2e'])
     expect(ciCommands(plan, 'unit')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/data-foundation', '--filter=@clinmesh/agent-mirage'],
     ])
@@ -244,25 +246,33 @@ describe('CI stage execution contracts', () => {
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
+    expect(ciCommands(plan, 'boot-matrix')).toEqual([
+      ['test:boot-matrix'],
+    ])
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=1/4'],
     ])
-    expect(ciCommands(plan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-      ['test:scripts', '--shard=1/2'],
+    expect(ciCommands(plan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
+    ])
+    expect(ciCommands(plan, 'unit', '4/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=4/4'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/ontology', '--', '--maxWorkers=1'],
+      ['test:scripts', '--maxWorkers=1', '--shard=4/4'],
     ])
     expect(ciCommands(plan, 'browser', '2/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=2/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '1/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '6/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '12/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--shard=12/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '7/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '13/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:e2e', '--grep=@dedicated-e2e'],
     ])
@@ -271,19 +281,19 @@ describe('CI stage execution contracts', () => {
   it('keeps all frontend consumers and sharded browser journeys without the full Server unit suite', () => {
     const plan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
-    expect(ciCommands(plan, 'unit', '2/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
+    expect(ciCommands(plan, 'unit', '2/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=2/4'],
     ])
     expect(ciCommands(plan, 'browser', '1/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/7').slice(-1)).toEqual([
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
+    expect(ciCommands(plan, 'e2e', '1/13').slice(-1)).toEqual([
+      ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '3/7').slice(-1)).toEqual([
-      ['test:e2e', '--shard=3/6', '--grep-invert=@dedicated-e2e'],
+    expect(ciCommands(plan, 'e2e', '3/13').slice(-1)).toEqual([
+      ['test:e2e', '--shard=3/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '7/7').slice(-1)).toEqual([
+    expect(ciCommands(plan, 'e2e', '13/13').slice(-1)).toEqual([
       ['test:e2e', '--grep=@dedicated-e2e'],
     ])
   })
@@ -291,23 +301,24 @@ describe('CI stage execution contracts', () => {
   it('expands shards for complete unit-server, unit, browser, and e2e suites', () => {
     const full = createCiPlan('push')
     expect(stageShards(full, 'checks')).toEqual(['1/1'])
+    expect(stageShards(full, 'boot-matrix')).toEqual(['1/1'])
     expect(stageShards(full, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
-    expect(stageShards(full, 'unit')).toEqual(['1/2', '2/2'])
+    expect(stageShards(full, 'unit')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(full, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(full, 'e2e')).toEqual(['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'])
+    expect(stageShards(full, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
     const frontend = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(stageShards(frontend, 'unit-server')).toEqual(['1/1'])
-    expect(stageShards(frontend, 'unit')).toEqual(['1/2', '2/2'])
+    expect(stageShards(frontend, 'unit')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(frontend, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(frontend, 'e2e')).toEqual(['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'])
+    expect(stageShards(frontend, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
     const narrow = [
       createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }]),
       createCiPlan('pull_request', [{ status: 'M', path: 'apps/server/tests/payment-ledger-migration.test.ts' }]),
     ]
     for (const plan of narrow) {
-      for (const stage of ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const) {
+      for (const stage of ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'] as const) {
         expect(stageShards(plan, stage)).toEqual(['1/1'])
       }
     }
@@ -318,11 +329,11 @@ describe('CI stage execution contracts', () => {
     { name: 'an unsharded complete unit-server suite', plan: createCiPlan('push'), stage: 'unit-server' as const, shard: undefined },
     { name: 'a shard outside the browser count', plan: createCiPlan('push'), stage: 'browser' as const, shard: '3/2' },
     { name: 'an unsharded full end-to-end suite', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '1/1' },
-    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '8/7' },
+    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '14/13' },
     { name: 'a sharded selected server test', plan: createCiPlan('pull_request', [
       { status: 'M', path: 'apps/server/tests/payment-ledger-migration.test.ts' }]), stage: 'unit-server' as const, shard: '1/4' },
     { name: 'a sharded selected unit test', plan: createCiPlan('pull_request', [
-      { status: 'M', path: 'packages/core/tests/example.test.ts' }]), stage: 'unit' as const, shard: '1/2' },
+      { status: 'M', path: 'packages/core/tests/example.test.ts' }]), stage: 'unit' as const, shard: '1/4' },
   ])('rejects $name', ({ plan, stage, shard }) => {
     expect(() => ciCommands(plan, stage, shard)).toThrow()
   })
@@ -333,7 +344,10 @@ describe('CI stage execution contracts', () => {
       { status: 'M', path: 'apps/web/e2e/diagnosis-prescription.spec.ts' },
       { status: 'M', path: 'docs/TESTING.md' },
     ])
-    expect(requiredStages(plan)).toEqual(['checks', 'unit-server', 'e2e'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit-server', 'e2e'])
+    expect(ciCommands(plan, 'boot-matrix')).toEqual([
+      ['test:boot-matrix'],
+    ])
     expect(ciCommands(plan, 'unit-server')).toEqual([
       ['--filter', '@clinmesh/server', 'exec', 'vitest', 'run', 'tests/payment-ledger-migration.test.ts'],
     ])
@@ -357,7 +371,7 @@ describe('CI stage execution contracts', () => {
       { status: 'M', path: 'packages/agent-mirage/tests/vfs-and-hide.test.ts' },
     ])
     expect(plan.mode).toBe('tests')
-    expect(requiredStages(plan)).toEqual(['checks', 'unit'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix', 'unit'])
     expect(ciCommands(plan, 'unit')).toEqual([
       ['--filter', '@clinmesh/ontology', 'exec', 'vitest', 'run', 'tests/validator.test.ts'],
       ['--filter', '@clinmesh/docs', 'exec', 'vitest', 'run', 'src/components/landing-page.test.tsx'],
@@ -398,9 +412,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
-    expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts:core', '--shard=1/2'],
+    expect(ciCommands(serverPlan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--filter=!@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:core', '--maxWorkers=1', '--shard=1/4'],
     ])
 
     const inpatientFrontendPlan = createCiPlan('pull_request', [
@@ -411,11 +425,11 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(inpatientFrontendPlan.docsPortal).toBe(false)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).toContainEqual(skippedDocsBuild)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).not.toContainEqual(['build'])
-    expect(ciCommands(inpatientFrontendPlan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=1/2'],
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=1/4'],
     ])
-    expect(ciCommands(inpatientFrontendPlan, 'unit', '2/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '2/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=2/4'],
     ])
 
     const backendPackagePlan = createCiPlan('pull_request', [
@@ -480,19 +494,19 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
     expect(ciCommands(plan, 'checks')).not.toContainEqual(skippedDocsBuild)
 
-    const unitCommands = ciCommands(plan, 'unit', '1/2')
+    const unitCommands = ciCommands(plan, 'unit', '1/4')
     if (expectedMode === 'frontend') {
       expect(unitCommands).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
-        ['test:scripts:docs'],
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts:docs', '--maxWorkers=1'],
       ])
-      expect(ciCommands(plan, 'unit', '2/2')).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
+      expect(ciCommands(plan, 'unit', '2/4')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=2/4'],
       ])
     } else {
       expect(unitCommands).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-        ['test:scripts', '--shard=1/2'],
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
       ])
     }
   })
@@ -522,9 +536,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
       expect(plan.mode).toBe('full')
       expect(plan.docsPortal).toBe(true)
       expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
-      expect(ciCommands(plan, 'unit', '1/2')).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-        ['test:scripts', '--shard=1/2'],
+      expect(ciCommands(plan, 'unit', '1/4')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
       ])
     }
   })
@@ -593,8 +607,23 @@ describe('Playwright cache resolution and workflow wiring', () => {
     const ciYml = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(ciYml).toContain('concurrency:')
     expect(ciYml).toContain('cancel-in-progress: ${{ github.event_name == \'pull_request\' }}')
+    expect(ciYml).toContain('boot_matrix: ${{ steps.plan.outputs.boot_matrix }}')
+    expect(ciYml).toContain('boot-matrix:')
+    expect(ciYml).toContain('acceptance-cases:')
+    expect(ciYml).toContain('pnpm verify:acceptance-cases')
+    // ci-setup 会执行 `ci.ts prepare`，它读取 CI_PLAN；凡用 ci-setup 的作业都必须注入计划。
+    const setupJobs = ciYml.split(/\n {2}(?=[a-z][a-z-]*:\n)/).slice(1)
+      .filter(job => job.includes('uses: ./.github/actions/ci-setup'))
+    expect(setupJobs.map(job => job.slice(0, job.indexOf(':')))).toContain('acceptance-cases')
+    for (const job of setupJobs) {
+      expect(job, job.slice(0, job.indexOf(':'))).toContain('CI_PLAN: ${{ needs.plan.outputs.selection }}')
+    }
+    expect(ciYml).toContain('needs: [plan, checks, boot-matrix, acceptance-cases, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]')
     expect(ciYml).toContain('unit-server:')
     expect(ciYml).toContain('needs.plan.outputs.e2e_shards')
+    const e2eJob = ciYml.split('\n  e2e:\n')[1]?.split(/\n  \S/)[0]
+    expect(e2eJob).toContain('\n    env:\n      PLAYWRIGHT_WORKERS: 1\n')
+    expect(ciYml.match(/PLAYWRIGHT_WORKERS/g)).toEqual(['PLAYWRIGHT_WORKERS'])
     expect(ciYml.match(/turbo-cache:\s*'true'/g)).toEqual(["turbo-cache: 'true'"])
 
     const setupYml = readFileSync('.github/actions/ci-setup/action.yml', 'utf8')
@@ -603,6 +632,9 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(setupYml).toContain('path: .turbo/cache')
 
     const stageYml = readFileSync('.github/actions/ci-stage/action.yml', 'utf8')
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix'")
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix' && steps.fingerprint.outputs.key != ''")
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix' && steps.run.outputs.saved == 'true'")
     expect(stageYml).toContain('uses: ./.github/actions/playwright-cache')
     expect(stageYml).toMatch(/inputs.stage == 'checks'[\s\S]*run: node scripts\/ci\/ci.ts install-playwright[\s\S]*run: node scripts\/ci\/ci.ts run/)
     const cacheYml = readFileSync('.github/actions/playwright-cache/action.yml', 'utf8')
@@ -623,6 +655,34 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(turboJson.tasks.test?.dependsOn).toBeUndefined()
     expect(turboJson.tasks.test?.cache).toBe(false)
     expect(turboJson.tasks['@clinmesh/docs#build']?.cache).toBe(false)
+
+    const rootPkg = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> }
+    expect(rootPkg.scripts.typecheck).toContain('turbo run typecheck --concurrency=2')
+
+    const serverPkg = JSON.parse(readFileSync('apps/server/package.json', 'utf8')) as { scripts: Record<string, string> }
+    expect(serverPkg.scripts['typecheck:src']).toContain('tsconfig.src.json')
+    expect(serverPkg.scripts['typecheck:tests']).toContain('tsconfig.tests.json')
+    expect(serverPkg.scripts.typecheck).toBe('pnpm run typecheck:src && pnpm run typecheck:tests')
+
+    const serverSrcTsconfig = JSON.parse(readFileSync('apps/server/tsconfig.src.json', 'utf8')) as {
+      compilerOptions?: { composite?: boolean; declaration?: boolean; emitDeclarationOnly?: boolean }
+      include?: string[]
+    }
+    expect(serverSrcTsconfig.compilerOptions).toMatchObject({
+      composite: true,
+      declaration: true,
+      emitDeclarationOnly: true,
+    })
+    expect(serverSrcTsconfig.include).toEqual(expect.arrayContaining(['src/**/*.ts', 'src/**/*.json']))
+
+    const serverTestsTsconfig = JSON.parse(readFileSync('apps/server/tsconfig.tests.json', 'utf8')) as {
+      compilerOptions?: { noEmit?: boolean }
+      references?: Array<{ path: string }>
+      include?: string[]
+    }
+    expect(serverTestsTsconfig.compilerOptions?.noEmit).toBe(true)
+    expect(serverTestsTsconfig.references).toEqual([{ path: './tsconfig.src.json' }])
+    expect(serverTestsTsconfig.include).toEqual(expect.arrayContaining(['src/**/*.d.ts', 'tests/**/*.ts']))
   })
 })
 
@@ -939,47 +999,82 @@ describe('Playwright installation recovery', () => {
 })
 
 describe('the final verify result', () => {
-  it('requires the isolated outpatient smoke on full CI plans and preserves its server log on failure', () => {
+  it('requires the isolated outpatient smoke and release artifacts gate on full CI plans and preserves smoke server log on failure', () => {
     const workflow = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(workflow).toMatch(/offline-smoke:[\s\S]+?unshare --net/)
-    const offlineJob = workflow.slice(workflow.indexOf('\n  offline-smoke:'), workflow.indexOf('\n  verify:'))
+    const offlineJob = workflow.slice(workflow.indexOf('\n  offline-smoke:'), workflow.indexOf('\n  release-artifacts:'))
     expect(offlineJob).toMatch(/env:[\s\S]+?CI: 'true'[\s\S]+?pnpm_config_enable_global_virtual_store: 'false'/)
     expect(offlineJob).toContain('PATH="$3" HOME="$4" CI="$5" PNPM_HOME="$6"')
     expect(offlineJob).toContain('pnpm_config_enable_global_virtual_store="$7" pnpm_config_verify_deps_before_run=error')
     expect(offlineJob).toContain('"$PATH" "$HOME" "$CI" "$PNPM_HOME" "$pnpm_config_enable_global_virtual_store"')
+    const releaseJob = workflow.slice(workflow.indexOf('\n  release-artifacts:'), workflow.indexOf('\n  verify:'))
+    expect(releaseJob).toContain("if: needs.plan.outputs.release_artifacts == 'true'")
+    expect(releaseJob).toContain('pnpm exec turbo run build --filter=@clinmesh/server')
+    expect(releaseJob).toContain('pnpm verify:release-artifacts')
     const smoke = readFileSync('scripts/ci/offline-outpatient-smoke.sh', 'utf8')
     expect(smoke).toContain('export pnpm_config_verify_deps_before_run=error')
     expect(workflow).toMatch(/if: failure\(\)[\s\S]+?actions\/upload-artifact@v4[\s\S]+?path: .*offline-smoke\/server\.log/)
     const complete = {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'unit-server': { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' }, 'unit-server': { result: 'success' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     }
     expect(() => verifyResults(createCiPlan('push'), {
-      ...complete, 'offline-smoke': { result: 'success' },
+      ...complete, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
     })).not.toThrow()
     expect(() => verifyResults(createCiPlan('push'), {
-      ...complete, 'offline-smoke': { result: 'skipped' },
+      ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
+    })).toThrow('boot-matrix')
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'acceptance-cases': { result: 'skipped' }, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
+    })).toThrow('acceptance-cases')
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'success' },
     })).toThrow('offline-smoke')
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'skipped' },
+    })).toThrow('release-artifacts')
     const docs = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
-    expect(() => verifyResults(docs, { ...complete, 'offline-smoke': { result: 'skipped' } })).not.toThrow()
+    expect(() => verifyResults(docs, {
+      ...complete, 'boot-matrix': { result: 'success' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+    })).not.toThrow()
+    expect(() => verifyResults(docs, {
+      ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+    })).toThrow('boot-matrix')
+    expect(() => verifyResults(docs, {
+      ...complete, 'acceptance-cases': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+    })).toThrow('acceptance-cases')
   })
 
   it('fails if an expected test stage was skipped', () => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result: 'skipped' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'skipped' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
+    const frontendPlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
+    expect(() => verifyResults(frontendPlan, {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' }, 'offline-smoke': { result: 'skipped' },
+      'unit-server': { result: 'skipped' },
+      unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
+    })).toThrow('boot-matrix')
   })
 
   it.each(['failure', 'cancelled', 'neutral', 'unknown'])('rejects an expected stage with result %s', result => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
@@ -988,22 +1083,63 @@ describe('the final verify result', () => {
   it('allows only the explicitly unneeded groups to be skipped', () => {
     const docsPlan = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docsPlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
+    expect(() => verifyResults(docsPlan, {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+      'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    })).toThrow('boot-matrix')
     expect(() => verifyResults(docsPlan, { plan: { result: 'success' }, checks: { result: 'success' } })).toThrow()
 
     const miragePlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/agent-mirage/src/vfs.ts' }])
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow()
+    expect(() => verifyResults(miragePlan, {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' }, 'offline-smoke': { result: 'skipped' },
+      'unit-server': { result: 'success' }, unit: { result: 'success' },
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    })).toThrow('boot-matrix')
+  })
+})
+
+describe('服务端单测分片', () => {
+  const paths = [
+    'tests/acceptance-case-runner.test.ts', 'tests/inpatient-surgery-http.test.ts',
+    'tests/new-c.spec.ts', 'tests/new-b.spec.ts', 'tests/new-a.spec.ts',
+  ]
+
+  it('按耗时优先分配，输入顺序和同权重文件不影响结果', () => {
+    const shards = planServerShards(paths, 2)
+    expect(planServerShards([...paths].reverse(), 2)).toEqual(shards)
+    expect(shards.map(shard => shard.files)).toEqual([
+      [paths[0]], [paths[1], paths[4], paths[3], paths[2]],
+    ])
+  })
+
+  it('每个文件恰好出现一次，未收录的新文件也有正权重', () => {
+    const shards = planServerShards(paths, 4)
+    expect(shards.flatMap(shard => shard.files).sort()).toEqual([...paths].sort())
+    expect(shards.every(shard => shard.seconds > 0)).toBe(true)
+    expect(planServerShards(['new.test.ts'], 1)[0]?.seconds).toBeGreaterThan(0)
   })
 })

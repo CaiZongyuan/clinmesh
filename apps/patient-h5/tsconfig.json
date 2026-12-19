@@ -1,5 +1,4 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "jsxImportSource": "preact" },
   "include": ["src", "tests", "vite.config.ts"]
 }

@@ -22,6 +22,8 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 
+import { coronaryMaterial, isFaceToFaceCoronaryPackage, isSimulatedPrevisitCoronaryPackage } from './coronary-journey.ts'
+
 export { SyntheticCaseVisitError }
 
 export class SyntheticCaseVisitService {
@@ -31,8 +33,10 @@ export class SyntheticCaseVisitService {
   readonly #inpatient: InpatientPort
   readonly #outpatient: OutpatientPort
   readonly #profiles: SyntheticPatientProfileRepository
+  readonly #preferredRegistration: ((context: ActorContext) => { packageIds: string[]; visitTypeId: string } | undefined) | undefined
 
   constructor(input: {
+    preferredRegistration?: (context: ActorContext) => { packageIds: string[]; visitTypeId: string } | undefined
     briefs: PatientPersonaRepository
     cases: SyntheticCaseRepository
     commands: CommandExecutor
@@ -40,12 +44,17 @@ export class SyntheticCaseVisitService {
     outpatient: OutpatientPort
     profiles: SyntheticPatientProfileRepository
   }) {
+    this.#preferredRegistration = input.preferredRegistration
     this.#briefs = input.briefs
     this.#cases = input.cases
     this.#commands = input.commands
     this.#inpatient = input.inpatient
     this.#outpatient = input.outpatient
     this.#profiles = input.profiles
+  }
+
+  getPatientMaterial(input: { workspaceId: string; epoch: string; registrationId: string }) {
+    return coronaryMaterial(this.#cases.registrationAuthoring(input))
   }
 
   listReadyForRegistration(input: {
@@ -61,6 +70,7 @@ export class SyntheticCaseVisitService {
       )
     }
     return this.#cases.listForRegistration({
+      preferred: this.#preferredRegistration?.(input.context),
       page: input.page,
       pageSize: input.pageSize,
       ...(input.search === undefined ? {} : { search: input.search }),
@@ -68,10 +78,13 @@ export class SyntheticCaseVisitService {
     })
   }
 
+  readonly previsitTasks = new Map<string, Promise<void>>()
+
   start(input: {
     caseId: string
     context: ActorContext
     idempotencyKey: string
+    previsitMode?: 'human' | 'ai' | undefined
     request: z.infer<typeof startSyntheticCaseRequestSchema>
   }) {
     return this.#commands.execute({
@@ -92,7 +105,9 @@ export class SyntheticCaseVisitService {
       },
       operation: 'synthetic-case.start-outpatient-visit',
       authorize: () => {
-        if (!['administrator', 'registrar'].includes(input.context.roleCode)) {
+        if (!['administrator', 'registrar'].includes(input.context.roleCode)
+          && !(input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-registrar'
+            && input.context.systemScope?.requestId === input.caseId)) {
           throw new SyntheticCaseVisitError(
             'ROLE_NOT_ALLOWED',
             'Only an administrator or registrar can start a Synthetic Case',
@@ -101,13 +116,14 @@ export class SyntheticCaseVisitService {
       },
     }, (transaction) => {
       const { brief, profile, syntheticCase } = this.#assets(input)
-      return this.#outpatient.applyStartSyntheticCase(transaction, {
+      const result = this.#outpatient.applyStartSyntheticCase(transaction, {
         brief,
         context: input.context,
         expectedCaseRevision: input.request.expectedCaseRevision,
         profile,
         syntheticCase,
       }, () => this.#outpatient.applyMaterializeSyntheticOutpatientVisit(transaction, {
+        faceToFace: isFaceToFaceCoronaryPackage(profile.source.authoring?.packageId),
         brief,
         context: input.context,
         departmentId: input.request.departmentId,
@@ -118,6 +134,24 @@ export class SyntheticCaseVisitService {
         visitDate: input.request.visitDate,
         visitTypeId: input.request.visitTypeId,
       }))
+      const shouldSimulatePrevisit = input.previsitMode !== undefined
+        ? input.previsitMode === 'ai'
+        : isSimulatedPrevisitCoronaryPackage(profile.source.authoring?.packageId)
+      if (shouldSimulatePrevisit) {
+        if (!('simulatePrevisit' in this.#outpatient) || typeof this.#outpatient.simulatePrevisit !== 'function') {
+          throw new SyntheticCaseVisitError('ROLE_NOT_ALLOWED', 'AI 患者未启用，请管理员核对仿真模式')
+        }
+        const followup = this.#outpatient.simulatePrevisit(input.context, {
+          registrationId: result.data.registrationId, runId: syntheticCase.caseId,
+        })
+        if (followup) transaction.onCommit(() => {
+          // Registration and opening are durable. A racing encounter may already
+          // have bound the intake, in which case its original answers win.
+          const task = followup().catch(() => undefined).finally(() => this.previsitTasks.delete(input.caseId))
+          this.previsitTasks.set(input.caseId, task)
+        })
+      }
+      return result
     })
   }
 
@@ -237,7 +271,7 @@ export class SyntheticCaseVisitService {
 
   #assets(input: { caseId: string; context: ActorContext; request: { activeBriefRevision: number } }) {
     const syntheticCase = this.#cases.get(input.context.workspaceId, input.caseId)
-    if (syntheticCase === undefined) {
+    if (syntheticCase === undefined || this.#cases.registrationCancelled(input.context.workspaceId, input.caseId)) {
       throw new SyntheticCaseVisitError('CASE_NOT_FOUND', 'The Synthetic Case was not found')
     }
     const profile = this.#profiles.getRevision(

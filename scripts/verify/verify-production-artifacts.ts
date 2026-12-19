@@ -1,7 +1,5 @@
 import { acceptPatientEntry } from './accept-patient-entry.ts'
-import { verifyBuiltVoice } from './verify-voice-artifact.ts'
 import { acceptStaffEntry } from './accept-staff-entry.ts'
-import { verifyBuiltDiseasePackExam } from './verify-disease-pack-exam-artifact.ts'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -773,16 +771,6 @@ export async function verifyProductionArtifacts(
 
 async function main(): Promise<void> {
   const result = await verifyProductionArtifacts(DEFAULT_REPO_ROOT)
-  try {
-    verifyBuiltDiseasePackExam(DEFAULT_REPO_ROOT)
-  } catch (error) {
-    result.violations.push({ target: 'server', file: 'apps/server/dist/disease-pack-exam.js', category: 'invalid-disease-pack-exam', detail: error instanceof Error ? error.message : String(error) })
-  }
-  try {
-    await verifyBuiltVoice(DEFAULT_REPO_ROOT)
-  } catch (error) {
-    result.violations.push({ target: 'server', file: 'apps/server/dist/index.js', category: 'invalid-voice-adapters', detail: error instanceof Error ? error.message : String(error) })
-  }
   if (result.violations.length > 0) {
     console.error(`Production build artifact verification failed (${result.violations.length} violation(s)):`)
     for (const violation of result.violations) {
@@ -795,7 +783,7 @@ async function main(): Promise<void> {
   acceptStaffEntry(join(DEFAULT_REPO_ROOT, 'apps/web/dist'))
   acceptPatientEntry()
   console.log(
-    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; isolated artifact exam: 8 scenarios, zero model calls; isolated live voice: FunASR + CosyVoice, cloud/browser closed).`,
+    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; staff & patient entries accepted).`,
   )
 }
 

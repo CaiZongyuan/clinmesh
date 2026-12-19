@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ClinicalRequestContextRepository, CommandExecutor, createBusinessClock, type ActorContext } from '../../src/kernel/index.ts'
+import { ClinicalRequestContextRepository, CommandExecutor, createBusinessClock, SqliteEpochClockStateStore, type ActorContext, type ClinMeshDatabase, type SeedEpochClockStateInput } from '../../src/kernel/index.ts'
 import { BillingRepository } from '../../src/modules/billing/index.ts'
 import { IdentityService, syntheticAccounts } from '../../src/modules/identity/index.ts'
 import { ScenarioService } from '../../src/modules/case-simulation/index.ts'
@@ -28,6 +28,20 @@ import { SyntheticPatientProfileRepository } from '../../src/infrastructure/sqli
 import { WorkspaceRepository } from '../../src/infrastructure/sqlite/workspace-repository.ts'
 import type { preparePciPaymentDrgFixture } from './pci-payment-drg.ts'
 
+// 0102 夹具没有墙钟锚点列。以当时的表结构写入初始状态，命令使用同一固定时刻。
+export function legacyPaymentClock(database: ClinMeshDatabase) {
+  const now = '2026-08-24T09:00:00+08:00'
+  class LegacyState extends SqliteEpochClockStateStore {
+    override seedEpochState(input: SeedEpochClockStateInput) {
+      database.driver.prepare(`INSERT INTO scenario_epoch_state (
+        workspace_id,epoch,scenario_run_id,scenario_id,deterministic_seed,virtual_time,initial_state_hash
+      ) VALUES (?,?,?,?,?,?,?)`).run(input.workspaceId, input.epoch, input.scenarioRunId, input.scenarioId,
+        input.deterministicSeed, now, input.initialStateHash)
+    }
+  }
+  return { businessClock: createBusinessClock({ mode: 'wall', now: () => new Date(now) }), clockState: new LegacyState(database) }
+}
+
 /** A real pre-cutover schema with synthetic legacy money and the progress it funded. */
 export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<typeof preparePciPaymentDrgFixture>>) {
   const migrations = join(prepared.directory, 'legacy-migrations')
@@ -42,10 +56,12 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
     applyMigrations(database, migrations)
     new WorkspaceRepository(database).install({ ...scope, scenarioId: 'candidate-fever-outpatient-v3', workspaceName: '合成支付切换验收医院' })
     const fhir = new FhirRepository(database)
-    const commands = new CommandExecutor(database, fhir)
+    const { businessClock, clockState } = legacyPaymentClock(database)
+    const commands = new CommandExecutor(database, fhir, { businessClock })
     const pharmacyRepoForScenario = new PharmacyRepository(database)
     new ScenarioService(database, fhir, commands, syntheticNhsaMedicationProductSnapshot,
       syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        clockState,
         seedEpochInventoryLots: (workspaceId, epoch, lots) =>
           pharmacyRepoForScenario.seedEpochInventoryLots(workspaceId, epoch, lots),
       }).ensureInitialEpoch(scope)
@@ -64,7 +80,6 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
       activeBriefRevision: brief.revision, departmentId: 'department-general-medicine', expectedCaseRevision: source.case.revision,
       locationId: 'location-outpatient', visitDate: '2026-08-24', visitTypeId: 'visit-general',
     } }
-    const businessClock = createBusinessClock({ mode: 'virtual', database })
     const hospitalCatalog = new HospitalCatalogRepository(database)
     const workspaceRepo = new WorkspaceRepository(database)
     const billingRepo = new BillingRepository(database)
@@ -85,6 +100,7 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
         findOutpatientDepartmentCode: (s, deptId) => hospitalCatalog.findOutpatientDepartmentCode(s.workspaceId, s.epoch, deptId),
         listActiveRegistrationItems: s => hospitalCatalog.listActiveRegistrationCatalogItems(s.workspaceId, s.epoch),
         listOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
+        listActiveOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listActiveOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
         listActiveClinicalItems: s => hospitalCatalog.listActiveClinicalCatalogItems(s.workspaceId, s.epoch),
         listActiveDiagnoses: s => hospitalCatalog.listActiveDiagnosesFull(s.workspaceId, s.epoch),
         findActiveDiagnosisById: (s, itemId) => hospitalCatalog.findActiveDiagnosisById(s.workspaceId, s.epoch, itemId),

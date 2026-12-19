@@ -101,7 +101,7 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
   const [submittedCaseQuery, setSubmittedCaseQuery] = useState('')
   const [casePage, setCasePage] = useState(1)
   const [registrationPage, setRegistrationPage] = useState(1)
-  const [selection, setSelection] = useState<RegistrationSelection>()
+  const [manualSelection, setSelection] = useState<RegistrationSelection | undefined | null>(null)
   const [completedReceipt, setCompletedReceipt] = useState<CompletedRegistrationReceipt>()
   const [drafts, setDrafts] = useState<Record<string, RegistrarDraft>>({})
   const queueView = useWorkspaceCardView('registration-queue')
@@ -109,6 +109,20 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
   const queueTab = queueView.tab === 'search' || queueView.tab === 'create' ? queueView.tab : 'cases'
   const recordView = useWorkspaceCardView('registration-record-period')
   const recordPeriod = recordView.tab === 'all' ? 'all' : 'today'
+  const waitingCasesRootKey = ['registration-synthetic-cases', ...scope] as const
+  const waitingCases = useQuery({
+    queryFn: ({ signal }) => getSyntheticCasesAwaitingRegistration(
+      signal,
+      casePage,
+      submittedCaseQuery || undefined,
+    ),
+    queryKey: [...waitingCasesRootKey, submittedCaseQuery, casePage],
+  })
+  // Only preselect on first entry. Clearing or changing a patient keeps that choice across refreshes.
+  const first = queueTab === 'cases' && casePage === 1 && !submittedCaseQuery ? waitingCases.data?.items[0] : undefined
+  const selection = manualSelection === null
+    ? first?.suggestedVisitTypeId ? { kind: 'synthetic-case' as const, syntheticCase: first } : undefined
+    : manualSelection
   const selectionKey = JSON.stringify([session.user.id, session.actor, selection?.kind,
     selection?.kind === 'patient' ? selection.patient.id : selection?.syntheticCase.caseId])
   const draft = drafts[selectionKey] ?? defaultDraft
@@ -164,15 +178,6 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
     enabled: submittedQuery !== '',
     queryFn: ({ signal }) => searchPatients(submittedQuery, signal, patientPage),
     queryKey: ['patient-search', ...scope, submittedQuery, patientPage],
-  })
-  const waitingCasesRootKey = ['registration-synthetic-cases', ...scope] as const
-  const waitingCases = useQuery({
-    queryFn: ({ signal }) => getSyntheticCasesAwaitingRegistration(
-      signal,
-      casePage,
-      submittedCaseQuery || undefined,
-    ),
-    queryKey: [...waitingCasesRootKey, submittedCaseQuery, casePage],
   })
   const createPatient = useMutation({
     mutationFn: (submission: PatientSubmission) => createSyntheticPatient(submission.input, newIdempotencyKey()),
@@ -241,7 +246,10 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
 
   const resolvedDepartmentId = departmentId || catalog.data?.departments[0]?.id || ''
   const resolvedLocationId = locationId || catalog.data?.locations[0]?.id || ''
-  const resolvedVisitTypeId = visitTypeId || catalog.data?.visitTypes[0]?.id || ''
+  const suggestedVisit = selection?.kind === 'synthetic-case' ? selection.syntheticCase.suggestedVisitTypeId : undefined
+  const resolvedVisitTypeId = visitTypeId || (suggestedVisit
+    ? catalog.data?.visitTypes.find(item => item.id === suggestedVisit)?.id
+    : catalog.data?.visitTypes[0]?.id) || ''
   const registrationSubmission: RegistrationSubmission | undefined = selection === undefined || catalog.data === undefined
     || resolvedDepartmentId === '' || resolvedLocationId === '' || resolvedVisitTypeId === '' ? undefined
     : selection.kind === 'patient' ? { kind: 'patient', selectionKey, input: {
@@ -347,7 +355,7 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
                   className={cn('h-auto w-full justify-start whitespace-normal py-2 text-left', selected ? 'border-info/55 bg-accent text-accent-foreground' : 'bg-card hover:bg-muted/40')} variant="outline"
                   onClick={() => { setCompletedReceipt(undefined); setSelection(selected ? undefined : { kind: 'synthetic-case', syntheticCase: item }) }}>
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="flex flex-wrap items-center justify-between gap-1"><strong>{item.name}</strong><span className="text-xs font-normal text-muted-foreground">{messages[`gender_${item.gender}`]}{age !== null ? ` · ${age}${text('岁', 'y')}` : ''}</span></span>
+                    <span className="flex flex-wrap items-center justify-between gap-1"><strong>{item.name}</strong>{item.suggestedVisitTypeId && <Badge variant="secondary">{text('专病号', 'Specialist')}</Badge>}<span className="text-xs font-normal text-muted-foreground">{messages[`gender_${item.gender}`]}{age !== null ? ` · ${age}${text('岁', 'y')}` : ''}</span></span>
                     <span className="text-xs text-muted-foreground">{caseTypeLabels[item.caseType]} · {item.birthDate}</span>
                   </span>
                 </Button>

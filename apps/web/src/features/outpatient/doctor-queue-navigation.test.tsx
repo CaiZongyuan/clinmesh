@@ -410,9 +410,13 @@ it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份
     await user.click(screen.getByRole('button', { name: '更多' }))
     await user.click(await screen.findByRole('menuitem', { name: /^检验检查/ }))
   }
-  await screen.findByRole('tablist', { name: '检查分类' })
-  if (count) expect(screen.getByText('必需报告审阅进度：0/1 已阅')).toBeTruthy()
-  else expect(screen.queryByText(/必需报告审阅进度/)).toBeNull()
+  if (count) {
+    await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })
+    expect(within(screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })).getByText('待查看')).toBeTruthy()
+  } else {
+    await screen.findByRole('tablist', { name: '检查分类' })
+    expect(screen.queryByRole('region', { name: /报告 \d+ 份 · 待查看/ })).toBeNull()
+  }
 })
 
 it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首患者，并在待诊队列命中时切至待诊页签', async () => {
@@ -962,4 +966,36 @@ it('闭环影像报告展示所见，当前阅片器未显示时禁止本人核�
   expect((await screen.findByRole<HTMLButtonElement>('button', { name: '确认本人已核对' })).disabled).toBe(true)
   await screen.findByText('合成放射所见')
   await screen.findByText('影像或切片暂不可读')
+})
+
+it('等检查自动更新，只有主动点击报告已回患者才切到原就诊复核', async () => {
+  const current = buildQueueItem('current', '诊中甲', 'first-visit')
+  const other = buildQueueItem('other', '等报告乙', 'first-visit')
+  let ready = false
+  const opened: string[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/catalogs/clinical')) return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+    if (url.pathname.endsWith('/doctor/queue') && url.searchParams.get('view') === 'active') {
+      const item = { ...other, investigationProgress: ready ? 'reports-ready' : 'in-progress' }
+      return Response.json({ items: ready ? [item, current] : [current, item], page: 1, pageSize: 20, total: 2 })
+    }
+    for (const item of [current, other]) {
+      if (!url.pathname.endsWith('/doctor/cases/' + item.caseId)) continue
+      opened.push(item.caseId)
+      return Response.json({ ...buildCaseDetail(item.caseId, item.patient.name), taskId: item.taskId, taskVersion: '1', priorFacts: [],
+        consultation: { turns: [], version: 1 }, examinationRequests: { draftVersion: 0, requests: item === other ? [examinationFixture()] : [] } })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await screen.findByText(/等检查.*检查中/)
+  ready = true
+  await within(screen.getByRole('button', { name: /等报告乙/ })).findByText('报告已回', {}, { timeout: 4000 })
+  expect(opened).toContain('current')
+  expect(opened).not.toContain('other')
+  await user.click(screen.getByRole('button', { name: /等报告乙/ }))
+  await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })
+  expect(opened.at(-1)).toBe('other')
+  expect(within(screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })).getByText('待查看')).toBeTruthy()
 })

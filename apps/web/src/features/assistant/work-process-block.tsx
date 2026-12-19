@@ -46,7 +46,7 @@ const READ_ONLY_EXACT_TOOLS = new Set<string>([
   'list_artifacts',
 ])
 
-const WRITE_TOOL_HINT_RE = /(create|update|write|submit|sign|prescribe|order|delete|remove|cancel|discharge|admit|dispense|show_widget|approve|reject)/i
+const WRITE_TOOL_HINT_RE = /(create|update|write|submit|sign|prescribe|order|delete|remove|cancel|discharge|admit|dispense|show_widget|show_openui_widget|approve|reject)/i
 const READ_ONLY_TOOL_RE = /^(his_[a-z0-9_]*_(read|get|list|search|query|detail|summary|lookup|view|timeline|history|trend)|read_|get_|list_|search_|query_|find_|fetch_|inspect_|load_)/i
 
 /**

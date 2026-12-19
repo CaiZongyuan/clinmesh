@@ -558,6 +558,7 @@ describe('M3.5 Outpatient module', () => {
       'longitudinal-care',
       'outpatient',
       'pharmacy',
+      'previsit',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(OUTPATIENT_PORT)).toBe(runtime.outpatient)

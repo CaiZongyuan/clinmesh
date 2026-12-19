@@ -1,6 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   caseLaboratoryCatalogSearchSchema,
   correctLaboratoryReportResponseSchema,
   issueLaboratoryRequestResponseSchema,
@@ -1287,7 +1286,9 @@ export class OutpatientLaboratoryService {
       const specimenId = `sp-${request.service_request_id}`
       const diagnosticReportId = `dr-${request.service_request_id}`
       const provenanceId = `prov-${request.service_request_id}`
-      const now = this.#contextPort.virtualTime(input.context)
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, laboratoryService?.nameZh ?? '检验', laboratoryService?.tatMinutes ?? 60,
+      ) ?? this.#contextPort.virtualTime(input.context)
       const specimen = transaction.fhir.create(input.context, {
         resourceType: 'Specimen',
         id: specimenId,
@@ -1683,6 +1684,7 @@ export class OutpatientLaboratoryService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>
   }) {
@@ -1707,89 +1709,11 @@ export class OutpatientLaboratoryService {
       {
         assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#contextPort.virtualTime(input.context),
       },
     )
-  }
-
-  acknowledgeLaboratoryReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<{
-    acknowledgementId: string
-    acknowledgedAt: string
-    acknowledgedBy: string
-    diagnosticReportId: string
-    requestId: string
-    requestVersion: number
-    status: 'acknowledged'
-  }> {
-    return this.#commands.execute({
-      authorize: () => {
-        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (request !== undefined) {
-          this.#requests.assertCanAcknowledge(
-            laboratoryRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        }
-      },
-      beforeReplay: () => {
-        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (request === undefined) {
-          throw createDiagnosticsWorkflowError(
-            this.#contextPort,
-            'WORKFLOW_CONFLICT',
-            'The laboratory request was not found',
-          )
-        }
-        this.#requests.assertCanReplayAcknowledgement(
-          laboratoryRequestPolicy,
-          input.context,
-          request,
-          input.diagnosticReportId,
-        )
-      },
-      context: input.context,
-      dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
-      },
-      operation: 'laboratory-report.acknowledge',
-    }, (transaction) => {
-      const acknowledgement = this.applyAcknowledgement(transaction, input)
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
   }
 
   correctLaboratoryReport(input: {
@@ -2553,7 +2477,7 @@ export class OutpatientLaboratoryService {
   completedCaseLaboratoryRequests(context: ActorContext, caseId: string) {
     const independentRequests = this.laboratoryRequests(context, caseId)
     if (independentRequests.length > 0) {
-      return independentRequests.map(request => ({
+      return independentRequests.map(({ generationError: _generationError, ...request }) => ({
         ...request,
         correctionSupported: true,
       }))

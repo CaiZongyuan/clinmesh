@@ -15,7 +15,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
-  acknowledgeLaboratoryReport,
   cancelLaboratoryRequest,
   cancelStructuredClinicalDocumentSign,
   completeEncounter,
@@ -52,6 +51,7 @@ import {
   signStructuredClinicalDocument,
   startFirstVisit,
   startRevisit,
+  withdrawNoMedication,
   withdrawPrescription
 } from '../../shell/api-client.ts'
 import { useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
@@ -132,7 +132,8 @@ export function useDoctorCaseModel({
   const visibleQueue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page, queueView),
     queryKey: ['doctor-queue', ...scope, queueView, page],
-    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && (queueView === 'reports-ready' || query.state.data?.items.some(item =>
+      item.status === 'awaiting-report' || item.investigationProgress !== undefined) === true)
       ? 1_500
       : false,
   })
@@ -155,6 +156,9 @@ export function useDoctorCaseModel({
     }))
   }, [])
   const activeCaseId = selectedCaseId ?? visibleQueue.data?.items[0]?.caseId
+  useEffect(() => {
+    if (selectedCaseId === undefined && activeCaseId !== undefined) onSelectedCaseIdChange(activeCaseId)
+  }, [activeCaseId, selectedCaseId, onSelectedCaseIdChange])
   const activeCaseIdRef = useRef(activeCaseId)
   activeCaseIdRef.current = activeCaseId
   const [investigationSelection, setInvestigationSelection] = useState<InvestigationView>()
@@ -207,6 +211,8 @@ export function useDoctorCaseModel({
       || query.state.data?.examinationRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.imagingRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.pathologyRequests?.requests.some(isAwaitingResult) === true
+      // 在诊期间报告可能由医技岗位更正，查看回执只对原版本有效。
+      || (query.state.data?.encounter.status === 'in-progress' && !!query.state.data.sameVisitReportViews?.length)
       || query.state.data?.consultation?.awaitingHuman === true
       || query.state.data?.consultation?.replyAttempt?.status === 'executing'
       || query.state.data?.consultation?.replyAttempt?.status === 'blocked')
@@ -241,6 +247,9 @@ export function useDoctorCaseModel({
       ...encounterCompletionScopeKey,
       detail.data?.encounter.id ?? '',
       detail.data?.encounter.versionId ?? '',
+      ...Object.values(caseInvestigationRequests(detail.data)).flatMap(requests =>
+        requests.map(request => [request.id, request.version, request.report?.diagnosticReportId, request.report?.diagnosticReportVersion])),
+      detail.data?.sameVisitReportViews,
     ],
   })
   useEffect(() => {
@@ -249,6 +258,33 @@ export function useDoctorCaseModel({
     // 完诊纠错由详情页选择目标分区，不能被切例初始化覆盖。
     if (correctionNavigation?.caseId !== activeCaseId || correctionNavigation?.handled !== false) setActiveCaseSection('record')
   }, [activeCaseId, session.actor.epoch, session.actor.workspaceId])
+  const [reviewCaseId, setReviewCaseId] = useState<string>()
+  const selectQueueCase = (caseId: string) => {
+    const item = visibleQueue.data?.items.find(row => row.caseId === caseId)
+    onSelectedCaseIdChange(caseId)
+    if (item?.investigationProgress === 'reports-ready' || item?.investigationProgress === 'partial-reports') {
+      setReviewCaseId(caseId)
+      void queryClient.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
+    } else setReviewCaseId(undefined)
+  }
+  useEffect(() => {
+    if (!reviewCaseId) return
+    if (reviewCaseId !== activeCaseId || detail.isError) {
+      setReviewCaseId(undefined)
+      return
+    }
+    if (detail.data?.caseId !== reviewCaseId || detail.isFetching) return
+    setReviewCaseId(undefined)
+    const requests = caseInvestigationRequests(detail.data)
+    for (const category of ['laboratory', 'examination', 'imaging', 'pathology'] as const) {
+      const request = requests[category].find(item => item.status === 'reported')
+      if (request) {
+        setActiveCaseSection('laboratory')
+        selectInvestigation(category, request.id)
+        break
+      }
+    }
+  }, [activeCaseId, detail.data, detail.isError, detail.isFetching, reviewCaseId, selectInvestigation, setActiveCaseSection])
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
     queryKey: ['clinical-catalog', ...scope],
@@ -378,7 +414,7 @@ export function useDoctorCaseModel({
     [currentDetail.caseId]: merged,
   }
     })
-  }, [detail.data?.caseId, persistedClinicalDocumentVersion])
+  }, [detail.data?.caseId, detail.data?.presentation?.chiefComplaint, detail.data?.presentation?.summary, persistedClinicalDocumentVersion])
   const usesIndependentLaboratoryRequests = detail.data?.consultation !== undefined
   const laboratoryCatalog = catalog.data?.laboratory.filter(item => (
     usesIndependentLaboratoryRequests
@@ -405,6 +441,15 @@ export function useDoctorCaseModel({
       ? requestedIndicationCode ?? ''
       : resolvedLaboratoryItem?.allowedIndicationCodes[0] ?? ''
   const refreshCaseById = async (caseId: string | undefined, startedStatus?: DoctorQueueStatus) => {
+    // 接诊回执已经确定在诊状态。先完成队列切换，避免失效中的待诊缓存盖过回执。
+    const moveToActive = (status: DoctorQueueStatus | undefined) => {
+      if (mountedRef.current && queueView === 'waiting' && caseId !== undefined && activeCaseIdRef.current === caseId
+        && status !== undefined && doctorQueueViewStatusGroups.active.includes(status)) {
+        onSelectedCaseIdChange(caseId)
+        onQueueViewChange('active')
+      }
+    }
+    moveToActive(startedStatus)
     void invalidateDiseasePackSubjectQueries(queryClient, { caseId, kind: 'outpatient' })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['doctor-queue', ...scope] }),
@@ -418,12 +463,7 @@ export function useDoctorCaseModel({
     ])
     // 队列拥有分组；移出待诊时，详情的报告 key 可能已经变化。
     const queuedStatus = queryClient.getQueryData<typeof queue.data>(queueKey)?.items.find(item => item.caseId === caseId)?.status
-    const status = queryClient.getQueryState(queueKey)?.status === 'error' ? startedStatus : queuedStatus ?? startedStatus
-    if (mountedRef.current && queueView === 'waiting' && caseId !== undefined && activeCaseIdRef.current === caseId && status !== undefined
-      && doctorQueueViewStatusGroups.active.includes(status)) {
-      onSelectedCaseIdChange(caseId)
-      onQueueViewChange('active')
-    }
+    if (!startedStatus && queryClient.getQueryState(queueKey)?.status !== 'error') moveToActive(queuedStatus)
   }
   const refreshCompletedCaseDetails = async () => {
     await queryClient.invalidateQueries({ queryKey: completedCaseDetailScopeKey })
@@ -675,18 +715,6 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
   })
-  const acknowledgeReport = useMutation({
-    mutationFn: ({ request }: { caseId: string; request: LaboratoryRequest }) => {
-      if (request.report === undefined) throw new Error(messages.consultationUnavailable)
-      return acknowledgeLaboratoryReport({
-        diagnosticReportId: request.report.diagnosticReportId,
-        diagnosticReportVersion: request.report.diagnosticReportVersion,
-        requestId: request.id,
-        requestVersion: request.version,
-      }, newIdempotencyKey())
-    },
-    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
-  })
   const correctReport = useMutation({
     mutationFn: ({ input, request }: {
       caseId: string
@@ -896,6 +924,22 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
   })
+  const withdrawCaseNoMedication = useMutation({
+    mutationFn: ({ caseId, conclusionId }: { caseId: string; conclusionId: string }) => {
+      const current = detail.data
+      const conclusion = current?.medicationConclusion?.noMedication
+      if (current?.caseId !== caseId || conclusion?.id !== conclusionId) {
+        throw new Error(messages.consultationUnavailable)
+      }
+      return withdrawNoMedication({
+        encounterId: current.encounter.id,
+        encounterVersion: current.encounter.versionId,
+        conclusionId,
+        expectedConclusionVersion: conclusion.version,
+      }, newIdempotencyKey())
+    },
+    onSettled: async (_response, _error, variables) => refreshCaseById(variables.caseId),
+  })
   const withdrawCasePrescription = useMutation({
     mutationFn: ({ caseId, prescriptionId }: { caseId: string; prescriptionId: string }) => {
       const current = detail.data
@@ -1057,6 +1101,7 @@ export function useDoctorCaseModel({
     caseDetailRoot,
     queue,
     visibleQueue,
+    selectQueueCase,
     setLaboratoryItemId,
     setIndicationCode,
     workingClinicalDocuments,
@@ -1096,7 +1141,6 @@ export function useDoctorCaseModel({
     issueRequest,
     deleteRequestDraft,
     cancelRequest,
-    acknowledgeReport,
     correctReport,
     confirmVisitKind,
     saveDocumentDraft,
@@ -1108,6 +1152,7 @@ export function useDoctorCaseModel({
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,

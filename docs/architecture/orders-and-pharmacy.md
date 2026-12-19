@@ -6,7 +6,7 @@
 
 ### 本院药房与国家参考目录分轨开具
 
-门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`。
+门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`；医生端「删除草稿」一次确认后先删除服务端草稿，成功后再清除本机未提交输入。
 
 国家参考目录支持以持久化 `productId` 精确读取具体品规，并返回经过 schema 校验的名称、包装与允许给药途径；未知或停用品规返回空列表。门诊待签批处方的刷新恢复、助手起草与旧私稿迁入共用该读取结果，名称、说明书入口、编辑目标及目录来源限制保持一致，不依赖当前搜索页。
 
@@ -18,6 +18,8 @@
 ### 无需用药结论与受控处方撤回
 
 `无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊同样受首版病历签署与主诊断确认前置门禁约束），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。有效未撤回、未退回处方与无需用药结论严格互斥；确认无需用药同步清空处方草稿并递增草稿版本，已开具处方在合法撤回后方可改记无需用药结论。
+
+负责医生在接诊中通过 `encounter.medication-conclusion.withdraw-none` 撤回无需用药结论，携带就诊版本、当前结论 ID 与结论版本。系统在同一事务内追加 `no_medication_conclusion_withdrawal` 并递增原结论版本。撤回后可重新确认或开方，完诊后不可撤回该结论。病例详情的 `prescriptionHistory`、`noMedicationHistory` 分别保留签发和撤回事实，已撤回项不满足完诊条件。
 
 处方撤回通过追加不可变的 `prescription_withdrawal` 事实表达（`prescription.withdraw`），严禁物理删除或覆盖原 `Prescription`。仅当处方处于 `signed` 或 `paid`、尚未发生任何药房调剂、不存在未知或部分收款、且不存在有效医保分配时，才允许携带 `Prescription` expected version 与全部关联 `MedicationRequest` expected versions 执行撤回（即使基金与个人账户支付均为零的医保分配也可能已累计患者年度起付线，须先由收费员撤销原医保待遇并追加年度补偿后才能撤回处方）。撤回成功后，全部 `MedicationRequest` 更新为 `cancelled` 并保留完整 FHIR 历史，`Prescription` 版本递增且读模型投影为 `withdrawn`；未收款的药品费用移出收费员待收队列，已全额收款的记录保留原支付历史且不隐式触发退款（由收费员按需办理费用冲减与原款退回），药房队列、审核与发药入口全面拒绝已撤回处方。
 
@@ -64,7 +66,7 @@ Hospital Baseline 默认启用心血管及基础内科常备药并初始化合�
 
 - **受控给药途径与正交隔离**：门诊处方与住院药物医嘱共用八项受控给药途径编码（`PO` 口服、`IVGTT` 静脉滴注、`IV` 静脉注射、`IM` 肌内注射、`IH` 皮下注射、`SL` 舌下含服、`TOP` 外用、`INH` 吸入），每项院内药品声明 `defaultRouteCode` 与非空允许子集 `allowedRouteCodes`（如硝酸甘油支持 `SL`/`PO`、普通肝素支持 `IV`/`IVGTT`/`IH`），实际给药同步写入 `MedicationAdministration.dosage.route`；`routeCode` 与收费／医保指纹、住院 DRG 费用推演、住院指南参考意见指纹及病案归档来源哈希保持正交解耦（见[受控给药途径决策](../decisions/implemented/architecture/2026-11-23-controlled-medication-route.md)）。
 - **药理互斥与联合用药**：默认允许跨药理类别联合用药；明确拦截 `ACEI + ARB`、`ACEI + ARNI`、`ARB + ARNI`、双 `P2Y12` 受体拮抗剂、双他汀类以及同一药品有效期内重复开具。住院在用药校验仅以 `signed | verified` 在执医嘱为有效集合，已进入 `stop-requested` 待核停的医嘱（含 `stop-on-completion` 手术完成自动停嘱）立即释放重复／互斥阻断，允许医生在护士核停前即时重整开立术后药嘱。
-- **适应证前缀与过敏阻断**：适应证直接读取本次就诊／住院最新确认 `Condition` 冻结的 ICD-10 编码执行不区分大小写前缀匹配（Reference Data 诊断无需重复录入本院诊断目录，后续目录变更也不溯及已确认依据）；患者存在有效已确认药物过敏时硬性阻断开具。
+- **适应证前缀与过敏阻断**：适应证直接读取本次就诊／住院最新确认 `Condition` 冻结的 ICD-10 编码执行不区分大小写前缀匹配（Reference Data 诊断无需重复录入本院诊断目录，后续目录变更也不溯及已确认依据）；门诊开具检查全部药品，不符时以 `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED` 拒绝并在 `error.details.medicationCatalogItemIds` 列出全部不符药品的目录项标识，医生端据此标出对应药品行。患者存在有效已确认药物过敏时硬性阻断开具。
 - **疗程、极量与 PRN 保守上界**：门诊处方疗程限定 1–30 天，发药总数量须为正整数且不超过单日制剂极量乘疗程（硬上限 1,000），单次剂量结合频次同步核验单次与单日极量；住院 `PRN` 医嘱开立按每日最多 4 次的保守上界核算单日极量，并在上海时区单个业务日内严格限制同一医嘱非取消 `PRN` 任务不超过 4 次且累计制剂不超过单日极量（临时 `PRN` 最多 1 次）。
 
 药事安全拒绝在门诊返回 `PRESCRIPTION_*`、在住院返回 `MEDICATION_*` 细分原因并保留用户输入；其中绝对药事／肾功能红线（不可越权）与缺血肌酐或无细菌指征抗菌药等第二层临床路径警示（支持受审计 `Clinical Override`）的分层边界见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)，共享规则设计见[共享声明式药事安全决策](../decisions/implemented/architecture/2026-11-13-shared-medication-safety.md)。

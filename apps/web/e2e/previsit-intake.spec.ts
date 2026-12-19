@@ -60,7 +60,7 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
     return server.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath
   }
   try {
-    for (const width of [375, 390, 768]) {
+    for (const width of [360, 390, 768]) {
       const context = await browser.newContext({ viewport: { width, height: 840 }, hasTouch: true,
         ...(width === 390 && { userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' }) })
       const page = await context.newPage()
@@ -69,36 +69,66 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
       const url = width === 390 ? await scan() : await link()
       try { await page.goto(url) } catch { throw new Error('诊前入口导航失败') }
       const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-      await click('家属代填')
+      await click('本人')
+      await page.getByRole('menuitemradio', { name: '帮家人填写' }).click()
+      await expect(page.getByRole('button', { name: '帮家人填写' })).toBeVisible()
       await expect(page.locator('form')).toHaveCount(1)
       expect(new URL(page.url()).hash).toBe('')
-      await page.locator('input[type=text]').fill('发热')
+      await page.getByLabel('回复').fill('发热')
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       expect(await page.evaluate(token => JSON.stringify([history.state, sessionStorage, localStorage]).includes(token), url.split('#')[1]!)).toBe(false)
       verifyPatientEntry(patientRoot, (await scripts.settled()).map(script => new URL(script).pathname))
       if (width === 768) {
         await page.goto(await link())
-        await click('本人填写')
-        await expect(page.locator('input[type=text]')).toHaveValue('')
-        await click('先提交，进诊室当面说')
+        await expect(page.getByRole('button', { name: '本人' })).toBeVisible()
+        await expect(page.getByLabel('回复')).toHaveValue('')
+        await page.getByLabel('回复').fill('想请医生看看')
+        await click('发送')
+        await page.getByText('查看', { exact: true }).click()
+        await click('交给医生')
       } else if (width === 390) {
-        await page.locator('input[type=text]').fill('持续胸痛')
-        await click('下一题')
-        await expect(page.getByRole('alert')).toContainText('尽快线下就医')
+        await page.getByLabel('回复').fill('持续胸痛')
+        await click('发送')
+        await expect(page.getByText('还有什么想补充给医生的？')).toBeVisible()
+        await expect(page.getByRole('alert')).toHaveCount(0)
+        await page.getByText('查看', { exact: true }).click()
+        await click('交给医生')
       } else {
-        await click('下一题')
-        await page.locator('input[type=datetime-local]').fill('2026-08-23T10:00')
-        await click('下一题')
-        await click('一直持续')
-        await page.locator('input[type=number]').fill('5')
-        await click('下一题')
-        await page.getByLabel('咳嗽').check()
-        await click('下一题')
-        await expect(page.locator('fieldset')).toHaveCount(5)
-        for (const option of await page.getByLabel('以上都没有').all()) await option.check()
-        await click('提交')
+        const narrative = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
+        await page.getByLabel('回复').fill(narrative)
+        await click('添加资料')
+        await expect(page.locator('input[capture=environment]')).toHaveCount(1)
+        await click('关闭')
+        await expect(page.getByLabel('回复')).toHaveValue(narrative)
+        await click('发送')
+        await expect(page.getByText('还有什么想补充给医生的？')).toBeVisible()
+        await expect(page.locator('[data-cm-openui-node="ScaleSlider"]')).toHaveCount(0)
+        for (const text of ['现在没有不舒服', '5分']) {
+          await page.getByLabel('回复').fill(text)
+          await click('发送')
+          await expect(page.getByText(text, { exact: true })).toBeVisible()
+        }
+        await expect(page.getByText('5分', { exact: true })).toBeVisible()
+        await expect(page.getByLabel('回复')).toBeVisible()
+        await expect(page.getByRole('button', { name: '语音输入' })).toBeVisible()
+        await page.getByLabel('回复').fill('补充内容')
+        await page.getByText('查看', { exact: true }).click()
+        await click('交给医生')
+        await expect(page.getByRole('button', { name: '交给医生', exact: true })).toBeDisabled()
+        await click('关闭')
+        await click('添加资料')
+        await click('关闭')
+        await expect(page.getByLabel('回复')).toHaveValue('补充内容')
+        await page.getByLabel('回复').fill('是四周，之前记错了')
+        await click('发送')
+        await expect(page.getByLabel('回复')).toBeEnabled()
+        await page.getByText('查看', { exact: true }).click()
+        const raw = page.getByRole('dialog', { name: '您提供的内容' })
+        await expect(raw.getByText(narrative, { exact: true })).toBeVisible()
+        await expect(raw.getByText('是四周，之前记错了', { exact: true })).toBeVisible()
+        await click('交给医生')
       }
-      await expect(page.getByText('已收到', { exact: true })).toBeVisible()
+      await expect(page.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
       await expect(page.locator('form')).toHaveCount(0)
       await context.close()
     }
@@ -141,17 +171,17 @@ test('诊前入口首次兑换遇网络或服务暂故障可原位重试，失�
       expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
 
       await retry.click()
-      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '本人', exact: true })).toBeVisible()
       await expect(retry).toHaveCount(0)
       expect(attempt).toBe(3)
       expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
 
       await page.reload()
-      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '本人', exact: true })).toBeVisible()
 
       await page.unrouteAll({ behavior: 'wait' })
       try { await page.goto(server.origin + '/p/previsit#invalid-previsit-token') } catch { throw new Error('失效诊前入口导航失败') }
-      await expect(page.getByRole('status')).toContainText('链接已失效')
+      await expect(page.getByRole('status')).toContainText('本次就诊已结束')
       await expect(retry).toHaveCount(0)
     } finally { await context.close() }
   } finally { await server.close() }

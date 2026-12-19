@@ -1158,19 +1158,15 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['service.complete', { serviceRequestId: 'svc-pat-b-1' }],
       ['laboratory-request.cancel', { requestId: 'req-pat-b-1' }],
       ['laboratory-request.retry-generation', { requestId: 'req-pat-b-1' }],
-      ['laboratory-report.acknowledge', { requestId: 'req-pat-b-1' }],
       ['laboratory-report.correct', { requestId: 'req-pat-b-1' }],
       ['examination-request.cancel', { requestId: 'req-pat-b-1' }],
       ['examination-request.retry', { requestId: 'req-pat-b-1' }],
-      ['examination-report.acknowledge', { requestId: 'req-pat-b-1' }],
       ['examination-report.correct', { requestId: 'req-pat-b-1' }],
       ['imaging-request.cancel', { requestId: 'req-pat-b-1' }],
       ['imaging-request.retry', { requestId: 'req-pat-b-1' }],
-      ['imaging-report.acknowledge', { requestId: 'req-pat-b-1' }],
       ['imaging-report.correct', { requestId: 'req-pat-b-1' }],
       ['pathology-request.cancel', { requestId: 'req-pat-b-1' }],
       ['pathology-request.retry', { requestId: 'req-pat-b-1' }],
-      ['pathology-report.acknowledge', { requestId: 'req-pat-b-1' }],
       ['pathology-report.correct', { requestId: 'req-pat-b-1' }],
     ] as const) {
       expect(
@@ -1323,7 +1319,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(() => assertBoundPatientScopeForOperation(
       runtime,
       inpatientAuthA,
-      'imaging-report.acknowledge',
+      'imaging-request.cancel',
       { requestId: 'req-inp-a-1' },
     )).not.toThrow()
     expect(() => assertBoundPatientScopeForOperation(

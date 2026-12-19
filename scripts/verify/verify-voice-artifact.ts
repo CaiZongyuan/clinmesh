@@ -42,6 +42,8 @@ export async function verifyBuiltVoice(rootDir: string): Promise<void> {
       cwd: isolated, stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         PATH: process.env.PATH, NODE_ENV: 'production', NODE_PATH: '',
+        // This isolated voice test must coexist with a running demo server.
+        CLINMESH_METRICS_ENABLED: 'false',
         CLINMESH_DATABASE_PATH: databasePath, CLINMESH_RUNTIME_ASSEMBLY_PATH: assemblyPath,
         CLINMESH_AUTH_SECRET: 'synthetic-artifact-831-auth-secret-at-least-32-characters',
         CLINMESH_CURSOR_SECRET: 'synthetic-artifact-831-cursor-secret-at-least-32-characters',

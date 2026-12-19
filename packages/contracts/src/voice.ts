@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 export const VOICE_SAMPLE_RATE = 16_000 as const
+export const RECORDING_MAX_BYTES = 44 + 30 * VOICE_SAMPLE_RATE * 2
 export const VOICE_TTS_MAX_TEXT_LENGTH = 1_000 as const
 
 export const VOICE_RUNTIME_HEADERS = {
@@ -28,6 +29,7 @@ export type VoiceOption = z.infer<typeof voiceOptionSchema>
 export const voiceTtsOptionSchema = z.enum(['rate', 'pitch', 'volume', 'patient-demographics'])
 
 export const voiceConfigResponseSchema = z.object({
+  fileTrial: z.literal(true).optional(),
   sttProvider: voiceSttProviderSchema,
   ttsProvider: voiceTtsProviderSchema,
   sttAvailable: z.boolean(),
@@ -80,7 +82,7 @@ export const ambientQuerySchema = z.object({ caseId: voiceIdSchema }).strict()
 const control = ambientQuerySchema.extend({ revision: z.int().nonnegative() })
 const speaker = z.enum(['doctor', 'patient', 'other']).nullable()
 export const ambientControls = {
-  start: control, pause: control, resume: control, decline: control,
+  start: control.extend({ fileConsent: z.literal(true).optional() }), pause: control, resume: control, decline: control,
   'withdraw-decline': control, end: control,
   'exam-lane.toggle': control.extend({ active: z.boolean() }),
   speaker: control.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), speaker }),
@@ -96,8 +98,16 @@ export const ambientSessionSchema = z.object({
 export type AmbientSession = z.infer<typeof ambientSessionSchema>
 export const ambientViewSchema = z.object({
   session: ambientSessionSchema.nullable(),
-  segments: z.array(voiceSegmentSchema.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
+  segments: z.array(voiceSegmentSchema.extend({ recordedAt: z.iso.datetime({ offset: true }).optional(), sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
 }).strict()
+export type AmbientView = z.infer<typeof ambientViewSchema>
+export const ambientManualSegmentInputSchema = z.object({
+  caseId: voiceIdSchema,
+  speaker: z.enum(['doctor', 'patient', 'other']),
+  text: z.string().trim().min(1).max(1000),
+  examLane: z.boolean().optional(),
+}).strict()
+export type AmbientManualSegmentInput = z.infer<typeof ambientManualSegmentInputSchema>
 export const voiceTranscriptSchema = z.object({
   text: z.string().min(1),
   segments: z.array(voiceSegmentSchema).min(1),

@@ -112,6 +112,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   resetRuntimeDisabledModules()
   localStorage.clear()
@@ -153,6 +154,70 @@ describe('floating-consultation-store 几何约束', () => {
 
 describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => {
   const messages = getWorkspaceMessages('zh-CN')
+
+  async function renderSpeakingWidget() {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const { client } = renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk, onRetry: vi.fn(), pending: false }}
+        caseId="voice-case" consultation={makeConsultation(0)} documentUpdateCount={0}
+        locale="zh-CN" messages={messages} onOpenRecord={vi.fn()} patientName="合成患者" readOnly={false}
+      />,
+    )
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
+    return onAsk
+  }
+
+  it('胶囊开始的听写在展开和返回时共享实时文本，收起后仍由同一识别流提交一次', async () => {
+    const onAsk = await renderSpeakingWidget()
+    fireEvent.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    const stream = MockSpeechRecognition.latest!
+    act(() => stream.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '医生实时口述' } }] }))
+    fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect((await screen.findByTestId('voice-continuous-btn')).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('voice-live-status').textContent).toContain('医生实时口述')
+    fireEvent.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).textContent).toContain('医生实时口述')
+    expect(stream.abort).not.toHaveBeenCalled()
+    act(() => stream.emitFinal('医生定稿'))
+    fireEvent.click(screen.getByRole('button', { name: '停止诊室语音听写' }))
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('医生定稿')
+    expect(stream.abort).toHaveBeenCalledOnce()
+  })
+
+  it('胶囊触控取消或空格键按压中失焦均不启动持续收音', async () => {
+    await renderSpeakingWidget()
+    const button = screen.getByRole('button', { name: '开始诊室语音听写' })
+    vi.useFakeTimers()
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    fireEvent.pointerCancel(button, { pointerId: 1 })
+    fireEvent.keyDown(button, { key: ' ' })
+    fireEvent.blur(button)
+    act(() => vi.advanceTimersByTime(600))
+    expect(MockSpeechRecognition.latest).toBeNull()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it.each(['胶囊', '浮窗'])('%s 语音键长按按总时长发送，上滑取消且松开不触发持续收音', async view => {
+    const onAsk = await renderSpeakingWidget()
+    if (view === '浮窗') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    const button = view === '胶囊' ? screen.getByRole('button', { name: '开始诊室语音听写' })
+      : await screen.findByTestId('voice-continuous-btn')
+    vi.useFakeTimers()
+    for (const cancel of [true, false]) {
+      const down = { button: 0, pointerId: 1, clientY: 120 }
+      fireEvent.pointerDown(button, down)
+      act(() => vi.advanceTimersByTime(600))
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      act(() => MockSpeechRecognition.latest!.emitFinal(cancel ? '放弃' : '保留'))
+      expect(onAsk).not.toHaveBeenCalled()
+      fireEvent.pointerUp(button, { ...down, clientY: cancel ? 50 : 120 })
+      fireEvent.click(button)
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+    }
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('保留')
+  })
 
   it.each(['collapsed', 'expanded'] as const)('从 %s 状态切换患者取消采集并丢弃旧尾句及迟到回调', async view => {
     vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
@@ -467,11 +532,12 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' })).toBeTruthy()
   })
 
-  it('支持贴边吸附、精简尺寸模式（保留全部记录可滚动）、轻透穿看与拖拽／缩放', async () => {
+  it('#1013 精简顶栏去除贴边/精简/轻透冗余栏，支持放大/还原、拖拽／缩放与 AI/面对面模式切换', async () => {
     const user = userEvent.setup()
+    const participate = vi.fn(async () => {})
     renderWidget(
       <FloatingConsultationWidget
-        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), participate, pending: false }}
         caseId="case-1"
         consultation={makeConsultation(4)}
         documentUpdateCount={0}
@@ -486,29 +552,18 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
 
-    // 贴边切换
-    await user.click(screen.getByRole('button', { name: '右下' }))
-    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
-    await user.click(screen.getByRole('button', { name: '中下' }))
-    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('mid-bottom')
+    // 冗余副栏（贴边/精简/轻透）与音频上传试验已彻底移除
+    expect(screen.queryByRole('button', { name: '右下' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '精简' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '轻透' })).toBeNull()
+    expect(screen.queryByText(/患者同意本次上传百炼并转写/)).toBeNull()
 
-    // 精简模式仅缩小窗口尺寸，保留全部对话记录可滚动查看
-    expect(pip.style.width).toBe('400px')
-    expect(pip.style.height).toBe('468px')
-    expect(screen.getByText('医生追问 1')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '精简' }))
-    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('true')
-    expect(pip.style.width).toBe('356px')
-    expect(pip.style.height).toBe('348px')
-    expect(screen.getByText('医生追问 1')).toBeTruthy()
-    expect(screen.getByText('患者回复内容 4')).toBeTruthy()
-
-    // 轻透穿看
-    await user.click(screen.getByRole('button', { name: '轻透' }))
-    expect(pip.getAttribute('data-consultation-pip-peek')).toBe('true')
-    expect(pip.getAttribute('data-consultation-pip-peek-opacity')).toBe('25')
-    expect(pip.className).toContain('clinmesh-consultation-pip-peek')
-    expect(pip.style.getPropertyValue('--consultation-peek-opacity')).toBe('0.25')
+    // 放大 / 还原切换
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '还原问诊悬浮窗' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
 
     // 拖拽标题栏进入 custom 位置
     const dragHandle = pip.querySelector('[data-consultation-pip-drag]') as HTMLElement
@@ -517,12 +572,17 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-snap')).toBe('custom')
 
-    // 拖动右下角缩放自动退出精简模式
+    // 拖动右下角缩放正常生效
     const resizeHandle = pip.querySelector('[data-consultation-pip-resize]') as HTMLElement
     fireEvent.pointerDown(resizeHandle, { button: 0, clientX: 500, clientY: 500 })
     fireEvent.pointerMove(window, { clientX: 580, clientY: 560 })
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
+
+    // 顶栏直接切换「真人面对面」并走确认
+    await user.click(screen.getByRole('button', { name: '真人面对面' }))
+    await user.click(screen.getByRole('button', { name: '确认切换' }))
+    expect(participate).toHaveBeenCalledWith('face-to-face', 5, undefined)
   })
 
   it('未发送草稿跨收起／展开保留，且不同病例间严格隔离', async () => {

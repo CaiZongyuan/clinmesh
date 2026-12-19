@@ -715,24 +715,20 @@ behaviors:
       - EV-DOC-CANCEL-LAB
 
   - id: BEH-LAB-REPORT-ACK
-    name: 确认已阅最新检验报告
-    alias: 确认检验报告已阅
+    name: 完诊签署时复核检验报告
+    alias: 签署复核当前报告
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 当前具有病例写权限或另获报告复核授权的执业医生，可对 final、amended 或 corrected 的当前检验报告写入独立 Report Acknowledgement；重复已阅返回首次结果且不新建记录，同键重放前也重验当前授权与当前报告，失权或旧版分别以 ROLE_NOT_ALLOWED 或 WORKFLOW_CONFLICT 拒绝，不改写 DiagnosticReport 正文或版本。
+    description: 当前责任医生在完诊时一并复核已查看的最新报告。签署复核保留原报告版本，报告修订后须重新查看。
     inputParameters:
-      - name: requestId
-        label: 检验申请标识
-        type: String
-        required: true
-      - name: diagnosticReportId
-        label: 诊断报告标识
+      - name: encounterId
+        label: 就诊标识
         type: String
         required: true
     outputParameters:
       - name: acknowledgementId
-        label: 已阅记录标识
+        label: 复核记录标识
         type: String
         required: true
     stateChanges:
@@ -764,6 +760,15 @@ behaviors:
     description: 责任医生查看待核对资料的来源、版本与可用状态。打开原件时再次核验责任、患者、挂号和确切版本。
     requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
     queryReportRef: RPT-EXTERNAL-DOCUMENTS
+
+  - id: BEH-REVIEW-EXTERNAL-DOCUMENT
+    name: 核验外院原件指标
+    alias: 外院指标采信
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 责任医生本人核对确切版本的原件与页码，逐项采信、更正或忽略。登记和核验在同一事务内完成。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-REVIEW]
+    uiEventRefs: [EV-DOC-REVIEW-EXTERNAL-DOCUMENT]
 
   - id: BEH-ARCHIVE-EXTERNAL-DOCUMENT
     name: 忽略归档无关外院资料

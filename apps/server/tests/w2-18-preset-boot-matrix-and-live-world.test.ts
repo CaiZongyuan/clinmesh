@@ -352,7 +352,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
   }
 
   it('Preset 1 (full-hospital: sandbox × full-hospital) boots with zero regression across all 28 FHIR resources, capabilities, clock, and disabled plugin guards', async () => {
-    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
+    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03', 'previsit-only'])
 
     const dir = await makeTempDir('clinmesh-w2-18-preset-1-')
     const dbPath = join(dir, 'full-hospital.sqlite')
@@ -1024,6 +1024,8 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         enabledModules: getPresetDefaultEnabledModuleIds({ preset }), externalPorts: suite.bindings },
       authBaseUrl: ORIGIN, authSecret: AUTH_SECRET, cursorSecret: CURSOR_SECRET, databasePath,
       dataGovernance: { runtimeDataDir: dir, syncOnBoot: false }, migrationMode: 'verify',
+      // 通用血常规闭环不依赖专病包，避免首次预装为制品考试再迁移一份空库。
+      includeBuiltinDraftDiseasePacks: false,
       passwordHasher: FAST_TEST_PASSWORD_HASHER, skipStartupExamVerification: true, trustedOrigins: browser ? [ORIGIN, browser.origin] : [ORIGIN], ...(root && { patientRoot: root }),
     })
     try {

@@ -1,7 +1,8 @@
+import { changesetFieldOriginsMapSchema, changesetSourceReferenceSchema } from './clinical-document-origin.ts'
 import { z } from 'zod'
 import { clinicalReportedFactReferenceSchema } from './clinical-reported-fact.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
-import { commandResponseSchema } from './his.ts'
+import { commandResponseSchema, diagnosisDraftEntrySchema, diagnosisVerificationStatusSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 
 // ── Subject, Status, Group Kind & Step Constants ─────────────────────────────
@@ -435,6 +436,8 @@ export const clinicalNoteGroupPayloadSchema = z.object({
 export type ClinicalNoteGroupPayload = z.infer<typeof clinicalNoteGroupPayloadSchema>
 
 export const diagnosisGroupItemSchema = z.object({
+  evidence: diagnosisDraftEntrySchema.shape.evidence,
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
   rowId: changesetRowIdSchema,
   catalogItemId: z.string().trim().min(1).max(128),
   role: z.enum(['primary', 'secondary']),
@@ -570,7 +573,7 @@ export const PHYSICAL_EXAM_MEASUREMENT_SUBFIELDS = [
   'recordedAt',
 ] as const
 
-export const DIAGNOSIS_ITEM_SUBFIELDS = ['catalogItemId', 'role', 'note'] as const
+export const DIAGNOSIS_ITEM_SUBFIELDS = ['catalogItemId', 'role', 'verificationStatus', 'note'] as const
 
 export const INVESTIGATION_ITEM_SUBFIELDS_BY_KIND: Readonly<
   Record<ClinicalChangesetInvestigationKind, readonly string[]>
@@ -836,11 +839,7 @@ export function validateChangesetGroupPayload(
 
 // ── Agent Draft Entry, Source References & Static Precheck ───────────────────
 
-export const changesetSourceReferenceSchema = z.object({
-  reference: z.string().trim().regex(/^[A-Za-z]+\/[A-Za-z0-9._-]{1,128}$/),
-  versionId: z.string().trim().min(1).max(64),
-}).strict()
-export type ChangesetSourceReference = z.infer<typeof changesetSourceReferenceSchema>
+export { changesetSourceReferenceSchema, type ChangesetSourceReference } from './clinical-document-origin.ts'
 
 export const changesetStaticPrecheckIssueSchema = z.object({
   severity: z.enum(['hard-block', 'warning']),
@@ -911,6 +910,14 @@ export const changesetAgentDraftEntrySchema = z.object({
 }).strict()
 export type ChangesetAgentDraftEntry = z.infer<typeof changesetAgentDraftEntrySchema>
 
+export function classifyClinicalNoteDraft(current: unknown, proposed: unknown,
+  origin?: import('./clinical-document-origin.ts').ChangesetFieldOrigin, locked = false): 'fill' | 'append' | 'conflict' {
+  if (typeof current !== 'string' || !current.trim() || current === proposed) return 'fill'
+  if (typeof proposed === 'string' && proposed.startsWith(current)) return 'append'
+  return locked && origin?.adoptionMode === 'ai-adopted'
+    && (origin.sourceKind === 'ambient-trigger' || origin.sourceKind === 'assistant-chat') ? 'fill' : 'conflict'
+}
+
 // ── Sign Preview Snapshot & Changeset Read View DTOs ─────────────────────────
 
 export const changesetSignPreviewIssueSchema = z.object({
@@ -940,7 +947,18 @@ export const changesetSignPreviewGroupResultSchema = z.object({
 }).strict()
 export type ChangesetSignPreviewGroupResult = z.infer<typeof changesetSignPreviewGroupResultSchema>
 
+export const pendingReportReviewSchema = z.object({
+  reportId: z.string().min(1),
+  version: z.string().regex(/^[1-9]\d*$/),
+  revision: z.number().int().positive(),
+  name: z.string().min(1),
+}).strict()
+export type PendingReportReview = z.infer<typeof pendingReportReviewSchema>
+
 export const clinicalChangesetSignPreviewResultSchema = z.object({
+  reportReview: z.object({
+    groupId: z.string().min(1), reports: z.array(pendingReportReviewSchema).min(1),
+  }).strict().optional(),
   changesetId: z.string().min(1),
   subjectKind: clinicalChangesetSubjectKindSchema,
   subjectId: z.string().min(1),
@@ -1008,7 +1026,28 @@ export const downstreamCorrectionSchema = z.discriminatedUnion('downstreamStatus
 
 export const changesetReturnHistorySchema = z.array(z.union([returnHistoryEntrySchema, downstreamCorrectionSchema]))
 
+export const clinicalNoteReportSummarySchema = z.object({
+  reviewFields: z.array(z.enum(['assessment', 'disposition'])).optional(),
+  obsoleteLines: z.array(z.string().min(1)).optional(),
+  status: z.enum(['applied', 'suggested', 'stale']),
+  previous: z.string(),
+  text: z.string().min(1),
+  sources: z.array(z.object({
+    previousReports: z.array(z.object({ reportId: z.string().min(1), line: z.string().min(1) }).strict()).optional(),
+    decision: z.enum(['adopt', 'edit', 'ignore']).optional(),
+    name: z.string().min(1),
+    reportId: z.string().min(1),
+    version: z.string().regex(/^[1-9]\d*$/),
+    line: z.string().min(1),
+  }).strict()).min(1),
+}).strict()
+export type ClinicalNoteReportSummary = z.infer<typeof clinicalNoteReportSummarySchema>
+
+export { changesetFieldOriginSchema, type ChangesetFieldOrigin, changesetFieldOriginsMapSchema, type ChangesetFieldOriginsMap } from './clinical-document-origin.ts'
+
 export const clinicalChangesetGroupViewSchema = z.object({
+  reportSummary: clinicalNoteReportSummarySchema.optional(),
+  fieldOrigins: changesetFieldOriginsMapSchema.optional(),
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
   investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
@@ -1172,6 +1211,44 @@ export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
 ])
 export type ClinicianFieldEditOperation = z.infer<typeof clinicianFieldEditOperationSchema>
 
+const reportChoiceSchema = z.object({
+  reportId: z.string().min(1),
+  version: z.string().min(1),
+  action: z.enum(['adopt', 'ignore', 'edit']),
+  text: z.string().trim().min(1).max(4000).optional(),
+}).strict().refine(choice => (choice.action === 'edit') === (choice.text !== undefined))
+export type ReportChoice = z.infer<typeof reportChoiceSchema>
+
+// 报告身份由编号和版本确定。文本仅用于判断能否无损地换行。
+export function reportLineChange(source: ClinicalNoteReportSummary['sources'][number], value: string, text = source.line) {
+  const lines = value.split('\n')
+  const old = source.previousReports?.map(report => report.line) ?? []
+  const obsolete = lines.filter(line => old.some(item => line.includes(item)))
+  if (obsolete.some(line => !old.includes(line.trim()))) return { kind: 'manual' } as const
+  if (old.some(line => value.includes(line) && !obsolete.some(item => item.trim() === line))) return { kind: 'manual' } as const
+  const present = value.includes(source.line)
+  if (present && !obsolete.length) return { kind: 'present' } as const
+  let inserted = present
+  const next = lines.flatMap(line => {
+    if (line.trim() === '暂无辅助检查结果。') return []
+    if (!obsolete.includes(line)) return [line]
+    if (inserted) return []
+    inserted = true
+    return [text]
+  })
+  if (!inserted) {
+    if (!value.trim() || value.trim() === '暂无辅助检查结果。') next.length = 0
+    next.push(text)
+  }
+  return { kind: obsolete.length ? 'replace' : 'add', value: next.join('\n') } as const
+}
+
+export function pendingReportSources(summary: ClinicalNoteReportSummary | undefined, value: unknown) {
+  if (!summary || summary.status === 'stale') return []
+  const current = typeof value === 'string' ? value : summary.previous
+  return summary.sources.filter(source => !source.decision && reportLineChange(source, current).kind !== 'present')
+}
+
 export const editGroupInputSchema = z.object({
   returnSource: changesetReturnSourceSchema.optional(),
   groupId: z.string().trim().min(1).max(128).optional(),
@@ -1179,9 +1256,13 @@ export const editGroupInputSchema = z.object({
   investigationKind: clinicalChangesetInvestigationKindSchema.optional(),
   orderAction: clinicalChangesetOrderActionSchema.optional(),
   action: z.enum(['patch', 'discard-group']).default('patch'),
+  reportChoices: z.array(reportChoiceSchema).min(1).optional(),
   operations: z.array(clinicianFieldEditOperationSchema).min(1).max(64).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.action === 'patch' && (value.operations === undefined || value.operations.length === 0)) {
+  if (value.reportChoices && (value.action !== 'patch' || value.groupKind !== 'clinical-note')) {
+    ctx.addIssue({ code: 'custom', path: ['reportChoices'], message: 'Report choices require a clinical note patch' })
+  }
+  if (value.action === 'patch' && !value.reportChoices && (value.operations === undefined || value.operations.length === 0)) {
     ctx.addIssue({
       code: 'custom',
       path: ['operations'],
@@ -1222,12 +1303,16 @@ export const adoptClinicalChangesetInputSchema = z.object({
   subjectId: z.string().trim().min(1).max(128),
   expectedRev: z.number().int().positive(),
   scope: z.enum(['entry', 'field', 'row', 'section', 'all']),
+  draftIds: z.array(z.string().trim().min(1).max(128)).min(1).max(64).optional(),
   groupId: z.string().trim().min(1).max(128).optional(),
   draftId: z.string().trim().min(1).max(128).optional(),
   fieldPath: z.string().trim().min(1).max(256).optional(),
   rowId: changesetRowIdSchema.optional(),
   confirmStale: z.boolean().optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.draftIds && (value.scope !== 'section' || value.draftId || value.fieldPath || value.rowId)) {
+    ctx.addIssue({ code: 'custom', path: ['draftIds'], message: 'draftIds 仅用于按组选择草稿' })
+  }
   if (value.scope === 'entry' && value.draftId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['draftId'], message: 'draftId is required when scope is entry' })
   }
@@ -1329,6 +1414,7 @@ export const changesetGroupClinicalOverrideInputSchema = z.object({
 export type ChangesetGroupClinicalOverrideInput = z.infer<typeof changesetGroupClinicalOverrideInputSchema>
 
 export const signClinicalChangesetInputSchema = z.object({
+  confirmReportReview: z.boolean().optional(),
   subjectKind: clinicalChangesetSubjectKindSchema,
   subjectId: z.string().trim().min(1).max(128),
   expectedRev: z.number().int().positive(),
