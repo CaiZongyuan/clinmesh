@@ -2024,9 +2024,7 @@ export function PrevisitContent({
           ) : (
             <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
               {msg.recognized ? (
-                <div className="cm-ai-bubble">
-                  {msg.report && <p>已收到报告，提交后会交给接诊医生查看。</p>}
-                  <details>
+                <details className="cm-ai-bubble">
                   <summary>{msg.badge}</summary>
                   {msg.report ? (
                     <PrevisitReportCard
@@ -2040,8 +2038,7 @@ export function PrevisitContent({
                       }}
                     />
                   ) : <div className="cm-ai-text">{msg.text}</div>}
-                  </details>
-                </div>
+                </details>
               ) : (
                 <div className="cm-ai-bubble" role="status">
                   {msg.badge && <span className="cm-msg-caption">{msg.badge}</span>}

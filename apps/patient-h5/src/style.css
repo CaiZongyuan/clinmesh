@@ -1244,7 +1244,8 @@ main {
 
 .cm-report .cm-report-head,
 .cm-report-line,
-.cm-report footer {
+.cm-report footer,
+.cm-report-views {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1280,6 +1281,10 @@ main {
   font-size: var(--cm-fs-sub);
 }
 
+.cm-report-summary {
+  padding: 10px 14px 12px;
+}
+
 .cm-report button {
   background: transparent;
   border: 0;
@@ -1288,6 +1293,25 @@ main {
   font-size: var(--cm-fs-sub);
   min-height: 38px;
   cursor: pointer;
+}
+
+.cm-report-views {
+  margin: 0 12px 6px;
+  background: var(--cm-canvas);
+  padding: 3px;
+  border-radius: 9px;
+}
+
+.cm-report-views button {
+  flex: 1;
+  border-radius: 7px;
+  color: var(--cm-muted);
+}
+
+.cm-report-views button[aria-pressed="true"] {
+  background: var(--cm-card);
+  color: var(--cm-info);
+  box-shadow: 0 1px 3px var(--cm-border);
 }
 
 .cm-report-list {
@@ -1318,6 +1342,11 @@ main {
   font-weight: 650;
   font-size: 1.15em;
   margin: 2px 0;
+}
+
+.cm-report .cm-report-explanation {
+  margin-top: 6px;
+  font-size: var(--cm-fs-sub);
 }
 
 .cm-report-expand {

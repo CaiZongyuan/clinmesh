@@ -146,7 +146,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(screen.getByText('药盒 2 · AI 摘录待核对')).toBeTruthy()
   })
 
-  it('报告仅显示收件提示和可展开的识别结果，保留核对原图', async () => {
+  it('报告摘录先看小结和重点项，可切换全部、展开明细和核对原图', async () => {
     const onAssist = vi.fn().mockResolvedValue({
       source: 'llm', mode: 'turn', action: 'ask', keepCurrentWidgets: true, assistantMessage: '收到，会整理给医生查看。',
     })
@@ -171,12 +171,17 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     fireEvent.click(await screen.findByText(/AI 摘录待核对/))
-    expect(await screen.findByRole('region', { name: '检验报告识别结果' })).toBeTruthy()
-    expect(screen.getByText('已收到报告，提交后会交给接诊医生查看。')).toBeTruthy()
-    expect(screen.queryByText('低于报告参考下限 115。')).toBeNull()
+    expect(await screen.findByRole('region', { name: '检验报告摘录' })).toBeTruthy()
+    expect(screen.getByText('整理出 4 项，血红蛋白偏低。')).toBeTruthy()
+    expect(screen.getByText('↓ 偏低')).toBeTruthy()
+    expect(screen.getByText('低于报告参考下限 115。')).toBeTruthy()
+    expect(screen.queryByText('白细胞')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '全部 4' }))
     expect(screen.getByText('白细胞')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '展开其余 1 项' }))
     expect(screen.getByText('总胆固醇')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重点项 1' }))
+    expect(screen.queryByText('总胆固醇')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '核对原图' }))
     expect(screen.getByRole('dialog', { name: /合成报告/ })).toBeTruthy()
     expect(onAssist).toHaveBeenCalledOnce()
