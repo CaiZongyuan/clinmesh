@@ -26,7 +26,6 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const calls: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
-    ...(mode === 'manual' && { autoDispatchIntervalMs: 100 }),
     ...((mode === 'model' || mode === 'invalid') && { consultationModel: 'controlled-intake' }),
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
@@ -174,10 +173,10 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
     const issued = await post(path + '/actions/issue', doctor, { expectedVersions, input: { expectedDraftVersion } })
     const request = issueExaminationRequestResponseSchema.parse(await issued.json()).data.request
     await payOutpatientInvestigation(runtime, { caseId: visit.outpatientCaseId, category: 'examination', chargeItemId: request.billing!.chargeItemId })
-    const detail = async () => clockDetailSchema.parse(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId, doctor))
-    await expect.poll(async () => (await detail()).examinationRequests?.requests.find(item => item.id === request.id)?.report?.issuedAt)
-      .toBe(scenario.virtualTime)
-    expect((await detail()).timeAdvances).toEqual([])
+    await runtime.dispatchPending()
+    const detail = clockDetailSchema.parse(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId, doctor))
+    expect(detail.examinationRequests?.requests.find(item => item.id === request.id)?.report?.issuedAt).toBe(scenario.virtualTime)
+    expect(detail.timeAdvances).toEqual([])
     expect(scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin)).virtualTime).toBe(scenario.virtualTime)
     return
   }
