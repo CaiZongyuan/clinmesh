@@ -1024,6 +1024,8 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         enabledModules: getPresetDefaultEnabledModuleIds({ preset }), externalPorts: suite.bindings },
       authBaseUrl: ORIGIN, authSecret: AUTH_SECRET, cursorSecret: CURSOR_SECRET, databasePath,
       dataGovernance: { runtimeDataDir: dir, syncOnBoot: false }, migrationMode: 'verify',
+      // 通用血常规闭环不依赖专病包，避免首次预装为制品考试再迁移一份空库。
+      includeBuiltinDraftDiseasePacks: false,
       passwordHasher: FAST_TEST_PASSWORD_HASHER, skipStartupExamVerification: true, trustedOrigins: browser ? [ORIGIN, browser.origin] : [ORIGIN], ...(root && { patientRoot: root }),
     })
     try {
