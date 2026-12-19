@@ -68,6 +68,10 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(app.origin + '/p/previsit')
     await page.getByRole('button', { name: /诊前助手/ }).click()
+    await expect(page.locator('header select, header [role="progressbar"]')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '换新码' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /先提交/ })).toBeDisabled()
+    await page.getByRole('button', { name: '本人填写' }).click()
     await page.getByRole('button', { name: '耳鸣 / 听力下降' }).click()
     await expect(page.getByText(first, { exact: true })).toBeVisible()
     await expect(page.locator('.cm-stream-cursor')).toBeAttached()
@@ -79,6 +83,7 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
     await expect(page.getByText('起病时间')).toBeVisible()
     await expect(page.locator('.cm-stream-cursor')).toHaveCount(0)
     await expect(composer).toBeEnabled()
+    await expect(page.locator('footer').getByRole('progressbar', { name: '问诊进度' })).toHaveAttribute('aria-valuenow', '40')
   } finally {
     release()
     await app.close()
@@ -141,7 +146,9 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await expect(mobilePage.locator('body')).not.toContainText('周明远')
   await expect(mobilePage.getByText('零档案回显')).toHaveCount(0)
 
-  // 第 0 轮：上传 1 张合成 PNG 药盒照片（发送后仍停留在开场问答）+ 顶栏切换家属 + 轻点主诉选项直发给后端 Agent
+  // 家属在对话中确认填写人，单独上传照片后仍可选择主诉。
+  await mobilePage.getByRole('button', { name: '家属代填' }).click()
+  await expect(mobilePage.getByText('患者今天最主要哪里不舒服？')).toBeVisible()
   await mobilePage.getByRole('button', { name: '拍照或上传附件' }).click()
   const [fileChooser] = await Promise.all([
     mobilePage.waitForEvent('filechooser'),
@@ -160,8 +167,6 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await mobilePage.getByRole('button', { name: '发送' }).click()
   await expect(mobilePage.getByText(/附件仅供接诊医生查看/)).toBeVisible({ timeout: 10_000 })
 
-  await mobilePage.getByRole('button', { name: '本人', exact: true }).click()
-  await expect(mobilePage.getByRole('button', { name: '家属', exact: true })).toBeVisible()
   await mobilePage.getByRole('button', { name: '胸痛 / 胸闷 / 心慌', exact: true }).click()
 
   // 第 1 轮：胸部不适未说明具体部位时展示正面人体模型组件，点选胸骨后 + 左臂并确认发送
@@ -208,6 +213,7 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await mobilePage.getByRole('button', { name: '确认提交给医生' }).click()
 
   await expect(mobilePage.getByRole('heading', { name: '已提交给接诊医生' })).toBeVisible()
+  await expect(mobilePage.getByText('家属代填', { exact: true })).toBeVisible()
   await expect(mobilePage.getByRole('alert')).toHaveCount(0)
   expect(mobileErrors).toEqual([])
 

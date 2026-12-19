@@ -26,7 +26,7 @@ const INITIAL_CARDIO_VIEW: PrevisitIntakeView = {
   },
   status: 'active',
   revision: 0,
-  respondent: null,
+  respondent: 'self',
   content: null,
   summary: '',
   redFlags: [],
@@ -53,6 +53,62 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     mimeType: 'image/png' as const, label: '合成报告.png', uploadedAt: '2026-12-16T01:00:00Z',
   }
 
+  it('填写人由医助在聊天中问一次，先输的症状保留待发送，确认后才允许提前提交', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockResolvedValue({
+      mode: 'turn', source: 'rules', action: 'ask', assistantMessage: '什么时候开始的？', redFlags: [],
+    })
+    const { container } = render(<PrevisitContent view={{ ...INITIAL_CARDIO_VIEW, respondent: null }}
+      busy={false} error="" onSubmit={onSubmit} onAssist={onAssist} />)
+    const header = container.querySelector('header')!
+    expect(header.textContent).not.toMatch(/本人|家属/)
+    expect(header.querySelector('.cm-progress-rail, [role="progressbar"]')).toBeNull()
+    const progress = screen.getByRole('progressbar', { name: '问诊进度' })
+    expect(progress.closest('footer')).toBeTruthy()
+    expect(progress.getAttribute('aria-valuetext')).toBe('确认填写人')
+    expect(screen.getByText(/是患者本人填写，还是家属代填/)).toBeTruthy()
+    expect(screen.queryByRole('group', { name: '常见主诉快捷选项' })).toBeNull()
+    const fileInput = screen.getByLabelText(/选择要上传的外院报告/) as HTMLInputElement
+    expect(fileInput.disabled).toBe(true)
+    const early = screen.getByRole('button', { name: /先提交/ })
+    fireEvent.click(early)
+    expect(onSubmit).not.toHaveBeenCalled()
+    const composer = screen.getByRole('textbox') as HTMLInputElement
+    fireEvent.change(composer, { target: { value: '左耳发闷' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(screen.getByRole('alert').textContent).toContain('填写人')
+    fireEvent.click(screen.getByRole('button', { name: '本人填写' }))
+    expect(screen.getByText('您今天最主要哪里不舒服？')).toBeTruthy()
+    expect(fileInput.disabled).toBe(false)
+    expect(screen.queryByRole('button', { name: '家属代填' })).toBeNull()
+    expect(composer.value).toBe('左耳发闷')
+    expect(onAssist).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('什么时候开始的？')
+    expect(onAssist.mock.calls[0]?.[0]).toMatchObject({
+      respondent: 'self', turnNumber: 1, freeNote: '左耳发闷', transcript: [{ role: 'user', text: '左耳发闷' }],
+    })
+    expect(progress.getAttribute('aria-valuenow')).toBe('40')
+    fireEvent.click(early)
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      respondent: 'self', content: { submittedEarly: true, freeNote: '左耳发闷' },
+    })
+  })
+
+  it('复诊可直接回复家属，填写人不写入病情', () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    render(<PrevisitContent view={{ ...REVISIT_CARDIO_VIEW, respondent: null }}
+      busy={false} error="" onSubmit={onSubmit} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '我是家属。' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(screen.getByRole('group', { name: '复诊近期情况' })).toBeTruthy()
+    expect(screen.getByText('家属代填').closest('.cm-user-bubble')).toBeTruthy()
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: /先提交/ }))
+    expect(onSubmit.mock.calls[0]?.[0].respondent).toBe('family')
+    expect(onSubmit.mock.calls[0]?.[0].content.freeNote).toBeUndefined()
+  })
+
   it('恢复会话时旧附件仍可预览，不随下一条文字再次外发', async () => {
     const recognize = vi.fn()
     const onAssist = vi.fn()
@@ -68,7 +124,9 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
   })
 
   it('报告卡片先看重点，可展开其余结果并核对原图，不自动写入自述', async () => {
-    const onAssist = vi.fn()
+    const onAssist = vi.fn().mockResolvedValue({
+      source: 'llm', mode: 'turn', action: 'ask', keepCurrentWidgets: true, assistantMessage: '收到，会整理给医生查看。',
+    })
     const props = {
       busy: false, error: '', onSubmit: vi.fn(), onAssist,
       onLoadAttachmentPreview: async () => ({ url: 'blob:synthetic', visionAllowed: true }),
@@ -87,8 +145,9 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     }
     const { rerender } = render(<PrevisitContent {...props} view={INITIAL_CARDIO_VIEW} />)
     rerender(<PrevisitContent {...props} view={{ ...INITIAL_CARDIO_VIEW, revision: 1, attachments: [report] }} />)
-    await screen.findByText(/发送即同意/)
+    await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    fireEvent.click(await screen.findByText(/AI 摘录待核对/))
     expect(await screen.findByRole('region', { name: '检验报告解读' })).toBeTruthy()
     expect(screen.getByText('低于报告参考下限 115。')).toBeTruthy()
     expect(screen.queryByText('白细胞')).toBeNull()
@@ -98,19 +157,24 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(screen.getByText('总胆固醇')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '核对原图' }))
     expect(screen.getByRole('dialog', { name: /合成报告/ })).toBeTruthy()
-    expect(onAssist).not.toHaveBeenCalled()
+    expect(onAssist).toHaveBeenCalledOnce()
+    expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toHaveLength(1)
+    expect(onAssist.mock.calls[0]?.[0].transcript).toEqual([])
+    expect(await screen.findByText('收到，会整理给医生查看。')).toBeTruthy()
     expect(props.onSubmit).not.toHaveBeenCalled()
   })
 
   it('预览只查看，图片可单独发送一次，识别摘录出现在对话中', async () => {
     const recognize = vi.fn().mockResolvedValue({ status: 'recognized', text: '报告摘录：左耳听阈 45 dB HL' })
-    const onAssist = vi.fn()
+    const onAssist = vi.fn().mockResolvedValue({
+      source: 'llm', mode: 'turn', action: 'ask', keepCurrentWidgets: true, assistantMessage: '收到，会整理给医生查看。',
+    })
     const { rerender } = render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} />)
     rerender(<PrevisitContent view={{ ...INITIAL_CARDIO_VIEW, revision: 1, attachments: [report] }}
       busy={false} error="" onSubmit={vi.fn()} onAssist={onAssist}
       onLoadAttachmentPreview={async () => ({ url: 'blob:synthetic', visionAllowed: true })}
       onRecognizeAttachment={recognize} />)
-    await screen.findByText(/发送即同意/)
+    await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByText(report.label))
     expect(screen.queryByRole('button', { name: /识别/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }))
@@ -118,14 +182,43 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     const send = screen.getByRole('button', { name: '发送' })
     fireEvent.click(send)
     expect(await screen.findByText(/左耳听阈 45 dB HL/)).toBeTruthy()
-    expect(recognize).toHaveBeenCalledWith({ attachmentId: report.attachmentId, expectedRevision: 1, consent: true }, expect.any(AbortSignal))
+    expect(recognize).toHaveBeenCalledWith({ attachmentId: report.attachmentId, expectedRevision: 1 }, expect.any(AbortSignal))
     expect(screen.getByText(report.label).closest('.cm-user-bubble')).toBeTruthy()
-    expect(onAssist).not.toHaveBeenCalled()
+    expect(onAssist).toHaveBeenCalledOnce()
+    expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toHaveLength(1)
+    expect(onAssist.mock.calls[0]?.[0].transcript).toEqual([])
+    expect(await screen.findByText('收到，会整理给医生查看。')).toBeTruthy()
     expect(send.hasAttribute('disabled')).toBe(true)
     fireEvent.change(screen.getByLabelText('向医助补充病情或提问'), { target: { value: '左耳听不清' } })
     fireEvent.click(send)
-    await waitFor(() => expect(onAssist).toHaveBeenCalledOnce())
+    await waitFor(() => expect(onAssist).toHaveBeenCalledTimes(2))
     expect(recognize).toHaveBeenCalledOnce()
+  })
+
+  it.each(['', '左耳发闷'])('长报告传递末项，保留原问题时只收录图文中的新自述 %s', async capturedNote => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockResolvedValue({
+      mode: 'turn', source: 'llm', action: 'ask', keepCurrentWidgets: true,
+      assistantMessage: '收到，会整理给接诊医生查看。', factPatch: { capturedNote },
+    })
+    const props = {
+      busy: false, error: '', onSubmit, onAssist,
+      onRecognizeAttachment: vi.fn().mockResolvedValue({
+        status: 'recognized', text: '报告摘录：共 24 项，详见报告卡片。',
+        report: { kind: 'exam', summary: '共 24 项', items: [
+          ...Array.from({ length: 23 }, (_, i) => ({ name: '合成项目' + i, value: '123.45', status: 'unknown' })),
+          { name: '左耳听阈', value: '45 dB HL', flag: 'H', status: 'high' },
+        ] },
+      }),
+    }
+    const { rerender } = render(<PrevisitContent {...props} view={INITIAL_CARDIO_VIEW} />)
+    rerender(<PrevisitContent {...props} view={{ ...INITIAL_CARDIO_VIEW, revision: 1, attachments: [report], visionAllowedIds: [report.attachmentId] }} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: capturedNote + '这是什么意思？' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('收到，会整理给接诊医生查看。')
+    expect(onAssist.mock.calls[0]?.[0].imageExcerpts[0]).toContain('左耳听阈 45 dB HL H')
+    fireEvent.click(screen.getByRole('button', { name: /先提交/ }))
+    expect(onSubmit.mock.calls[0]?.[0].content.freeNote ?? '').toBe(capturedNote)
   })
 
   it('文字和图片同时发送，服务已开启时识别，未核对的摘录不会写入患者自述', async () => {
@@ -137,7 +230,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       busy={false} error="" onSubmit={vi.fn()} onAssist={onAssist}
       onLoadAttachmentPreview={async id => ({ url: 'blob:synthetic', visionAllowed: id === report.attachmentId })}
       onRecognizeAttachment={recognize} />)
-    await screen.findByText(/发送即同意/)
+    await screen.findByText(/发送后将由 AI 识别/)
     const input = screen.getByLabelText('向医助补充病情或提问')
     fireEvent.change(input, { target: { value: '这是我的报告' } })
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
@@ -149,7 +242,8 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(screen.getByText(/未开启图片识别/)).toBeTruthy()
     expect(recognize).toHaveBeenCalledOnce()
     expect(onAssist.mock.calls[0]?.[0].freeNote).toBe('这是我的报告')
-    expect(JSON.stringify(onAssist.mock.calls[0])).not.toMatch(/\.png|白细胞/)
+    expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toEqual(['报告摘录：白细胞 6.2'])
+    expect(JSON.stringify(onAssist.mock.calls[0]?.[0].transcript)).not.toMatch(/\.png|白细胞/)
   })
 
   it.each([
@@ -165,7 +259,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       busy={false} error="" onSubmit={vi.fn()}
       onLoadAttachmentPreview={async () => ({ url: 'blob:synthetic', visionAllowed: true })}
       onRecognizeAttachment={recognize} />)
-    await screen.findByText(/发送即同意/)
+    await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     expect(await screen.findByText(expected)).toBeTruthy()
     expect(screen.getByText(report.label).closest('.cm-user-bubble')).toBeTruthy()
@@ -216,7 +310,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       if (input.mode !== 'turn') {
         return { mode: input.mode, source: 'rules', redFlags: [] }
       }
-      if (input.isInterjection) {
+      if (input.latestUserMessage.includes('什么是压榨感')) {
         return {
           mode: 'turn',
           source: 'llm',
@@ -307,7 +401,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         error=""
         onAssist={onAssist}
         onSubmit={onSubmit}
-        view={INITIAL_CARDIO_VIEW}
+        view={{ ...INITIAL_CARDIO_VIEW, respondent: null }}
       />,
     )
 
@@ -325,9 +419,10 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(screen.queryByText('零档案回显')).toBeNull()
     expect(screen.queryByText(/约还需/)).toBeNull()
 
-    // 第 0 轮：顶栏切换为家属 + 直接轻点胸痛选项直发给 Agent
-    fireEvent.click(screen.getByRole('button', { name: '本人' }))
+    // 填写人不占用病情追问轮次。
+    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
     fireEvent.click(screen.getByRole('button', { name: '胸痛 / 胸闷 / 心慌' }))
+    expect(onAssist.mock.calls[0]?.[0]).toMatchObject({ respondent: 'family', turnNumber: 1 })
 
     // 第 1 轮：Agent 下发 body_atlas（含对称左右手与融合腹部九分法）+ timeline_pills
     await waitFor(() => {
@@ -373,6 +468,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '确认提交给医生' })).toBeTruthy()
     })
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100')
     fireEvent.click(screen.getByRole('button', { name: '确认提交给医生' }))
 
     await waitFor(() => {
@@ -1103,7 +1199,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       expect(screen.getByText(/气不够用、呼吸比平时费力/)).toBeTruthy()
     })
     expect(onAssist).toHaveBeenLastCalledWith(expect.objectContaining({
-      isInterjection: true,
       latestUserMessage: '气短是什么意思',
     }), expect.any(Function))
     expect(screen.queryByRole('button', { name: '确认提交给医生' })).toBeNull()
@@ -1175,6 +1270,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
 
     expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '修改后重新提交' }))
+    expect(screen.queryByRole('button', { name: '本人填写' })).toBeNull()
     expect(screen.getByText('持续胸痛 2 小时')).toBeTruthy()
   })
 
@@ -1300,7 +1396,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
 
     expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     expect(screen.getByText('耳科')).toBeTruthy()
-    expect(screen.getByText(/你好，我是中山医院诊前助手。可以直接说说哪里不舒服/)).toBeTruthy()
+    expect(screen.getByText('您今天最主要哪里不舒服？')).toBeTruthy()
     expect(screen.queryByText('心血管内科')).toBeNull()
     expect(screen.queryByText('AI 预问诊')).toBeNull()
     expect(screen.queryByText(/AI 医助/)).toBeNull()
@@ -1319,7 +1415,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     )
     expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     expect(screen.getByText('耳科')).toBeTruthy()
-    expect(screen.getByText(/你好，我是中山医院诊前助手。看您是来复诊的/)).toBeTruthy()
+    expect(screen.getByText('这次复诊，您最近的情况有什么变化？')).toBeTruthy()
     expect(screen.queryByText(/AI 医助/)).toBeNull()
   })
 
@@ -1898,7 +1994,7 @@ describe('附件重新识别', () => {
   }
   const view = { ...INITIAL_CARDIO_VIEW, revision: 2, attachments: [file], visionAllowedIds: [file.attachmentId] }
 
-  it('服务器已确认资格时无需等预览，失败后只重试该张，取消和双击不重复外发', async () => {
+  it('服务器已确认资格时无需等预览，失败后只重试该张，双击不重复外发', async () => {
     const recognize = vi.fn().mockResolvedValueOnce({ status: 'unavailable' })
       .mockResolvedValue({ status: 'recognized', text: '报告摘录：左耳听阈 45 dB HL' })
     const props = {
@@ -1907,12 +2003,10 @@ describe('附件重新识别', () => {
     }
     const { rerender } = render(<PrevisitContent {...props} view={INITIAL_CARDIO_VIEW} />)
     rerender(<PrevisitContent {...props} view={view} />)
-    expect(screen.getByText(/发送即同意/)).toBeTruthy()
+    expect(screen.getByText(/发送后将由 AI 识别/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await screen.findByText(/未能可靠识别/)
     const retry = screen.getByRole('button', { name: '重新识别' })
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
-    fireEvent.click(retry)
     expect(recognize).toHaveBeenCalledOnce()
     rerender(<PrevisitContent {...props} view={{ ...view, revision: 3 }} />)
     fireEvent.click(retry)
@@ -1920,9 +2014,9 @@ describe('附件重新识别', () => {
     expect(await screen.findByText(/左耳听阈 45/)).toBeTruthy()
     expect(screen.queryByText(/未能可靠识别/)).toBeNull()
     expect(recognize).toHaveBeenCalledTimes(2)
-    expect(recognize).toHaveBeenLastCalledWith({ consent: true, attachmentId: file.attachmentId, expectedRevision: 3 }, expect.any(AbortSignal))
+    expect(recognize).toHaveBeenLastCalledWith({ attachmentId: file.attachmentId, expectedRevision: 3 }, expect.any(AbortSignal))
     expect(props.onUploadAttachment).not.toHaveBeenCalled()
-    expect(props.onAssist).not.toHaveBeenCalled()
+    expect(props.onAssist).toHaveBeenCalledOnce()
     expect(screen.getAllByText(file.label)).toHaveLength(1)
     recognize.mockResolvedValueOnce({ status: 'unavailable' })
     fireEvent.click(screen.getByRole('button', { name: '重新识别' }))

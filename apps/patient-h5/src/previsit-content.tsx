@@ -13,8 +13,6 @@ import type { VoiceCloseReason } from '@clinmesh/contracts/voice'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   PREVISIT_MAX_ATTACHMENTS,
-  PREVISIT_TRIAL_PROFILES,
-  previsitTrialProfileIdSchema,
   type PrevisitAgentFinding,
   type PrevisitAllergyStatus,
   type PrevisitAssistInput,
@@ -29,7 +27,6 @@ import {
   type PrevisitRespondent,
   type PrevisitReport,
   type PrevisitTranscriptEntry,
-  type PrevisitTrialProfileId,
   type PrevisitVisualContent,
   type PrevisitWidget,
   type PrevisitWidgetKind,
@@ -69,6 +66,7 @@ import { PrevisitWidgetDeck, type PrevisitWidgetTurnSubmission } from './previsi
 
 const PREVISIT_BRAND_TITLE = '中山医院诊前助手'
 const PREVISIT_DEPARTMENT_BADGE = '耳科'
+const RESPONDENT_LABELS = { self: '本人填写', family: '家属代填' } as const
 const STARTER_COMPLAINT_IDS = ['ear_hearing', 'gen_chest_pain'] as const
 const STARTER_COMPLAINTS: readonly PrevisitOptionCard[] = STARTER_COMPLAINT_IDS
   .map(id => findPrevisitComplaintOption(id))
@@ -83,7 +81,7 @@ export interface PrevisitContentProps {
   readonly onAssist?: (input: PrevisitAssistInput, onPreview: (text: string) => void) => Promise<PrevisitAssistResponse | undefined>
   readonly onRefreshQueue?: () => Promise<void>
   readonly onBackToHome?: (() => void) | undefined
-  readonly onRestartTrial?: ((profile?: PrevisitTrialProfileId) => Promise<void>) | undefined
+  readonly onRestartTrial?: (() => Promise<void>) | undefined
   readonly onUploadAttachment?: (input: {
     readonly file: File
     readonly kind: PrevisitAttachmentKind
@@ -108,6 +106,32 @@ interface StreamMessage {
 }
 
 type AgentPhase = 'opening' | 'active' | 'ready'
+
+function readRespondentReply(text: string): PrevisitRespondent | null {
+  const reply = text.trim().replace(/[。.!！]+$/u, '')
+  if (/^(?:我是)?(?:患者)?本人(?:填写)?$/u.test(reply)) return 'self'
+  if (/^(?:我是)?(?:患者)?家属(?:代填)?$/u.test(reply)) return 'family'
+  return null
+}
+
+function IntakeProgress({ needsRespondent, phase, turnNumber }: {
+  needsRespondent: boolean
+  phase: AgentPhase
+  turnNumber: number
+}) {
+  const progress = needsRespondent ? 0 : phase === 'ready' ? 100 : Math.min(80, 20 + Math.ceil(turnNumber / 2) * 20)
+  const stage = needsRespondent ? '确认填写人' : phase === 'ready' ? '核对摘要'
+    : turnNumber === 0 ? '描述病情' : `第 ${turnNumber} 轮追问`
+  return (
+    <div className="cm-intake-progress" role="progressbar" aria-label="问诊进度" aria-valuenow={progress} aria-valuetext={stage}>
+      <span>问诊进度</span>
+      <span className="cm-progress-segments" aria-hidden="true">
+        {[20, 40, 60, 80, 100].map(step => <span key={step} data-filled={step <= progress} />)}
+      </span>
+      <span>{stage}</span>
+    </div>
+  )
+}
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript?: string
@@ -151,7 +175,7 @@ function resolveSpeechRecognitionConstructor(): SpeechRecognitionConstructor | u
 }
 
 interface VisualDraftState {
-  readonly respondent: PrevisitRespondent
+  readonly respondent: PrevisitRespondent | null
   readonly selectedComplaints: readonly string[]
   readonly freeNote: string
   readonly selectedBodyParts: readonly string[]
@@ -184,7 +208,7 @@ function hydrateDraftFromContent(
   content: PrevisitWireContent | null,
 ): VisualDraftState {
   const base: VisualDraftState = {
-    respondent: respondent ?? 'self',
+    respondent,
     selectedComplaints: [],
     freeNote: '',
     selectedBodyParts: [],
@@ -219,7 +243,7 @@ function hydrateDraftFromContent(
     return { ...base, freeNote: mergedNote }
   }
   return {
-    respondent: respondent ?? 'self',
+    respondent,
     selectedComplaints: [...content.selectedComplaints],
     freeNote: content.freeNote ?? '',
     selectedBodyParts: [...content.selectedBodyParts],
@@ -387,17 +411,18 @@ export function PrevisitContent({
   const streamEndRef = useRef<HTMLDivElement | null>(null)
   const msgSeqRef = useRef(0)
 
+  const needsRespondent = draft.respondent === null
   const subjectPronoun = draft.respondent === 'family' ? '患者' : '您'
   const showReceipt = view.status === 'submitted' && !editing
 
   useEffect(() => {
     if (showReceipt) return
-    if (messages.length === 0 && !agentThinking) return
+    if (messages.length === 0 && !agentThinking && (needsRespondent || view.respondent !== null)) return
     const target = streamEndRef.current
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'end' })
     }
-  }, [messages.length, agentThinking, previewText, activeWidgets, phase, showReceipt])
+  }, [messages.length, agentThinking, previewText, activeWidgets, phase, showReceipt, needsRespondent, view.respondent])
 
   useEffect(() => {
     const cancel = () => {
@@ -492,6 +517,7 @@ export function PrevisitContent({
   }
 
   async function submitVisual(submittedEarly: boolean) {
+    if (draft.respondent === null) return
     const content = buildWireVisualContent(submittedEarly)
     if (!submittedEarly) {
       const hasSignal = (
@@ -530,12 +556,14 @@ export function PrevisitContent({
     let report: PrevisitReport | undefined
     if (visionStatus(file) && onRecognizeAttachment) {
       const result = await onRecognizeAttachment({
-        attachmentId: file.attachmentId, expectedRevision: view.revision, consent: true,
+        attachmentId: file.attachmentId, expectedRevision: view.revision,
       }, signal).catch(() => undefined)
       if (result?.status === 'recognized') {
         recognized = true
         report = result.report
-        text = `${result.text}。请对照原图核对，如有出入可直接告诉我。`
+        text = report
+          ? '报告摘录：' + report.items.map(item => [item.name, item.value, item.flag].filter(Boolean).join(' ')).join('；')
+          : result.text
       } else if (result?.reason === 'no-model') {
         text = '暂未连接可用的视觉模型，图片未发给 AI。附件已保留，可请工作人员检查模型设置。'
       } else if (result?.reason === 'model-not-found') {
@@ -560,7 +588,6 @@ export function PrevisitContent({
 
   async function retryRecognition(file: PrevisitAttachmentRef) {
     if (busy || agentThinking || uploadingAttachment || deletingAttachmentId || visionRequest.current || !visionStatus(file)) return
-    if (!window.confirm('确认这张图片为合成或已脱敏资料，并同意再次发送给 AI 识别？')) return
     const controller = new AbortController()
     visionRequest.current = controller
     setAgentThinking(true)
@@ -574,7 +601,15 @@ export function PrevisitContent({
         return
       }
       setLocalError('')
-      setMessages(history => [...history.filter(entry => entry.sourceAttachment !== file.attachmentId), reply])
+      if (reply.recognized && previous?.text !== reply.text && !needsRespondent) {
+        setRecognizing(false)
+        await dispatchAgentTurn({
+          retryReply: reply, userBubbleText: '', latestMessageForAgent: '', nextDraft: draft,
+          currentAskedKinds: askedWidgetKinds,
+        })
+      } else {
+        setMessages(history => [...history.filter(entry => entry.sourceAttachment !== file.attachmentId), reply])
+      }
     } finally {
       visionRequest.current = null
       setRecognizing(false)
@@ -583,16 +618,15 @@ export function PrevisitContent({
   }
 
   async function dispatchAgentTurn(params: {
+    readonly retryReply?: StreamMessage
     readonly fromComposer?: boolean
     readonly userBubbleText: string
     readonly latestMessageForAgent: string
     readonly nextDraft: VisualDraftState
-    readonly isInterjection: boolean
     readonly currentAskedKinds: readonly PrevisitWidgetKind[]
   }) {
-    const nextTurnNumber = params.isInterjection
-      ? Math.max(1, Math.min(8, turnNumber || 1))
-      : Math.min(8, turnNumber + 1)
+    if (params.nextDraft.respondent === null) return
+    const nextTurnNumber = turnNumber + 1
 
     const files = params.fromComposer ? pending : []
     const userMsg: StreamMessage = {
@@ -601,9 +635,13 @@ export function PrevisitContent({
       text: params.userBubbleText,
       ...(files.length ? { attachments: files } : {}),
     }
-    const nextMessages = [...messages, userMsg]
+    const retry = params.retryReply
+    const imageExcerpts = retry ? [retry.text] : []
+    const nextMessages = retry
+      ? [...messages.filter(entry => entry.sourceAttachment !== retry.sourceAttachment), retry]
+      : [...messages, userMsg]
     setMessages([...nextMessages])
-    const shouldHideDeck = !params.isInterjection && params.latestMessageForAgent.length > 0
+    const shouldHideDeck = params.latestMessageForAgent.length > 0
     setLocalError('')
     setAgentThinking(true)
     if (shouldHideDeck) setHidingDeckForTurn(true)
@@ -616,21 +654,23 @@ export function PrevisitContent({
           if (controller.signal.aborted) return
           const reply = await attachmentReply(file, index, files.length, controller.signal)
           if (controller.signal.aborted) return
+          if (reply.recognized) imageExcerpts.push(reply.text)
           nextMessages.push(reply)
           setMessages([...nextMessages])
         }
       } finally {
         visionRequest.current = null
         setRecognizing(false)
-        if (controller.signal.aborted || !params.latestMessageForAgent) {
+        if (controller.signal.aborted || (!params.latestMessageForAgent && !imageExcerpts.length)) {
           setAgentThinking(false)
           setHidingDeckForTurn(false)
         }
       }
-      if (!params.latestMessageForAgent) return
+      if (!params.latestMessageForAgent && !imageExcerpts.length) return
     }
     // Keep the deck mounted while waiting. Its local selections are the editable retry state.
-    if (!params.isInterjection) setPhase('active')
+    const imageOnly = !params.latestMessageForAgent && imageExcerpts.length > 0
+    if (!imageOnly) setPhase('active')
 
     const transcript: PrevisitTranscriptEntry[] = nextMessages
       // Recognition replies are unconfirmed and must not be extracted as patient facts.
@@ -663,14 +703,21 @@ export function PrevisitContent({
           chronicStatus: params.nextDraft.chronicStatus,
           ...(params.nextDraft.preVisitMedication ? { preVisitMedication: params.nextDraft.preVisitMedication } : {}),
           latestUserMessage: params.latestMessageForAgent.slice(0, 390),
-          ...(params.isInterjection ? { isInterjection: true } : {}),
+          ...(imageExcerpts.length ? { imageExcerpts } : {}),
         }, text => {
           previewed = text.length > 0
           setPreviewText(text)
         })).catch(() => undefined)
 
       if (response === undefined) {
-        if (params.isInterjection) {
+        if (imageOnly) {
+          setMessages(history => [...history, {
+            id: `m-${++msgSeqRef.current}`, role: 'ai', text: '资料已收到，接诊医生可查看原图。',
+          }])
+          return
+        }
+        if (params.fromComposer && /[？?]|什么叫|什么是|有哪些|是什么|什么意思|怎么选|怎么填/u.test(params.latestMessageForAgent)) {
+          setPhase(phase)
           const fallback = explainPrevisitUserQuestion(params.latestMessageForAgent, subjectPronoun)
           setMessages(prev => [
             ...prev,
@@ -704,23 +751,22 @@ export function PrevisitContent({
         return
       }
 
-      if (!params.isInterjection) setTurnNumber(nextTurnNumber)
-      // Normal turns already recorded the patient's words or widget selections. The model
-      // can repeat the entire history. Only an interjection can contain an otherwise unsaved note.
-      const note = params.isInterjection ? response.factPatch?.capturedNote?.trim() : undefined
-      const duration = response.factPatch?.inferredDuration?.trim()
-      const appendNote = Boolean(note && !params.nextDraft.freeNote.includes(note))
-      const recordedNote = appendNote || Boolean(params.fromComposer && response.factPatch?.capturedNote && params.nextDraft.freeNote !== draft.freeNote)
-      if (appendNote || (duration && !params.nextDraft.duration)) {
-        setDraft(prev => ({
-          ...prev,
-          freeNote: appendNote ? [prev.freeNote.trim(), note].filter(Boolean).join('；') : prev.freeNote,
-          duration: prev.duration || duration || '',
-        }))
-      }
+      if (!response.keepCurrentWidgets) setTurnNumber(nextTurnNumber)
+      // A clarification keeps the current question and records only a new patient fact.
+      const keepQuestion = response.keepCurrentWidgets && params.fromComposer
+      const base = keepQuestion ? draft : params.nextDraft
+      const note = keepQuestion ? response.factPatch?.capturedNote?.trim() : undefined
+      const appendNote = Boolean(note && !base.freeNote.includes(note))
+      const recordedNote = appendNote || Boolean(params.fromComposer && response.factPatch?.capturedNote && base.freeNote !== draft.freeNote)
+      const duration = imageExcerpts.length ? '' : response.factPatch?.inferredDuration?.trim()
+      setDraft({
+        ...base,
+        freeNote: appendNote ? [base.freeNote.trim(), note].filter(Boolean).join('；') : base.freeNote,
+        duration: base.duration || duration || '',
+      })
 
       const badgeText = response.clinicalFocus
-        ?? (response.source === 'llm' && !params.isInterjection ? '动态追问' : undefined)
+        ?? (response.source === 'llm' && !response.keepCurrentWidgets && response.action === 'ask' ? '动态追问' : undefined)
 
       setMessages(prev => [
         ...prev,
@@ -740,7 +786,8 @@ export function PrevisitContent({
         return
       }
 
-      if (response.keepCurrentWidgets === true && params.isInterjection) {
+      if (response.keepCurrentWidgets) {
+        setPhase(phase)
         return
       }
 
@@ -762,6 +809,17 @@ export function PrevisitContent({
     }
   }
 
+  function answerRespondent(respondent: PrevisitRespondent) {
+    if (!needsRespondent || busy || agentThinking || voiceStatus !== 'idle') return
+    setDraft(prev => ({ ...prev, respondent }))
+    setLocalError('')
+    setVoiceNotice('')
+    if (readRespondentReply(chatInput)) {
+      setChatInput('')
+      setLastSpokenUndo(null)
+    }
+  }
+
   function handleQuickStarterComplaint(option: PrevisitOptionCard) {
     if (busy || agentThinking) return
     setLocalError('')
@@ -770,15 +828,13 @@ export function PrevisitContent({
       selectedComplaints: [option.id],
     }
     setDraft(nextDraft)
-    const roleLabel = nextDraft.respondent === 'family' ? '家属代填' : '本人填写'
     const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
       ? `${option.title}，${nextDraft.freeNote.trim()}`
       : option.title
     void dispatchAgentTurn({
-      userBubbleText: `${roleLabel} · ${option.title}`,
+      userBubbleText: option.title,
       latestMessageForAgent,
       nextDraft,
-      isInterjection: false,
       currentAskedKinds: askedWidgetKinds,
     })
   }
@@ -791,15 +847,13 @@ export function PrevisitContent({
       revisitChange: item,
     }
     setDraft(nextDraft)
-    const roleLabel = nextDraft.respondent === 'family' ? '家属代填' : '本人填写'
     const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
       ? `${item}，${nextDraft.freeNote.trim()}`
       : item
     void dispatchAgentTurn({
-      userBubbleText: `${roleLabel} · ${item}`,
+      userBubbleText: item,
       latestMessageForAgent,
       nextDraft,
-      isInterjection: false,
       currentAskedKinds: askedWidgetKinds,
     })
   }
@@ -843,7 +897,6 @@ export function PrevisitContent({
       userBubbleText: submission.summaryText,
       latestMessageForAgent: submission.summaryText,
       nextDraft,
-      isInterjection: false,
       currentAskedKinds: askedWidgetKinds,
     })
   }
@@ -853,7 +906,13 @@ export function PrevisitContent({
   function handleSendComposer() {
     const trimmed = chatInput.trim()
     if (!canSend || visionRequest.current) return
-    if (trimmed && phase !== 'ready' && trimmed.length > available) {
+    if (needsRespondent) {
+      const reply = readRespondentReply(trimmed)
+      if (reply) answerRespondent(reply)
+      else setLocalError('请先点选填写人，输入的内容会保留。')
+      return
+    }
+    if (trimmed && trimmed.length > available) {
       setLocalError('自述已接近 1000 字，请精简补充内容，或先提交给医生。')
       return
     }
@@ -865,71 +924,21 @@ export function PrevisitContent({
     if (!trimmed) {
       void dispatchAgentTurn({
         fromComposer: true, userBubbleText: '', latestMessageForAgent: '', nextDraft: draft,
-        isInterjection: false, currentAskedKinds: askedWidgetKinds,
-      })
-      return
-    }
-
-    const isClarifyingQuestion = /(?:[？?]|什么叫|什么是|啥叫|啥是|有哪些|是什么|什么意思|啥意思|指什么|指啥|算不算|怎么选|怎么填|哪几个)/u.test(trimmed)
-
-    if (phase === 'opening') {
-      // If the patient asks a terminology question on the opening screen (e.g. "气短是什么意思")
-      // without selecting complaints yet, answer it directly without polluting freeNote or closing starter chips.
-      if (isClarifyingQuestion && trimmed.length <= 24 && draft.selectedComplaints.length === 0 && draft.revisitChange.length === 0) {
-        void dispatchAgentTurn({
-          fromComposer: true,
-          userBubbleText: trimmed,
-          latestMessageForAgent: trimmed,
-          nextDraft: draft,
-          isInterjection: true,
-          currentAskedKinds: askedWidgetKinds,
-        })
-        return
-      }
-      const nextNote = draft.freeNote.trim().length > 0
-        ? `${draft.freeNote.trim()}；${trimmed}`
-        : trimmed
-      const nextDraft: VisualDraftState = { ...draft, freeNote: nextNote }
-      setDraft(nextDraft)
-      const complaintLabels = resolvePrevisitComplaintLabels(nextDraft.selectedComplaints, blueprint)
-      const roleLabel = nextDraft.respondent === 'family' ? '家属代填' : '本人填写'
-      const combinedUserText = complaintLabels.length > 0
-        ? `${roleLabel} · ${complaintLabels.join('、')}；${trimmed}`
-        : `${roleLabel} · ${trimmed}`
-      void dispatchAgentTurn({
-        fromComposer: true,
-        userBubbleText: combinedUserText,
-        latestMessageForAgent: complaintLabels.length > 0
-          ? `${complaintLabels.join('、')}，${trimmed}`
-          : trimmed,
-        nextDraft,
-        isInterjection: false,
         currentAskedKinds: askedWidgetKinds,
       })
       return
     }
 
-    // Only treat actual clarifying questions (or post-completion edits) as mid-turn interjections
-    // that keep the current card pinned; natural conversational replies ("我也没有这些问题")
-    // advance the AI conversation normally instead of trapping the user on an old card.
-    const isInterjection = phase === 'ready' || isClarifyingQuestion
-    const nextDraft: VisualDraftState = !isInterjection
-      ? {
-          ...draft,
-          freeNote: draft.freeNote.trim().length > 0
-            ? `${draft.freeNote.trim()}；${trimmed}`
-            : trimmed,
-        }
-      : draft
-    if (!isInterjection) {
-      setDraft(nextDraft)
+    const nextDraft = {
+      ...draft,
+      freeNote: [draft.freeNote.trim(), trimmed].filter(Boolean).join('；'),
     }
+    const complaints = phase === 'opening' ? resolvePrevisitComplaintLabels(draft.selectedComplaints, blueprint) : []
     void dispatchAgentTurn({
       fromComposer: true,
-      userBubbleText: trimmed,
-      latestMessageForAgent: trimmed,
+      userBubbleText: [...complaints, trimmed].join('；'),
+      latestMessageForAgent: [...complaints, trimmed].join('，'),
       nextDraft,
-      isInterjection,
       currentAskedKinds: askedWidgetKinds,
     })
   }
@@ -1454,16 +1463,6 @@ export function PrevisitContent({
     onCancelHold: handleVoiceHoldCancel,
   })
 
-  const progressPct: 20 | 40 | 60 | 80 | 100 = showReceipt || phase === 'ready'
-    ? 100
-    : turnNumber === 0
-      ? 20
-      : turnNumber <= 2
-        ? 40
-        : turnNumber <= 4
-          ? 60
-          : 80
-
   const queue = view.queue
   const queueStageLabel = queue === undefined
     ? ''
@@ -1501,9 +1500,6 @@ export function PrevisitContent({
 
   const phoneHeader = (
     <header className="cm-phone-head">
-      <div className="cm-progress-rail" aria-hidden="true">
-        <div className="cm-progress-rail-fill" data-progress={progressPct} />
-      </div>
       <div className="cm-head-bar">
         <div className="cm-brand-strip">
           {onBackToHome !== undefined ? (
@@ -1528,25 +1524,13 @@ export function PrevisitContent({
           </span>
         </div>
         <div className="cm-head-tools">
-          {!showReceipt && (
-            <button
-              type="button"
-              className={`cm-role-toggle${draft.respondent === 'family' ? ' is-family' : ''}`}
-              aria-pressed={draft.respondent === 'family'}
-              title="点击切换本人填写或家属代填"
-              disabled={busy || agentThinking}
-              onClick={() => setDraft(prev => ({ ...prev, respondent: prev.respondent === 'self' ? 'family' : 'self' }))}
-            >
-              {draft.respondent === 'family' ? '家属' : '本人'}
-            </button>
-          )}
           <button
             type="button"
             className={`cm-scale-toggle${largeFont ? ' is-active' : ''}`}
             aria-pressed={largeFont}
             onClick={() => setLargeFont(prev => !prev)}
           >
-            {largeFont ? '大字 125%' : '大字'}
+            大字{largeFont && <span className="cm-scale-percent"> 125%</span>}
           </button>
           {!showReceipt && (
             <button
@@ -1554,7 +1538,7 @@ export function PrevisitContent({
               className="cm-head-early-btn"
               aria-label="先提交，进诊室当面说"
               title="先提交，进诊室当面说"
-              disabled={busy}
+              disabled={busy || needsRespondent}
               onClick={() => { void submitVisual(true) }}
             >
               先提交
@@ -1562,38 +1546,6 @@ export function PrevisitContent({
           )}
         </div>
       </div>
-      {view.trial !== undefined && onRestartTrial !== undefined && (
-        <div className="cm-trial-bar" role="region" aria-label="试诊快捷控制栏">
-          <span className="cm-trial-pill">
-            试诊 {view.trial.slotNumber}/{view.trial.maxSlots}
-          </span>
-          <select
-            className="cm-trial-select"
-            aria-label="切换试诊科室"
-            disabled={busy || agentThinking}
-            value={view.trial.profile}
-            onChange={(event) => {
-              const parsed = previsitTrialProfileIdSchema.safeParse(event.target.value)
-              if (parsed.success) void onRestartTrial(parsed.data)
-            }}
-          >
-            {PREVISIT_TRIAL_PROFILES.map(item => (
-              <option key={item.profile} value={item.profile}>
-                {item.nameZh}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="cm-trial-refresh-btn"
-            disabled={busy || agentThinking}
-            onClick={() => { void onRestartTrial(view.trial?.profile) }}
-          >
-            <RefreshIcon />
-            <span>换新码</span>
-          </button>
-        </div>
-      )}
     </header>
   )
 
@@ -1863,7 +1815,7 @@ export function PrevisitContent({
           <div className="cm-receipt-card">
             <div className="cm-receipt-row">
               <strong>填写人：</strong>
-              <span>{view.respondent === 'family' ? '家属代填' : '本人填写'}</span>
+              <span>{view.respondent === null ? '未确认' : RESPONDENT_LABELS[view.respondent]}</span>
             </div>
             {view.summary && (
               <p className="cm-receipt-summary">{view.summary}</p>
@@ -1888,7 +1840,7 @@ export function PrevisitContent({
                 type="button"
                 className="cm-btn cm-btn-primary"
                 disabled={busy}
-                onClick={() => { void onRestartTrial(view.trial?.profile) }}
+                onClick={() => { void onRestartTrial() }}
               >
                 再试一轮
               </button>
@@ -1939,29 +1891,62 @@ export function PrevisitContent({
         {/* Live Hospital Queue Ticket Card */}
         {queueCardNode}
 
-        {/* Opening AI Greeting */}
-        <div className="cm-msg-row cm-msg-ai">
-          <div className="cm-ai-avatar" aria-hidden="true">
-            <SparklesIcon />
-          </div>
-          <div className="cm-ai-bubble">
-            {isRevisit && <span className="cm-ai-tag">复诊极速</span>}
-            <div className="cm-ai-text">
-              {isRevisit ? (
-                <>你好，我是{PREVISIT_BRAND_TITLE}。看{subjectPronoun}是来复诊的，候诊时我陪{subjectPronoun}简单核对近期服药、本次复诊重点和近况变化，提前整理给医生。下方可直接点选，也可以直接打字、按住语音说，或拍张正在吃的药盒省去手打。</>
-              ) : (
-                <>
-                  你好，我是{PREVISIT_BRAND_TITLE}。可以直接说说哪里不舒服，也可以发送外院报告或药盒照片。候诊时我会陪{subjectPronoun}用几句大白话理清症状规律、伴随表现和用药过敏史，帮医生接诊更快抓重点；下方常见说法可直接点击，也能打字、按住语音或随时问不懂的名词。
-                  <br />
-                  <strong>{subjectPronoun}今天最主要哪里不舒服？</strong>
-                </>
-              )}
+        {/* The opening exchange sets respondent only. It is never a clinical answer. */}
+        {view.respondent === null && (
+          <div className="cm-msg-row cm-msg-ai">
+            <div className="cm-ai-avatar" aria-hidden="true"><SparklesIcon /></div>
+            <div className="cm-ai-bubble">
+              <div className="cm-ai-text">
+                你好，我是{PREVISIT_BRAND_TITLE}。<br />
+                <strong>请问这次是患者本人填写，还是家属代填？</strong>
+              </div>
             </div>
           </div>
-        </div>
+        )}
+        {draft.respondent === null ? (
+          <div className="cm-quick-replies-slot cm-turn-enter" role="group" aria-label="确认填写人">
+            <div className="cm-quick-replies cm-respondent-replies">
+              {(['self', 'family'] as const).map(role => (
+                <button
+                  key={role}
+                  type="button"
+                  className="cm-quick-reply-btn"
+                  disabled={busy || agentThinking || voiceActive}
+                  onClick={() => answerRespondent(role)}
+                >
+                  {RESPONDENT_LABELS[role]}
+                </button>
+              ))}
+            </div>
+            {displayedError && <p className="cm-alert-error" role="alert">{displayedError}</p>}
+          </div>
+        ) : (
+          <>
+            {view.respondent === null && (
+              <div className="cm-msg-row cm-msg-user cm-turn-enter">
+                <div className="cm-user-bubble">{RESPONDENT_LABELS[draft.respondent]}</div>
+              </div>
+            )}
+            <div className="cm-msg-row cm-msg-ai cm-turn-enter">
+              <div className="cm-ai-avatar" aria-hidden="true"><SparklesIcon /></div>
+              <div className="cm-ai-bubble">
+                {isRevisit && <span className="cm-ai-tag">复诊极速</span>}
+                <div className="cm-ai-text">
+                  {isRevisit ? (
+                    <strong>这次复诊，{subjectPronoun}最近的情况有什么变化？</strong>
+                  ) : (
+                    <strong>{subjectPronoun}今天最主要哪里不舒服？</strong>
+                  )}
+                  <br />
+                  可以点选、打字或用语音回答，也可以发报告或药盒照片。
+                </div>
+              </div>
+            </div>
+          </>
+        )}
 
         {/* Turn 0 Ultra-Compact Tap-to-Send Quick Replies Directly Below Opening Bubble */}
-        {phase === 'opening' && (
+        {!needsRespondent && phase === 'opening' && (
           <div className="cm-quick-replies-slot cm-turn-enter" role="group" aria-label={isRevisit ? '复诊近期情况' : '常见主诉快捷选项'}>
             {isRevisit ? (
               <div className="cm-quick-replies">
@@ -2027,17 +2012,22 @@ export function PrevisitContent({
               <div className="cm-ai-avatar" aria-hidden="true">
                 <SparklesIcon />
               </div>
-              {msg.report ? (
-                <PrevisitReportCard
-                  report={msg.report}
-                  onPreview={() => {
-                    const source = view.attachments.find(item => item.attachmentId === msg.sourceAttachment)
-                    if (source) {
-                      reloadPreview(source.attachmentId)
-                      setPreviewModalRef(source)
-                    }
-                  }}
-                />
+              {msg.recognized ? (
+                <details className="cm-ai-bubble">
+                  <summary>{msg.badge}</summary>
+                  {msg.report ? (
+                    <PrevisitReportCard
+                      report={msg.report}
+                      onPreview={() => {
+                        const source = view.attachments.find(item => item.attachmentId === msg.sourceAttachment)
+                        if (source) {
+                          reloadPreview(source.attachmentId)
+                          setPreviewModalRef(source)
+                        }
+                      }}
+                    />
+                  ) : <div className="cm-ai-text">{msg.text}</div>}
+                </details>
               ) : (
                 <div className="cm-ai-bubble" role="status">
                   {msg.badge && <span className="cm-ai-tag">{msg.badge}</span>}
@@ -2161,6 +2151,8 @@ export function PrevisitContent({
           accept="image/jpeg,image/png,image/webp,application/pdf"
           className="cm-sr-file"
           aria-label="选择要上传的外院报告、化验单或药盒文件"
+          disabled={needsRespondent}
+          tabIndex={-1}
           onChange={(event) => { void handleFileSelected(event) }}
         />
 
@@ -2199,7 +2191,7 @@ export function PrevisitContent({
           <div className="cm-attach-tray">
             {renderAttachmentChips(true, pending, true)}
             {!checking && allowed.length > 0 && (
-              <p className="cm-vision-notice">发送即同意将 {allowed.length} 张标有「AI 识别」的图片交给视觉模型，并确认图片为合成或已脱敏资料。</p>
+              <p className="cm-vision-notice">发送后将由 AI 识别 {allowed.length} 张图片，摘录用于本轮问诊。</p>
             )}
           </div>
         )}
@@ -2317,6 +2309,7 @@ export function PrevisitContent({
           )
         })()}
 
+        <IntakeProgress needsRespondent={needsRespondent} phase={phase} turnNumber={turnNumber} />
         <div className="cm-composer-inner">
           {voiceAvailable && (
             voiceInputMode ? (
@@ -2444,9 +2437,9 @@ export function PrevisitContent({
               type="text"
               maxLength={300}
               className="cm-composer-input"
-              aria-label="向医助补充病情或提问"
+              aria-label={needsRespondent ? '回复填写人' : '向医助补充病情或提问'}
               disabled={busy || agentThinking}
-              placeholder={uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
+              placeholder={needsRespondent ? '回复“本人”或“家属”' : uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
               value={chatInput}
               onChange={(event) => {
                 setChatInput(event.currentTarget.value)
@@ -2478,7 +2471,7 @@ export function PrevisitContent({
               {voiceCaptureStyle === 'click' ? '按住' : '点按'}
             </button>
           )}
-          {onUploadAttachment && (
+          {!needsRespondent && onUploadAttachment && (
             <button
               type="button"
               className={`cm-composer-tool${attachSheetOpen ? ' is-active' : ''}`}

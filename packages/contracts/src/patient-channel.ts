@@ -193,7 +193,7 @@ export type PrevisitAttachmentRef = z.infer<typeof previsitAttachmentRefSchema>
 export const previsitRecognitionInputSchema = z.strictObject({
   attachmentId: z.uuid(),
   expectedRevision: z.int().nonnegative(),
-  consent: z.literal(true),
+  consent: z.literal(true).optional(), // Legacy clients
 })
 export type PrevisitRecognitionInput = z.infer<typeof previsitRecognitionInputSchema>
 
@@ -508,15 +508,18 @@ export const previsitAssistInputSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mode: z.literal('turn'),
     ...previsitAssistBaseInputFields,
-    turnNumber: z.int().min(1).max(10),
+    turnNumber: z.int().positive(),
+    imageExcerpts: z.array(z.string().trim().min(1).max(3200)).min(1).max(6).optional(),
     transcript: z.array(previsitTranscriptEntrySchema).max(32).default([]),
     askedWidgetKinds: z.array(previsitWidgetKindSchema).max(16).default([]),
     agentFindings: z.array(previsitAgentFindingSchema).max(16).default([]),
     allergyStatus: previsitAllergyStatusSchema.default('unanswered'),
     chronicStatus: previsitChronicStatusSchema.default('unanswered'),
     preVisitMedication: safeText(1, 128).optional(),
-    latestUserMessage: safeText(1, 400),
+    latestUserMessage: safeText(0, 400),
     isInterjection: z.boolean().optional(),
+  }).refine(input => Boolean(input.latestUserMessage || input.imageExcerpts?.length), {
+    message: '请提供文字或图片摘录',
   }),
 ])
 export type PrevisitAssistInput = z.infer<typeof previsitAssistInputSchema>

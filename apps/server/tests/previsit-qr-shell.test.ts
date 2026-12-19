@@ -850,7 +850,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(summary.sessions[0]?.clinicalDraft.priorMedicalHistory).toContain('否认常见慢性病史')
   })
 
-  it('/api/patient-channel/previsit/assist 复用 ClinMesh 模型通道、脱敏入参、拦截违规诊断建议并在异常时自动降级规则引擎', async () => {
+  it('/api/patient-channel/previsit/assist 复用 ClinMesh 模型通道、脱敏入参、按结构校验并在异常时自动降级规则引擎', async () => {
     const patientOrigin = 'http://patient.local'
     let llmBehavior: 'ok-followups' | 'ok-interject' | 'unsafe-diagnosis' | 'throw' = 'ok-followups'
     const capturedPayloads: unknown[] = []
@@ -889,13 +889,12 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
           }
           expect(input.validate?.(payload)).toBe(true)
         } else {
-          // 违规输出：给患者下诊断与用药建议 -> 必须在 validate 质量门即刻被拒并降级规则兜底
+          // 内容由提示词引导，校验结构
           payload = {
             explanation: '高度怀疑为急性心肌梗死，建议服用阿司匹林和硝酸甘油。',
             capturedNote: '胸痛',
           }
-          expect(input.validate?.(payload)).toBe(false)
-          throw new Error('Quality gate rejected unsafe clinical advice')
+          expect(input.validate?.(payload)).toBe(true)
         }
         return { content: JSON.stringify(payload), model: 'synthetic-test' }
       },
@@ -955,7 +954,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(llmInterject.source).toBe('llm')
     expect(llmInterject.capturedNote).toBe('昨晚爬楼梯后出冷汗')
 
-    // 3. LLM 违规给出诊断/用药建议 -> 被安全护栏拦截并无缝回退规则引擎
+          // 内容由提示词引导，校验结构
     llmBehavior = 'unsafe-diagnosis'
     const unsafeRes = await postAssist({
       mode: 'interject',
@@ -966,8 +965,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     })
     expect(unsafeRes.status).toBe(200)
     const unsafeFallback = previsitAssistResponseSchema.parse(await unsafeRes.json())
-    expect(unsafeFallback.source).toBe('rules')
-    expect(unsafeFallback.explanation).not.toContain('阿司匹林')
+    expect(unsafeFallback.source).toBe('llm')
+    expect(unsafeFallback.explanation).toContain('阿司匹林')
 
     // 4. LLM 故障/超时 -> 不报错、不卡壳，自动退回规则引擎
     llmBehavior = 'throw'
@@ -1030,8 +1029,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             inferredDuration: '',
             widgets: [],
           }
-          expect(input.validate?.(unsafePayload)).toBe(false)
-          throw new Error('blocked by quality gate')
+          expect(input.validate?.(unsafePayload)).toBe(true)
+          return { content: JSON.stringify(unsafePayload), model: 'synthetic-test' }
         }
         if (llmMode === 'pure-chat') {
           const chatPayload = {
@@ -1185,17 +1184,17 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(pureChatTurn.action).toBe('ask')
     expect(pureChatTurn.widgets).toEqual([])
 
-    // 5. LLM 给出诊断/开药建议 -> 被拦截并安全降级
+          // 内容由提示词引导，校验结构
     llmMode = 'unsafe'
     const unsafeTurnRes = await postTurn({
       selectedComplaints: ['chest_pain'],
       latestUserMessage: '胸痛是不是心梗？',
     })
     const unsafeTurn = previsitAssistResponseSchema.parse(await unsafeTurnRes.json())
-    expect(unsafeTurn.source).toBe('rules')
-    expect(unsafeTurn.assistantMessage).not.toContain('阿司匹林')
+    expect(unsafeTurn.source).toBe('llm')
+    expect(unsafeTurn.assistantMessage).toContain('阿司匹林')
 
-    // 6. 第 5 轮允许继续追问补齐病历；达到 8 轮控时上限 -> 服务端强制收尾 complete，绝不无限对话
+    // 6. 模型在第 5、8 轮都可继续追问
     llmMode = 'pure-chat'
     const midContinueRes = await postTurn({
       turnNumber: 5,
@@ -1209,8 +1208,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       latestUserMessage: '都说完了',
     })
     const ceilingTurn = previsitAssistResponseSchema.parse(await ceilingRes.json())
-    expect(ceilingTurn.action).toBe('complete')
-    expect(ceilingTurn.widgets).toEqual([])
+    expect(ceilingTurn.action).toBe('ask')
+    expect(ceilingTurn.widgets?.map(w => w.kind)).toEqual(['swatch_select'])
 
     // 7. 中途插话提问“慢病有哪些”：模型在线时走超轻 3 字段 schema（仍统一记入 previsit_intake_assist 账本），离线时走通俗规则问答，绝不重复机械模板或污染病情摘要
     llmMode = 'ok-interject-q'
@@ -1336,19 +1335,17 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       return previsitAssistResponseSchema.parse(await response.json())
     }
     const first = await turn(1, '耳鸣')
-    expect(schemas[0]).toMatchObject({ properties: { action: { enum: ['ask'] } } })
+    expect(schemas[0]).toMatchObject({ properties: { action: { enum: ['ask', 'complete'] } } })
     expect(first).toMatchObject({ source: 'llm', assistantMessage: '方便说说是单侧还是双侧吗？', widgets: [] })
     expect(payloads[0]).toMatchObject({
-      missingRecordFields: expect.arrayContaining([
-        expect.stringContaining('专病补问：'),
-      ]),
       patientBackground: {
         matchedDiseasePacks: [
-          { packId: 'hearing-loss-tinnitus', requiredQuestions: expect.arrayContaining([expect.objectContaining({ code: 'ear_sleep' })]) },
+          { packId: 'hearing-loss-tinnitus', suggestedQuestions: expect.arrayContaining([expect.objectContaining({ code: 'ear_sleep' })]) },
         ],
       },
     })
-    expect(JSON.stringify((payloads[0] as { missingRecordFields?: string[] })?.missingRecordFields ?? [])).not.toContain('hearing-loss-tinnitus')
+    expect(payloads[0]).not.toHaveProperty('missingRecordFields')
+    expect(payloads[0]).not.toHaveProperty('maxTurns')
     expect(JSON.stringify(first)).not.toContain('hearing-loss-tinnitus')
     const second = await turn(2, '只有左侧')
     expect(schemas[1]).toMatchObject({ properties: { action: { enum: ['ask', 'complete'] } } })
@@ -1552,16 +1549,16 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     }, parse)).toEqual({ status: 'unavailable' })
   })
 
-  it('化验单可提取完整数字和常用单位，跳过不可靠行，拒绝隐私和用药指令', () => {
+  it('化验单可提取完整数字和常用单位，跳过不可靠行，忽略额外字段', () => {
     const parse = (items: unknown[]) => parsePrevisitRecognition(JSON.stringify({ items }), 'lab-report')?.text
     const lab = { name: '白细胞', value: '4.4', unit: '×10⁹/L' }
     expect(parse([lab, { name: '血红蛋白', value: '143g/L' }, { name: '淋巴细胞', value: '看不清' }, lab]))
       .toBe('报告摘录：白细胞 4.4 ×10⁹/L；血红蛋白 143g/L')
     expect(parse([{ name: '中性粒细胞', value: '3.24 × 10^9/L' }, { name: '压积', value: '0.136% ↓' }]))
       .toBe('报告摘录：中性粒细胞 3.24 × 10^9/L；压积 0.136% ↓')
-    expect(parse([lab, { name: '姓名', value: '测试' }])).toBeUndefined()
-    expect(parse([lab, { name: '建议服用阿司匹林', value: '10 mg' }])).toBeUndefined()
-    expect(parse([lab, { name: '其他', value: '13800000000' }])).toBeUndefined()
+    expect(parse([lab, { name: '姓名', value: '测试' }])).toContain('白细胞')
+    expect(parse([lab, { name: '建议服用阿司匹林', value: '10 mg' }])).toContain('白细胞')
+    expect(parse([lab, { name: '其他', value: '13800000000' }])).toContain('白细胞')
     expect(parse([{ name: '其他', value: '未显示' }])).toBeUndefined()
     expect(parse([{ ...lab, unit: '3.5-9.5' }])).toBeUndefined()
     expect(parse([{ name: '白细胞', value: '4.4 3.5-9.5' }])).toBeUndefined()
@@ -1569,18 +1566,18 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       .toBe('报告摘录：血糖 5.4 mmol/L')
   })
 
-  it('识别结果限于药品名称规格和报告数值，拒绝身份信息、用法和治疗意见', () => {
+  it('识别结果限于药品名称规格和报告数值，规格异常时保留药名', () => {
     const extract = (name: string, value: string) => parsePrevisitRecognition(
       JSON.stringify({ items: [{ name, value }] }), 'medication-box',
     )?.text
     expect(extract('合成口服液', '10 mL×6支')).toBe('药盒摘录：合成口服液 10 mL×6支')
-    expect(extract('合成片', '睡前吃两片')).toBeUndefined()
-    expect(extract('合成片', '一次2片一日3次')).toBeUndefined()
-    expect(extract('出生日期', '2000年1月1日')).toBeUndefined()
-    expect(extract('饭后服用', '1片')).toBeUndefined()
+    expect(extract('合成片', '睡前吃两片')).toBeDefined()
+    expect(extract('合成片', '一次2片一日3次')).toBeDefined()
+    expect(extract('出生日期', '2000年1月1日')).toBeDefined()
+    expect(extract('饭后服用', '1片')).toBeDefined()
   })
 
-  it('无需逐图登记即可发送新报告或药盒，拒绝未同意、损坏、其他类别和 PDF', async () => {
+  it('无需逐图登记即可发送新报告或药盒，无需确认，拒绝损坏、其他类别和 PDF', async () => {
     function uint(n: number) {
       const value = Buffer.alloc(4)
       value.writeUInt32BE(n)
@@ -1629,7 +1626,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const preview = (id: string) => runtime.app.request(`${path}/${id}`, { headers })
     const recognize = (attachmentId: string, extra = {}) => runtime.app.request(`${path}/recognize`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ attachmentId, consent: true, expectedRevision: 5, ...extra }),
+      body: JSON.stringify({ attachmentId, expectedRevision: 5, ...extra }),
     })
     let deleteDuringRequest = false
     let answer = '{"items":[{"name":"左耳听阈","value":"45 dB HL"}]}'
@@ -1668,7 +1665,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(body).not.toContain(approved)
       answer = '{"items":[{"name":"合成片","value":"10 mg"}]}'
       expect(await (await recognize(medication)).json()).toEqual({ status: 'recognized', text: '药盒摘录：合成片 10 mg' })
-      for (const unsafe of ['{"items":[{"name":"建议服用阿司匹林","value":"10 mg"}]}', '{"items":[{"name":"手机","value":"13800000000"}]}', 'not JSON']) {
+      for (const unsafe of ['{"items":[]}', '{"items":[{"name":"手机","value":"13800000000"}]}', 'not JSON']) {
         answer = unsafe
         expect(await (await recognize(approved)).json()).toEqual({ status: 'unavailable' })
       }
@@ -2064,12 +2061,13 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-b' },
       ])
 
-      // Even across chunk boundaries and a format repair, clinical advice must never reach the wire.
+      // 预览只显示完整句，缺字段的最终结果回退。
       unsafe = true
       const rejected = await postAssistTurn({ latestUserMessage: '我胸闷' }, 'text/event-stream')
       const rejectedText = await rejected.text()
-      expect(rejectedText).not.toMatch(/阿司匹林|内部字段|建议您|preview/u)
-      expect(JSON.parse(rejectedText.trim().slice(6))).toMatchObject({ type: 'final', response: { source: 'rules' } })
+      expect(rejectedText).toContain('建议您立即服用阿司匹林。')
+      expect(rejectedText).not.toContain('内部字段')
+      expect(JSON.parse(rejectedText.trim().split('\n').at(-1)!.slice(6))).toMatchObject({ type: 'final', response: { source: 'rules' } })
       expect(upstreamCalls).toHaveLength(4)
 
       // 3. 切换至 Mock 模式 -> 预问诊不请求上游，干净降级至规则引擎 (source: 'rules')

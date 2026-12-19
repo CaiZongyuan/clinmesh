@@ -77,14 +77,11 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(screen.getByText(/你好，我是中山医院诊前助手。/)).toBeTruthy()
     expect(screen.queryByText('AI 预问诊')).toBeNull()
     expect(screen.queryByText(/AI 医助/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
+    expect(screen.getByText('患者今天最主要哪里不舒服？')).toBeTruthy()
     const starterChipTexts = Array.from(container.querySelectorAll('.cm-quick-reply-btn')).map(el => el.textContent)
     expect(starterChipTexts).toEqual(['耳鸣 / 听力下降', '胸痛 / 胸闷 / 心慌'])
     expect(screen.queryByRole('button', { name: '告诉医助' })).toBeNull()
-
-    // 切换顶栏身份为家属，称呼切换为“患者”
-    fireEvent.click(screen.getByRole('button', { name: '本人' }))
-    expect(screen.getByRole('button', { name: '家属' })).toBeTruthy()
-    expect(screen.getByText('患者今天最主要哪里不舒服？')).toBeTruthy()
 
     // 在底部对话栏输入文字（暂不发送，避免触发额外网络请求）
     const composerInput = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
@@ -161,6 +158,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     })
     const { container } = render(<PrevisitApp />)
     fireEvent.click(await screen.findByRole('button', { name: /诊前助手/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     const composer = await screen.findByLabelText('向医助补充病情或提问') as HTMLInputElement
     fireEvent.change(composer, { target: { value: '胸闷三天' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
@@ -288,6 +286,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     await waitFor(() => {
       expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
     })
@@ -305,11 +304,12 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       expect(screen.getByText('已提交给接诊医生', { selector: 'h1' })).toBeTruthy()
     })
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(submittedPayload?.respondent).toBe('self')
     expect((submittedPayload?.content as Record<string, unknown>)?.kind).toBe('visual-v1')
     expect((submittedPayload?.content as Record<string, unknown>)?.submittedEarly).toBe(true)
   })
 
-  it('裸访问 /p/previsit 自动签发试诊码并直进、切换科室/点击换新码重开会话、刷新不恢复旧码', async () => {
+  it('试诊自动签发，页面没有试诊控制栏，重新打开指定科室链接时重新确认填写人', async () => {
     history.replaceState(null, '', '/p/previsit')
     let trialSeq = 0
     const CARDIO_UUID = '01950000-0000-7000-8000-000000000002'
@@ -377,31 +377,22 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-    await waitFor(() => {
-      expect(screen.getByText('试诊 1/5')).toBeTruthy()
-    })
-    expect(screen.getByLabelText('切换试诊科室')).toBeTruthy()
+    expect(screen.getByText('耳科', { selector: '.cm-badge' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '试诊快捷控制栏' })).toBeNull()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByText(/试诊 1\/5|换新码/)).toBeNull()
     expect(sessionStorage.getItem('clinmesh-previsit-page')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
+    expect(screen.getByRole('button', { name: '耳鸣 / 听力下降' })).toBeTruthy()
 
-    // 切换试诊科室到心血管内科 -> 自动生成新码并重置为心内科快捷主诉
-    fireEvent.change(screen.getByLabelText('切换试诊科室'), { target: { value: 'cardiology' } })
-    await waitFor(() => {
-      expect(screen.getByText('试诊 2/5')).toBeTruthy()
-      expect(screen.getByText('心血管内科', { selector: '.cm-badge' })).toBeTruthy()
-    })
-    expect(screen.getByRole('button', { name: '胸痛 / 胸口发紧' })).toBeTruthy()
-
-    // 模拟刷新页面（卸载重挂且 sessionStorage 无绑定）-> 自动重新生成新码，回到首页且不恢复旧对话
     firstRender.unmount()
+    history.replaceState(null, '', '/p/previsit?profile=cardiology')
     render(<PrevisitApp />)
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-    await waitFor(() => {
-      expect(screen.getByText('试诊 3/5')).toBeTruthy()
-    })
-    expect(fetchMock.mock.calls.filter(([req]) => req === '/api/patient-channel/previsit/trial')).toHaveLength(3)
+    fireEvent.click(await screen.findByRole('button', { name: /诊前助手/ }))
+    expect(screen.getByText('心血管内科', { selector: '.cm-badge' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '本人填写' }))
+    expect(screen.getByRole('button', { name: '胸痛 / 胸口发紧' })).toBeTruthy()
+    expect(fetchMock.mock.calls.filter(([req]) => req === '/api/patient-channel/previsit/trial')).toHaveLength(2)
   })
 
   it('试诊开关关闭返回 403 时退回院端二维码提示；试诊槽位被覆盖报 401 时显示「生成新试诊码」', async () => {
@@ -477,6 +468,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '先提交，进诊室当面说' })).toBeTruthy()
     })
@@ -538,6 +530,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
 
     // 点击「诊前助手」进入预问诊并切回亮色状态栏
     fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     await waitFor(() => {
       expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
     })
@@ -548,6 +541,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回院内助手首页' }))
     expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    expect(screen.queryByRole('button', { name: '本人填写' })).toBeNull()
     expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('反复胸闷两天')
 
     // 已提交状态的会话重开时自动直达提交回执页，不被首页拦截
