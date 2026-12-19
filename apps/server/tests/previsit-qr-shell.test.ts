@@ -421,6 +421,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       headers: { cookie: doctorCookie },
     })
     expect(preAcceptSummary.status).toBe(409)
+    const readDoctorChat = () => runtime.app.request('/api/agents/previsit/' + pageId, {
+      headers: { cookie: doctorCookie },
+    })
+    expect((await readDoctorChat()).status).toBe(404)
 
     // 医生开始首诊 -> 自动绑定并锁死患者端 H5 写入
     const startRes = await runtime.app.request(`/api/his/v1/encounters/${caseBWaiting.encounterId}/actions/start-first-visit`, {
@@ -448,6 +452,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(summaryRes.status).toBe(200)
     const summary = previsitSummarySchema.parse(await summaryRes.json())
     expect(summary.sessions).toHaveLength(1)
+    expect(await (await readDoctorChat()).json()).toMatchObject({ status: 'bound', turns: [], calls: [] })
     const session = summary.sessions[0]!
     expect(session.status).toBe('bound')
     expect(session.respondent).toBe('family')
@@ -1356,6 +1361,26 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       source: 'rules',
       widgets: [{ kind: 'choice_cards', id: 'ear_side', multi: false, layout: 'capsules' }],
     })
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const read = (cookie: string, suffix = '') => runtime.app.request('/api/agents/previsit' + suffix, { headers: { cookie } })
+    expect((await read(registrar)).status).toBe(403)
+    const list = await read(admin)
+    expect(list.status).toBe(200)
+    const [{ sessionId }] = await list.json()
+    expect(await (await read(admin, '?q=' + encodeURIComponent('只有左侧'))).json()).toHaveLength(1)
+    expect(await (await read(admin, '?q=unrelated')).json()).toEqual([])
+    expect((await read(registrar, '/' + sessionId)).status).toBe(403)
+    const detail = await (await read(admin, '/' + sessionId)).json()
+    expect(detail.turns.map((t: { source: string }) => t.source)).toEqual(['llm', 'llm', 'llm', 'rules'])
+    expect(detail.turns[1].patient).toBe('只有左侧')
+    expect(detail.calls[3].status).toBe('ERROR')
+    const path = '/' + sessionId + '/' + detail.calls[0].id
+    expect((await read(registrar, path)).status).toBe(403)
+    const snapshot = await (await read(admin, path)).json()
+    expect(snapshot.modelCall.included[1].content).toContain('耳鸣')
+    expect(snapshot.modelCall.model).toBe('synthetic')
+    expect(JSON.stringify(snapshot)).not.toContain(issued.entryToken!)
+
   })
 
   it('实时候诊排队进度（完全按分诊分级与到达顺序，不因预问诊插队）与专病包+既往史联动（手机零泄露、医生端展示协同专病包）', async () => {

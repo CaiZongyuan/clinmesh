@@ -1,3 +1,5 @@
+import type { ModelCallDetail, PrevisitChatDetail } from '@clinmesh/contracts/agent-sessions'
+import { PrevisitChat, redactPrevisitText } from '../infra/previsit-chat.ts'
 import { randomUUID } from 'node:crypto'
 import {
   PREVISIT_MAX_ATTACHMENTS,
@@ -171,6 +173,7 @@ export class PrevisitService {
   readonly #repository: PrevisitRepository
   readonly #aiTimeoutMs: number
   readonly #turnAiTimeoutMs: number
+  readonly chat: PrevisitChat
   readonly #trialIntakes = new Map<string, PrevisitIntakeRow>()
   #ai: PrevisitAiPort | undefined
   #vision: PrevisitVisionPort | undefined
@@ -179,6 +182,7 @@ export class PrevisitService {
   #onSessionClosed: ((sessionId: string) => void) | undefined
 
   constructor(options: PrevisitServiceOptions) {
+    this.chat = new PrevisitChat(options.database, options.fhir, this.#trialIntakes)
     this.#unit = new SqliteUnitOfWork({ database: options.database })
     this.#cases = options.cases
     this.#fhir = options.fhir
@@ -214,6 +218,7 @@ export class PrevisitService {
 
   cleanupTrialSession(sessionId: string): void {
     const existing = this.#trialIntakes.get(sessionId)
+    this.chat.forget(sessionId)
     this.#trialIntakes.delete(sessionId)
     if (existing !== undefined && this.#attachmentStore !== undefined) {
       try {
@@ -618,6 +623,7 @@ export class PrevisitService {
     session: PatientChannelSession,
     input: PrevisitAssistInput,
     stream?: PrevisitAssistStream,
+    onFinal?: (result: PrevisitAssistResponse) => void,
   ): Promise<PrevisitAssistResponse> {
     stream?.signal.throwIfAborted()
     const visit = this.#assertOpenVisit(session)
@@ -642,6 +648,8 @@ export class PrevisitService {
       ? buildSmartRuleAgentTurn(context, input, clinicalContext)
       : buildRuleAssistResponse(context, input)
     let result: PrevisitAssistResponse = ruleBaseline
+    const calls: ModelCallDetail[] = []
+    let reason: PrevisitChatDetail['turns'][number]['reason']
 
     if (this.#ai !== undefined) {
       const controller = new AbortController()
@@ -660,6 +668,7 @@ export class PrevisitService {
           stream.onPreview(text)
         }
         const completion = await this.#ai.completeJson({
+          onCall: call => calls.push(call),
           ...(stream && isTurn ? { onPartialJson } : {}),
           sessionId: session.sessionId,
           jsonSchema: isTurnInterjection
@@ -712,6 +721,7 @@ export class PrevisitService {
         }
       } catch (error) {
         stream?.signal.throwIfAborted()
+        reason = controller.signal.aborted ? 'timeout' : 'failure'
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
         if (process.env.VITEST === undefined) {
           const chain: Array<{ readonly name?: string; readonly code?: string; readonly httpStatus?: number }> = []
@@ -757,6 +767,27 @@ export class PrevisitService {
           entityRole: 'previsit-intake',
         },
       )
+    }
+    onFinal?.(result)
+    if (isTurn) {
+      const last = calls.at(-1)
+      if (last && result.source === 'rules') {
+        reason ??= 'validation'
+        last.status = 'ERROR'
+        last.errorMessage = reason === 'timeout' ? '请求超时' : reason === 'validation' ? '输出未通过校验' : '模型调用失败'
+        last.response = []
+      }
+      this.chat.append(session, {
+        turn: {
+          patient: redactPrevisitText(input.latestUserMessage),
+          assistant: redactPrevisitText(result.assistantMessage ?? ''),
+          options: (result.widgets ?? []).flatMap(widget => widget.kind === 'choice_cards'
+            ? widget.options.map(option => redactPrevisitText(option.title))
+            : [redactPrevisitText(widget.title)]),
+          source: result.source, reason, callId: last?.id,
+        },
+        calls,
+      })
     }
     return result
   }

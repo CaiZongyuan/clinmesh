@@ -1,3 +1,4 @@
+import { modelCallDetailResponseSchema, previsitChatRowSchema, previsitChatDetailSchema } from '@clinmesh/contracts/agent-sessions'
 import {
   PREVISIT_MAX_ATTACHMENT_BYTES,
   previsitAssistEventSchema,
@@ -83,6 +84,30 @@ export function createPrevisitRouter(deps: {
   const { identity, channel, previsit } = deps
   const router = new Hono()
 
+  async function monitor(context: Context) {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.method, context.req.path)
+      if (actor.agentGrantId || !['administrator', 'outpatient-doctor'].includes(actor.roleCode)) {
+        throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权查看预问诊')
+      }
+      const id = context.req.param('sessionId')
+      if (!id) {
+        const query = z.strictObject({ q: z.string().max(500).default('') }).parse(context.req.query())
+        return context.json(previsitChatRowSchema.array().parse(previsit.chat.list(actor, query.q)))
+      }
+      const callId = context.req.param('callId')
+      const data = previsit.chat.read(actor, z.uuid().parse(id), callId)
+      if (!data) return context.json(apiErrorBody(context, 'NOT_FOUND', '会话或调用不可用'), 404)
+      return context.json(callId ? modelCallDetailResponseSchema.parse(data) : previsitChatDetailSchema.parse(data))
+    } catch (error) {
+      return previsitHttpErrorResponse(context, error)
+    }
+  }
+  router.get('/api/agents/previsit', monitor)
+  router.get('/api/agents/previsit/:sessionId', monitor)
+  router.get('/api/agents/previsit/:sessionId/:callId', monitor)
+
   // Keep the JSON compatible with older clients that validate the view with a strict schema.
   function intakeResponse(context: Context, view: PrevisitIntakeView) {
     const ids = previsit.visionAllowedAttachmentIds(view)
@@ -164,7 +189,7 @@ export function createPrevisitRouter(deps: {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`))
         }
         try {
-          const result = await previsit.assist(session, input, {
+          await previsit.assist(session, input, {
             signal,
             onPreview(text) {
               if (signal.aborted) return
@@ -175,10 +200,11 @@ export function createPrevisitRouter(deps: {
                 cancellation.abort(error)
               }
             },
+          }, result => {
+            signal.throwIfAborted()
+            authenticatePrevisitSession(context, channel)
+            send({ type: 'final', response: result })
           })
-          signal.throwIfAborted()
-          authenticatePrevisitSession(context, channel)
-          send({ type: 'final', response: result })
         } catch (error) {
           if (!cancelled && !context.req.raw.signal.aborted) {
             send({ type: 'error', expired: error instanceof IdentityError })
@@ -201,7 +227,10 @@ export function createPrevisitRouter(deps: {
     handlePrevisitPost(context, previsitAssistInputSchema, (session, input) => (
       input.mode === 'turn' && context.req.header('accept')?.includes('text/event-stream')
         ? streamTurn(context, session, input)
-        : previsit.assist(session, input)
+        : previsit.assist(session, input, undefined, () => {
+            context.req.raw.signal.throwIfAborted()
+            authenticatePrevisitSession(context, channel)
+          })
     ))
   ))
 

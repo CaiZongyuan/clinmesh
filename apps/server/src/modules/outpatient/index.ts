@@ -46,6 +46,7 @@ export {
   type OutpatientRouterDeps,
 } from './http/routes.ts'
 export { OutpatientCaseRepository } from './infra/outpatient-case-repository.ts'
+export { redactPrevisitText } from './infra/previsit-chat.ts'
 export { PrevisitRepository } from './infra/previsit-repository.ts'
 export { DiskPrevisitAttachmentStore } from './infra/previsit-attachment-store.ts'
 export {

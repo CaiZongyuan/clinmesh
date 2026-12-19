@@ -951,3 +951,26 @@ export const agentSessionSseEventSchema = z.discriminatedUnion('type', [
   }).strict(),
 ])
 export type AgentSessionSseEvent = z.infer<typeof agentSessionSseEventSchema>
+
+export const previsitChatRowSchema = z.strictObject({
+  sessionId: z.uuid(),
+  title: z.string(),
+  status: z.enum(['active', 'submitted', 'bound', 'expired']),
+  updatedAt: z.string(),
+})
+export type PrevisitChatRow = z.infer<typeof previsitChatRowSchema>
+
+export const previsitChatTurnSchema = z.strictObject({
+  patient: z.string(),
+  assistant: z.string(),
+  options: z.array(z.string()),
+  source: z.enum(['llm', 'rules']),
+  reason: z.enum(['timeout', 'failure', 'validation']).optional(),
+  callId: z.string().optional(),
+})
+export const previsitChatDetailSchema = previsitChatRowSchema.extend({
+  summary: z.string(),
+  turns: z.array(previsitChatTurnSchema),
+  calls: z.array(modelCallSummarySchema),
+})
+export type PrevisitChatDetail = z.infer<typeof previsitChatDetailSchema>

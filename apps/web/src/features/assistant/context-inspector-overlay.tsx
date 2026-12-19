@@ -13,6 +13,12 @@ import { ContextEventsList } from './context-events-list.tsx'
 import { ModelCallTimeline } from './model-call-timeline.tsx'
 
 export interface ContextInspectorOverlayProps {
+  readOnlySource?: {
+    key: readonly unknown[]
+    calls: ModelCallSummary[]
+    load: typeof getAgentModelCallDetail
+    refresh: () => void
+  }
   open: boolean
   sessionId: string | null
   sessionTitle?: string | undefined
@@ -34,6 +40,7 @@ export interface ContextInspectorOverlayProps {
  * beside the right-hand Assistant Sidebar so the conversation remains readable side-by-side.
  */
 export function ContextInspectorOverlay({
+  readOnlySource,
   open,
   sessionId,
   sessionTitle,
@@ -81,10 +88,10 @@ export function ContextInspectorOverlay({
   const contextQuery = useQuery({
     queryKey: agentQueryKeys.sessionContext(sessionId, latestContextCall?.id),
     queryFn: ({ signal }) => getAgentSessionContext(sessionId!, signal),
-    enabled: open && sessionId !== null,
+    enabled: !readOnlySource && open && sessionId !== null,
   })
 
-  const modelCalls = contextQuery.data?.modelCalls ?? (latestContextCall ? [latestContextCall] : [])
+  const modelCalls = readOnlySource?.calls ?? contextQuery.data?.modelCalls ?? (latestContextCall ? [latestContextCall] : [])
   const contextEvents = contextQuery.data?.contextEvents ?? []
   const defaultContextWindow = contextQuery.data?.defaultContextWindow
     ?? latestContextCall?.contextWindow
@@ -106,8 +113,9 @@ export function ContextInspectorOverlay({
   }, [modelCalls, resolvedSelectedCall])
 
   const callDetailQuery = useQuery({
-    queryKey: agentQueryKeys.modelCallDetail(sessionId, resolvedSelectedCall?.id),
-    queryFn: ({ signal }) => getAgentModelCallDetail(sessionId!, resolvedSelectedCall!.id, signal),
+    queryKey: readOnlySource ? [...readOnlySource.key, resolvedSelectedCall?.id] : agentQueryKeys.modelCallDetail(sessionId, resolvedSelectedCall?.id),
+    ...(readOnlySource ? { gcTime: 0, retry: false } : {}),
+    queryFn: ({ signal }) => (readOnlySource?.load ?? getAgentModelCallDetail)(sessionId!, resolvedSelectedCall!.id, signal),
     enabled: open && sessionId !== null && resolvedSelectedCall !== null && resolvedSelectedCall.hasDetail,
   })
 
@@ -183,7 +191,7 @@ export function ContextInspectorOverlay({
               <Button
                 aria-label={zh ? '刷新上下文快照' : 'Refresh context snapshots'}
                 disabled={contextQuery.isFetching}
-                onClick={() => void contextQuery.refetch()}
+                onClick={readOnlySource?.refresh ?? (() => void contextQuery.refetch())}
                 size="icon-sm"
                 title={zh ? '刷新' : 'Refresh'}
                 type="button"
@@ -211,12 +219,14 @@ export function ContextInspectorOverlay({
 
         <div className="cm-ctx-body">
           <div className="cm-ctx-left-col cm-assistant-scroll" data-testid="context-inspector-left-col">
-            <ContextCompositionBar
+            {readOnlySource && resolvedSelectedCall?.provider === 'server' ? (
+              <div className="p-3 text-xs">{zh ? '窗口上限未采集' : 'Window limit unavailable'}</div>
+            ) : <ContextCompositionBar
               call={resolvedSelectedCall}
               defaultContextWindow={defaultContextWindow}
               previousCall={previousCall}
               zh={zh}
-            />
+            />}
             <ModelCallTimeline
               contextEvents={contextEvents}
               modelCalls={modelCalls}
@@ -235,7 +245,7 @@ export function ContextInspectorOverlay({
 
           <div className="cm-ctx-right-col cm-assistant-scroll" data-testid="context-inspector-right-col">
             <ContextBrowser
-              detail={callDetailQuery.data?.modelCall ?? null}
+              detail={callDetailQuery.isError ? null : callDetailQuery.data?.modelCall ?? null}
               loading={callDetailQuery.isLoading || contextQuery.isLoading}
               selectedCall={resolvedSelectedCall}
               zh={zh}
