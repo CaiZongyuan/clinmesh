@@ -292,10 +292,16 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
   })
 
-  it('主动查看报告时替换空状态，保留医生手写的外院说明', async () => {
-    const { read, view } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
+  it('主动采纳报告时替换空状态，保留医生手写的外院说明', async () => {
+    const { read, view, runtime, doctor, outpatientCaseId } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
     await view('laboratory')
     await view('examination')
+    const before = (await read())!
+    const reportChoices = before.groups[0]!.reportSummary!.sources.map(({ reportId, version }) => ({ reportId, version, action: 'adopt' }))
+    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
+      input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: before.rev, edits: [{ groupKind: 'clinical-note', reportChoices }] },
+    }))
+    expect(response.status).toBe(200)
     const content = (await read())!.groups[0]!.payload.auxiliaryExamination
     expect(content).toContain('院外检查待核实。')
     expect(content).not.toContain('暂无辅助检查结果')
@@ -309,10 +315,11 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const changeset = await read()
     expect(changeset?.groups).toHaveLength(1)
     const note = changeset!.groups[0]!
-    expect(note).toMatchObject({ groupKind: 'clinical-note', status: 'draft', reportSummary: { status: 'applied' } })
-    expect(note.payload.auxiliaryExamination).toContain('窦性心律')
-    expect(note.payload.auxiliaryExamination).toContain('白细胞计数 6.8 10^9/L')
-    expect(note.payload.auxiliaryExamination).not.toContain('建议')
+    expect(note).toMatchObject({ groupKind: 'clinical-note', status: 'draft', reportSummary: { status: 'suggested' } })
+    expect(note.payload.auxiliaryExamination).toBeUndefined()
+    expect(note.reportSummary?.text).toContain('窦性心律')
+    expect(note.reportSummary?.text).toContain('白细胞计数 6.8 10^9/L')
+    expect(note.reportSummary?.text).not.toContain('建议')
     expect(note.payload.assessment).toBeUndefined()
     expect(note.payload.disposition).toBeUndefined()
     await view('examination')
@@ -333,7 +340,19 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       }))
       expect(response.status, await response.clone().text()).toBe(200)
     }
+    const adopt = async () => {
+      const before = (await read())!
+      const reportChoices = before.groups[0]!.reportSummary!.sources.filter(source => !source.decision)
+        .map(({ reportId, version }) => ({ reportId, version, action: 'adopt' }))
+      const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
+        input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: before.rev,
+          edits: [{ groupKind: 'clinical-note', reportChoices }] },
+      }))
+      expect(response.status, await response.clone().text()).toBe(200)
+    }
+    await adopt()
     const original = (await read())!
+    expect(original.groups[0]!.fieldOrigins?.['clinicalNote.auxiliaryExamination']?.sourceReferences).toHaveLength(2)
     if (handEdited) await edit(original.rev, `本人补充。\n${original.groups[0]!.payload.auxiliaryExamination}`)
     if (handEdited) {
       await edit((await read())!.rev, '原评估', 'assessment')
@@ -383,6 +402,8 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       await edit(partial.rev, '新处置', 'disposition')
     }
     if (!handEdited) {
+      expect((await preview((await read())!.rev)).status).toBe(409)
+      await adopt()
       await edit((await read())!.rev, '结合更正报告重新评估', 'assessment')
       await edit((await read())!.rev, '调整处置方案', 'disposition')
     }
@@ -399,7 +420,43 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const signed = await sign(revised.rev, current.payloadDigest)
     expect(signed.status, await signed.clone().text()).toBe(200)
     expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
+    expect((await detail()).clinicalDocument?.signed.at(-1)?.originSnapshot?.fieldOrigins['clinicalNote.auxiliaryExamination']?.adoptionMode)
+      .toBe(handEdited ? 'ai-edited' : 'ai-adopted')
     expect((await detail()).clinicalDocument?.signed.at(-1)?.content.auxiliaryExamination).toContain('7.7 10^9/L')
+  })
+
+  it('逐份修改、忽略与手写同次提交，过期、重复与超长均不能覆盖', async () => {
+    const { read, view, runtime, doctor, outpatientCaseId } = await setupCadReports()
+    await view('laboratory')
+    await view('examination')
+    const before = (await read())!
+    const [first, second] = before.groups[0]!.reportSummary!.sources
+    const edit = (expectedRev: number, version: string, text: string) =>
+      runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
+        input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev, edits: [{
+          groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.assessment', value: '本人评估' }],
+          reportChoices: [
+            { reportId: first!.reportId, version, action: 'edit', text },
+            { reportId: second!.reportId, version: second!.version, action: 'ignore' },
+          ],
+        }] },
+      }))
+    expect((await edit(before.rev, '99', '旧建议')).status).toBe(409)
+    expect((await edit(before.rev, first!.version, '长'.repeat(4000))).status).toBe(409)
+    expect(await read()).toEqual(before)
+    const adopted = await edit(before.rev, first!.version, '医生改写的检查所见')
+    expect(adopted.status, await adopted.clone().text()).toBe(200)
+    const current = (await read())!
+    expect(current.rev).toBe(before.rev + 1)
+    expect(current.groups[0]!.payload.auxiliaryExamination).toBe('院外检查待核实。\n医生改写的检查所见')
+    expect(current.groups[0]!.reportSummary!.sources.map(source => source.decision)).toEqual(['edit', 'ignore'])
+    expect(current.groups[0]!.fieldOrigins).toMatchObject({
+      'clinicalNote.assessment': { adoptionMode: 'manual' },
+      'clinicalNote.auxiliaryExamination': { adoptionMode: 'ai-edited',
+        sourceReferences: [{ reference: 'DiagnosticReport/' + first!.reportId, versionId: first!.version }] },
+    })
+    expect((await edit(current.rev, first!.version, '重复写入')).status).toBe(409)
+    expect(await read()).toEqual(current)
   })
 
   it('医生明确清空辅助检查时查看整理只留建议，同时保留其余手改', async () => {
@@ -904,14 +961,21 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     for (const report of reports) {
       expect(review.timeline.find(item => item.sourceRef === `DiagnosticReport/${report.diagnosticReportId}`)?.body).toContain('已查看待复核')
     }
+    expect(note.payload.auxiliaryExamination).toBeUndefined()
+    const reportChoices = note.reportSummary!.sources.map(({ reportId, version }) => ({ reportId, version, action: 'adopt' }))
+    const adopted = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, { input: {
+      subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: changeset.rev,
+      edits: [{ groupId: note.groupId, groupKind: note.groupKind, reportChoices }],
+    } }))
+    expect(adopted.status, await adopted.clone().text()).toBe(200)
     const blocked = await runtime.app.request(`${encounterPath}/actions/complete`,
       mutation(doctor, { expectedVersions: expectedAfterConfirm, input: {} }))
     expect(blocked.status, await blocked.clone().text()).toBe(409)
     expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('ENCOUNTER_COMPLETION_BLOCKED')
     expect((await completion()).reports?.map(item => item.status)).toEqual(Array(4).fill('已查看待复核'))
-    // 医生已手写签署第二版，明确放弃重复的自动整理草稿。
+    // 医生已手写签署第二版，明确放弃重复的已采纳草稿。
     const discard = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, { input: {
-      subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: changeset.rev,
+      subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: changeset.rev + 1,
       edits: [{ action: 'discard-group', groupId: note.groupId, groupKind: note.groupKind }],
     } }))
     expect(discard.status, await discard.clone().text()).toBe(200)

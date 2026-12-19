@@ -195,7 +195,6 @@ export interface ClinicalSignBarProps {
   readonly approvalPending?: boolean | undefined
   readonly priorNote?: Pick<ClinicalChangesetGroupView, 'payload' | 'fieldOrigins'> | undefined
   readonly previewNoteRef?: React.Ref<() => void>
-  readonly onConfirmNote?: (groupId: string) => Promise<unknown>
   readonly onPreviewSign: (selectedGroupIds: readonly string[]) => Promise<ClinicalChangesetSignPreviewResult>
   readonly onSign: (input: {
     readonly expectedRev: number
@@ -235,7 +234,6 @@ export function ClinicalSignBar({
   onPreviewSign,
   priorNote,
   previewNoteRef,
-  onConfirmNote,
   onSign,
   onApproveActionProposals,
   onRejectActionProposal,
@@ -980,18 +978,7 @@ export function ClinicalSignBar({
                           </p>)}
                           <SignIssues issues={groupIssues} />
                         </ClinicalSignPaperSheet>
-                        {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} disabled={signPending || previewPending}
-                          onConfirm={onConfirmNote ? async () => {
-                            setSubmitting(true)
-                            try {
-                              await onConfirmNote(group.groupId)
-                              await runPreviewForGroups(activePreview.selectedGroupIds)
-                            } catch (error) {
-                              setActionError(formatSignBarError(error, locale))
-                            } finally {
-                              setSubmitting(false)
-                            }
-                          } : undefined} />}
+                        {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} />}
                         </div>
                       </li>
                     )

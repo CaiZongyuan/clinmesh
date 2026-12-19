@@ -552,7 +552,6 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             fallback={completionBar}
             previewNoteRef={previewNoteRef}
             priorNote={priorNote}
-            onConfirmNote={groupId => changesetController.adoptMutation.mutateAsync({ scope: 'section', groupId })}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending

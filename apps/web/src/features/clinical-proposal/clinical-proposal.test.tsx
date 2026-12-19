@@ -658,7 +658,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
       priorNote={{ payload: { presentIllness: '数分钟', chiefComplaint: '活动后胸闷' }, fieldOrigins: {
         'clinicalNote.chiefComplaint': { adoptionMode: 'ai-adopted', sourceKind: 'ambient-trigger', updatedAt: NOW },
       } }}
-      onConfirmNote={vi.fn()} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onPreviewSign={async () => makePreview()} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
     const dialog = await screen.findByRole('alertdialog')
@@ -681,9 +681,8 @@ describe('底部签批栏与原位／汇总确认流', () => {
         makeDraft({ draftId: 'conflict', fieldPath: 'clinicalNote.chiefComplaint', kind: 'suggestion', value: '约 3–4 分钟' }),
       ],
     })
-    const confirm = vi.fn().mockResolvedValue(undefined)
     render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
-      onConfirmNote={confirm} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onPreviewSign={async () => makePreview()} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
     const dialog = await screen.findByRole('alertdialog')
@@ -694,8 +693,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
       expect(dialog.textContent).toContain(text)
     }
     expect(within(dialog).getByRole('button', { name: '还差：处理 1 处冲突' })).toHaveProperty('disabled', true)
-    fireEvent.click(within(dialog).getByRole('button', { name: '全部确认' }))
-    expect(confirm).toHaveBeenCalledWith(note.groupId)
+    expect(within(dialog).queryByRole('button', { name: /全部确认|全部采纳/ })).toBeNull()
   })
 
   it.each(['pastHistory', 'allergyHistory', 'followUp'])('仅填写 %s 时显示首个非空病历内容', async field => {

@@ -656,6 +656,8 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   await expect(addition).toBeVisible()
 
   await openWorkspaceTab(page, '病历记录')
+  await expect(page.getByLabel('辅助检查', { exact: true })).toHaveValue('暂无本院辅助检查结果。')
+  await page.getByRole('button', { name: /^全部采纳/ }).click()
   await expect(page.getByLabel('辅助检查', { exact: true })).toHaveValue(/合成白细胞计数.*11\.2/)
   await page.getByLabel('评估', { exact: true }).fill('白细胞计数升高，需结合症状进一步评估。')
   await page.getByLabel('处置', { exact: true }).fill('加查血红蛋白，结合血常规结果复评。')

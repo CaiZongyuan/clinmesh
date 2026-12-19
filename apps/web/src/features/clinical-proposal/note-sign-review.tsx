@@ -1,5 +1,4 @@
-import { classifyClinicalNoteDraft, type ClinicalChangesetGroupView } from '@clinmesh/contracts/clinical-proposal'
-import { Button } from '@clinmesh/ui/components/button'
+import { pendingReportSources, classifyClinicalNoteDraft, type ClinicalChangesetGroupView } from '@clinmesh/contracts/clinical-proposal'
 import { filterSafeAgentDrafts } from './merge-layer.ts'
 import { noteFields } from './sign-facts.ts'
 
@@ -26,15 +25,15 @@ export function noteSignReview(group: ClinicalChangesetGroupView, zh: boolean) {
       })
     }
   }
-  return { ...counts, omitted, canConfirm: omitted.some(item => drafts.some(draft =>
-    draft.draftId === item.id && !draft.stale && !draft.ambientSource?.examLane)) }
+  for (const source of pendingReportSources(group.reportSummary, group.payload.auxiliaryExamination)) {
+    omitted.push({ id: source.reportId, label: zh ? '辅助检查' : 'Investigations', field: 'auxiliaryExamination', text: source.line })
+  }
+  return { ...counts, omitted }
 }
 
-export function NoteOrigins({ review, zh, onConfirm, disabled }: {
+export function NoteOrigins({ review, zh }: {
   review: ReturnType<typeof noteSignReview>
   zh: boolean
-  disabled: boolean
-  onConfirm: (() => void) | undefined
 }) {
   const entries = [
     [zh ? '医生手写' : 'Manual', review.manual],
@@ -51,7 +50,5 @@ export function NoteOrigins({ review, zh, onConfirm, disabled }: {
         <dt>{label}</dt><dd className="font-medium tabular-nums">{count}</dd>
       </div>)}
     </dl>
-    {review.canConfirm && onConfirm && <Button agentResponsibility size="sm" type="button" variant="outline"
-      disabled={disabled} onClick={onConfirm}>{zh ? '全部确认' : 'Confirm all'}</Button>}
   </aside>
 }

@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
@@ -889,9 +888,6 @@ export function CaseDetail({
             }
           })}>
 
-          {noteSummary && <div className="mx-4 mt-2 shrink-0">
-            <ReportDraftFeedback key={reportVersion} summary={noteSummary} onReview={showReportReview} zh={locale === 'zh-CN'} />
-          </div>}
           <span id="clinical-document-update-notice" className="sr-only" role="status">
             {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? '' : messages.clinicalDocumentHasUpdates}
           </span>

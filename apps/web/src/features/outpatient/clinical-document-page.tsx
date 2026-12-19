@@ -1,6 +1,6 @@
 import { noteDraftMode, RecordDraftField } from './record-draft-field.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
-import { ReportFieldReview } from './report-draft-feedback.tsx'
+import { ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
 import { useAmbientRecordControls } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
@@ -11,6 +11,7 @@ import type {
   ClinicalChangesetGroupView,
   ClinicalChangesetSignPreviewResult,
   ClinicianFieldEditOperation,
+  ReportChoice,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -577,11 +578,18 @@ function ClinicalDocumentPageContent({
   }
   const [showSources, setShowSources] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const handleAdoptAll = async () => {
-    if (!controller || !noteGroup || !pendingDrafts.length) return
+  const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
+  const auxiliary = noteGroup?.payload.auxiliaryExamination
+  const reportValue = localEdits.auxiliaryExamination?.value ?? (typeof auxiliary === 'string' ? auxiliary : reportSummary?.previous ?? '')
+  const proposed = pendingDrafts.find(op => op.fieldPath === 'clinicalNote.auxiliaryExamination')
+  const reports = safeReports(reportSummary, proposed?.kind === 'set' ? String(proposed.value) : reportValue)
+  const count = reports.length + pendingDrafts.length
+  const adopt = async (reportChoices: ReportChoice[], operations: ClinicianFieldEditOperation[] = []) => {
+    if (!controller || !noteGroup) return
     setConfirming(true)
     try {
-      await controller.enqueueEdit([{ groupKind: 'clinical-note', groupId: noteGroup.groupId, action: 'patch', operations: pendingDrafts }],
+      await controller.enqueueEdit([{ groupKind: 'clinical-note', groupId: noteGroup.groupId, action: 'patch',
+        ...(operations.length && { operations }), ...(reportChoices.length && { reportChoices }) }],
         { expectedRev: controller.changeset?.rev ?? 0 })
     } catch (error) {
       setEditError(error instanceof Error ? error : new Error(String(error)))
@@ -653,8 +661,6 @@ function ClinicalDocumentPageContent({
     </ClinicalDocumentPaper>
   )
 
-  const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
-
   if (signedDocuments.length === 0 && !isInProgress) {
     return null
   }
@@ -669,7 +675,9 @@ function ClinicalDocumentPageContent({
     const value = mergedDocument[field] ?? ''
     const update = (next: string) => handleFieldChange(field, next)
     if (field === 'auxiliaryExamination') {
-      return <ReportFieldReview summary={reportSummary} zh={zh} value={value} onChange={update} />
+      return <>{source}{reportSummary.status !== 'stale' && reportSummary.sources.map(item =>
+        <ReportSuggestion key={item.reportId + '/' + item.version} source={item} value={reportValue} zh={zh}
+          disabled={mutationPending || !!localEdits.auxiliaryExamination} submit={choice => void adopt([choice])} />)}</>
     }
     if (field !== 'assessment' && field !== 'disposition') return source
     if (reportSummary.status !== 'stale' && reportSummary.reviewFields?.includes(field)) {
@@ -758,11 +766,10 @@ function ClinicalDocumentPageContent({
         {!readOnly && <Badge variant="outline">{locale === 'zh-CN' ? '草稿 · 第 ' + (controller?.changeset?.rev ?? 0) + ' 版' : 'Draft v' + (controller?.changeset?.rev ?? 0)}</Badge>}
         {ambient.toolbar}
         <span className="ms-auto" />
-        {!readOnly && pendingDrafts.length > 0 && <>
-          <Badge variant="outline" className="bg-info/10 text-info">{locale === 'zh-CN' ? '待确认' : 'Pending'} {pendingDrafts.length}</Badge>
-          <Button agentResponsibility type="button" size="xs" variant="outline" className="border-info/35 text-info"
-            disabled={mutationPending} onClick={handleAdoptAll}><CheckIcon />{locale === 'zh-CN' ? '全部确认' : 'Confirm all'}</Button>
-        </>}
+        {!readOnly && count > 0 && <Button agentResponsibility type="button" size="xs" variant="outline" className="border-info/35 text-info"
+          disabled={mutationPending || !!localEdits.auxiliaryExamination} onClick={() => void adopt(reports, pendingDrafts)}>
+          <CheckIcon />{locale === 'zh-CN' ? '全部采纳' : 'Adopt all'}（{count}）
+        </Button>}
         {!readOnly && conflictCount > 0 && <Badge variant="outline" className="bg-warning/10 text-warning">{locale === 'zh-CN' ? '冲突' : 'Conflicts'} {conflictCount}</Badge>}
         {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
           <Switch checked={showSources} onCheckedChange={setShowSources} />{locale === 'zh-CN' ? '来源' : 'Sources'}
