@@ -90,7 +90,7 @@ interface AdvanceTransactionOutcome {
 const isoDatetimeWithOffsetSchema = z.iso.datetime({ offset: true })
 
 const virtualTimeRowSchema = z.object({
-  wall_anchor_ms: z.number().int(),
+  wall_anchor_ms: z.number().int().nullable(),
   virtual_time: isoDatetimeWithOffsetSchema,
 }).strict()
 
@@ -215,6 +215,8 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     }
     const row = virtualTimeRowSchema.optional().parse(rawRow)
     if (!row) return undefined
+    // Legacy static epochs stay frozen until the final assembly calibrates them.
+    if (row.wall_anchor_ms === null) return row.virtual_time
     const elapsed = Math.max(0, wallMs - row.wall_anchor_ms)
     return elapsed === 0 ? row.virtual_time : new Date(Date.parse(row.virtual_time) + elapsed).toISOString()
   }

@@ -1,4 +1,3 @@
-import { calibrateSandboxClocks } from './kernel/clock-calibration.ts'
 import { previsitModule } from './modules/previsit/index.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1043,7 +1042,6 @@ async function bootClinMeshRuntime(
     if (businessClock.mode === 'virtual') {
       // Hold committed ticks until module scanners have registered.
       businessClock.beginTransactionTickScope()
-      calibrateSandboxClocks(unitOfWork, businessClock)
     }
 
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {

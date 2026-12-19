@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import { z } from 'zod'
 import {
   MEDICATION_LIST_PORT,
@@ -80,6 +81,7 @@ function registerPharmacyOutboxHandlers(registry: OutboxHandlerRegistry): Array<
 
 const PHARMACY_MODULE_METADATA = {
   id: 'pharmacy',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],

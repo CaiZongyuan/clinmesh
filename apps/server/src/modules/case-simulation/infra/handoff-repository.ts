@@ -50,7 +50,7 @@ export class HandoffRepository {
     `).get(actor.workspaceId, actor.epoch, actor.scenarioRunId, caseId) !== undefined
   }
 
-  recordAdvance(actor: ActorContext, caseId: string, revision: number, occurredAt: string, minutes: number, service: string) {
+  recordAdvance(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string, revision: number, occurredAt: string, minutes: number, service: string) {
     this.db.driver.prepare('INSERT INTO coronary_time_advance VALUES (?,?,?,?,?,?,?)')
       .run(actor.workspaceId, actor.epoch, caseId, revision, occurredAt, minutes, service)
   }

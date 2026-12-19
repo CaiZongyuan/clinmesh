@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import { readPrevisitRecords } from './application/previsit-records.ts'
 import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
@@ -119,6 +120,7 @@ const OUTPATIENT_OWNED_TABLES = getTablesByOwner('outpatient')
 
 const OUTPATIENT_MODULE_METADATA = {
   id: 'outpatient',
+  registerClockCalibration,
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],

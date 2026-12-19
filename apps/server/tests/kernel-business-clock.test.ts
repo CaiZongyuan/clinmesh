@@ -1,3 +1,4 @@
+import { caseSimulationModule } from '../src/modules/case-simulation/index.ts'
 import { calibrateSandboxClocks } from '../src/kernel/clock-calibration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -13,6 +14,7 @@ import {
   DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS,
   FhirRepository,
   ModuleHost,
+  OptionalModuleLoader,
   SqliteUnitOfWork,
   WorkspaceRepository,
   applyMigrations,
@@ -1948,19 +1950,85 @@ it('旧静态锚只向前校准，重启幂等，事件时点优先且审计失�
   clock.onTick(event => ticks.push(event.now))
   database.driver.exec(`UPDATE scenario_epoch_state SET wall_anchor_ms=NULL;
     CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'audit failed'); END`)
-  expect(() => calibrateSandboxClocks(unit, clock)).toThrow('audit failed')
+  expect(clock.now(scope)).toBe('2026-08-24T09:00:00+08:00')
+  expect(() => calibrateSandboxClocks(unit, clock, [caseSimulationModule])).toThrow('audit failed')
+  expect(database.driver.prepare('SELECT * FROM coronary_time_advance').all()).toEqual([])
   expect(database.driver.prepare('SELECT wall_anchor_ms FROM scenario_epoch_state').get()).toEqual({ wall_anchor_ms: null })
   expect(ticks).toEqual([])
   database.driver.exec('DROP TRIGGER fail_audit')
-  calibrateSandboxClocks(unit, clock)
-  calibrateSandboxClocks(unit, clock)
+  calibrateSandboxClocks(unit, clock, [caseSimulationModule])
+  calibrateSandboxClocks(unit, clock, [caseSimulationModule])
   expect(ticks).toEqual([wall.toISOString()])
   expect(clock.revision(scope)).toBe(2)
   const event = '2026-12-21T12:30:00.789Z'
   database.driver.prepare('INSERT INTO coronary_time_advance VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(scope.workspaceId, scope.epoch, 'test-case', 1, event, 1, 'service')
-  calibrateSandboxClocks(unit, clock)
+  calibrateSandboxClocks(unit, clock, [caseSimulationModule])
   expect(clock.now(scope)).toEqual(event)
   expect(ticks).toEqual([wall.toISOString(), event])
   expect(clock.revision(scope)).toBe(3)
+})
+
+it('预问诊切片重启校准旧锚，忽略未装配模块的水位且只写审计', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clock-previsit-'))
+  tempDirs.push(dir)
+  const preset = 'previsit-only'
+  const wall = new Date('2026-12-19T04:00:00.123Z')
+  const boot = () => createClinMeshRuntime({
+    assembly: { preset, enabledModules: getPresetDefaultEnabledModuleIds({ preset }) },
+    databasePath: join(dir, 'world.sqlite'), migrationMode: 'apply', demoPassword: 'Synthetic-Clock-Test-2026!',
+    authBaseUrl: 'http://localhost', trustedOrigins: ['http://localhost'],
+    authSecret: 'test-auth-secret-with-at-least-32-characters',
+    cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+    passwordHasher: FAST_TEST_PASSWORD_HASHER, now: () => wall,
+  })
+  const first = await boot()
+  try {
+    expect(first.bootedModules).not.toContain('case-simulation')
+    first.database.driver.exec(`
+      UPDATE scenario_epoch_state SET virtual_time = '2026-08-24T01:00:00.000Z', wall_anchor_ms = NULL;
+      INSERT INTO coronary_time_advance
+        SELECT workspace_id, epoch, '*', 99, '2027-01-01T00:00:00.000Z', 1, 'service' FROM scenario_epoch_state;
+    `)
+  } finally { await first.close() }
+  const second = await boot()
+  try {
+    const db = second.database.driver
+    expect(db.prepare('SELECT virtual_time FROM scenario_epoch_state').get()).toEqual({ virtual_time: wall.toISOString() })
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE operation='scenario.clock-calibration'").get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT service FROM coronary_time_advance').all()).toEqual([{ service: 'service' }])
+  } finally { await second.close() }
+})
+
+it('可选模块启动失败时只登记最终装配的水位', async () => {
+  const database = createSeededClockDatabase()
+  const scope = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+  const clock = createBusinessClock({ mode: 'virtual', database, now: () => new Date('2026-12-19T02:00:00Z') })
+  clock.state.seedEpochState({ ...scope, scenarioId: 'clock-test-scenario', deterministicSeed: 42,
+    virtualTime: '2026-12-19T02:00:00.000Z', initialStateHash: 'seed' })
+  const unitOfWork = new SqliteUnitOfWork({ database, businessClock: clock, fhir: new FhirRepository(database, {
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+  }) })
+  const host = await ModuleHost.boot({
+    unitOfWork,
+    enabledModules: ['identity', 'voice'],
+    modules: [{
+      id: 'identity', worlds: ['sandbox'], tier: 'core', layer: 1, requires: [], register() {},
+      registerClockCalibration(registry) {
+        registry.registerOccurrenceWatermark(() => Date.parse('2026-12-20T01:00:00Z'))
+      },
+    }],
+    optionalLoader: new OptionalModuleLoader([['voice', async () => ({
+      id: 'voice', worlds: ['sandbox'], tier: 'optional', layer: 4, requires: ['identity'], register() {},
+      registerClockCalibration(registry) {
+        registry.registerOccurrenceWatermark(() => Date.parse('2026-12-21T01:00:00Z'))
+      },
+      start() { throw new Error('voice unavailable') },
+    })]]),
+  })
+  try {
+    expect(host.safeMode).toBe(true)
+    expect(host.bootedModules).toEqual(['identity'])
+    expect(clock.now(scope)).toBe('2026-12-20T01:00:00.000Z')
+  } finally { await host.shutdown() }
 })

@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import {
   createAttachablePort,
   createDisabledPortProxy,
@@ -130,6 +131,7 @@ const CASE_SIMULATION_OWNED_TABLES = getTablesByOwner('case-simulation')
 
 const CASE_SIMULATION_MODULE_METADATA = {
   id: 'case-simulation',
+  registerClockCalibration,
   layer: 3,
   tier: 'domain',
   worlds: ['sandbox'],

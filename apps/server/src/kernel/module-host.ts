@@ -5,7 +5,8 @@ import {
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
-import type { BusinessClock } from './business-clock.ts'
+import { VirtualBusinessClock, type BusinessClock } from './business-clock.ts'
+import { calibrateSandboxClocks, type RegisterClockCalibration } from './clock-calibration.ts'
 import {
   instrumentCapabilityPortByToken,
   registerUnconnectedCapabilityPortDefaults,
@@ -255,6 +256,7 @@ export interface ModuleInstance {
 }
 
 export interface ModuleDefinition {
+  readonly registerClockCalibration?: RegisterClockCalibration
   readonly id: ClinMeshModuleId
   readonly layer: ModuleLayer
   readonly tier: ModuleTier
@@ -1993,6 +1995,11 @@ export class ModuleHost {
       lastBootRollback?: BootRollbackRecord,
     ): Promise<ModuleHost> => {
       try {
+        // A failed optional module must not advance the clock of the fallback assembly.
+        const unit = options.unitOfWork
+        if (worldMode === 'sandbox' && unit?.businessClock instanceof VirtualBusinessClock) {
+          calibrateSandboxClocks(unit, unit.businessClock, attempt.sorted)
+        }
         options.assemblyStore?.write(nextProfile)
         const app = options.app ?? new Hono()
         if (options.app === undefined) {

@@ -39,6 +39,22 @@ afterEach(() => {
 })
 
 describe('verifyPackageBoundaries', () => {
+  it('内核只允许直接访问登记给内核的表，拒绝跨模块读取、写入和未知表', () => {
+    const fixture = createFixture({
+      'apps/server/src/kernel/clock-calibration.ts': `
+        const reports = 'SELECT content_json FROM fhir_resource'
+        const events = 'SELECT arrived_at FROM outpatient_case UNION ALL SELECT signed_at FROM prescription'
+        const advance = 'INSERT INTO coronary_time_advance (minutes) VALUES (?)'
+        const unknown = 'UPDATE unregistered_event SET occurred_at = ?'
+      `,
+    })
+    const errors = verifyPackageBoundaries(fixture).errors
+    expect(errors).toHaveLength(4)
+    for (const table of ['outpatient_case', 'prescription', 'coronary_time_advance', 'unregistered_event']) {
+      expect(errors).toContainEqual(expect.stringContaining('kernel (L0) must not directly query table "' + table + '"'))
+    }
+  })
+
   it('运行时拒绝作者构建签名及源码审计入口，离线作者可复用只读运行时', () => {
     const fixture = createFixture({
       'apps/server/src/disease-pack-author.ts': "import { verify } from './modules/clinical-evidence/index.ts'\nexport const author = verify\n",

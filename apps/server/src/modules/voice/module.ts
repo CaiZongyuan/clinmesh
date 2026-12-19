@@ -1,3 +1,4 @@
+import { registerClockCalibration } from './infra/clock-calibration.ts'
 import type { Server as HttpServer } from 'node:http'
 import { ambientSegmentReference } from '@clinmesh/contracts/clinical-proposal'
 import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
@@ -41,6 +42,7 @@ export type CreateVoiceModuleOptions = CreateVoiceSelfAssembleOptions | CreateVo
 
 const VOICE_MODULE_METADATA = {
   id: 'voice',
+  registerClockCalibration,
   layer: 4,
   tier: 'optional',
   worlds: ['sandbox', 'live'],
