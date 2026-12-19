@@ -1044,7 +1044,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
         )
         .run(scope.workspaceId, scope.epoch, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_consultation-clues.sql', '0133_diagnosis-verification-status.sql', '0134_recognition-prompt-dismissal.sql', '0135_inpatient-daily-care-monitoring.sql', '0136_patient-channel-session.sql', '0137_previsit-intake-session.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_consultation-clues.sql', '0133_diagnosis-verification-status.sql', '0134_recognition-prompt-dismissal.sql', '0135_inpatient-daily-care-monitoring.sql', '0136_patient-channel-session.sql', '0137_previsit-intake-session.sql', '0138_previsit-chat.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
 
       expect(

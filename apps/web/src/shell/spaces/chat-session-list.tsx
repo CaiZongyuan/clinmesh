@@ -2,6 +2,7 @@ import {
   deriveAgentSessionCareSetting,
   type AgentSessionCareSetting,
   type AgentSessionSummary,
+  type PrevisitChatRow,
 } from '@clinmesh/contracts/agent-sessions'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
@@ -21,7 +22,11 @@ import {
 import { useMemo, useRef, useState } from 'react'
 import type { AssistantOngoingIndicator } from '../../features/assistant/index.ts'
 
-export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient'
+export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient' | 'previsit'
+
+export function previsitStatus(status: PrevisitChatRow['status'], zh: boolean) {
+  return zh ? { active: '进行中', submitted: '已提交', bound: '已接诊', expired: '已过期' }[status] : status
+}
 
 export interface ChatSessionRowItem {
   session: AgentSessionSummary
@@ -83,13 +88,15 @@ export function resolveVisibleChatTabs(input: {
   const canSeeInpatient = input.hasInpatientSessions
     || effectiveRoles.some(code => INPATIENT_ROLE_CODES.has(code))
 
-  if (!canSeeOutpatient && !canSeeInpatient) {
+  const canMonitor = input.actorRoleCode === 'outpatient-doctor' || input.actorRoleCode === 'administrator'
+  if (!canSeeOutpatient && !canSeeInpatient && !canMonitor) {
     return ['all']
   }
 
   const tabs: ChatThreadFilter[] = ['all', 'general']
   if (canSeeOutpatient) tabs.push('outpatient')
   if (canSeeInpatient) tabs.push('inpatient')
+  if (canMonitor) tabs.push('previsit')
   return tabs
 }
 
@@ -117,6 +124,7 @@ const TAB_LABELS: Readonly<Record<ChatThreadFilter, { zh: string; en: string }>>
   all: { zh: '全部', en: 'All' },
   general: { zh: '通用', en: 'General' },
   outpatient: { zh: '门诊', en: 'Outpatient' },
+  previsit: { zh: '预问诊', en: 'Intake' },
   inpatient: { zh: '住院', en: 'Inpatient' },
 }
 
@@ -174,6 +182,9 @@ export function buildGroupedSessionSections(
 }
 
 export interface ChatSessionListProps {
+  previsitRows?: readonly PrevisitChatRow[]
+  onPrevisit?: (id: string) => void
+  previsitError?: boolean
   rows: readonly ChatSessionRowItem[]
   visibleTabs: readonly ChatThreadFilter[]
   tabStats: Readonly<Record<ChatThreadFilter, ChatTabStats>>
@@ -194,6 +205,9 @@ export interface ChatSessionListProps {
 }
 
 export function ChatSessionList({
+  previsitRows = [],
+  onPrevisit,
+  previsitError,
   rows,
   visibleTabs,
   tabStats,
@@ -217,7 +231,19 @@ export function ChatSessionList({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const deleteTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
 
-  const sections = useMemo(() => buildGroupedSessionSections(rows), [rows])
+  const sections = useMemo(() => {
+    const ordinary = buildGroupedSessionSections(rows)
+    const order: DateGroupKey[] = ['today', 'yesterday', 'week', 'older']
+    return order.map(key => {
+      const items: (GroupedThreadRow | PrevisitChatRow)[] = [...(ordinary.find(group => group.key === key)?.items ?? [])]
+      for (const visit of previsitRows) {
+        if (resolveDateGroup(visit.updatedAt, Date.now()) !== key) continue
+        const index = items.findIndex(item => 'session' in item && item.depth === 0 && item.session.updatedAt < visit.updatedAt)
+        items.splice(index < 0 ? items.length : index, 0, visit)
+      }
+      return { key, items }
+    }).filter(group => group.items.length)
+  }, [rows, previsitRows])
 
   const cancelDeleteConfirm = (sessionId: string) => {
     setConfirmDeleteId(null)
@@ -266,7 +292,7 @@ export function ChatSessionList({
       {visibleTabs.length > 1 ? (
         <ToggleGroup
           aria-label={zh ? '切换对话分类' : 'Switch conversation scope'}
-          className="flex w-full rounded-lg bg-muted/45 p-0.5"
+          className="flex w-full flex-wrap rounded-lg bg-muted/45 p-0.5"
           data-testid="chat-care-filter"
           onValueChange={values => {
             const next = (values as ChatThreadFilter[])[0]
@@ -281,7 +307,7 @@ export function ChatSessionList({
             const hasRunning = stats.runningCount > 0
             return (
               <ToggleGroupItem
-                className="h-6 flex-1 gap-1 rounded-md border-0 px-1.5 text-[0.75rem] font-normal text-muted-foreground shadow-none data-[pressed]:bg-background data-[pressed]:font-medium data-[pressed]:text-foreground"
+                className="h-6 min-w-0 flex-1 gap-0.5 rounded-md border-0 px-0.5 text-[0.75rem] font-normal text-muted-foreground shadow-none data-[pressed]:bg-background data-[pressed]:font-medium data-[pressed]:text-foreground"
                 data-has-running={hasRunning ? 'true' : undefined}
                 data-testid={`chat-care-tab-${tab}`}
                 key={tab}
@@ -296,7 +322,7 @@ export function ChatSessionList({
                   />
                 ) : null}
                 <span>{zh ? TAB_LABELS[tab].zh : TAB_LABELS[tab].en}</span>
-                {tab !== 'all' && tab !== 'general' && stats.count > 0 ? (
+                {visibleTabs.length < 5 && tab !== 'all' && tab !== 'general' && stats.count > 0 ? (
                   <span className="text-[0.6875rem] text-muted-foreground tabular-nums">{stats.count}</span>
                 ) : null}
               </ToggleGroupItem>
@@ -306,7 +332,10 @@ export function ChatSessionList({
       ) : null}
 
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-0.5 pr-0.5">
-        {sections.length === 0 ? (
+        {previsitError ? <div role="alert">{zh ? '预问诊列表暂不可用' : 'Intake list unavailable'}</div> : null}
+        {sections.length === 0 && filter === 'previsit' && !previsitError ? (
+          <div className="p-3 text-xs text-muted-foreground">{zh ? '暂无匹配的预问诊会话' : 'No matching intake sessions'}</div>
+        ) : sections.length === 0 ? (
           <div className="px-2.5 py-6 text-center text-xs text-muted-foreground">
             {searchText.trim().length > 0
               ? (zh ? '未找到匹配的对话' : 'No matching chats')
@@ -324,7 +353,26 @@ export function ChatSessionList({
               <div className="px-2 pb-0.5 text-[0.6875rem] font-medium text-muted-foreground/85">
                 {zh ? DATE_GROUP_LABELS[section.key].zh : DATE_GROUP_LABELS[section.key].en}
               </div>
-              {section.items.map(({ session: item, snippet, depth }) => {
+              {section.items.map(row => {
+                if (!('session' in row)) {
+                  return (
+                    <Button
+                      aria-pressed={selectedSessionId === row.sessionId}
+                      className="h-auto w-full min-w-0 flex-col items-start gap-1 px-2 py-2 text-xs aria-pressed:bg-accent"
+                      data-testid="previsit-session-row"
+                      key={row.sessionId}
+                      onClick={() => onPrevisit?.(row.sessionId)}
+                      variant="ghost"
+                    >
+                      <span className="max-w-full truncate">{row.title}</span>
+                      <span className="flex w-full justify-between text-[0.6875rem] font-normal text-muted-foreground">
+                        <span>{zh ? '预问诊' : 'Intake'} · {previsitStatus(row.status, zh)}</span>
+                        <time dateTime={row.updatedAt}>{new Date(row.updatedAt).toLocaleTimeString(zh ? 'zh-CN' : 'en', { hour: '2-digit', minute: '2-digit' })}</time>
+                      </span>
+                    </Button>
+                  )
+                }
+                const { session: item, snippet, depth } = row
                 const active = item.sessionId === selectedSessionId
                 const itemRunning = item.status === 'running'
                 const isRenaming = renamingId === item.sessionId

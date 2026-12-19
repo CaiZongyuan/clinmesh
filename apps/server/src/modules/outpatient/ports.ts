@@ -940,6 +940,7 @@ export interface PrevisitClinicalContextPort {
 
 export interface PrevisitAiPort {
   completeJson(input: {
+    readonly onCall?: (call: import('@clinmesh/contracts/agent-sessions').ModelCallDetail) => void
     readonly sessionId?: string
     readonly jsonSchema: Record<string, unknown>
     readonly schemaName: 'previsit_intake_assist'
@@ -1002,10 +1003,14 @@ export interface PrevisitAssistStream {
 }
 
 export interface OutpatientPrevisitChannelPort {
+  readonly chat: {
+    list(actor: ActorContext, query: string): unknown
+    read(actor: ActorContext, id: string, callId?: string): unknown
+  }
   visionAllowedAttachmentIds(view: PrevisitIntakeView): string[]
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
-  assist(session: PatientChannelSession, input: PrevisitAssistInput, stream?: PrevisitAssistStream): Promise<PrevisitAssistResponse>
+  assist(session: PatientChannelSession, input: PrevisitAssistInput, stream?: PrevisitAssistStream, onFinal?: (result: PrevisitAssistResponse) => void): Promise<PrevisitAssistResponse>
   recognizeAttachment(
     session: PatientChannelSession,
     input: PrevisitRecognitionInput,

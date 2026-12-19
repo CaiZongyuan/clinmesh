@@ -132,6 +132,7 @@ export interface JsonChatCompletionInput {
   onBeforeUsageRequest?: (metadata: { kind: 'initial' | 'format-repair' | 'rate-limit-retry' }) => void
   /** A complete transport outcome arrived and its usage settlement committed, when accounting is enabled. */
   onRequestComplete?: () => void
+  onAttempt?: (attempt: { started: number; ended: number; usage: ModelUsageOutcome['usage'] }) => void
   maxAttempts?: 1 | 2
   /** Serialized request limit, including schema and every format-repair prompt. */
   maxInputBytes?: number
@@ -338,6 +339,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         // The response byte guard cannot bound provider output or hidden reasoning tokens.
         reservationBoundary: { adapter: 'openai-chat', version: 'openai-chat-v1', inputTokens: null,
           outputTokens: null, reason: 'output-limit-unbounded' } })
+      const started = Date.now()
+      let usage = unknownModelTokenUsage
       let settled = false
       try {
         const response = await this.#fetch(this.#endpoint, {
@@ -359,6 +362,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         let value: unknown
         try { value = JSON.parse(content) } catch { /* Only validated metadata reaches the ledger. */ }
         const outcome = openAIOutcome(response, value)
+        usage = outcome.usage
         const incomplete = streamed && streamed.finish !== 'stop'
         settled = true
         settleChatCompletionUsage(input, attemptId, incomplete ? { ...outcome, status: 'failed' } : outcome)
@@ -379,6 +383,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         throw new ChatCompletionsError('AI_REQUEST_FAILED', 'The AI provider request failed', {
           cause: error,
         })
+      } finally {
+        input.onAttempt?.({ started, ended: Date.now(), usage })
       }
     }
     let response: Response | undefined

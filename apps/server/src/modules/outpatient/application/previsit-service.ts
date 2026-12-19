@@ -1,3 +1,5 @@
+import type { ModelCallDetail, PrevisitChatDetail } from '@clinmesh/contracts/agent-sessions'
+import { PrevisitChat, redactPrevisitText } from '../infra/previsit-chat.ts'
 import { randomUUID } from 'node:crypto'
 import {
   PREVISIT_MAX_ATTACHMENTS,
@@ -49,17 +51,16 @@ import {
 } from '../../identity/ports.ts'
 import {
   PREVISIT_AGENT_TURN_JSON_SCHEMA,
-  PREVISIT_OPENING_TURN_JSON_SCHEMA,
   PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
   PREVISIT_INTERJECT_TURN_JSON_SCHEMA,
   PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT,
   buildDesensitizedAgentTurnPayload,
   buildDesensitizedInterjectTurnPayload,
-  buildSafeLlmAgentTurnResponse,
-  buildSafeLlmInterjectTurnResponse,
+  buildLlmAgentTurnResponse,
+  buildLlmInterjectTurnResponse,
   buildSmartRuleAgentTurn,
-  isValidSafeAgentTurnLlmOutput,
-  isValidSafeInterjectTurnLlmOutput,
+  isValidAgentTurnLlmOutput,
+  isValidInterjectTurnLlmOutput,
   previsitTurnPreview,
 } from '../domain/previsit-agent.ts'
 import {
@@ -72,10 +73,10 @@ import {
   type VisionRejection,
   type MedicationParseStats,
   buildRuleAssistResponse,
-  buildSafeLlmFollowUpsResponse,
-  buildSafeLlmInterjectResponse,
-  isValidSafeLlmFollowUpOutput,
-  isValidSafeLlmInterjectOutput,
+  buildLlmFollowUpsResponse,
+  buildLlmInterjectResponse,
+  isValidLlmFollowUpOutput,
+  isValidLlmInterjectOutput,
 } from '../domain/previsit-ai.ts'
 import {
   PrevisitAttachmentError,
@@ -171,6 +172,7 @@ export class PrevisitService {
   readonly #repository: PrevisitRepository
   readonly #aiTimeoutMs: number
   readonly #turnAiTimeoutMs: number
+  readonly chat: PrevisitChat
   readonly #trialIntakes = new Map<string, PrevisitIntakeRow>()
   #ai: PrevisitAiPort | undefined
   #vision: PrevisitVisionPort | undefined
@@ -179,6 +181,7 @@ export class PrevisitService {
   #onSessionClosed: ((sessionId: string) => void) | undefined
 
   constructor(options: PrevisitServiceOptions) {
+    this.chat = new PrevisitChat(options.database, options.fhir, this.#trialIntakes)
     this.#unit = new SqliteUnitOfWork({ database: options.database })
     this.#cases = options.cases
     this.#fhir = options.fhir
@@ -214,6 +217,7 @@ export class PrevisitService {
 
   cleanupTrialSession(sessionId: string): void {
     const existing = this.#trialIntakes.get(sessionId)
+    this.chat.forget(sessionId)
     this.#trialIntakes.delete(sessionId)
     if (existing !== undefined && this.#attachmentStore !== undefined) {
       try {
@@ -618,6 +622,7 @@ export class PrevisitService {
     session: PatientChannelSession,
     input: PrevisitAssistInput,
     stream?: PrevisitAssistStream,
+    onFinal?: (result: PrevisitAssistResponse) => void,
   ): Promise<PrevisitAssistResponse> {
     stream?.signal.throwIfAborted()
     const visit = this.#assertOpenVisit(session)
@@ -638,10 +643,9 @@ export class PrevisitService {
     const clinicalContext = isTurn
       ? this.#resolveClinicalContext(session, visit, complaintTextForContext)
       : undefined
-    const ruleBaseline: PrevisitAssistResponse = isTurn
-      ? buildSmartRuleAgentTurn(context, input, clinicalContext)
-      : buildRuleAssistResponse(context, input)
-    let result: PrevisitAssistResponse = ruleBaseline
+    let result: PrevisitAssistResponse | undefined
+    const calls: ModelCallDetail[] = []
+    let reason: PrevisitChatDetail['turns'][number]['reason']
 
     if (this.#ai !== undefined) {
       const controller = new AbortController()
@@ -649,7 +653,7 @@ export class PrevisitService {
       const timeout = setTimeout(() => controller.abort(), timeoutMs)
       try {
         const isFollowUps = input.mode === 'followups'
-        const isTurnInterjection = isTurn && input.isInterjection === true
+        const isTurnInterjection = isTurn && !input.imageExcerpts && input.isInterjection === true
         const signal = stream ? AbortSignal.any([controller.signal, stream.signal]) : controller.signal
         let previous = ''
         const onPartialJson = (snapshot: unknown) => {
@@ -660,12 +664,14 @@ export class PrevisitService {
           stream.onPreview(text)
         }
         const completion = await this.#ai.completeJson({
+          // Image excerpts are transient. Do not persist the model request in chat snapshots.
+          ...(isTurn && input.imageExcerpts ? {} : { onCall: (call: ModelCallDetail) => calls.push(call) }),
           ...(stream && isTurn ? { onPartialJson } : {}),
           sessionId: session.sessionId,
           jsonSchema: isTurnInterjection
             ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
             : isTurn
-              ? (input.turnNumber === 1 ? PREVISIT_OPENING_TURN_JSON_SCHEMA : PREVISIT_AGENT_TURN_JSON_SCHEMA)
+              ? PREVISIT_AGENT_TURN_JSON_SCHEMA
               : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
           schemaName: 'previsit_intake_assist',
           systemPrompt: isTurnInterjection
@@ -681,12 +687,12 @@ export class PrevisitService {
           signal,
           validate: value => (
             isTurnInterjection
-              ? isValidSafeInterjectTurnLlmOutput(value)
+              ? isValidInterjectTurnLlmOutput(value)
               : isTurn
-                ? isValidSafeAgentTurnLlmOutput(value)
+                ? isValidAgentTurnLlmOutput(value)
                 : (isFollowUps
-                    ? isValidSafeLlmFollowUpOutput(value)
-                    : isValidSafeLlmInterjectOutput(value))
+                    ? isValidLlmFollowUpOutput(value)
+                    : isValidLlmInterjectOutput(value))
           ),
           usageContext: {
             workspaceId: session.workspaceId,
@@ -699,19 +705,17 @@ export class PrevisitService {
           },
         })
         if (completion !== undefined && !signal.aborted) {
-          const safeLlm = isTurnInterjection
-            ? buildSafeLlmInterjectTurnResponse(completion.content)
+          result = isTurnInterjection
+            ? buildLlmInterjectTurnResponse(completion.content)
             : isTurn
-              ? buildSafeLlmAgentTurnResponse(completion.content, context, input, ruleBaseline)
+              ? buildLlmAgentTurnResponse(completion.content, context, input)
               : (isFollowUps
-                  ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
-                  : buildSafeLlmInterjectResponse(completion.content, ruleBaseline))
-          if (safeLlm !== undefined) {
-            result = safeLlm
-          }
+                  ? buildLlmFollowUpsResponse(completion.content)
+                  : buildLlmInterjectResponse(completion.content))
         }
       } catch (error) {
         stream?.signal.throwIfAborted()
+        reason = controller.signal.aborted ? 'timeout' : 'failure'
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
         if (process.env.VITEST === undefined) {
           const chain: Array<{ readonly name?: string; readonly code?: string; readonly httpStatus?: number }> = []
@@ -737,6 +741,9 @@ export class PrevisitService {
     }
 
     stream?.signal.throwIfAborted()
+    result ??= isTurn
+      ? buildSmartRuleAgentTurn(context, input, clinicalContext)
+      : buildRuleAssistResponse(context, input)
     if (session.trial === undefined) {
       this.#commands?.recordAuditEvent(
         createPatientChannelAuditActor(session),
@@ -757,6 +764,27 @@ export class PrevisitService {
           entityRole: 'previsit-intake',
         },
       )
+    }
+    onFinal?.(result)
+    if (isTurn) {
+      const last = calls.at(-1)
+      if (last && result.source === 'rules') {
+        reason ??= 'validation'
+        last.status = 'ERROR'
+        last.errorMessage = reason === 'timeout' ? '请求超时' : reason === 'validation' ? '输出未通过校验' : '模型调用失败'
+        last.response = []
+      }
+      this.chat.append(session, {
+        turn: {
+          patient: redactPrevisitText(input.latestUserMessage || '上传图片'),
+          assistant: redactPrevisitText(result.assistantMessage ?? ''),
+          options: (result.widgets ?? []).flatMap(widget => widget.kind === 'choice_cards'
+            ? widget.options.map(option => redactPrevisitText(option.title))
+            : [redactPrevisitText(widget.title)]),
+          source: result.source, reason, callId: last?.id,
+        },
+        calls,
+      })
     }
     return result
   }
@@ -1021,8 +1049,8 @@ export class PrevisitService {
     signal: AbortSignal,
   ): Promise<PrevisitRecognitionResult> {
     const vision = this.#vision
-    if (!vision || input.consent !== true) {
-      throw new PrevisitAttachmentError('INVALID_INPUT', '未启用图片识别或未确认发送')
+    if (!vision) {
+      throw new PrevisitAttachmentError('INVALID_INPUT', '未启用图片识别')
     }
     const assertCurrent = () => {
       const current = reauthenticate()

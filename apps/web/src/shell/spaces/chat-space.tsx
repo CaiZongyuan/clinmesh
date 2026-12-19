@@ -1,4 +1,6 @@
-import type { AgentSessionMessage } from '@clinmesh/contracts/agent-sessions'
+import { PrevisitChat } from './previsit-chat.tsx'
+import { apiGet } from '../api-client.ts'
+import { previsitChatRowSchema, type AgentSessionMessage } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -176,6 +178,7 @@ export function ChatSpace({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarPeeking, setSidebarPeeking] = useState(false)
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false)
+  const [previsitId, setPrevisitId] = useState<string | null>(null)
   const [filter, setFilter] = useState<ThreadFilter>('all')
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -254,6 +257,7 @@ export function ChatSpace({
       })
     },
     onStartNewDraft: () => {
+      setPrevisitId(null)
       setFilter('general')
       setContextOpen(false)
       setActiveArtifact(null)
@@ -266,6 +270,7 @@ export function ChatSpace({
       setMobileThreadsOpen(false)
     },
     onSessionSelected: () => {
+      setPrevisitId(null)
       setActiveArtifact(null)
       setActiveOpenArtifact(null)
       setLastOpenedArtifact(null)
@@ -429,6 +434,7 @@ export function ChatSpace({
     const handoff = consumeHandoff()
     if (handoff.sessionId) {
       pendingHandoffSessionIdRef.current = handoff.sessionId
+      setPrevisitId(null)
       setSelectedSessionId(handoff.sessionId)
       setComposingNewSession(false)
       if (handoff.focusedArtifact) {
@@ -499,12 +505,31 @@ export function ChatSpace({
     syncSessionSummary,
   ])
 
+  const monitorScope = JSON.stringify([actorScope, session.actor.actorId, session.actor.practitionerRoleId])
+  const canMonitor = ['administrator', 'outpatient-doctor'].includes(session.actor.roleCode)
+  const showVisits = canMonitor && (filter === 'all' || filter === 'previsit')
+  const visits = useQuery({
+    queryKey: ['previsit-list', monitorScope, debouncedSearch],
+    queryFn: ({ signal }) => apiGet('/api/agents/previsit?q=' + encodeURIComponent(debouncedSearch), previsitChatRowSchema.array(), signal),
+    enabled: showVisits, refetchInterval: 5000, retry: false, gcTime: 0,
+  })
+  const visibleVisits = showVisits && !visits.isError ? visits.data : undefined
+  const selectedVisit = visibleVisits?.find(row => row.sessionId === previsitId)
+    ?? (filter === 'previsit' ? visibleVisits?.[0] : undefined)
+  useEffect(() => {
+    if (filter === 'previsit' && selectedVisit && selectedVisit.sessionId !== previsitId) {
+      setPrevisitId(selectedVisit.sessionId)
+    }
+  }, [filter, selectedVisit, previsitId])
+  const monitoring = Boolean(selectedVisit) || (canMonitor && filter === 'previsit')
+
   const tabStats = useMemo<Readonly<Record<ChatThreadFilter, ChatTabStats>>>(() => {
     const stats: Record<ChatThreadFilter, ChatTabStats> = {
       all: { count: 0, runningCount: 0 },
       general: { count: 0, runningCount: 0 },
       outpatient: { count: 0, runningCount: 0 },
       inpatient: { count: 0, runningCount: 0 },
+      previsit: { count: visibleVisits?.length ?? 0, runningCount: 0 },
     }
     for (const item of sessions) {
       const setting = resolveSessionCareSetting(item)
@@ -516,7 +541,7 @@ export function ChatSpace({
       }
     }
     return stats
-  }, [sessions])
+  }, [sessions, visibleVisits])
 
   const availableRoleCodes = useMemo(
     () => session.availableRoles.map(role => role.code),
@@ -804,15 +829,28 @@ export function ChatSpace({
       onCreateNew={startNewDraftSession}
       onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
       onExportSession={sessionId => handleExportSession(sessionId)}
-      onFilterChange={setFilter}
+      onFilterChange={next => {
+        if (next !== 'all' && next !== 'previsit') setPrevisitId(null)
+        if (next === 'all' && selectedVisit) setPrevisitId(selectedVisit.sessionId)
+        setFilter(next)
+      }}
+      onPrevisit={id => {
+        setPrevisitId(id)
+        setMobileThreadsOpen(false)
+        setSidebarPeeking(false)
+        setContextOpen(false)
+        setSideChatOpen(false)
+      }}
+      previsitError={showVisits && visits.isError}
+      previsitRows={visibleVisits ?? []}
       onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
       onSearchTextChange={setSearchText}
-      onSelectSession={selectExistingSession}
+      onSelectSession={id => { setPrevisitId(null); selectExistingSession(id) }}
       ongoingIndicator={assistantUx.ongoingIndicator}
       renamePending={renameMutation.isPending}
       rows={sessionRows}
       searchText={searchText}
-      selectedSessionId={selectedSessionId}
+      selectedSessionId={selectedVisit?.sessionId ?? selectedSessionId}
       tabStats={tabStats}
       visibleTabs={visibleTabs}
       zh={zh}
@@ -868,6 +906,7 @@ export function ChatSpace({
         </Button>
       </WorkspaceHeaderLead>
 
+      {monitoring ? <WorkspaceHeaderPatient>{zh ? '预问诊' : 'Intake'}</WorkspaceHeaderPatient> : <>
       <WorkspaceHeaderPatient>
         <div className="flex min-w-0 items-center gap-2">
           {isRunning ? (
@@ -1083,6 +1122,7 @@ export function ChatSpace({
           ) : null}
         </div>
       </WorkspaceHeaderActions>
+      </>}
 
       {/* Mobile Session Drawer (< 768px) */}
       <Sheet onOpenChange={setMobileThreadsOpen} open={mobileThreadsOpen}>
@@ -1126,6 +1166,9 @@ export function ChatSpace({
         </>
       )}
 
+      {monitoring ? (selectedVisit ? (
+        <PrevisitChat id={selectedVisit.sessionId} key={monitorScope + selectedVisit.sessionId} scope={monitorScope} zh={zh} />
+      ) : <p className="m-auto text-sm text-muted-foreground">{visits.isLoading ? '…' : (zh ? '暂无可查看的预问诊会话' : 'No intake available')}</p>) : <>
       {/* Main Full-Width Chat Canvas */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {statusNotice ? (
@@ -1605,6 +1648,7 @@ export function ChatSpace({
           />
         </SectionErrorBoundary>
       ) : null}
+      </>}
     </div>
   )
 }

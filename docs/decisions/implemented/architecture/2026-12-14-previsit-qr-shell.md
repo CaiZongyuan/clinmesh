@@ -15,7 +15,7 @@ Status: implemented
 在 `identity`、`outpatient`、独立 `apps/patient-h5` 与 `apps/web` 四层建立内容解耦的二维码预问诊轻外壳（迁移 `0136_patient-channel-session.sql` 与 `0137_previsit-intake-session.sql`）：
 
 1. **隔离的患者一次性通道（`identity`）**：人类职工（挂号员及同科分诊护士／门诊医生）经 `POST /api/his/v1/identity/patient-channel/entries` 签发一次性 URL fragment 令牌（`/p/previsit#<token>`，配置 `CLINMESH_PATIENT_PUBLIC_ORIGIN`、`CLINMESH_PUBLIC_ORIGIN` 或 `dev:lan` 非回环可信来源时同步返回手机可扫的完整 `entryUrl`）；`POST /api/patient-channel/exchange` 一次性兑换为 `HttpOnly; SameSite=Strict` Cookie（`cm_patient`）与 `X-Patient-Page` 绑定头并记录审计，备份恢复（`db:restore`）时自动吊销历史活跃会话，`patient_channel_session` 不计入 `canonicalStateHash`。
-2. **可插拔内容边界与脱敏上下文（`outpatient` + `apps/patient-h5`）**：`GET/POST /api/patient-channel/previsit` 仅向患者页下发脱敏上下文（科室名称、初／复诊标识、年龄段与性别，零姓名与零既往史）；`PrevisitApp` 负责擦除地址栏 `#token`、会话恢复、以及切后台时仅覆层隐私遮罩而不卸载 `PrevisitContent` 表单状态；`previsitContentSchema` 采用按 `kind` 区分的判别联合体，本期以 `placeholder-v1`（支持本人／家属切换与随时「先提交，进诊室当面说」）占位。
+2. **可插拔内容边界与脱敏上下文（`outpatient` + `apps/patient-h5`）**：`GET/POST /api/patient-channel/previsit` 仅向患者页下发脱敏上下文（科室名称、初／复诊标识、年龄段与性别，零姓名与零既往史）；`PrevisitApp` 负责擦除地址栏 `#token`、会话恢复、以及切后台时仅覆层隐私遮罩而不卸载 `PrevisitContent` 表单状态；`previsitContentSchema` 采用按 `kind` 区分的判别联合体，兼容 `placeholder-v1` 与 `visual-v1`。追问和提交均要求明确填写人，因此助手在会话开场用固定问题确认本人填写或家属代填，患者确认后即可「先提交，进诊室当面说」。该轮在患者页处理，避免猜测填写人或把身份回答当作主诉。
 3. **四块标准产出与七项白名单导入（`apps/web`）**：预问诊提交后确定性生成四块院内消费产出——红旗预警、推荐接诊开场白、诊前小结与待补问清单，并生成受 `previsitClinicalDraftSchema` 严格限定的 7 项白名单草稿（主诉、现病史、既往史、过敏史、家族史、月经史、孕产史，均带「患者诊前自述：」标注且严禁脑补未问阴性），结构上排除体格检查、辅助检查、评估、处置与随访 5 项。命中红旗时，分诊待办队列与医生候诊队列自动置顶并高亮预警；医生点击「开始首诊」时同事务绑定会话并锁死患者端写入，顶部展示可折叠「诊前预问诊小结（待核实）」及「一键导入病历草稿／撤回导入」，导入自动跳过医生已手改或已保存草稿字段。
 4. **Preview 演示开箱入口**：Preview 演示剧本③（心血管内科周明远）默认停在 `awaiting-doctor` 待首诊态，登录后即可一镜到底演示签发预问诊码、手机填报红旗置顶、开始首诊、一键导入草稿与 FH 专病早筛。
 

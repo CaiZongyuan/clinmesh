@@ -224,6 +224,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   outpatient_case_responsibility: { owner: 'outpatient' },
   outpatient_case_source: { owner: 'outpatient' },
   previsit_intake_session: { owner: 'outpatient' },
+  previsit_chat_turn: { owner: 'outpatient' },
   registration: { owner: 'outpatient' },
   registration_number_authority: { owner: 'outpatient' },
   registration_number_counter: { owner: 'outpatient' },

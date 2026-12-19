@@ -783,11 +783,11 @@ export function PrevisitApp() {
                   onSubmit={submitPrevisit}
                   onAssist={assistPrevisit}
                   onRefreshQueue={refreshQueueOnly}
-                  onRestartTrial={view.trial === undefined ? undefined : (nextProfile => {
+                  onRestartTrial={view.trial === undefined ? undefined : (() => {
                     keepPrevisitOnRestartRef.current = true
                     setHasOpenedPrevisit(true)
                     setEntryScreen('previsit')
-                    return startTrialSession(nextProfile ?? view.trial?.profile, { dedupe: false })
+                    return startTrialSession(view.trial?.profile, { dedupe: false })
                   })}
                   onUploadAttachment={uploadAttachment}
                   onDeleteAttachment={deleteAttachment}

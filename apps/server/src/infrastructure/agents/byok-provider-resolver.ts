@@ -1879,6 +1879,16 @@ export class ClinMeshProviderRegistry {
     config: ResolvedTurnConfig,
     input: {
       readonly jsonSchema: Record<string, unknown>
+      readonly onAttempt?: (attempt: {
+        systemPrompt: string
+        messages: TranscriptContext['messages']
+        model: string
+        contextWindow: number
+        maxTokens: number
+        started: number
+        reply?: AssistantMessage | undefined
+        usage?: AssistantMessage['usage'] | undefined
+      }) => void
       readonly schemaName: 'previsit_intake_assist'
       readonly onTextDelta?: (delta: string | null) => void
       readonly systemPrompt: string
@@ -1947,6 +1957,9 @@ export class ClinMeshProviderRegistry {
           dispatch: 'unknown',
           usage: unknownModelTokenUsage,
         }
+        const started = Date.now()
+        const requestMessages = messages.slice()
+        let finalMessage: AssistantMessage | undefined
         let assistantReplyText = ''
         try {
           attemptId = usageRecorder?.begin({
@@ -1965,7 +1978,6 @@ export class ClinMeshProviderRegistry {
             sessionId: ephemeralSessionId,
             ...(controlledSignal === undefined ? {} : { signal: controlledSignal }),
           })
-          let finalMessage: AssistantMessage | undefined
           let textIndex: number | undefined
           for await (const event of stream) {
             if (event.type === 'text_delta' && input.onTextDelta) {
@@ -2047,10 +2059,21 @@ export class ClinMeshProviderRegistry {
           lastError = new Error(safeMsg)
           if (controlledSignal?.aborted) throw lastError
         } finally {
-          if (attemptId !== undefined) {
-            usageRecorder?.settle(attemptId, outcome)
+          try {
+            if (attemptId !== undefined) usageRecorder?.settle(attemptId, outcome)
+          } finally {
+            this.releaseTurn(ephemeralSessionId, token)
           }
-          this.releaseTurn(ephemeralSessionId, token)
+          try {
+            input.onAttempt?.({
+              systemPrompt: structuredSystemPrompt, messages: requestMessages,
+              model: finalMessage?.model || model.id, contextWindow: model.contextWindow,
+              maxTokens: model.maxTokens, started, usage: finalMessage?.usage,
+              reply: outcome.status === 'succeeded' ? finalMessage : undefined,
+            })
+          } catch {
+            console.warn('[previsit-chat] skipped unavailable model snapshot')
+          }
         }
       }
       throw lastError ?? new Error('Structured completion failed')

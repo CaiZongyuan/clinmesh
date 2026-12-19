@@ -657,7 +657,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       availableRoleCodes: ['outpatient-doctor'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['all', 'general', 'outpatient'])
+    })).toEqual(['all', 'general', 'outpatient', 'previsit'])
     expect(resolveVisibleChatTabs({
       actorRoleCode: 'inpatient-doctor',
       availableRoleCodes: ['inpatient-doctor'],
@@ -669,13 +669,13 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       availableRoleCodes: ['outpatient-doctor', 'inpatient-doctor'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['all', 'general', 'outpatient', 'inpatient'])
+    })).toEqual(['all', 'general', 'outpatient', 'inpatient', 'previsit'])
     expect(resolveVisibleChatTabs({
       actorRoleCode: 'administrator',
       availableRoleCodes: ['administrator'],
       hasOutpatientSessions: false,
       hasInpatientSessions: false,
-    })).toEqual(['all'])
+    })).toEqual(['all', 'general', 'previsit'])
 
     const makeSession = (
       id: string,
@@ -728,6 +728,7 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
           general: { count: 1, runningCount: 1 },
           outpatient: { count: 1, runningCount: 1 },
           inpatient: { count: 1, runningCount: 0 },
+          previsit: { count: 0, runningCount: 0 },
         }}
         visibleTabs={['all', 'general', 'outpatient', 'inpatient']}
         zh

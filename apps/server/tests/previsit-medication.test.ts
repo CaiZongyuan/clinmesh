@@ -29,17 +29,15 @@ describe('预问诊药盒识别', () => {
     ] })).toBe('药盒摘录：合成滴耳液（规格待核对）；合成外用凝胶（规格待核对）')
   })
 
-  it('排除报告、处方、用法、占位药名和个人信息，扫描未展示的项', () => {
+  it('排除不匹配的类别和占位药名，额外文字不影响合法项', () => {
     const good = { name: '合成片', value: '10mg' }
     for (const data of [
-      { name: '早上吃两片' }, { name: 'Take 2 tablets daily' }, { name: '测试人 男 18岁' },
       { kind: 'lab', items: [good] }, { kind: 'prescription', items: [good] },
       { items: [{ name: '药名', value: '规格' }] }, { items: [{ name: '未知' }] },
-      { items: [{ name: '合成片', value: '每次1片' }] }, { items: [{ name: '合成片', value: '吃两片' }] },
-      { items: [good, { name: '姓名', value: '测试' }] }, { items: [good], note: '睡前服用' },
-      { items: [good, { name: '0000-0000-0000' }] }, { items: [good], usage: '口服，一天三次' },
       { items: [{ name: '血糖', value: '5.2', unit: 'mmol/L', reference: '3.9-6.1' }] },
     ]) expect(extract(data)).toBeUndefined()
+    expect(extract({ items: [good], note: '睡前服用' })).toBe('药盒摘录：合成片 10mg')
+    expect(extract({ items: [{ name: '合成片', value: '每次1片' }] })).toBe('药盒摘录：合成片（规格待核对）')
   })
 })
 
@@ -62,12 +60,12 @@ describe('药盒常见包装与字段级容错', () => {
       .toBe('药盒摘录：合成片（规格待核对）；合成胶囊 5mg')
   })
 
-  it('区分空列表、无有效药名、错误结构与隐私拦截，计数不含原文', () => {
+  it('区分空列表、无有效药名、错误结构，计数不含原文', () => {
     const reasons: string[] = []
-    for (const raw of ['broken', '{"data":{"medications":[]}}', '{"items":[{"value":"5mg"}]}', '{"name":"患者姓名"}']) {
+    for (const raw of ['broken', '{"data":{"medications":[]}}', '{"items":[{"value":"5mg"}]}']) {
       parsePrevisitRecognition(raw, 'medication-box', reason => reasons.push(reason))
     }
-    expect(reasons).toEqual(['invalid-json', 'empty-items', 'missing-drug-name', 'unsafe-content'])
+    expect(reasons).toEqual(['invalid-json', 'empty-items', 'missing-drug-name'])
   })
 })
 

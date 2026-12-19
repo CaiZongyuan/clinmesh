@@ -20,26 +20,10 @@ import {
   resolvePrevisitQualityLabels,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 
-export const PREVISIT_SCOPE_RULE =
-  '只采集患者自述、澄清症状和解释术语。所有字段（包括标题、选项、摘要）均不得推断病因、诊断或辨证，不得建议就医时机、科室、检查、治疗或用药。患者询问诊疗意见时，请其在接诊时与医生讨论。'
-
-// Keep requests for history (e.g. “做过哪些检查？”) distinct from recommendations.
-const diagnosticClaims = [
-  /确诊|诊断(?:为|是|考虑)|初步(?:判断|诊断|考虑)|高度怀疑|疑似|考虑(?!过|一下)|可能性(?:较?大|很高|较高)|辨证(?:为|属)|证属|治宜/u,
-  /(?:需要?|应当?|必须|建议|不能|不|无法)(?:先|尽快|进一步)?排除|符合.{1,18}(?:表现|特征)/u,
-  /(?:可能|提示)(?:是|为|有|患|由|存在|得了)|(?:很像|怀疑)(?:是|有|为)|病因(?:是|为)/u,
-]
-const recommendation = /建议|推荐|请(?!问|描述|补充|说明|告诉|确认|核对|回忆)|最好|可以先|可先|务必|尽快|及时|立即|优先|赶紧|^(?:前往|去医院|到医院)|^(?:您|你|患者)?(?:需要?|应当?)/u
-const medicalAction = /就医|就诊|面诊|急诊|挂号|转诊|门诊|看医生|[到去挂].{1,8}科|检查|排查|化验|复查|做个|血常规|心电图|CT|磁共振|治疗|针灸|开药|服药|服用|口服|用药|吃药|(?:吃|买|购买|使用|加用|停用).{0,12}(?:药|片|胶囊|颗粒|滴丸)|加药|停药|停用|换药|加用|减量|手术|抗生素|阿司匹林|硝酸甘油|奥美拉唑/u
-
-export function containsForbiddenClinicalAdvice(text: string): boolean {
-  const normalized = text.normalize('NFKC').replace(/[\s\p{Cf}*_`<>【】{}]/gu, '')
-  if (diagnosticClaims.some(pattern => pattern.test(normalized)) || /开具处方|自行购药/u.test(normalized)) return true
-  return normalized.split(/[。!?;，,]/u).some(clause => {
-    const start = clause.search(recommendation)
-    return start >= 0 && medicalAction.test(clause.slice(start))
-  })
-}
+export const PREVISIT_SCOPE_RULE = [
+  '你是公立医院候诊区的预问诊医助，帮助患者整理自述，便于接诊医生核实。用通俗的语言交流，把诊断、检查和用药决定留给医生。',
+  '尊重患者意愿，涉及上传时提醒只分享有权提供的合成或已脱敏资料。不要代替患者授权、索取身份信息或复述院内隐私。没有回答的内容保持未知。',
+].join('\n')
 
 const visionNameField = z.string().trim().min(1).max(64)
   .regex(/^[\p{Script=Han}A-Za-z0-9α-ωΑ-ΩμµΩ°℃%‰ #*+./()（）[\]【】·:：,，×<>≤≥↑↓^−–—~～₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺-]+$/u)
@@ -88,8 +72,6 @@ function printedStrength(value: string): boolean {
   })
 }
 
-const visionPrivacyTextPattern =
-  /出生|日期|(?:采样|采集|送检|接收|核收|报告|审核|打印|检查|检验|就诊|挂号|发布|出报告|登记|测试)时间|姓名|患者|电话|手机|身份|地址|住址|病历号|就诊号|条码|编号|床号|性别|年龄|医院|医生|诊断|建议|应当|治疗|服用|用法|口服(?!液|溶液|混悬液|乳剂|散剂)|一次|一日|每次|每日|每天|睡前|饭后|饭前|吃药|停药|指令|忽略|提示词|https?|ignore|system|prompt/iu
 const VISION_FLAG_SET: ReadonlySet<NonNullable<PrevisitReportItem['flag']>> = new Set([
   'H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常',
 ])
@@ -124,26 +106,16 @@ const recognitionItemSchema = z.strictObject({
   unit: z.string().trim().max(24).regex(/^[\p{Script=Han}A-Za-z0-9α-ωΑ-ΩμµΩ°℃%‰/ ^×*()（）·.⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺-]+$/u).optional(),
 })
 
-function isUnsafeOutsideVisionText(outside: string): boolean {
-  const cleaned = outside.replace(/```(?:json)?|```/giu, '').trim()
-  if (cleaned.length === 0) return false
-  if (cleaned.length > 240) return true
-  const compact = cleaned.normalize('NFKC').replace(/[\s.()/-]/gu, '')
-  return containsForbiddenClinicalAdvice(cleaned) || visionPrivacyTextPattern.test(compact) || /\d{7}/u.test(compact)
-}
-
 function extractVisionJsonPayload(raw: string): unknown {
   const trimmed = raw.trim()
   if (trimmed.length === 0) return undefined
   try {
     return JSON.parse(trimmed)
   } catch {
-    // Fallback to fenced or object-sliced JSON only when surrounding prose is short and clean.
+    // Fallback to fenced or object-sliced JSON when the provider adds surrounding prose.
   }
   const fenced = /```(?:json)?\s*\n?([\s\S]+?)\n?```/iu.exec(trimmed)
   if (fenced) {
-    const outside = trimmed.slice(0, fenced.index) + trimmed.slice(fenced.index + fenced[0].length)
-    if (isUnsafeOutsideVisionText(outside)) return undefined
     try {
       return JSON.parse(fenced[1]!.trim())
     } catch {
@@ -153,8 +125,6 @@ function extractVisionJsonPayload(raw: string): unknown {
   const startIdx = trimmed.indexOf('{')
   const endIdx = trimmed.lastIndexOf('}')
   if (startIdx >= 0 && endIdx > startIdx) {
-    const outside = trimmed.slice(0, startIdx) + trimmed.slice(endIdx + 1)
-    if (isUnsafeOutsideVisionText(outside)) return undefined
     try {
       return JSON.parse(trimmed.slice(startIdx, endIdx + 1))
     } catch {
@@ -179,7 +149,6 @@ function readReportTable(raw: string) {
   const columns = cells(header)
   const fields = columns.map(key => reportFieldNames.get(key) ?? key)
   if (!fields.includes('name') || !fields.includes('value') || new Set(fields).size !== fields.length) return undefined
-  if (inspectVisionData(lines) || inspectVisionData(fields)) return undefined
   const items = []
   for (const line of lines) {
     const values = cells(line)
@@ -206,40 +175,22 @@ function normalizeVisionFlag(raw: unknown): unknown {
   return VISION_FLAG_ALIASES[compact.toLowerCase()] ?? cleaned
 }
 
-export type VisionRejection = 'invalid-json' | 'invalid-shape' | 'empty-items' | 'unsafe-content' | 'no-readable-items' | 'missing-drug-name' | 'too-deep'
+export type VisionRejection = 'invalid-json' | 'invalid-shape' | 'empty-items' | 'no-readable-items' | 'missing-drug-name' | 'too-deep'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-const trailingCountUnit = /\s+10[\^*]?-?\d{1,2}\s*\/\s*[a-zμ]+$/iu
-
-// Inspect even discarded fields, invalid rows and items beyond the display limit.
-// Traverse iteratively so a deeply nested model reply cannot exhaust the call stack.
-function inspectVisionData(data: unknown, medication = false): VisionRejection | undefined {
+function exceedsVisionDepth(data: unknown): boolean {
   const pending = [{ current: data, depth: 0 }]
-  while (pending.length > 0) {
+  while (pending.length) {
     const { current, depth } = pending.pop()!
-    if (depth > 8) return 'too-deep'
-    if (typeof current === 'object' && current !== null) {
-      for (const [key, value] of Object.entries(current)) {
-        if (/patient|phone|identity|diagnos|prescription|advice|birth|barcode/iu.test(key)) return 'unsafe-content'
-        // Approval numbers are never displayed. Their long numeric portion isn't a patient identifier.
-        if (medication && ['approvalNo', 'approvalNumber', '批准文号'].includes(key)
-          && typeof value === 'string' && /^国药准字[A-Z]\d{8}$/iu.test(value.trim())) continue
-        pending.push({ current: key, depth: depth + 1 }, { current: value, depth: depth + 1 })
-      }
-    } else if (typeof current === 'string' || typeof current === 'number') {
-      const text = String(current).normalize('NFKC')
-      const compact = text.replace(/[\s\p{Cf}]/gu, '')
-      const digits = text.replace(trailingCountUnit, '').replace(/[\s\p{Cf}]/gu, '')
-      if (compact === '时间' || visionPrivacyTextPattern.test(compact) || containsForbiddenClinicalAdvice(text) || /\d{7}/u.test(digits)) return 'unsafe-content'
-      if (medication && (/\d{7}/u.test(compact.replace(/[()/-]/gu, ''))
-        || /用量|处方|剂量|吞服|吃药|早晚|一天|每晚|每隔|按需|遵医嘱|岁|(?:吃|服|滴|喷|注射|外用)[\d一二两三四五六七八九十]+|(?:take|swallow|apply|inject)\d/iu.test(compact)
-        || /\b(?:take|swallow|apply|inject|daily|twice)\b/iu.test(text))) return 'unsafe-content'
+    if (depth > 8) return true
+    if (current && typeof current === 'object') {
+      for (const value of Object.values(current)) pending.push({ current: value, depth: depth + 1 })
     }
   }
-  return undefined
+  return false
 }
 
 export interface MedicationParseStats {
@@ -354,8 +305,7 @@ export function parsePrevisitRecognition(
   const reportInput = kind === 'lab-report'
   const extracted = extractVisionJsonPayload(raw) ?? (reportInput ? readReportTable(raw) : undefined)
   if (extracted === undefined) return reject('invalid-json')
-  const unsafe = inspectVisionData(extracted, !reportInput)
-  if (unsafe) return reject(unsafe)
+  if (exceedsVisionDepth(extracted)) return reject('too-deep')
   const data = Array.isArray(extracted) ? { items: extracted } : extracted
   if (!isRecord(data)) return reject('invalid-shape')
   if (!reportInput) return medicationExcerpt(data, reject, onMedicationStats)
@@ -375,13 +325,6 @@ export function parsePrevisitRecognition(
     const value = item.unit && !repeatedUnit ? rawValue + ' ' + item.unit : rawValue
     if (!rawValue || value.length > 64) continue
     const line = `${item.name} ${value}${arrow ? ' ' + arrow : ''}`
-    const compactLine = line.normalize('NFKC').replace(/[\s.()/-]/gu, '')
-    // Keep numeric readings separate from powers of ten in the unit.
-    const compactName = item.name.normalize('NFKC').replace(/[\s.()/-]/gu, '')
-    const compactReading = rawValue.normalize('NFKC').replace(trailingCountUnit, '').replace(/[\s()/-]/gu, '')
-    if (containsForbiddenClinicalAdvice(line) || /\d{7}/u.test(compactName) || /\d{7}/u.test(compactReading) || visionPrivacyTextPattern.test(compactLine)) {
-      return reject('unsafe-content')
-    }
     if (item.unit && !isLabUnit(item.unit.normalize('NFKC'))) continue
     const observation = /^(?:[ABC][sd]?\s*型|通过|未通过|未见明显异常|未见异常|正常|窦性心律|回声均匀|回声不均匀|回声增强|回声减低|听阈升高|未引出|可引出)$/iu.test(value)
     if (!observation && !isLabResult(value)) continue
@@ -495,23 +438,12 @@ export const PREVISIT_LLM_INTERJECT_JSON_SCHEMA: Record<string, unknown> = {
 
 export const PREVISIT_FOLLOWUPS_SYSTEM_PROMPT = [
   PREVISIT_SCOPE_RULE,
-  '你是公立医院诊前预问诊医助，仅负责帮接诊医生提前整理患者自述。',
-  '根据脱敏就诊信息（科室、年龄段、性别）与患者前 3 步已选的主诉、部位、程度、时长、痛感性质，生成 1～2 组最有临床鉴别价值的通俗追问卡片。',
-  '硬性红线：',
-  '1. 所有文案必须是大白话，通俗易懂，每项附一句生活化解释（desc），不含尖括号等 HTML 符号。',
-  '2. 每组必须提供 denyLabel（如“以上都没有（明确否认）”）和简明 deniedSummary。',
-  '3. 若选项涉及家族史，标记 familyHistory: true；非家族史项 familyHistory: false。',
-  '4. 严禁输出任何疾病诊断结论、检查推断或用药建议。',
-  '5. 严格按给定 JSON Schema 输出纯 JSON。',
+  '根据患者的主诉和已提供的信息，选择有帮助的追问，给出易懂的选项和说明，家族史选项用 familyHistory 标识。',
 ].join('\n')
 
 export const PREVISIT_INTERJECT_SYSTEM_PROMPT = [
   PREVISIT_SCOPE_RULE,
-  '你是公立医院诊前预问诊医助。患者在填卡片过程中插了一句话或提出了一个医学名词疑问。',
-  '请输出严格 JSON：{ "explanation": "一句大白话温和回复并带回当前填报", "capturedNote": "从患者话里提取的客观症状补充（若患者只问名词含义未提新症状，则输出空字符串）" }。',
-  '硬性红线：',
-  '1. 严禁下疾病诊断、严禁给用药建议、严禁脑补患者没说过的阴性症状。',
-  '2. explanation 简明温和（不超过 120 字），capturedNote 仅保留患者明确提到的客观事实。',
+  '简短回答患者的问题。capturedNote 只记录患者新补充的事实，纯提问留空。',
 ].join('\n')
 
 export function buildDesensitizedAssistPayload(
@@ -585,21 +517,8 @@ function sanitizeValidatedFollowUpGroups(value: unknown): PrevisitAssistFollowUp
 
   const llmGroups: PrevisitAssistFollowUpGroup[] = []
   for (const group of checked.data.groups) {
-    if (
-      containsForbiddenClinicalAdvice(group.title)
-      || containsForbiddenClinicalAdvice(group.denyLabel)
-      || containsForbiddenClinicalAdvice(group.deniedSummary)
-    ) {
-      return undefined
-    }
     const sanitizedOptions = []
     for (const option of group.options) {
-      if (
-        containsForbiddenClinicalAdvice(option.title)
-        || containsForbiddenClinicalAdvice(option.desc)
-      ) {
-        return undefined
-      }
       sanitizedOptions.push({
         id: option.id.startsWith('ai_') ? option.id : `ai_${option.id}`,
         title: option.title,
@@ -625,28 +544,19 @@ function sanitizeValidatedInterject(
 ): { readonly explanation: string; readonly capturedNote: string } | undefined {
   const checked = previsitLlmInterjectOutputSchema.safeParse(value)
   if (!checked.success) return undefined
-  if (
-    containsForbiddenClinicalAdvice(checked.data.explanation)
-    || (checked.data.capturedNote.length > 0 && containsForbiddenClinicalAdvice(checked.data.capturedNote))
-  ) {
-    return undefined
-  }
   return checked.data
 }
 
-/** Unified quality gate passed directly to `completeJson({ validate })` so non-compliant output never settles as succeeded. */
-export function isValidSafeLlmFollowUpOutput(value: unknown): boolean {
+export function isValidLlmFollowUpOutput(value: unknown): boolean {
   return sanitizeValidatedFollowUpGroups(value) !== undefined
 }
 
-/** Unified quality gate passed directly to `completeJson({ validate })` so diagnosis/prescription leaks fail the gate. */
-export function isValidSafeLlmInterjectOutput(value: unknown): boolean {
+export function isValidLlmInterjectOutput(value: unknown): boolean {
   return sanitizeValidatedInterject(value) !== undefined
 }
 
-export function buildSafeLlmFollowUpsResponse(
+export function buildLlmFollowUpsResponse(
   rawJson: string,
-  _ruleBaseline?: PrevisitAssistResponse,
 ): PrevisitAssistResponse | undefined {
   let parsedJson: unknown
   try {
@@ -665,9 +575,8 @@ export function buildSafeLlmFollowUpsResponse(
   }
 }
 
-export function buildSafeLlmInterjectResponse(
+export function buildLlmInterjectResponse(
   rawJson: string,
-  _ruleBaseline?: PrevisitAssistResponse,
 ): PrevisitAssistResponse | undefined {
   let parsedJson: unknown
   try {

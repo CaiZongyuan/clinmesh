@@ -1,3 +1,5 @@
+import { capturePrevisitCall } from './composition/previsit-snapshot.ts'
+import { buildIncludedItemsFromRequestMessages } from './modules/agent-runtime/index.ts'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -960,9 +962,46 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           userPayload: input.userPayload,
           validate: input.validate,
         }
-        return target.kind === 'active'
-          ? target.registry.completeStructuredJson(target.config, request, modelUsage)
-          : target.chat.completeJson({ ...request, model: target.modelId })
+        if (target.kind === 'active') {
+          return target.registry.completeStructuredJson(target.config, {
+            ...request,
+            onAttempt: attempt => capturePrevisitCall(input, {
+              started: attempt.started, model: attempt.model, provider: target.config.publicProvider,
+              contextWindow: attempt.contextWindow, maxTokens: attempt.maxTokens,
+              included: [
+                { kind: 'INSTRUCTIONS', content: attempt.systemPrompt },
+                ...buildIncludedItemsFromRequestMessages(attempt.messages),
+              ],
+              ...(attempt.usage ? { providerUsage: attempt.usage } : {}),
+              reply: attempt.reply?.content.filter(part => part.type === 'text').map(part => part.text).join(''),
+            }),
+          }, modelUsage)
+        }
+        const started = Date.now()
+        const attempts: { started: number; ended: number; usage?: import('@clinmesh/contracts/model-usage').ModelTokenUsage }[] = []
+        let result
+        try {
+          result = await target.chat.completeJson({
+            ...request, model: target.modelId, onAttempt: attempt => attempts.push(attempt),
+          })
+          return result
+        } finally {
+          try {
+            if (!attempts.length) attempts.push({ started, ended: Date.now() })
+            for (const attempt of attempts) {
+              capturePrevisitCall(input, {
+                ...attempt, model: result?.model ?? target.modelId, provider: 'server',
+                included: [
+                  { kind: 'INSTRUCTIONS', content: input.systemPrompt },
+                  { kind: 'USER_MESSAGE', content: JSON.stringify(input.userPayload) },
+                ],
+                reply: attempt === attempts.at(-1) ? result?.content : undefined,
+              })
+            }
+          } catch {
+            console.warn('[previsit-chat] skipped unavailable model snapshot')
+          }
+        }
       },
     })
 
