@@ -124,6 +124,28 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(recognize).not.toHaveBeenCalled()
   })
 
+  it('报告和药盒共用上传类型，发送后逐张识别并合并问诊', async () => {
+    const recognize = vi.fn()
+      .mockResolvedValueOnce({ status: 'recognized', text: '报告摘录：血糖 5.4',
+        report: { kind: 'lab', items: [{ name: '血糖', value: '5.4', status: 'unknown' }] } })
+      .mockResolvedValueOnce({ status: 'recognized', text: '药盒摘录：合成片 10 mg' })
+    const onAssist = vi.fn()
+    const props = { busy: false, error: '', onSubmit: vi.fn(), onAssist, onRecognizeAttachment: recognize }
+    const { rerender } = render(<PrevisitContent {...props} view={INITIAL_CARDIO_VIEW} />)
+    const attachments = ['report', 'box'].map(id => ({
+      ...report, attachmentId: id, kind: 'report-or-medication' as const, label: id,
+    }))
+    rerender(<PrevisitContent {...props} view={{ ...INITIAL_CARDIO_VIEW, revision: 2, attachments,
+      visionAllowedIds: ['report', 'box'] }} />)
+    expect(recognize).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(onAssist).toHaveBeenCalledOnce())
+    expect(recognize).toHaveBeenCalledTimes(2)
+    expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toEqual(['报告摘录：血糖 5.4', '药盒摘录：合成片 10 mg'])
+    expect(screen.getByText('报告 1 · AI 摘录待核对')).toBeTruthy()
+    expect(screen.getByText('药盒 2 · AI 摘录待核对')).toBeTruthy()
+  })
+
   it('报告仅显示收件提示和可展开的识别结果，保留核对原图', async () => {
     const onAssist = vi.fn().mockResolvedValue({
       source: 'llm', mode: 'turn', action: 'ask', keepCurrentWidgets: true, assistantMessage: '收到，会整理给医生查看。',
@@ -188,9 +210,9 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toHaveLength(1)
     expect(onAssist.mock.calls[0]?.[0].transcript).toEqual([])
     expect(await screen.findByText('收到，会整理给医生查看。')).toBeTruthy()
-    expect(send.hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull()
     fireEvent.change(screen.getByLabelText('向医助补充病情或提问'), { target: { value: '左耳听不清' } })
-    fireEvent.click(send)
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => expect(onAssist).toHaveBeenCalledTimes(2))
     expect(recognize).toHaveBeenCalledOnce()
   })
@@ -248,6 +270,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
 
   it.each([
     [undefined, /未能可靠识别/],
+    ['no-readable-items', /未能核对报告中的项目和结果/],
     ['no-model', /暂未连接可用的视觉模型/],
     ['model-not-found', /模型服务商找不到所选模型/],
     ['length', /模型回复被截断/],
@@ -572,7 +595,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     try {
       render(<PrevisitContent view={INITIAL_CARDIO_VIEW} voicePage="test-page" busy={false} error="" onSubmit={vi.fn()} />)
       await waitFor(() => expect(config).toHaveBeenCalledOnce())
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce())
       expect(start).not.toHaveBeenCalled()
@@ -595,7 +617,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } })
     try {
       render(<PrevisitContent view={INITIAL_CARDIO_VIEW} voicePage="test-page" busy={false} error="" onSubmit={vi.fn()} />)
-      fireEvent.click(await screen.findByRole('button', { name: '语音输入' }))
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       fireEvent.click(screen.getByRole('button', { name: '切换回文字输入' }))
       await act(async () => { resolve(Response.json({ available: true })) })
@@ -644,11 +665,11 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       const field = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
       fireEvent.change(field, { target: { value: '昨天开始' } })
 
-      // 点击麦克风切到「按住 说话」语音条并可切回键盘（保留草稿）
+      // 点击麦克风切到「按住说话」语音条并可切回键盘（保留草稿）
       fireEvent.click(await screen.findByRole('button', { name: '语音输入' }))
       expect(screen.queryByLabelText('向医助补充病情或提问')).toBeNull()
       const holdBar = screen.getByRole('button', { name: '按住说话' })
-      expect(holdBar.textContent).toBe('按住 说话')
+      expect(holdBar.textContent).toBe('按住说话')
 
       fireEvent.click(screen.getByRole('button', { name: '切换回文字输入' }))
       expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('昨天开始')
@@ -715,7 +736,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     const onSubmit = vi.fn()
     try {
       render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={onSubmit} onAssist={onAssist} voicePage="test-page" />)
-      fireEvent.click(await screen.findByRole('button', { name: '语音输入' }))
+      await screen.findByRole('button', { name: '按住说话' })
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await waitFor(() => expect(ws?.onopen).toBeTypeOf('function'))
       ws!.onopen!(new Event('open'))
@@ -781,7 +802,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         await Promise.resolve()
       })
 
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
       const holdBar = screen.getByRole('button', { name: '按住说话' })
 
       // 1. 按住 700ms 后松开 -> 提交并切回文字框展示识别文字（不自动发送）
@@ -883,7 +903,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     })
     try {
       render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="test-page" />)
-      fireEvent.click(await screen.findByRole('button', { name: '语音输入' }))
+      await screen.findByRole('button', { name: '按住说话' })
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('麦克风权限未开启'))
     } finally {
@@ -1065,6 +1085,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     try {
       const onAssist = vi.fn()
       render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} onAssist={onAssist} />)
+      fireEvent.click(screen.getByRole('button', { name: '切换回文字输入' }))
       const field = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
       fireEvent.change(field, { target: { value: '两天前' } })
       fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
@@ -1324,13 +1345,18 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     )
 
     // 打开附件上传面板并选择 PDF 报告（不提供患处/皮疹照片上传入口）
-    fireEvent.click(screen.getByRole('button', { name: '拍照或上传附件' }))
-    expect(screen.getByText('外院报告 / 化验单 / PDF')).toBeTruthy()
-    expect(screen.getByText('药盒照片')).toBeTruthy()
-    expect(screen.queryByText('处方 / 其他资料')).toBeNull()
-    expect(screen.queryByText(/患处|皮疹照片/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /外院报告 \/ 化验单 \/ PDF/ }))
-    const fileInput = screen.getByLabelText('选择要上传的外院报告、化验单或药盒文件') as HTMLInputElement
+    const add = screen.getByRole('button', { name: '添加附件' })
+    fireEvent.click(add)
+    expect(screen.getByRole('button', { name: '从相册上传' })).toBeTruthy()
+    const camera = screen.getByLabelText('拍摄报告或药盒')
+    const capture = vi.spyOn(camera, 'click')
+    fireEvent.click(screen.getByRole('button', { name: '拍照' }))
+    expect(capture).toHaveBeenCalledOnce()
+    expect(camera.getAttribute('capture')).toBe('environment')
+    expect(screen.queryByRole('button', { name: '拍照' })).toBeNull()
+    fireEvent.click(add)
+    fireEvent.click(screen.getByRole('button', { name: '上传 PDF 报告' }))
+    const fileInput = screen.getByLabelText('选择要上传的外院报告 PDF') as HTMLInputElement
     const pdfFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], 'lipid-report.pdf', { type: 'application/pdf' })
     fireEvent.change(fileInput, { target: { files: [pdfFile] } })
 
@@ -1671,7 +1697,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         await Promise.resolve()
       })
 
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await act(async () => {
         await Promise.resolve()
@@ -1741,7 +1766,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       })
       expect(env.fetchMock).toHaveBeenCalledTimes(1)
 
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await act(async () => {
         await Promise.resolve()
@@ -1773,7 +1797,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         await Promise.resolve()
       })
 
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
       fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
       await act(async () => {
         await Promise.resolve()
@@ -1856,7 +1879,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         await Promise.resolve()
         await Promise.resolve()
       })
-      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
 
       await captureAndFailTwice(1)
       expect(screen.getByText(/已保留本次录音（0\.2 秒）/)).toBeTruthy()
@@ -1916,12 +1938,12 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     }
   })
 
-  it('支持点按录音模式、实时音量波形与计时，并支持撤回本次语音追加文字', async () => {
+  it('仅支持按住录音、实时音量波形与计时，并支持撤回本次语音追加文字', async () => {
     vi.useFakeTimers()
     const env = installVoiceEnvironmentStubs()
     try {
       const { container } = render(
-        <PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-click-undo" />,
+        <PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-hold-undo" />,
       )
       await act(async () => {
         await Promise.resolve()
@@ -1929,14 +1951,16 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
         await Promise.resolve()
       })
 
+      fireEvent.click(screen.getByRole('button', { name: '切换回文字输入' }))
       const textInput = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
       fireEvent.change(textInput, { target: { value: '右耳有点堵' } })
 
       fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
-      fireEvent.click(screen.getByRole('button', { name: '切换为点击录音' }))
-
-      const startBtn = screen.getByRole('button', { name: '点击开始说话' })
-      fireEvent.click(startBtn)
+      expect(screen.queryByRole('button', { name: '切换为点击录音' })).toBeNull()
+      const hold = screen.getByRole('button', { name: '按住说话' })
+      fireEvent.click(hold)
+      expect(env.sockets).toHaveLength(0)
+      fireEvent.pointerDown(hold, { pointerId: 1, button: 0, clientY: 200 })
       await act(async () => {
         await Promise.resolve()
         await Promise.resolve()
@@ -1963,7 +1987,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       })
       expect(container.querySelector('.cm-voice-timer')?.textContent).toBe('00:01')
 
-      fireEvent.click(screen.getByRole('button', { name: '点击结束语音输入' }))
+      fireEvent.pointerUp(hold, { pointerId: 1, clientY: 200 })
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60)
       })
@@ -2034,5 +2058,72 @@ describe('附件重新识别', () => {
     rerender(<PrevisitContent {...props} view={{ ...view, status: 'submitted' }} />)
     expect(screen.queryByRole('button', { name: '重新识别' })).toBeNull()
     expect(recognize).not.toHaveBeenCalled()
+  })
+})
+
+describe('医助消息朗读', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function setup(status = 200) {
+    const start = vi.fn()
+    const close = vi.fn(async () => {})
+    const playbackRate = { value: 1 }
+    const fetchAudio = vi.fn(async (_url: string, _init: RequestInit) =>
+      new Response(new Uint8Array(44), { status, headers: { 'Content-Type': 'audio/wav' } }))
+    vi.stubGlobal('fetch', fetchAudio)
+    vi.stubGlobal('AudioContext', class {
+      resume = vi.fn()
+      close = close
+      decodeAudioData = vi.fn()
+      createBufferSource = () => ({ connect: vi.fn(), start, stop: vi.fn(), playbackRate })
+    })
+    const onAssist = vi.fn().mockResolvedValue({
+      mode: 'turn', source: 'rules', action: 'ask', assistantMessage: '什么时候开始的？', redFlags: [],
+    })
+    render(<PrevisitContent view={INITIAL_CARDIO_VIEW} voicePage="test-page" busy={false} error="" onSubmit={vi.fn()} onAssist={onAssist} />)
+    return { fetchAudio, close, start, playbackRate }
+  }
+
+  it('主动开启自动朗读后，按共享语速朗读开场与新回复，关闭后停止', async () => {
+    const { fetchAudio, start, playbackRate } = setup()
+    const auto = screen.getByRole('button', { name: '自动朗读' })
+    expect(auto.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(auto)
+    await waitFor(() => expect(start).toHaveBeenCalledOnce())
+    fireEvent.change(screen.getByLabelText('朗读语速'), { target: { value: '1.5' } })
+    expect(playbackRate.value).toBe(1.5)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '左耳发闷' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2))
+    expect(fetchAudio.mock.calls[1]?.[1].body).toBe(JSON.stringify({ text: '什么时候开始的？' }))
+    fireEvent.click(auto)
+    expect(screen.queryByRole('button', { name: '停止朗读' })).toBeNull()
+  })
+
+  it('仅点按后合成医助回复，切换消息会撤销上一条请求', async () => {
+    const { fetchAudio, close, start } = setup()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '左耳发闷' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText('什么时候开始的？')
+    expect(fetchAudio).not.toHaveBeenCalled()
+    const buttons = screen.getAllByRole('button', { name: '朗读' })
+    expect(buttons).toHaveLength(2)
+    fireEvent.click(buttons[0]!)
+    fireEvent.click(buttons[1]!)
+    expect(fetchAudio.mock.calls[0]?.[1].signal?.aborted).toBe(true)
+    expect(fetchAudio).toHaveBeenLastCalledWith('/api/patient-channel/previsit/voice/tts', expect.objectContaining({
+      headers: expect.objectContaining({ 'X-Patient-Page': 'test-page' }),
+      body: JSON.stringify({ text: '什么时候开始的？' }),
+    }))
+    await waitFor(() => expect(start).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: '停止朗读' }))
+    expect(close).toHaveBeenCalledTimes(2)
+  })
+
+  it('服务不可用时保留文字并提示，不播放音频', async () => {
+    const { start } = setup(503)
+    fireEvent.click(screen.getByRole('button', { name: '朗读' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('院内朗读服务暂不可用')
+    expect(start).not.toHaveBeenCalled()
   })
 })

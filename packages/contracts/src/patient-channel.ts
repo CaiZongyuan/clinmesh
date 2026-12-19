@@ -163,10 +163,10 @@ export const previsitFollowUpItemSchema = z.strictObject({
 })
 export type PrevisitFollowUpItem = z.infer<typeof previsitFollowUpItemSchema>
 
-export const previsitAttachmentKindSchema = z.enum(['lab-report', 'medication-box', 'symptom-photo', 'other'])
+export const previsitAttachmentKindSchema = z.enum(['report-or-medication', 'lab-report', 'medication-box', 'symptom-photo', 'other'])
 export type PrevisitAttachmentKind = z.infer<typeof previsitAttachmentKindSchema>
 
-export const previsitUploadableAttachmentKindSchema = z.enum(['lab-report', 'medication-box', 'other'])
+export const previsitUploadableAttachmentKindSchema = z.enum(['report-or-medication', 'lab-report', 'medication-box', 'other'])
 export type PrevisitUploadableAttachmentKind = z.infer<typeof previsitUploadableAttachmentKindSchema>
 
 export const previsitAttachmentMimeTypeSchema = z.enum([
@@ -223,7 +223,7 @@ export type PrevisitRecognized = z.infer<typeof previsitRecognizedSchema>
 
 export const previsitRecognitionResultSchema = z.discriminatedUnion('status', [
   previsitRecognizedSchema,
-  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['no-model', 'model-not-found', 'length', 'provider']).optional() }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['no-model', 'model-not-found', 'length', 'provider', 'no-readable-items']).optional() }),
 ])
 export type PrevisitRecognitionResult = z.infer<typeof previsitRecognitionResultSchema>
 

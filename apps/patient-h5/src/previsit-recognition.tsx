@@ -62,5 +62,5 @@ export function useAttachmentPreviews(
 
 export function canRecognize(attachment: PrevisitAttachmentRef) {
   return attachment.mimeType?.startsWith('image/') &&
-    (attachment.kind === 'lab-report' || attachment.kind === 'medication-box')
+    (attachment.kind === 'report-or-medication' || attachment.kind === 'lab-report' || attachment.kind === 'medication-box')
 }

@@ -1,3 +1,4 @@
+import { bindPrevisitRecognitionTool } from './previsit-recognition-tool.ts'
 import { preparePrevisitTurn, tracePrevisitTurn } from '../domain/previsit-skills.ts'
 import type { ModelCallDetail, PrevisitChatDetail } from '@clinmesh/contracts/agent-sessions'
 import { PrevisitChat, redactPrevisitText } from '../infra/previsit-chat.ts'
@@ -67,9 +68,6 @@ import {
   PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA,
   PREVISIT_LLM_INTERJECT_JSON_SCHEMA,
   buildDesensitizedAssistPayload,
-  parsePrevisitRecognition,
-  type VisionRejection,
-  type MedicationParseStats,
   buildRuleAssistResponse,
   buildLlmFollowUpsResponse,
   buildLlmInterjectResponse,
@@ -110,6 +108,7 @@ export interface PrevisitServiceOptions {
 }
 
 const DEFAULT_ATTACHMENT_LABEL_ZH: Readonly<Record<PrevisitAttachmentKind, string>> = {
+  'report-or-medication': '报告或药盒照片',
   'lab-report': '外院检查/化验报告',
   'medication-box': '药盒照片',
   'symptom-photo': '患处照片',
@@ -1076,46 +1075,19 @@ export class PrevisitService {
       }
       return this.#assertOpenVisit(current)
     }
-    const visit = assertCurrent()
+    const { caseId } = assertCurrent()
     const attachment = this.readAttachment(session, input.attachmentId)
     if (!attachment.visionAllowed) {
       throw new PrevisitAttachmentError('INVALID_INPUT', '当前附件不支持识别，可供接诊医生查看')
     }
-    let rejection: VisionRejection | undefined
-    let medicationStats: MedicationParseStats | undefined
-    const taskId = `previsit-vision:${randomUUID()}`
-    let result: PrevisitRecognitionResult
-    try {
-      result = await vision.recognize({
-        sessionId: session.sessionId,
-        attachment, assertCurrent, signal: AbortSignal.any([signal, AbortSignal.timeout(this.#turnAiTimeoutMs)]),
-        parse: raw => parsePrevisitRecognition(
-          raw, attachment.ref.kind, reason => { rejection = reason }, stats => { medicationStats = stats },
-        ),
-        usageContext: {
-          workspaceId: session.workspaceId, epoch: session.epoch, taskId,
-          caseId: visit.caseId, stage: 'previsit-vision', trigger: 'manual',
-          sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
-        },
-      })
-    } catch {
-      // Provider errors can contain the image or provider response. Never forward or log either.
-      result = { status: 'unavailable', reason: 'provider' }
-    }
+    const tool = bindPrevisitRecognitionTool({
+      session, vision, assertCurrent, signal, timeoutMs: this.#turnAiTimeoutMs,
+      attachment, caseId, expectedRevision: input.expectedRevision,
+    })
     let delivered = false
     try {
-      assertCurrent()
-      if (signal.aborted) return { status: 'unavailable' }
+      const result = await tool.execute(input)
       delivered = result.status === 'recognized'
-      if (process.env.VITEST === undefined) {
-        // Only correlation ID, enums and aggregate counts. Never log the image or model text.
-        const metrics = { taskId, kind: attachment.ref.kind, isTrial: session.trial !== undefined, ...medicationStats }
-        if (result.status !== 'recognized') {
-          console.warn('[previsit-vision] unavailable', { ...metrics, reason: result.reason ?? rejection ?? 'no-usable-reply' })
-        } else if (medicationStats) {
-          console.info('[previsit-vision] medication', metrics)
-        }
-      }
       return result
     } finally {
       if (session.trial === undefined) {

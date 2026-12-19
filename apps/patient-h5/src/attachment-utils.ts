@@ -9,6 +9,11 @@ const JPEG_QUALITY = 0.9
 export const PREVISIT_ATTACHMENT_KIND_META: Readonly<
   Record<PrevisitAttachmentKind, { readonly shortLabel: string; readonly title: string; readonly desc: string }>
 > = {
+  'report-or-medication': {
+    shortLabel: '图片',
+    title: '报告或药盒照片',
+    desc: '请分别拍摄已脱敏的报告或药盒',
+  },
   'lab-report': {
     shortLabel: '报告',
     title: '外院报告 / 化验单 / PDF',

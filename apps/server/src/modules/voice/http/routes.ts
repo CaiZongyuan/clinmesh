@@ -72,6 +72,7 @@ function voiceErrorResponse(
   throw error
 }
 
+const previsitTtsSchema = voiceSynthesizeRequestSchema.pick({ text: true })
 const previsitVoicePath = '/api/patient-channel/previsit/voice'
 
 function requirePrevisit(channel: PatientChannelPort, headers: Headers, page: string, write = false) {
@@ -149,14 +150,18 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     }
   })
 
-  router.post('/api/voice/tts', async (context) => {
+  async function synthesize(context: Context, channel?: PatientChannelPort) {
     context.header('Cache-Control', 'no-store')
     try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const session = await identity.resolveSessionContext(context.req.raw.headers)
-      const body = voiceSynthesizeRequestSchema.parse(await context.req.json())
-      const overrides = extractVoiceCredentialOverrides(context.req.raw.headers)
-      const acquired = limiter.acquireTtsRequest(session.actor.actorId)
+      const headers = context.req.raw.headers
+      identity.assertTrustedMutation(headers)
+      const patient = channel && requirePrevisit(channel, headers, headers.get('x-patient-page') ?? '', true)
+      const staff = patient ? undefined : await identity.resolveSessionContext(headers)
+      const body = (patient ? previsitTtsSchema : voiceSynthesizeRequestSchema).parse(await context.req.json())
+      const overrides = patient
+        ? voice.resolvePrevisitVoiceOverrides?.(patient.workspaceId, patient.sessionId)
+        : extractVoiceCredentialOverrides(headers)
+      const acquired = limiter.acquireTtsRequest(patient ? 'previsit:' + patient.sessionId : staff!.actor.actorId)
       if (!acquired.allowed) {
         throw new VoiceServiceError(
           acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
@@ -167,14 +172,14 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
       }
       try {
         const result = await voice.synthesize(body, overrides, context.req.raw.signal)
-        if ((overrides.apiKey?.trim().length ?? 0) > 0) {
+        if (staff && overrides?.apiKey?.trim()) {
           const rawWorkspace = overrides.workspace?.trim()
           const boundedOverrides: VoiceCredentialOverrides = {
-            apiKey: overrides.apiKey!.trim(),
+            apiKey: overrides.apiKey.trim(),
             ...(rawWorkspace && rawWorkspace.length <= 128 ? { workspace: rawWorkspace } : {}),
           }
           try {
-            voice.syncWorkspaceVoiceOverrides?.(session.actor.workspaceId, boundedOverrides)
+            voice.syncWorkspaceVoiceOverrides?.(staff.actor.workspaceId, boundedOverrides)
           } catch {
             // Best-effort workspace warmup after successful synthesis.
           }
@@ -195,7 +200,12 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     } catch (error) {
       return voiceErrorResponse(context, error, 'The voice synthesis request is invalid')
     }
-  })
+  }
+
+  router.post('/api/voice/tts', context => synthesize(context))
+  if (patientChannel) {
+    router.post(previsitVoicePath + '/tts', context => synthesize(context, patientChannel))
+  }
 
   return router
 }

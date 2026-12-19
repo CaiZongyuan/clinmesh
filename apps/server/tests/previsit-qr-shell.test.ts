@@ -1629,7 +1629,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(res.headers.get('x-previsit-vision-ids')).toBe(ids.join(','))
       return view.attachments.at(-1)!.attachmentId
     }
-    const medication = await upload('medication-box')
+    const medication = await upload('report-or-medication')
     const damaged = await upload('lab-report', bytes.slice(0, 12))
     const other = await upload('other')
     const pdf = await upload('lab-report', new TextEncoder().encode('%PDF-1.4'))
@@ -1674,11 +1674,15 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(Buffer.from(encoded!, 'base64').includes('private-marker')).toBe(false)
       expect(body).not.toContain('private-label')
       expect(body).not.toContain(approved)
-      answer = '{"items":[{"name":"合成片","value":"10 mg"}]}'
+      answer = '{"kind":"medication-box","items":[{"drugName":"合成片","strength":"10 mg"}]}'
       expect(await (await recognize(medication)).json()).toEqual({ status: 'recognized', text: '药盒摘录：合成片 10 mg' })
+      const combinedRequest = String(transport.mock.calls[1]?.[1]?.body)
+      expect(combinedRequest).toContain('drugName')
+      expect(combinedRequest).toContain('检验用 lab')
       for (const unsafe of ['{"items":[]}', '{"items":[{"name":"手机","value":"13800000000"}]}', 'not JSON']) {
         answer = unsafe
-        expect(await (await recognize(approved)).json()).toEqual({ status: 'unavailable' })
+        expect(await (await recognize(approved)).json()).toEqual(unsafe.includes('手机')
+          ? { status: 'unavailable', reason: 'no-readable-items' } : { status: 'unavailable' })
       }
       const attempts = runtime.database.driver.prepare("SELECT record_json FROM model_usage_attempt WHERE feature = 'previsit_intake_assist'").all()
       expect(attempts).toHaveLength(5)

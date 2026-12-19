@@ -149,8 +149,7 @@ export function SparklesIcon({ className = 'cm-icon-xs' }: IconProps) {
 export function SendIcon({ className = 'cm-icon-xs' }: IconProps) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="22" y1="2" x2="11" y2="13" />
-      <polygon points="22 2 15 22 11 13 2 9 22 2" />
+      <path d="M12 20V4m-7 7 7-7 7 7" />
     </svg>
   )
 }
@@ -173,10 +172,21 @@ export function CameraIcon({ className = 'cm-icon-xs' }: IconProps) {
   )
 }
 
-export function PaperclipIcon({ className = 'cm-icon-xs' }: IconProps) {
+export function PlusCircleIcon() {
   return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M8 12h8M12 8v8" />
+    </svg>
+  )
+}
+
+export function AlbumIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="m4 18 5-5 3 3 4-5 5 6" />
     </svg>
   )
 }

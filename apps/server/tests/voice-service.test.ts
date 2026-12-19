@@ -851,8 +851,21 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
         fake.emitText({ header: { event: 'task-finished' } })
       }
     })
+    const tokens: string[] = []
     const { runtime, cookie: staffCookie } = await createSignedInRuntime({
-      bailianToken: 'synthetic-voice-token', connectUpstream: async () => fake.socket,
+      bailianToken: 'synthetic-voice-token',
+      connectUpstream: async creds => {
+        tokens.push(creds.token)
+        if (tokens.length > 1) return fake.socket
+        const tts = createFakeUpstream()
+        tts.onClientText(raw => {
+          if (!raw.includes('"action":"run-task"')) return
+          tts.emitText({ header: { event: 'task-started' } })
+          tts.emitBinary(makeSentinelWav(256))
+          tts.emitText({ header: { event: 'task-finished' } })
+        })
+        return tts.socket
+      },
     })
     const visit = await createRegisteredCase(runtime, 'ClinMesh-test-password-2026!')
     const issued = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
@@ -871,6 +884,20 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     expect(config.status).toBe(200)
     expect(await config.json()).toEqual({ available: true })
     expect((await runtime.app.request(path, { headers: { cookie: staffCookie } })).ok).toBe(false)
+    const read = (binding: string, extra = {}, origin = 'http://localhost') => runtime.app.request(path + '/tts', {
+      method: 'POST',
+      headers: { cookie, origin, 'content-type': 'application/json', 'x-patient-page': binding,
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'synthetic-ignored' },
+      body: JSON.stringify({ text: '什么时候开始的？', ...extra }),
+    })
+    expect((await read('wrong-page')).ok).toBe(false)
+    expect((await read(page, {}, 'https://untrusted.invalid')).ok).toBe(false)
+    expect((await read(page, { rate: 2 })).status).toBe(400)
+    const audio = await read(page)
+    expect(audio.status).toBe(200)
+    expect(audio.headers.get('content-type')).toBe('audio/wav')
+    expect(audio.headers.get('cache-control')).toBe('no-store')
+    expect(tokens).toEqual(['synthetic-voice-token'])
     const server = startServer({ app: runtime.app, hostname: '127.0.0.1', identity: runtime.identity, port: 0, voice: runtime.voice })
     await new Promise<void>(resolve => server.once('listening', resolve))
     const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`

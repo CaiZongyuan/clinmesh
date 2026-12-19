@@ -43,7 +43,7 @@ interface ActiveHoldGesture {
 }
 
 /**
- * Manages the dedicated hold-to-talk pill button ("按住 说话") in voice input mode:
+ * Manages the dedicated hold-to-talk pill button ("按住说话") in voice input mode:
  * starts capture immediately on pointerDown / Space keyDown, supports sliding upward to cancel,
  * ignores accidental short taps (<600ms), and commits on release.
  */

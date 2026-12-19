@@ -136,6 +136,8 @@ function extractVisionJsonPayload(raw: string): unknown {
 
 const reportFieldNames = new Map([
   ['项目', 'name'], ['项目名称', 'name'], ['item', 'name'], ['结果', 'value'], ['result', 'value'],
+  ['检验项目', 'name'], ['检测项目', 'name'], ['itemName', 'name'], ['item_name', 'name'],
+  ['检验结果', 'value'], ['检测结果', 'value'], ['结果值', 'value'], ['resultValue', 'value'], ['result_value', 'value'],
   ['单位', 'unit'], ['参考范围', 'reference'], ['参考值', 'reference'], ['referenceRange', 'reference'],
   ['reference_range', 'reference'], ['标记', 'flag'],
 ])
@@ -281,7 +283,8 @@ function readReportItem(row: Record<string, unknown>) {
   }
   const raw = fields.get('value')
   const value = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : raw
-  const unit = normalizeVisionOptionalText(fields.get('unit'))
+  const unitText = normalizeVisionOptionalText(fields.get('unit'))
+  const unit = unitText === '/' || unitText === '／' ? undefined : unitText
   const reference = normalizeVisionOptionalText(fields.get('reference'), true)
   const flag = normalizeVisionFlag(fields.get('flag'))
   const reading = { name: fields.get('name'), value, unit }
@@ -291,45 +294,91 @@ function readReportItem(row: Record<string, unknown>) {
   return recognitionItemSchema.safeParse(reading).data
 }
 
+export interface ReportParseStats {
+  rawRows: number
+  invalidFields: number
+  invalidUnits: number
+  invalidValues: number
+  conflictingFlags: number
+  acceptedRows: number
+}
+
+// Distinct fields keep a report row from being accepted as a drug without a strength.
+const combinedMedicationSchema = z.strictObject({
+  kind: z.literal('medication-box'),
+  items: z.array(z.strictObject({ drugName: z.string(), strength: z.string().optional() })).min(1).max(5),
+})
+
 export function parsePrevisitRecognition(
   raw: string,
   kind: PrevisitAttachmentKind,
   onRejected?: (reason: VisionRejection) => void,
   onMedicationStats?: (stats: MedicationParseStats) => void,
+  onReportStats?: (stats: ReportParseStats) => void,
 ): PrevisitRecognized | undefined {
   const reject = (reason: VisionRejection) => {
     onRejected?.(reason)
     return undefined
   }
-  if (raw.length > 16_384 || (kind !== 'lab-report' && kind !== 'medication-box')) return reject('invalid-shape')
+  const combined = kind === 'report-or-medication'
+  if (raw.length > 16_384 || (!combined && kind !== 'lab-report' && kind !== 'medication-box')) return reject('invalid-shape')
   const reportInput = kind === 'lab-report'
   const extracted = extractVisionJsonPayload(raw) ?? (reportInput ? readReportTable(raw) : undefined)
   if (extracted === undefined) return reject('invalid-json')
   if (exceedsVisionDepth(extracted)) return reject('too-deep')
   const data = Array.isArray(extracted) ? { items: extracted } : extracted
   if (!isRecord(data)) return reject('invalid-shape')
-  if (!reportInput) return medicationExcerpt(data, reject, onMedicationStats)
+  if (combined) {
+    if (data.kind === 'medication-box') {
+      const medication = combinedMedicationSchema.safeParse(data)
+      if (!medication.success) return reject('no-readable-items')
+      return medicationExcerpt(medication.data, reject, onMedicationStats)
+    }
+    if (data.kind !== 'lab' && data.kind !== 'exam') return reject('no-readable-items')
+    if (!Array.isArray(data.items) || data.items.some(row => isRecord(row) && ('drugName' in row || 'strength' in row))) {
+      return reject('no-readable-items')
+    }
+  } else if (!reportInput) {
+    return medicationExcerpt(data, reject, onMedicationStats)
+  }
   const items = data.items ?? data.results ?? data['项目']
   if (!Array.isArray(items)) return reject('invalid-shape')
   if (!items.length) return reject('empty-items')
   const reportKind = data.kind === 'exam' || data.kind === '检查' ? 'exam' : 'lab'
   const candidates: Array<{ readonly line: string; readonly row: Omit<PrevisitReportItem, 'status' | 'explanation'> }> = []
+  const stats: ReportParseStats = {
+    rawRows: items.length, invalidFields: 0, invalidUnits: 0, invalidValues: 0, conflictingFlags: 0, acceptedRows: 0,
+  }
   for (const row of items) {
     const item = isRecord(row) ? readReportItem(row) : undefined
-    if (!item) continue
-    const arrow = item.value.match(/[↑↓]$/u)?.[0]
-    const rawValue = arrow ? item.value.slice(0, -1).trim() : item.value
+    if (!item) {
+      stats.invalidFields++
+      continue
+    }
+    const arrow = item.value.match(/^[↑↓]|[↑↓]$/u)?.[0]
+    const rawValue = item.value.replace(/^[↑↓]|[↑↓]$/u, '').trim()
+    if (arrow && item.value.startsWith(arrow) && /[↑↓]$/u.test(item.value)) {
+      stats.conflictingFlags++
+      continue
+    }
     const inlineUnit = /^[<>≤≥+-]?\d+(?:\.\d+)?\s*(.*)$/u.exec(rawValue)?.[1]?.trim()
     const repeatedUnit = item.unit && inlineUnit?.normalize('NFKC') === item.unit.normalize('NFKC')
-    if (inlineUnit && isLabUnit(inlineUnit) && item.unit && !repeatedUnit) continue
+    if (item.unit && (!isLabUnit(item.unit) || (inlineUnit && isLabUnit(inlineUnit) && !repeatedUnit))) {
+      stats.invalidUnits++
+      continue
+    }
     const value = item.unit && !repeatedUnit ? rawValue + ' ' + item.unit : rawValue
-    if (!rawValue || value.length > 64) continue
     const line = `${item.name} ${value}${arrow ? ' ' + arrow : ''}`
-    if (item.unit && !isLabUnit(item.unit.normalize('NFKC'))) continue
     const observation = /^(?:[ABC][sd]?\s*型|通过|未通过|未见明显异常|未见异常|正常|窦性心律|回声均匀|回声不均匀|回声增强|回声减低|听阈升高|未引出|可引出)$/iu.test(value)
-    if (!observation && !isLabResult(value)) continue
+    if (!rawValue || value.length > 64 || (!observation && !isLabResult(value))) {
+      stats.invalidValues++
+      continue
+    }
     const flag = item.flag ?? (arrow === '↑' || arrow === '↓' ? arrow : undefined)
-    if (arrow && item.flag && !(arrow === '↑' ? ['↑', 'H', '偏高'] : ['↓', 'L', '偏低']).includes(item.flag)) continue
+    if (arrow && item.flag && !(arrow === '↑' ? ['↑', 'H', '偏高'] : ['↓', 'L', '偏低']).includes(item.flag)) {
+      stats.conflictingFlags++
+      continue
+    }
     candidates.push({
       line,
       row: {
@@ -341,6 +390,8 @@ export function parsePrevisitRecognition(
     })
   }
 
+  stats.acceptedRows = candidates.length
+  onReportStats?.(stats)
   let selected = candidates
   if (candidates.length > 24) {
     const abnormal = candidates.filter(entry => entry.row.flag && entry.row.flag !== '正常')

@@ -190,3 +190,40 @@ it('区分计数单位、分隔号码和异常标记，避免冲突列导致错�
   expect(parsePrevisitRecognition(JSON.stringify({ items: [{ name: '', value: 23 }] }), 'lab-report')).toBeUndefined()
   expect(parsePrevisitRecognition('|项目|结果|单位|结果|\n|甲|1|mg/L|2|', 'lab-report')).toBeUndefined()
 })
+
+it('兼容检验项目别名、前置箭头和空单位，只统计拒绝类别', () => {
+  const diagnostics: unknown[] = []
+  const result = parsePrevisitRecognition(JSON.stringify({ items: [
+    { 检验项目: '血糖', 检验结果: '↑ 6.8', 单位: 'mmol/L' },
+    { item_name: '抗体', result_value: '阴性', unit: '/' },
+    { name: '项目甲', value: '↑8↓' },
+    { name: '项目乙', value: '13 g/L', unit: 'mg/L' },
+    { name: '项目丙', value: '不确定' },
+    { name: '项目丁', result: 4, value: 5 },
+  ] }), 'lab-report', undefined, undefined, stats => diagnostics.push(stats))
+  expect(result?.report?.items).toMatchObject([
+    { name: '血糖', value: '6.8 mmol/L', flag: '↑' },
+    { name: '抗体', value: '阴性' },
+  ])
+  expect(diagnostics).toEqual([{
+    rawRows: 6, acceptedRows: 2, invalidFields: 1, invalidUnits: 1, invalidValues: 1, conflictingFlags: 1,
+  }])
+})
+
+describe('统一识别报告或药盒', () => {
+  const read = (data: unknown) => parsePrevisitRecognition(JSON.stringify(data), 'report-or-medication')
+  it('同一入口按明确的分类提取报告或药盒', () => {
+    expect(read({ kind: 'exam', items: [{ name: '左耳听阈', value: '45 dB HL' }] })?.report?.kind).toBe('exam')
+    expect(read({ kind: 'lab', items: [{ name: '血糖', value: '5.4 mmol/L' }] })?.report?.kind).toBe('lab')
+    expect(read({ kind: 'medication-box', items: [{ drugName: '合成片', strength: '10mg' }] })?.text)
+      .toBe('药盒摘录：合成片 10mg')
+  })
+
+  it('不猜测缺失、冲突或范围外的类别', () => {
+    for (const kind of [undefined, 'unknown', 'prescription', 'medication-box']) {
+      expect(read({ kind, items: [{ name: '血糖', value: '5.4' }] })).toBeUndefined()
+    }
+    expect(read({ kind: 'lab', items: [{ name: '血糖', value: '5.4' }, { drugName: '合成片', strength: '10mg' }] })).toBeUndefined()
+    expect(read({ kind: 'lab', items: [{ drugName: '合成片', strength: '10mg' }] })).toBeUndefined()
+  })
+})

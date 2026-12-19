@@ -85,6 +85,7 @@ function followUpReasonLabel(reason: PrevisitFollowUpItem['reason'], locale: Wor
 function attachmentKindLabel(kind: PrevisitAttachmentKind, locale: WorkspaceLocale): string {
   switch (kind) {
     case 'lab-report': return locale === 'zh-CN' ? '外院报告' : 'Lab report'
+    case 'report-or-medication': return locale === 'zh-CN' ? '报告或药盒' : 'Report or medication package'
     case 'medication-box': return locale === 'zh-CN' ? '药盒照片' : 'Medication'
     case 'symptom-photo': return locale === 'zh-CN' ? '患处照片' : 'Symptom'
     case 'other': return locale === 'zh-CN' ? '补充资料' : 'Record'

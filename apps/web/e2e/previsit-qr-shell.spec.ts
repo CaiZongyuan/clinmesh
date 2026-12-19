@@ -76,7 +76,7 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
     await expect(page.getByText(first, { exact: true })).toBeVisible()
     await expect(page.locator('.cm-stream-cursor')).toBeAttached()
     await expect(page.getByText('起病时间')).toHaveCount(0)
-    const composer = page.getByLabel('向医助补充病情或提问')
+    const composer = page.getByRole('button', { name: '按住说话' })
     await expect(composer).toBeDisabled()
     release()
     await expect(page.getByText(answer, { exact: true })).toBeVisible()
@@ -155,10 +155,12 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   // 家属在对话中确认填写人，单独上传照片后仍可选择主诉。
   await mobilePage.getByRole('button', { name: '家属代填' }).click()
   await expect(mobilePage.getByText('患者今天最主要哪里不舒服？')).toBeVisible()
-  await mobilePage.getByRole('button', { name: '拍照或上传附件' }).click()
+  await mobilePage.getByRole('button', { name: '添加附件' }).click()
+  await expect(mobilePage.getByLabel('图片类型')).toHaveCount(0)
+  await expect(mobilePage.getByText('报告和药盒请分开拍摄', { exact: true })).toBeVisible()
   const [fileChooser] = await Promise.all([
     mobilePage.waitForEvent('filechooser'),
-    mobilePage.getByRole('button', { name: /药盒照片/ }).click(),
+    mobilePage.getByRole('button', { name: '从相册上传' }).click(),
   ])
   const syntheticPng = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -248,7 +250,7 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await expect(previsitCard).toContainText('已协同专病包')
   await expect(previsitCard).toContainText('冠心病与冠脉介入专病包')
   await expect(previsitCard).toContainText('患者上传外院资料（1 份）')
-  await expect(previsitCard).toContainText('药盒照片')
+  await expect(previsitCard).toContainText('报告或药盒')
   await expect(previsitCard).toContainText('定位部位')
   await expect(previsitCard).toContainText('胸骨后 / 心前区、左肩 / 左臂 / 左手')
   await previsitCard.getByRole('button', { name: '预览' }).click()
@@ -286,6 +288,14 @@ test('双耳耳鸣从更早细化到三周，起病方式只问一次，摘要�
     const click = async (name: string) => page.getByRole('button', { name, exact: true }).click({ timeout: 8000 })
     await page.getByRole('button', { name: /诊前助手/ }).click()
     await click('本人填写')
+    await expect(page.getByRole('button', { name: '自动朗读' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByRole('button', { name: '按住说话' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '发送', exact: true })).toHaveCount(0)
+    await click('添加附件')
+    await expect(page.getByRole('button', { name: '拍照' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: '添加附件' })).toHaveAttribute('aria-expanded', 'false')
+    await click('切换回文字输入')
     await click('耳鸣 / 听力下降')
     await click('双耳都有')
     await click('更早')

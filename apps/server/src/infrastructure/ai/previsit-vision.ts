@@ -49,6 +49,23 @@ const prompt = [
   '报告表头中的姓名、性别、年龄、病历号、就诊号、条码、日期时间、医院及医生名等个人信息一律忽略不输出，不要仅因存在表头栏目就返回空数组；只当图片属于处方、医学影像片、患处照片、证件、无关资料或画面模糊完全无法看清时，才返回 {"items":[]}。',
 ].join('')
 
+const reportPrompt = [
+  '整理检验或检查的文字报告，返回 {"kind":"lab","items":[{"name":"血红蛋白","value":"109","unit":"g/L","reference":"115-150","flag":"L"}]}。示例仅代表结构。',
+  '检验用 lab，听力、超声等文字检查用 exam。仅录入清晰的客观结果，不输出诊断、医嘱或个人信息。最多24项，优先原单标记异常的项目。',
+  '每项只需要 name（原项目名）和 value（结果），不要将参考值拼入结果。单位单独写入 unit。reference 逐字抄录同一行的参考区间或单侧限值。flag 仅抄录原单 H、L、↑、↓、偏高、偏低、异常、正常。缺失或不确定的字段省略，不自行补充范围或标记。',
+].join('')
+const medicationPrompt = [
+  '只摘录药盒上印刷的药品名称和规格，最多5项。返回 {"items":[{"name":"药品名称","value":"原包装规格"}]}。',
+  '只要药名清楚就保留。规格看不清或缺失时仅返回 name，不要猜测。保留规格中的单位、包装数量和乘号。',
+  '不摘录说明书、用法用量、适应症、批号、批准文号或个人信息。处方或没有清晰药名时返回 {"items":[]}。',
+].join('')
+const combinedPrompt = [
+  '先判断这张图是文字报告还是药盒，再按对应格式摘录。只返回一个对象，必须标明 kind。混合、无关、模糊或无法确定时返回 {"kind":"unknown","items":[]}。',
+  '若是文字报告：', reportPrompt,
+  '若是药盒：只摘录原包装上清晰的药品名称和规格，最多5项，返回 {"kind":"medication-box","items":[{"drugName":"药品名称","strength":"原包装规格"}]}。',
+  '药名清楚但规格不明时省略 strength。保留单位、数量和乘号。不要摘录说明书、用法用量、适应症、批号、批准文号或个人信息。',
+].join('\n')
+
 /** One-shot requests only. No durable transcript, model history, tools or automatic retries. */
 export function createPrevisitVision(
   config: PrevisitVisionConfig,
@@ -57,7 +74,7 @@ export function createPrevisitVision(
 ): PrevisitVisionPort {
   const maxTokens = 2048
   const allows = ({ mimeType, ref }: Pick<PrevisitAttachmentBinary, 'ref' | 'mimeType'>) =>
-    config.enabled && (ref.kind === 'lab-report' || ref.kind === 'medication-box')
+    config.enabled && (ref.kind === 'report-or-medication' || ref.kind === 'lab-report' || ref.kind === 'medication-box')
     && (mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
   let processor: ReturnType<typeof createNodePhotonImages> | undefined
 
@@ -74,17 +91,9 @@ export function createPrevisitVision(
         prepare: (bytes, _mime, limits) => photon.prepare(bytes, 'application/octet-stream', limits),
       })
       if (fitted.kind === 'omitted') return { status: 'unavailable' }
-      const text = attachment.ref.kind === 'lab-report'
-        ? [
-            '整理检验或检查的文字报告，返回 {"kind":"lab","items":[{"name":"血红蛋白","value":"109","unit":"g/L","reference":"115-150","flag":"L"}]}。示例仅代表结构。',
-            '检验用 lab，听力、超声等文字检查用 exam。仅录入清晰的客观结果，不输出诊断、医嘱或个人信息。最多24项，优先原单标记异常的项目。',
-            '每项只需要 name（原项目名）和 value（结果），不要将参考值拼入结果。单位单独写入 unit。reference 逐字抄录同一行的参考区间或单侧限值。flag 仅抄录原单 H、L、↑、↓、偏高、偏低、异常、正常。缺失或不确定的字段省略，不自行补充范围或标记。',
-          ].join('')
-        : [
-            '只摘录药盒上印刷的药品名称和规格，最多5项。返回 {"items":[{"name":"药品名称","value":"原包装规格"}]}。',
-            '只要药名清楚就保留。规格看不清或缺失时仅返回 name，不要猜测。保留规格中的单位、包装数量和乘号。',
-            '不摘录说明书、用法用量、适应症、批号、批准文号或个人信息。处方或没有清晰药名时返回 {"items":[]}。',
-          ].join('')
+      const text = attachment.ref.kind === 'report-or-medication'
+        ? combinedPrompt
+        : attachment.ref.kind === 'lab-report' ? reportPrompt : medicationPrompt
       const target = resolve(usageContext.workspaceId, sessionId)
       if (!target) return { status: 'unavailable', reason: 'no-model' }
       if (target.kind === 'active') {

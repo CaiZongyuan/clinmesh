@@ -144,7 +144,7 @@ function computeBufferRms(pcmBuffer: ArrayBuffer): number {
   return Math.min(1, Math.sqrt(sumSq / view.length) * 3.5)
 }
 
-function resolveAudioContextCtor(): typeof AudioContext | undefined {
+export function resolveAudioContextCtor(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined
   return window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext

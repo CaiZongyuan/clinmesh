@@ -1,3 +1,4 @@
+import { usePrevisitReadAloud } from './use-previsit-read-aloud.tsx'
 import {
   disposePrevisitVoiceResources,
   getCachedPrevisitVoiceSupport,
@@ -53,7 +54,8 @@ import {
   FileTextIcon,
   KeyboardIcon,
   MicIcon,
-  PaperclipIcon,
+  AlbumIcon,
+  PlusCircleIcon,
   RefreshIcon,
   SendIcon,
   ShieldCheckIcon,
@@ -315,7 +317,9 @@ export function PrevisitContent({
   const { previews, reloadPreview } = useAttachmentPreviews(
     view.attachments, onLoadAttachmentPreview, view.visionAllowedIds === undefined ? undefined : previewModalRef?.attachmentId ?? null,
   )
-  const pendingAttachKindRef = useRef<PrevisitAttachmentKind>('lab-report')
+  const addButtonRef = useRef<HTMLButtonElement | null>(null)
+  const cameraRef = useRef<HTMLInputElement | null>(null)
+  const albumRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Dynamic Agent Conversation State (zero hardcoded 5-step sequence)
@@ -334,9 +338,8 @@ export function PrevisitContent({
   const [chatInput, setChatInput] = useState('')
 
   const [serverVoice, setServerVoice] = useState(false)
-  const [voiceInputMode, setVoiceInputMode] = useState(false)
-  const [voiceCaptureStyle, setVoiceCaptureStyle] = useState<'hold' | 'click'>('hold')
-  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const [voicePreference, setVoiceInputMode] = useState<boolean>()
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'connecting' | 'holding' | 'committing'>('idle')
   const [voiceStage, setVoiceStage] = useState<
     'idle' | 'opening-mic' | 'prompting-permission' | 'buffering' | 'slow-1s' | 'slow-3s' | 'recording' | 'submitting'
   >('idle')
@@ -344,7 +347,6 @@ export function PrevisitContent({
   const [voiceAudioLevels, setVoiceAudioLevels] = useState<readonly number[]>([0.2, 0.2, 0.2, 0.2, 0.2])
   const [voiceElapsedSec, setVoiceElapsedSec] = useState(0)
   const [voiceRemainingSec, setVoiceRemainingSec] = useState<number | null>(null)
-  const [voiceMode, setVoiceMode] = useState<'click' | 'hold' | null>(null)
   const [interimTranscript, setInterimTranscript] = useState('')
   const [voiceNotice, setVoiceNotice] = useState('')
   const [pendingRetryClip, setPendingRetryClip] = useState<RecordedVoiceClip | null>(null)
@@ -353,9 +355,8 @@ export function PrevisitContent({
   const chatInputRef = useRef(chatInput)
   const dictationRef = useRef<Dictation | undefined>(undefined)
   const recognitionRef = useRef<SpeechRecognitionLike | undefined>(undefined)
-  const voiceStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const voiceStatusRef = useRef<'idle' | 'connecting' | 'holding' | 'committing'>('idle')
   const voiceReadyRef = useRef(false)
-  const voiceModeRef = useRef<'click' | 'hold' | null>(null)
   const voiceSessionTokenRef = useRef(0)
   const voiceProbe = useRef<AbortController | null>(null)
   const voiceElapsedTimerRef = useRef<number | null>(null)
@@ -367,7 +368,6 @@ export function PrevisitContent({
 
   chatInputRef.current = chatInput
   voiceStatusRef.current = voiceStatus
-  voiceModeRef.current = voiceMode
 
   useEffect(() => {
     setServerVoice(false)
@@ -400,9 +400,7 @@ export function PrevisitContent({
   const speechCtor = useMemo(() => resolveSpeechRecognitionConstructor(), [])
   const voiceAvailable = serverVoice || speechCtor !== undefined
 
-  useEffect(() => {
-    if (!voiceAvailable) setVoiceInputMode(false)
-  }, [voiceAvailable])
+  const voiceInputMode = voiceAvailable && (voicePreference ?? !chatInput)
 
   const streamEndRef = useRef<HTMLDivElement | null>(null)
   const msgSeqRef = useRef(0)
@@ -410,6 +408,35 @@ export function PrevisitContent({
   const needsRespondent = draft.respondent === null
   const subjectPronoun = draft.respondent === 'family' ? '患者' : '您'
   const showReceipt = view.status === 'submitted' && !editing
+
+  const greeting = `你好，我是${PREVISIT_BRAND_TITLE}。`
+  const respondentQuestion = '请问这次是患者本人填写，还是家属代填？'
+  const openingQuestion = isRevisit
+    ? `这次复诊，${subjectPronoun}最近的情况有什么变化？`
+    : `${subjectPronoun}今天最主要哪里不舒服？`
+  const openingHint = '可以点选、打字或用语音回答，也可以发报告或药盒照片。'
+  const latestReply = messages.findLast(msg => msg.role === 'ai' && !msg.recognized && msg.text.trim())
+  const { stop: stopReading, disableAuto, renderReadAloud, autoButton } = usePrevisitReadAloud(
+    voicePage, busy || agentThinking || showReceipt || voiceStatus !== 'idle',
+    latestReply ?? (needsRespondent
+      ? { id: 'respondent', text: greeting + respondentQuestion }
+      : { id: 'opening', text: openingQuestion + openingHint }),
+  )
+
+  useEffect(() => {
+    if (showReceipt) disableAuto()
+  }, [showReceipt, disableAuto])
+
+  useEffect(() => {
+    if (!attachSheetOpen) return
+    function closeSheet(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      setAttachSheetOpen(false)
+      addButtonRef.current?.focus()
+    }
+    document.addEventListener('keydown', closeSheet)
+    return () => document.removeEventListener('keydown', closeSheet)
+  }, [attachSheetOpen])
 
   useEffect(() => {
     if (showReceipt) return
@@ -446,7 +473,7 @@ export function PrevisitContent({
         dictationRef.current.markPermissionInterrupted?.()
         return
       }
-      if (voiceModeRef.current === 'hold' && voiceStatusRef.current !== 'idle' && voiceStatusRef.current !== 'committing') {
+      if (voiceStatusRef.current !== 'idle' && voiceStatusRef.current !== 'committing') {
         if (dictationRef.current?.hasRecordedAudio?.()) {
           stopVoiceCapture()
         } else {
@@ -544,7 +571,7 @@ export function PrevisitContent({
   async function attachmentReply(
     file: PrevisitAttachmentRef, index: number, count: number, signal: AbortSignal,
   ): Promise<StreamMessage> {
-    const title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
+    let title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
     let text = canRecognize(file)
       ? '当前未开启图片识别，附件仅供接诊医生查看。'
       : '该附件仅供接诊医生查看，不参与 AI 识别。'
@@ -557,6 +584,7 @@ export function PrevisitContent({
       if (result?.status === 'recognized') {
         recognized = true
         report = result.report
+        if (file.kind === 'report-or-medication') title = report ? '报告' : '药盒'
         text = report
           ? '报告摘录：' + report.items.map(item => [item.name, item.value, item.flag].filter(Boolean).join(' ')).join('；')
           : result.text
@@ -564,12 +592,16 @@ export function PrevisitContent({
         text = '暂未连接可用的视觉模型，图片未发给 AI。附件已保留，可请工作人员检查模型设置。'
       } else if (result?.reason === 'model-not-found') {
         text = '模型服务商找不到所选模型，请工作人员核对模型设置。附件已保留。'
+      } else if (result?.reason === 'no-readable-items') {
+        text = file.kind === 'report-or-medication'
+          ? '未能确认图片内容。请分别拍清报告或药盒后重新上传，也可直接打字补充。原件已保留。'
+          : '未能核对报告中的项目和结果。请拍清项目名、数值和单位后重新上传，或直接输入结果。原件已保留。'
       } else if (result?.reason === 'length') {
         text = '模型回复被截断，未能完成识别。附件已保留，接诊医生可查看。'
       } else if (result?.reason === 'provider' || !result) {
         text = '识别服务暂时不可用。附件已保留，接诊医生可查看。'
       } else {
-        text = '未能可靠识别此图。原件已保留，提交后会交给接诊医生查看。'
+        text = '未能可靠识别此图。请重新拍摄或打字补充。原件已保留，提交后会交给接诊医生查看。'
       }
     } else if (view.visionAllowedIds === undefined && canRecognize(file) && previews[file.attachmentId] === null) {
       text = '未能加载图片，未发送给 AI。附件已保留，接诊医生可查看。'
@@ -622,6 +654,7 @@ export function PrevisitContent({
     readonly currentAskedKinds: readonly PrevisitWidgetKind[]
   }) {
     if (params.nextDraft.respondent === null) return
+    setAttachSheetOpen(false)
     const nextTurnNumber = turnNumber + 1
 
     const files = params.fromComposer ? pending : []
@@ -803,6 +836,7 @@ export function PrevisitContent({
 
   function answerRespondent(respondent: PrevisitRespondent) {
     if (!needsRespondent || busy || agentThinking || voiceStatus !== 'idle') return
+    stopReading()
     setDraft(prev => ({ ...prev, respondent }))
     setLocalError('')
     setVoiceNotice('')
@@ -935,27 +969,25 @@ export function PrevisitContent({
     })
   }
 
-  function triggerAttachmentPicker(kind: PrevisitAttachmentKind) {
+  function triggerAttachmentPicker(input: HTMLInputElement | null) {
     if (busy || agentThinking || uploadingAttachment || !onUploadAttachment) return
     if (view.attachments.length >= PREVISIT_MAX_ATTACHMENTS) {
       setLocalError(`单次预问诊最多上传 ${PREVISIT_MAX_ATTACHMENTS} 份资料。`)
       setAttachSheetOpen(false)
       return
     }
-    pendingAttachKindRef.current = kind
     setLocalError('')
     setAttachSheetOpen(false)
-    if (fileInputRef.current) {
-      fileInputRef.current.value = ''
-      fileInputRef.current.click()
-    }
+    input?.click()
   }
 
   async function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
+    const kind = event.currentTarget === fileInputRef.current ? 'lab-report' : 'report-or-medication'
     const rawFile = event.currentTarget.files?.[0]
     event.currentTarget.value = ''
     if (!rawFile || !onUploadAttachment) return
     setLocalError('')
+    setVoiceInputMode(false)
     setUploadingAttachment(true)
     try {
       const prepared = await preparePrevisitAttachmentFile(rawFile)
@@ -963,7 +995,6 @@ export function PrevisitContent({
         setLocalError(prepared.error)
         return
       }
-      const kind = pendingAttachKindRef.current
       const kindMeta = PREVISIT_ATTACHMENT_KIND_META[kind]
       const cleanName = Array.from(rawFile.name)
         .filter(ch => ch.charCodeAt(0) >= 0x20)
@@ -1056,7 +1087,7 @@ export function PrevisitContent({
           : '院内语音连接中断，原有输入已保留。请检查网络后再次按住说话或直接打字。')
   }
 
-  function resetVoiceUi(nextStatus: 'idle' | 'connecting' | 'listening' | 'holding' | 'committing' = 'idle') {
+  function resetVoiceUi(nextStatus: 'idle' | 'connecting' | 'holding' | 'committing' = 'idle') {
     voiceStatusRef.current = nextStatus
     setVoiceStatus(nextStatus)
     if (nextStatus === 'idle') {
@@ -1065,8 +1096,6 @@ export function PrevisitContent({
         voiceElapsedTimerRef.current = null
       }
       voiceReadyRef.current = false
-      voiceModeRef.current = null
-      setVoiceMode(null)
       setVoiceStage('idle')
       setVoiceRecordingStarted(false)
       setVoiceAudioLevels([0.2, 0.2, 0.2, 0.2, 0.2])
@@ -1106,7 +1135,7 @@ export function PrevisitContent({
     }
   }
 
-  function createServerVoiceCallbacks(token: number, mode: 'click' | 'hold') {
+  function createServerVoiceCallbacks(token: number) {
     let partial = ''
     const startElapsedClock = () => {
       if (voiceElapsedTimerRef.current !== null) return
@@ -1134,9 +1163,8 @@ export function PrevisitContent({
         setVoiceElapsedSec(0)
         startElapsedClock()
         try { navigator.vibrate?.(12) } catch { /* ignore */ }
-        const activeState = mode === 'hold' ? 'holding' : 'listening'
-        voiceStatusRef.current = activeState
-        setVoiceStatus(activeState)
+        voiceStatusRef.current = 'holding'
+        setVoiceStatus('holding')
         setVoiceStage(voiceReadyRef.current ? 'recording' : 'buffering')
       },
       onAudioLevel: (rms: number) => {
@@ -1166,9 +1194,8 @@ export function PrevisitContent({
         if (stale()) return
         voiceReadyRef.current = true
         if (voiceStatusRef.current === 'committing') return
-        const activeState = mode === 'hold' ? 'holding' : 'listening'
-        voiceStatusRef.current = activeState
-        setVoiceStatus(activeState)
+        voiceStatusRef.current = 'holding'
+        setVoiceStatus('holding')
         setVoiceStage('recording')
       },
       onInterim: (text: string) => {
@@ -1217,17 +1244,17 @@ export function PrevisitContent({
     setVoiceNotice('')
     setInterimTranscript('')
     voiceReadyRef.current = false
-    voiceModeRef.current = 'click'
-    setVoiceMode('click')
     voiceStatusRef.current = 'committing'
     setVoiceStatus('committing')
     setVoiceStage('submitting')
-    dictationRef.current = replayPrevisitVoiceClip(voicePage, clip, createServerVoiceCallbacks(token, 'click'))
+    dictationRef.current = replayPrevisitVoiceClip(voicePage, clip, createServerVoiceCallbacks(token))
   }
 
-  async function startVoiceCapture(mode: 'click' | 'hold') {
+  async function startVoiceCapture() {
     if (busy || agentThinking || voiceStatusRef.current !== 'idle' || document.hidden) return
 
+    stopReading()
+    setAttachSheetOpen(false)
     setLocalError('')
     setVoiceNotice('')
     setLastSpokenUndo(null)
@@ -1241,8 +1268,6 @@ export function PrevisitContent({
       } else {
         const probe = new AbortController()
         voiceProbe.current = probe
-        voiceModeRef.current = mode
-        setVoiceMode(mode)
         voiceStatusRef.current = 'connecting'
         setVoiceStatus('connecting')
         setVoiceStage('opening-mic')
@@ -1267,12 +1292,10 @@ export function PrevisitContent({
       setVoiceNotice('')
       setInterimTranscript('')
       voiceReadyRef.current = false
-      voiceModeRef.current = mode
-      setVoiceMode(mode)
       voiceStatusRef.current = 'connecting'
       setVoiceStatus('connecting')
       setVoiceStage('opening-mic')
-      dictationRef.current = startPrevisitVoice(voicePage, createServerVoiceCallbacks(token, mode))
+      dictationRef.current = startPrevisitVoice(voicePage, createServerVoiceCallbacks(token))
       return
     }
 
@@ -1288,11 +1311,8 @@ export function PrevisitContent({
     webSpeechFinalsRef.current = []
     webSpeechInterimRef.current = ''
     webSpeechCancelledRef.current = false
-    voiceModeRef.current = mode
-    setVoiceMode(mode)
-    const activeState = mode === 'hold' ? 'holding' : 'listening'
-    voiceStatusRef.current = activeState
-    setVoiceStatus(activeState)
+    voiceStatusRef.current = 'holding'
+    setVoiceStatus('holding')
 
     try {
       const recognition = new speechCtor()
@@ -1381,7 +1401,7 @@ export function PrevisitContent({
       return
     }
     const status = voiceStatusRef.current
-    if (status !== 'connecting' && status !== 'listening' && status !== 'holding') return
+    if (status !== 'connecting' && status !== 'holding') return
 
     if (dictationRef.current) {
       if (voiceElapsedTimerRef.current !== null) {
@@ -1450,7 +1470,7 @@ export function PrevisitContent({
   const voiceButton = usePrevisitVoiceButton({
     active: voiceActive,
     disabled: busy || agentThinking || voiceStatus === 'committing',
-    onBeginHold: () => { void startVoiceCapture('hold') },
+    onBeginHold: () => { void startVoiceCapture() },
     onCommitHold: stopVoiceCapture,
     onCancelHold: handleVoiceHoldCancel,
   })
@@ -1501,7 +1521,7 @@ export function PrevisitContent({
               aria-label="返回院内助手首页"
               title="返回院内助手首页"
               disabled={busy || agentThinking}
-              onClick={onBackToHome}
+              onClick={() => { disableAuto(); onBackToHome() }}
             >
               <ChevronLeftIcon />
             </button>
@@ -1536,6 +1556,7 @@ export function PrevisitContent({
               先提交
             </button>
           )}
+          {!showReceipt && autoButton}
         </div>
       </div>
       {!showReceipt && <IntakeProgress needsRespondent={needsRespondent} phase={phase} turnNumber={turnNumber} />}
@@ -1893,9 +1914,10 @@ export function PrevisitContent({
           <div className="cm-msg-row cm-msg-ai">
             <div className="cm-ai-bubble">
               <div className="cm-ai-text">
-                你好，我是{PREVISIT_BRAND_TITLE}。<br />
-                <strong>请问这次是患者本人填写，还是家属代填？</strong>
+                {greeting}<br />
+                <strong>{respondentQuestion}</strong>
               </div>
+              {renderReadAloud('respondent', greeting + respondentQuestion)}
             </div>
           </div>
         )}
@@ -1927,14 +1949,11 @@ export function PrevisitContent({
               <div className="cm-ai-bubble">
                 {isRevisit && <span className="cm-msg-caption">复诊极速</span>}
                 <div className="cm-ai-text">
-                  {isRevisit ? (
-                    <strong>这次复诊，{subjectPronoun}最近的情况有什么变化？</strong>
-                  ) : (
-                    <strong>{subjectPronoun}今天最主要哪里不舒服？</strong>
-                  )}
+                  <strong>{openingQuestion}</strong>
                   <br />
-                  可以点选、打字或用语音回答，也可以发报告或药盒照片。
+                  {openingHint}
                 </div>
+                {renderReadAloud('opening', openingQuestion + openingHint)}
               </div>
             </div>
           </>
@@ -2033,6 +2052,7 @@ export function PrevisitContent({
                       <span>已顺手记入病情摘要</span>
                     </div>
                   )}
+                  {renderReadAloud(msg.id, msg.text)}
                 </div>
               )}
             </div>
@@ -2137,44 +2157,28 @@ export function PrevisitContent({
       </div>
 
       <footer className="cm-composer">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp,application/pdf"
-          className="cm-sr-file"
-          aria-label="选择要上传的外院报告、化验单或药盒文件"
-          disabled={needsRespondent}
-          tabIndex={-1}
-          onChange={(event) => { void handleFileSelected(event) }}
-        />
-
+        <input ref={cameraRef} type="file" hidden accept="image/jpeg,image/png,image/webp" capture="environment"
+          aria-label="拍摄报告或药盒" disabled={needsRespondent} onChange={handleFileSelected} />
+        <input ref={albumRef} type="file" hidden accept="image/jpeg,image/png,image/webp"
+          aria-label="选择相册图片" disabled={needsRespondent} onChange={handleFileSelected} />
+        <input ref={fileInputRef} type="file" hidden accept="application/pdf"
+          aria-label="选择要上传的外院报告 PDF" disabled={needsRespondent} onChange={handleFileSelected} />
         {attachSheetOpen && onUploadAttachment && (
-          <div className="cm-attach-sheet cm-turn-enter" role="region" aria-label="选择上传资料类型">
+          <div className="cm-attach-sheet cm-turn-enter" role="region" aria-label="添加资料">
             <div className="cm-attach-sheet-head">
-              <strong>拍照或上传外院资料</strong>
-              <span className="cm-attach-sheet-count">
-                {view.attachments.length} / {PREVISIT_MAX_ATTACHMENTS} 份
-              </span>
+              <span>报告和药盒请分开拍摄</span>
+              <button type="button" onClick={() => triggerAttachmentPicker(fileInputRef.current)}>上传 PDF 报告</button>
             </div>
             <div className="cm-attach-sheet-grid">
-              {(['lab-report', 'medication-box'] as const).map((kind) => {
-                const meta = PREVISIT_ATTACHMENT_KIND_META[kind]
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    className="cm-attach-kind-btn"
-                    disabled={busy || agentThinking || uploadingAttachment}
-                    onClick={() => triggerAttachmentPicker(kind)}
-                  >
-                    <span className="cm-attach-kind-title">{meta.title}</span>
-                    <span className="cm-attach-kind-desc">{meta.desc}</span>
-                  </button>
-                )
-              })}
+              <button type="button" onClick={() => triggerAttachmentPicker(cameraRef.current)}>
+                <CameraIcon />拍照
+              </button>
+              <button type="button" onClick={() => triggerAttachmentPicker(albumRef.current)}>
+                <AlbumIcon />从相册上传
+              </button>
             </div>
             <p className="cm-attach-sheet-note">
-              仅上传合成或已脱敏资料，支持 JPG/PNG/WebP/PDF（≤5MB）。请先遮挡姓名、病历号、条码和水印。
+              仅上传合成或已脱敏资料，请遮挡姓名、病历号、条码和水印。已上传 {view.attachments.length}/{PREVISIT_MAX_ATTACHMENTS} 份，每份 ≤5MB。
             </p>
           </div>
         )}
@@ -2193,7 +2197,7 @@ export function PrevisitContent({
         )}
 
         {(voiceStatus !== 'idle' || pendingRetryClip !== null || lastSpokenUndo !== null || voiceNotice.length > 0) && (() => {
-          const isListeningState = voiceStatus === 'connecting' || voiceStatus === 'holding' || voiceStatus === 'listening'
+          const isListeningState = voiceStatus === 'connecting' || voiceStatus === 'holding'
           const elapsedText = `${String(Math.floor(voiceElapsedSec / 60)).padStart(2, '0')}:${String(voiceElapsedSec % 60).padStart(2, '0')}`
           if (voiceStatus === 'idle' && pendingRetryClip !== null) {
             return (
@@ -2248,9 +2252,7 @@ export function PrevisitContent({
                     ? '网络较慢，已在本地缓存录音，请继续说话'
                     : voiceStatus === 'holding'
                       ? '正在录音，松开结束（上滑取消）'
-                      : voiceStatus === 'listening'
-                        ? '正在听写，再次点击结束'
-                        : '正在连接语音识别…'
+                      : '正在连接语音识别…'
           const voiceBarText = voiceButton.slideCancelling
             ? '松开取消本次语音输入'
             : interimTranscript.length > 0
@@ -2288,210 +2290,148 @@ export function PrevisitContent({
                   {voiceRemainingSec !== null && voiceRemainingSec <= 10 ? `剩 ${voiceRemainingSec}s` : elapsedText}
                 </span>
               )}
-              {voiceMode === 'click' && isListeningState && (
-                <button
-                  type="button"
-                  className="cm-voice-cancel-btn"
-                  onClick={() => cancelActiveVoice(undefined, 'USER_CANCELLED')}
-                >
-                  取消
-                </button>
-              )}
             </div>
           )
         })()}
 
         <div className="cm-composer-inner">
-          {voiceAvailable && (
-            voiceInputMode ? (
-              <button
-                type="button"
-                className="cm-composer-mic is-voice-mode"
-                aria-label="切换回文字输入"
-                aria-pressed="true"
-                title="切回文字输入"
-                disabled={busy || agentThinking || voiceStatus === 'committing'}
-                onClick={() => {
-                  cancelActiveVoice()
-                  setLocalError('')
-                  setVoiceNotice('')
-                  setVoiceInputMode(false)
-                  window.requestAnimationFrame?.(() => {
-                    composerInputRef.current?.focus()
-                  })
-                }}
-              >
-                <KeyboardIcon />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="cm-composer-mic"
-                aria-label="语音输入"
-                aria-pressed="false"
-                title="切换到语音输入"
-                disabled={busy || agentThinking}
-                onClick={() => {
-                  setLocalError('')
-                  setVoiceNotice('')
-                  setVoiceInputMode(true)
-                }}
-              >
-                <MicIcon />
-              </button>
-            )
-          )}
-          {voiceAvailable && voiceInputMode ? (
-            voiceCaptureStyle === 'click' ? (() => {
-              const isClickActive = voiceStatus === 'connecting' || voiceStatus === 'listening'
-              const isCommitting = voiceStatus === 'committing'
-              const clickAriaLabel = isCommitting
-                ? '正在转写语音'
-                : isClickActive
-                  ? '点击结束语音输入'
-                  : '点击开始说话'
-              const clickLabel = isCommitting
-                ? '正在转写…'
-                : isClickActive
-                  ? '点击结束 识别'
-                  : '点击 开始说话'
-              const clickClassName = [
-                'cm-voice-hold-bar',
-                isClickActive ? 'is-holding' : '',
-                isCommitting ? 'is-committing' : '',
-              ].filter(Boolean).join(' ')
-              return (
+          <div className="cm-composer-pill">
+            {voiceAvailable && (
+              voiceInputMode ? (
                 <button
                   type="button"
-                  className={clickClassName}
-                  aria-label={clickAriaLabel}
-                  aria-pressed={isClickActive}
-                  disabled={busy || agentThinking || isCommitting}
+                  className="cm-composer-mic is-voice-mode"
+                  aria-label="切换回文字输入"
+                  aria-pressed="true"
+                  title="切回文字输入"
+                  disabled={busy || agentThinking || voiceStatus === 'committing'}
                   onClick={() => {
-                    if (isClickActive) stopVoiceCapture()
-                    else void startVoiceCapture('click')
+                    setAttachSheetOpen(false)
+                    cancelActiveVoice()
+                    setLocalError('')
+                    setVoiceNotice('')
+                    setVoiceInputMode(false)
+                    window.requestAnimationFrame?.(() => {
+                      composerInputRef.current?.focus()
+                    })
                   }}
                 >
-                  {clickLabel}
+                  <KeyboardIcon />
                 </button>
-              )
-            })() : (() => {
-              const isHolding = voiceStatus === 'connecting' || voiceStatus === 'holding'
-              const isCommitting = voiceStatus === 'committing'
-              const holdAriaLabel = isCommitting
-                ? '正在转写语音'
-                : voiceButton.slideCancelling
-                  ? '松开取消语音输入'
-                  : isHolding
-                    ? '松开结束语音输入'
-                    : '按住说话'
-              const holdLabel = isCommitting
-                ? '正在转写…'
-                : voiceButton.slideCancelling
-                  ? '松开 取消'
-                  : voiceStatus === 'connecting'
-                    ? (voiceRecordingStarted ? '松开 结束' : '正在连接…')
-                    : voiceStatus === 'holding'
-                      ? '松开 结束'
-                      : '按住 说话'
-              const holdBarClassName = [
-                'cm-voice-hold-bar',
-                isHolding ? 'is-holding' : '',
-                voiceButton.slideCancelling ? 'is-cancelling' : '',
-                isCommitting ? 'is-committing' : '',
-              ].filter(Boolean).join(' ')
-              return (
+              ) : (
                 <button
                   type="button"
-                  className={holdBarClassName}
-                  aria-label={holdAriaLabel}
-                  aria-pressed={isHolding}
-                  title="按住开始说话，松开转文字，上滑取消"
-                  disabled={busy || agentThinking || isCommitting}
-                  onBlur={voiceButton.onBlur}
-                  onContextMenu={voiceButton.onContextMenu}
-                  onKeyDown={voiceButton.onKeyDown}
-                  onKeyUp={voiceButton.onKeyUp}
-                  onLostPointerCapture={voiceButton.onLostPointerCapture}
-                  onPointerCancel={voiceButton.onPointerCancel}
-                  onPointerDown={voiceButton.onPointerDown}
-                  onPointerMove={voiceButton.onPointerMove}
-                  onPointerUp={voiceButton.onPointerUp}
+                  className="cm-composer-mic"
+                  aria-label="语音输入"
+                  aria-pressed="false"
+                  title="切换到语音输入"
+                  disabled={busy || agentThinking || uploadingAttachment}
+                  onClick={() => {
+                    setLocalError('')
+                    setVoiceNotice('')
+                    setAttachSheetOpen(false)
+                    setVoiceInputMode(true)
+                  }}
                 >
-                  {holdLabel}
+                  <MicIcon />
                 </button>
               )
-            })()
-          ) : (
-            <input
-              ref={composerInputRef}
-              type="text"
-              maxLength={300}
-              className="cm-composer-input"
-              aria-label={needsRespondent ? '回复填写人' : '向医助补充病情或提问'}
-              disabled={busy || agentThinking}
-              placeholder={needsRespondent ? '回复“本人”或“家属”' : uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
-              value={chatInput}
-              onChange={(event) => {
-                setChatInput(event.currentTarget.value)
-                setLastSpokenUndo(null)
-                if (localError) setLocalError('')
-                if (voiceNotice) setVoiceNotice('')
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-                  event.preventDefault()
-                  handleSendComposer()
-                }
-              }}
-            />
-          )}
-          {voiceAvailable && voiceInputMode && voiceStatus === 'idle' && (
-            <button
-              type="button"
-              className="cm-voice-mode-chip"
-              aria-label={voiceCaptureStyle === 'click' ? '切换为按住说话' : '切换为点击录音'}
-              title={voiceCaptureStyle === 'click' ? '切回按住说话' : '切为点击开始/点击结束'}
-              disabled={busy || agentThinking}
-              onClick={() => {
-                setLocalError('')
-                setVoiceNotice('')
-                setVoiceCaptureStyle(prev => (prev === 'hold' ? 'click' : 'hold'))
-              }}
-            >
-              {voiceCaptureStyle === 'click' ? '按住' : '点按'}
-            </button>
-          )}
-          {!needsRespondent && onUploadAttachment && (
-            <button
-              type="button"
-              className={`cm-composer-tool${attachSheetOpen ? ' is-active' : ''}`}
-              aria-label="拍照或上传附件"
-              aria-expanded={attachSheetOpen}
-              disabled={busy || agentThinking || uploadingAttachment}
-              onClick={() => setAttachSheetOpen(prev => !prev)}
-            >
-              <PaperclipIcon />
-              {pending.length > 0 && (
-                <span className="cm-composer-badge">{pending.length}</span>
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            className="cm-composer-send"
-            disabled={!canSend}
-            onClick={handleSendComposer}
-          >
-            {agentThinking ? (
-              <span>…</span>
-            ) : (
-              <>
-                <SendIcon />
-                <span>发送</span>
-              </>
             )}
-          </button>
+            {voiceInputMode ? (
+              (() => {
+                const isHolding = voiceStatus === 'connecting' || voiceStatus === 'holding'
+                const isCommitting = voiceStatus === 'committing'
+                const holdAriaLabel = isCommitting
+                  ? '正在转写语音'
+                  : voiceButton.slideCancelling
+                    ? '松开取消语音输入'
+                    : isHolding
+                      ? '松开结束语音输入'
+                      : '按住说话'
+                const holdLabel = isCommitting
+                  ? '正在转写…'
+                  : voiceButton.slideCancelling
+                    ? '松开 取消'
+                    : voiceStatus === 'connecting'
+                      ? (voiceRecordingStarted ? '松开 结束' : '正在连接…')
+                      : voiceStatus === 'holding'
+                        ? '松开 结束'
+                        : '按住说话'
+                const holdBarClassName = [
+                  'cm-voice-hold-bar',
+                  isHolding ? 'is-holding' : '',
+                  voiceButton.slideCancelling ? 'is-cancelling' : '',
+                  isCommitting ? 'is-committing' : '',
+                ].filter(Boolean).join(' ')
+                return (
+                  <button
+                    type="button"
+                    className={holdBarClassName}
+                    aria-label={holdAriaLabel}
+                    aria-pressed={isHolding}
+                    title="按住开始说话，松开转文字，上滑取消"
+                    disabled={busy || agentThinking || isCommitting}
+                    onBlur={voiceButton.onBlur}
+                    onContextMenu={voiceButton.onContextMenu}
+                    onKeyDown={voiceButton.onKeyDown}
+                    onKeyUp={voiceButton.onKeyUp}
+                    onLostPointerCapture={voiceButton.onLostPointerCapture}
+                    onPointerCancel={voiceButton.onPointerCancel}
+                    onPointerDown={voiceButton.onPointerDown}
+                    onPointerMove={voiceButton.onPointerMove}
+                    onPointerUp={voiceButton.onPointerUp}
+                  >
+                    {holdLabel}
+                  </button>
+                )
+              })()
+            ) : (
+              <input
+                ref={composerInputRef}
+                onFocus={() => { setVoiceInputMode(false); setAttachSheetOpen(false) }}
+                type="text"
+                maxLength={300}
+                className="cm-composer-input"
+                aria-label={needsRespondent ? '回复填写人' : '向医助补充病情或提问'}
+                disabled={busy || agentThinking}
+                placeholder={needsRespondent ? '回复“本人”或“家属”' : uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
+                value={chatInput}
+                onChange={(event) => {
+                  setChatInput(event.currentTarget.value)
+                  setLastSpokenUndo(null)
+                  if (localError) setLocalError('')
+                  if (voiceNotice) setVoiceNotice('')
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                    event.preventDefault()
+                    handleSendComposer()
+                  }
+                }}
+              />
+            )}
+            {!needsRespondent && onUploadAttachment && (
+              <button
+                type="button"
+                className={`cm-composer-tool${attachSheetOpen ? ' is-active' : ''}`}
+                ref={addButtonRef}
+                aria-label="添加附件"
+                aria-expanded={attachSheetOpen}
+                disabled={busy || agentThinking || uploadingAttachment || voiceActive}
+                onClick={() => setAttachSheetOpen(prev => !prev)}
+              >
+                <PlusCircleIcon />
+                {pending.length > 0 && (
+                  <span className="cm-composer-badge">{pending.length}</span>
+                )}
+              </button>
+            )}
+          </div>
+          {!voiceInputMode && (chatInput.trim() || pending.length > 0) && (
+            <button type="button" className="cm-composer-send" aria-label="发送" disabled={!canSend} onClick={handleSendComposer}>
+              <SendIcon />
+            </button>
+          )}
         </div>
       </footer>
       {previewModalNode}
