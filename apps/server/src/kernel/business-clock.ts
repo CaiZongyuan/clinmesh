@@ -215,7 +215,7 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     }
     const row = virtualTimeRowSchema.optional().parse(rawRow)
     if (!row) return undefined
-    const elapsed = wallMs - row.wall_anchor_ms
+    const elapsed = Math.max(0, wallMs - row.wall_anchor_ms)
     return elapsed === 0 ? row.virtual_time : new Date(Date.parse(row.virtual_time) + elapsed).toISOString()
   }
 
@@ -418,12 +418,31 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
   readonly #state: SqliteEpochClockStateStore
   readonly #pendingTickStack: BusinessClockTickEvent[][] = []
 
-  /** 旧版静态时钟在首次启动时开始计时，保留原业务时间与版本。 */
-  initializeLegacyAnchors(): void {
-    this.#database.driver.prepare(`
+  // Sample once for both anchors. A rollback after elapsed time must also preserve
+  // the last observed instant, even when the wall is still ahead of the anchor.
+  #lastWallMs = -Infinity
+  #sampleWall = () => {
+    this.#lastWallMs = Math.max(this.#lastWallMs, this.wallNow().getTime())
+    return new Date(this.#lastWallMs)
+  }
+
+  calibrate(context: BusinessClockContext, latestMs: number) {
+    const frame = this.#pendingTickStack.at(-1)
+    if (!frame || !this.#database.driver.inTransaction) {
+      throw new BusinessClockError('UNMANAGED_CLOCK_TRANSACTION', 'Calibration requires a managed transaction')
+    }
+    const wallMs = this.#sampleWall().getTime()
+    const legacy = this.#database.driver.prepare(`
       UPDATE scenario_epoch_state SET wall_anchor_ms = ?
-      WHERE wall_anchor_ms IS NULL AND workspace_id IN (SELECT workspace_id FROM workspace WHERE world_mode = 'sandbox')
-    `).run(this.wallNow().getTime())
+      WHERE workspace_id = ? AND epoch = ? AND wall_anchor_ms IS NULL
+    `).run(wallMs, context.workspaceId, context.epoch).changes
+    const current = this.#state.readVirtualTime(context, wallMs)
+    if (!current || (!legacy && Date.parse(current) >= latestMs)) return undefined
+    const targetMs = Math.max(wallMs, latestMs, Date.parse(current))
+    if (targetMs === Date.parse(current)) return undefined
+    const outcome = this.#applyAdvanceInTransaction(context, new Date(targetMs).toISOString(), targetMs, wallMs)
+    if (outcome.tickEvent) frame.push(outcome.tickEvent)
+    return outcome.tickEvent
   }
 
   readonly tickIntervalMs = DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS
@@ -440,7 +459,7 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
     }
     super({ ...dueWork, isEpochActive })
     this.#database = database
-    this.#state = new SqliteEpochClockStateStore(database, wallNow)
+    this.#state = new SqliteEpochClockStateStore(database, this.#sampleWall)
     this.state = {
       hasEpochState: (workspaceId, epoch) => this.#state.hasEpochState(workspaceId, epoch),
       readEpochState: context => this.#state.readEpochState(context),
@@ -517,8 +536,8 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
     context: BusinessClockContext,
     targetIso: string,
     targetMs: number,
+    wallMs = this.#sampleWall().getTime(),
   ): AdvanceTransactionOutcome {
-    const wallMs = this.wallNow().getTime()
     const current = this.#state.readVirtualTime(context, wallMs)
     if (current === undefined) {
       throw new BusinessClockError(
@@ -637,6 +656,8 @@ export class WallBusinessClock extends BusinessClockWithTicks implements Busines
     this.#wallNow = options.now ?? (() => new Date())
   }
 
+  #lastWallMs = -Infinity
+
   #readValidatedWallInstant(): { readonly iso: string; readonly ms: number } {
     const date = this.#wallNow()
     const ms = date.getTime()
@@ -646,7 +667,8 @@ export class WallBusinessClock extends BusinessClockWithTicks implements Busines
         'Wall business clock received an invalid Date value',
       )
     }
-    return { iso: date.toISOString(), ms }
+    this.#lastWallMs = Math.max(ms, this.#lastWallMs)
+    return { iso: new Date(this.#lastWallMs).toISOString(), ms: this.#lastWallMs }
   }
 
   now(_context: BusinessClockContext): string {

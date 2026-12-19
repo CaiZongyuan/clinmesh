@@ -147,6 +147,7 @@ export const goldenCasePackEndRequestSchema = z.object({
   input: z.object({
     expectedEpoch: id,
     selection: coronarySelectionSchema,
+    archiveOtherCaseIds: z.array(id).min(1).optional(),
     confirmPending: z.boolean().optional(),
   }).strict(),
 }).strict()

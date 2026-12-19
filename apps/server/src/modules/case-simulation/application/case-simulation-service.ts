@@ -143,7 +143,7 @@ export class CaseSimulationService implements CaseSimulationPort {
     selection: CoronarySelection,
     expectedEpoch: string,
     idempotencyKey: string,
-    options?: { readonly confirmPending?: boolean | undefined },
+    options?: { readonly archiveOtherCaseIds?: string[] | undefined; readonly confirmPending?: boolean | undefined },
   ) {
     return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey, options)
   }

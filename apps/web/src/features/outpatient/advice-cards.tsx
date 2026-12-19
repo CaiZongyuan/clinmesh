@@ -9,7 +9,7 @@ import { adviceInvestigationRow, type OutpatientAdviceCandidate, type Outpatient
 import { Button } from '@clinmesh/ui/components/button'
 import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
@@ -208,7 +208,8 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
   const labs = useLaboratoryReferences(caseId, [...new Set(labIds)].sort(), Boolean(matching))
   const exams = useExaminationServices(caseId, Boolean(matching && current.candidates?.some(item =>
     !item.draftId && item.options?.some(option => option.kind === 'examination'))))
-  const time = current && formatClinicalTime(current.recordedAt, locale)
+  const now = useClinicalNow()
+  const time = current && formatClinicalTime(current.recordedAt, locale, now)
   const rail = useAssistantRailControls()
   const [askFailed, setAskFailed] = useState(false)
   const changed = zh ? '有更新' : 'Updated'
@@ -225,7 +226,7 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
           <Button className="ml-auto" size="xs" variant="ghost" onClick={onRetry}><RefreshCwIcon />{zh ? '重试' : 'Retry'}</Button>
         </> : current && <time className="inline-flex items-center gap-1 tabular-nums" dateTime={current.recordedAt}
           title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}>
-          <ClockIcon aria-hidden="true" className="size-3.5" />{time} {zh ? '更新' : 'Updated'}
+          <ClockIcon aria-hidden="true" className="size-3.5" />{zh ? '建议更新' : 'Advice updated'} {time}
         </time>}
       </div>
       {newDocument && <div className="flex shrink-0 items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12.5px] text-warning">

@@ -1,3 +1,4 @@
+import { calibrateSandboxClocks } from '../src/kernel/clock-calibration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -217,6 +218,11 @@ describe('BusinessClock (virtual mode)', () => {
     clock.advanceTo(context, '2027-01-02T01:00:00.123Z')
     wall += 2
     expect(clock.now(context)).toBe('2027-01-02T01:00:00.125Z')
+    wall -= 60_000
+    expect(clock.now(context)).toBe('2027-01-02T01:00:00.125Z')
+    expect(() => clock.advanceTo(context, '2027-01-02T01:00:00.124Z')).toThrow(BusinessClockError)
+    wall += 60_001
+    expect(clock.now(context)).toBe('2027-01-02T01:00:00.126Z')
     await clock.closeDueWork()
   })
 
@@ -1926,4 +1932,35 @@ it('SYS-02 HTTP 重启继续走时，快进跨天后重启，回滚不留时间�
   try {
     expect(await third.read()).toMatchObject({ now: '2027-12-31T16:30:01.357Z', revision: 2 })
   } finally { await third.runtime.close() }
+})
+
+it('旧静态锚只向前校准，重启幂等，事件时点优先且审计失败整体回滚', () => {
+  const database = createSeededClockDatabase()
+  const scope = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+  const wall = new Date('2026-12-19T02:00:00.234Z')
+  const clock = createBusinessClock({ mode: 'virtual', database, now: () => wall })
+  clock.state.seedEpochState({ ...scope, scenarioId: 'clock-test-scenario', deterministicSeed: 42,
+    virtualTime: '2026-08-24T09:00:00+08:00', initialStateHash: 'seed' })
+  const unit = new SqliteUnitOfWork({ database, businessClock: clock, fhir: new FhirRepository(database, {
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+  }) })
+  const ticks: string[] = []
+  clock.onTick(event => ticks.push(event.now))
+  database.driver.exec(`UPDATE scenario_epoch_state SET wall_anchor_ms=NULL;
+    CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'audit failed'); END`)
+  expect(() => calibrateSandboxClocks(unit, clock)).toThrow('audit failed')
+  expect(database.driver.prepare('SELECT wall_anchor_ms FROM scenario_epoch_state').get()).toEqual({ wall_anchor_ms: null })
+  expect(ticks).toEqual([])
+  database.driver.exec('DROP TRIGGER fail_audit')
+  calibrateSandboxClocks(unit, clock)
+  calibrateSandboxClocks(unit, clock)
+  expect(ticks).toEqual([wall.toISOString()])
+  expect(clock.revision(scope)).toBe(2)
+  const event = '2026-12-21T12:30:00.789Z'
+  database.driver.prepare('INSERT INTO coronary_time_advance VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(scope.workspaceId, scope.epoch, 'test-case', 1, event, 1, 'service')
+  calibrateSandboxClocks(unit, clock)
+  expect(clock.now(scope)).toEqual(event)
+  expect(ticks).toEqual([wall.toISOString(), event])
+  expect(clock.revision(scope)).toBe(3)
 })

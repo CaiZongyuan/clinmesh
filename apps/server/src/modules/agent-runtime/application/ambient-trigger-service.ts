@@ -901,8 +901,8 @@ export class AmbientTriggerService {
       timeline.push({
         id: 'advance:' + event.occurredAt,
         at: event.occurredAt,
-        actorKind: 'technician',
-        actorLabel: '医技岗位',
+        actorKind: event.calibration ? 'system' : 'technician',
+        actorLabel: event.calibration ? '系统' : '医技岗位',
         category: 'investigation',
         title: event.title,
         body: event.minutes + ' 分钟',

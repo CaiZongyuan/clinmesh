@@ -10,7 +10,7 @@ export function ReportTimeNotice({ detail }: { detail: DoctorCaseDetail }) {
     if (!events?.length) return
     const key = 'clinmesh:report-time:' + detail.caseId
     const seen = sessionStorage.getItem(key)
-    const pending = events.slice(events.findIndex(event => event.occurredAt === seen) + 1)
+    const pending = events.slice(events.findIndex(event => event.occurredAt === seen) + 1).filter(event => !event.calibration)
     if (!pending.length) return
     sessionStorage.setItem(key, events.at(-1)!.occurredAt)
     const minutes = pending.reduce((sum, event) => sum + event.minutes, 0)

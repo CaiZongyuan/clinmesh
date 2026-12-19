@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apiErrorSchema, billingQueueSchema, doctorCaseDetailSchema, doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, billingQueueSchema, doctorCaseDetailSchema, doctorQueueSchema, sessionContextResponseSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
 import {
   authoredCasePackPrepareResponseSchema,
   coronaryActiveRunSchema,
@@ -20,7 +20,7 @@ function createHelpers(runtime: Awaited<ReturnType<typeof createTestClinMeshRunt
     const response = await runtime.app.request(path, { headers: { cookie } })
     return { response, json: await response.json() }
   }
-  const request = (path: string, cookie: string, body: unknown, method = 'POST', key = randomUUID()) =>
+  const request = (path: string, cookie: string, body: unknown, method = 'POST', key: string = randomUUID()) =>
     runtime.app.request(path, {
       method,
       body: JSON.stringify(body),
@@ -394,4 +394,76 @@ describe('T06 黄金案例继续上次与重新开始（DR-11）', () => {
     expect(queueBAfter.items.map(i => i.caseId)).toContain(caseIdBA)
     expect(queueBAfter.items.filter(i => i.patient.name === '沈明辉')).toHaveLength(1)
   }, 60_000)
+})
+
+it('同账号两窗口只创建一轮，旧交接跨岗恢复并显式保留，跨午夜新开与重置世代隔离', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-recover-'))
+  const runtime = await createTestClinMeshRuntime({
+    authBaseUrl: 'http://localhost',
+    authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+    databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const admin = await signIn(runtime)
+  const { getJson, request } = createHelpers(runtime)
+  const scenario = async () => scenarioStateSchema.parse((await getJson('/api/sim/v1/scenario-runs/current', admin)).json)
+  const initial = await scenario()
+  const path = '/api/sim/v1/synthetic-cases/golden-pack'
+  const start = (restart = false) => {
+    const selection: CoronarySelection = {
+      draftId: 'chest-a', version: coronaryVersion, runId: randomUUID(),
+      previsitMode: 'ai', participation: 'ai', handoff: 'automatic',
+    }
+    return request(path + '/prepare', admin, {
+      input: { expectedEpoch: initial.epoch, journey: 'coronary-outpatient', selection, restart },
+    }, 'POST', selection.runId)
+  }
+  const starts = await Promise.all([start(), start()])
+  expect(starts.map(item => item.status).sort()).toEqual([200, 409])
+  const active = async () => coronaryActiveRunSchema.array().parse((await getJson(path + '/active', admin)).json)
+  const first = (await active())[0]!
+  expect(first.registrationId).toBeTruthy()
+  const db = runtime.database.driver
+  db.prepare('DELETE FROM coronary_visit_date WHERE case_id=?').run(first.caseId)
+  const session = sessionContextResponseSchema.parse((await getJson('/api/auth/context', admin)).json)
+  const { workspaceId, epoch, scenarioRunId, actorId } = session.actor
+  const doctor = { workspaceId, epoch, scenarioRunId, actorId, roleCode: 'outpatient-doctor', practitionerRoleId: 'practitioner-role-outpatient-doctor' }
+  expect(runtime.scenarioData.activeGoldenCases(doctor)).toEqual([first])
+  expect(runtime.scenarioData.readGoldenCasePack(doctor, first.selection).handoff?.registrationId).toBe(first.registrationId)
+  runtime.workflow.businessClock.advanceTo(doctor, '2026-08-25T00:00:00.001+08:00')
+  expect((await start(true)).status).toBe(200)
+  const next = (await active())[0]!
+  expect(db.prepare('SELECT visit_date FROM registration WHERE registration_id=?').get(next.registrationId))
+    .toEqual({ visit_date: '2026-08-25' })
+  // Simulate an upgraded world where the older handoff escaped archival.
+  db.prepare("UPDATE coronary_handoff SET stage='doctor' WHERE case_id=?").run(first.caseId)
+  expect((await active()).map(run => run.caseId)).toEqual([next.caseId, first.caseId])
+  const count = () => db.prepare('SELECT COUNT(*) AS total FROM registration').get()
+  const before = count()
+  expect((await start(true)).status).toBe(409)
+  const keep = (archiveOtherCaseIds: string[]) => request(path + '/end', admin, {
+    input: { expectedEpoch: initial.epoch, selection: first.selection, archiveOtherCaseIds },
+  })
+  expect((await keep([first.caseId])).status).toBe(409)
+  expect((await keep([next.caseId])).status).toBe(200)
+  expect(await active()).toEqual([first])
+  expect(count()).toEqual(before)
+  const resetWorld = () => request('/api/sim/v1/scenario-runs/' + initial.scenarioRunId + '/actions/reset', admin,
+    { clearPatientLibrary: false })
+  expect((await resetWorld()).status).toBe(409)
+  expect((await request(path + '/end', admin, {
+    input: { expectedEpoch: initial.epoch, selection: first.selection },
+  })).status).toBe(200)
+  expect((await resetWorld()).status).toBe(200)
+  const reset = await scenario()
+  expect(reset.epoch).not.toBe(initial.epoch)
+  expect(Date.parse(reset.virtualTime)).toBe(Date.parse('2026-08-24T01:00:00Z'))
+  expect(await active()).toEqual([])
 })

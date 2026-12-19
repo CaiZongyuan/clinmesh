@@ -17,7 +17,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { apiGet } from '../../shell/api-client.ts'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import {
   captureEditableFocusSnapshot,
@@ -41,14 +41,14 @@ const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
 // Remember collapsed preference per case across tab switches.
 const collapsedStateByCase = new Map<string, boolean>()
 
-function formatTimeRange(messages: PrevisitHandoff['messages'], zh: boolean): string | undefined {
+function formatTimeRange(messages: PrevisitHandoff['messages'], zh: boolean, now: string | undefined): string | undefined {
   const first = messages[0]?.at
   const last = messages.at(-1)?.at
   if (!first) return undefined
   const locale = zh ? 'zh-CN' : 'en-US'
-  const startText = formatClinicalTime(first, locale)
+  const startText = formatClinicalTime(first, locale, now)
   if (!last || last === first) return startText
-  const endText = formatClinicalTime(last, locale)
+  const endText = formatClinicalTime(last, locale, now)
   return startText === endText ? startText : `${startText}–${endText}`
 }
 
@@ -104,6 +104,7 @@ function PrevisitRawDialog({
   restoreTarget?: FocusRestoreSnapshot | undefined
   close: () => void
 }) {
+  const now = useClinicalNow()
   const locale = zh ? 'zh-CN' : 'en-US'
   const revisionVersions = selectedFact
     ? [...new Set(selectedFact.revisions.map(rev => rev.previousVersion))]
@@ -133,7 +134,7 @@ function PrevisitRawDialog({
   }
 
   const inConsultation = selectedFact && consultationSources(selectedFact, caseId).length > 0
-  const timeRange = handoff && !inConsultation && formatTimeRange(handoff.messages, zh)
+  const timeRange = handoff && !inConsultation && formatTimeRange(handoff.messages, zh, now)
   const speakerMeta = handoff && !inConsultation && formatRespondent(handoff, zh)
   const metaText = [speakerMeta, timeRange].filter(Boolean).join(' · ')
 
@@ -241,10 +242,10 @@ function PrevisitRawDialog({
           handoff.messages.map(message => (
             <div
               key={`${message.sessionId}-${message.turn}`}
-              className="grid grid-cols-[44px_1fr] gap-2.5 py-2 text-[13.5px] leading-relaxed"
+              className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-2 text-[13.5px] leading-relaxed"
             >
               <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
-                {formatClinicalTime(message.at, locale)}
+                {formatClinicalTime(message.at, locale, now)}
               </span>
               <span className="min-w-0 wrap-anywhere text-foreground">
                 <HighlightedText
@@ -280,6 +281,7 @@ export function PrevisitHandoffPanel({
   canWrite: boolean
 }) {
   const { workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId } = session.actor
+  const now = useClinicalNow()
   const locale = zh ? 'zh-CN' : 'en-US'
   const memoryKey = `${scope}:${caseId}`
 
@@ -461,7 +463,7 @@ export function PrevisitHandoffPanel({
   }
 
   const degraded = !handoff.organized
-  const handedTime = formatClinicalTime(handoff.handedAt, locale)
+  const handedTime = formatClinicalTime(handoff.handedAt, locale, now)
   const respondent = formatRespondent(handoff, zh)
 
   const attachmentsStrip = (activeDocuments.length > 0 || pendingClues.length > 0) ? (
@@ -582,7 +584,7 @@ export function PrevisitHandoffPanel({
       <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5 text-warning" />
       <strong className="shrink-0 font-semibold text-warning">{zh ? '优先' : 'Priority'}</strong>
       <span className="min-w-0 wrap-anywhere text-foreground">
-        <span className="tabular-nums">{formatClinicalTime(handoff.priority.at, locale)}</span>
+        <span className="tabular-nums">{formatClinicalTime(handoff.priority.at, locale, now)}</span>
         {zh
           ? ` 自述“${handoff.priority.quote}”，已请其告知现场工作人员`
           : ` reported "${handoff.priority.quote}"; advised to alert onsite staff`}
@@ -639,10 +641,10 @@ export function PrevisitHandoffPanel({
             {handoff.messages.map(message => (
               <div
                 key={`${message.sessionId}-${message.turn}`}
-                className="grid grid-cols-[44px_1fr] gap-2.5 py-1.5 text-[13.5px] leading-relaxed"
+                className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-1.5 text-[13.5px] leading-relaxed"
               >
                 <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
-                  {formatClinicalTime(message.at, locale)}
+                  {formatClinicalTime(message.at, locale, now)}
                 </span>
                 <span className="min-w-0 wrap-anywhere text-foreground">{message.text}</span>
               </div>

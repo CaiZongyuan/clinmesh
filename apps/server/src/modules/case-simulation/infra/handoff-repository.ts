@@ -59,9 +59,16 @@ export class HandoffRepository {
     return z.array(z.object({ occurredAt: z.iso.datetime({ offset: true }), minutes: z.number().int().positive(),
       service: z.string().min(1) })).parse(this.db.driver.prepare(`
       SELECT occurred_at AS occurredAt, minutes, service FROM coronary_time_advance
-      WHERE workspace_id=? AND epoch=? AND outpatient_case_id=? ORDER BY revision
-    `).all(actor.workspaceId, actor.epoch, caseId)).map(({ service, ...event }) => ({
-      ...event, title: '时间快进：等待' + service + '回报',
+      WHERE workspace_id=? AND epoch=? AND (outpatient_case_id=? OR (
+        outpatient_case_id='*' AND EXISTS (
+          SELECT 1 FROM synthetic_case_materialization m
+          WHERE m.workspace_id=coronary_time_advance.workspace_id AND m.epoch=coronary_time_advance.epoch
+            AND m.outpatient_case_id=? AND julianday(m.created_at) <= julianday(occurred_at)
+        )
+      )) ORDER BY revision
+    `).all(actor.workspaceId, actor.epoch, caseId, caseId)).map(({ service, ...event }) => ({
+      ...event, ...(service === 'clock-calibration' && { calibration: true }),
+      title: service === 'clock-calibration' ? '业务时间校准' : '时间快进：等待' + service + '回报',
     }))
   }
 
@@ -129,6 +136,14 @@ export class HandoffRepository {
         visitDate: row.visitDate,
       }]
     })
+  }
+
+  findRun(actor: ActorContext, selection: CoronarySelection) {
+    for (const scope of ['active', 'archived'] as const) {
+      const row = this.listByActor(actor, scope, selection.draftId).find(item => item.selection.runId === selection.runId)
+      if (row) return row
+    }
+    return undefined
   }
 
   unfinished(actor: ActorContext) {

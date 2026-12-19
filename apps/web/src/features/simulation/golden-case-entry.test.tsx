@@ -44,6 +44,31 @@ function renderEntry(props: Partial<Parameters<typeof GoldenCaseEntry>[0]> = {})
   )
 }
 
+function exampleRun() {
+  return {
+    draftId: 'chest-b',
+    caseId: 'syn-case-b1',
+    patientName: '林婉清',
+    caseTitle: '间断活动后胸闷两周',
+    selection: {
+      draftId: 'chest-b',
+      version: '2026-12-15.r1',
+      runId: '11111111-1111-4111-8111-111111111111',
+      previsitMode: 'ai',
+      participation: 'ai',
+      handoff: 'automatic',
+    },
+    stage: 'doctor',
+    startedAt: '2026-12-16T09:12:00+08:00',
+    encounterStatus: 'in-progress',
+    reportedCount: 3,
+    outpatientCaseId: 'outpatient-case-b1',
+    registrationId: 'reg-b1',
+    encounterId: 'enc-b1',
+    pendingItems: [],
+  }
+}
+
 describe('GoldenCaseEntry', () => {
   it('仅呈现 2 张干净中性的冠心病黄金案例卡片，无病例 3、无支付故障开关、无答案泄漏标签，保留 previsitMode 默认亲自体验预问诊', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -208,28 +233,7 @@ describe('GoldenCaseEntry', () => {
   })
 
   it('DR-11 再次选择已有进行中体验的病例时弹出“继续上次 / 重新开始”，点击继续上次直接进入原病例', async () => {
-    const activeRun = {
-      draftId: 'chest-b',
-      caseId: 'syn-case-b1',
-      patientName: '林婉清',
-      caseTitle: '间断活动后胸闷两周',
-      selection: {
-        draftId: 'chest-b',
-        version: '2026-12-15.r1',
-        runId: '11111111-1111-4111-8111-111111111111',
-        previsitMode: 'ai',
-        participation: 'ai',
-        handoff: 'automatic',
-      },
-      stage: 'doctor',
-      startedAt: '2026-12-16T09:12:00+08:00',
-      encounterStatus: 'in-progress',
-      reportedCount: 3,
-      outpatientCaseId: 'outpatient-case-b1',
-      registrationId: 'reg-b1',
-      encounterId: 'enc-b1',
-      pendingItems: [],
-    }
+    const activeRun = exampleRun()
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname.endsWith('/golden-pack/active')) return Response.json([activeRun])
@@ -437,4 +441,33 @@ describe('GoldenCaseEntry', () => {
     expect((prepareBodies[0] as { input: { confirmPending?: boolean } }).input.confirmPending).toBeUndefined()
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b3'))
   })
+})
+
+it('旧库冲突列出所有活动轮次及待办，选择后只提交归档，不新增挂号', async () => {
+  const first = exampleRun()
+  const second = {
+    ...first, caseId: 'syn-case-b2', encounterStatus: 'awaiting-doctor', outpatientCaseId: 'outpatient-case-b2',
+    selection: { ...first.selection, runId: '22222222-2222-4222-8222-222222222222' },
+    pendingItems: [{ kind: 'clinical-document', title: '门诊病历第 2 版', statusLabel: '未签署' }],
+  }
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/golden-pack/active')) return Response.json([first, second])
+    if (init?.method === 'POST') writes.push([url.pathname, JSON.parse(String(init.body))])
+    return Response.json({})
+  })
+  renderEntry()
+  const user = userEvent.setup()
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.textContent).toContain('已接诊')
+  expect(dialog.textContent).toContain('待接诊')
+  expect(dialog.textContent).toContain('门诊病历第 2 版 · 未签署')
+  const keep = screen.getAllByRole('button', { name: '保留此轮并归档其余体验' })
+  expect(keep).toHaveLength(2)
+  expect(writes).toEqual([])
+  await user.click(keep[0]!)
+  await waitFor(() => expect(writes).toEqual([['/api/sim/v1/synthetic-cases/golden-pack/end', {
+    input: { selection: first.selection, expectedEpoch: 'epoch-1', archiveOtherCaseIds: [second.caseId], confirmPending: true },
+  }]]))
 })
