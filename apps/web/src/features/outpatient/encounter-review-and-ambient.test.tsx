@@ -239,7 +239,7 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     const run = data.agentWorkLog.find(item => item.source === 'ambient-trigger')!
     data.agentWorkLog = [
       { ...run, source: 'assistant-chat', startedAt: NOW },
-      { ...run, status: 'completed', canRetry: false, finishedAt: '2026-12-15T09:06:04' },
+      { ...run, status: 'completed', canRetry: false, finishedAt: '2026-12-15T09:06:04+08:00' },
     ]
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)))
     function Title() {
