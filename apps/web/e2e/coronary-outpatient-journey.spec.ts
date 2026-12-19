@@ -1,3 +1,4 @@
+import { recordResponder } from '../../server/tests/fixtures/record-proposal.ts'
 import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
@@ -147,12 +148,23 @@ async function prescribe(doctor: Page) {
   })
 }
 
-function clinicServer(webRoot: string, patientRoot?: string, adviceControl: { fail: boolean; showEvidence?: boolean } = { fail: false }) {
+function clinicServer(webRoot: string, patientRoot?: string, adviceControl: { fail: boolean; showEvidence?: boolean; record?: Parameters<typeof recordResponder>[0] } = { fail: false }) {
   return startBrowserServer(webRoot, {
+    ...(adviceControl.record && { mockResponder: recordResponder(adviceControl.record) }),
     autoDispatchIntervalMs: 250, isDevelopmentMode: true, ...(patientRoot ? { patientRoot } : {}), trustedOrigins: ['http://localhost'],
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
+        if (adviceControl.record && input.schemaName === 'background_draft') {
+          const { reports } = z.object({ reports: z.array(z.object({ summary: z.string() })) }).parse(input.userPayload)
+          const report = reports[0]
+          return { model: input.model, content: JSON.stringify({
+            summaryZh: '核对处置', proposals: report ? [{
+              field: 'disposition', value: '复查低密度脂蛋白胆固醇。已查看本次报告。',
+              rationale: '依据本次报告', sourceKind: 'report', sourceQuote: report.summary.slice(0, 100),
+            }] : [],
+          }) }
+        }
         if (input.schemaName === 'consultation_history_increment') return { model: input.model, content: JSON.stringify({ changes: [] }) }
         if (input.schemaName === 'doctor_recommendations') {
           const { candidates, verifiedEvidence, visitFacts } = z.object({
@@ -474,6 +486,13 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
     expect((await completion()).items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('complete')
+    await openWorkspaceTab(doctor, '病历记录')
+    const assessment = doctor.getByLabel('评估', { exact: true })
+    const initialEdit = doctor.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/edit'))
+    await assessment.fill('结合首版报告复评。')
+    await assessment.blur()
+    expect((await initialEdit).status()).toBe(200)
+    await openWorkspaceTab(doctor, '检验检查')
     const corrected = await admin.request.post(origin + '/api/his/v1/laboratory-requests/' + labId +
       '/reports/' + report.diagnosticReportId + '/actions/correct', {
       headers: { origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(admin, origin) },
@@ -492,6 +511,14 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const rechecked = await readCase()
     expect(rechecked.sameVisitReportViews).toHaveLength(2)
     expect(rechecked.laboratoryRequests!.requests[0]!.report!.acknowledgement).toBeUndefined()
+    await openWorkspaceTab(doctor, '病历记录')
+    const review = doctor.locator('[data-clinical-document-field="assessment"] [data-record-decision="review"]')
+    await doctor.getByRole('button', { name: '待核对 1' }).click()
+    await expect(review).toBeFocused()
+    await expect(review.getByRole('button', { name: /报告 v2/ })).toBeVisible()
+    await review.getByRole('button', { name: '确认保留' }).click()
+    await expect(review).toHaveCount(0)
+    await expect(assessment).toHaveValue('结合首版报告复评。')
     await signReassessment(doctor)
     expect((await readCase()).laboratoryRequests?.requests[0]?.report?.acknowledgement).toBeDefined()
     await prescribe(doctor)
@@ -772,7 +799,13 @@ test('医生补选显示项目与依据，手工开单后同步标记，处方�
 
 test('医生独立启动默认黄金案例，核实外院资料并在同次就诊复核两份报告后完诊', async ({ page: doctor, webRoot }) => {
   test.setTimeout(120_000)
-  const adviceControl = { fail: true }
+  const record = { subjectId: '', expectedRev: 0, value: '按计划随访及复诊。一周内门诊复查。' }
+  const adviceControl = { fail: true, record }
+  await doctor.addInitScript(() => localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+    mockMode: true, provider: 'openai-compatible', baseUrl: '', showLiveThinking: true,
+    assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
+    patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
+  })))
   const app = await clinicServer(webRoot, undefined, adviceControl)
   try {
     const entry = await openDoctorExercise(doctor, app)
@@ -806,7 +839,34 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await openWorkspaceTab(doctor, '病历记录')
     await signFirstAssessment(doctor, true)
     await orderAndReadReports(doctor)
-    await doctor.getByRole('button', { name: /^全部采纳/ }).click()
+    record.subjectId = z.string().min(1).parse(handoff?.outpatientCaseId)
+    const read = async () => readClinicalChangesetResponseSchema.parse(await (await doctor.request.get(
+      app.origin + '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=' + record.subjectId,
+    )).json()).changeset!
+    const refresh = await doctor.request.post(app.origin + '/api/his/v1/doctor/cases/' + record.subjectId + '/ambient-trigger/retry', {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(doctor, app.origin) }, data: {},
+    })
+    expect(refresh.status(), await refresh.text()).toBe(200)
+    await expect(doctor.getByRole('button', { name: '全部采纳 3' })).toBeVisible()
+    record.expectedRev = (await read()).rev
+    await doctor.getByRole('button', { name: '助手对话', exact: true }).click()
+    await doctor.getByLabel('向临床助手提问').fill('请更新病历随访安排。')
+    await doctor.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
+    const row = doctor.locator('[data-changeset-field="clinicalNote.followUp"]')
+    await row.hover()
+    await expect(row.getByRole('button', { name: '采纳', exact: true })).toBeVisible()
+    const all = doctor.getByRole('button', { name: '全部采纳 4' })
+    await expect(all).toBeInViewport()
+    await all.click()
+    await expect(doctor.getByLabel('随访', { exact: true })).toHaveValue(record.value)
+    await doctor.getByRole('button', { name: '诊疗建议', exact: true }).click()
+    const saved = await read()
+    expect(saved.rev).toBe(record.expectedRev + 2)
+    expect(saved.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')?.fieldOrigins).toMatchObject({
+      'clinicalNote.followUp': { sourceKind: 'assistant-chat', adoptionMode: 'ai-adopted' },
+      'clinicalNote.disposition': { sourceKind: 'ambient-trigger', adoptionMode: 'ai-adopted' },
+      'clinicalNote.auxiliaryExamination': { sourceKind: 'report-summary', adoptionMode: 'ai-adopted' },
+    })
     const findings = doctor.getByLabel('辅助检查', { exact: true })
     await expect(findings).toHaveValue(/心电图[\s\S]*5\.2/)
     const assessment = doctor.getByLabel('评估', { exact: true })
@@ -821,6 +881,12 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     const visit = doctorCaseDetailSchema.parse(await (await doctor.request.get(
       app.origin + '/api/his/v1/doctor/cases/' + handoff!.outpatientCaseId,
     )).json())
+    expect(visit.clinicalDocument!.signed.at(-1)!.originSnapshot?.fieldOrigins).toMatchObject({
+      'clinicalNote.followUp': { sourceKind: 'assistant-chat', adoptionMode: 'ai-edited' },
+      'clinicalNote.disposition': { sourceKind: 'ambient-trigger', adoptionMode: 'ai-edited' },
+      'clinicalNote.auxiliaryExamination': { sourceKind: 'report-summary', adoptionMode: 'ai-adopted' },
+      'clinicalNote.assessment': { sourceKind: 'doctor-edit', adoptionMode: 'manual' },
+    })
     const reports = [...visit.laboratoryRequests!.requests, ...visit.examinationRequests!.requests]
       .flatMap(item => item.report ? [Date.parse(item.report.issuedAt)] : [])
     expect(reports).toHaveLength(2)

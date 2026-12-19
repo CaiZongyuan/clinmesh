@@ -1,52 +1,70 @@
+import { FileTextIcon } from 'lucide-react'
+import { RecordSuggestionRow, type Decision } from './record-suggestion-row.tsx'
 import { reportLineChange, type ClinicalNoteReportSummary, type ReportChoice } from '@clinmesh/contracts/clinical-proposal'
-import { Button } from '@clinmesh/ui/components/button'
-import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useState } from 'react'
 import { SourceLink } from './source-window.tsx'
 
 type Source = ClinicalNoteReportSummary['sources'][number]
 
-export function safeReports(summary: ClinicalNoteReportSummary | undefined, value: string) {
+export function safeReports(summary: ClinicalNoteReportSummary | undefined, value: string, batchValue = value) {
   const choices: ReportChoice[] = []
   if (!summary || summary.status === 'stale') return choices
   for (const source of summary.sources) {
     if (source.decision) continue
-    const next = reportLineChange(source, value).value
+    const single = reportLineChange(source, value).value
+    if (single === undefined || single.length > 4000) continue
+    const next = reportLineChange(source, batchValue).value
     if (next === undefined || next.length > 4000) continue
     choices.push({ reportId: source.reportId, version: source.version, action: 'adopt' })
-    value = next
+    batchValue = next
   }
   return choices
 }
 
-export function ReportSuggestion({ source, value, zh, disabled, submit }: {
-  source: Source; value: string; zh: boolean; disabled: boolean; submit(choice: ReportChoice): void
-}) {
-  const [edit, setEdit] = useState<string>()
-  const { version, reportId, line, name } = source
-  const change = reportLineChange(source, value, edit?.trim())
-  if (source.decision || change.kind === 'present') return null
-  const manual = change.kind === 'manual'
-  const long = change.value !== undefined && change.value.length > 4000
-  return <div className="flex flex-wrap items-center gap-1 rounded-sm bg-muted/50 px-2 py-1 text-sm text-muted-foreground">
-    <SourceLink zh={zh} title={zh ? '报告出处' : 'Report source'} label={name + ' · v' + version}>
-      <p>{reportId} · v{version}</p><p>{line}</p>
-    </SourceLink>
-    <span className="min-w-0 flex-1 basis-40 wrap-anywhere">
-      {manual ? (zh ? '旧行含批注，请手动核对' : 'Review annotated line manually')
-        : change.kind === 'replace' ? (zh ? '替换旧版' : 'Replace prior version') : (zh ? '新增 1 行' : 'Add one line')}
-      {' · '}{line}
-    </span>
-    {edit !== undefined && <Textarea aria-label={zh ? '修改报告建议' : 'Edit report suggestion'} className="basis-full" disabled={disabled}
-      value={edit} onChange={event => setEdit(event.currentTarget.value)} />}
-    {long && <span className="text-warning">{zh ? '超出 4000 字' : 'Over 4000 characters'}</span>}
-    {!manual && <>
-      <Button agentResponsibility variant="ghost" size="xs" disabled={disabled || long || (edit !== undefined && !edit.trim())}
-        onClick={() => submit({ reportId, version, ...(edit === undefined ? { action: 'adopt' } : { action: 'edit', text: edit }) })}>{zh ? '采纳' : 'Adopt'}</Button>
-      <Button variant="ghost" size="xs" disabled={disabled} onClick={() => setEdit(edit === undefined ? line : undefined)}>
-        {edit === undefined ? (zh ? '修改' : 'Edit') : (zh ? '取消' : 'Cancel')}</Button>
-    </>}
-    <Button agentResponsibility variant="ghost" size="xs" disabled={disabled}
-      onClick={() => submit({ reportId, version, action: 'ignore' })}>{zh ? '忽略' : 'Ignore'}</Button>
+function reportDetails(source: Source) {
+  return <div key={source.reportId}>
+    <p>{source.name} · {source.reportId} · v{source.version}</p>
+    <blockquote>{source.line}</blockquote>
+    {source.previousReports?.map(item => <del key={item.reportId}>{item.line}</del>)}
   </div>
+}
+
+export function reportReviewDecision(summary: ClinicalNoteReportSummary, value: string, zh: boolean,
+  update: (text: string) => void, defer: () => void): Decision {
+  const revised = summary.sources.filter(item => item.previousReports?.length)
+  const sources = revised.length ? revised : summary.sources
+  return {
+    state: 'review', changed: true, icon: FileTextIcon, source: sources.map(reportDetails),
+    chip: (zh ? '报告 ' : 'Report ') + (sources.length === 1 ? 'v' + sources[0]!.version : '×' + sources.length),
+    proposed: value, original: value, defer: true, dismiss: defer,
+    acceptLabel: zh ? '确认保留' : 'Confirm and keep',
+    reason: value.trim() ? undefined : (zh ? '请先填写' : 'Enter a value'),
+    accept: text => update(text ?? value),
+  }
+}
+
+export function ReportSuggestion({ source, value, zh, disabled, submit, manualEdit, stale, batchEligible = true }: {
+  source: Source; value: string; zh: boolean; disabled: boolean; submit(choice: ReportChoice): void
+  manualEdit?(): void; stale?: boolean; batchEligible?: boolean
+}) {
+  const { version, reportId, line } = source
+  const change = reportLineChange(source, value)
+  const original = value.split('\n').filter(line => source.previousReports?.some(item => item.line === line.trim())).join('\n')
+  const chip = (zh ? '报告 v' : 'Report v') + version
+  if (!stale && (source.decision || change.kind === 'present')) return <SourceLink zh={zh}
+    title={zh ? '报告出处' : 'Report source'} label={<><FileTextIcon />{chip}</>}>{reportDetails(source)}</SourceLink>
+  const manual = change.kind === 'manual'
+  const validate = (text: string) => (reportLineChange(source, value, text).value?.length ?? 0) > 4000
+    ? (zh ? '合并后超出 4000 字' : 'Over 4000 characters') : undefined
+  const reason = stale ? (zh ? '请先阅读新版报告' : 'Read latest report')
+    : manual ? (zh ? '旧行含批注，请在原文修改' : 'Edit annotated line in place') : validate(line)
+      ?? (batchEligible ? undefined : zh ? '请先处理其他辅助检查建议' : 'Resolve other investigation suggestions first')
+  return <RecordSuggestionRow zh={zh} disabled={disabled} decision={{
+    state: reason ? 'review' : 'suggestion', icon: FileTextIcon, source: reportDetails(source),
+    dismissReason: stale ? reason : undefined,
+    changed: stale || !!source.previousReports?.length, chip, original, proposed: line, reason, validate,
+    editLabel: zh ? '修改报告建议' : 'Edit report suggestion',
+    ...(manualEdit && (manual || stale) && { edit: manualEdit }),
+    accept: text => submit({ reportId, version, ...(text === undefined ? { action: 'adopt' } : { action: 'edit', text }) }),
+    dismiss: () => submit({ reportId, version, action: 'ignore' }),
+  }} />
 }

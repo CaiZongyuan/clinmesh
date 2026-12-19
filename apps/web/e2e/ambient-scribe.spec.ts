@@ -191,11 +191,12 @@ for (const exam of [false, true]) test(exam
     const physical = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
     const vitals = '分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
     await expect(field).toHaveAttribute('data-changeset-draft-mode', exam ? 'suggestion' : 'fill')
-    const source = field.locator('details').filter({ hasText: streamId })
-    await expect(source.locator('summary')).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)
-    await source.locator('summary').click()
+    await field.getByRole('button', { name: '听写' }).click()
+    const source = page.getByRole('dialog', { name: '来源' })
+    await expect(source.locator('p').first()).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)
     await expect(source.locator('blockquote')).toHaveText(text)
     await expect(source.getByText(`会话 ${sessionId} · 版本 ${streamId}`, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(physical).toHaveValue(vitals)
     const note = async () => readClinicalChangesetResponseSchema.parse(await read(
       `clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`)).changeset!.groups.find(group => group.groupKind === 'clinical-note')!
@@ -207,15 +208,15 @@ for (const exam of [false, true]) test(exam
       reportedFactReferences: [{ sourceReference: `AmbientScribeSegment/${sessionId}:${seq}`, sourceVersion: streamId }] })
     const factId = draft.reportedFactReferences![0]!.factId
     if (exam) {
-      await page.getByTestId(`draft-suggestion-trigger-${fieldPath}`).click()
-      await expect(page.getByTestId(`draft-suggestion-compare-${fieldPath}`)).toContainText(text)
+      await expect(field.locator('ins')).toHaveText(text)
+      await expect(page.getByTestId(`draft-suggestion-strip-${fieldPath}`)).toContainText(text)
     } else {
       expect(proposed.agentDrafts.map(entry => entry.fieldPath)).not.toContain('clinicalNote.physicalExamination')
       await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(text)
     }
     await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
     expect(await facts()).toMatchObject([{ factId, eligibleForScoringAndRedLine: false, clinicianVerification: { verified: false } }])
-    const confirm = exam ? page.getByTestId(`draft-suggestion-compare-${fieldPath}`) : page.getByTestId(`draft-field-actions-${fieldPath}`)
+    const confirm = page.getByTestId(`draft-field-actions-${fieldPath}`)
     await confirm.getByRole('button', { name: exam ? '追加' : '采纳', exact: true }).click()
     await expect(field).not.toHaveAttribute('data-changeset-draft-mode', /fill|suggestion/)
     await expect(page.locator('[data-changeset-sign-bar="true"]')).toBeVisible()

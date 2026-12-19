@@ -1,82 +1,81 @@
-import { classifyClinicalNoteDraft } from '@clinmesh/contracts/clinical-proposal'
-import { Textarea } from '@clinmesh/ui/components/textarea'
-import { Button } from '@clinmesh/ui/components/button'
-import { cn } from '@clinmesh/ui/lib/utils'
-import { useState, type ComponentProps } from 'react'
-import { ClinicalFieldIssueList, InlineDraftFieldWrapper, type ScalarFieldDraftResolution } from '../clinical-proposal/index.ts'
+import type { EncounterReviewFieldChange } from '@clinmesh/contracts/encounter-review'
+import { classifyClinicalNoteDraft, type ClinicalChangesetGroupView } from '@clinmesh/contracts/clinical-proposal'
+import { MicIcon, SparklesIcon } from 'lucide-react'
+import { useRef, type ComponentProps } from 'react'
+import { ClinicalFieldIssueList, type InlineDraftFieldWrapper, type ScalarFieldDraftResolution } from '../clinical-proposal/index.ts'
+import { RecordSuggestionRow, type Decision } from './record-suggestion-row.tsx'
 
-export function noteDraftMode(resolution: ScalarFieldDraftResolution, value: string) {
-  if (resolution.mode === 'none' || resolution.stale || resolution.draft.ambientSource) return undefined
-  return resolution.mode === 'fill' ? 'fill' : classifyClinicalNoteDraft(value, resolution.suggestionText)
+export function noteFieldLimit(path: string) {
+  return path === 'clinicalNote.chiefComplaint' ? 1_000 : path === 'clinicalNote.presentIllness' ? 5_000 : 4_000
 }
 
-// 仅比较文本共同前后缀。差异标记不参与病历值或医学事实的判定。
-function ConflictUnderline({ original, proposed }: { original: string; proposed: string }) {
-  const text = Array.from(original)
-  const suggestion = Array.from(proposed)
-  const common = Math.min(text.length, suggestion.length)
-  let start = 0
-  let end = 0
-  while (start < common && text[start] === suggestion[start]) start++
-  while (end < common - start && text.at(-1 - end) === suggestion.at(-1 - end)) end++
-  return <div aria-hidden="true" data-agent-hidden=""
-    className="pointer-events-none absolute inset-0 overflow-hidden border border-transparent px-1 text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-transparent group-focus-within/original:hidden">
-    {text.slice(0, start).join('')}<mark className="border-b-2 border-warning/60 bg-transparent text-transparent">{text.slice(start, text.length - end).join('')}</mark>
-    {text.slice(text.length - end).join('')}
-  </div>
+export function noteDraftMode(resolution: ScalarFieldDraftResolution, value: string, group?: ClinicalChangesetGroupView) {
+  if (resolution.mode === 'none' || resolution.stale || resolution.draft.ambientSource?.examLane || resolution.draft.precheck.status === 'blocked') return undefined
+  const path = resolution.draft.fieldPath
+  const text = resolution.mode === 'fill' ? resolution.draftValue : resolution.suggestionText
+  if (text.length > noteFieldLimit(path)) return undefined
+  return resolution.mode === 'fill' ? 'fill' : classifyClinicalNoteDraft(value, resolution.suggestionText,
+    group?.fieldOrigins?.[path], group?.lockedFieldPaths.includes(path))
 }
 
-export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWrapper>) {
-  const [open, setOpen] = useState(false)
-  const { resolution, currentDoctorValue, fieldPath, disabled, pending, locale, children } = props
-  if (resolution.mode !== 'none' && (resolution.stale || resolution.draft.ambientSource)) {
-    return <InlineDraftFieldWrapper {...props} />
-  }
-  const mode = noteDraftMode(resolution, currentDoctorValue)
-  const conflict = resolution.mode === 'suggestion' && mode === 'conflict' ? resolution : undefined
-  const append = mode === 'append' && resolution.mode === 'suggestion' ? resolution : undefined
-  const draft = (mode === 'append' || mode === 'fill') && resolution.mode !== 'none' ? resolution.draft : undefined
+export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWrapper> & {
+  group?: ClinicalChangesetGroupView | undefined
+  review?: Decision | undefined
+  change?: EncounterReviewFieldChange | undefined
+}) {
+  const { resolution, currentDoctorValue: current, fieldPath, disabled, pending, locale, children, group } = props
   const zh = locale === 'zh-CN'
-  return <div data-changeset-field={fieldPath} data-changeset-draft-mode={resolution.mode}
-    className="min-w-0">
-    {append && children}
-    <div className={cn('group/block min-w-0 rounded-sm hover:bg-muted/40', draft && 'bg-muted/50 ps-2', conflict && 'bg-muted/50 ps-2')}>
-    <div className="flex items-start gap-2">
-      <div className="min-w-0 flex-1">
-        <div className="group/original relative">
-        {append ? <Textarea className="min-h-6 field-sizing-content resize-none border-transparent bg-transparent px-0 py-0 text-sm leading-6 shadow-none"
-          aria-label={zh ? '助手补句' : 'Suggested addition'} disabled={disabled || pending}
-          value={append.suggestionText.slice(currentDoctorValue.length)}
-          onChange={event => props.onAppendSuggestion(append.draft, currentDoctorValue + event.currentTarget.value)} /> : children}
-          {conflict && <ConflictUnderline original={currentDoctorValue} proposed={conflict.suggestionText} />}
-        </div>
-        {conflict && <div data-testid={`draft-suggestion-strip-${fieldPath}`} className="text-[13px] break-words text-muted-foreground">
-          {zh ? '助手整理为 ' : 'Assistant proposes '}
-          <strong className="rounded-sm bg-warning/15 px-1 font-medium text-foreground">{conflict.suggestionText}</strong>
-          {' · '}{conflict.draft.rationale || conflict.draft.turnId}
-        </div>}
-      </div>
-      {draft && !disabled && <div className="flex shrink-0 items-center gap-0.5">
-        <div className="flex text-muted-foreground transition-opacity pointer-fine:opacity-0 group-focus-within/block:opacity-100 group-hover/block:opacity-100">
-          <Button type="button" variant="ghost" size="xs" aria-expanded={open} onClick={() => setOpen(!open)}>{zh ? '来源' : 'Source'}</Button>
-          <Button agentResponsibility type="button" variant="ghost" size="xs" disabled={pending}
-            onClick={() => props.onDismissDraft(draft.draftId)}>{zh ? '忽略' : 'Ignore'}</Button>
-        </div>
-        <Button agentResponsibility type="button" variant="ghost" size="xs" className="text-info" disabled={pending}
-          onClick={() => props.onAdoptFill(draft, false)}>{zh ? '采纳' : 'Adopt'}</Button>
-      </div>}
-      {conflict && !disabled && <div className="flex gap-1">
-        <Button agentResponsibility type="button" size="xs" variant="outline" disabled={pending}
-          onClick={() => props.onReplaceWithSuggestion(conflict.draft, conflict.suggestionText)}>{zh ? '替换' : 'Replace'}</Button>
-        <Button agentResponsibility type="button" size="xs" variant="outline" disabled={pending}
-          onClick={() => props.onDismissDraft(conflict.draft.draftId)}>{zh ? '保留' : 'Keep'}</Button>
-      </div>}
-    </div>
-    {open && draft && <div data-agent-hidden="" role="dialog" aria-label={zh ? '来源' : 'Source'} className="mt-1 rounded-md border bg-popover px-3 py-2 text-xs break-words text-popover-foreground shadow-sm">
-      {draft.rationale || draft.turnId}
-      {draft.sourceReferences.map(source => <p key={source.reference}>{source.reference} · v{source.versionId}</p>)}
-    </div>}
-    </div>
-    <ClinicalFieldIssueList locale={locale} issues={resolution.issues} />
+  const lastAppend = useRef<{ draftId: string; value: string; base: string } | null>(null)
+  const mode = noteDraftMode(resolution, current, group)
+  let decision = props.review
+  if (resolution.mode !== 'none') {
+    const { draft, stale } = resolution
+    const source = draft.ambientSource
+    const background = draft.turnId.startsWith('ambient-trigger:')
+    const conflict = mode === 'conflict'
+    const append = resolution.mode === 'suggestion' && (stale || !!source?.examLane || !!source && mode !== 'conflict')
+    const proposed = resolution.mode === 'fill' ? resolution.draftValue : resolution.suggestionText
+    const retry = lastAppend.current?.draftId === draft.draftId && lastAppend.current.value === current
+    const base = retry ? lastAppend.current!.base : current
+    const merge = (text: string) => append ? [base.trimEnd(), text].filter(Boolean).join('\n') : text
+    const merged = merge(proposed)
+    const validate = (text: string) => text.length > noteFieldLimit(fieldPath) ? (zh ? '超出字段长度限制' : 'Field too long') : undefined
+    decision = {
+      state: !mode ? 'review' : conflict ? 'conflict' : 'suggestion',
+      icon: source ? MicIcon : SparklesIcon,
+      chip: source ? (zh ? '听写' : 'Dictation') : (zh ? '助手' : 'Assistant'),
+      source: source ? <>
+        <p>{source.examLane ? (zh ? '口述查体' : 'Dictated exam') : (zh ? '听写原句' : 'Transcript')} · {zh ? '第 ' + (source.seq + 1) + ' 句' : source.seq + 1} · {source.startMs}–{source.endMs} ms</p>
+        <blockquote>{source.text}</blockquote>
+        <p>{zh ? '会话' : 'Session'} {source.sessionId} · {zh ? '版本' : 'Version'} {source.streamId}</p>
+      </> : <>
+        <blockquote>{props.change?.sourceQuote ?? proposed}</blockquote><p>{draft.rationale}</p>
+        {draft.sourceReferences.map(ref => <p key={ref.reference}>{ref.reference} · v{ref.versionId}</p>)}
+        <p>{!background && <>{zh ? '轮次' : 'Turn'} {draft.turnId} · </>}{draft.proposedAt}</p>
+      </>,
+      changed: stale,
+      original: resolution.mode === 'suggestion' ? base : '',
+      proposed: merged, editValue: proposed,
+      validate: text => validate(merge(text)),
+      reason: draft.precheck.status === 'blocked' ? draft.precheck.issues[0]?.message ?? (zh ? '预检未通过' : 'Blocked') : validate(merged)
+        ?? (props.review && !conflict ? (zh ? '请先核对修订报告' : 'Review the revised report first') : undefined),
+      acceptLabel: append ? stale ? (zh ? '核对并追加' : 'Verify and append') : (zh ? '追加' : 'Append')
+        : conflict ? (zh ? '替换' : 'Replace') : stale ? (zh ? '核对并采纳' : 'Verify and adopt') : undefined,
+      accept(text) {
+        if (append) {
+          const value = merge(text ?? proposed)
+          lastAppend.current = { draftId: draft.draftId, value, base }
+          props.onAppendSuggestion(draft, value, stale || undefined)
+        } else if (text !== undefined || conflict) props.onReplaceWithSuggestion(draft, text ?? proposed, stale || undefined)
+        else props.onAdoptFill(draft, stale)
+      },
+      dismiss: () => props.onDismissDraft(draft.draftId),
+    }
+  }
+  return <div data-changeset-field={fieldPath}
+    data-changeset-draft-mode={resolution.mode === 'none' ? undefined : resolution.mode} className="min-w-0">
+    <RecordSuggestionRow decision={decision} path={fieldPath} zh={zh}
+      identity={resolution.mode === 'none' ? undefined : resolution.draft.draftId} disabled={!!disabled || !!pending}>{children}</RecordSuggestionRow>
+    <ClinicalFieldIssueList locale={locale} issues={resolution.issues} stale={false} />
   </div>
 }
