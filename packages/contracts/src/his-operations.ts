@@ -993,7 +993,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。investigation-batch 按 investigationKind 提交。laboratory 的 catalogItemId 和 indicationCode 取自 doctor_case_laboratory_catalog_search 或 catalog_clinical_read 的同一项 id 和 allowedIndicationCodes。examination、imaging 用 serviceId 和 indication，pathology 用 serviceId、purpose 和 sourceProcedureReference。字段不合格返回 400 CHANGESET_INVALID_FIELD_PATH，按字段提示修正后重提。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
     version: 1,
   },
   {
@@ -1021,7 +1021,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生采纳草稿并加锁，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
+    summary: '医生采纳草稿并加锁，scope 为 section 时可传 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
     version: 1,
   },
   {

@@ -668,7 +668,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(snapshotDatabaseCounts(runtime)).toEqual(countsBeforeDegraded)
   })
 
-  it('检验整组采纳兼容通用行，缺少指征时保留原建议', async () => {
+  it('提案按字段拒绝错形和目录外编码，批量限定合格项并保留旧草稿', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
@@ -681,32 +681,49 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     )
 
     const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
-    const entries = [
-      { serviceId: 'lab-cbc', indication: 'fever' },
-      { catalogItemId: 'lab-other' },
-      { catalogItemId: 'lab-third', indicationCode: 'evaluation' },
-    ].map((item, i) => ({
-      draftId: 'lab-' + i, rowId: 'row-' + i, operation: 'list-add', fieldPath: 'investigation.items',
-      value: { ...item, rowId: 'row-' + i },
-    }))
-    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+    const propose = (investigationKind: string, rows: object[]) => runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
       method: 'POST',
       headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: ORIGIN },
       body: JSON.stringify({ input: { ...subject, expectedRev: 0, turnId: randomUUID(),
-        proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
+        proposals: [{ groupKind: 'investigation-batch', investigationKind, entries: rows.map((item, i) => ({
+          draftId: 'lab-' + i, rowId: 'row-' + i, operation: 'list-add', fieldPath: 'investigation.items',
+          value: { ...item, rowId: 'row-' + i },
+        })) }],
       } }),
     })
+    const valid = { catalogItemId: 'lab-cbc', indicationCode: 'fever' }
+    const wrong = { serviceId: 'lab-cbc', indication: 'fever' }
+    for (const [kind, rows, field] of [
+      ['laboratory', [valid, wrong], 'catalogItemId'],
+      ['laboratory', [{ catalogItemId: 'lab-cbc' }], 'indicationCode'],
+      ['laboratory', [{ ...valid, indicationCode: 'not-in-catalog' }], 'indicationCode'],
+      ['laboratory', [{ ...valid, catalogItemId: 'unknown-item' }], 'catalogItemId'],
+      ['examination', [valid], 'serviceId'],
+      ['imaging', [{ serviceId: 'synthetic' }], 'indication'],
+    ] as const) {
+      const rejected = await propose(kind, [...rows])
+      expect(rejected.status, await rejected.clone().text()).toBe(400)
+      expect(await rejected.text()).toContain(field)
+    }
+    const response = await propose('laboratory', [valid, valid, valid])
     expect(response.status, await response.clone().text()).toBe(200)
     const { groups, rev } = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+    const drafts = groups[0]!.agentDrafts
+    const legacy = { ...drafts[1]!, value: { ...wrong, rowId: 'row-1' }, precheck: {
+      ...drafts[1]!.precheck, status: 'blocked', issues: [{ code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID',
+        message: '缺少 catalogItemId', severity: 'hard-block', source: 'schema' }],
+    } }
+    runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+      .run(JSON.stringify([drafts[0], legacy, drafts[2]]), groups[0]!.groupId)
     const adopted = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
       method: 'POST', headers: commandHeaders(doctorCookie),
-      body: JSON.stringify({ input: { ...subject, expectedRev: rev, scope: 'section', groupId: groups[0]!.groupId } }),
+      body: JSON.stringify({ input: { ...subject, expectedRev: rev, scope: 'section', groupId: groups[0]!.groupId, draftIds: ['lab-0', 'lab-2'] } }),
     })
     expect(adopted.status, await adopted.clone().text()).toBe(200)
     const data = adoptClinicalChangesetResponseSchema.parse(await adopted.json()).data
     expect(data.adoptedEntries).toHaveLength(2)
     expect(data.changeset.groups[0]!.payload.items).toEqual([
-      { rowId: 'row-0', catalogItemId: 'lab-cbc', indicationCode: 'fever' }, entries[2]!.value,
+      { rowId: 'row-0', catalogItemId: 'lab-cbc', indicationCode: 'fever' }, { ...valid, rowId: 'row-2' },
     ])
     expect(data.changeset.groups[0]!.agentDrafts.map(entry => entry.draftId)).toEqual(['lab-1'])
   })

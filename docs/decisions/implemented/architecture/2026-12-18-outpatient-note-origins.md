@@ -14,6 +14,8 @@ Status: implemented
 
 诊断、检查、用药结论的中栏和右栏共用 [ClinicalChangesetController](../../../../apps/web/src/features/clinical-proposal/use-clinical-changeset.ts) 的查询结果。两处按病例、`groupId` 和 `draftId` 识别同一条 `agentDrafts` 建议，通过 `adoptMutation` 或 `dismissDraft` 提交操作，以服务端返回的新版变更组更新两处展示。加入待开清单只修改草稿，签发仍由医生完成。
 
+[检验检查提案](../../../../apps/server/src/modules/clinical-proposal/application/investigation-proposal.ts)在写草稿前按类别校验行，检验指征编码必须属于所选目录项。通用检查的服务编号和自由文本指征不能证明这一关系。字段错误返回同一轮助手修正。旧的受阻建议保留原因，医生可单独忽略。批量加入时用 `groupId` 和 `draftIds` 指定合格项，未知编号使整次选择失败，避免部分采纳后误报成功。
+
 [文书签署](../../../../apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts)将组编号、字段路径、来源与未确认起草编号写入对应文书行。文书编号和版本由该行确定，[数据库约束](../../../../apps/server/drizzle/0193_signed-document-origins.sql)禁止后续覆盖来源。病例详情的每版已签病历通过 `originSnapshot` 返回该快照。
 
 [诊疗回顾](../../../../apps/web/src/features/outpatient/encounter-review-entry.tsx)在接诊中和完诊病例共用一个入口。时间线取交接回执、当次采信记录、报告版本与病历签署等已保存的事件。病历变化按各版签署快照显示来源，缺失标为未知。助手工作记录按时间合并后台整理、对话和[建议运行](2026-12-18-outpatient-advice.md)，通过版本号关联建议与依据。回顾只读，采纳、重试与追问留在原工作区。

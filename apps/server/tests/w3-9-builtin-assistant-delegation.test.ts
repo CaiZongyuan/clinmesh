@@ -21,13 +21,14 @@ import {
   LLM_RUNTIME_HEADERS,
 } from '@clinmesh/contracts/agent-sessions'
 import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
-import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { adoptClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { ambientSessionSchema } from '@clinmesh/contracts/voice'
 import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
 import {
   PRACTITIONER_ROLE_HEADER,
   apiErrorSchema,
+  clinicalCatalogSchema,
   doctorCaseDetailSchema,
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
@@ -469,6 +470,53 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
       kind: 'agent',
       status: 'active',
     })
+  })
+
+  it('受控助手收到检验字段错误后同轮重提，医生一次采纳整组', async () => {
+    let caseId = ''
+    let laboratory: Array<{ id: string; allowedIndicationCodes: string[] }> = []
+    const results: string[] = []
+    const { runtime } = await createManagedRuntime({ mockResponder: context => {
+      const last = context.messages.findLast(m => m.role === 'toolResult')
+      if (last?.role === 'toolResult') results.push(JSON.stringify(last.content))
+      if (results.length >= 2) return fauxAssistantMessage([fauxText('请核对检验。')])
+      const entries = laboratory.map((item, i) => {
+        const rowId = 'lab-' + i
+        return { rowId, fieldPath: 'investigation.items', operation: 'list-add',
+          value: results.length === 0 ? { rowId, serviceId: item.id, indication: 'synthetic' }
+            : { rowId, catalogItemId: item.id, indicationCode: item.allowedIndicationCodes[0]! } }
+      })
+      return fauxAssistantMessage([fauxToolCall('clinical_changeset_propose', {
+        subjectKind: 'outpatient', subjectId: caseId, expectedRev: 0, turnId: 'lab',
+        proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
+      })], { stopReason: 'toolUse' })
+    } })
+    const started = await startConsultationCase(runtime, DEMO_PASSWORD)
+    caseId = started.outpatientCaseId
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local', DEMO_PASSWORD)
+    const practitionerRoleId = 'practitioner-role-outpatient-doctor'
+    await claimTriagedOutpatientCase(runtime, { cookie, doctorTaskId: started.doctorTaskId, encounterId: started.encounterId,
+      encounterVersion: started.encounterVersion, practitionerRoleId })
+    const headers = { ...commandHeaders(cookie), [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }
+    const post = (url: string, body: unknown) => runtime.app.request(url, { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID(), [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify(body) })
+    laboratory = clinicalCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers })).json()).laboratory.slice(0, 2)
+    expect(laboratory).toHaveLength(2)
+    const created = agentSessionDetailSchema.parse(await (await post('/api/agents/sessions', { caseId, encounterId: started.encounterId })).json())
+    const sessionId = created.session.sessionId
+    expect((await post(`/api/agents/sessions/${sessionId}/messages`, { content: '请起草检验' })).status).toBe(202)
+    await waitForSessionIdle(runtime, sessionId, cookie, practitionerRoleId)
+    const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`, { headers })
+    const changeset = readClinicalChangesetResponseSchema.parse(await read.json()).changeset
+    expect(results[0]).toContain('catalogItemId')
+    expect(results[0]).toContain('indicationCode')
+    expect(changeset?.rev).toBe(1)
+    const group = changeset!.groups[0]!
+    expect(group.agentDrafts).toHaveLength(2)
+    const response = await post('/api/his/v1/clinical-changesets/actions/adopt', { input: { subjectKind: 'outpatient', subjectId: caseId,
+      expectedRev: changeset!.rev, scope: 'section', groupId: group.groupId } })
+    expect(response.status).toBe(200)
+    expect(adoptClinicalChangesetResponseSchema.parse(await response.json()).data.adoptedEntries).toHaveLength(2)
   })
 
   it('受控助手引用专道定稿，原位采纳前后总账分别待核实和已核实', async () => {

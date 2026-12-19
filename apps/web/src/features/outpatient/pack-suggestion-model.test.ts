@@ -22,7 +22,7 @@ describe('packSuggestionRows', () => {
       ruleOut('e', 'resulted', { resultText: '窦性心律', catalogItemKind: 'examination' }),
     ] })]))
     expect(rows.map(row => [row.label, row.state])).toEqual([['项目a', 'pending'], ['项目b', 'pending'], ['项目c', 'pending'], ['项目d', 'ordered'], ['项目e', 'resulted']])
-    expect(rows[0]).toMatchObject({ purposeZh: '排查心梗', tipOnly: false, value: { kind: 'laboratory', catalogItemId: 'lab-a', indicationCode: 'clinical-evaluation', reviewedService: reviewed('lab-a'), source: 'manual' } })
+    expect(rows[0]).toMatchObject({ purposeZh: '排查心梗', tipOnly: false, value: { kind: 'laboratory', catalogItemId: 'lab-a', indicationCode: 'routine-screening', reviewedService: reviewed('lab-a'), source: 'manual' } })
     expect(rows[0]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'a' })
     expect(rows[1]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'b' })
     expect(rows[3]!.dismiss).toBeUndefined()
@@ -33,14 +33,17 @@ describe('packSuggestionRows', () => {
     expect(rows[4]!.settledText).toBe('窦性心律')
   })
 
-  it('排雷项没有可开立引用时不可勾选；允许的适应症不含默认值时取第一个', () => {
+  it('排雷项没有可开立引用时不可勾选；只用目录允许的指征', () => {
     const rows = packSuggestionRows('laboratory', parse([card({ ruleOutItems: [
       ruleOut('a', 'not-ordered', { catalogItemId: 'lab-a', catalogItemKind: 'laboratory' }),
+      ruleOut('c', 'not-ordered', { catalogItemId: 'lab-c', catalogItemKind: 'laboratory', reviewedService: reviewed('lab-c') }),
       ruleOut('b', 'not-ordered', { allowedIndicationCodes: ['routine-screening'], catalogItemId: 'lab-b', catalogItemKind: 'laboratory', reviewedService: reviewed('lab-b') }),
     ] })]))
     expect(rows[0]).toMatchObject({ blockedReasonZh: '医院目录中没有可开立的对应项目' })
     expect(rows[0]!.value).toBeUndefined()
-    expect(rows[1]!.value).toMatchObject({ indicationCode: 'routine-screening' })
+    expect(rows[1]!.value).toBeUndefined()
+    expect(rows[1]!.blockedReasonZh).toBe('目录未提供可用指征')
+    expect(rows[2]!.value).toMatchObject({ indicationCode: 'routine-screening' })
   })
 
   it('已逐项不采纳的排雷项不再出待开行，留痕为已不采纳及理由', () => {
@@ -78,7 +81,7 @@ describe('packSuggestionRows', () => {
 
   it('识别卡的建议检查进待开具检验，只提示且可勾选；已不采纳的卡不出行', () => {
     const cards = parse([
-      card({ cardId: 'rec-1', category: 'recognition', suggestions: [{ actionKind: 'draft-order', catalogItemId: 'lab-tsh', catalogItemKind: 'laboratory', id: 's1', labelZh: '甲状腺功能（TSH）', reviewedService: reviewed('lab-tsh') }] }),
+      card({ cardId: 'rec-1', category: 'recognition', suggestions: [{ actionKind: 'draft-order', catalogItemId: 'lab-tsh', allowedIndicationCodes: ['synthetic'], catalogItemKind: 'laboratory', id: 's1', labelZh: '甲状腺功能（TSH）', reviewedService: reviewed('lab-tsh') }] }),
       card({ cardId: 'rec-2', category: 'recognition', dismissal: { auditId: 'a', dismissedAt: at, dismissedByActorId: 'u', note: '已排除', reasonCode: 'clinical-judgement' }, suggestions: [{ actionKind: 'draft-order', catalogItemId: 'lab-x', catalogItemKind: 'laboratory', id: 's2', labelZh: '其他' }] }),
     ])
     const rows = packSuggestionRows('laboratory', cards)

@@ -89,25 +89,33 @@ test('检验一次加入完整建议，待补指征项保留', async ({ page, si
   const catalog = clinicalCatalogSchema.parse(await (await page.request.get(server.origin + '/api/his/v1/catalogs/clinical')).json())
   const entries = catalog.laboratory.slice(0, 2).map((item, i) => ({
     draftId: 'lab-' + i, rowId: 'row-' + i, fieldPath: 'investigation.items', operation: 'list-add',
-    value: { rowId: 'row-' + i, serviceId: item.id, indication: item.allowedIndicationCodes[0] },
+    value: { rowId: 'row-' + i, catalogItemId: item.id, indicationCode: item.allowedIndicationCodes[0] },
   }))
   expect(entries).toHaveLength(2)
   const response = await page.request.post(server.origin + '/api/his/v1/clinical-changesets/actions/propose', {
     headers: { origin: server.origin, authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
     data: { input: { subjectKind: 'outpatient', subjectId, expectedRev: 0, turnId: randomUUID(),
-      proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries: [...entries, {
-        draftId: 'incomplete', rowId: 'missing', fieldPath: 'investigation.items', operation: 'list-add',
-        value: { rowId: 'missing' }, rationale: '合成待核对项目',
-      }] }],
+      proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
     } },
   })
   expect(response.status(), await response.text()).toBe(200)
+  const group = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset.groups[0]!
+  const legacy = { ...group.agentDrafts[0]!, draftId: 'incomplete', rowId: 'missing',
+    fieldPath: 'investigation.items[missing]', value: { rowId: 'missing', serviceId: 'old', indication: 'synthetic' },
+    rationale: '合成待核对项目', precheck: { ...group.agentDrafts[0]!.precheck, status: 'blocked', issues: [{
+      code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID', severity: 'hard-block', source: 'schema', message: '待补选项目或指征',
+    }] } }
+  server.runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+    .run(JSON.stringify([...group.agentDrafts, legacy]), group.groupId)
   await openWorkspaceTab(page, '检验检查')
   const panel = page.getByRole('region', { name: '待签批检验项目' })
   await expect(panel.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(2)
   const adoption = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/adopt'))
   await panel.getByRole('button', { name: '全部加入' }).click()
-  expect((await adoption).status()).toBe(200)
+  const adopted = await adoption
+  expect(adopted.status()).toBe(200)
+  expect(adopted.request().postDataJSON().input.draftIds).toEqual(['lab-0', 'lab-1'])
+  await expect(panel.getByRole('button', { name: '全部加入' })).toHaveCount(0)
   await expect(panel.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   await expect(panel.getByText('待补选项目或指征')).toBeVisible()
   await expect(panel.getByText('合成待核对项目')).toBeVisible()

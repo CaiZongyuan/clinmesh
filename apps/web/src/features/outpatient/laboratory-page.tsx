@@ -752,11 +752,6 @@ function LaboratoryRequestEditor({
       headerActions={readOnly ? null : addButton}
       investigationKind="laboratory"
       locale={locale}
-      onAdoptAll={() => {
-        if (labGroup !== undefined) {
-          controller?.adoptMutation.mutate({ scope: 'section', groupId: labGroup.groupId })
-        }
-      }}
       onAdoptDraft={(draft, confirmStale) => {
         if (labGroup !== undefined) {
           controller?.adoptMutation.mutate({

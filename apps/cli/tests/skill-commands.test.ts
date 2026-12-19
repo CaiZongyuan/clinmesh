@@ -37,6 +37,18 @@ it('keeps ambient dictation out of the assistant and bound to the treating docto
   }
 })
 
+it('检验行示例和提案目录按检验目录项限定指征', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"investigationKind"[^\n]*\})'/)
+  expect(example).not.toBeNull()
+  const op = getHisOperation('clinical-changeset.propose')
+  expect(op.summary).toContain('allowedIndicationCodes')
+  expect(op.input.parse(JSON.parse(example![1]!))).toMatchObject({ proposals: [{ investigationKind: 'laboratory',
+    entries: [{ operation: 'list-add', value: { rowId: 'r1', catalogItemId: 'catalog-demo', indicationCode: 'code-demo' } }],
+  }] })
+  expect(getHisOperation('clinical-changeset.adopt').summary).toContain('draftIds')
+})
+
 it('checks ambientSource in the doctor proposal example and catalog', async () => {
   const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"ambientSource"[^\n]*\})'/)

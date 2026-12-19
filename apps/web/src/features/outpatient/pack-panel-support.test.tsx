@@ -24,7 +24,7 @@ const card = (extra: object) => ({
 })
 const bundle = (cards: object[]) => ({ blockedAuditCount: 0, cards, evaluatedAt: at, historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: 'case-1', subjectKind: 'outpatient' })
 const sampleLabs = [
-  { catalogItemId: 'lab-cr', catalogItemKind: 'laboratory', id: 'cr', reviewedService: { id: 'lab-cr', outpatientBilling: null, version: 1 }, itemCodes: ['2160-0'], labelZh: '血清肌酐', purposeZh: '核对肾功能', status: 'not-ordered' },
+  { allowedIndicationCodes: ['synthetic'], catalogItemId: 'lab-cr', catalogItemKind: 'laboratory', id: 'cr', reviewedService: { id: 'lab-cr', outpatientBilling: null, version: 1 }, itemCodes: ['2160-0'], labelZh: '血清肌酐', purposeZh: '核对肾功能', status: 'not-ordered' },
 ]
 const openCards = [card({ ruleOutItems: sampleLabs })]
 const reportCards = [card({

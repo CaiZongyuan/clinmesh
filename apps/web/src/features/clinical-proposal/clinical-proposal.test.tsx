@@ -249,7 +249,7 @@ it('已签行的移除建议仅可丢弃，处方字段建议展示核对后的�
     investigationKind="laboratory"
     group={makeGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', agentDrafts: [remove] })}
     adoptedRows={[]} agentAddRows={[]} locale="zh-CN" readOnly={false} emptyText="空" regionLabel="检验"
-    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={vi.fn()} onAdoptAll={vi.fn()} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
+    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={vi.fn()} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
   />)
   expect(screen.getByText(/lab-cbc/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: '采纳移除' })).toBeNull()
