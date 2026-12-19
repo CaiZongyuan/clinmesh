@@ -1,3 +1,4 @@
+import { askPatientResponder } from '../../server/tests/fixtures/ask-patient-responder.ts'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
@@ -233,4 +234,40 @@ test('沙盘真人对讲在移动端恢复提问并回显至责任医生', async
     await mobile.close()
     await server.close()
   }
+})
+
+test('本次就诊授权后，右栏和问诊记录同步显示助手代问与患者回答', async ({ page, webRoot }) => {
+  const server = await startBrowserServer(webRoot, {
+    syntheaProvider: new StubSyntheaProvider(),
+    mockResponder: askPatientResponder, mockTokensPerSecond: 10_000,
+    chatCompletionsProvider: { async completeJson(input) {
+      const output = input.schemaName === 'patient_persona' ? persona
+        : input.schemaName === 'patient_dialogue_reply' ? { reply: '一站起来就晕。' } : { additions: [] }
+      return { content: JSON.stringify(output), model: input.model }
+    } },
+  })
+  try {
+    await startConsultationCase(server.runtime, server.password, server.origin)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+      mockMode: true, provider: 'openai-compatible', baseUrl: '', showLiveThinking: true,
+      assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
+      patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
+    })))
+    const panel = await openConsultation(page, server)
+    const grant = page.getByRole('switch', { name: '允许助手直接提问' })
+    await expect(grant).not.toBeChecked()
+    await grant.click()
+    await expect(grant).toBeChecked()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
+    const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
+    await sidebar.getByLabel('向临床助手提问').fill('请代问患者')
+    await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
+    await expect(sidebar.getByText('助手代问　什么时候会晕？ 患者　一站起来就晕。')).toBeVisible()
+    await expect(panel.getByText('助手代问', { exact: true })).toBeVisible()
+    await expect(panel.getByText('什么时候会晕？', { exact: true })).toBeVisible()
+    await expect(panel.getByText('一站起来就晕。', { exact: true })).toBeVisible()
+    await grant.click()
+    await expect(grant).not.toBeChecked()
+  } finally { await server.close() }
 })

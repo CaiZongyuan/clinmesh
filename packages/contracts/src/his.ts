@@ -1349,6 +1349,7 @@ export const allergyWarningSchema = z.object({
 }).strict()
 
 export const consultationTurnSchema = z.object({
+  assistantGrantId: z.uuid().optional(),
   actorId: z.string().min(1).nullable().default(null),
   practitionerId: z.string().min(1).nullable().default(null),
   id: z.string().min(1),

@@ -269,6 +269,8 @@ export interface IdentityPort {
     headers: Headers,
     options?: ResolveSessionContextOptions,
   ): Promise<{ readonly authSessionId: string; readonly session: ResolvedSessionContext }>
+  consultationGrant?(context: ActorContext, encounterId: string): string | null | undefined
+  changeConsultationGrant?(context: ActorContext, encounterId: string, enabled: boolean, idempotencyKey: string): void
   hasStoredAssistantBinding?(input: StoredAssistantIdentityBinding): boolean
   verifyDelegatedSession?(input: {
     readonly actorId: string

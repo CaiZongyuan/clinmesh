@@ -91,7 +91,7 @@ export class OutpatientConsultationRepository {
     return z.array(consultationTurnRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY sequence
@@ -113,7 +113,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND turn_id = ?
       `).get(context.workspaceId, context.epoch, caseId, turnId),
@@ -124,7 +124,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
           AND sequence > ? AND kind = 'text'
@@ -137,7 +137,7 @@ export class OutpatientConsultationRepository {
     return consultationTurnRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT turn_id, case_id, sequence, speaker, kind, source, message_text,
-          actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+          assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
         FROM consultation_turn
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND kind = 'text'
         ORDER BY sequence DESC LIMIT 1
@@ -168,6 +168,7 @@ export class OutpatientConsultationRepository {
       actorId: string | null
       practitionerId: string | null
       personaRevision: number | null
+      assistantGrantId?: string | undefined
       reportReference: string | null
       recordedAt: string
     },
@@ -175,8 +176,8 @@ export class OutpatientConsultationRepository {
     this.#database.driver.prepare(`
       INSERT INTO consultation_turn (
         workspace_id, epoch, turn_id, case_id, sequence, speaker, kind, source,
-        message_text, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        message_text, assistant_grant_id, actor_id, practitioner_id, persona_revision, report_reference, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -187,6 +188,7 @@ export class OutpatientConsultationRepository {
       input.kind,
       input.source,
       input.messageText,
+      input.assistantGrantId ?? null,
       input.actorId,
       input.practitionerId,
       input.personaRevision,

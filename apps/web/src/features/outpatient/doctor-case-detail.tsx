@@ -1196,6 +1196,7 @@ export function CaseDetail({
               },
             }}
             caseId={detail.caseId}
+            grantTarget={consultationAction.participate ? { encounterId: detail.encounter.id, scope: recommendationScope } : undefined}
             consultation={detail.consultation}
             documentUpdateCount={Object.keys(clinicalDocumentUpdates.fields).length}
             locale={locale}

@@ -499,9 +499,9 @@ export class IdentityRepository {
     return z.array(agentClientRowSchema).parse(this.#database.driver.prepare(`
       SELECT actor_id, agent_client_id, created_at, name, status
       FROM agent_client
-      WHERE workspace_id = ?
+      WHERE workspace_id = ? AND actor_id <> ?
       ORDER BY created_at, agent_client_id
-    `).all(workspaceId))
+    `).all(workspaceId, BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID))
   }
 
   getAgentClient(workspaceId: string, agentClientId: string): AgentClientRow | undefined {
@@ -516,8 +516,8 @@ export class IdentityRepository {
     const result = this.#database.driver.prepare(`
       UPDATE agent_client
       SET status = 'disabled'
-      WHERE workspace_id = ? AND agent_client_id = ?
-    `).run(workspaceId, agentClientId)
+      WHERE workspace_id = ? AND agent_client_id = ? AND actor_id <> ?
+    `).run(workspaceId, agentClientId, BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID)
     if (result.changes !== 1) return undefined
     return agentClientRowSchema.parse(this.#database.driver.prepare(`
       SELECT actor_id, agent_client_id, created_at, name, status
@@ -530,13 +530,35 @@ export class IdentityRepository {
     const row = z.object({ status: z.enum(['active', 'disabled']) }).optional().parse(
       this.#database.driver.prepare(`
         SELECT status FROM agent_client
-        WHERE agent_client_id = ? AND workspace_id = ?
-      `).get(agentClientId, workspaceId),
+        WHERE agent_client_id = ? AND workspace_id = ? AND actor_id <> ?
+      `).get(agentClientId, workspaceId, BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID),
     )
     return row?.status
   }
 
+  consultationGrant(context: ActorContext, encounterId: string, policy: number, catalog: string, now: string) {
+    return z.object({ grant_id: z.uuid() }).optional().parse(this.#database.driver.prepare(`
+      SELECT g.grant_id FROM agent_capability_grant g
+      JOIN agent_client c USING (workspace_id, agent_client_id)
+      JOIN agent_grant_operation o USING (workspace_id, epoch, grant_id)
+      WHERE g.workspace_id = ? AND g.epoch = ? AND g.scenario_run_id = ? AND g.consultation_encounter_id = ?
+        AND g.created_by_actor_id = ? AND g.practitioner_role_id = ? AND g.revoked_at IS NULL
+        AND g.policy_version = ? AND g.catalog_hash = ? AND g.expires_at > ?
+        AND c.actor_id = ? AND c.status = 'active' AND g.purpose = 'assist'
+        AND o.operation_id = 'encounter.consultation.ask' AND o.access_kind = 'invoke'
+    `).get(context.workspaceId, context.epoch, context.scenarioRunId, encounterId,
+      context.delegatingActorId ?? context.actorId, context.practitionerRoleId ?? '', policy,
+      catalog, now, BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID))?.grant_id
+  }
+
+  assistantClientId(workspaceId: string) {
+    return z.object({ agent_client_id: z.uuid() }).optional().parse(this.#database.driver.prepare(`
+      SELECT agent_client_id FROM agent_client WHERE workspace_id = ? AND actor_id = ?
+    `).get(workspaceId, BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID))?.agent_client_id
+  }
+
   insertAgentGrant(input: {
+    readonly consultationEncounterId?: string
     readonly workspaceId: string
     readonly epoch: string
     readonly grantId: string
@@ -557,8 +579,8 @@ export class IdentityRepository {
       INSERT INTO agent_capability_grant (
         workspace_id, epoch, grant_id, token_hash, agent_client_id,
         scenario_run_id, practitioner_role_id, purpose,
-        catalog_hash, policy_version, expires_at, created_by_actor_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        catalog_hash, policy_version, expires_at, created_by_actor_id, created_at, consultation_encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       input.workspaceId,
       input.epoch,
@@ -573,6 +595,7 @@ export class IdentityRepository {
       input.expiresAt,
       input.createdByActorId,
       input.createdAt,
+      input.consultationEncounterId ?? null,
     )
     const insertOperation = this.#database.driver.prepare(`
       INSERT INTO agent_grant_operation (
@@ -598,7 +621,7 @@ export class IdentityRepository {
       JOIN agent_client AS client
         ON client.agent_client_id = grant.agent_client_id
        AND client.workspace_id = grant.workspace_id
-      WHERE grant.workspace_id = ?
+      WHERE grant.workspace_id = ? AND grant.consultation_encounter_id IS NULL
       ORDER BY grant.created_at DESC, grant.grant_id
     `).all(workspaceId))
   }
@@ -614,7 +637,7 @@ export class IdentityRepository {
       JOIN agent_client AS client
         ON client.agent_client_id = grant.agent_client_id
        AND client.workspace_id = grant.workspace_id
-      WHERE grant.workspace_id = ? AND grant.grant_id = ?
+      WHERE grant.workspace_id = ? AND grant.grant_id = ? AND grant.consultation_encounter_id IS NULL
       ORDER BY grant.created_at DESC, grant.epoch DESC
       LIMIT 1
     `).get(workspaceId, grantId))
@@ -636,7 +659,7 @@ export class IdentityRepository {
         ON role.workspace_id = grant.workspace_id
        AND role.practitioner_role_id = grant.practitioner_role_id
        AND role.active = 1
-      WHERE grant.token_hash = ?
+      WHERE grant.token_hash = ? AND grant.consultation_encounter_id IS NULL
         AND grant.revoked_at IS NULL
     `).get(tokenHash))
   }

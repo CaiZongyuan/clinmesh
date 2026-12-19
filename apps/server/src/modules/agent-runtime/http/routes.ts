@@ -202,6 +202,25 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     }
   }
 
+  const askPatient = agentRuntime.consultationDialogue?.askPatient
+  if (askPatient) {
+    router.on(['GET', 'POST'], '/api/agents/consultation/:encounterId/grant', async context => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const write = context.req.method === 'POST'
+        if (write) identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const change = write ? {
+          enabled: z.object({ enabled: z.boolean() }).strict().parse(await context.req.json()).enabled,
+          key: requestIdempotencyKey(context),
+        } : undefined
+        return context.json(askPatient.state(actor, context.req.param('encounterId')!, change))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+  }
+
   // ── Model Usage Routes (/api/model-usage/*) ────────────────────────────────
   if (modelUsage !== undefined) {
     router.get('/api/model-usage/retention', async (context) => {
