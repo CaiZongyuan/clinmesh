@@ -78,3 +78,10 @@ export async function setupConsultedCoronaryCase(
   const detail = await get(`/api/his/v1/doctor/cases/${item.caseId}`, doctor)
   return { admin, doctor, caseId: item.caseId, encounterId: item.encounterId, patientId: detail.patient.id as string, materialReceipt, get, post }
 }
+
+export async function dispatchAutomaticInvestigation(runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>) {
+  // 自动交接先进入缴费阶段，再结算一张申请。付款后才有受理、执行和回报事件。
+  runtime.caseSimulation.advanceHandoffs?.()
+  runtime.caseSimulation.advanceHandoffs?.()
+  await runtime.dispatchPending()
+}

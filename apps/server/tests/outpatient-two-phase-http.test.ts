@@ -7,7 +7,7 @@ import { mutation } from './fixtures/imaging-scenario.ts'
 import { buildDsapReferenceDb, dsapReferenceReleaseId } from './fixtures/dsap-browser.ts'
 import { apiErrorSchema, caseLaboratoryCatalogSearchSchema, confirmDiagnosisResponseSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, type ClinicalDocumentContent, type DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { expect, it, type TestContext } from 'vitest'
-import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
+import { dispatchAutomaticInvestigation, setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { defaultOutpatientGateDocument, signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -16,7 +16,6 @@ async function start(context: TestContext, includeTroponin = false) {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-two-phase-'))
   const runtime = await createTestClinMeshRuntime({
     ...(includeTroponin ? { referenceDatabasePath: await buildDsapReferenceDb(root), activeReferenceReleaseId: dsapReferenceReleaseId } : {}),
-    autoDispatchIntervalMs: 100,
     consultationModel: 'controlled-advice-model',
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
@@ -105,8 +104,11 @@ async function reported(context: TestContext, catalogItemId: string, includeTrop
     })
     expect(lab.status, await lab.clone().text()).toBe(200)
   }
-  await expect.poll(async () => (await preview()).reports?.length).toBe(includeTroponin ? 2 : 1)
-  const sources = (await preview()).reports!.map(({ reportId, version }) => ({ reportId, version }))
+  await dispatchAutomaticInvestigation(runtime)
+  if (includeTroponin) await dispatchAutomaticInvestigation(runtime)
+  const { reports } = await preview()
+  expect(reports?.length).toBe(includeTroponin ? 2 : 1)
+  const sources = reports!.map(({ reportId, version }) => ({ reportId, version }))
   expect((await detail()).clinicalDocument!.requiresReportUpdate).toBe(true)
   for (const source of sources) {
     expect((await post(path + '/reports/actions/view', doctor, { input: source })).status).toBe(200)

@@ -6,7 +6,7 @@ import { waitForAdvice } from './wait-for-advice.ts'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
 import { coronaryGoldenCases } from '../src/modules/case-simulation/domain/coronary-golden-cases.ts'
-import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
+import { dispatchAutomaticInvestigation, setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { coronaryTurn, historyEvent } from './fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -228,7 +228,6 @@ describe('版本化诊疗建议', () => {
     const llmPayloads: unknown[] = []
     let calls = 0
     const start = () => createTestClinMeshRuntime({
-      autoDispatchIntervalMs: 100,
       consultationModel: 'controlled-advice-model',
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
@@ -378,7 +377,8 @@ describe('版本化诊疗建议', () => {
     const draftVersion = (await draftRes.json()).data.draftVersion as number
     const issueRes = await post(`${examPath}/actions/issue`, doctor, { expectedVersions, input: { expectedDraftVersion: draftVersion } })
     expect(issueRes.status).toBe(200)
-    await expect.poll(async () => (await get(`/api/his/v1/doctor/cases/${caseId}`, doctor)).examinationRequests.requests[0]?.status, { timeout: 8000 }).toBe('reported')
+    await dispatchAutomaticInvestigation(runtime)
+    expect((await get(`/api/his/v1/doctor/cases/${caseId}`, doctor)).examinationRequests.requests[0]?.status).toBe('reported')
 
     const r3 = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(r3.adviceHistory!.length).toBeGreaterThanOrEqual(3)
