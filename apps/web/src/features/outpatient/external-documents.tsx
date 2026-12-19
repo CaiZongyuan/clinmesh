@@ -25,26 +25,6 @@ import { SourceWindow, type FocusRestoreSnapshot } from './source-window.tsx'
 
 type DocumentReview = z.infer<typeof metricReviewInputSchema>
 type Item = z.infer<typeof externalDocumentsSchema>['documents'][number]
-type MaterialReport = z.infer<typeof originalMaterialSchema>
-
-function deriveDiagnosticImpression(report: MaterialReport): string {
-  if (report.finding === null) return '原件缺少检查所见内容，无法形成诊断印象。'
-  if (report.stenosis === 'severe') {
-    return '冠状动脉局部管腔重度狭窄（详见上述检查所见，请结合临床症状与心肌缺血功能评估）。'
-  }
-  if (report.stenosis === 'moderate') {
-    return '冠状动脉局部管腔中度狭窄（详见上述检查所见，请结合临床症状与心肌缺血功能评估）。'
-  }
-  if (report.stenosis === 'none-significant') {
-    return '冠状动脉未见明显管腔狭窄（详见上述检查所见，请结合临床症状与危险因素综合评估）。'
-  }
-  const sentences = report.finding
-    .split(/[。；]/)
-    .map(part => part.trim())
-    .filter(Boolean)
-  const conclusion = sentences.length > 1 ? sentences.at(-1) : undefined
-  return conclusion ? `${conclusion}（详见上述检查所见，以原件正文为准）。` : '详见上述检查所见（以原件正文为准）。'
-}
 
 function TextOriginal({ caseId, item, path, canWrite, refresh }: {
   caseId: string; item: Item; path: string; canWrite: boolean; refresh: () => Promise<void>
@@ -142,7 +122,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
         <section className="space-y-1.5">
           <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">诊断印象</h4>
           <p className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-sm font-medium leading-relaxed text-foreground">
-            {deriveDiagnosticImpression(report)}
+            {report.conclusion ?? '原件未提供结论'}
           </p>
         </section>
       </div>
@@ -197,7 +177,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
             disabled={save.isPending}
             onCheckedChange={checked => setChecks(prev => ({ ...prev, finding: checked }))}
           />
-          <span>已核对关键检查所见与诊断印象，确认纳入本次临床依据</span>
+          <span>已核对关键检查所见{report.conclusion && '与诊断印象'}，确认纳入本次临床依据</span>
         </label>
       </div>
 

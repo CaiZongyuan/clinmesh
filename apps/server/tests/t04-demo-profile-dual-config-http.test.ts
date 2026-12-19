@@ -1,3 +1,9 @@
+import {
+  editClinicalChangesetResponseSchema,
+  previewClinicalChangesetSignResponseSchema,
+  signClinicalChangesetResponseSchema,
+} from '@clinmesh/contracts/clinical-proposal'
+import { structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -39,8 +45,8 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
     }
   })
 
-  async function createHarness(demoProfile: DemoProfileId): Promise<Harness> {
-    const directory = await mkdtemp(join(tmpdir(), `clinmesh-t04-${demoProfile}-`))
+  async function createHarness(demoProfile: DemoProfileId, existingDirectory?: string): Promise<Harness> {
+    const directory = existingDirectory ?? await mkdtemp(join(tmpdir(), `clinmesh-t04-${demoProfile}-`))
     const patientRoot = join(directory, 'patient-h5')
     await mkdir(patientRoot, { recursive: true })
     await writeFile(join(patientRoot, 'index.html'), '<!doctype html><html><body>patient-h5</body></html>')
@@ -228,6 +234,57 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
       registrationId: registered.registrationId,
     }
   }
+
+  it('同库切换首期配置后拒绝旧病理组预签、签署与恢复，仍可签署同批病历', async () => {
+    const full = await createHarness('full-hospital')
+    const visit = await openOutpatientVisit(full.runtime)
+    const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+    const base = '/api/his/v1/clinical-changesets/actions/'
+    const fields = {
+      chiefComplaint: structuredClinicalDocument.chiefComplaint,
+      presentIllness: structuredClinicalDocument.historyOfPresentIllness,
+      pastHistory: '既往体健。', allergyHistory: '否认药物过敏史。', familyHistory: '否认家族遗传病史。',
+      physicalExamination: structuredClinicalDocument.physicalExamination,
+      assessment: structuredClinicalDocument.assessment,
+      disposition: structuredClinicalDocument.disposition,
+      followUp: structuredClinicalDocument.followUp,
+    }
+    const edited = await postJson(full.runtime, visit.doctorCookie, base + 'edit', { input: {
+      ...subject, expectedRev: 0, edits: [
+        { groupKind: 'clinical-note', action: 'patch', operations: Object.entries(fields).map(([key, value]) =>
+          ({ kind: 'set', fieldPath: `clinicalNote.${key}`, value })) },
+        { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'patch', operations: [{
+          kind: 'upsert-row', fieldPath: 'investigation.items', rowId: 'path-1',
+          value: { serviceId: 'pathology-breast-slide-consultation', purpose: '切片会诊复核', sourceProcedureReference: 'urn:uuid:procedure-0' },
+        }] },
+      ],
+    } })
+    expect(edited.status, await edited.clone().text()).toBe(200)
+    const { groups, rev } = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
+    const pathology = groups.find(g => g.investigationKind === 'pathology')!
+    const note = groups.find(g => g.groupKind === 'clinical-note')!
+    await full.runtime.close()
+    harnesses.pop()
+    const { runtime } = await createHarness('m1-outpatient', full.directory)
+    const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const action = (name: string, input: unknown) => postJson(runtime, doctor, base + name, { input })
+    const selection = { ...subject, expectedRev: rev, selectedGroupIds: [pathology.groupId] }
+    await expectDemoProfileBlocked(await action('preview-sign', selection), 'pathology-consultation')
+    await expectDemoProfileBlocked(await action('sign', { ...selection, previewDigest: 'a'.repeat(64) }), 'pathology-consultation')
+    await expectDemoProfileBlocked(await action('recover', {
+      ...subject, groupId: pathology.groupId, expectedGroupStatus: pathology.status, action: 'retry-original-key',
+    }), 'pathology-consultation')
+    const allowed = { ...selection, selectedGroupIds: [note.groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await (await action('preview-sign', allowed)).json())
+    expect(preview.canSign, JSON.stringify(preview)).toBe(true)
+    const signed = await action('sign', { ...allowed, previewDigest: preview.payloadDigest })
+    expect(signed.status, await signed.clone().text()).toBe(200)
+    const result = signClinicalChangesetResponseSchema.parse(await signed.json()).data
+    expect(result.outcome).toBe('committed')
+    expect(result.changeset.groups.find(g => g.groupId === pathology.groupId)).toEqual(pathology)
+    expect(runtime.database.driver.prepare('SELECT * FROM pathology_request_state').all()).toEqual([])
+    expect(runtime.database.driver.prepare('SELECT * FROM pathology_request_detail').all()).toEqual([])
+  })
 
   it('m1-outpatient 统一关闭 7 项非首期能力并返回明确领域错误，同时保留门诊主链路、预问诊、单包与检查闭环核心', async () => {
     const { runtime } = await createHarness('m1-outpatient')

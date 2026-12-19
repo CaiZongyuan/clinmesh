@@ -187,7 +187,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
         /患者身份一致/,
         /出具机构与报告日期一致/,
         /原件完整且页码无误/,
-        /已核对关键检查所见与诊断印象/,
+        /已核对关键检查所见，确认纳入本次临床依据/,
       ]) {
         await extDialog.getByRole('checkbox', { name: checkboxLabel }).click()
       }

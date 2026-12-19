@@ -58,6 +58,8 @@ jobs:
       - uses: ./.github/actions/ci-stage
         with:
           stage: checks
+      - name: 无插件宿主类型检查
+        run: bash scripts/ci/typecheck-without-plugins.sh
 
   boot-matrix:
     needs: plan

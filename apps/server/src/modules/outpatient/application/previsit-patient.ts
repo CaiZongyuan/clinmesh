@@ -43,8 +43,8 @@ export async function patientReply(
     abortSignal: AbortSignal
   },
 ) {
-  const provider = runtime.rawChatCompletions
-  if (!runtime.executePrevisitTurn || !provider?.supportsUsageAccounting || options.abortSignal.aborted) return
+  const execute = runtime.executeStructuredOnce
+  if (!runtime.executePrevisitTurn || !execute || options.abortSignal.aborted) return
   const { workspaceId, epoch, scopeId, patientId, sessionId } = session
   const taskKey = createHash('sha256').update(JSON.stringify([workspaceId, epoch, scopeId, patientId])).digest('hex')
   const requestId = `previsit-patient-${sessionId}-${options.turnNumber}`
@@ -54,13 +54,13 @@ export async function patientReply(
     history: options.history?.map(({ question, answer }) => ({ question, answer })),
   }
   const request = {
-    model: 'gpt-5.6-luna', reasoningEffort: 'medium', maxAttempts: 1, signal,
+    model: 'gpt-5.6-luna', reasoningEffort: 'medium', schemaName: 'previsit_patient', signal,
     usageContext: {
       workspaceId, epoch, actorId: 'system:patient-channel', taskId: requestId,
       stage: 'previsit', trigger: 'automatic',
       sources: [{ kind: 'turn', id: `${sessionId}-${options.turnNumber - 1}`, relationship: 'trigger' }],
     },
-  } satisfies Partial<Parameters<typeof provider.completeJson>[0]>
+  } satisfies Partial<Parameters<typeof execute>[0]>
   try {
     let feedback: 'contradiction' | 'unsupported' | undefined
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -68,24 +68,24 @@ export async function patientReply(
       const content = await runtime.executePrevisitTurn({
         agent: 'patient', taskKey, requestId: feedback ? requestId + '-retry' : requestId,
         instructions, payload: JSON.stringify(payload), signal,
-        invoke: async () => (await provider.completeJson({
-          ...request, schemaName: 'previsit_patient',
+        invoke: () => execute({
+          ...request,
           systemPrompt: instructions, userPayload: payload, jsonSchema: replyJsonSchema,
           validate: value => replySchema.safeParse(value).success,
-        })).content,
+        }),
       })
       const { reply, done } = replySchema.parse(JSON.parse(content))
       if (signal.aborted || /caseTruth|hiddenDiagnosis|answerPoints|混合斑块|冠脉狭窄|左前降支近段/i.test(reply)
         || containsForbiddenClinicalDirective(reply)) return
       // schemaName 同时是计量功能标识，生成和核验共用患者额度和本轮截止时间。
-      const review = await provider.completeJson({
-        ...request, schemaName: 'previsit_patient',
+      const review = await execute({
+        ...request,
         systemPrompt: reviewInstructions, userPayload: { ...userPayload, reply },
         jsonSchema: z.toJSONSchema(reviewSchema),
         validate: value => reviewSchema.safeParse(value).success,
       })
       if (signal.aborted) return
-      const { verdict } = reviewSchema.parse(JSON.parse(review.content))
+      const { verdict } = reviewSchema.parse(JSON.parse(review))
       if (verdict === 'supported') return { text: reply, done: done === true }
       feedback = verdict
     }

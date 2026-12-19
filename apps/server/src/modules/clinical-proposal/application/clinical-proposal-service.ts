@@ -117,6 +117,8 @@ import {
   type ActorContext,
   type BusinessClock,
   type ClinMeshDatabase,
+  assertDemoProfileCapabilityAllowed,
+  type DemoProfileId,
   type ClinMeshTelemetry,
   type CommandEffect,
   type CommandExecutor,
@@ -204,6 +206,7 @@ import { applyReportChoices, objectiveReportSources, sameReportSources } from '.
 import { runStaticPrecheck } from './static-precheck.ts'
 
 export interface ClinicalProposalServiceOptions {
+  readonly demoProfile?: DemoProfileId | undefined
   readonly accessJudgment: AccessJudgmentPort
   readonly businessClock: BusinessClock
   readonly commands: CommandExecutor
@@ -346,6 +349,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #auditQuery: AuditQuery
   readonly #businessClock: BusinessClock
   readonly #commands: CommandExecutor
+  readonly #demoProfile: DemoProfileId | undefined
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
@@ -377,6 +381,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   constructor(options: ClinicalProposalServiceOptions) {
+    this.#demoProfile = options.demoProfile
     this.#accessJudgment = options.accessJudgment
     this.#auditQuery = new AuditQuery(options.database)
     this.#businessClock = options.businessClock
@@ -3620,6 +3625,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           const started = nowMs()
           this.#latestPreview = this.#commands.runInTransaction(() => {
             this.#assertPreviewStamp(stamp)
+            for (const group of loaded.selectedGroups) this.#assertGroupAllowed(group)
             if (!this.#repository.saveLastPreview(input.context, {
               changesetId,
               expectedRev: loaded.changeset.rev,
@@ -3945,6 +3951,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             )
           }
           const currentGroups = this.#repository.listGroupsByChangeset(input.context, currentChangeset.changeset_id)
+          for (const group of currentGroups) {
+            if (parsed.selectedGroupIds.includes(group.group_id)) this.#assertGroupAllowed(group)
+          }
           const blockingGroup = currentGroups.find(
             group => group.status === 'failed' || group.status === 'ambiguous' || group.reconciliation_state === 'frozen',
           )
@@ -4953,6 +4962,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             { groupId: parsed.groupId },
           )
         }
+        this.#assertGroupAllowed(group)
         recordMeta({
           outcome: 'error',
           changesetId: changeset.changeset_id,
@@ -6982,6 +6992,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return run
   }
 
+  #assertGroupAllowed(group: ClinicalChangesetGroupRow): void {
+    if (group.investigation_kind === 'pathology') {
+      assertDemoProfileCapabilityAllowed(this.#demoProfile, 'pathology-consultation', 'changeset:pathology')
+    }
+  }
+
   #loadAndValidateSelectedGroupsForSign(
     context: ActorContext,
     subject: ResolvedSubject,
@@ -7044,6 +7060,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           { groupId },
         )
       }
+      this.#assertGroupAllowed(group)
       assertEnabledGroupKind(group.group_kind, subject.subjectKind, {
         investigationKind: group.investigation_kind,
         orderAction: group.order_action,
