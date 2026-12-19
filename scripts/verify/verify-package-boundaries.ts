@@ -2915,6 +2915,18 @@ export function verifyPackageBoundaries(
 
     // 4. Server kernel (L0) rules
     if (isServerKernel) {
+      if (!isTestFile(relPath)) {
+        for (const literal of signals.stringLiterals) {
+          for (const table of extractSqlTableReferences(literal.text)) {
+            const owner = lookupManifestOwner(ownershipManifest, table)?.owner
+            if (owner !== 'kernel') {
+              errors.push(
+                `${relPath}:${literal.line}: kernel (L0) must not directly query table "${table}" owned by "${owner ?? 'unregistered'}"`,
+              )
+            }
+          }
+        }
+      }
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
         if (resolved === undefined) continue

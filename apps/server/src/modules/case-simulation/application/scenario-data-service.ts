@@ -167,6 +167,21 @@ export class ScenarioDataService {
       { allowDoctorSelection: !!selection && this.#allowCoronaryJourney,
         readAuditOperation: selection ? 'coronary-case.selection.read' : 'admin.golden-case-pack.read' },
     ).read(context)
+    // Resolve the original materialization before looking at today's generated profile.
+    if (selection?.handoff && this.handoff) {
+      const stored = this.handoff.repository.findRun(context, selection)
+      if (stored) {
+        const receipt = this.#commands.lookupCommandReceiptForScope(context, context.actorId,
+          [['synthetic-case.golden-pack.prepare', selection.runId]])
+        const original = receipt?.responseJson
+          ? z.object({ data: authoredCasePackSummarySchema }).safeParse(JSON.parse(receipt.responseJson))
+          : undefined
+        const entry = original?.success ? original.data.data.cases.find(item => item.case?.caseId === stored.caseId) : undefined
+        const current = this.#cases.get(context.workspaceId, stored.caseId)
+        if (current) summary.cases = [{ ...(entry ?? summary.cases[0]!), profileId: stored.profileId, case: current }]
+        summary.readyCount = current?.status === 'brief-ready' || current?.status === 'started' || current?.status === 'completed' ? 1 : 0
+      }
+    }
     const selected = summary.cases[0]?.case
     if (selection?.handoff && selected) summary.handoff = this.handoff?.repository.read(context, selected.caseId)
     return summary
@@ -197,10 +212,10 @@ export class ScenarioDataService {
     selection: CoronarySelection,
     expectedEpoch: string,
     idempotencyKey: string,
-    options?: { readonly confirmPending?: boolean | undefined },
+    options?: { readonly archiveOtherCaseIds?: string[] | undefined; readonly confirmPending?: boolean | undefined },
   ) {
     return this.#commands.execute({
-      context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch, ...(options?.confirmPending ? { confirmPending: true } : {}) },
+      context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch, ...(options?.archiveOtherCaseIds && { archiveOtherCaseIds: options.archiveOtherCaseIds }), ...(options?.confirmPending ? { confirmPending: true } : {}) },
       expectedVersions: {}, dataSchema: authoredCasePackSummarySchema,
       authorize: () => {
         if (!this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human'
@@ -212,6 +227,25 @@ export class ScenarioDataService {
       const data = this.readGoldenCasePack(context, selection)
       const selected = data.cases[0]?.case
       if (!selected || !this.handoff || !data.handoff) throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '找不到本人的演练', 403)
+      const archive = options?.archiveOtherCaseIds
+      if (archive) {
+        const active = this.handoff.listActiveRuns(context).filter(run => run.draftId === selection.draftId)
+        const others = active.filter(run => run.caseId !== selected.caseId)
+        if (active.length !== others.length + 1 || archive.length !== others.length || others.some(run => !archive.includes(run.caseId))) {
+          throw new AuthoredCasePackError('HANDOFF_PENDING', '体验已变化，请重新选择', 409)
+        }
+        const pendingItems = others.flatMap(run => run.pendingItems)
+        if (pendingItems.length && !options.confirmPending) {
+          throw new AuthoredCasePackError('HANDOFF_PENDING', '请先核对未完成事项', 409, { pendingItems })
+        }
+        const effects = others.map(run => {
+          if (!this.handoff!.repository.setStage(context, run.caseId, 'ended')) {
+            throw new AuthoredCasePackError('HANDOFF_PENDING', '体验已变化，请重新选择', 409)
+          }
+          return { kind: 'updated' as const, reference: 'CoronaryHandoff/' + run.caseId, versionId: 'ended' }
+        })
+        return { data, effects }
+      }
       if (data.handoff.stage === 'ended') return { data, effects: [] }
       if (data.handoff.outpatientCaseId) {
         const visit = this.handoff.outpatient.resolveOutpatientSubjectSummary?.(context, data.handoff.outpatientCaseId)

@@ -8,7 +8,7 @@ import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
 import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
 import { startHandoff } from '../../../scripts/dev/journey-handoff.ts'
 import type { Browser, Page } from '@playwright/test'
-import { billingQueueSchema, commandResponseSchema, registrationQueueSchema, encounterCompletionResponseSchema, encounterCompletionPreviewSchema } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, billingQueueSchema, commandResponseSchema, registrationQueueSchema, encounterCompletionResponseSchema, encounterCompletionPreviewSchema } from '@clinmesh/contracts/his'
 import { syntheticCaseRegistrationListSchema, startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { documentReviewResponseSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
@@ -816,7 +816,16 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await doctor.getByLabel('随访', { exact: true }).fill('一周内心内科复诊，症状加重立即急诊。')
     await doctor.getByLabel('随访', { exact: true }).blur()
     await reviseDiagnosis(doctor, true)
+    const adviceAt = await advice.locator('time[datetime]').first().getAttribute('datetime')
     await signChangesetInWorkspace(doctor, { expectedGroups: 2, expectedReviewCount: 2 })
+    const visit = doctorCaseDetailSchema.parse(await (await doctor.request.get(
+      app.origin + '/api/his/v1/doctor/cases/' + handoff!.outpatientCaseId,
+    )).json())
+    const reports = [...visit.laboratoryRequests!.requests, ...visit.examinationRequests!.requests]
+      .flatMap(item => item.report ? [Date.parse(item.report.issuedAt)] : [])
+    expect(reports).toHaveLength(2)
+    expect(Date.parse(adviceAt!)).toBeGreaterThanOrEqual(Math.max(...reports))
+    expect(Date.parse(visit.clinicalDocument!.signed.at(-1)!.signedAt)).toBeGreaterThanOrEqual(Date.parse(adviceAt!))
     await prescribe(doctor)
     await doctor.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
     const finished = doctor.waitForResponse(r => r.url().endsWith('/actions/complete'))

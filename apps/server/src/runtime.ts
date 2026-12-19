@@ -991,7 +991,6 @@ async function bootClinMeshRuntime(
       ? createBusinessClock({ mode: 'wall', dueWork, ...clockOptions })
       : createBusinessClock({ mode: 'virtual', database, dueWork, ...clockOptions, ...(options.businessNow && { now: options.businessNow }) })
     clockForCleanup = businessClock
-    if (businessClock.mode === 'virtual') businessClock.initializeLegacyAnchors()
     telemetry.setRuntimeMetricsCollector(() => {
       let sqliteWalBytes = 0
       if (!isMemoryDb) {
@@ -1039,6 +1038,11 @@ async function bootClinMeshRuntime(
       telemetry,
       workspaces: workspaceRepo,
     })
+
+    if (businessClock.mode === 'virtual') {
+      // Hold committed ticks until module scanners have registered.
+      businessClock.beginTransactionTickScope()
+    }
 
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {
       guidelineCorpus = new GuidelineCorpus({
@@ -1654,6 +1658,7 @@ async function bootClinMeshRuntime(
       ...clockOptions,
     })
 
+    if (businessClock.mode === 'virtual') businessClock.commitTransactionTickScope({ isolateErrors: true })
     if (moduleHost.bootedModules.includes('drg-cn') && drgCnPortToken === undefined) {
       drgCnPortToken = (await loadOptionalPluginEntry<{ DRG_CN_PORT: PortToken<RuntimeDrgCnHandle> }>('drg-cn', pluginLocationOptions)).DRG_CN_PORT
     }

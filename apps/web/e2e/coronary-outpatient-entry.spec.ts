@@ -38,6 +38,9 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
     await expect(entry).toContainText('已挂号')
     await expect(entry.getByRole('button', { name: /病例一/ })).toHaveAttribute('aria-pressed', 'true')
     await entry.getByRole('button', { name: '重新体验', exact: true }).click()
+    const prompt = page.getByRole('dialog')
+    await expect(prompt.getByRole('button', { name: '继续上次' })).toBeVisible()
+    await prompt.getByRole('button', { name: '重新开始', exact: true }).click()
     await expect(entry).toContainText('已就绪')
   } finally {
     await staff.close()

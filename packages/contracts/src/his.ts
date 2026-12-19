@@ -2452,6 +2452,7 @@ export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisit
 
 export const doctorCaseDetailSchema = z.object({
   timeAdvances: z.array(z.object({
+    calibration: z.boolean().optional(),
     minutes: z.number().int().positive(),
     occurredAt: z.iso.datetime({ offset: true }),
     title: z.string().min(1),

@@ -24,7 +24,7 @@ import { ConsultationVoiceBar, type UseSpeechPlaybackResult } from '../voice/ind
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import type { useConsultationInput } from './use-consultation-input.ts'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 
 export type Participate = (
   mode: ClinicianParticipationInput['mode'],
@@ -103,6 +103,7 @@ export function ConsultationPage({
     draft: message, setDraft: setMessage, followBottomNonce, followBottom, submitDoctorQuestion,
     lastTextTurn, unanswered, replyStatus, replyExecuting,
   } = input
+  const now = useClinicalNow()
   const optimisticMessage = action.pending && action.pendingMessage !== undefined
     && !(unanswered && lastTextTurn?.messageText === action.pendingMessage)
     ? action.pendingMessage : undefined
@@ -131,7 +132,7 @@ export function ConsultationPage({
                       <MessageContent>
                         <MessageHeader className="flex flex-wrap items-center gap-2">
                           <span>{turn.speaker === 'doctor' ? (turn.assistantGrantId ? (locale === 'zh-CN' ? '助手代问' : 'Assistant') : messages.doctorQuestion) : patientName}{turn.source === 'patient-in-person' ? ' · 面对面' : turn.source === 'patient-channel' ? ' · 独立设备' : turn.source === 'patient-agent' ? ' · AI' : ''}</span>
-                          <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale)}</time>
+                          <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale, now)}</time>
                           {!voiceModuleDisabled && turn.speaker === 'patient' && turn.kind === 'text' ? (
                             <Button
                               aria-label={isThisTurnSpeaking

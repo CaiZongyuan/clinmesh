@@ -255,6 +255,7 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       if (!caseSimulation.endGoldenCase) return invalidInputResponse(context)
       return context.json(caseSimulation.endGoldenCase(actor, input.selection, input.expectedEpoch, key, {
+        archiveOtherCaseIds: input.archiveOtherCaseIds,
         confirmPending: input.confirmPending,
       }))
     } catch (error) {

@@ -150,7 +150,8 @@ function CaseSelection({
   const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
   const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
   const [aiPrevisitStatus, setAiPrevisitStatus] = useState<string | null>(null)
-  const [prompt, setPrompt] = useState<PromptState | null>(null)
+  const [requestedPrompt, setPrompt] = useState<PromptState | null>(null)
+  const [dismissedConflict, setDismissedConflict] = useState(false)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId
@@ -166,13 +167,18 @@ function CaseSelection({
     queryFn: ({ signal }) => apiGet(path + '/active', coronaryActiveRunSchema.array(), signal),
   })
   const activeByDraft = useMemo(() => {
-    const map = new Map<CoronarySelection['draftId'], CoronaryActiveRun>()
+    const map = new Map<CoronarySelection['draftId'], CoronaryActiveRun[]>()
     for (const item of activeRuns.data ?? []) {
-      if (!map.has(item.draftId)) map.set(item.draftId, item)
+      const runs = map.get(item.draftId) ?? []
+      runs.push(item)
+      map.set(item.draftId, runs)
     }
     return map
   }, [activeRuns.data])
-  const activeRunForDraft = activeByDraft.get(draftId)
+  const activeRunForDraft = activeByDraft.get(draftId)?.[0]
+  const conflict = !dismissedConflict && [...activeByDraft.values()].find(items => items.length > 1)?.[0]
+  const prompt = requestedPrompt ?? (conflict ? { mode: 'resume' as const, run: conflict } : null)
+  const duplicates = activeByDraft.get(prompt?.run.draftId ?? draftId) ?? []
 
   const queryKey = ['golden-case-pack', scope, selected]
   const pack = useQuery<z.infer<typeof authoredCasePackSummarySchema>>({
@@ -206,7 +212,7 @@ function CaseSelection({
       setPrompt(null)
       choose(selection)
       await Promise.all([
-        activeKey,
+        ['golden-case-active'],
         ['golden-case-pack', scope, selection],
         ['synthetic-patient-profiles'],
         ['registration-catalog', workspaceId, epoch],
@@ -242,24 +248,26 @@ function CaseSelection({
 
   const end = useMutation({
     retry: false,
-    mutationFn: ({ selection, confirmPending }: { selection: CoronarySelection; confirmPending?: boolean | undefined }) => apiMutation(
+    mutationFn: ({ selection, confirmPending, archiveOtherCaseIds }: { archiveOtherCaseIds?: string[]; selection: CoronarySelection; confirmPending?: boolean | undefined }) => apiMutation(
       path + '/end',
       authoredCasePackPrepareResponseSchema,
-      { input: { expectedEpoch: epoch, selection, ...(confirmPending ? { confirmPending: true } : {}) } },
-      { idempotencyKey: `end-${selection.runId}-${confirmPending ? 'confirmed' : 'initial'}`, practitionerRoleId },
+      { input: { expectedEpoch: epoch, selection, ...(archiveOtherCaseIds && { archiveOtherCaseIds }), ...(confirmPending ? { confirmPending: true } : {}) } },
+      { idempotencyKey: archiveOtherCaseIds ? newIdempotencyKey() : `end-${selection.runId}-${confirmPending ? 'confirmed' : 'initial'}`, practitionerRoleId },
     ),
+    onError: () => { void activeRuns.refetch() },
     onSuccess: () => Promise.all([
-      queryKey,
-      activeKey,
+      ['golden-case-pack'],
+      ['golden-case-active'],
       ['doctor-queue'],
       ['registration-synthetic-cases', workspaceId, epoch],
       ['scenario-current'],
     ].map(key => client.invalidateQueries({ queryKey: key }))),
   })
 
+  const compact = prompt !== null
   useEffect(() => {
-    onCompactChange?.(prompt !== null)
-  }, [onCompactChange, prompt])
+    onCompactChange?.(compact)
+  }, [onCompactChange, compact])
 
   useEffect(() => {
     onPendingChange?.(prepare.isPending || end.isPending)
@@ -290,7 +298,7 @@ function CaseSelection({
 
   function handleSelectCaseCard(id: CoronarySelection['draftId']) {
     setDraftId(id)
-    const active = activeByDraft.get(id)
+    const active = activeByDraft.get(id)?.[0]
     if (active) {
       prepare.reset()
       end.reset()
@@ -310,13 +318,24 @@ function CaseSelection({
     }
   }
 
-  async function handleRequestRestart(target: CoronaryActiveRun, useCurrentFormOptions = false) {
+  function keepRun(target: CoronaryActiveRun) {
+    const others = duplicates.filter(item => item.caseId !== target.caseId)
+    end.mutate({
+      selection: target.selection,
+      archiveOtherCaseIds: others.map(item => item.caseId),
+      confirmPending: others.some(item => item.pendingItems.length > 0),
+    }, { onSuccess: () => handleResume(target) })
+  }
+
+  async function handleRequestRestart(target: CoronaryActiveRun) {
     prepare.reset()
     end.reset()
     let latest = target
     try {
       const refreshed = await activeRuns.refetch()
-      const freshMatch = refreshed.data?.find(item => item.draftId === target.draftId)
+      const matches = refreshed.data?.filter(item => item.draftId === target.draftId)
+      if (!matches || matches.length !== 1 || matches[0]?.caseId !== target.caseId) return
+      const freshMatch = matches[0]
       if (freshMatch) latest = freshMatch
     } catch {
       // Fall back to the run snapshot already loaded; server still enforces confirmation.
@@ -325,9 +344,7 @@ function CaseSelection({
       setPrompt({ mode: 'restart-confirm', run: latest })
       return
     }
-    const next = useCurrentFormOptions
-      ? buildFreshSelection(latest.draftId)
-      : buildFreshSelection(latest.draftId, latest.selection)
+    const next = buildFreshSelection(latest.draftId, latest.selection)
     prepare.mutate({ selection: next, restart: true })
   }
 
@@ -339,11 +356,7 @@ function CaseSelection({
   function start() {
     setAiPrevisitStatus(null)
     if (activeRunForDraft) {
-      if (status) {
-        void handleRequestRestart(activeRunForDraft, true)
-      } else {
-        setPrompt({ mode: 'resume', run: activeRunForDraft })
-      }
+      handleSelectCaseCard(draftId)
       return
     }
     const next: CoronarySelection = selected && !status ? selected : buildFreshSelection(draftId)
@@ -371,13 +384,16 @@ function CaseSelection({
         mode: prompt.mode,
         run: prompt.run,
         locale,
-        pending: prepare.isPending,
-        error: prepare.error ? errorText : null,
+        pending: prepare.isPending || end.isPending,
+        duplicates,
+        onKeep: keepRun,
+        error: prepare.error || end.error ? errorText : null,
         onResume: handleResume,
-        onRequestRestart: (target: CoronaryActiveRun) => { void handleRequestRestart(target, false) },
+        onRequestRestart: (target: CoronaryActiveRun) => { void handleRequestRestart(target) },
         onConfirmRestart: handleConfirmRestart,
         onBack: () => {
           prepare.reset()
+          setDismissedConflict(true)
           setPrompt(null)
           if (inDialog) onCloseDialog?.()
         },
@@ -408,7 +424,7 @@ function CaseSelection({
           {options.map(id => {
             const card = caseCards[id]
             const isSelected = id === draftId
-            const active = activeByDraft.get(id)
+            const active = activeByDraft.get(id)?.[0]
             return (
               <Button
                 key={id}
@@ -568,7 +584,7 @@ function CaseSelection({
 
             <div className="flex flex-wrap items-center gap-2">
               {onContinue && progress?.outpatientCaseId && !['ended', 'finished', 'triage', 'registration'].includes(progress.stage) ? (
-                <Button type="button" agentResponsibility onClick={() => onContinue(progress.outpatientCaseId!)}>
+                <Button type="button" agentResponsibility onClick={start}>
                   <PlayIcon aria-hidden="true" className="size-3.5" />
                   <span>{zh ? '继续体验' : 'Continue'}</span>
                 </Button>
@@ -578,14 +594,14 @@ function CaseSelection({
                 type="button"
                 agentResponsibility
                 variant={onContinue && progress?.outpatientCaseId && !terminal ? 'outline' : 'default'}
-                disabled={prepare.isPending || pack.isLoading || pack.isError}
+                disabled={activeRuns.isLoading || prepare.isPending || pack.isLoading || pack.isError}
                 onClick={start}
               >
                 {status ? <RotateCcwIcon aria-hidden="true" className="size-3.5" /> : <HeartPulseIcon aria-hidden="true" className="size-3.5" />}
                 <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
               </Button>
 
-              {selected && progress && !terminal ? (
+              {selected && progress && !terminal && duplicates.length < 2 ? (
                 <Button
                   type="button"
                   agentResponsibility
@@ -605,11 +621,11 @@ function CaseSelection({
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" agentResponsibility disabled={prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
+            <Button type="button" agentResponsibility disabled={activeRuns.isLoading || prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
               <HeartPulseIcon aria-hidden="true" />
               <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
             </Button>
-            {selected && progress && !terminal ? (
+            {selected && progress && !terminal && duplicates.length < 2 ? (
               <Button type="button" agentResponsibility variant="outline" data-agent-confirm="" disabled={end.isPending || prepare.isPending}
                 onClick={() => end.mutate({
                   selection: selected,
@@ -681,6 +697,7 @@ function CaseSelection({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             prepare.reset()
+            setDismissedConflict(true)
             setPrompt(null)
           }
         }}

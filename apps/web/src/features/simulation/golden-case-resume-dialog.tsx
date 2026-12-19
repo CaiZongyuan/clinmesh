@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@clinmesh/ui/components/dialog'
+import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export type GoldenCasePromptMode = 'resume' | 'restart-confirm'
@@ -14,18 +15,8 @@ export type GoldenCasePromptMode = 'resume' | 'restart-confirm'
 export function formatGoldenCaseStartTime(startedAt: string): string {
   const date = new Date(startedAt)
   if (Number.isNaN(date.getTime())) return ''
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: 'Asia/Shanghai',
-    }).format(date)
-  } catch {
-    const hours = String(date.getHours()).padStart(2, '0')
-    const minutes = String(date.getMinutes()).padStart(2, '0')
-    return `${hours}:${minutes}`
-  }
+  return formatClinicalTime(startedAt, 'zh-CN')
+
 }
 
 export function formatGoldenCaseStatusSummary(run: CoronaryActiveRun, zh: boolean): string {
@@ -56,6 +47,8 @@ type ContentProps = {
   locale: WorkspaceLocale
   pending: boolean
   error?: string | null | undefined
+  duplicates?: CoronaryActiveRun[]
+  onKeep?: (run: CoronaryActiveRun) => void
   onResume: (run: CoronaryActiveRun) => void
   onRequestRestart: (run: CoronaryActiveRun) => void
   onConfirmRestart: (run: CoronaryActiveRun) => void
@@ -68,12 +61,30 @@ export function GoldenCaseResumeContent({
   locale,
   pending,
   error,
+  duplicates = [],
+  onKeep,
   onResume,
   onRequestRestart,
   onConfirmRestart,
   onBack,
 }: ContentProps) {
   const zh = locale === 'zh-CN'
+  if (duplicates.length > 1) return <>
+    <DialogHeader><DialogTitle>{zh ? '选择保留的体验' : 'Choose an exercise to keep'}</DialogTitle></DialogHeader>
+    <div className="divide-y divide-border px-4">
+      {duplicates.map(item => <div key={item.caseId} className="space-y-2 py-3 text-sm">
+        <div>{item.patientName} · {formatGoldenCaseStatusSummary(item, zh)}</div>
+        {item.pendingItems.map(pendingItem => <div className="text-muted-foreground" key={pendingItem.kind + pendingItem.title}>
+          {pendingItem.title} · {pendingItem.statusLabel}
+        </div>)}
+        <Button type="button" variant="outline" agentResponsibility data-agent-confirm="" disabled={pending} onClick={() => onKeep?.(item)}>
+          {zh ? '保留此轮并归档其余体验' : 'Keep this run and archive the others'}
+        </Button>
+      </div>)}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+    </div>
+    <DialogFooter><Button type="button" variant="outline" disabled={pending} onClick={onBack}>{zh ? '返回' : 'Back'}</Button></DialogFooter>
+  </>
   const isConfirm = mode === 'restart-confirm'
   const statusSummary = formatGoldenCaseStatusSummary(run, zh)
 

@@ -35,7 +35,7 @@ export function coronaryMaterial(source?: { visitDate: string; packageId: string
 }
 
 export function coronaryScope(actor: ActorContext, selection?: CoronarySelection) {
-  return canonicalJsonHash([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId, selection]).slice(0, 32)
+  return canonicalJsonHash([actor.workspaceId, actor.epoch, actor.actorId, selection?.draftId, selection?.runId]).slice(0, 32)
 }
 
 export function coronaryPack(scope: string, date: string, selection?: CoronarySelection) {

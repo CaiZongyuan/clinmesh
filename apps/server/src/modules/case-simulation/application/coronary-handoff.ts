@@ -11,11 +11,9 @@ import type { ClinicalProposalPort } from '../../clinical-proposal/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import type { IdentityPort, PatientChannelPort } from '../../identity/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
-import { buildAuthoredCaseProfile } from '../domain/authored-case-pack-compiler.ts'
 import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 import { HandoffRepository, type ActorHandoffRunRow, type Handoff } from '../infra/handoff-repository.ts'
-import { coronaryPack, coronaryScope } from './coronary-journey.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
 
 const investigationDraftLabelByKind = {
@@ -38,21 +36,6 @@ export class CoronaryHandoff {
     readonly patientChannel?: PatientChannelPort | undefined,
     readonly clinicalProposal?: ClinicalProposalPort | undefined,
   ) { this.repository = new HandoffRepository(db) }
-
-  matchesActorRoleScope(actor: ActorContext, row: Pick<ActorHandoffRunRow, 'profileId' | 'selection' | 'selectionHash' | 'visitDate'>): boolean {
-    const scope = coronaryScope(actor, row.selection)
-    if (row.selectionHash !== null) return row.selectionHash === scope
-    const pack = coronaryPack(scope, row.visitDate ?? '2026-08-24', row.selection)
-    const compiledCase = pack.cases[0]
-    if (!compiledCase) return false
-    const fixedProfile = buildAuthoredCaseProfile({
-      compiledCase,
-      createdAt: '1970-01-01T00:00:00Z',
-      pack,
-      workspaceId: actor.workspaceId,
-    })
-    return fixedProfile.profileId === row.profileId
-  }
 
   inspectCaseRunState(actor: ActorContext, outpatientCaseId: string | null): {
     readonly reportedCount: number
@@ -240,14 +223,10 @@ export class CoronaryHandoff {
   }
 
   listActiveRuns(actor: ActorContext): CoronaryActiveRun[] {
-    const seenDrafts = new Set<CoronarySelection['draftId']>()
     const runs: CoronaryActiveRun[] = []
     for (const row of this.repository.listByActor(actor, 'active')) {
-      if (!this.matchesActorRoleScope(actor, row)) continue
-      if (seenDrafts.has(row.selection.draftId)) continue
       const summary = this.#buildRunSummary(actor, row, true)
       if (summary.encounterStatus === 'completed') continue
-      seenDrafts.add(row.selection.draftId)
       runs.push(summary)
     }
     return runs
@@ -255,7 +234,6 @@ export class CoronaryHandoff {
 
   listArchivedRuns(actor: ActorContext): CoronaryActiveRun[] {
     return this.repository.listByActor(actor, 'archived')
-      .filter(row => this.matchesActorRoleScope(actor, row))
       .map(row => this.#buildRunSummary(actor, row, false))
   }
 
@@ -268,7 +246,7 @@ export class CoronaryHandoff {
     const { workspaceId, epoch, scenarioRunId } = actor
     const { caseId, activeBriefRevision } = current
     const existingRows = this.repository.listByActor(actor, 'active', selection.draftId)
-      .filter(row => row.caseId !== caseId && this.matchesActorRoleScope(actor, row))
+      .filter(row => row.caseId !== caseId)
 
     const activeExisting: Array<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }> = []
     for (const row of existingRows) {
@@ -282,7 +260,7 @@ export class CoronaryHandoff {
 
     if (activeExisting.length > 0) {
       const primary = activeExisting[0]!
-      if (options?.restart !== true) {
+      if (activeExisting.length > 1 || options?.restart !== true) {
         throw new AuthoredCasePackError(
           'GOLDEN_CASE_ALREADY_ACTIVE',
           '该病例已有进行中的体验，请选择继续上次或重新开始',

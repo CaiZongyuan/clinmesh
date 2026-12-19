@@ -196,7 +196,7 @@ export interface CaseSimulationPort {
     selection: CoronarySelection,
     expectedEpoch: string,
     idempotencyKey: string,
-    options?: { readonly confirmPending?: boolean | undefined },
+    options?: { readonly archiveOtherCaseIds?: string[] | undefined; readonly confirmPending?: boolean | undefined },
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   waitForPrevisit?(caseId: string): Promise<void> | undefined
   prepareGoldenCasePack(

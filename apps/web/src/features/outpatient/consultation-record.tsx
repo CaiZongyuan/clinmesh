@@ -1,5 +1,5 @@
 import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { PauseIcon, PlayIcon, RefreshCwIcon, SparklesIcon } from 'lucide-react'
@@ -17,6 +17,7 @@ export function useAmbientRecordControls(caseId: string, options: {
   enabled: boolean
   zh: boolean
 }) {
+  const now = useClinicalNow()
   const { enabled, zh } = options
   const reviewQuery = useEncounterReviewQuery(caseId, enabled)
   const pauseMutation = usePauseAmbientTrigger(caseId)
@@ -55,7 +56,7 @@ export function useAmbientRecordControls(caseId: string, options: {
         <Badge variant="outline" role="status">{zh ? '已暂停后台整理' : 'Auto-draft paused'}</Badge>
       ) : completed?.finishedAt && (completed.status === 'completed' || completed.status === 'needs-review') ? (
         <time aria-label={summary} title={summary} dateTime={completed.finishedAt}>
-          {formatClinicalTime(completed.finishedAt, zh ? 'zh-CN' : 'en-US')}
+          {zh ? '整理完成' : 'Draft completed'} {formatClinicalTime(completed.finishedAt, zh ? 'zh-CN' : 'en-US', now)}
         </time>
       ) : null}
 

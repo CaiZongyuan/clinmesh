@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { quoteAmbientSegment } from '../assistant/index.ts'
 import { isWebSpeechSttSupported, useMicrophoneStatusStore, useVoiceCapture, useVoiceConfig } from '../voice/index.ts'
@@ -90,6 +90,7 @@ export function FaceToFaceScribePanel({
   renderDisplay?: (display: ScribeDisplay) => React.JSX.Element
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const now = useClinicalNow()
   const queryClient = useQueryClient()
   const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
   const whispering = useMicrophoneStatusStore(state => state.activeDestination === 'assistant-whisper')
@@ -358,7 +359,7 @@ export function FaceToFaceScribePanel({
       const parsed = Date.parse(turn.recordedAt)
       items.push({
         id: `turn:${turn.id}`,
-        timeLabel: formatClinicalTime(turn.recordedAt, locale),
+        timeLabel: formatClinicalTime(turn.recordedAt, locale, now),
         sortKey: Number.isFinite(parsed) ? parsed : idx,
         source: 'consultation',
         speaker: turn.speaker,
@@ -384,7 +385,7 @@ export function FaceToFaceScribePanel({
     }
     items.sort((a, b) => a.sortKey - b.sortKey)
     return items
-  }, [consultation.turns, locale, view.data?.segments, zh])
+  }, [consultation.turns, locale, now, view.data?.segments, zh])
 
   const submitManual = () => {
     const cleaned = manualText.trim()

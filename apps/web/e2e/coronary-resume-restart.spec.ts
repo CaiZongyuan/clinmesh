@@ -12,6 +12,8 @@ async function login(page: Page, password: string, email: string) {
   await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
 }
 
+test.use({ timezoneId: 'America/Los_Angeles' })
+
 test('DR-11 医生站同人同例继续上次与有未完成事项时的重新开始确认流程', async ({ page, browserApp }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -35,7 +37,7 @@ test('DR-11 医生站同人同例继续上次与有未完成事项时的重新�
   // 2) 通过真实接口构造第 1 版已签署病历 + 第 2 版未签署草稿 + 在途检查，使未完成事项真实落库
   const activeRes = await page.request.get(`${browserApp.origin}/api/sim/v1/synthetic-cases/golden-pack/active`)
   expect(activeRes.status()).toBe(200)
-  const activeRuns = await activeRes.json() as Array<{ draftId: string; outpatientCaseId: string; encounterId: string }>
+  const activeRuns = await activeRes.json() as Array<{ startedAt: string; draftId: string; outpatientCaseId: string; encounterId: string }>
   const runB = activeRuns.find(item => item.draftId === 'chest-b')
   expect(runB?.outpatientCaseId).toBeTruthy()
   const caseId = runB!.outpatientCaseId
@@ -170,6 +172,10 @@ test('DR-11 医生站同人同例继续上次与有未完成事项时的重新�
   await expect(resumeDialog).toContainText('林婉清 · 间断活动后胸闷两周')
   await expect(resumeDialog).toContainText('进行中')
   await expect(resumeDialog).toContainText('已接诊')
+  const shanghaiStart = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit',
+  }).format(new Date(runB!.startedAt))
+  await expect(resumeDialog).toContainText(shanghaiStart + ' 开始')
   await expect(resumeDialog.getByRole('button', { name: '重新开始', exact: true })).toBeVisible()
   await expect(resumeDialog.getByRole('button', { name: '继续上次', exact: true })).toBeVisible()
 
