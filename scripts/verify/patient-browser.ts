@@ -110,6 +110,7 @@ export async function checkPatientPage(origin: string, issue: (otherPatient?: bo
   try {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true,
       isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })
+    await context.clock.install()
     const resources: string[] = []
     const open = async (width: number) => {
       const page = await context.newPage()
@@ -201,6 +202,8 @@ export async function checkPatientPage(origin: string, issue: (otherPatient?: bo
     await tablet.getByText('已确认知晓本次说明').waitFor()
     expect(await button.count()).toBe(0)
     await correct()
+    // 推进一轮结果页的自动轮询，仍由页面发起真实请求并渲染更正后的结果。
+    await tablet.clock.fastForward(2000)
     await tablet.getByText('暂无已放行的说明').waitFor()
     await tablet.reload()
     await tablet.getByText('暂无已放行的说明').waitFor()
