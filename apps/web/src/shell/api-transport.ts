@@ -165,6 +165,7 @@ async function requestApi<Result>(
 async function parseResponse<Schema extends z.ZodType>(
   response: Response,
   schema: Schema,
+  reading = true,
 ): Promise<z.infer<Schema>> {
   const correlationId = responseCorrelationId(response)
   let body: unknown
@@ -183,7 +184,11 @@ async function parseResponse<Schema extends z.ZodType>(
     const parsed = apiErrorSchema.safeParse(body)
     throw new ApiClientError(
       response.status,
-      parsed.success ? parsed.data.error.code : 'UNEXPECTED_RESPONSE',
+      parsed.success
+        ? reading && response.status === 400 && parsed.data.error.code === 'INVALID_INPUT'
+          ? 'INVALID_READ_REQUEST'
+          : parsed.data.error.code
+        : 'UNEXPECTED_RESPONSE',
       parsed.success ? parsed.data.error.message : `Request failed with status ${response.status}`,
       parsed.success ? parsed.data.error.conflict : undefined,
       parsed.success ? parsed.data.error.correlationId ?? correlationId : correlationId,
@@ -266,7 +271,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     headers,
     method: options.method ?? 'POST',
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-  }, response => parseResponse(response, schema), {
+  }, response => parseResponse(response, schema, false), {
     practitionerRoleId: options.practitionerRoleId,
   })
 }

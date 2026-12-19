@@ -9,6 +9,12 @@ describe('Web API client errors', () => {
     vi.useRealTimers()
   })
 
+  it('读取 400 与提交 400 使用不同提示', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'INVALID_INPUT', message: 'invalid' } }, { status: 400 }))
+    await expect(apiGet('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_READ_REQUEST' })
+    await expect(apiMutation('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+  })
+
   it('reads a Patient through the configured DSH host while standalone keeps its FHIR URL', async () => {
     const fetch = vi.fn(async (_path: string) => Response.json({ resourceType: 'Patient', id: 'synthetic-1' }))
     vi.stubGlobal('fetch', fetch)

@@ -80,6 +80,7 @@ export function OutpatientTestChangesetProvider({
         const groupEdits: EditGroupInput[] = current.groups.flatMap(group => {
           if (request.groupId !== undefined && request.groupId !== group.groupId) return []
           const operations: ClinicianFieldEditOperation[] = group.agentDrafts.flatMap<ClinicianFieldEditOperation>(draft => {
+            if (request.draftIds && !request.draftIds.includes(draft.draftId)) return []
             if (draft.stale && !request.confirmStale) return []
             if (request.scope === 'field' && request.fieldPath !== draft.fieldPath) return []
             if (request.scope === 'row' && request.rowId !== draft.rowId && !draft.fieldPath.includes(`[${request.rowId}]`)) return []

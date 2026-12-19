@@ -701,11 +701,6 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
       investigationKind="pathology"
       locale={locale}
-      onAdoptAll={() => {
-        if (pathologyGroup !== undefined) {
-          controller?.adoptMutation.mutate({ scope: 'section', groupId: pathologyGroup.groupId })
-        }
-      }}
       onAdoptDraft={(draft, confirmStale) => {
         if (pathologyGroup !== undefined) {
           controller?.adoptMutation.mutate({

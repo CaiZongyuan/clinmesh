@@ -437,6 +437,28 @@ describe('outpatient single-track laboratory workspace', () => {
         updatedAt: '2026-12-09T10:00:00+08:00',
       }],
     }
+    const group = initialChangeset.groups[0]!
+    const incomplete = { ...group.agentDrafts[0]!, draftId: 'incomplete', rowId: 'missing',
+      fieldPath: 'investigation.items[missing]', rationale: '待核对项目', value: { rowId: 'missing' } }
+    const first = render(<LaboratoryPage {...props()} />, { initialChangeset: {
+      ...initialChangeset, groups: [{ ...group, agentDrafts: [...group.agentDrafts, incomplete] }],
+    } })
+    expect(screen.getByText('待补选项目或指征')).toBeTruthy()
+    expect(screen.getByText('待核对项目')).toBeTruthy()
+    first.unmount()
+    const blocked = { ...incomplete, value: { rowId: 'missing', serviceId: service.id, indication: 'synthetic' },
+      precheck: { ...incomplete.precheck, status: 'blocked' as const, issues: [{ severity: 'hard-block' as const,
+        code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID', source: 'schema' as const, message: '缺少检验目录编号' }] } }
+    const mixed = render(<LaboratoryPage {...props()} />, { recorder, initialChangeset: {
+      ...initialChangeset, groups: [{ ...group, agentDrafts: [...group.agentDrafts, blocked] }],
+    } })
+    expect(screen.getByText('缺少检验目录编号')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: '全部加入' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '全部加入' })).toBeNull())
+    expect(recorder.current?.adoptions).toEqual([{ scope: 'section', groupId: group.groupId, draftIds: ['draft-lab-1'] }])
+    await userEvent.click(screen.getByRole('button', { name: '忽略' }))
+    await waitFor(() => expect(screen.queryByText('缺少检验目录编号')).toBeNull())
+    mixed.unmount()
     render(<LaboratoryPage {...props()} />, { initialChangeset, recorder })
     const user = userEvent.setup()
 

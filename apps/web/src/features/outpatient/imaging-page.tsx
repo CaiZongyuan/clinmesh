@@ -629,11 +629,6 @@ export function ImagingPage({
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
       investigationKind="imaging"
       locale={locale}
-      onAdoptAll={() => {
-        if (imagingGroup !== undefined) {
-          controller?.adoptMutation.mutate({ scope: 'section', groupId: imagingGroup.groupId })
-        }
-      }}
       onAdoptDraft={(draft, confirmStale) => {
         if (imagingGroup !== undefined) {
           controller?.adoptMutation.mutate({

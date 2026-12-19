@@ -2477,7 +2477,7 @@ export class OutpatientLaboratoryService {
   completedCaseLaboratoryRequests(context: ActorContext, caseId: string) {
     const independentRequests = this.laboratoryRequests(context, caseId)
     if (independentRequests.length > 0) {
-      return independentRequests.map(request => ({
+      return independentRequests.map(({ generationError: _generationError, ...request }) => ({
         ...request,
         correctionSupported: true,
       }))

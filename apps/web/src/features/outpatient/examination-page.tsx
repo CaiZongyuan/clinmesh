@@ -348,11 +348,6 @@ export function ExaminationPage({
               group={examGroup}
               investigationKind="examination"
               locale={locale}
-              onAdoptAll={() => {
-                if (examGroup !== undefined) {
-                  controller?.adoptMutation.mutate({ scope: 'section', groupId: examGroup.groupId })
-                }
-              }}
               onAdoptDraft={(draft, confirmStale) => {
                 if (examGroup !== undefined) {
                   controller?.adoptMutation.mutate({

@@ -568,6 +568,24 @@ export function ClinicalSignBar({
     ? signableGroups.find(group => group.groupId === activePreview.selectedGroupIds[0])
     : undefined
 
+  const correction = (group: ChangesetSignPreviewGroupResult) => {
+    if (!onNavigateToSection || !outpatient) return null
+    const primary = group.issues.some(issue => issue.code === 'DIAGNOSIS_PRIMARY_REQUIRED')
+    const field = group.issues.find(issue => issue.fieldPath?.startsWith('clinicalNote.') && issue.severity === 'hard-block')?.fieldPath
+    if (!primary && !field) return null
+    return <Button type="button" size="xs" variant="outline" onClick={() => {
+      resetConfirmation()
+      onNavigateToSection(primary ? 'diagnosis' : 'record')
+      requestAnimationFrame(() => {
+        const target = primary
+          ? document.querySelector<HTMLElement>('[data-diagnosis-action], [data-diagnosis-edit], [data-primary-verification]')
+          : document.querySelector<HTMLElement>(`[data-changeset-field="${CSS.escape(field!)}"] textarea`)
+        target?.focus()
+        target?.scrollIntoView?.({ block: 'center' })
+      })
+    }}>{primary ? (zh ? '核对主诊断' : 'Review primary') : (zh ? '更新病历' : 'Update note')}</Button>
+  }
+
   const restoredIssues = confirmationMode === 'idle'
     ? latest?.groups.filter(group => group.issues.length > 0) ?? []
     : []
@@ -592,7 +610,7 @@ export function ClinicalSignBar({
                 <ul>{rows.filter(row => row.issues.length > 0).map(row => (
                   <li key={row.rowId}><span className="whitespace-pre-wrap">{row.text}</span><SignIssues issues={row.issues} /></li>
                 ))}</ul>
-                <SignIssues issues={groupIssues} />
+                <SignIssues issues={groupIssues} />{correction(group)}
               </li>
             )
           })}
@@ -976,7 +994,7 @@ export function ClinicalSignBar({
                           {reviewingNote?.omitted.map(item => <p className="wrap-anywhere text-muted-foreground" key={item.id}>
                             {item.label} · <del>{item.text}</del>
                           </p>)}
-                          <SignIssues issues={groupIssues} />
+                          <SignIssues issues={groupIssues} />{correction(group)}
                         </ClinicalSignPaperSheet>
                         {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} />}
                         </div>
@@ -1006,7 +1024,7 @@ export function ClinicalSignBar({
                           ))}
                         </ul>
                       ) : null}
-                      <SignIssues issues={groupIssues} />
+                      <SignIssues issues={groupIssues} />{correction(group)}
                     </li>
                   )
                 })}

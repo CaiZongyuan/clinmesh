@@ -1,3 +1,4 @@
+import { assertInvestigationProposal } from './investigation-proposal.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { planSourceSchema } from '@clinmesh/contracts/care-plan'
@@ -1326,7 +1327,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
     const preparedGroups: PreparedProposalGroup[] = []
 
-    for (const proposal of parsed.proposals) {
+    for (const [proposalIndex, proposal] of parsed.proposals.entries()) {
       const groupKind = assertEnabledGroupKind(proposal.groupKind, subjectKind, {
         investigationKind: proposal.investigationKind,
         orderAction: proposal.orderAction,
@@ -1335,11 +1336,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const orderAction = proposal.orderAction ?? null
 
       // 找到只读快照中的对应组以构造预检候选载荷
-      const snapshotGroup = this.#matchGroupFromList(existingGroupsSnapshot, {
-        groupId: proposal.groupId,
-        groupKind,
-        investigationKind,
-      })
+      const snapshotGroup = groupKind === 'investigation-batch' && existingChangesetSnapshot
+        ? this.#repository.findOpenSlotGroup(input.context, existingChangesetSnapshot.changeset_id, groupKind, investigationKind)
+        : this.#matchGroupFromList(existingGroupsSnapshot, { groupId: proposal.groupId, groupKind, investigationKind })
+      if (groupKind === 'investigation-batch' && snapshotGroup) this.#assertGroupEditableForSlot(snapshotGroup)
       let candidatePayload = snapshotGroup === undefined
         ? {}
         : parseGroupPayloadJson(snapshotGroup.payload_json)
@@ -1356,7 +1356,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly ambientSource?: AmbientDraftSource | undefined
       }> = []
 
-      for (const entry of proposal.entries) {
+      for (const [entryIndex, entry] of proposal.entries.entries()) {
         if (entry.reportedFactReferences?.some(ref => ref.sourceReference.startsWith('AmbientScribeSegment/'))
           || (entry.ambientSource && (groupKind !== 'clinical-note' || entry.operation !== 'set'
             || entry.sourceReferences.length || entry.reportedFactReferences?.length))) {
@@ -1428,8 +1428,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             },
             { investigationKind, orderAction },
           ).payload
-        } catch {
+        } catch (error) {
+          if (groupKind === 'investigation-batch') throw error
           // 候选合并失败将交由静态预检反馈为 schema/domain 问题，或按规范拒绝无效操作
+        }
+
+        if (groupKind === 'investigation-batch') {
+          assertInvestigationProposal(candidatePayload, investigationKind,
+            `proposals[${proposalIndex}].entries[${entryIndex}].value`, this.#optional.catalog, input.context, effectiveRowId)
         }
 
         preparedEntries.push({
@@ -2051,7 +2057,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const changeset = this.#requireOpenWritableChangeset(input.context, subject, parsed.expectedRev)
       const groups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
 
-      const targetGroups = this.#draftTargets(groups, parsed.groupId, parsed.draftId ? new Set([parsed.draftId]) : undefined)
+      const requested = parsed.draftIds ?? (parsed.draftId ? [parsed.draftId] : undefined)
+      const targetGroups = this.#draftTargets(groups, parsed.groupId, requested && new Set(requested))
 
       const adoptedEntries: AdoptedDraftAuditEntry[] = []
       const skippedStaleDraftIds: string[] = []
@@ -2089,6 +2096,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         groupPlans.push({ group, groupKind, evaluated, matchedIndices })
       }
 
+      if (parsed.draftIds && totalMatchedDrafts !== parsed.draftIds.length) {
+        throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新读取', 409)
+      }
       const matchedAnyDraft = totalMatchedDrafts > 0
       const isSingleTargetScope = parsed.draftId !== undefined
         || ((parsed.scope === 'field' || parsed.scope === 'row') && totalMatchedDrafts === 1)
@@ -2962,6 +2972,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     entry: ChangesetAgentDraftEntry,
   ): boolean {
     if (input.groupId !== undefined && input.groupId !== groupId) return false
+    if (input.draftIds && !input.draftIds.includes(entry.draftId)) return false
     if (input.draftId !== undefined && input.draftId !== entry.draftId) return false
     if (input.fieldPath !== undefined && input.fieldPath !== entry.fieldPath) return false
     if (input.rowId !== undefined && (entry.rowId !== undefined

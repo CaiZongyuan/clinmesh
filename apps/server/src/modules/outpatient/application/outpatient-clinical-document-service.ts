@@ -1122,7 +1122,10 @@ export class OutpatientClinicalDocumentService {
         const afterReports = encounter.status === 'in-progress'
           && this.#context.requiresReportUpdate(input.context, input.compositionId, this.#context.visitInvestigations(input.context, source.case_id))
         const missing = missingRevisionFields(structuredSource, input.revision.document, afterReports)
-        if (missing.length) throw new WorkflowError('WORKFLOW_CONFLICT', '请更新' + missing.join('、'))
+        if (missing.length) throw new WorkflowError(
+          'WORKFLOW_CONFLICT', '请更新' + missing.map(item => item.label).join('、'),
+          undefined, undefined, undefined, { revisionField: missing[0]!.field },
+        )
         this.#assertClinicalHistoryComplete(input.context, source.encounter_id, input.revision.document)
       }
       const now = this.#context.virtualTime(input.context)

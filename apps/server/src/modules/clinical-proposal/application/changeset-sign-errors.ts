@@ -104,6 +104,10 @@ export function classifyPreviewExecutionError(
   }
 
   const location = (id?: string) => {
+    if (plan.groupKind === 'clinical-note' && isCodedDomainError(error)) {
+      const field = error.details?.revisionField
+      if (field === 'assessment' || field === 'disposition' || field === 'followUp') return { fieldPath: 'clinicalNote.' + field }
+    }
     if (plan.groupKind === 'investigation-batch' && error instanceof Error
       && 'investigationRowId' in error && typeof error.investigationRowId === 'string') {
       return { fieldPath: `investigation.items[${error.investigationRowId}]` }
@@ -179,7 +183,7 @@ export function classifyPreviewExecutionError(
         severity: 'hard-block',
         code,
         ...location(error.catalogItemId),
-        message: allergyMessage ?? error.message,
+        message: code === 'DIAGNOSIS_PRIMARY_REQUIRED' ? '必须且只能选择一个主诊断。' : allergyMessage ?? error.message,
         overridable: false,
         source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
       }],

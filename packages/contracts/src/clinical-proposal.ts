@@ -1300,12 +1300,16 @@ export const adoptClinicalChangesetInputSchema = z.object({
   subjectId: z.string().trim().min(1).max(128),
   expectedRev: z.number().int().positive(),
   scope: z.enum(['entry', 'field', 'row', 'section', 'all']),
+  draftIds: z.array(z.string().trim().min(1).max(128)).min(1).max(64).optional(),
   groupId: z.string().trim().min(1).max(128).optional(),
   draftId: z.string().trim().min(1).max(128).optional(),
   fieldPath: z.string().trim().min(1).max(256).optional(),
   rowId: changesetRowIdSchema.optional(),
   confirmStale: z.boolean().optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.draftIds && (value.scope !== 'section' || value.draftId || value.fieldPath || value.rowId)) {
+    ctx.addIssue({ code: 'custom', path: ['draftIds'], message: 'draftIds 仅用于按组选择草稿' })
+  }
   if (value.scope === 'entry' && value.draftId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['draftId'], message: 'draftId is required when scope is entry' })
   }

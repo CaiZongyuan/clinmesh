@@ -288,6 +288,7 @@ export function getWorkspaceErrorMessage(
   const inpatientMessage = inpatientMessages[error.code]
   if (inpatientMessage !== undefined) return inpatientMessage
   if (error.code === 'SCENARIO_GENERATION_RUNNING') return messages.scenarioGenerationRunningDescription
+  if (error.code === 'INVALID_READ_REQUEST') return messages.invalidReadDescription
   if (error.code === 'INVALID_INPUT') return messages.invalidInputDescription
   if (error.code === 'NETWORK_ERROR') return messages.networkErrorDescription
   if (error.code === 'REQUEST_TIMEOUT') return messages.requestTimeoutDescription

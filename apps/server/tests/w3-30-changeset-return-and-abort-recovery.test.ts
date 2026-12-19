@@ -731,7 +731,7 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
       {
         groupKind: 'investigation-batch',
         investigationKind: 'laboratory',
-        entries: [{ draftId: 'd-lab-1', fieldPath: 'investigation.items[lab-1].indicationCode', operation: 'set', value: 'cough' }],
+        entries: [{ draftId: 'd-lab-1', fieldPath: 'investigation.items[lab-1].indicationCode', operation: 'set', value: 'fever' }],
       },
       {
         groupKind: 'medication-conclusion',

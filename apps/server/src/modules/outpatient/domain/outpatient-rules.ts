@@ -276,7 +276,7 @@ export function missingRevisionFields(previous: ClinicalDocumentContent, next: C
   const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
   return (['assessment', 'disposition', 'followUp'] as const)
     .filter(field => !next[field].trim() || (requiresReportUpdate && next[field].trim() === previous[field].trim()))
-    .map(field => labels[field])
+    .map(field => ({ field, label: labels[field] }))
 }
 
 export function structuredClinicalDocumentSections(document: ClinicalDocumentContent) {
