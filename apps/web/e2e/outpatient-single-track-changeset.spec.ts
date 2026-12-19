@@ -109,7 +109,7 @@ test('W3-23 门诊预填遇新报告后保留修改，医生核对并追加才�
   expect((await rejected).status()).toBe(409)
   expect(await (await rejected).json()).toMatchObject({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED' } })
   await expect(history).toHaveValue('医生核对意见')
-  await page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness').click()
+  await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness').locator('ins')).toHaveText('合成病史补充')
   const saved = edit()
   await page.getByRole('button', { name: '核对并追加', exact: true }).click()
   const result = editClinicalChangesetResponseSchema.parse(await (await saved).json()).data
@@ -638,7 +638,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await refreshed
   const suggestionStrip = page.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')
   await expect(suggestionStrip).toBeVisible({ timeout: 10_000 })
-  await expect(suggestionStrip).toContainText('助手整理为')
+  await expect(suggestionStrip.locator('del')).toContainText('阵发性咳嗽伴发热两天，夜间加重')
   await expect(suggestionStrip).toContainText('咳嗽发热伴咽痛两天')
   const compareBox = noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')
   await expect(compareBox.getByRole('button', { name: '保留', exact: true })).toBeVisible()

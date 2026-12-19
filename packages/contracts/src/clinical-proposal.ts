@@ -910,9 +910,12 @@ export const changesetAgentDraftEntrySchema = z.object({
 }).strict()
 export type ChangesetAgentDraftEntry = z.infer<typeof changesetAgentDraftEntrySchema>
 
-export function classifyClinicalNoteDraft(current: unknown, proposed: unknown): 'fill' | 'append' | 'conflict' {
+export function classifyClinicalNoteDraft(current: unknown, proposed: unknown,
+  origin?: import('./clinical-document-origin.ts').ChangesetFieldOrigin, locked = false): 'fill' | 'append' | 'conflict' {
   if (typeof current !== 'string' || !current.trim() || current === proposed) return 'fill'
-  return typeof proposed === 'string' && proposed.startsWith(current) ? 'append' : 'conflict'
+  if (typeof proposed === 'string' && proposed.startsWith(current)) return 'append'
+  return locked && origin?.adoptionMode === 'ai-adopted'
+    && (origin.sourceKind === 'ambient-trigger' || origin.sourceKind === 'assistant-chat') ? 'fill' : 'conflict'
 }
 
 // ── Sign Preview Snapshot & Changeset Read View DTOs ─────────────────────────

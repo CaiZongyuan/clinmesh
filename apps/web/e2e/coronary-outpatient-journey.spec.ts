@@ -486,6 +486,13 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
     expect((await completion()).items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('complete')
+    await openWorkspaceTab(doctor, '病历记录')
+    const assessment = doctor.getByLabel('评估', { exact: true })
+    const initialEdit = doctor.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/edit'))
+    await assessment.fill('结合首版报告复评。')
+    await assessment.blur()
+    expect((await initialEdit).status()).toBe(200)
+    await openWorkspaceTab(doctor, '检验检查')
     const corrected = await admin.request.post(origin + '/api/his/v1/laboratory-requests/' + labId +
       '/reports/' + report.diagnosticReportId + '/actions/correct', {
       headers: { origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(admin, origin) },
@@ -504,6 +511,14 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const rechecked = await readCase()
     expect(rechecked.sameVisitReportViews).toHaveLength(2)
     expect(rechecked.laboratoryRequests!.requests[0]!.report!.acknowledgement).toBeUndefined()
+    await openWorkspaceTab(doctor, '病历记录')
+    const review = doctor.locator('[data-clinical-document-field="assessment"] [data-record-decision="review"]')
+    await doctor.getByRole('button', { name: '待核对 1' }).click()
+    await expect(review).toBeFocused()
+    await expect(review.getByRole('button', { name: /报告 v2/ })).toBeVisible()
+    await review.getByRole('button', { name: '确认保留' }).click()
+    await expect(review).toHaveCount(0)
+    await expect(assessment).toHaveValue('结合首版报告复评。')
     await signReassessment(doctor)
     expect((await readCase()).laboratoryRequests?.requests[0]?.report?.acknowledgement).toBeDefined()
     await prescribe(doctor)
@@ -832,7 +847,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
       headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(doctor, app.origin) }, data: {},
     })
     expect(refresh.status(), await refresh.text()).toBe(200)
-    await expect(doctor.getByRole('button', { name: '全部采纳（3）' })).toBeVisible()
+    await expect(doctor.getByRole('button', { name: '全部采纳 3' })).toBeVisible()
     record.expectedRev = (await read()).rev
     await doctor.getByRole('button', { name: '助手对话', exact: true }).click()
     await doctor.getByLabel('向临床助手提问').fill('请更新病历随访安排。')
@@ -840,7 +855,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     const row = doctor.locator('[data-changeset-field="clinicalNote.followUp"]')
     await row.hover()
     await expect(row.getByRole('button', { name: '采纳', exact: true })).toBeVisible()
-    const all = doctor.getByRole('button', { name: '全部采纳（4）' })
+    const all = doctor.getByRole('button', { name: '全部采纳 4' })
     await expect(all).toBeInViewport()
     await all.click()
     await expect(doctor.getByLabel('随访', { exact: true })).toHaveValue(record.value)

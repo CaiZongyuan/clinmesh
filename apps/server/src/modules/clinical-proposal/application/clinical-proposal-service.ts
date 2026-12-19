@@ -333,7 +333,15 @@ function signedNoteFields(baseline: OutpatientChangesetSignBaseline | undefined)
   return baseline?.latestSignedContent ? legacyClinicalDocumentToNotePayload(baseline.latestSignedContent) : {}
 }
 
+// 对话与后台分别保留一个候选。同一医生选定其中一稿后，另一稿一并失效。
+function alternateNote(a: ChangesetAgentDraftEntry, b: ChangesetAgentDraftEntry) {
+  return !a.ambientSource && !b.ambientSource && a.fieldPath === b.fieldPath
+    && a.proposedByActorId === b.proposedByActorId
+    && a.turnId.startsWith('ambient-trigger:') !== b.turnId.startsWith('ambient-trigger:')
+}
+
 function conflictsWithNote(
+  group: ClinicalChangesetGroupRow,
   payload: Record<string, unknown>,
   draft: ChangesetAgentDraftEntry,
   signed: Record<string, unknown>,
@@ -341,7 +349,8 @@ function conflictsWithNote(
   // 医生口述查体是待单独核实的原话，不是对已有查体的替换提议。
   if (draft.ambientSource?.examLane) return false
   const path = parseChangesetFieldPath('clinical-note', draft.fieldPath)
-  return path?.kind === 'scalar' && classifyClinicalNoteDraft(payload[path.field] ?? signed[path.field], draft.value) === 'conflict'
+  return path?.kind === 'scalar' && classifyClinicalNoteDraft(payload[path.field] ?? signed[path.field], draft.value,
+    group.field_origins?.[draft.fieldPath], parseLockedFieldPathsJson(group.locked_field_paths_json).includes(draft.fieldPath)) === 'conflict'
 }
 
 export class ClinicalProposalService implements ClinicalProposalPort {
@@ -1550,7 +1559,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           const replaceIdx = nextDrafts.findIndex(existing => (
             existing.proposedByActorId === input.context.actorId
             && existing.fieldPath === newDraft.fieldPath
-            && existing.kind === newDraft.kind
+            && (prepared.groupKind === 'clinical-note' && !source
+              ? !alternateNote(existing, newDraft) : existing.kind === newDraft.kind)
             && (existing.rowId ?? null) === (newDraft.rowId ?? null)
             && existing.ambientSource?.sessionId === source?.sessionId
             && existing.ambientSource?.seq === source?.seq
@@ -1562,7 +1572,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           if (replaceIdx >= 0) {
             nextDrafts[replaceIdx] = newDraft
           } else {
-            nextDrafts.push(newDraft)
+            const chat = prepared.groupKind === 'clinical-note' && newDraft.turnId.startsWith('ambient-trigger:')
+              ? nextDrafts.findIndex(other => alternateNote(other, newDraft)) : -1
+            if (chat >= 0) nextDrafts.splice(chat, 0, newDraft)
+            else nextDrafts.push(newDraft)
           }
           appliedDraftIds.push(newDraft.draftId)
         }
@@ -1820,9 +1833,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           }
 
           if (op.kind === 'set') {
+            const retained = parsedPath.kind === 'scalar' && payload[parsedPath.field] === op.value
+              && targetGroup.report_summary?.reviewFields?.some(field => field === parsedPath.field)
             payload = applyFieldSet(payload, parsedPath, op.value)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
-            if (groupKind === 'clinical-note' && op.adoptedFromDraftId === undefined) {
+            if (groupKind === 'clinical-note' && !retained && op.adoptedFromDraftId === undefined) {
               const priorOrigin = fieldOrigins[parsedPath.canonicalPath]
               if (priorOrigin && (priorOrigin.adoptionMode === 'ai-adopted' || priorOrigin.adoptionMode === 'ai-edited')) {
                 fieldOrigins[parsedPath.canonicalPath] = {
@@ -1895,7 +1910,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 ...(draft.rationale ? { rationale: draft.rationale.slice(0, 600) } : {}),
               }
             }
-            agentDrafts = agentDrafts.filter(entry => entry.draftId !== draft.draftId)
+            agentDrafts = agentDrafts.filter(entry => entry.draftId !== draft.draftId
+              && !(groupKind === 'clinical-note' && alternateNote(entry, draft)))
           }
         }
 
@@ -2127,7 +2143,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const fieldOrigins: ChangesetFieldOriginsMap = { ...group.field_origins }
         let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
-        const bulkNote = groupKind === 'clinical-note' && (parsed.scope === 'all' || parsed.scope === 'section')
+        const bulkNote = groupKind === 'clinical-note' && !isSingleTargetScope
         const signed = bulkNote ? signedNoteFields(this.#readOutpatientBaselineIfNeeded(input.context, subject)) : {}
 
         for (const idx of matchedIndices) {
@@ -2159,7 +2175,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
           }
 
-          if (bulkNote && conflictsWithNote(payload, entry, signed)) continue
+          if (bulkNote && (conflictsWithNote(group, payload, entry, signed)
+            || group.report_summary?.reviewFields?.some(field => entry.fieldPath === 'clinicalNote.' + field)
+            || (entry.turnId.startsWith('ambient-trigger:') && drafts.some(other => alternateNote(entry, other))))) continue
           const applied = applyAgentDraftEntryToPayload(payload, groupKind, entry, {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
@@ -2185,7 +2203,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           )
         }
 
-        const remainingDrafts = drafts.filter((_, idx) => !adoptedIndices.has(idx))
+        const remainingDrafts = drafts.filter((entry, idx) => !adoptedIndices.has(idx)
+          && !(groupKind === 'clinical-note' && [...adoptedIndices].some(i => alternateNote(entry, drafts[i]!))))
         if (adoptedIndices.size > 0) {
           const validation = validateChangesetGroupPayload(groupKind, payload, {
             investigationKind: group.investigation_kind,
@@ -3576,7 +3595,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           const signed = signedNoteFields(outpatientBaseline)
           const result = groupResults.find(group => group.groupId === plan.group.group_id)!
           for (const draft of parseAgentDraftsJson(plan.group.agent_draft_json)) {
-            if (!conflictsWithNote(plan.payload, draft, signed)) continue
+            if (!conflictsWithNote(plan.group, plan.payload, draft, signed)) continue
             result.status = 'blocked'
             result.issues.push({
               severity: 'hard-block', code: 'CLINICAL_NOTE_DRAFT_CONFLICT',

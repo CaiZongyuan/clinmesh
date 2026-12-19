@@ -340,6 +340,26 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       expect(saved.fieldOrigins?.['clinicalNote.familyHistory']?.sourceKind).toBe('ambient-trigger')
       expect(saved.fieldOrigins?.['clinicalNote.auxiliaryExamination']?.sourceKind).toBe('report-summary')
       expect(saved.fieldOrigins?.['clinicalNote.auxiliaryExamination']?.sourceReferences).toHaveLength(2)
+    } else {
+      const manual = await runtime.app.request(path + 'edit', mutation(doctor, {
+        input: { ...subject, expectedRev: after.rev, edits: [{ groupKind: 'clinical-note', groupId: note.groupId,
+          operations: [{ kind: 'set', fieldPath: 'clinicalNote.familyHistory', value: '医生手写。' }] }] },
+      }))
+      expect(manual.status).toBe(200)
+      await propose('chat-rewrite', 'clinicalNote.followUp', '按约复诊。')
+      await propose('ambient-trigger:later', 'clinicalNote.followUp', '定期复诊。')
+      await propose('ambient-trigger:history', 'clinicalNote.familyHistory', '另一段。')
+      const pending = (await read())!
+      const candidates = pending.groups.find(group => group.groupId === note.groupId)!.agentDrafts
+      expect(candidates.filter(d => d.fieldPath === 'clinicalNote.followUp').map(d => d.value)).toEqual(['定期复诊。', '按约复诊。'])
+      const bulk = await runtime.app.request(path + 'adopt', mutation(doctor, {
+        input: { ...subject, expectedRev: pending.rev, scope: 'section', groupId: note.groupId },
+      }))
+      expect(bulk.status, await bulk.clone().text()).toBe(200)
+      const result = (await read())!.groups.find(group => group.groupId === note.groupId)!
+      expect(result.payload).toMatchObject({ followUp: '按约复诊。', familyHistory: '医生手写。' })
+      expect(result.fieldOrigins?.['clinicalNote.followUp']).toMatchObject({ turnId: 'chat-rewrite', adoptionMode: 'ai-adopted' })
+      expect(result.agentDrafts.map(d => d.fieldPath)).toEqual(['clinicalNote.familyHistory'])
     }
   })
 

@@ -17,7 +17,7 @@ export function noteSignReview(group: ClinicalChangesetGroupView, zh: boolean) {
     }
     for (const draft of drafts) {
       if (draft.fieldPath !== path || typeof draft.value !== 'string') continue
-      const kind = draft.ambientSource?.examLane ? 'fill' : classifyClinicalNoteDraft(current, draft.value)
+      const kind = draft.ambientSource?.examLane ? 'fill' : classifyClinicalNoteDraft(current, draft.value, group.fieldOrigins?.[path], group.lockedFieldPaths.includes(path))
       if (kind === 'conflict') counts.conflicts++
       else omitted.push({
         id: draft.draftId, label: zh ? cn : en, field,

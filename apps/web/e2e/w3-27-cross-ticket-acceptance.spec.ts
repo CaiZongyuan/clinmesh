@@ -392,7 +392,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await expect(page.getByLabel('既往史', { exact: true })).toHaveValue('普通建议既往史：高血压 5 年。')
     await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(hpiQuote)
     await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeVisible()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.physicalExamination')).toBeVisible()
 
     // 签批（确认汇总提示仍有 2 条未处理草稿）
     await page.getByRole('button', { name: '核对门诊病历', exact: true }).click()
@@ -407,7 +407,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
     await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeVisible()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.physicalExamination')).toBeVisible()
 
     const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
     expect(detail.clinicalDocument?.signed).toHaveLength(1)
