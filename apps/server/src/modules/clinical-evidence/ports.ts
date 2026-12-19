@@ -675,6 +675,7 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings?: boolean,
   ): ClinicalEvidenceActiveRuntimeSummary
   evaluateComparisonResults(
     context: ActorContext,

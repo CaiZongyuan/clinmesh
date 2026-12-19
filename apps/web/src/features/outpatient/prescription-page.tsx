@@ -208,7 +208,7 @@ function PrescriptionPageContent({
   referenceSearch: ReferenceCatalogSearches['medications']
 }): React.JSX.Element {
   const primary = detail.diagnosis?.confirmation?.entries.find(entry => entry.role === 'primary')
-  const needsConfirmation = primary?.verificationStatus !== undefined && primary.verificationStatus !== 'confirmed'
+  const needsConfirmation = primary !== undefined && primary.verificationStatus !== 'refuted' && primary.verificationStatus !== 'confirmed'
   const zh = locale === 'zh-CN'
   const dismissDraftItem = useDoctorDraftItemEdit()
   const changesetContext = useOutpatientChangeset()

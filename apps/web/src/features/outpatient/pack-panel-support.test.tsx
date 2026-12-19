@@ -33,6 +33,7 @@ const reportCards = [card({
 })]
 const packs = { evaluatedAt: at, packs: [{
   activationReason: 'trigger-matched', activationStatus: 'active', allowedTools: [], currentStageId: null, forbiddenActions: [], localizations: {},
+  outpatientSelection: { state: 'candidate', actions: ['enable', 'ignore'], forAdvice: false },
   manualOverride: null, manualOverrideVersion: 0, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
   packId: 'p-1', packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'sp', stages: [], status: 'active', titleEn: 'Pack', titleZh: '某专病包', version: '1',
 }], subjectId: 'case-1', subjectKind: 'outpatient' }
@@ -264,7 +265,7 @@ const examCandidate = {
   id: 'e1', kind: 'investigation', label: '静息 12 导联心电图', source: 'p-1@1#e1', quote,
   draftId: 'draft-exam', groupId: 'group-exam', rowId: 'exam1',
 }
-const activePack = { bindingStatus: 'adopted', bindingSource: 'specialist-visit' }
+const activePack = { outpatientSelection: { state: 'adopted', actions: ['disable'], forAdvice: true }, bindingStatus: 'adopted', bindingSource: 'specialist-visit' }
 function withPack(...candidates: object[]) {
   return { ...generalAdvice, packSource: 'specialist-visit', packId: 'p-1', packVersion: '1', candidates }
 }
@@ -784,11 +785,11 @@ it('普通号按模型选择提示专病包及原话版本，本次忽略后不�
       calls.push(JSON.parse(String(init.body)))
       disabled = true
       return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: {
-        ...selected, manualOverride: 'disabled', bindingStatus: 'disabled', manualOverrideVersion: 1,
+        ...selected, outpatientSelection: { state: 'disabled', actions: ['enable'], forAdvice: false }, manualOverride: 'disabled', bindingStatus: 'disabled', manualOverrideVersion: 1,
       } })
     }
     if (url.pathname.endsWith('/disease-packs')) return Response.json({ ...packs, packs: [...packs.packs, disabled ? {
-      ...selected, manualOverride: 'disabled', bindingStatus: 'disabled', manualOverrideVersion: 1,
+      ...selected, outpatientSelection: { state: 'disabled', actions: ['enable'], forAdvice: false }, manualOverride: 'disabled', bindingStatus: 'disabled', manualOverrideVersion: 1,
     } : selected] })
     return Response.json({ ...bundle([]), adviceHistory: [{ ...generalAdvice,
       suggestedPack: { packId: 'p-2', packVersion: '1', factVersion: 3, quote: '耳鸣' } }] })
@@ -841,4 +842,21 @@ it('建议首读运行中，轮询到终态后展示本版并停止更新', asyn
   expect(screen.queryByText('正在更新')).toBeNull()
   expect(screen.queryByText('更新未完成')).toBeNull()
   expect(reads).toBe(2)
+})
+
+it('启用被拒时显示服务端原因，可刷新恢复操作', async () => {
+  const message = '首期演示每次就诊只能启用一个专病包，请刷新后选择“更换”。'
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === 'POST') return Response.json({ error: {
+      code: 'DEMO_PROFILE_CAPABILITY_DISABLED', correlationId: crypto.randomUUID(), message,
+    } }, { status: 403 })
+    if (String(input).endsWith('/disease-packs')) return Response.json(packs)
+    return Response.json({ ...bundle([]), adviceHistory: [generalAdvice] })
+  }))
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '启用' }))
+  expect(await screen.findByText(message)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '刷新专病包' }))
+  await waitFor(() => expect(screen.queryByText(message)).toBeNull())
 })

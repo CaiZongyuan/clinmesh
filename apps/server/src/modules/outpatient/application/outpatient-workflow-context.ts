@@ -23,6 +23,7 @@ import type {
 import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
+  primaryDiagnosisState,
   consultationTurnDto,
   extractAllergyCodes,
   extractAllergyWarnings,
@@ -649,12 +650,12 @@ export class OutpatientWorkflowContext {
         '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
       )
     }
-    const primary = this.confirmedDiagnoses(context, caseId)?.entries.find(entry => entry.role === 'primary')
-    if (!primary || primary.verificationStatus === 'refuted'
-      || (purpose === 'medication' && primary.verificationStatus !== 'confirmed')) {
+    const primary = primaryDiagnosisState(this.confirmedDiagnoses(context, caseId)?.entries)
+    if (primary === 'missing' || (purpose === 'medication' && primary !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有已确认的主诊断。',
+        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。'
+          : primary === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
       )
     }
     if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)

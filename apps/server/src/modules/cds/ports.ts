@@ -551,6 +551,7 @@ export interface CdsDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings?: boolean,
   ): CdsActiveRuntimeSummary
   resolvePatientEncounterMap(
     context: ActorContext,

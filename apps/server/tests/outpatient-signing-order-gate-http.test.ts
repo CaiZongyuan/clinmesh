@@ -422,7 +422,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(note.reportSummary?.text).toContain('窦性心律')
   })
 
-  it('allows investigations for a provisional primary but a confirmed secondary cannot authorize prescriptions or completion', async () => {
+  it.each([undefined, 'unconfirmed'])('主诊断 %s 允许检查，已确认次诊断不能替代主诊断开方或完诊', async verificationStatus => {
     const { runtime, doctor, encounterId, outpatientCaseId } = await setupBreastAndChestConsultation('visit-specialist-cad')
     const path = `/api/his/v1/encounters/${encounterId}`
     const signed = await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId)
@@ -433,7 +433,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     )
     const draft = await write('diagnosis/draft', {
       entries: [
-        { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary' },
+        { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary', verificationStatus },
         { catalogItemId: 'diagnosis-influenza', role: 'secondary', verificationStatus: 'confirmed' },
       ],
       expectedDraftVersion: 0,
@@ -443,11 +443,14 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       await (await write('diagnosis/actions/confirm', { expectedDraftVersion: 1 })).json(),
     ).data
     version = diagnosis.encounterVersion
-    expect(diagnosis.confirmation.entries.map(entry => entry.verificationStatus)).toEqual(['provisional', 'confirmed'])
+    expect(diagnosis.confirmation.entries.map(entry => entry.verificationStatus)).toEqual([verificationStatus ?? 'provisional', 'confirmed'])
     const preview = encounterCompletionPreviewSchema.parse(
       await (await runtime.app.request(`${path}/completion`, { headers: { cookie: doctor } })).json(),
     )
-    expect(preview.items.find(item => item.target === 'diagnosis')?.status).toBe('incomplete')
+    expect(preview.items.find(item => item.target === 'diagnosis')).toMatchObject({ status: 'incomplete', statusText: '主诊断仍为初步' })
+    const none = await write('medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion: 0 })
+    expect(none.status).toBe(409)
+    expect(apiErrorSchema.parse(await none.json()).error).toMatchObject({ code: 'DIAGNOSIS_UNCONFIRMED', message: '主诊断仍为初步' })
     const rx = await write('prescription/draft', {
       expectedDraftVersion: 0,
       items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 10, routeCode: 'PO' }],
@@ -455,7 +458,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(rx.status).toBe(200)
     const blocked = await write('prescription/actions/issue', { expectedDraftVersion: 1 })
     expect(blocked.status).toBe(409)
-    expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('DIAGNOSIS_UNCONFIRMED')
+    expect(apiErrorSchema.parse(await blocked.json()).error).toMatchObject({ code: 'DIAGNOSIS_UNCONFIRMED', message: '主诊断仍为初步' })
     const catalog = clinicalCatalogSchema.parse(
       await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctor } })).json(),
     )

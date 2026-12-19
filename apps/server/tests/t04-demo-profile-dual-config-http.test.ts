@@ -14,7 +14,8 @@ import {
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
 import { DEMO_PROFILE_ERROR_CODE, type DemoProfileCapabilityKey, type DemoProfileId } from '@clinmesh/contracts/runtime-assembly'
-import { afterEach, describe, expect, it } from 'vitest'
+import * as diseasePack from '@clinmesh/core/disease-pack'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const ORIGIN = 'http://localhost'
@@ -347,8 +348,24 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
     const firstPack = activeEntries.find(pack => pack.activationStatus !== 'active') ?? activeEntries[0]
     expect(firstPack).toBeDefined()
 
-    // 若当前尚无已启用包，允许单包手动启用
-    if (!packsBundle.packs.some(pack => pack.activationStatus === 'active')) {
+    // 普通号仅有其他包命中规则，未建立采用绑定。
+    expect(packsBundle.packs.some(pack => pack.bindingStatus === 'adopted')).toBe(false)
+    const other = activeEntries.find(pack => pack.packId !== firstPack!.packId)!
+    const evaluate = diseasePack.evaluatePackActivation
+    const rule = vi.spyOn(diseasePack, 'evaluatePackActivation').mockImplementation((pack, ledger, options) => {
+      const result = evaluate(pack, ledger, options)
+      return pack.pack.manifest.id !== other.packId ? result : {
+        ...result, active: true, activationStatus: 'active', activationReason: 'trigger-matched',
+      }
+    })
+    try {
+      const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, {
+        headers: { cookie: visit.doctorCookie },
+      })
+      const matched = diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === other.packId)
+      expect(matched).toMatchObject({ activationStatus: 'active', activationReason: 'trigger-matched',
+        outpatientSelection: { state: 'candidate', actions: ['enable', 'ignore'], forAdvice: false } })
+      expect(matched?.bindingStatus).toBeUndefined()
       const enableFirst = await postJson(
         runtime,
         visit.doctorCookie,
@@ -356,12 +373,14 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
         { expectedVersion: firstPack!.manualOverrideVersion, overrideMode: 'enabled' },
       )
       expect(enableFirst.status, await enableFirst.clone().text()).toBe(200)
+    } finally {
+      rule.mockRestore()
     }
     const afterFirstRes = await runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, {
       headers: { cookie: visit.doctorCookie },
     })
     const afterFirst = diseasePackRuntimeBundleSchema.parse(await afterFirstRes.json())
-    const activePack = afterFirst.packs.find(pack => pack.activationStatus === 'active')
+    const activePack = afterFirst.packs.find(pack => pack.bindingStatus === 'adopted' && pack.activationStatus === 'active')
     const secondPack = afterFirst.packs.find(pack => pack.status === 'active' && pack.packId !== activePack?.packId)
     expect(activePack).toBeDefined()
     expect(secondPack).toBeDefined()
@@ -376,6 +395,26 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
       ),
       'longitudinal-enrollment-and-multi-pack',
     )
+
+    const toggle = (packId: string, input: object) => postJson(runtime, visit.doctorCookie,
+      `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/${packId}/toggle`, input)
+    const readPacks = async () => diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, { headers: { cookie: visit.doctorCookie } },
+    )).json()).packs
+    expect(activePack!.outpatientSelection).toMatchObject({ state: 'adopted', actions: ['disable'] })
+    expect(secondPack!.outpatientSelection?.actions).toContain('replace')
+    const repeat = await toggle(activePack!.packId, { expectedVersion: 0, overrideMode: 'enabled' })
+    expect(repeat.status).toBe(200)
+    expect(await repeat.json()).toMatchObject({ effects: [], data: { manualOverrideVersion: activePack!.manualOverrideVersion } })
+    const replace = { packId: activePack!.packId, expectedVersion: activePack!.manualOverrideVersion }
+    const change = { expectedVersion: secondPack!.manualOverrideVersion, overrideMode: 'enabled', replace }
+    expect((await toggle(secondPack!.packId, { ...change, expectedVersion: change.expectedVersion + 1 })).status).toBe(409)
+    expect((await readPacks()).filter(row => row.bindingStatus === 'adopted')).toEqual([activePack])
+    const swapped = await toggle(secondPack!.packId, change)
+    expect(swapped.status, await swapped.clone().text()).toBe(200)
+    expect((await readPacks()).filter(row => row.bindingStatus === 'adopted').map(row => row.packId)).toEqual([secondPack!.packId])
+    expect((await toggle(secondPack!.packId, { expectedVersion: change.expectedVersion + 1, overrideMode: 'disabled' })).status).toBe(200)
+    expect((await toggle(secondPack!.packId, { expectedVersion: change.expectedVersion + 2, overrideMode: 'enabled' })).status).toBe(200)
 
     // 7. 病理会诊写入口（直连与 changeset）被明确拒绝
     await expectDemoProfileBlocked(

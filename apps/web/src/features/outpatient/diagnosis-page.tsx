@@ -380,7 +380,7 @@ export function DiagnosisPage({
     void runGroupEdit(operations)
   }
 
-  const editConfirmedEntries = () => {
+  const editConfirmedEntries = (verifyPrimary = false) => {
     if (readOnly || mutationPending || state?.confirmation === undefined) return
     if (adoptedItems.length > 0) return
     const operations: ClinicianFieldEditOperation[] = state.confirmation.entries.map((entry) => {
@@ -405,7 +405,13 @@ export function DiagnosisPage({
       }
     })
     if (operations.length > 0) {
-      void runGroupEdit(operations)
+      void runGroupEdit(operations).then(saved => {
+        const primary = state.confirmation?.entries.find(entry => entry.role === 'primary')
+        if (saved && verifyPrimary && primary) {
+          setComposerEditRowId(buildSafeChangesetRowId('dx', primary.catalogItemId))
+          setComposerOpen(true)
+        }
+      })
     }
   }
 
@@ -611,6 +617,7 @@ export function DiagnosisPage({
                   !readOnly && removeDraft === undefined ? (
                     <div className="flex items-center gap-1">
                       <Button
+                        data-primary-verification={entry.role === 'primary' ? '' : undefined}
                         aria-label={`${zh ? '编辑' : 'Edit'} ${info.display}`}
                         disabled={mutationPending}
                         onClick={() => {
@@ -765,19 +772,21 @@ export function DiagnosisPage({
                 {readOnly ? null : (
                   <Button data-agent-responsibility=""
                     disabled={mutationPending || adoptedItems.length > 0}
-                    onClick={editConfirmedEntries}
+                    onClick={() => editConfirmedEntries()}
                     size="sm"
                     type="button"
                     variant="outline"
                   >
-                    {zh ? '修改已确认诊断' : 'Edit confirmed diagnoses'}
+                    {zh ? '修改签批诊断' : 'Edit signed diagnoses'}
                   </Button>
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
                 {readOnly
                   ? `${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}`
-                  : (zh
+                  : state.confirmation.revisionNumber > 1 && confirmedEntries.some(entry => entry.role === 'primary' && entry.verificationStatus !== 'confirmed')
+                    ? (zh ? '主诊断仍为初步，仍不能开方和完诊' : 'Primary diagnosis is still provisional. Prescribing and completion remain blocked.')
+                    : (zh
                       ? '本次就诊结束前仍可继续修改；再次签批会保留上一轮记录。'
                       : 'You can keep editing until the encounter ends; re-signing preserves the previous revision.')}
               </p>
@@ -787,7 +796,7 @@ export function DiagnosisPage({
                 authoredAt={state.confirmation.confirmedAt}
                 caseId={caseId}
                 locale={locale}
-                onReview={editConfirmedEntries}
+                onReview={() => editConfirmedEntries()}
               />
             )}
             {confirmedEntries.length === 0 ? null : (
@@ -806,9 +815,16 @@ export function DiagnosisPage({
                     {confirmedEntries.map((entry, index) => (
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
                         <TableCell>
-                          <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
-                            {diagnosisRole(entry, locale)} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
-                          </Badge>
+                          {entry.role === 'primary' && !readOnly && !adoptedItems.length ? (
+                            <Button data-agent-responsibility="" data-primary-verification="" size="xs" variant="outline" disabled={mutationPending}
+                              onClick={() => editConfirmedEntries(true)} type="button">
+                              {diagnosisRole(entry, locale)} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
+                            </Button>
+                          ) : (
+                            <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
+                              {diagnosisRole(entry, locale)} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell className="whitespace-normal break-words font-medium">
                           <span data-agent-diagnosis-entry="">{entry.display}</span>

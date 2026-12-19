@@ -554,6 +554,7 @@ export function createClinicalEvidenceModule(
           ...(mergedPrivateOps?.hospitalOverlays ?? []),
         ]
         const diseasePacks: DiseasePackRuntimeService = new DiseasePackRuntimeService({
+          demoProfile: context.demoProfile,
           listEnabledEffectivePacks: (scope, range) => enablements.selected(scope.workspaceId, range)
             .filter(row => diseasePacks.registry.startupDemotionReasons(row.packId, row.packVersion) === undefined)
             .map(row => ({ ...diseasePacks.registry.getEffective(row.packId, row.packVersion), effectiveStatus: 'active' as const })),

@@ -1882,7 +1882,9 @@ export class ClinicalPromptCardService {
     const times = new Set([query.asOf ?? virtualNow, ...(query.reevaluateWithLatestKnowledge === true ? [virtualNow] : [])])
     for (const asOf of times) {
       const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
-      const summary = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+      const summary = this.#diseasePacks.activeRuntimeSummaryForSubject(
+        context, subject, asOf, ledger, subject.kind === 'outpatient' && query.asOf === undefined,
+      )
       results.set(asOf, {
         comparisonsByPack: await this.#diseasePacks.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger),
         ledger,
@@ -2286,10 +2288,7 @@ export class ClinicalPromptCardService {
     const visitFacts = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
       && query.asOf === undefined && !systemBackgroundRefresh && persistSnapshot
       ? this.#readPort.adviceFacts?.(context, subject.id) : undefined
-    const available = activeEvaluatedPacks.filter(({ entry }) => entry.activationStatus === 'active'
-      && !entry.exited && !entry.reviewReason && entry.manualOverride !== 'disabled')
-    const pack = visitFacts && (available.find(({ entry }) => entry.manualOverride === 'enabled' || entry.bindingSource === 'clinician-confirm')
-      ?? available.find(({ entry }) => entry.bindingStatus === 'adopted' && entry.bindingSource === 'specialist-visit'))
+    const pack = visitFacts && activeEvaluatedPacks.find(({ entry }) => entry.outpatientSelection?.forAdvice)
     const assessment = {
       patientId: subject.patientId, encounterId: subject.encounterId,
       ...(pack && { packId: pack.entry.packId, packVersion: pack.entry.version,
@@ -2302,8 +2301,7 @@ export class ClinicalPromptCardService {
     if (visitFacts) evaluationContext?.captureOutpatientAdvice?.({
       assessment, visitFacts, matchedPack: pack, facts: baseline.ledger.facts, asOf: effectiveAsOf,
       availablePacks: pack ? [] : activeEvaluatedPacks.flatMap(({ entry }) =>
-        entry.status === 'active' && !entry.exited && !entry.reviewReason && entry.bindingStatus !== 'disabled'
-          && entry.activationStatus !== 'inapplicable'
+        entry.outpatientSelection?.actions.includes('ignore')
           ? [{ packId: entry.packId, packVersion: entry.version, title: entry.titleZh }] : []),
     })
     return clinicalPromptBundleSchema.parse({
