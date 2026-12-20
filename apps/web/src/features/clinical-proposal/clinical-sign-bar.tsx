@@ -311,8 +311,9 @@ export function ClinicalSignBar({
   useEffect(() => {
     if (!confirmation || activePreview) return
     const { preview, source } = confirmation
-    if (previewPending && changeset && changeset.patientId === source?.patientId
-      && changeset.changesetId === preview.changesetId && changeset.rev < preview.rev
+    // 保存回执可已渲染到预演修订，发布快照的查询通知仍在途。等待通知时不开放签署。
+    if (previewPending && changeset && changeset.status !== 'closed' && changeset.patientId === source?.patientId
+      && changeset.changesetId === preview.changesetId && changeset.rev <= preview.rev
       && changeset.subjectKind === preview.subjectKind && changeset.subjectId === preview.subjectId) return
     resetConfirmation()
   }, [activePreview, changeset, confirmation, previewPending, resetConfirmation])

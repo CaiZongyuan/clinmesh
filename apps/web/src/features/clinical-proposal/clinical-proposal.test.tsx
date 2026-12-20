@@ -13,7 +13,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../shell/api-client.ts'
 import {
@@ -918,6 +918,25 @@ describe('底部签批栏与原位／汇总确认流', () => {
       expectedVersions: { 'Encounter/enc-1': '1' },
     }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('核对时先渲染失焦保存回执，再收到同修订的预演快照，仍展示最新纸面', async () => {
+    const source = makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })])
+    const saved = { ...makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷', followUp: '一周后复查' } })], 2), lastPreview: null }
+    const preview = makePreview({ rev: saved.rev })
+    let publish!: (result: ClinicalChangesetSignPreviewResult) => void
+    const response = new Promise<ClinicalChangesetSignPreviewResult>(resolve => { publish = resolve })
+    const view = (changeset: ClinicalChangesetView, pending: boolean) => <ClinicalSignBar changeset={changeset}
+      locale="zh-CN" pendingActionProposals={[]} onPreviewSign={() => response} previewPending={pending}
+      onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    const { rerender } = render(view(source, false))
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    rerender(view(saved, true))
+    await act(async () => { publish(preview) })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    rerender(view({ ...saved, lastPreview: preview, lastPreviewRev: saved.rev, lastPreviewAt: NOW }, false))
+    const dialog = screen.getByRole('alertdialog', { name: '签署前核对' })
+    expect(dialog.querySelector('[data-clinical-sign-paper="true"]')?.textContent).toContain('一周后复查')
   })
 
   it('同修订重取发现预演失效时撤销原位确认，换患者后不恢复', async () => {
