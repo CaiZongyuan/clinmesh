@@ -1,6 +1,6 @@
 # 数据架构与素材边界
 
-本文是 ClinMesh 两区数据合规红线、仓内单一受控目录 `data/`、四类物理存储隔离（Operational SQLite、Data Catalog SQLite、可选 DuckLake 湖仓与 Blob Store）、只读参考／指南库、公开去标识影像与病理素材边界以及隐私隔离的汇总导航入口。详细表结构、校验算法与运维命令归各 owner 文档拥有，架构取舍见[数据底座与黄金病例治理决策](decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)。
+本文是 ClinMesh 两区数据合规红线、仓内单一受控目录 `data/`、四类物理存储隔离（Operational SQLite、Data Catalog SQLite、可选 DuckLake 湖仓与 Blob Store）、库外私有患者资料原件目录、只读参考／指南库、公开去标识影像与病理素材边界以及隐私隔离的汇总导航入口。详细表结构、校验算法与运维命令归各 owner 文档拥有，架构取舍见[数据底座与黄金病例治理决策](decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)。
 
 ## 两区数据合规红线与隐私隔离
 
@@ -22,6 +22,10 @@
 | 离线临床指南全文库 | 仓库 `data/manifests/` 锁定清单与叠加层驱动的独立只读 Guideline SQLite（58 份锁定来源、原件 SHA-256 与 FTS5 索引、成人／儿科人群隔离与用途策略控制） | `pnpm guidelines:prepare`、`pnpm guidelines:sync` | [临床决策支持与质控](architecture/clinical-decision-support.md#免费指南全文库与共享指南专题注册表)、[部署指南](guides/deployment.md#免费指南全文同步) |
 | 公开去标识放射影像素材 | Zone 1 仅存 [影像素材清单](../data/imaging/README.md)（`public-deidentified` + 发布方去标识声明），DICOM 源件与规范帧块留在本机 Zone 2 `.data/imaging-assets/`，不入 Git、SQLite、日志或模型输入 | `pnpm imaging:sync`、`pnpm imaging:verify`、`pnpm imaging:repair` | [影像检查使用指南](guides/imaging.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
 | 公开去标识病理数字切片素材 | Zone 1 仅存 [病理切片素材清单](../data/pathology/README.md)（`public-deidentified` + 发布方去标识声明），TCGA-BRCA 金字塔切片（最高 20×）留在本机 Zone 2 `.data/pathology-assets/`，独立安装与修复 | `pnpm pathology:sync`、`pnpm pathology:verify`、`pnpm pathology:repair` | [病理切片会诊使用指南](guides/pathology.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
+| 患者端上传的外院资料原件（`patient_document`） | 归属 `clinical-evidence`；Operational SQLite `patient_document` 存元数据与哈希（纳入 `canonicalStateHash`），原件（JPEG/PDF 及预置合成 JSON 资料）存于库外按数据库路径摘要隔离的私有目录（不含于数据库备份，受 `patientDocuments` 限额与保留期清理）；投影为未核对 R5 `DocumentReference`（仅 `urn:uuid` 引用）；仅当前责任人类门诊医生按版本检视并审计，患者无原件读取接口，全部目录操作拒绝 Agent Grant 且原件正文绝不进入模型上下文或日志，严禁未脱敏 PHI | 患者通道上传、医生核验／归档与定时回收 | [存储与事务](architecture/storage.md#患者原件)、[检验、检查与报告](architecture/examinations-and-reports.md#外院资料原件)、[Agent 接入](architecture/agent-integration.md#外院资料权限) |
+| 就诊事实与患者自述原话（`visit_fact_snapshot`、`clinical_reported_fact`） | 均归属 `clinical-evidence`（Operational SQLite 复合隔离键，纳入 `canonicalStateHash`，不直接投影为 FHIR 资源类型）；`visit_fact_snapshot` 存版本化不可变快照与原话出处（HTTP 读写限当前责任人类门诊医生，经内部端口供预问诊、门诊、诊疗建议与后台整理消费，患者仅见出处属本任务的事实）；`clinical_reported_fact` 存四来源五主体自报事实，采信前不入评分或红线且采信操作禁授 Agent Grant；严守两区合成／去标识约束 | `VISIT_FACTS_PORT`、`/api/clinical-evidence/cases/:caseId/visit-facts` 与医生采信命令 | [存储与事务](architecture/storage.md#领域表)、[临床决策支持与质控](architecture/clinical-decision-support.md#患者自报事实与草稿采纳)、[就诊事实决策](decisions/implemented/architecture/2026-12-17-visit-facts.md) |
+| 预问诊任务与交接包（`previsit_task`） | 归属 `previsit`（Operational SQLite 复合隔离键，纳入 `canonicalStateHash`，不投影为 FHIR 资源），保存开场、患者原话、逐轮整理与引用不可变 `visit_fact_snapshot` 版本的冻结交接回执；患者经独立通道仅见本人进度、原话与回执（内部降级诊断与隐藏疾病／专病包守卫绝不进入患者视图、交接包或模型上下文）；接诊后经 `outpatient.previsit.read` 开放给当前责任人类门诊医生及受委托助手／获授权智能体，采信前不入评分或红线；严守合成数据约束 | 独立患者通道接口与 `outpatient.previsit.read` | [门诊业务流程](architecture/outpatient-workflows.md#诊前补充病史)、[Agent 接入](architecture/agent-integration.md#agent-cli-与-operation-catalog)、[预问诊任务决策](decisions/implemented/architecture/2026-12-17-previsit-task.md) |
+| 患者通道会话与同意（`patient_channel_session`、`patient_channel_consent`） | 均归属 `identity`（Operational SQLite）；`patient_channel_session` 仅存一次性入口与独立 Cookie 的 SHA-256 哈希、核对锁定及配额，属非权威表（不入 `canonicalStateHash`，恢复统一吊销），不投影 FHIR 且与职工／智能体认证隔离（签发限人类职工，禁授 Agent Grant）；`patient_channel_consent` 为权威表（纳入 `canonicalStateHash`，恢复保留），记录患者级自动外发同意并只读投影为 R5 `Consent`，退订经 `system:patient-channel` 同步命令独占执行，无模型或职工代写入口 | `identity.patient-channel.entry.issue` 与 `/api/patient-channel/consent*` | [安全与可靠性](architecture/security-and-reliability.md#患者通道认证)、[患者通道会话决策](decisions/implemented/architecture/2026-12-11-patient-channel-session.md)、[患者通道同意决策](decisions/implemented/architecture/2026-12-13-patient-channel-consent.md) |
 
 ## 开发沙箱的内置资料
 
@@ -47,5 +51,6 @@
 
 - **单事务强一致与可恢复写意图**：所有业务写操作走共享 `CommandExecutor` 短 `BEGIN IMMEDIATE` 事务，将业务事实、FHIR current/history/Search 索引、幂等回执、`AuditEvent`、`Action Trace` 与 `outbox` 原子提交；外部模拟与模型调用留在事务外，结果未知统一凭原幂等键查回执，详细规则见[存储与事务](architecture/storage.md#96-sqlite-事务)与[安全与可靠性](architecture/security-and-reliability.md)。
 - **离仓推送 fail-closed 可见性守卫**：通过设置页 `artifactRemotes` 或 `clinmesh data` CLI 推送 `clinmesh.pack.v1` 时，系统强制校验目标 S3 桶或 Hugging Face 仓库的可见性配置，默认阻断将 `deidentified-real`、`controlled-deidentified` 或不可再分发资产推送至公开远端；远端密钥仅存于本机受保护凭据库或环境变量，绝不写入 Git、Manifest 或日志。
+- **患者原件与通道令牌隔离**：患者上传的外院资料原件（JPEG/PDF 及预置合成 JSON 资料）独立保存于服务账户主目录下的 `.clinmesh/patient-originals/`（按数据库绝对路径摘要隔离；临时库位于临时目录的 `patient-originals/`），不入 Git、SQLite、日志、命令回执或模型输入，数据库备份不含原件且须另行备份恢复；一次性患者入口令牌与独立 Cookie 仅存 SHA-256 哈希，恢复数据库时统一吊销。
 - **只读像素与零像素 Agent 边界**：放射帧块与病理瓦片仅经受鉴权的只读接口按单块 `<= 2 MiB`、`Cache-Control: private, no-store` 流式返回给浏览器阅片器，不写入业务库或审计链；Agent 仅读取文字报告，不在视觉或日志侧消费真实像素。
 - **只读研究输入边界**：本地 `references/` 目录被 Git 忽略，仅供工程研究参考，绝不参与构建、运行时读取或公开文档门户投影。
