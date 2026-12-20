@@ -12,6 +12,28 @@ const labels: Readonly<Record<string, string>> = {
 }
 const appendable = new Set(['note', 'indication', 'purpose'])
 
+function rowFields(group: ClinicalChangesetGroupView, rowId: string) {
+  if (group.groupKind === 'longitudinal-action') return []
+  const groupKind = group.groupKind
+  return [...new Set(filterSafeAgentDrafts(groupKind, group.agentDrafts).flatMap(draft => {
+    const parsed = parseChangesetFieldPath(groupKind, draft.fieldPath, { investigationKind: group.investigationKind, orderAction: group.orderAction })
+    return parsed?.kind === 'list-row-field' && parsed.rowId === rowId ? [parsed.subField] : []
+  }))]
+}
+
+export function rowFillDrafts(group: ClinicalChangesetGroupView | undefined, rowId: string) {
+  if (!group) return []
+  return rowFields(group, rowId).flatMap(field => {
+    const resolution = resolveScalarFieldDraftState({ group, fieldPath: rowFieldPath(group.groupKind, rowId, field) })
+    return resolution.mode === 'fill' ? [resolution.draft] : []
+  })
+}
+
+function rowFieldPath(groupKind: ClinicalChangesetGroupView['groupKind'], rowId: string, field: string) {
+  const root = groupKind === 'diagnosis-set' ? 'diagnosis' : groupKind === 'prescription-sheet' ? 'prescription' : 'investigation'
+  return `${root}.items[${rowId}].${field}`
+}
+
 export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled = false, previewGroup }: {
   readonly group: ClinicalChangesetGroupView | undefined
   readonly rowId: string
@@ -25,10 +47,7 @@ export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled 
   const rows: unknown[] = Array.isArray(group.payload.items) ? group.payload.items : []
   const row = rows.find((value): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && 'rowId' in value && value.rowId === rowId)
   const groupKind = group.groupKind
-  const fields = [...new Set(filterSafeAgentDrafts(groupKind, group.agentDrafts).flatMap(draft => {
-    const parsed = parseChangesetFieldPath(groupKind, draft.fieldPath, { investigationKind: group.investigationKind, orderAction: group.orderAction })
-    return parsed?.kind === 'list-row-field' && parsed.rowId === rowId ? [parsed.subField] : []
-  }))]
+  const fields = rowFields(group, rowId)
   if (fields.length === 0) return null
   const pending = controller.editMutation.isPending || controller.adoptMutation.isPending || controller.dismissMutation.isPending
   const apply = async (fieldPath: string, draftId: string, value: unknown, confirmStale?: true) => {
@@ -40,8 +59,7 @@ export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled 
   const failureMessage = error ?? controller.adoptMutation.error?.message ?? controller.dismissMutation.error?.message ?? null
   return <div className="flex min-w-0 flex-col gap-1.5" data-changeset-row-fields={rowId}>
     {fields.map(field => {
-      const root = groupKind === 'diagnosis-set' ? 'diagnosis' : groupKind === 'prescription-sheet' ? 'prescription' : 'investigation'
-      const fieldPath = `${root}.items[${rowId}].${field}`
+      const fieldPath = rowFieldPath(groupKind, rowId, field)
       const current = row?.[field]
       const resolution = resolveScalarFieldDraftState({ group, fieldPath, previewGroup })
       const displayed = resolution.mode === 'fill' ? resolution.draftValue : current === undefined || current === null ? '' : String(current)

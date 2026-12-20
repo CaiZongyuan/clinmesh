@@ -1322,6 +1322,9 @@ export const adoptClinicalChangesetInputSchema = z.object({
   if (value.scope === 'row' && value.rowId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['rowId'], message: 'rowId is required when scope is row' })
   }
+  if (value.scope === 'section' && !value.draftIds) {
+    ctx.addIssue({ code: 'custom', path: ['draftIds'], message: '按组采纳必须指定已核对的草稿编号' })
+  }
   if (value.scope === 'section' && value.groupId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['groupId'], message: 'groupId is required when scope is section' })
   }

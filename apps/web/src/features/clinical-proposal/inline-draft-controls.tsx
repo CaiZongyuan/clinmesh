@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import type { InlineFieldIssue, ScalarFieldDraftResolution } from './merge-layer.ts'
+import { hasInvalidDraftPayload, type InlineFieldIssue, type ScalarFieldDraftResolution } from './merge-layer.ts'
 
 const STALE_DRAFT_LABEL_ZH = '资料已更新，请核对'
 const STALE_DRAFT_LABEL_EN = 'Patient data updated; please verify'
@@ -201,7 +201,7 @@ export function InlineDraftFieldWrapper({
         >
           <Button data-agent-responsibility=""
             aria-label={resolution.stale ? (zh ? '核对并采纳' : 'Verify and adopt') : (zh ? '采纳' : 'Adopt')}
-            disabled={pending}
+            disabled={pending || hasInvalidDraftPayload(resolution.draft)}
             onClick={() => onAdoptFill(resolution.draft, resolution.stale)}
             size="xs"
             title={resolution.stale ? (zh ? '核对并采纳' : 'Verify and adopt') : (zh ? '采纳' : 'Adopt')}
@@ -437,6 +437,7 @@ export function CommittedRowRemoval({
  * - 采纳后行外观与医生手写行完全一致。
  */
 export function InlineDraftListRow({
+  draft,
   mode,
   fieldPath,
   rowLabel,
@@ -450,6 +451,7 @@ export function InlineDraftListRow({
   actions,
   children,
 }: {
+  readonly draft?: ChangesetAgentDraftEntry | undefined
   readonly mode: 'adopted' | 'agent-add' | 'agent-remove'
   readonly fieldPath?: string | undefined
   readonly rowLabel?: string | undefined
@@ -495,7 +497,7 @@ export function InlineDraftListRow({
                     : stale
                       ? (zh ? '核对并采纳' : 'Verify and adopt')
                       : (zh ? '采纳' : 'Adopt')}
-                  disabled={pending}
+                  disabled={pending || (draft && hasInvalidDraftPayload(draft))}
                   onClick={() => onAdopt(stale)}
                   size="xs"
                   title={stale ? (zh ? '核对并采纳' : 'Verify and adopt') : (zh ? '采纳' : 'Adopt')}

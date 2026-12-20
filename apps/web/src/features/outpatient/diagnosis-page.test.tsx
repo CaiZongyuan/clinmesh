@@ -447,6 +447,12 @@ describe('outpatient single-track diagnosis workspace', () => {
         },
       ],
     })
+    const batch = render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
+    await userEvent.click(screen.getByRole('button', { name: '全部采纳' }))
+    await waitFor(() => expect(recorder.current?.adoptions).toEqual([
+      { scope: 'section', groupId: 'grp-dx-1', draftIds: ['draft-rm-1'] },
+    ]))
+    batch.unmount()
     render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
     const user = userEvent.setup()
 

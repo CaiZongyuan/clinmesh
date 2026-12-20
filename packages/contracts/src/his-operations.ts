@@ -1021,7 +1021,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生采纳草稿并加锁，scope 为 section 时可传 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
+    summary: '医生采纳草稿并加锁，scope 为 section 时须传非空 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
     version: 1,
   },
   {

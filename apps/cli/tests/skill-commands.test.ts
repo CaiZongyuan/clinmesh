@@ -46,7 +46,19 @@ it('检验行示例和提案目录按检验目录项限定指征', async () => {
   expect(op.input.parse(JSON.parse(example![1]!))).toMatchObject({ proposals: [{ investigationKind: 'laboratory',
     entries: [{ operation: 'list-add', value: { rowId: 'r1', catalogItemId: 'catalog-demo', indicationCode: 'code-demo' } }],
   }] })
-  expect(getHisOperation('clinical-changeset.adopt').summary).toContain('draftIds')
+  expect(getHisOperation('clinical-changeset.adopt').summary).toContain('须传非空 draftIds')
+})
+
+it('门诊和住院按组采纳均要求已核对编号', async () => {
+  const schema = getHisOperation('clinical-changeset.adopt').input
+  for (const subjectKind of ['outpatient', 'inpatient']) {
+    const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-' + (subjectKind === 'outpatient' ? 'doctor' : 'inpatient') + '/SKILL.md'), 'utf8')
+    expect(skill).toContain('须传非空 draftIds')
+    const section = { subjectKind, subjectId: 'case-1', expectedRev: 1, scope: 'section', groupId: 'group-1' }
+    expect(schema.safeParse(section).success).toBe(false)
+    expect(schema.safeParse({ ...section, draftIds: [] }).success).toBe(false)
+    expect(schema.parse({ ...section, draftIds: ['draft-1'] })).toMatchObject({ draftIds: ['draft-1'] })
+  }
 })
 
 it('checks ambientSource in the doctor proposal example and catalog', async () => {

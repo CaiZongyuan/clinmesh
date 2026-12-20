@@ -294,7 +294,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       presentIllness: '约 3–4 分钟', pastHistory: '既往体健。无手术史。',
     })
     const adopted = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
-      expectedRev: proposed.rev, scope: 'section', groupId,
+      expectedRev: proposed.rev, scope: 'section', groupId, draftIds: ['presentIllness', 'pastHistory'],
     })).data.changeset
     const note = adopted.groups.find(group => group.groupId === groupId)
     expect(note?.payload).toMatchObject({ presentIllness: '数分钟', pastHistory: '既往体健。无手术史。' })

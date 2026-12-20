@@ -352,8 +352,18 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       const pending = (await read())!
       const candidates = pending.groups.find(group => group.groupId === note.groupId)!.agentDrafts
       expect(candidates.filter(d => d.fieldPath === 'clinicalNote.followUp').map(d => d.value)).toEqual(['定期复诊。', '按约复诊。'])
+      const section = { ...subject, expectedRev: pending.rev, scope: 'section', groupId: note.groupId }
+      const missing = await runtime.app.request(path + 'adopt', mutation(doctor, { input: section }))
+      expect(missing.status).toBe(400)
+      // 即使修订号已刷新，旧画面中的编号也不能匹配后来提出的同字段建议。
+      const conflict = await runtime.app.request(path + 'adopt', mutation(doctor, {
+        input: { ...section, draftIds: note.agentDrafts.map(draft => draft.draftId) },
+      }))
+      expect(conflict.status).toBe(409)
+      expect(await conflict.text()).toContain('CHANGESET_REV_CONFLICT')
+      expect((await read())!.groups.find(group => group.groupId === note.groupId)!.agentDrafts).toEqual(candidates)
       const bulk = await runtime.app.request(path + 'adopt', mutation(doctor, {
-        input: { ...subject, expectedRev: pending.rev, scope: 'section', groupId: note.groupId },
+        input: { ...section, draftIds: [candidates.find(draft => draft.turnId === 'chat-rewrite')!.draftId] },
       }))
       expect(bulk.status, await bulk.clone().text()).toBe(200)
       const result = (await read())!.groups.find(group => group.groupId === note.groupId)!
