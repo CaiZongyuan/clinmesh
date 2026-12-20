@@ -50,21 +50,31 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 ClinMesh 是“一套代码、两轴装配”的单进程 TypeScript 模块化单体（7 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 23 个规范模块：3 `core` + 12 `domain` + 8 个可独立删除的 `optional` 插件）。装配由 `capabilityScope`（`full-hospital` / `specialist-lite`）× `worldMode`（`sandbox` / `live`）决定，`live × full-hospital` 拒绝启动，`live` 仅支持 `specialist-lite` 用于部署演练与院内接入联调，**不接真实患者**；系统提供 6 套预设（`full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03`、`previsit-only`）、11 个院内集成窄端口与 8 项部署策略。在 `sandbox × full-hospital` 下通过 `CLINMESH_DEMO_PROFILE` 或 `runtime-assembly.json` 的 `demoProfile` 选择演示配置：`m1-outpatient`（本地源码开发启动默认，关闭照护计划、随访工作项与运营台、随访护士岗、患者随访与结果页、长期入组与多包操作、病理会诊、住院岗位 7 项能力）与 `full-hospital`（详见[系统范围与拓扑](architecture/system.md)与[部署指南](guides/deployment.md#2-配置开发或部署环境)）。
 
 ```text
-Web 工作台 + 内置临床助手 ─┐
-apps/patient-h5 (/p/) ────┼── /api/his/v1 · /api/sim/v1 · /api/data/v1 · /api/assembly/v1 · /api/settings/v1/credentials/* · /api/patient-channel/* · /api/agents/* · /fhir/R5 ──┐
-clinmesh CLI ─────────────┘                                                                                                                                                     │
-                                                                                                                                                                                v
-                                                                                                 apps/server（Hono，单进程 + ModuleHost 23 模块 · 11 窄端口 · 8 部署策略）
-                                                                                                                                                                                │
-                                                                                                   薄 kernel：Identity / CommandExecutor / UnitOfWork /
-                                                                                                   FhirRepository / InTransactionHooks / Outbox / Table Ownership
-                                                                                                                                                                                │
-                                                                ┌──────────────────────┬──────────────────────────────┬───────────────────────┐
-                                                                v                      v                              v                       v
-                                                        FHIR Resource Store      HIS 领域表（一表一主）         持久 outbox        Data Catalog SQLite
-                                                  └─ Operational SQLite（sandbox 同库含 pi_* 会话；live 拆分 .sessions.sqlite）─┘  → 模拟器/异步联动  可选 DuckLake / BlobStore
+            ┌─────────────────────────────────────────────────────────────────────────────┐
+            │    Web 工作台 + 内置临床助手  │  apps/patient-h5 (/p/)  │  clinmesh CLI     │
+            └──────────────────────────────────────┬──────────────────────────────────────┘
+                                                   │
+               /api/{his,sim,data,assembly,settings,patient-channel,agents}/* · /fhir/R5
+                 (含 /api/settings/v1/credentials/*、/api/voice/*、/api/data/v1/* 等)
+                                                   v
+         ┌───────────────────────────────────────────────────────────────────────────────────┐
+         │                            apps/server（Hono 单进程）                             │
+         │  ModuleHost：23 模块（3 core / 12 domain / 8 optional）· 11 窄端口 · 8 部署策略   │
+         │               薄 kernel：Identity / CommandExecutor / UnitOfWork /                │
+         │          FhirRepository / InTransactionHooks / Outbox / Table Ownership           │
+         └─────────────────────────────────────────┬─────────────────────────────────────────┘
+             ┌──────────────────────────┬──────────┴──────────────┬───────────────────────┐
+             v                          v                         v                       v
+┌─────────────────────────────────────────────────────┐  ┌─────────────────┐  ┌───────────────────────┐
+│ ┌─────────────────────┐  ┌────────────────────────┐ │  │   持久 outbox   │  │  Data Catalog SQLite  │
+│ │ FHIR Resource Store │  │ HIS 领域表（一表一主） │ │  │        │        │  │     可选 DuckLake     │
+│ └─────────────────────┘  └────────────────────────┘ │  │        v        │  │      / BlobStore      │
+│   Operational SQLite（sandbox 同库含 pi_* 会话）    │  │ 模拟器/异步联动 │  │                       │
+│          live 拆分为独立 .sessions.sqlite           │  │                 │  │                       │
+└─────────────────────────────────────────────────────┘  └─────────────────┘  └───────────────────────┘
 
-        只读参考与素材边界：Reference SQLite（疾病/药品/检验） · Guideline SQLite（58 份指南） · 本地影像与病理素材目录
+只读参考与素材边界：
+  Reference SQLite（疾病/药品/检验）· Guideline SQLite（58 份指南）· 本地影像与病理素材目录
 ```
 
 理解这套架构的五个关键原则：
