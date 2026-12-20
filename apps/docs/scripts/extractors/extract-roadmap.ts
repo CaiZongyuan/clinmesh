@@ -325,15 +325,24 @@ function sanitizeText(input: string): string {
 }
 
 function stripInlineMarkdown(input: string): string {
-  return sanitizeText(
-    input
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/\s+/g, ' ')
-      .trim(),
+  const codeSpans: string[] = []
+  const withoutLinks = input.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+  let sentinel = '\u0000'
+  while (withoutLinks.includes(sentinel)) {
+    sentinel += '\u0000'
+  }
+  const masked = withoutLinks.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const index = codeSpans.push(code) - 1
+    return `${sentinel}${index}${sentinel}`
+  })
+  const stripped = masked
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+  const restored = stripped.replace(
+    new RegExp(`${sentinel}(\\d+)${sentinel}`, 'g'),
+    (_match, indexText: string) => codeSpans[Number.parseInt(indexText, 10)] ?? '',
   )
+  return sanitizeText(restored.replace(/\s+/g, ' ').trim())
 }
 
 function normalizePosixRelativePath(fromRepoFile: string, relTarget: string): string {
