@@ -40,7 +40,9 @@ it('失效模块自动刷新一次，刷新后再失败只能手动整页重载'
   vi.stubGlobal('fetch', fetch)
   vi.stubGlobal('location', { pathname: '/consultation', search: '?case=private', reload })
   const Workspace = lazyWorkspace(async () => {
-    throw new TypeError('Failed to fetch dynamically imported module: https://example.org/assets/main-Abcd1234.js?case=private')
+    throw Object.assign(new TypeError('Failed to fetch dynamically imported module: https://example.org/assets/main-Abcd1234.js?case=private'), {
+      [Symbol.for('clinmesh.missingChunk')]: true,
+    })
   })
   try {
     const view = render(<Workspace />)
@@ -72,7 +74,9 @@ it('会话存储不可用时保留手动重载，上报失败不影响操作', a
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
   vi.stubGlobal('sessionStorage', { getItem() { throw new Error('disabled') } })
   const Workspace = lazyWorkspace(async () => {
-    throw new TypeError('Failed to fetch dynamically imported module: /assets/example.js')
+    throw Object.assign(new TypeError('Failed to fetch dynamically imported module: /assets/example.js'), {
+      [Symbol.for('clinmesh.missingChunk')]: true,
+    })
   })
   try {
     render(<Workspace />)
@@ -81,6 +85,25 @@ it('会话存储不可用时保留手动重载，上报失败不影响操作', a
     fireEvent.click(retry)
     expect(reload).toHaveBeenCalledTimes(1)
   } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('没有文件失效证据时，浏览器导入异常仍在原页重试', async () => {
+  const reload = vi.fn()
+  vi.stubGlobal('location', { pathname: '/registration', reload })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response()))
+  const load = vi.fn(async () => ({ default: () => <p>挂号记录</p> }))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module: /assets/example.js'))
+  const Workspace = lazyWorkspace(load)
+  try {
+    render(<Workspace />)
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }))
+    expect(reload).not.toHaveBeenCalled()
+    expect(await screen.findByText('挂号记录')).toBeDefined()
+    expect(load).toHaveBeenCalledTimes(2)
+  } finally {
+    sessionStorage.clear()
     vi.unstubAllGlobals()
   }
 })

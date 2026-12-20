@@ -33,7 +33,7 @@ function frames(stack?: string | null) {
   return result
 }
 
-export function moduleFailure(error: unknown) {
+function moduleFailure(error: unknown) {
   if (!(error instanceof Error) || typeof error.message !== 'string') return null
   if (error instanceof TypeError && (
     error.message.startsWith(importFailure + ':')
