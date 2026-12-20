@@ -29,8 +29,11 @@ import {
   listArtifactVersionsResponseSchema,
   listArtifactsResponseSchema,
 } from '@clinmesh/contracts/artifacts'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import {
   PRACTITIONER_ROLE_HEADER,
   billingQueueSchema,
@@ -43,9 +46,11 @@ import {
   pharmacyQueueSchema,
   scenarioStateSchema,
   sessionContextSchema,
+  workspaceClockSchema,
 } from '@clinmesh/contracts/his'
 import { openArtifactStatusResponseSchema } from '@clinmesh/contracts/open-artifact'
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { voiceConfigResponseSchema } from '@clinmesh/contracts/voice'
 import { afterEach, describe, expect, it } from 'vitest'
 import { FORBIDDEN_OUTPUT_PATTERNS } from '../../../public-manifest.ts'
@@ -111,7 +116,23 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
       personalItemsResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/clinical-changesets/my-items')),
       agentActionListResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/agent-actions/proposals?subjectKind=outpatient&subjectId=case-landing-001&status=pending&limit=100&offset=0')),
       diseasePackRuntimeBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/outpatient/cases/case-landing-001/disease-packs')),
+      workspaceClockSchema.parse(await fetchJson(runtime, '/api/his/v1/workspace/clock')),
+      clinicalPromptBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/clinical-prompts?timing=encounter-open&includeDismissed=true')),
+      clinicalPromptBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/clinical-prompts?timing=report-arrived')),
+      previsitSummarySchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/previsit')),
+      externalDocumentsSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/external-documents')),
+      encounterReviewResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/encounter-review')),
     ]
+
+    const openPrompts = clinicalPromptBundleSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/clinical-prompts?timing=encounter-open&includeDismissed=true'),
+    )
+    expect(openPrompts.adviceRun?.status).toBe('completed')
+    expect(openPrompts.adviceHistory?.[0]?.general?.judgment).toContain('胸闷')
+    expect(openPrompts.adviceHistory?.[0]?.general?.questions.length).toBeGreaterThanOrEqual(1)
+    expect(openPrompts.adviceHistory?.[0]?.general?.missing.length).toBeGreaterThanOrEqual(1)
+    expect(openPrompts.adviceHistory?.[0]?.packId).toBeUndefined()
+    expect(openPrompts.adviceHistory?.[0]?.candidates).toBeUndefined()
 
     const serialized = JSON.stringify(payloads)
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {

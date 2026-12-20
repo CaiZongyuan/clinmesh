@@ -25,6 +25,7 @@ import {
   type ArtifactSummary,
   type ArtifactVersionDetail,
 } from '@clinmesh/contracts/artifacts'
+import type { ClinicalPromptBundle } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import {
   CHANGESET_GROUP_STEP_NO,
@@ -858,6 +859,63 @@ function createClinicalScores(detail: DoctorCaseDetail): ClinicalScoreBundle {
         summaryEn: 'Awaiting recent LDL-C measurement.',
         missingInputs: ['ldlCholesterol'],
         sourceReferences: [],
+      },
+    ],
+  }
+}
+
+function createClinicalPromptBundle(
+  detail: DoctorCaseDetail,
+  timing: string | null,
+): ClinicalPromptBundle {
+  const base: ClinicalPromptBundle = {
+    blockedAuditCount: 0,
+    cards: [],
+    evaluatedAt: BASE_TIMESTAMP,
+    historicalReplay: null,
+    llmInvocationCount: 0,
+    sideBySideGroups: [],
+    subjectId: detail.caseId,
+    subjectKind: 'outpatient',
+  }
+  if (timing !== 'encounter-open') {
+    return base
+  }
+  return {
+    ...base,
+    adviceRun: {
+      trigger: 'encounter-start',
+      factVersion: 1,
+      startedAt: BASE_TIMESTAMP,
+      status: 'completed',
+      revision: 1,
+    },
+    adviceHistory: [
+      {
+        revision: 1,
+        recordedAt: BASE_TIMESTAMP,
+        patientId: detail.patient.id,
+        encounterId: detail.encounter.id,
+        factVersion: 1,
+        general: {
+          judgment: '阵发性胸闷伴胸骨后压榨感 2 小时，活动后加重、休息可缓解；既往高血压 6 年，已登记青霉素过敏，当前血流动力学暂稳。',
+          questions: [
+            '胸闷发作是否伴冷汗、呼吸困难或向左上肢/下颌放射？',
+            '近期是否规律服用氨氯地平，有无消化道出血或溃疡史？',
+            '既往有无类似发作及近期心电图或心肌标志物结果？',
+          ],
+          missing: [
+            '最新 12 导联心电图判读结果',
+            '连续肌钙蛋白复查与血常规（血红蛋白、血小板）结果',
+          ],
+        },
+        guidance: {
+          title: '通用问诊核查摘要',
+          explanation: '基于当前可见主诉、体征与过敏记录整理的通用信息核查，供问诊时对照。',
+          clause: '通用问诊核查',
+          limitation: '仅整理通用层信息，不提供诊断结论与处置指令；具体评估、检查与用药须由医生结合完整证据核对签批。',
+        },
+        evidence: [],
       },
     ],
   }
@@ -3309,6 +3367,13 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       const counts = countChangesetDraftTotals(state.changesets.get(changesetKey('outpatient', state.doctorCase.caseId)))
       return jsonResponse(createEncounterCompletion(state.doctorCase, counts.unadopted, counts.adoptedGroups))
     }
+    if (pathname === '/api/his/v1/workspace/clock' && method === 'GET') {
+      return jsonResponse({
+        mode: 'virtual',
+        now: BASE_TIMESTAMP,
+        revision: 1,
+      })
+    }
     if (/^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.test(pathname) && method === 'GET') {
       const match = /^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.exec(pathname)
       return jsonResponse({
@@ -3316,6 +3381,31 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
         packs: [],
         subjectId: decodeURIComponent(match?.[1] ?? state.doctorCase.caseId),
         subjectKind: 'outpatient',
+      })
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/clinical-prompts$/.test(pathname) && method === 'GET') {
+      return jsonResponse(createClinicalPromptBundle(
+        state.doctorCase,
+        parsedUrl.searchParams.get('timing'),
+      ))
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/previsit$/.test(pathname) && method === 'GET') {
+      return jsonResponse({ sessions: [] })
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/external-documents$/.test(pathname) && method === 'GET') {
+      return jsonResponse({ documents: [] })
+    }
+    if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/encounter-review$/.test(pathname) && method === 'GET') {
+      return jsonResponse({
+        caseId: state.doctorCase.caseId,
+        encounterId: state.doctorCase.encounter.id,
+        patientName: state.doctorCase.patient.name,
+        paused: false,
+        activeTriggerStatus: 'idle',
+        timeline: [],
+        recordChanges: [],
+        agentWorkLog: [],
+        adviceHistory: [],
       })
     }
     if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/clinical-scores$/.test(pathname) && method === 'GET') {
