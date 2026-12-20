@@ -1,3 +1,4 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import {
   inpatientDrgAgentAnalysisSchema,
   inpatientDrgAgentConfirmInputSchema,
@@ -691,7 +692,7 @@ export class InpatientDrgAgent {
       const generated = await options.provider.completeJson({
         model,
         schemaName: 'inpatient_drg_recommendation',
-        jsonSchema: z.toJSONSchema(generationSchema),
+        jsonSchema: strictOutputSchema(generationSchema),
         systemPrompt: costPrompt + (
           input.estimate
             ? '你是冠脉造影/PCI耗材预计助手。只按 estimate 中当前正式计划、诊断、报告及明确的有限合成院内方案，只选择 remaining 列出的当前清单候选并提出有依据的数量和理由，未选中的等效候选只供说明，不另加到 items。逐项引用 evidence.id；remaining 是本方案核验的数量范围，不得从价格、目录规格、病组目标或隐藏信息推断患者事实。不得将造影与PCI方案混用，不能增加未经核对器械。返回 items 和 costExplanation；身份、单位与金额由业务规则解析，生成不创建预留或收费。'
@@ -734,7 +735,7 @@ export class InpatientDrgAgent {
       const verified = await options.provider.completeJson({
         model,
         schemaName: 'inpatient_drg_verification',
-        jsonSchema: z.toJSONSchema(verificationSchema),
+        jsonSchema: strictOutputSchema(verificationSchema),
         systemPrompt: `${postoperative ? `${verificationPrompt} 同时核验 observations 的每个原问题 key、差异解释和引用是否由 review 的正式事实支持；不能把关闭提示或模型自述当作业务已解决。` : verificationPrompt} 独立核验 costExplanation 仅引用 costs 的确定性金额、分组和缺项，projectionComplete=false时没有将缺价格当零或引用部分预计总额；只允许说明 equivalentSuggestions 中预筛的同组等效替换，不按费用减少用量或更换规格和术式，返回 costExplanationSupported；未提供费用说明时返回 null。`,
         userPayload: { ...input, proposed: items, costExplanation, ...(postoperative ? { observations } : {}) },
         usageContext: {
@@ -798,6 +799,7 @@ export class InpatientDrgAgent {
           'INPATIENT_DRG_FOLLOWUP_INACTIVE',
           'INPATIENT_ESTIMATE_FORBIDDEN',
           'INPATIENT_SCOPE_FORBIDDEN',
+          'ROLE_NOT_ALLOWED',
           'INPATIENT_RECORD_ARCHIVED',
           'INPATIENT_ROLE_FORBIDDEN',
         ].includes(error.code)

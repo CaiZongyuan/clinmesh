@@ -6,13 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
 import {
   createLanDevelopmentPlan,
-  ensureDataSourcesReady,
   findPrivateIpv4Addresses,
   renderHeading,
-  renderStatusLine,
   resolveLanAddresses,
   supportsAnsiColor,
-  type DataSourceReadinessDependencies,
 } from './dev-lan.ts'
 
 function isProcessRunning(pid: number): boolean {
@@ -155,118 +152,10 @@ describe('supportsAnsiColor', () => {
   })
 })
 
-describe('renderStatusLine', () => {
-  it('prefixes ok and warn messages with markers', () => {
-    expect(renderStatusLine('ok', '参考目录数据库已就绪', false)).toBe('✓ 参考目录数据库已就绪')
-    expect(renderStatusLine('warn', '缺少参考目录', false)).toBe('⚠ 缺少参考目录')
-  })
-
-  it('colors the marker only when color output is enabled', () => {
-    expect(renderStatusLine('ok', '就绪', true)).toBe(`\x1b[32m✓\x1b[0m 就绪`)
-    expect(renderStatusLine('warn', '警告', true)).toBe(`\x1b[33m⚠\x1b[0m 警告`)
-    expect(renderStatusLine('ok', '就绪', false)).not.toContain('\x1b')
-  })
-})
-
 describe('renderHeading', () => {
   it('boldens headings only when color output is enabled', () => {
     expect(renderHeading('数据源', true)).toBe('\x1b[1m数据源\x1b[0m')
     expect(renderHeading('数据源', false)).toBe('数据源')
-  })
-})
-
-describe('ensureDataSourcesReady', () => {
-  function createDependencies(
-    overrides: Partial<DataSourceReadinessDependencies> = {},
-  ): DataSourceReadinessDependencies {
-    return {
-      environment: {},
-      referenceDatabaseReady: () => false,
-      runReferenceSync: async () => {
-        throw new Error('reference sync should not run in this test')
-      },
-      runDrgReferenceSync: async () => {},
-      runGuidelinePrepare: async () => {},
-      write: () => {},
-      ...overrides,
-    }
-  }
-
-  it('reports the reference database as ready when the configured release is available', async () => {
-    const runReferenceSync = vi.fn()
-    const write = vi.fn()
-    await ensureDataSourcesReady(createDependencies({
-      environment: { CLINMESH_REFERENCE_DATABASE_PATH: '.data/clinmesh-reference.sqlite' },
-      referenceDatabaseReady: () => true,
-      runReferenceSync,
-      write,
-    }))
-
-    expect(runReferenceSync).not.toHaveBeenCalled()
-    expect(write).toHaveBeenCalledWith(expect.stringContaining('参考目录数据库已就绪'))
-  })
-
-  it('prepares DRG data even when the clinical reference release is already available', async () => {
-    const runDrgReferenceSync = vi.fn().mockResolvedValue(undefined)
-    const write = vi.fn()
-    await ensureDataSourcesReady(createDependencies({
-      environment: { CLINMESH_REFERENCE_DATABASE_PATH: '.data/clinmesh-reference.sqlite' },
-      referenceDatabaseReady: () => true,
-      runDrgReferenceSync,
-      write,
-    }))
-
-    expect(runDrgReferenceSync).toHaveBeenCalledTimes(1)
-    expect(write).toHaveBeenCalledWith(expect.stringContaining('DRG 参考资料已就绪'))
-  })
-
-  it.each([false, true])('prepares guidelines independently of existing Reference data: %s', async referenceReady => {
-    const runGuidelinePrepare = vi.fn().mockResolvedValue(undefined)
-    const write = vi.fn()
-    await ensureDataSourcesReady(createDependencies({
-      environment: referenceReady ? { CLINMESH_REFERENCE_DATABASE_PATH: '.data/reference.sqlite' } : {},
-      referenceDatabaseReady: () => referenceReady,
-      runGuidelinePrepare,
-      write,
-    }))
-
-    expect(runGuidelinePrepare).toHaveBeenCalledTimes(1)
-    expect(write).toHaveBeenCalledWith(expect.stringContaining('指南资料已就绪'))
-  })
-
-  it('stops on guideline preparation failure without reporting readiness', async () => {
-    const write = vi.fn()
-    await expect(ensureDataSourcesReady(createDependencies({
-      runGuidelinePrepare: async () => { throw new Error('Guideline archive checksum mismatch') },
-      write,
-    }))).rejects.toThrow('Guideline archive checksum mismatch')
-
-    expect(write).not.toHaveBeenCalledWith(expect.stringContaining('指南资料已就绪'))
-  })
-
-  it('runs reference sync automatically when the database file is missing', async () => {
-    const runReferenceSync = vi.fn()
-    const runDrgReferenceSync = vi.fn()
-    const write = vi.fn()
-    await expect(ensureDataSourcesReady(createDependencies({
-      environment: { CLINMESH_REFERENCE_DATABASE_PATH: '.data/clinmesh-reference.sqlite' },
-      runReferenceSync,
-      runDrgReferenceSync,
-      write,
-    }))).resolves.toBeUndefined()
-
-    expect(runReferenceSync).toHaveBeenCalledTimes(1)
-    expect(runDrgReferenceSync).not.toHaveBeenCalled()
-    expect(write).toHaveBeenCalledWith(expect.stringContaining('参考目录数据库同步完成'))
-  })
-
-  it('warns without blocking when no reference database is configured', async () => {
-    const write = vi.fn()
-    const runDrgReferenceSync = vi.fn()
-    await expect(ensureDataSourcesReady(createDependencies({ write, runDrgReferenceSync }))).resolves.toBeUndefined()
-
-    expect(write).toHaveBeenCalledWith(expect.stringContaining('未配置 CLINMESH_REFERENCE_DATABASE_PATH'))
-    expect(runDrgReferenceSync).not.toHaveBeenCalled()
   })
 })
 
@@ -287,7 +176,6 @@ const { spawn } = require('node:child_process')
 const { writeFileSync } = require('node:fs')
 
 const role = process.argv.includes('dev:prepared') ? 'dev:server' : process.argv[2]
-if (role === 'reference:sync' || process.argv.includes('drg:prepare') || process.argv.includes('guidelines:prepare')) process.exit(0)
 const pidPathPrefix = process.env.CLINMESH_TEST_GRANDCHILD_PID_PREFIX
 if (pidPathPrefix === undefined) process.exit(2)
 

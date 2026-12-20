@@ -425,7 +425,7 @@ export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN
   const shownTemp = shown.filter(item => item.more)
   const groups = [...new Set(shownPrimary.map(item => items.length > 3 ? item.group ?? '' : ''))]
   const content = (item: WorkspaceTabItem, withClose = false) => <>
-    {item.status === 'completed' ? <CheckIcon aria-hidden="true" /> : item.status === 'current' ? <CircleDotIcon aria-hidden="true" /> : item.status ? <CircleIcon aria-hidden="true" /> : null}
+    {id === 'doctor-case-section' ? null : item.status === 'completed' ? <CheckIcon aria-hidden="true" /> : item.status === 'current' ? <CircleDotIcon aria-hidden="true" /> : item.status ? <CircleIcon aria-hidden="true" /> : null}
     <span>{item.label}</span>{item.count ? <Badge aria-hidden="true" variant="outline" className="border-transparent bg-warning/10 font-semibold text-warning">{item.count}</Badge> : null}
     {item.assistant ? <Badge aria-hidden="true" variant="outline" className="border-info/40 text-info">{locale === 'zh-CN' ? '助手' : 'Assistant'} {item.assistant}</Badge> : null}
     {withClose && item.more && item.value === value && fallbackPrimary !== undefined ? <span role="button" tabIndex={-1} aria-label={zh ? `关闭${item.label}页签` : `Close ${item.label} tab`}

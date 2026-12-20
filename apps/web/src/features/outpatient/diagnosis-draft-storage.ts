@@ -26,8 +26,8 @@ const composerStateSchema = z.object({ adding: composerSchema.nullable(), editor
   .refine(value => Object.keys(value.editors).length <= 8)
 type ComposerDraft = z.infer<typeof composerSchema>
 export function diagnosisEditorsChanged(entries: DiagnosisDraftLine[], editors: Record<string, ComposerDraft>) {
-  const clinicalValue = (entry: Pick<DiagnosisDraftLine, 'catalogItemId' | 'note' | 'referenceConcept' | 'role'>) =>
-    JSON.stringify([entry.catalogItemId, entry.role, entry.note.trim(), entry.referenceConcept ?? null])
+  const clinicalValue = (entry: Pick<DiagnosisDraftLine, 'catalogItemId' | 'note' | 'referenceConcept' | 'role' | 'verificationStatus'>) =>
+    JSON.stringify([entry.catalogItemId, entry.role, entry.verificationStatus ?? 'provisional', entry.note.trim(), entry.referenceConcept ?? null])
   return Object.entries(editors).some(([key, editor]) => {
     const entry = entries.find(entry => entry.key === key)
     return entry !== undefined && clinicalValue(entry) !== clinicalValue(editor)
@@ -44,8 +44,12 @@ export function hasPendingDiagnosisEdits(scope: string, fallbackEntries: Diagnos
   } catch { return true }
 }
 
-export function useDiagnosisComposerDraft(scope: string, editingId?: string) {
-  const stored = useStoredInvestigationValue(`${investigationDraftPrefix}diagnosis-composer:v2:${scope}`, composerStateSchema, { adding: null, editors: {} })
+export function useDiagnosisComposerDraft(scope: string | undefined, editingId?: string) {
+  const stored = useStoredInvestigationValue(
+    scope === undefined ? undefined : `${investigationDraftPrefix}diagnosis-composer:v2:${scope}`,
+    composerStateSchema,
+    { adding: null, editors: {} },
+  )
   return { failed: stored.failed, editors: stored.value.editors, value: editingId === undefined ? stored.value.adding : stored.value.editors[editingId] ?? null,
     save: (update: (previous: ComposerDraft | null) => ComposerDraft | null) => stored.save(previous => {
       if (editingId === undefined) return { ...previous, adding: update(previous.adding) }
@@ -66,6 +70,8 @@ export function useDiagnosisComposerDraft(scope: string, editingId?: string) {
     clear: () => stored.save(() => ({ adding: null, editors: {} })),
   }
 }
+
+export { draftSchema as legacyDiagnosisDraftSchema, composerStateSchema as legacyDiagnosisComposerSchema }
 
 export function clearDiagnosisPrivateDraftForHydration(scope: string) {
   ensureInvestigationDraftsCleared()

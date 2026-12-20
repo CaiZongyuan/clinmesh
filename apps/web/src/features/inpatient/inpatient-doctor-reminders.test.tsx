@@ -22,13 +22,13 @@ describe('aggregateDoctorReminders', () => {
     })
     expect(reminders.map(item => item.key)).toEqual(['surgery-s1', 'surgery-s2'])
     expect(reminders.every(item => item.tone === 'warn')).toBe(true)
-    expect(reminders[0]!.text).toContain("等病区护士完成术前核对")
+    expect(reminders[0]!.text).not.toContain("等病区护士完成术前核对")
     expect(reminders[0]!.text).toContain("等住院医生确认手术知情同意书已签")
     expect(reminders[1]!.text).not.toContain("等病区护士完成术前核对")
     expect(reminders[1]!.text).toContain("等住院医生确认手术知情同意书已签")
   })
 
-  it('只统计待校对医嘱与待执行、待给药执行，其他状态不进提醒', () => {
+  it('医生视图不提示其他岗位的校对、发药与执行待办', () => {
     const reminders = aggregateDoctorReminders({
       outstandingFen: 0, locale: 'zh-CN',
       orders: [
@@ -38,9 +38,9 @@ describe('aggregateDoctorReminders', () => {
         { id: 'e1', status: 'pending' }, { id: 'e2', status: 'dispensed' }, { id: 'e3', status: 'completed' }, { id: 'e4', status: 'cancelled' },
       ],
     })
-    expect(reminders.map(item => item.key)).toEqual(['orders-signed', 'executions-open'])
-    expect(reminders[0]!.text).toContain('2')
-    expect(reminders[1]!.text).toContain('2')
+    expect(reminders).toEqual([])
+    expect(aggregateDoctorReminders({ outstandingFen: null, locale: 'zh-CN' })).toEqual([])
+    expect(aggregateDoctorReminders({ outstandingFen: undefined, locale: 'zh-CN' })).toEqual([])
   })
 
   it('英文语境输出英文文案', () => {

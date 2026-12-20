@@ -144,7 +144,7 @@ function mount({ consent = true, stale = true, pci = false, changed = false, cli
         { id: 'practitioner-surgeon-chief', name: '林海', title: '主任医师' },
       ],
     })
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservationSets: [], reservations: [{ id: 'reservation-1', admissionId: admission.id, requestId: plan.id, materialId: material.id, materialDisplay: material.display, quantity: 1, catalogVersion: 1, consumedQuantity: 0, priceFen: 2000, status: 'reserved', reason: '按造影方案', createdAt: time }] })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservationSets: [], reservations: [{ id: 'reservation-1', admissionId: admission.id, requestId: plan.id, materialId: material.id, materialDisplay: material.display, quantity: 1, catalogVersion: 1, consumedQuantity: 0, priceFen: 2000, status: 'reserved', reason: '按造影方案', createdAt: time }] })
     if (path.endsWith('/pci-selection')) return Response.json({ admissionId: admission.id, confirmation: null, history: [], evidencePackage: { id: 'synthetic-evidence', version: '1', synthetic: true, limitation: '仅合成验证' }, candidates: [], drafts: [{ requestId: plan.id, version: 1, reportId: 'report-1', reportVersion: 1, edited: changed, confirmedSelectionVersion: changed ? null : 1, parameters: { requestId: plan.id, treatmentPlan: '支架置入', targetSite: 'LAD', measurements: [], plannedQuantities: [], approvedMaterialIds: [] } }] })
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [estimate], unprepared: [] })
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成次级资料未准备' } }, { status: 503 })
@@ -174,6 +174,7 @@ it('一术一议知情同意书弹窗展示术式专有风险，支持本人或�
   expect(article.textContent).toContain('住院医生（主治医师）')
   const signerField = within(dialog).getByLabelText('签署人姓名')
   expect(signerField).toHaveProperty('value', admission.patientName)
+  expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).getAttribute('data-agent-confirm')).toBe('确认手术知情同意书已签')
   expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).hasAttribute('disabled')).toBe(false)
   await user.clear(signerField)
   expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).hasAttribute('disabled')).toBe(true)
@@ -185,6 +186,7 @@ it('一术一议知情同意书弹窗展示术式专有风险，支持本人或�
   await user.click(within(dialog).getByRole('button', { name: '配偶' }))
   expect(within(dialog).getByLabelText('与患者关系')).toHaveProperty('value', '配偶')
   await user.type(within(dialog).getByLabelText('个体化特别风险说明'), '合并肾功能减退，需水化预防肾损伤')
+  expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).getAttribute('data-agent-confirm')).toBe('确认手术知情同意书已签')
   expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).hasAttribute('disabled')).toBe(false)
 })
 
@@ -203,6 +205,7 @@ it('知情同意书弹窗在住院诊断读取失败时阻断提交并提示重�
   await user.click(within(dialog).getByRole('button', { name: '重试诊断信息' }))
   const article = await within(dialog).findByRole('article', { name: '冠状动脉造影术知情同意书' })
   expect(article.textContent).toContain('I20.000 不稳定型心绞痛')
+  expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).getAttribute('data-agent-confirm')).toBe('确认手术知情同意书已签')
   expect(within(dialog).getByRole('button', { name: '确认手术知情同意书已签' }).hasAttribute('disabled')).toBe(false)
   first.unmount()
 
@@ -228,7 +231,9 @@ it('按计划术式开始默认折叠备注并可直接提交，改换实际术�
   await user.click(await screen.findByRole('button', { name: '开始手术' }))
   const dialog = await screen.findByRole('dialog', { name: '开始手术' })
   expect(within(dialog).queryByRole('textbox', { name: '开始说明' })).toBeNull()
-  expect(within(dialog).getByRole('button', { name: '开始手术' }).hasAttribute('disabled')).toBe(false)
+  const startSubmit = within(dialog).getByRole('button', { name: '开始手术' })
+  expect(startSubmit.getAttribute('data-agent-confirm')).toBe('开始手术')
+  expect(startSubmit.hasAttribute('disabled')).toBe(false)
   await user.click(within(dialog).getByRole('button', { name: '添加备注' }))
   await user.click(within(dialog).getByRole('button', { name: '术前准备已完成，按计划开始手术' }))
   const input = within(dialog).getByRole('textbox', { name: '开始说明' })
@@ -315,7 +320,7 @@ it('目录无可用手术地点或无可选医师时不伪造兜底选项并阻�
       locations: emptyLocations ? [] : [{ id: 'location-catheterization-lab', name: '导管室', nameEn: 'Catheterization Lab' }],
       practitioners: [],
     })
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservationSets: [], reservations: [] })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservationSets: [], reservations: [] })
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [], unprepared: [] })
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成次级资料未准备' } }, { status: 503 })
   }))

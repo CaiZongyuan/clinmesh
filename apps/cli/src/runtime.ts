@@ -8,7 +8,9 @@ import {
   transportError,
 } from './http-executor.ts'
 import { createProfileStore, type ProfileStore } from './profile-store.ts'
+import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-operations'
 import { agentCapabilityContextSchema } from '@clinmesh/contracts/agent'
+import { sessionContextResponseSchema } from '@clinmesh/contracts/his'
 
 interface RuntimeOptions {
   env?: Record<string, string | undefined>
@@ -92,38 +94,128 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
     return { serverUrl, token }
   }
 
+  const defaultProfile = !agentContext && env.CLINMESH_PROFILE !== undefined && env.CLINMESH_PROFILE.trim().length > 0
+    ? env.CLINMESH_PROFILE.trim()
+    : undefined
+  const humanPractitionerRoleByProfile = new Map<string, string>()
+
+  const readHumanContext = async (profileName: string, operationId: string) => {
+    const profile = await profiles.load(profileName)
+    if (profile === undefined) {
+      throw runtimeError(
+        operationId,
+        'profile_not_found',
+        'config',
+        `Human profile not found: ${profileName}`,
+      )
+    }
+    let response: Response
+    try {
+      response = await fetch(new URL('/api/auth/context', profile.serverUrl), {
+        headers: {
+          accept: 'application/json',
+          cookie: profile.cookie,
+        },
+        method: 'GET',
+      })
+    } catch (cause) {
+      throw transportError(operationId, false, undefined, cause)
+    }
+    const session = await parseHttpResponse(
+      response,
+      sessionContextResponseSchema,
+      operationId,
+      false,
+    )
+    if (session.actor.practitionerRoleId !== undefined && session.actor.practitionerRoleId.length > 0) {
+      humanPractitionerRoleByProfile.set(profileName, session.actor.practitionerRoleId)
+    }
+    return session
+  }
+
   return {
     authMode: agentContext ? 'agent' : 'human',
+    ...(defaultProfile === undefined ? {} : { defaultProfile }),
     fetch,
     profiles,
-    async readContext() {
-      if (!agentContext) {
-        throw runtimeError(
-          'agent.context.read',
-          'agent_context_inactive',
-          'config',
-          'Agent context is not active',
+    async readActiveOperations(readOptions) {
+      const operationId = 'operations.list'
+      if (agentContext) {
+        const { serverUrl, token } = agentCredential(operationId)
+        let response: Response
+        try {
+          response = await fetch(new URL('/api/his/v1/operations', serverUrl), {
+            headers: {
+              accept: 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            method: 'GET',
+          })
+        } catch (cause) {
+          throw transportError(operationId, false, undefined, cause)
+        }
+        return parseHttpResponse(
+          response,
+          activeHisOperationsResponseSchema,
+          operationId,
+          false,
         )
       }
-      const { serverUrl, token } = agentCredential('agent.context.read')
+      const profileName = readOptions?.profile ?? env.CLINMESH_PROFILE ?? 'default'
+      const profile = await profiles.load(profileName)
+      if (profile === undefined) {
+        throw runtimeError(
+          operationId,
+          'profile_not_found',
+          'config',
+          `Human profile not found: ${profileName}`,
+        )
+      }
       let response: Response
       try {
-        response = await fetch(new URL('/api/agent/v1/context', serverUrl), {
+        response = await fetch(new URL('/api/his/v1/operations', profile.serverUrl), {
           headers: {
             accept: 'application/json',
-            authorization: `Bearer ${token}`,
+            cookie: profile.cookie,
           },
           method: 'GET',
         })
       } catch (cause) {
-        throw transportError('agent.context.read', false, undefined, cause)
+        throw transportError(operationId, false, undefined, cause)
       }
       return parseHttpResponse(
         response,
-        agentCapabilityContextSchema,
-        'agent.context.read',
+        activeHisOperationsResponseSchema,
+        operationId,
         false,
       )
+    },
+    async readContext(readOptions) {
+      const operationId = readOptions?.operationId
+        ?? (agentContext ? 'agent.context.read' : 'auth.context.read')
+      if (agentContext) {
+        const { serverUrl, token } = agentCredential(operationId)
+        let response: Response
+        try {
+          response = await fetch(new URL('/api/agent/v1/context', serverUrl), {
+            headers: {
+              accept: 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            method: 'GET',
+          })
+        } catch (cause) {
+          throw transportError(operationId, false, undefined, cause)
+        }
+        return parseHttpResponse(
+          response,
+          agentCapabilityContextSchema,
+          operationId,
+          false,
+        )
+      }
+      const profileName = readOptions?.profile ?? env.CLINMESH_PROFILE ?? 'default'
+      return readHumanContext(profileName, operationId)
     },
     async execute(operationId, input, execution) {
       if (agentContext) {
@@ -153,9 +245,18 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
           `Human profile not found: ${profileName}`,
         )
       }
+      let practitionerRoleId = humanPractitionerRoleByProfile.get(profileName)
+      if (practitionerRoleId === undefined) {
+        const session = await readHumanContext(profileName, 'auth.context.read')
+        practitionerRoleId = session.actor.practitionerRoleId
+      }
       return createHttpExecutor({
         baseUrl: profile.serverUrl,
-        credential: { cookie: profile.cookie, kind: 'human' },
+        credential: {
+          cookie: profile.cookie,
+          kind: 'human',
+          ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+        },
         fetch,
       })(operationId, input, execution)
     },

@@ -6,6 +6,12 @@ import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import {
+  isHisOperationCallableFromCodeExecution,
+} from '@clinmesh/contracts/agent-capabilities'
+import {
+  agentExecutionPolicyResponseSchema,
+} from '@clinmesh/contracts/agent-sessions'
+import {
   getHisOperation,
   hisOperationCatalog,
   type HisOperationDefinition,
@@ -17,28 +23,16 @@ import {
   type ToolRegistration,
 } from '@earendil-works/pi-durable'
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search'
-import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode'
-import { CodemodeSandbox } from '@earendil-works/pi-codemode'
 import type { OutpatientBenchmarkFixture } from './clinical-fixture.ts'
 import type { ArmMeta, BackendArmId, SkillReceipt } from './types.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..')
-const SHARED_SKILL_MD = readFileSync(join(REPO_ROOT, 'skills', 'clinmesh-shared', 'SKILL.md'), 'utf8')
-const DOCTOR_SKILL_MD = readFileSync(join(REPO_ROOT, 'skills', 'clinmesh-doctor', 'SKILL.md'), 'utf8')
+const SHARED_SKILL_MD = readFileSync(join(REPO_ROOT, 'apps', 'cli', 'skills', 'clinmesh-shared', 'SKILL.md'), 'utf8')
+const DOCTOR_SKILL_MD = readFileSync(join(REPO_ROOT, 'apps', 'cli', 'skills', 'clinmesh-doctor', 'SKILL.md'), 'utf8')
 
 const OUTPATIENT_DOCTOR_OPS: readonly HisOperationDefinition[] = hisOperationCatalog.filter(op =>
   op.roles.includes('outpatient-doctor'),
 )
-
-const HIGH_RISK_WRITE_IDS = new Set([
-  'encounter.clinical-document.sign',
-  'encounter.diagnosis.confirm',
-  'encounter.prescription.issue',
-  'encounter.medication-conclusion.confirm-none',
-  'encounter.complete',
-  'clinical-document.revise',
-  'prescription.withdraw',
-])
 
 const DOMAIN_PLAYBOOKS: Record<string, string> = {
   'outpatient-briefing': [
@@ -348,11 +342,23 @@ function searchCatalog(query: string, filters?: { mode?: string; risk?: string; 
   })
 }
 
+export interface BuildBackendArmOptions {
+  /**
+   * Controls how `B6-hybrid-codemode` interacts with the workspace's `codeExecutionEnabled` toggle:
+   * - `'auto-enable'` (default): enables code execution via administrator API on the isolated fixture if OFF.
+   * - `'respect-workspace'`: respects the workspace toggle without mutating it; if OFF, skips dynamic codemode
+   *   loading and returns a graceful `codeExecutionActive: false` fallback arm.
+   */
+  readonly codemodeWorkspacePolicy?: 'auto-enable' | 'respect-workspace'
+}
+
 export interface BuiltBackendArm {
   readonly meta: ArmMeta
   readonly extensions: readonly Extension[]
   readonly instructions: string
   readonly skillReceipt?: SkillReceipt
+  readonly codeExecutionActive?: boolean
+  readonly disabledReason?: string
   readonly cleanup: () => Promise<void>
 }
 
@@ -413,7 +419,7 @@ export const BACKEND_ARM_CATALOG: readonly Omit<ArmMeta, 'initialSchemaTokensEst
     label: 'B6: Hybrid 架构 (pi-durable QuickJS Codemode)',
     shortLabel: 'B6 QuickJS Codemode',
     category: 'hybrid',
-    summary: '收敛方案增强版：pi-durable 原生 QuickJS CodemodeSandbox 并行编排只读/草稿工具 + 高危写入 callers:["model"] 物理隔离红线。',
+    summary: '可选只读代码执行增强臂：工作区开启后以 pi-durable QuickJS CodemodeSandbox 并行编排只读查询（mode: query），草稿、预检与高危写入均物理隔离为 callers:["model"] 模型直调。',
     supportsProgressiveDisclosure: true,
     supportsCodeExecution: true,
   },
@@ -485,8 +491,8 @@ async function startStatelessMcp2026Server(fixture: OutpatientBenchmarkFixture):
 
       if (name === 'clinmesh_search_operations') {
         const matches = searchCatalog(String(args.query ?? ''), {
-          mode: typeof args.mode === 'string' ? args.mode : undefined,
-          risk: typeof args.risk === 'string' ? args.risk : undefined,
+          ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+          ...(typeof args.risk === 'string' ? { risk: args.risk } : {}),
           limit: typeof args.limit === 'number' ? args.limit : 8,
         })
         return reply({ matches, totalCatalogOps: OUTPATIENT_DOCTOR_OPS.length })
@@ -565,6 +571,7 @@ async function startStatelessMcp2026Server(fixture: OutpatientBenchmarkFixture):
 export async function buildBackendArm(
   armId: BackendArmId,
   fixture: OutpatientBenchmarkFixture,
+  options: BuildBackendArmOptions = {},
 ): Promise<BuiltBackendArm> {
   // ─── B1: Flat 73-Op MCP Baseline ──────────────────────────────────────────
   if (armId === 'B1-flat-mcp') {
@@ -1056,9 +1063,8 @@ export async function buildBackendArm(
     for (const op of OUTPATIENT_DOCTOR_OPS) {
       const domain = classifyDomain(op)
       const schema = sanitizeJsonSchema(op.input)
-      const isHighRisk = HIGH_RISK_WRITE_IDS.has(op.id)
       const callers: readonly ('model' | 'tools')[] | undefined = mode === 'codemode'
-        ? (isHighRisk ? ['model'] : ['tools'])
+        ? (isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model'])
         : undefined
       const tool = defineTool({
         name: opToToolName(op.id),
@@ -1258,16 +1264,8 @@ export async function buildBackendArm(
     }
   }
 
-  // ─── B6: Hybrid pi-durable QuickJS Codemode + High-Risk Model Red-Line ────
-  const sandbox = new CodemodeSandbox()
-  const codemodeExt = createCodemodeExtension({
-    sandbox,
-    models: false,
-    inlineBudget: 2400,
-  })
+  // ─── B6: Hybrid pi-durable QuickJS Codemode (Optional Read-Only Policy) ────
   const toolSearchExt = createToolSearchExtension()
-  const domainExts = buildFiveDomainExtensions('codemode')
-
   const playbookExt = defineExtension({
     name: 'clinmesh.playbooks',
     tools: [
@@ -1292,13 +1290,87 @@ export async function buildBackendArm(
     ],
   })
 
+  const codemodeWorkspacePolicy = options.codemodeWorkspacePolicy ?? 'auto-enable'
+  let codeExecutionEnabled = false
+  try {
+    const policyRes = await fixture.runtime.app.request('/api/agents/execution-policy', {
+      headers: { cookie: fixture.doctorCookie },
+    })
+    if (policyRes.status === 200) {
+      codeExecutionEnabled = agentExecutionPolicyResponseSchema.parse(await policyRes.json()).policy.codeExecutionEnabled
+    }
+  } catch {
+    codeExecutionEnabled = false
+  }
+
+  if (!codeExecutionEnabled && codemodeWorkspacePolicy === 'auto-enable') {
+    try {
+      const enableRes = await fixture.runtime.app.request('/api/agents/execution-policy', {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: fixture.adminCookie,
+          origin: fixture.origin,
+        },
+        body: JSON.stringify({ codeExecutionEnabled: true }),
+      })
+      if (enableRes.status === 200) {
+        codeExecutionEnabled = agentExecutionPolicyResponseSchema.parse(await enableRes.json()).policy.codeExecutionEnabled
+      }
+    } catch {
+      codeExecutionEnabled = false
+    }
+  }
+
+  if (!codeExecutionEnabled) {
+    const fallbackDomainExts = buildFiveDomainExtensions('tool-search')
+    const fallbackInstructions = [
+      '你是 ClinMesh 门诊临床助手（按需 tool_search 模式；当前工作区未启用可选只读代码执行）。',
+      '## 静态引导（Layer 0，稳定缓存前缀）',
+      '- 使用 `tool_search` 按需检索并加载所需查询、草稿、预检与写入工具，由模型直接调用。',
+      '- 执行完整门诊写入时，可先调 `read_clinical_playbook({ name: "outpatient-e2e-write" })` 对齐版本与步骤顺序。',
+      '- 严禁编造或泄露系统未展示的隐藏病例真值（Reveal Policy）；审计任务禁写操作。',
+    ].join('\n')
+    const baseMeta = buildArmMeta(armId, fallbackInstructions.length, 2, 1100)
+    return {
+      meta: {
+        ...baseMeta,
+        supportsCodeExecution: false,
+      },
+      extensions: [toolSearchExt, playbookExt, ...fallbackDomainExts],
+      instructions: fallbackInstructions,
+      skillReceipt: {
+        skillBundle: 'hybrid-codemode-disabled-fallback-v1',
+        schemaVersion: '2026.1',
+        sha256: sha256Short(fallbackInstructions + Object.values(DOMAIN_PLAYBOOKS).join('\n')),
+        catalogCount: OUTPATIENT_DOCTOR_OPS.length,
+        injectedBytes: Buffer.byteLength(fallbackInstructions, 'utf8'),
+      },
+      codeExecutionActive: false,
+      disabledReason: '工作区代码执行开关处于关闭状态，未加载 codemode 运行时，已容错降级为 tool_search 模式。',
+      cleanup: async () => undefined,
+    }
+  }
+
+  const [{ createCodemodeExtension }, { CodemodeSandbox }] = await Promise.all([
+    import('@earendil-works/pi-durable/codemode'),
+    import('@earendil-works/pi-codemode'),
+  ])
+  const sandbox = new CodemodeSandbox()
+  const codemodeExt = createCodemodeExtension({
+    sandbox,
+    models: false,
+    inlineBudget: 2400,
+  })
+  const domainExts = buildFiveDomainExtensions('codemode')
+
   const instructions = [
-    '你是 ClinMesh 门诊临床助手（Hybrid Harness: pi-durable QuickJS Codemode + 高危提交模型直控红线）。',
+    '你是 ClinMesh 门诊临床助手（Hybrid Harness: 可选只读 QuickJS Codemode + 模型直调草稿/预检/高危提交红线）。',
     '## 静态引导（Layer 0，稳定缓存前缀）',
-    '- **所有只读、草稿、预览工具均在 `codemode` QuickJS 沙箱中可用**：请在一个 `codemode` 脚本中用 `await Promise.all([...])` 并行拉取并过滤所需数据，并用 `return` 返回精炼 JSON！',
-    '  - 常用沙箱工具名：`tools.doctor_case_get({ caseId })`、`tools.doctor_case_clinical_scores_read({ caseId })`、`tools.doctor_case_guideline_topics_read({ caseId })`、`tools.doctor_case_order_set_drafts_read({ caseId })`、`tools.encounter_completion_preview({ encounterId })`、`tools.encounter_clinical_quality_read({ encounterId, gate: "outpatient-completion" })`、`tools.catalog_clinical_read({})`、`tools.encounter_clinical_document_draft_set(...)`、`tools.encounter_clinical_document_sign_preview(...)`、`tools.encounter_diagnosis_draft_set(...)`、`tools.encounter_prescription_draft_set(...)`。',
-    '  - 不确定某工具参数时，可在沙箱内先调用 `describeTool("工具名")` 或 `searchTools("关键词")`。',
-    '- **高危临床提交红线（物理隔离）**：`encounter_clinical_document_sign`、`encounter_diagnosis_confirm`、`encounter_prescription_issue`、`encounter_medication_conclusion_confirm_none`、`encounter_complete` 仅允许模型直接调用（`callers: ["model"]`，沙箱内不可见）。执行完整门诊写入时：先在 `codemode` 内一次准备好目录/草稿/签名预览，再用 `tool_search` 加载高危提交工具并逐项显式提交。',
+    '- **仅只读查询（`mode: "query"`）在 `codemode` QuickJS 沙箱中可用**：请在一个 `codemode` 脚本中用 `await Promise.all([...])` 并行拉取并过滤只读临床数据，并用 `return` 返回精炼 JSON！',
+    '  - 常用只读查询工具名：`tools.doctor_case_get({ caseId })`、`tools.doctor_case_clinical_scores_read({ caseId })`、`tools.doctor_case_guideline_topics_read({ caseId })`、`tools.doctor_case_order_set_drafts_read({ caseId })`、`tools.encounter_clinical_quality_read({ encounterId, gate: "outpatient-completion" })`、`tools.catalog_clinical_read({})`。',
+    '  - 不确定只读查询工具参数时，可在沙箱内先调用 `describeTool("工具名")` 或 `searchTools("关键词")`。',
+    '- **草稿、预检与高危提交均物理隔离为模型直调（`callers: ["model"]`，沙箱内不可见）**：`encounter_completion_preview`、`encounter_clinical_document_draft_set`、`encounter_clinical_document_sign_preview`、`encounter_clinical_document_sign`、`encounter_diagnosis_draft_set`、`encounter_diagnosis_confirm`、`encounter_prescription_draft_set`、`encounter_prescription_issue`、`encounter_medication_conclusion_confirm_none`、`encounter_complete` 均须通过 `tool_search` 加载后由模型直接调用。',
     '- 严禁编造或泄露系统未展示的隐藏病例真值（Reveal Policy）；审计任务禁写操作。',
   ].join('\n')
 
@@ -1308,12 +1380,13 @@ export async function buildBackendArm(
     extensions: [codemodeExt, toolSearchExt, playbookExt, ...domainExts],
     instructions,
     skillReceipt: {
-      skillBundle: 'hybrid-quickjs-codemode-redline-v1',
+      skillBundle: 'hybrid-quickjs-codemode-readonly-v1',
       schemaVersion: '2026.1',
       sha256: sha256Short(instructions + Object.values(DOMAIN_PLAYBOOKS).join('\n')),
       catalogCount: OUTPATIENT_DOCTOR_OPS.length,
       injectedBytes: Buffer.byteLength(instructions, 'utf8'),
     },
+    codeExecutionActive: true,
     cleanup: async () => {
       if ('close' in sandbox && typeof sandbox.close === 'function') {
         await (sandbox as { close: () => Promise<void> }).close().catch(() => undefined)

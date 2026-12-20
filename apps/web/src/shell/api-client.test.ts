@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { apiGet, apiMutation, configureApiBasePath, confirmDoctorPreparation, getSyntheticCaseHistory, onAuthenticationFailure, previewPayment } from './api-client.ts'
+import * as apiClient from './api-client.ts'
+import { apiGet, apiMutation, configureApiBasePath, getSyntheticCaseHistory, newIdempotencyKey, onAuthenticationFailure, previewPayment } from './api-client.ts'
 
 describe('Web API client errors', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('读取 400 与提交 400 使用不同提示', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'INVALID_INPUT', message: 'invalid' } }, { status: 400 }))
+    await expect(apiGet('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_READ_REQUEST' })
+    await expect(apiMutation('/api/invalid', z.unknown())).rejects.toMatchObject({ code: 'INVALID_INPUT' })
   })
 
   it('reads a Patient through the configured DSH host while standalone keeps its FHIR URL', async () => {
@@ -60,37 +67,9 @@ describe('Web API client errors', () => {
     })
   })
 
-  it('submits a manual selection from clinical context without depending on a recommendation state', async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json({ auditId: 'synthetic-audit', requestId: 'synthetic-request',
-      effects: [], warnings: [], data: { kind: 'diagnosis', draftVersion: 2, encounterVersion: '3', recordIds: ['synthetic-confirmation'] },
-    }))
-    vi.stubGlobal('fetch', fetch)
-    await confirmDoctorPreparation({ caseId: 'synthetic-case', kind: 'diagnosis', encounterId: 'synthetic-encounter', encounterVersion: '2' }, 1,
-      [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }], 'synthetic-key', true)
-    const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
-    expect(body).toEqual({ expectedVersions: { 'Encounter/synthetic-encounter': '2' }, input: {
-      expectedDraftVersion: 1, resolveExistingDraft: true,
-      selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }],
-    } })
-    expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ 'idempotency-key': 'synthetic-key' })
-  })
-
-  it('omits obsolete proof for manual items but keeps both proof fields for a mixed selection', async () => {
-    const fetch = vi.fn(async () => Response.json({ auditId: 'synthetic-audit', requestId: 'synthetic-request',
-      effects: [], warnings: [], data: { kind: 'diagnosis', draftVersion: 2, encounterVersion: '3', recordIds: ['synthetic-confirmation'] },
-    }))
-    vi.stubGlobal('fetch', fetch)
-    const context = { caseId: 'synthetic-case', kind: 'diagnosis' as const, encounterId: 'synthetic-encounter', encounterVersion: '2',
-      generation: 2, inputFingerprint: 'a'.repeat(64) }
-    const manual = { kind: 'diagnosis' as const, source: 'manual' as const, catalogItemId: 'diagnosis-fever', role: 'primary' as const }
-    await confirmDoctorPreparation(context, 0, [manual], 'manual-key')
-    await confirmDoctorPreparation(context, 0, [manual, { kind: 'diagnosis', source: 'agent', suggestionId: 'current-agent-item',
-      catalogItemId: 'diagnosis-hypertension', role: 'secondary' }], 'mixed-key')
-    const calls = vi.mocked(globalThis.fetch).mock.calls
-    const manualBody = JSON.parse(String(calls[0]?.[1]?.body))
-    expect(manualBody.input).not.toHaveProperty('generation')
-    expect(manualBody.input).not.toHaveProperty('inputFingerprint')
-    expect(JSON.parse(String(calls[1]?.[1]?.body)).input).toMatchObject({ generation: 2, inputFingerprint: 'a'.repeat(64) })
+  it('retires the outpatient batch confirmation and dedicated confirmation receipt client interfaces', () => {
+    expect(apiClient).not.toHaveProperty('confirmDoctorPreparation')
+    expect(apiClient).not.toHaveProperty('getDoctorInvestigationConfirmation')
   })
 
   it('normalizes a non-JSON response without exposing its body', async () => {
@@ -265,5 +244,24 @@ describe('Web API client errors', () => {
     await vi.advanceTimersByTimeAsync(30_000)
 
     await assertion
+  })
+
+  it('newIdempotencyKey uses crypto.randomUUID when available and falls back to RFC 4122 v4 via getRandomValues on non-HTTPS origins', () => {
+    const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    expect(newIdempotencyKey()).toMatch(uuidV4Pattern)
+
+    const originalCrypto = globalThis.crypto
+    const getRandomValues = vi.fn((array: Uint8Array) => originalCrypto.getRandomValues(array))
+    vi.stubGlobal('crypto', {
+      getRandomValues,
+      randomUUID: undefined,
+    })
+
+    const first = newIdempotencyKey()
+    const second = newIdempotencyKey()
+    expect(first).toMatch(uuidV4Pattern)
+    expect(second).toMatch(uuidV4Pattern)
+    expect(first).not.toBe(second)
+    expect(getRandomValues).toHaveBeenCalledTimes(2)
   })
 })

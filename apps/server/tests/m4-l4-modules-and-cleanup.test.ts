@@ -10,9 +10,12 @@ import {
   ModuleGraphError,
   ModuleHost,
   OptionalModuleLoader,
+  getClinMeshModuleCatalogEntry,
   getTablesByOwner,
+  NON_OPTIONAL_MODULE_IDS,
   type FhirRepository,
   type ModuleDefinition,
+  WorkspaceRepository,
 } from '../src/kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
@@ -24,11 +27,11 @@ import {
 import { CASE_SIMULATION_PORT, type CaseSimulationPort } from '../src/modules/case-simulation/index.ts'
 import {
   CANONICAL_MODULE_CATALOG,
-  DEFAULT_ENABLED_MODULE_IDS,
 } from '../src/modules/data-governance/index.ts'
 import {
   FHIR_INTEROP_PORT,
   createCapabilityStatement,
+  createFhirExposurePolicy,
   createFhirInteropModule,
   type FhirInteropPort,
 } from '../src/modules/fhir-interop/index.ts'
@@ -49,7 +52,7 @@ function stubModule<T>(
   id: ModuleDefinition['id'],
   layer: ModuleDefinition['layer'],
   tier: ModuleDefinition['tier'],
-  dependsOn: ModuleDefinition['dependsOn'],
+  requires: ModuleDefinition['requires'],
   token: NonNullable<ModuleDefinition['providesPorts']>[number],
   impl: T,
 ): ModuleDefinition {
@@ -57,7 +60,8 @@ function stubModule<T>(
     id,
     layer,
     tier,
-    dependsOn,
+    worlds: getClinMeshModuleCatalogEntry(id).worlds,
+    requires,
     providesPorts: [token],
     register(context) {
       context.ports.register(token, impl, { providerModuleId: id })
@@ -107,6 +111,12 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
       listDevReflections: async () => ({ reflections: [], settings: {} } as never),
       updateDevReflectionSettings: async () => ({} as never),
       resetDevReflectionSettings: async () => ({} as never),
+      isCodeExecutionEnabled: () => false,
+      getExecutionPolicy: () => ({ codeExecutionEnabled: false, updatedAt: null }),
+      updateExecutionPolicy: async (_actor, body) => ({
+        codeExecutionEnabled: body.codeExecutionEnabled,
+        updatedAt: new Date(0).toISOString(),
+      }),
       resolveDevReflection: async () => ({} as never),
       forkClinicianSession: async () => { throw new Error('stub') },
       watchClinicianSession: async () => undefined,
@@ -134,9 +144,12 @@ function createStubVoicePort(): VoicePort {
     getConfig: () => ({
       sttProvider: 'web-speech',
       ttsProvider: 'web-speech',
-      bailianConfigured: false,
+      sttAvailable: false,
+      ttsAvailable: false,
+      browserFallbackAllowed: true,
+      ttsOptions: [],
       serverTokenConfigured: false,
-      defaultVoice: 'sambert-zhixiao-v1',
+      defaultVoice: 'young-female',
       sampleRate: 16000,
       voices: [],
     }),
@@ -146,9 +159,15 @@ function createStubVoicePort(): VoicePort {
 }
 
 function createStubFhirInteropPort(): FhirInteropPort {
+  const policy = createFhirExposurePolicy({
+    capabilityScope: 'full-hospital',
+    bootedModules: ['fhir-interop'],
+  })
   return {
     repository: {} as FhirRepository,
     capabilityStatement: () => createCapabilityStatement({ includeResources: false }),
+    exposedResourceTypes: policy.exposedResourceTypes,
+    getExposurePolicy: () => policy,
     resolveContext: async () => ({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }),
   }
 }
@@ -194,6 +213,11 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       )
     }
 
+    // 3b. Self-assembly pilot (W1-3b): runtime.ts must not instantiate VoiceService or DrgCnService directly
+    const runtimeSource = readFileSync(resolve(SERVER_SRC_DIR, 'runtime.ts'), 'utf8')
+    expect(runtimeSource).not.toMatch(/\bnew\s+VoiceService\s*\(/)
+    expect(runtimeSource).not.toMatch(/\bnew\s+DrgCnService\s*\(/)
+
     // 4. Kernel L0 contains moved primitives and ZERO imports from modules/** or retired application/**
     const kernelDir = resolve(SERVER_SRC_DIR, 'kernel')
     const kernelFiles = globSync('**/*.ts', { cwd: kernelDir }).map(f => f.replaceAll('\\', '/')).sort()
@@ -210,7 +234,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       expect(source, `kernel/${rel} must never import retired application/**`).not.toMatch(/from\s+['"][^'"]*application\//)
     }
 
-    // 5. agent-runtime strict SQL ownership (20 owned tables, SQL ONLY in infra/), pure domain/
+    // 5. agent-runtime strict SQL ownership (16 owned tables, SQL ONLY in infra/), pure domain/
     const agentRuntimeDir = resolve(SERVER_SRC_DIR, 'modules/agent-runtime')
     const agentRuntimeFiles = globSync('**/*.ts', { cwd: agentRuntimeDir }).map(f => f.replaceAll('\\', '/')).sort()
     expect(agentRuntimeFiles.some(f => f.startsWith('domain/'))).toBe(true)
@@ -222,7 +246,8 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(agentRuntimeFiles).toContain('index.ts')
 
     const ownedAgentTables = getTablesByOwner('agent-runtime')
-    expect(ownedAgentTables).toHaveLength(20)
+    expect(ownedAgentTables).toHaveLength(17)
+    expect(ownedAgentTables).toContain('ambient_trigger_run')
     for (const rel of agentRuntimeFiles) {
       const source = readFileSync(resolve(agentRuntimeDir, rel), 'utf8')
       if (rel.startsWith('domain/')) {
@@ -268,18 +293,19 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(modelUsageServiceSource).not.toContain('OutpatientCaseRepository')
 
     // 7. CANONICAL_MODULE_CATALOG reflects implementedInModuleHost: true for agent-runtime, voice, fhir-interop
+    //    and agent-runtime no longer depends on sandbox-only case-simulation
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'agent-runtime')).toMatchObject({
       id: 'agent-runtime',
       layer: 4,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
+      dependsOn: ['identity', 'hospital-catalog'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'voice')).toMatchObject({
       id: 'voice',
       layer: 4,
       tier: 'optional',
-      dependsOn: ['identity', 'agent-runtime'],
+      dependsOn: ['identity'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'fhir-interop')).toMatchObject({
@@ -304,13 +330,31 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     const agentModule = createAgentRuntimeModule({ agentRuntime: stubAgent.port })
     let voiceAttached = 0
     let voiceDetached = 0
+    let attachedVoicePort: VoicePort | undefined
     let fhirAttached = 0
     let fhirDetached = 0
+    const voiceSelfAssembledDef = createVoiceModule({
+      config: { defaultVoice: 'sambert-zhixiao-v1' },
+      onAttach: (port) => {
+        voiceAttached += 1
+        attachedVoicePort = port
+      },
+      onDetach: () => { voiceDetached += 1 },
+    })
+
+    // voice no longer depends on agent-runtime or consumes AGENT_RUNTIME_PORT
+    expect(voiceSelfAssembledDef.requires).toEqual(['identity'])
+    expect(voiceSelfAssembledDef.requires).not.toContain('agent-runtime')
+    expect(voiceSelfAssembledDef.consumesPorts).toEqual([IDENTITY_PORT])
+    expect(voiceSelfAssembledDef.consumesPorts).not.toContain(AGENT_RUNTIME_PORT)
 
     const optionalLoader = new OptionalModuleLoader([
       ['voice', async () => createVoiceModule({
-        voice: createStubVoicePort(),
-        onAttach: () => { voiceAttached += 1 },
+        config: { defaultVoice: 'sambert-zhixiao-v1' },
+        onAttach: (port) => {
+          voiceAttached += 1
+          attachedVoicePort = port
+        },
         onDetach: () => { voiceDetached += 1 },
       })],
       ['fhir-interop', async () => createFhirInteropModule({
@@ -320,24 +364,120 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       })],
     ])
 
-    // Missing case-simulation -> agent-runtime fails with MISSING_DEPENDENCY
+    // agent-runtime narrowed requires: only identity + hospital-catalog (outpatient/inpatient/case-simulation are optional)
+    expect(agentModule.requires).toEqual(['identity', 'hospital-catalog'])
+    expect(agentModule.requires).not.toContain('case-simulation')
+    expect(agentModule.consumesPorts).not.toContain(CASE_SIMULATION_PORT)
+
+    // Missing hospital-catalog -> agent-runtime fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
-      modules: [...baseDeps.filter(m => m.id !== 'case-simulation'), agentModule],
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'agent-runtime'],
+      allowDomainSubset: true,
+      modules: [...baseDeps.filter(m => m.id !== 'hospital-catalog' && m.id !== 'outpatient' && m.id !== 'inpatient'), agentModule],
+      enabledModules: ['identity', 'agent-runtime'],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      missingDependencies: ['hospital-catalog'],
     } satisfies Partial<ModuleGraphError>)
 
-    // Missing agent-runtime -> optional voice fails with MISSING_DEPENDENCY
+    // Boots cleanly WITHOUT case-simulation, outpatient, OR inpatient (even in live worldMode!)
+    const liveHost = await ModuleHost.boot({
+      allowDomainSubset: true,
+      modules: [...baseDeps.filter(m => m.id === 'identity' || m.id === 'hospital-catalog'), agentModule],
+      worldMode: 'live',
+      enabledModules: ['identity', 'hospital-catalog', 'agent-runtime'],
+    })
+    expect(liveHost.bootedModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'agent-runtime',
+    ])
+    await liveHost.shutdown()
+    const closedAfterLiveBoot = stubAgent.closedCount()
+    expect(closedAfterLiveBoot).toBe(1)
+
+    // Missing identity -> optional voice fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
-      modules: baseDeps,
+      modules: [],
       optionalLoader,
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation', 'voice'],
+      enabledModules: ['voice'],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
+      moduleId: 'voice',
+      missingDependencies: ['identity'],
     } satisfies Partial<ModuleGraphError>)
+
+    // Voice self-assembles VoiceService inside register() and boots cleanly WITHOUT agent-runtime
+    const voiceOnlyHost = await ModuleHost.boot({
+      modules: [baseDeps[0]!],
+      optionalLoader,
+      enabledModules: ['identity', 'voice'],
+    })
+    expect(voiceOnlyHost.bootedModules).toEqual(['identity', 'voice'])
+    const selfAssembledVoice = voiceOnlyHost.ports.resolve(VOICE_PORT)
+    expect(selfAssembledVoice).toBe(attachedVoicePort)
+    expect(selfAssembledVoice.limiter).toBeDefined()
+    expect(selfAssembledVoice.attachSttWebSocket).toBeTypeOf('function')
+    expect(selfAssembledVoice.getConfig()).toMatchObject({
+      sttProvider: 'web-speech',
+      ttsProvider: 'web-speech',
+      sttAvailable: false,
+      ttsAvailable: false,
+      defaultVoice: null,
+    })
+    expect(voiceAttached).toBe(1)
+    await voiceOnlyHost.shutdown()
+    expect(voiceDetached).toBe(1)
+    voiceAttached = 0
+    voiceDetached = 0
+    attachedVoicePort = undefined
+
+    // Explicit stub VoicePort override still works with createVoiceModule({ voice }) and close() is idempotent
+    let customVoiceDetached = 0
+    const customVoiceDef = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        customVoiceDetached += 1
+      },
+    })
+    if (false as boolean) {
+      // @ts-expect-error CreateVoiceModuleOptions forbids mixing injected voice with self-assembly config
+      createVoiceModule({ voice: createStubVoicePort(), config: { defaultVoice: 'sambert-zhixiao-v1' } })
+    }
+    const customVoiceHost = await ModuleHost.boot({
+      modules: [baseDeps[0]!, customVoiceDef],
+      enabledModules: ['identity', 'voice'],
+    })
+    expect(customVoiceHost.ports.resolve(VOICE_PORT).getConfig().defaultVoice).toBe('young-female')
+    await customVoiceHost.shutdown()
+    expect(customVoiceDetached).toBe(1)
+
+    // Calling returned ModuleInstance.close() repeatedly is strictly idempotent
+    let directVoiceDetached = 0
+    const directVoiceInstance = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        directVoiceDetached += 1
+      },
+    }).register({
+      moduleId: 'voice',
+      worldMode: 'sandbox',
+      kernel: { outbox: customVoiceHost.outbox },
+      ports: {
+        resolve: () => ({} as IdentityPort),
+        register: () => undefined,
+      } as never,
+      outbox: customVoiceHost.outbox,
+      mountRoutes: () => undefined,
+      registerHealthCheck: () => undefined,
+    })
+    await Promise.resolve(directVoiceInstance).then((inst) => {
+      inst?.close?.()
+      inst?.close?.()
+    })
+    expect(directVoiceDetached).toBe(1)
 
     // Missing hospital-catalog -> optional fhir-interop fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
@@ -387,7 +527,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(health.checks['fhir-interop']?.ok).toBe(true)
 
     await host.shutdown()
-    expect(stubAgent.closedCount()).toBe(1)
+    expect(stubAgent.closedCount()).toBe(closedAfterLiveBoot + 1)
     expect(voiceDetached).toBe(1)
     expect(fhirDetached).toBe(1)
   })
@@ -406,7 +546,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dir, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'fhir-interop'],
+      enabledModules: [...NON_OPTIONAL_MODULE_IDS, 'drg-cn', 'fhir-interop'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
       voice: {
@@ -448,7 +588,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dir, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice'],
+      enabledModules: [...NON_OPTIONAL_MODULE_IDS, 'drg-cn', 'voice'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -551,10 +691,12 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(artifactsResp.status).toBe(200)
     expect(await artifactsResp.json()).toMatchObject({ items: [], total: 0 })
 
+    // collaboration-canvas is an optional plugin default-OFF in sandbox × full-hospital
     const openArtifactResp = await runtime.app.request('/api/open-artifact/status', {
       headers: { cookie: doctorCookie },
     })
-    expect(openArtifactResp.status).toBe(200)
+    expect(openArtifactResp.status).toBe(503)
+    expect(await openArtifactResp.json()).toMatchObject({ error: { code: 'MODULE_DISABLED' } })
 
     // 3. Explicit OperationClient routes through in-process Hono app
     const opClient = createOperationClient(req => Promise.resolve(runtime.app.fetch(req)))
@@ -562,6 +704,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(healthViaClient.status).toBe(200)
 
     // 4. Read-only ClinicalReadPort (createVisibleCaseReader) reads clinician-visible case detail safely
+    const workspaces = new WorkspaceRepository(runtime.database)
     const visibleReader = createVisibleCaseReader((_actor, caseId) => ({
       caseId,
       status: 'first-visit',
@@ -582,7 +725,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       examinationRequests: { requests: [] },
       imagingRequests: { requests: [] },
       pathologyRequests: { requests: [] },
-    }) as never)
+    }) as never, (workspaceId, epoch) => workspaces.getActiveScenarioRunId(workspaceId, epoch))
     const summary = visibleReader.readVisibleCaseSummary({
       workspaceId: 'workspace-demo',
       epoch: 'epoch-1',

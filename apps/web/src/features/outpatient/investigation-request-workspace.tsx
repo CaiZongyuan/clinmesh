@@ -38,13 +38,13 @@ export function InvestigationRequestWorkspace({ children, entry, pending, locale
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h4 className="text-sm font-semibold">{zh ? '已开具' : 'Issued'}</h4>
         <p className="text-xs text-muted-foreground">
-          {zh ? `共 ${requests.length} 份申请 · ${requests.filter(request => request.unread).length} 份待阅` : `${requests.length} requests · ${requests.filter(request => request.unread).length} unread`}
+          {zh ? `共 ${requests.length} 份申请 · ${requests.filter(request => request.unread).length} 份待查看` : `${requests.length} requests · ${requests.filter(request => request.unread).length} unread`}
         </p>
       </div>
       <Input aria-label={zh ? '搜索申请' : 'Search requests'} onChange={event => setQuery(event.target.value)} placeholder={zh ? '搜索申请名称' : 'Search request names'} value={query} />
       <ToggleGroup data-view-switch="" aria-label={zh ? '筛选申请' : 'Filter requests'} className="max-w-full flex-wrap" onValueChange={values => { if (values[0] !== undefined) setFilter(values[0]) }} size="sm" value={[filter]} variant="outline">
         <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
-        <ToggleGroupItem value="unread">{zh ? '待阅' : 'Unread'}</ToggleGroupItem>
+        <ToggleGroupItem value="unread">{zh ? '待查看' : 'Unread'}</ToggleGroupItem>
         <ToggleGroupItem value="progress">{zh ? '进行中' : 'In progress'}</ToggleGroupItem>
       </ToggleGroup>
       {visible.length === 0 ? (

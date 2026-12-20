@@ -79,7 +79,8 @@ async function setup() {
     const order = (await parsed(laboratoryOrderResponseSchema, await command(doctor, `${encounter}/actions/issue-laboratory-order`, {
       catalogItemId: 'lab-fever-panel', expectedDraftVersion: draft.draftVersion, indicationCode: 'fever',
     }, { [`Encounter/${registration.encounterId}`]: '3', [`Task/${handoff.doctorTaskId}`]: '2' }))).data
-    return { caseId: item.caseId, chargeItemId: order.chargeItemId, patientId: patient.id }
+    expect(order.chargeItemId).toBeDefined()
+    return { caseId: item.caseId, chargeItemId: order.chargeItemId!, patientId: patient.id }
   }
   const versions = (visit: Visit, version = 1) => ({ [`ChargeItem/${visit.chargeItemId}`]: String(version) })
   const readBill = (visit: Visit) => parsed(billingCaseSchema, runtime.app.request(`/api/his/v1/billing/cases/${visit.caseId}`, { headers: { cookie: cashier } }))

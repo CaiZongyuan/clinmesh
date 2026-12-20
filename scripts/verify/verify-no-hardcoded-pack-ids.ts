@@ -64,13 +64,13 @@ export function loadForbiddenPackAndTopicIds(root: string = REPOSITORY_ROOT): re
       const parsed = packManifestIdSchema.parse(JSON.parse(readFileSync(resolve(packsDir, manifestPath), 'utf8')))
       ids.add(parsed.id)
     }
-    for (const knowledgePath of globSync('*/knowledge.json', { cwd: packsDir }).sort()) {
+    for (const knowledgePath of globSync('*/data/knowledge.json', { cwd: packsDir }).sort()) {
       const parsed = packKnowledgeTopicsSchema.parse(JSON.parse(readFileSync(resolve(packsDir, knowledgePath), 'utf8')))
       for (const topic of parsed.guidelineTopics ?? []) {
         ids.add(topic.id)
       }
     }
-    for (const clinicalPath of globSync('*/clinical.json', { cwd: packsDir }).sort()) {
+    for (const clinicalPath of globSync('*/data/clinical.json', { cwd: packsDir }).sort()) {
       const parsed = packClinicalOrderSetsSchema.parse(JSON.parse(readFileSync(resolve(packsDir, clinicalPath), 'utf8')))
       for (const orderSet of parsed.orderSets ?? []) {
         ids.add(orderSet.id)

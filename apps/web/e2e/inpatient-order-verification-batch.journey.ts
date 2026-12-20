@@ -7,6 +7,7 @@ import { inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, type 
 import { fhirBundleSchema } from '@clinmesh/contracts/fhir'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 
@@ -15,8 +16,8 @@ export async function prepareOrderVerificationBatchPatient(page: Page, app: { or
   const login = async (role: string) => expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, {
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
-  const post = (path: string, input: unknown, patient = false) => page.request.post(`${app.origin}${path}`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
+  const post = async (path: string, input: unknown, patient = false) => page.request.post(`${app.origin}${path}`, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
   })
   const get = (path: string) => page.request.get(`${app.origin}${path}`)
   const create = async (name: string, bedId: string) => {

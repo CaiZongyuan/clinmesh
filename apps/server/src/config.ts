@@ -1,14 +1,36 @@
+import { readDiseasePackDevDirectories, type DiseasePackDevDirectories, readDiseasePackTrustStore, type DiseasePackTrustStore } from './modules/clinical-evidence/index.ts'
 import { existsSync, readFileSync } from 'node:fs'
+import { isIPv6 } from 'node:net'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
-import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import { sambertVoiceIdSchema } from './infrastructure/voice/bailian-voices.ts'
+import type { ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
+import {
+  RuntimeAssemblyStore,
+  WorldModeBootError,
+  DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
+  demoProfileIdSchema,
+  isServerDevelopmentMode,
+  type DemoProfileId,
+  type ModuleWorld,
+  type RuntimeAssemblyProfile,
+  type TelemetryLogLevel,
+} from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
+import type { LaunchConfig } from './modules/identity/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
+import {
+  parseIntegrationProbeEndpointsEnv,
+  parseOnPremLlmEndpointsEnv,
+  parseOnPremRecognitionEndpointsEnv,
+  parseOnPremSpeechEndpointsEnv,
+} from './kernel/deployment-policy.ts'
+import { developmentDatabasePath, isLocalDevelopmentListener, loadDevelopmentBootstrap } from './development-bootstrap.ts'
 import {
   DEFAULT_VOICE_RATE_LIMIT_CONFIG,
   type VoiceRateLimitConfig,
@@ -33,7 +55,22 @@ const httpUrlSchema = z.url().refine((value) => {
   return protocol === 'http:' || protocol === 'https:'
 }, 'URL must use HTTP or HTTPS')
 
+const launchJwksJsonSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+})
+
+const startupEnvironmentSchema = z.object({
+  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
+    value => !isInMemorySqlitePath(value),
+    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
+  ),
+  CLINMESH_RUNTIME_ASSEMBLY_PATH: z.string().trim().min(1).optional(),
+  CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
+})
+
 const serverEnvironmentSchema = z.object({
+  ...startupEnvironmentSchema.shape,
+  CLINMESH_SESSION_DATABASE_PATH: z.string().trim().min(1).refine(value => !isInMemorySqlitePath(value), '会话库必须使用持久化文件路径').optional(),
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
   CLINMESH_AI_API_KEY: z.string().min(1).optional(),
@@ -49,25 +86,63 @@ const serverEnvironmentSchema = z.object({
     .refine(value => Number(value) >= 100 && Number(value) <= 10 * 60 * 1_000)
     .optional(),
   CLINMESH_AUTH_SECRET: z.string().min(32),
+  CLINMESH_CREDENTIAL_MASTER_KEY: z.string().min(32).optional(),
+  CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: z.string().min(32).optional(),
+  CLINMESH_CREDENTIALS_PATH: z.string().trim().min(1).optional(),
   CLINMESH_CURSOR_SECRET: z.string().min(32),
-  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
-    value => !isInMemorySqlitePath(value),
-    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
-  ),
   CLINMESH_GUIDELINE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
   CLINMESH_GUIDELINE_LOCAL_EVALUATION: guidelineLocalEvaluationSchema,
-  CLINMESH_DEMO_PASSWORD: z.string().min(12),
+  CLINMESH_DEMO_PASSWORD: z.string().optional(),
+  CLINMESH_DEMO_PROFILE: demoProfileIdSchema.optional(),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
-  CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS: boundedPositiveIntEnv(30, 1, 3_650),
   CLINMESH_IMAGING_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_INTEGRATION_PROBE_ENDPOINTS: z.string().trim().optional(),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_LLM_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_SPEECH_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
+  CLINMESH_METRICS_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  CLINMESH_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_METRICS_PORT: z.string()
+    .regex(/^\d+$/)
+    .default('9464')
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(65_535)),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: httpUrlSchema.optional(),
+  CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 100, 60_000),
+  CLINMESH_OTEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('clinmesh-server'),
+  CLINMESH_LAUNCH_ISSUERS: z.string().trim().min(1).refine(
+    value => value.split(',').map(item => item.trim()).filter(Boolean).length > 0,
+    'CLINMESH_LAUNCH_ISSUERS must contain at least one non-empty issuer',
+  ).optional(),
+  CLINMESH_LAUNCH_AUDIENCE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_JWKS_URL: httpUrlSchema.optional(),
+  CLINMESH_LAUNCH_JWKS_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_JWKS_JSON: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_KID: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_ALG: z.enum(['RS256', 'ES256']).optional(),
+  CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LAUNCH_HMAC_SECRET: z.string().trim().min(32).optional(),
+  CLINMESH_LAUNCH_HMAC_SECRET_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_FRAME_ANCESTORS: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_TRUST_PROXY: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS: z.string()
+    .trim()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(5))
+    .optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -79,6 +154,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_REFERENCE_VERIFY_MODE: referenceVerifyModeSchema,
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
+  CLINMESH_PATIENT_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
     DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentPerUser,
@@ -145,9 +221,19 @@ const serverEnvironmentSchema = z.object({
     1,
     60_000,
   ),
+  CLINMESH_VOICE_STT_PROVIDER: z.enum(['bailian', 'funasr', 'disabled']).optional(),
+  CLINMESH_VOICE_TTS_PROVIDER: z.enum(['bailian', 'cosyvoice', 'disabled']).optional(),
+  CLINMESH_VOICE_STT_ENDPOINT_ID: z.string().trim().min(1).max(128).optional(),
+  CLINMESH_VOICE_TTS_ENDPOINT_ID: z.string().trim().min(1).max(128).optional(),
+  CLINMESH_VOICE_STT_TOKEN: z.string().trim().min(1).max(512).regex(/^[^\r\n]+$/).optional(),
+  CLINMESH_VOICE_TTS_TOKEN: z.string().trim().min(1).max(512).regex(/^[^\r\n]+$/).optional(),
+  CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS: boundedPositiveIntEnv(30_000, 100, 120_000),
+  CLINMESH_VOICE_FINISH_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 50, 10_000),
+  CLINMESH_VOICE_FILE_TRIAL: z.enum(['true', 'false']).optional(),
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
+  bailian_api_key: z.string().trim().min(1).optional(),
   BAILIAN_WORKSPACE: z.string().trim().min(1).optional(),
   BAILIAN_VOICE_WS_URL: z.url().optional(),
   BAILIAN_TTS_VOICE: sambertVoiceIdSchema.optional(),
@@ -169,9 +255,60 @@ const serverEnvironmentSchema = z.object({
       path: ['CLINMESH_AI_BASE_URL'],
     })
   }
+  if (environment.CLINMESH_METRICS_ENABLED && environment.CLINMESH_METRICS_PORT === environment.CLINMESH_PORT) {
+    context.addIssue({
+      code: 'custom',
+      message: 'CLINMESH_METRICS_PORT must differ from CLINMESH_PORT so /metrics stays isolated from the main business port',
+      path: ['CLINMESH_METRICS_PORT'],
+    })
+  }
+  const hasLaunchAsymmetricSource = environment.CLINMESH_LAUNCH_JWKS_URL !== undefined
+    || environment.CLINMESH_LAUNCH_JWKS_FILE !== undefined
+    || environment.CLINMESH_LAUNCH_JWKS_JSON !== undefined
+    || environment.CLINMESH_LAUNCH_PUBLIC_KEY_FILE !== undefined
+  if (
+    environment.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+    && environment.CLINMESH_LAUNCH_HMAC_SECRET === undefined
+    && environment.CLINMESH_LAUNCH_HMAC_SECRET_FILE === undefined
+  ) {
+    context.addIssue({
+      code: 'custom',
+      message: 'CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED=true requires CLINMESH_LAUNCH_HMAC_SECRET or CLINMESH_LAUNCH_HMAC_SECRET_FILE',
+      path: ['CLINMESH_LAUNCH_HMAC_SECRET'],
+    })
+  }
+  if (environment.CLINMESH_LAUNCH_JWKS_JSON !== undefined) {
+    let parsedJwksRaw: unknown
+    try {
+      parsedJwksRaw = JSON.parse(environment.CLINMESH_LAUNCH_JWKS_JSON)
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        message: 'CLINMESH_LAUNCH_JWKS_JSON must be valid JSON containing a JWKS object { "keys": [...] }',
+        path: ['CLINMESH_LAUNCH_JWKS_JSON'],
+      })
+      parsedJwksRaw = undefined
+    }
+    if (parsedJwksRaw !== undefined && !launchJwksJsonSchema.safeParse(parsedJwksRaw).success) {
+      context.addIssue({
+        code: 'custom',
+        message: 'CLINMESH_LAUNCH_JWKS_JSON must match JWKS schema { "keys": [...] }',
+        path: ['CLINMESH_LAUNCH_JWKS_JSON'],
+      })
+    }
+  }
+  if ((hasLaunchAsymmetricSource || environment.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED) && environment.CLINMESH_LAUNCH_ISSUERS === undefined) {
+    context.addIssue({
+      code: 'custom',
+      message: 'Launch verification keys require CLINMESH_LAUNCH_ISSUERS to specify trusted issuers',
+      path: ['CLINMESH_LAUNCH_ISSUERS'],
+    })
+  }
 })
 
 export interface ServerConfig {
+  diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
+  diseasePackTrustStore: DiseasePackTrustStore
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
   ai?: {
@@ -186,35 +323,57 @@ export interface ServerConfig {
   }
   authBaseUrl: string
   authSecret: string
+  credentialMasterKey?: string
+  credentialMasterKeyPrevious?: string
+  credentialsPath?: string
   cursorSecret: string
   databasePath: string
+  sessionDatabasePath?: string
   guidelineDatabasePath: string
   guidelineNonCommercialUse: boolean
   guidelineDeploymentPolicy: GuidelineDeploymentPolicy
   guidelineLocalEvaluation: boolean
-  demoPassword: string
+  demoPassword?: string
+  demoProfile?: DemoProfileId
+  runtimeAssemblyPath?: string
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
   hostname: string
+  inboundDeadLetterRetentionDays: number
   imagingAssetDirectory: string
   imagingCatalogDirectory: string
+  launch?: LaunchConfig
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
+  integrationProbeEndpoints: string[]
   llmAllowPrivateHosts: string[]
+  onPremLlmEndpoints: string[]
+  onPremRecognitionEndpoints: string[]
+  onPremSpeechEndpoints: string[]
+  metrics: {
+    enabled: boolean
+    hostname: string
+    port: number
+  }
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
   referenceVerifyMode: ReferenceDatabaseVerifyMode
-  trustedOrigins: string[]
-  voice?: {
-    bailianToken?: string
-    bailianWorkspace?: string
-    bailianWsUrl?: string
-    defaultVoice?: SambertVoiceId
+  telemetry: {
+    logLevel: TelemetryLogLevel
+    otlp: {
+      enabled: boolean
+      endpoint?: string
+      timeoutMs: number
+    }
+    serviceName: string
   }
+  trustedOrigins: string[]
+  voice?: ServerVoiceConfig
   voiceLimits: VoiceRateLimitConfig
   webRoot?: string
+  patientRoot?: string
 }
 
 /** 影像素材的默认位置：清单随仓库提交于 `data/imaging/`，像素安装在不进入版本库的 `.data` 下。 */
@@ -225,13 +384,10 @@ export const defaultPathologyCatalogDirectory = resolve(import.meta.dirname, '..
 export const defaultPathologyAssetDirectory = resolve(import.meta.dirname, '../../../.data/pathology-assets')
 export const defaultGuidelineDatabasePath = resolve(import.meta.dirname, '../../../.data/clinmesh-guidelines.sqlite')
 
-function findWorkspaceEnvironmentFile(startDirectory: string): string | undefined {
+function findWorkspaceRoot(startDirectory: string): string | undefined {
   let directory = resolve(startDirectory)
   while (true) {
-    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      const environmentFile = join(directory, '.env')
-      return existsSync(environmentFile) ? environmentFile : undefined
-    }
+    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) return directory
 
     const parent = dirname(directory)
     if (parent === directory) return undefined
@@ -240,25 +396,18 @@ function findWorkspaceEnvironmentFile(startDirectory: string): string | undefine
 }
 
 function findWorkspaceLockedReferenceReleaseId(startDirectory: string): string | undefined {
-  let directory = resolve(startDirectory)
-  while (true) {
-    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      const lockFile = join(directory, 'data/manifests/reference-data.lock.json')
-      if (!existsSync(lockFile)) return undefined
-      try {
-        const lock = JSON.parse(readFileSync(lockFile, 'utf8')) as {
-          compositeRelease?: { releaseId?: unknown }
-        }
-        const releaseId = lock.compositeRelease?.releaseId
-        return typeof releaseId === 'string' && releaseId.length > 0 ? releaseId : undefined
-      } catch {
-        return undefined
-      }
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined) return undefined
+  const lockFile = join(workspaceRoot, 'data/manifests/reference-data.lock.json')
+  if (!existsSync(lockFile)) return undefined
+  try {
+    const lock = JSON.parse(readFileSync(lockFile, 'utf8')) as {
+      compositeRelease?: { releaseId?: unknown }
     }
-
-    const parent = dirname(directory)
-    if (parent === directory) return undefined
-    directory = parent
+    const releaseId = lock.compositeRelease?.releaseId
+    return typeof releaseId === 'string' && releaseId.length > 0 ? releaseId : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -266,13 +415,17 @@ export function readServerEnvironment(
   environment: NodeJS.ProcessEnv,
   startDirectory = process.cwd(),
 ): NodeJS.ProcessEnv {
-  const environmentFile = findWorkspaceEnvironmentFile(startDirectory)
-  if (environmentFile === undefined) return environment
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined) return environment
+  const environmentFile = join(workspaceRoot, '.env')
+  if (!existsSync(environmentFile)) return environment
 
   const fromFile: NodeJS.ProcessEnv = parseEnv(readFileSync(environmentFile, 'utf8'))
   const environmentDirectory = dirname(environmentFile)
   for (const name of [
+    'CLINMESH_CREDENTIALS_PATH',
     'CLINMESH_DATABASE_PATH',
+    'CLINMESH_SESSION_DATABASE_PATH',
     'CLINMESH_DRG_RULES_DIRECTORY',
     'CLINMESH_DRG_RULES_REVIEW_PATH',
     'CLINMESH_MODEL_CONTROL_PATH',
@@ -280,14 +433,21 @@ export function readServerEnvironment(
     'CLINMESH_GUIDELINE_DATABASE_PATH',
     'CLINMESH_IMAGING_ASSET_DIRECTORY',
     'CLINMESH_IMAGING_CATALOG_DIRECTORY',
+    'CLINMESH_LAUNCH_HMAC_SECRET_FILE',
+    'CLINMESH_LAUNCH_JWKS_FILE',
+    'CLINMESH_LAUNCH_PUBLIC_KEY_FILE',
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
+    'CLINMESH_RUNTIME_ASSEMBLY_PATH',
     'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
+    'CLINMESH_PATIENT_ROOT',
   ] as const) {
-    const value = fromFile[name]
-    if (value !== undefined && !isAbsolute(value)) fromFile[name] = resolve(environmentDirectory, value)
+    const value = fromFile[name]?.trim()
+    if (value && !isAbsolute(value) && (name !== 'CLINMESH_DATABASE_PATH' || !isInMemorySqlitePath(value))) {
+      fromFile[name] = resolve(environmentDirectory, value)
+    }
   }
   for (const [name, value] of Object.entries(environment)) {
     if (value !== undefined) fromFile[name] = value
@@ -295,15 +455,131 @@ export function readServerEnvironment(
   return fromFile
 }
 
+function readConfiguredAssemblyProfile(
+  parsed: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
+  startDirectory: string,
+): RuntimeAssemblyProfile | undefined {
+  const assemblyPath = parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH !== undefined
+    ? resolve(startDirectory, parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH)
+    : join(dirname(resolve(startDirectory, parsed.CLINMESH_DATABASE_PATH)), 'runtime-assembly.json')
+  if (!existsSync(assemblyPath)) return undefined
+  return new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
+}
+
+function resolveConfiguredWorldMode(
+  parsed: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
+  startDirectory: string,
+  explicitWorldMode: ModuleWorld | undefined,
+): ModuleWorld {
+  if (explicitWorldMode !== undefined) return explicitWorldMode
+  return readConfiguredAssemblyProfile(parsed, startDirectory)?.worldMode ?? 'sandbox'
+}
+
+function resolveLocalDevDefaultDemoProfile(
+  environment: NodeJS.ProcessEnv,
+  startupData: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
+  startDirectory: string,
+): DemoProfileId | undefined {
+  if (environment.CLINMESH_DEMO_PROFILE !== undefined) return undefined
+  const profile = readConfiguredAssemblyProfile(startupData, startDirectory)
+  const worldMode = profile?.worldMode ?? 'sandbox'
+  const capabilityScope = profile?.capabilityScope ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
+  if (worldMode !== 'sandbox' || capabilityScope !== 'full-hospital' || profile?.demoProfile !== undefined) {
+    return undefined
+  }
+  return 'm1-outpatient'
+}
+
+export function readServerStartupConfig(
+  explicitEnvironment: NodeJS.ProcessEnv,
+  startDirectory = process.cwd(),
+): { config: ServerConfig; environment: NodeJS.ProcessEnv; demoPasswordFile?: string } {
+  const environment = readServerEnvironment(explicitEnvironment, startDirectory)
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined || !isServerDevelopmentMode(environment.NODE_ENV)) {
+    return { config: readServerConfig(environment, startDirectory), environment }
+  }
+  const defaultDatabasePath = join(workspaceRoot, developmentDatabasePath)
+  const startup = startupEnvironmentSchema.safeParse({
+    ...environment,
+    CLINMESH_DATABASE_PATH: environment.CLINMESH_DATABASE_PATH ?? defaultDatabasePath,
+  })
+  if (!startup.success || !isLocalDevelopmentListener(startup.data.CLINMESH_HOST)) {
+    return { config: readServerConfig(environment, startDirectory), environment }
+  }
+  const defaultDevDemoProfile = resolveLocalDevDefaultDemoProfile(environment, startup.data, startDirectory)
+  const required = [
+    'CLINMESH_AUTH_SECRET', 'CLINMESH_CURSOR_SECRET', 'CLINMESH_CREDENTIAL_MASTER_KEY',
+    'CLINMESH_DATABASE_PATH', 'CLINMESH_DEMO_PASSWORD',
+  ] as const
+  // Older sandboxes keep their existing credential-store key and encrypted credentials.
+  const legacyKey = join(dirname(resolve(startDirectory, startup.data.CLINMESH_DATABASE_PATH)), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+  const missing = required.filter(key => environment[key] === undefined
+    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !existsSync(legacyKey)))
+  if (missing.length === 0 || resolveConfiguredWorldMode(startup.data, startDirectory, undefined) !== 'sandbox') {
+    const config = readServerConfig(environment, startDirectory)
+    return {
+      config: defaultDevDemoProfile === undefined ? config : { ...config, demoProfile: defaultDevDemoProfile },
+      environment,
+    }
+  }
+
+  const path = join(workspaceRoot, '.data/development.env')
+  const persisted = loadDevelopmentBootstrap(path)
+  const effectiveEnvironment = { ...environment }
+  for (const key of missing) {
+    effectiveEnvironment[key] = key === 'CLINMESH_DATABASE_PATH' ? defaultDatabasePath : persisted[key]
+  }
+  const config = readServerConfig(effectiveEnvironment, startDirectory)
+  return {
+    config: defaultDevDemoProfile === undefined ? config : { ...config, demoProfile: defaultDevDemoProfile },
+    environment: effectiveEnvironment,
+    ...(missing.includes('CLINMESH_DEMO_PASSWORD') ? { demoPasswordFile: path } : {}),
+  }
+}
+
 export function readServerConfig(
   environment: NodeJS.ProcessEnv,
   startDirectory: string = process.cwd(),
+  options: { readonly worldMode?: ModuleWorld } = {},
 ): ServerConfig {
   const parsed = serverEnvironmentSchema.parse(environment)
+  const configuredProfile = options.worldMode === undefined
+    ? readConfiguredAssemblyProfile(parsed, startDirectory)
+    : undefined
+  const worldMode = options.worldMode ?? configuredProfile?.worldMode ?? 'sandbox'
+  const capabilityScope = configuredProfile?.capabilityScope ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
+  const resolvedDemoProfile = parsed.CLINMESH_DEMO_PROFILE ?? configuredProfile?.demoProfile
+  if (
+    resolvedDemoProfile === 'm1-outpatient'
+    && (worldMode !== 'sandbox' || capabilityScope !== 'full-hospital')
+  ) {
+    throw new RangeError(
+      `DEMO_PROFILE_REQUIRES_SANDBOX_FULL_HOSPITAL: CLINMESH_DEMO_PROFILE="m1-outpatient" requires worldMode "sandbox" and capabilityScope "full-hospital" (got worldMode="${worldMode}", capabilityScope="${capabilityScope}")`,
+    )
+  }
+  let demoPassword: string | undefined
+  if (worldMode === 'live') {
+    if (
+      Object.prototype.hasOwnProperty.call(environment, 'CLINMESH_DEMO_PASSWORD')
+      && environment.CLINMESH_DEMO_PASSWORD !== undefined
+    ) {
+      throw new WorldModeBootError(
+        'LIVE_DEMO_PASSWORD_FORBIDDEN',
+        '真实世界（live）禁止配置 CLINMESH_DEMO_PASSWORD 环境变量',
+        {
+          configuredWorldMode: 'live',
+          databaseWorldModes: [],
+        },
+      )
+    }
+  } else {
+    demoPassword = z.string().min(12).parse(parsed.CLINMESH_DEMO_PASSWORD)
+  }
   const referenceReleaseId = parsed.CLINMESH_REFERENCE_RELEASE_ID
     ?? findWorkspaceLockedReferenceReleaseId(startDirectory)
-  const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN
-    ?? `http://${parsed.CLINMESH_HOST}:${parsed.CLINMESH_PORT}`
+  const urlHost = isIPv6(parsed.CLINMESH_HOST) ? `[${parsed.CLINMESH_HOST}]` : parsed.CLINMESH_HOST
+  const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN ?? `http://${urlHost}:${parsed.CLINMESH_PORT}`
   const defaultTrustedOrigins = [authBaseUrl]
   if (parsed.CLINMESH_PUBLIC_ORIGIN === undefined && parsed.CLINMESH_HOST === '127.0.0.1') {
     defaultTrustedOrigins.push('http://127.0.0.1:51888')
@@ -323,15 +599,78 @@ export function readServerConfig(
   const bailianToken = parsed.BAILIAN_TOKEN
     ?? parsed['BAILIAN-TOKEN']
     ?? parsed.DASHSCOPE_API_KEY
+    ?? parsed.bailian_api_key
     ?? voiceEnvOverrides.BAILIAN_TOKEN?.trim()
     ?? voiceEnvOverrides['BAILIAN-TOKEN']?.trim()
     ?? voiceEnvOverrides.DASHSCOPE_API_KEY?.trim()
+    ?? voiceEnvOverrides.bailian_api_key?.trim()
   const bailianWorkspace = parsed.BAILIAN_WORKSPACE ?? voiceEnvOverrides.BAILIAN_WORKSPACE?.trim()
   const bailianWsUrl = parsed.BAILIAN_VOICE_WS_URL ?? voiceEnvOverrides.BAILIAN_VOICE_WS_URL?.trim()
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
-  const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice)
+  const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice
+    || parsed.CLINMESH_VOICE_FILE_TRIAL === 'true' || parsed.CLINMESH_VOICE_STT_PROVIDER || parsed.CLINMESH_VOICE_TTS_PROVIDER)
+
+  const launchIssuers = parsed.CLINMESH_LAUNCH_ISSUERS === undefined
+    ? []
+    : parsed.CLINMESH_LAUNCH_ISSUERS.split(',').map(item => item.trim()).filter(Boolean)
+  const launchFrameAncestors = parsed.CLINMESH_LAUNCH_FRAME_ANCESTORS === undefined
+    ? []
+    : parsed.CLINMESH_LAUNCH_FRAME_ANCESTORS.split(',').map(item => item.trim()).filter(Boolean)
+  const hasLaunchConfig = launchIssuers.length > 0
+    || parsed.CLINMESH_LAUNCH_JWKS_URL !== undefined
+    || parsed.CLINMESH_LAUNCH_JWKS_FILE !== undefined
+    || parsed.CLINMESH_LAUNCH_JWKS_JSON !== undefined
+    || parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE !== undefined
+    || parsed.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+    || launchFrameAncestors.length > 0
+  const launchConfig: LaunchConfig | undefined = hasLaunchConfig
+    ? {
+        allowedIssuers: launchIssuers,
+        audience: parsed.CLINMESH_LAUNCH_AUDIENCE ?? authBaseUrl,
+        ...(parsed.CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS === undefined
+          ? {}
+          : { clockToleranceSeconds: parsed.CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_URL === undefined
+          ? {}
+          : { jwksUrl: parsed.CLINMESH_LAUNCH_JWKS_URL }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_FILE === undefined
+          ? {}
+          : { jwksFilePath: resolve(startDirectory, parsed.CLINMESH_LAUNCH_JWKS_FILE) }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_JSON === undefined
+          ? {}
+          : { jwks: launchJwksJsonSchema.parse(JSON.parse(parsed.CLINMESH_LAUNCH_JWKS_JSON)) as NonNullable<LaunchConfig['jwks']> }),
+        ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE === undefined
+          ? {}
+          : {
+              publicKeys: [{
+                ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_KID === undefined
+                  ? {}
+                  : { kid: parsed.CLINMESH_LAUNCH_PUBLIC_KEY_KID }),
+                ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_ALG === undefined
+                  ? {}
+                  : { alg: parsed.CLINMESH_LAUNCH_PUBLIC_KEY_ALG }),
+                key: readFileSync(resolve(startDirectory, parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE), 'utf8'),
+              }],
+            }),
+        ...(parsed.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+          ? {
+              allowHmacDegraded: true,
+              ...(parsed.CLINMESH_LAUNCH_HMAC_SECRET === undefined
+                ? {}
+                : { hmacSecret: parsed.CLINMESH_LAUNCH_HMAC_SECRET }),
+              ...(parsed.CLINMESH_LAUNCH_HMAC_SECRET_FILE === undefined
+                ? {}
+                : { hmacSecretFilePath: resolve(startDirectory, parsed.CLINMESH_LAUNCH_HMAC_SECRET_FILE) }),
+            }
+          : {}),
+        ...(launchFrameAncestors.length === 0 ? {} : { frameAncestors: launchFrameAncestors }),
+        ...(parsed.CLINMESH_LAUNCH_TRUST_PROXY ? { trustProxy: true } : {}),
+      }
+    : undefined
 
   return {
+    diseasePackDevDirectories: readDiseasePackDevDirectories(environment, startDirectory),
+    diseasePackTrustStore: readDiseasePackTrustStore(environment, startDirectory),
     ...(parsed.CLINMESH_MODEL_PRICING_PATH === undefined ? {} : {
       modelPricing: modelPricingConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_PRICING_PATH), 'utf8'))),
     }),
@@ -356,34 +695,73 @@ export function readServerConfig(
         }),
     authBaseUrl,
     authSecret: parsed.CLINMESH_AUTH_SECRET,
+    ...(parsed.CLINMESH_CREDENTIAL_MASTER_KEY === undefined ? {} : { credentialMasterKey: parsed.CLINMESH_CREDENTIAL_MASTER_KEY }),
+    ...(parsed.CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS === undefined ? {} : { credentialMasterKeyPrevious: parsed.CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS }),
+    ...(parsed.CLINMESH_CREDENTIALS_PATH === undefined ? {} : { credentialsPath: parsed.CLINMESH_CREDENTIALS_PATH }),
     cursorSecret: parsed.CLINMESH_CURSOR_SECRET,
     databasePath: parsed.CLINMESH_DATABASE_PATH,
+    ...(parsed.CLINMESH_SESSION_DATABASE_PATH === undefined ? {} : { sessionDatabasePath: parsed.CLINMESH_SESSION_DATABASE_PATH }),
     guidelineDatabasePath: parsed.CLINMESH_GUIDELINE_DATABASE_PATH ?? defaultGuidelineDatabasePath,
     guidelineNonCommercialUse: parsed.CLINMESH_GUIDELINE_NON_COMMERCIAL_USE,
     guidelineDeploymentPolicy: parsed.CLINMESH_GUIDELINE_DEPLOYMENT_POLICY,
     guidelineLocalEvaluation: parsed.CLINMESH_GUIDELINE_LOCAL_EVALUATION,
-    demoPassword: parsed.CLINMESH_DEMO_PASSWORD,
+    ...(demoPassword === undefined ? {} : { demoPassword }),
+    ...(resolvedDemoProfile === undefined ? {} : { demoProfile: resolvedDemoProfile }),
+    ...(parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH === undefined ? {} : {
+      runtimeAssemblyPath: parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH,
+    }),
     ...(parsed.CLINMESH_DRG_RULES_DIRECTORY === undefined ? {} : {
       drgRulesDirectory: parsed.CLINMESH_DRG_RULES_DIRECTORY,
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,
     }),
     hostname: parsed.CLINMESH_HOST,
+    inboundDeadLetterRetentionDays: parsed.CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS,
     imagingAssetDirectory: parsed.CLINMESH_IMAGING_ASSET_DIRECTORY ?? defaultImagingAssetDirectory,
     imagingCatalogDirectory: parsed.CLINMESH_IMAGING_CATALOG_DIRECTORY ?? defaultImagingCatalogDirectory,
+    ...(launchConfig === undefined ? {} : { launch: launchConfig }),
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
+    integrationProbeEndpoints: parseIntegrationProbeEndpointsEnv(parsed.CLINMESH_INTEGRATION_PROBE_ENDPOINTS),
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+    onPremLlmEndpoints: parseOnPremLlmEndpointsEnv(parsed.CLINMESH_ON_PREM_LLM_ENDPOINTS),
+    onPremRecognitionEndpoints: parseOnPremRecognitionEndpointsEnv(parsed.CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS),
+    onPremSpeechEndpoints: parseOnPremSpeechEndpointsEnv(parsed.CLINMESH_ON_PREM_SPEECH_ENDPOINTS),
+    metrics: {
+      enabled: parsed.CLINMESH_METRICS_ENABLED,
+      hostname: parsed.CLINMESH_METRICS_HOST,
+      port: parsed.CLINMESH_METRICS_PORT,
+    },
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}
       : { referenceDatabasePath: parsed.CLINMESH_REFERENCE_DATABASE_PATH }),
     ...(referenceReleaseId === undefined ? {} : { referenceReleaseId }),
     referenceVerifyMode: parsed.CLINMESH_REFERENCE_VERIFY_MODE,
+    telemetry: {
+      logLevel: parsed.CLINMESH_LOG_LEVEL,
+      otlp: {
+        enabled: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENABLED,
+        ...(parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+          ? {}
+          : { endpoint: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT }),
+        timeoutMs: parsed.CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS,
+      },
+      serviceName: parsed.CLINMESH_OTEL_SERVICE_NAME,
+    },
     trustedOrigins,
     ...(hasVoiceConfig
       ? {
           voice: {
+            sttProvider: parsed.CLINMESH_VOICE_STT_PROVIDER,
+            ttsProvider: parsed.CLINMESH_VOICE_TTS_PROVIDER,
+            sttEndpointId: parsed.CLINMESH_VOICE_STT_ENDPOINT_ID,
+            ttsEndpointId: parsed.CLINMESH_VOICE_TTS_ENDPOINT_ID,
+            sttToken: parsed.CLINMESH_VOICE_STT_TOKEN,
+            ttsToken: parsed.CLINMESH_VOICE_TTS_TOKEN,
+            upstreamTimeoutMs: parsed.CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS,
+            finishTimeoutMs: parsed.CLINMESH_VOICE_FINISH_TIMEOUT_MS,
+            ...(parsed.CLINMESH_VOICE_FILE_TRIAL === 'true' ? { fileTrial: true } : {}),
             ...(bailianToken ? { bailianToken } : {}),
             ...(bailianWorkspace ? { bailianWorkspace } : {}),
             ...(bailianWsUrl ? { bailianWsUrl } : {}),
@@ -407,5 +785,6 @@ export function readServerConfig(
       ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
     },
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
+    ...(parsed.CLINMESH_PATIENT_ROOT === undefined ? {} : { patientRoot: parsed.CLINMESH_PATIENT_ROOT }),
   }
 }

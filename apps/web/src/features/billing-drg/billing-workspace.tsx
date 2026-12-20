@@ -18,7 +18,7 @@ import { BillingCasePanel, BillingPaymentHistory, outpatientBillTotals, paymentM
 import { BillingMultiChargePanel } from './billing-multi-charge-panel.tsx'
 import { parseTenderAmounts } from './billing-payment-input.ts'
 import { BillingRefundPanel, type FrozenRefund } from './billing-refund-panel.tsx'
-import { CollectedMultiChargeDraftUnreadable, useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { CollectedMultiChargeDraftUnreadable, isHighRiskWriteOperation, useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -367,8 +367,8 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
       : selectedCharge === undefined ? <Button className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled>{messages.previewPayment}</Button>
         : status === 'paid' ? <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" onClick={() => window.print?.()}>{locale === 'zh-CN' ? '打印收费凭条' : 'Print receipt'}</Button><Button type="button" onClick={() => changeStatus('pending')}>{locale === 'zh-CN' ? '返回待缴队列' : 'Back to pending queue'}</Button></div>
           : selectedCharge.status === 'cancelled' ? undefined
-      : currentPreview === undefined ? <Button className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={paymentCollectionBlocked || tenderErrors.size > 0} onClick={() => preview.mutate(previewSubmission())}>{messages.previewPayment}</Button>
-        : <><Button className="disabled:border-dashed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" variant="outline" disabled={paymentCollectionBlocked || tenderErrors.size > 0} onClick={() => preview.mutate(previewSubmission())}>{messages.previewPayment}</Button>
+      : currentPreview === undefined ? <Button agentResponsibility className="disabled:border disabled:border-dashed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={paymentCollectionBlocked || tenderErrors.size > 0} onClick={() => preview.mutate(previewSubmission())}>{messages.previewPayment}</Button>
+        : <><Button agentResponsibility className="disabled:border-dashed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" variant="outline" disabled={paymentCollectionBlocked || tenderErrors.size > 0} onClick={() => preview.mutate(previewSubmission())}>{messages.previewPayment}</Button>
           <Button ref={paymentFocus.triggerRef} disabled={paymentCollectionBlocked} onClick={() => { paymentFocus.captureTrigger(); setPaymentConfirmation(confirmSubmission()); confirm.reset() }}><CheckCircleIcon data-icon="inline-start" />{messages.confirmPayment}</Button></>
   const queuePanel = (
       <section aria-labelledby="billing-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -572,7 +572,7 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
       busy={recover.isPending ? (locale === 'zh-CN' ? '正在查询支付结果' : 'Checking payment result') : undefined}
       summary={messages.recoverPayment} reason={messages.recoverPaymentDescription}
       action={<><Button variant="outline" disabled={recover.isPending} onClick={() => setRecoveryConfirmation(undefined)}>{messages.cancel}</Button>
-        <Button ref={recoveryFocus.confirmRef} disabled={paymentWriteBlocked} onClick={() => recover.mutate(activeRecovery)}>{messages.recoverPayment}</Button></>} /></section>
+        <Button data-agent-confirm={messages.recoverPayment} ref={recoveryFocus.confirmRef} disabled={paymentWriteBlocked} onClick={() => recover.mutate(activeRecovery)}>{messages.recoverPayment}</Button></>} /></section>
       : activeConfirmation === undefined ? (selectedCharge === undefined && !confirm.isSuccess && !recover.isSuccess ? undefined : <WorkspaceActionBar summary={selectedCharge?.patient.name} reason={actionReason} action={action}
       tone={status === 'paid' ? 'complete' : paymentCollectionBlocked ? 'blocked' : 'normal'} />)
       : <section role="region" aria-label={messages.confirmPaymentTitle}><WorkspaceActionBar tone="confirm" onKeyDown={paymentFocus.onKeyDown}
@@ -582,16 +582,16 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
           <Button data-agent-confirm={messages.submitPayment} ref={paymentFocus.confirmRef} disabled={paymentCollectionBlocked} onClick={() => confirm.mutate(activeConfirmation)}>{messages.submitPayment}</Button></>} /></section>}>
       {refundWrite.pending === null ? null : <Alert className="xl:col-span-2"><AlertTitle>{locale === 'zh-CN' ? '原操作结果待确认' : 'Original operation awaiting confirmation'}</AlertTitle><AlertDescription>
         <p>{locale === 'zh-CN' ? '已保留原输入和幂等键；先恢复原操作，再办理新的收退款。' : 'The original input and key are saved. Resolve the original operation before another collection or refund.'}</p>
-        {pendingRefund ? <Button disabled={refundWrite.mutation.isPending} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation'}</Button> : null}
+        {pendingRefund ? <Button agentResponsibility data-agent-confirm={isHighRiskWriteOperation(refundWrite.pending.command.operation) ? (locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation') : undefined} disabled={refundWrite.mutation.isPending} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '恢复原费用操作' : 'Recover original billing operation'}</Button> : null}
         {refundWrite.pending.command.operation === 'payment.multi-charge.confirm' || refundWrite.pending.command.operation === 'payment.multi-charge.recover'
-          ? <Button disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '查询原合并收款操作' : 'Recover original payment command'}</Button> : null}
+          ? <Button data-agent-confirm={locale === 'zh-CN' ? '查询原合并收款操作' : 'Recover original payment command'} disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => refundWrite.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '查询原合并收款操作' : 'Recover original payment command'}</Button> : null}
         {!unreadableCollectedDraft ? null : <div className="flex flex-col gap-2">
           <p>{locale === 'zh-CN' ? '原收款已查明成功，原患者私稿无法读取。可恢复存储后重试查询，或明确丢弃该私稿并完成恢复。' : 'The original collection succeeded, but its private draft cannot be read. Restore storage and retry, or explicitly discard that draft to finish recovery.'}</p>
           {discardingRecoveredDraft !== refundWrite.pending.idempotencyKey
             ? <Button variant="outline" disabled={refundWrite.mutation.isPending} onClick={() => setDiscardingRecoveredDraft(refundWrite.pending?.idempotencyKey)}>{locale === 'zh-CN' ? '丢弃不可读原私稿' : 'Discard unreadable original draft'}</Button>
             : <><p>{locale === 'zh-CN' ? '将丢弃原收款所属患者的整份未提交多费用私稿，包括尚未收款项目的选择和付款输入。再次查询原回执确认成功后才清除；不会再次收款。' : 'This removes the original patient’s entire unsubmitted multi-charge draft, including remaining selections and tender inputs. The original receipt must prove success again before removal; no new payment is collected.'}</p>
               <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={refundWrite.mutation.isPending} onClick={() => setDiscardingRecoveredDraft(undefined)}>{messages.cancel}</Button>
-                <Button disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => {
+                <Button data-agent-responsibility="" disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => {
                   const intent = refundWrite.pending
                   if (!intent || (intent.command.operation !== 'payment.multi-charge.confirm' && intent.command.operation !== 'payment.multi-charge.recover')) return
                   refundWrite.mutation.mutate({ ...intent.command, idempotencyKey: intent.idempotencyKey, recoverOriginal: true, discardUnreadMultiChargeDraft: true })

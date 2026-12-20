@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "composite": true,
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "node_modules/.cache/typecheck/src",
+    "rootDir": "src",
+    "tsBuildInfoFile": "node_modules/.cache/typecheck/tsconfig.src.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts", "src/**/*.json"]
+}

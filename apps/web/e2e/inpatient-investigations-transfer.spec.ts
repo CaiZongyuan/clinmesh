@@ -1,8 +1,10 @@
-import { z } from 'zod'
 import { test, expect } from './inpatient-investigation.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { addSecondaryInpatientWard } from '../../server/tests/fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
@@ -15,13 +17,11 @@ test('住院头部仅摘要两项真实检验，仍提示后续异常并可进�
   const login = async (role: string) => expect((await page.request.post(`${browserApp.origin}/api/auth/sign-in/email`, {
     headers: { origin: browserApp.origin }, data: { email: `${role}@demo.clinmesh.local`, password: browserApp.password },
   })).status()).toBe(200)
-  const post = (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input },
+  const post = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
   })
   await login('registrar')
-  const encounter = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const patientReference = z.object({ reference: z.string() }).parse(encounter.subject).reference
-  const patient = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/${patientReference}`)).json())
+  const patient = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/Patient/${source.patientId}`)).json())
   const context = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await post('/api/his/v1/inpatient/admissions', {
     expectedEpoch: context.actor.epoch, patientId: patient.id, patientVersion: patient.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000,
@@ -87,13 +87,11 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
     await page.getByRole('button',{name:'登录',exact:true}).click()
     await expect(page.getByRole('button',{name:'用户菜单'})).toBeVisible()
   }
-  const post=(path:string,input:unknown)=>page.request.post(`${browserApp.origin}${path}`,{headers:{origin:browserApp.origin,'idempotency-key':randomUUID()},data:{input}})
+  const post=async(path:string,input:unknown)=>page.request.post(`${browserApp.origin}${path}`,{headers:{origin:browserApp.origin,'idempotency-key':randomUUID(),...(await currentRoleHeader(page,browserApp.origin))},data:{input}})
   await page.setViewportSize({width:390,height:900})
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar',true)
-  const sourceEncounter=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const patientReference=z.object({reference:z.string()}).parse(sourceEncounter.subject).reference
-  const patient=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/${patientReference}`)).json())
+  const patient=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/Patient/${source.patientId}`)).json())
   const session=sessionContextSchema.parse(await(await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission=inpatientCommandResponseSchema.parse(await(await post('/api/his/v1/inpatient/admissions',{expectedEpoch:session.actor.epoch,patientId:patient.id,patientVersion:patient.meta!.versionId,admissionRoute:'direct',wardId:'ward-general',depositFen:100000})).json()).data.admission
   const path=`/api/his/v1/inpatient/admissions/${admission.id}`
@@ -106,18 +104,65 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await page.getByRole('button', { name: '开立住院检查', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button',{name:/^选择合成白细胞计数/}).click()
-  let issuePosts=0
-  await page.route(`**${path}/investigations/issue`,async route=>{issuePosts+=1;const response=await route.fetch();expect(response.status()).toBe(200);await route.abort('failed')})
-  await composer.getByRole('button',{name:'开立所选检验（1）',exact:true}).click()
-  await expect(composer.getByRole('alert')).toContainText('无法连接科灵脉智服务')
+  const signPath = '/api/his/v1/clinical-changesets/actions/sign'
+  const posts: (string | undefined)[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === signPath) posts.push(request.headers()['idempotency-key'])
+  })
+  const receipts: { key: string | null; status: number }[] = []
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.pathname === '/api/his/v1/command-receipts' && url.searchParams.get('operationId') === 'clinical-changeset.sign') {
+      receipts.push({ key: url.searchParams.get('idempotencyKey'), status: response.status() })
+    }
+  })
+  let submitted!: (status: number) => void
+  const committed = new Promise<number>(resolve => { submitted = resolve })
+  await page.route(`**${signPath}`, async route => {
+    const response = await route.fetch()
+    submitted(response.status())
+    await route.abort('failed')
+  }, { times: 1 })
+  let initialReceiptAborted = false
+  let initialLookupBlocked!: () => void
+  const firstLookupFailed = new Promise<void>(resolve => { initialLookupBlocked = resolve })
+  await page.route('**/api/his/v1/command-receipts?*', async route => {
+    const url = new URL(route.request().url())
+    if (!initialReceiptAborted && url.searchParams.get('operationId') === 'clinical-changeset.sign') {
+      initialReceiptAborted = true
+      initialLookupBlocked()
+      await route.abort('failed')
+      return
+    }
+    await route.fallback()
+  })
+  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(composer).toHaveCount(0)
+  const { confirm, summary, bar } = await reviewInpatientChangeset(page, 1)
+  await expect(confirm).toBeEnabled()
+  await confirm.click()
+  expect(await committed).toBe(200)
+  await firstLookupFailed
+  await expect(page.getByRole('button', { name: '重查签批回执', exact: true })).toBeVisible()
+  await page.unrouteAll({ behavior: 'wait' })
+  const [signKey] = posts
+  expect(signKey).toBeTruthy()
+  expect(receipts).toEqual([])
   await page.reload()
-  await page.getByRole('button',{name:'恢复原住院操作',exact:true}).click()
   await openQueue(page)
+  const recovered = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/his/v1/command-receipts' && url.searchParams.get('operationId') === 'clinical-changeset.sign'
+  })
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
   await selectInpatientStage(page, "检查检验")
-  await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待送检')
-  expect(issuePosts).toBe(1)
-  await page.unroute(`**${path}/investigations/issue`)
+  await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待执行')
+  expect(commandReceiptLookupSchema.parse(await (await recovered).json())).toMatchObject({ operationId: 'clinical-changeset.sign', idempotencyKey: signKey, status: 'completed' })
+  await expect(page.getByRole('button', { name: '重查签批回执' })).toHaveCount(0)
+  await expect(summary).toHaveCount(0)
+  await expect(bar.getByRole('button', { name: '签批中…', exact: true })).toHaveCount(0)
+  expect(posts).toEqual([signKey])
+  expect(receipts).toEqual([{ key: signKey, status: 200 }])
   await login('ward-nurse')
   await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
@@ -155,21 +200,16 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await expect(reportRow.getByRole('table')).toContainText(reported.report!.results[0]!.referenceRange.text.replace(/（.*?）/g, '').trim())
   await expect(reportRow.getByRole('columnheader', { name: '参考范围', exact: true })).toBeVisible()
   await expect(reportRow.getByRole('cell', { name: '偏高 ↑', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '连续阅读住院报告', exact: true }).click()
-  const reader = page.getByRole('dialog', { name: '住院报告阅读与已阅确认', exact: true })
-  await reader.getByRole('button', { name: '打开报告：合成白细胞计数', exact: true }).click()
-  await reader.getByRole('checkbox', { name: '选择已阅：合成白细胞计数', exact: true }).check()
-  await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  await page.getByRole('dialog', { name: '住院报告已阅核对', exact: true }).getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
-  await expect(reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('本次办理已结束 · 成功 1/1')
-  await reader.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
+  await expect(page.getByRole('button', { name: '连续阅读住院报告', exact: true })).toHaveCount(0)
+  await reportRow.getByRole('button', { name: '已阅', exact: true }).click()
   await expect(reportRow).toContainText('报告已阅')
   await expect(reportRow.getByRole('table')).toHaveCount(0)
   await reportRow.getByRole('button', { name: '查看全文', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('cell', { name: '偏高 ↑', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn > p')).toHaveText('报告已全部已阅')
-  await expect(page.getByRole('region', { name: '当前操作', exact: true })).toContainText('送检和出报告由其他岗位完成，报告签发后这里会提醒你')
+  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn > p')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '开立住院检查', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '当前操作', exact: true })).not.toContainText('送检和出报告由其他岗位完成')
   await expect(page.getByRole('region', { name: '当前操作', exact: true })).not.toContainText('等医技科室出报告')
   if (process.env.CLINMESH_CAPTURE_INPATIENT_PAGES === '1') {
     await page.setViewportSize({ width: 1600, height: 1000 })
@@ -190,7 +230,8 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await selectInpatientStage(page, "转科交接")
   await page.getByRole('button',{name:'完成原科交接',exact:true}).click()
   await expect(page.getByRole('region',{name:'住院转科',exact:true})).toContainText('待目标科接收')
-  expect((await page.request.post(`${browserApp.origin}/api/auth/role`,{headers:{origin:browserApp.origin},data:{practitionerRoleId:'practitioner-role-ward-nurse-surgery'}})).status()).toBe(200)
+  expect((await page.request.post(`${browserApp.origin}/api/auth/role`,{headers:{origin:browserApp.origin,...(await currentRoleHeader(page,browserApp.origin))},data:{practitionerRoleId:'practitioner-role-ward-nurse-surgery'}})).status()).toBe(200)
+  await page.evaluate(() => { window.name = '' })
   await page.reload()
   const incoming=page.getByRole('region',{name:'待接收转科',exact:true})
   await expect(incoming).toContainText(admission.patientName)
@@ -199,5 +240,7 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await incoming.getByRole('button',{name:'接收转科并分床',exact:true}).click()
   await openQueue(page)
   await expect(page.getByRole('button',{name:new RegExp(admission.patientName)})).toBeVisible()
+  expect(posts).toEqual([signKey])
+  expect(receipts).toEqual([{ key: signKey, status: 200 }])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
 })

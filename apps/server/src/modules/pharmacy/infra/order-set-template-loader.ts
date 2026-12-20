@@ -1,6 +1,5 @@
 import type { OrderSetTemplate, OrderSetTemplateId } from '@clinmesh/contracts/order-set-templates'
 import {
-  getDefaultDiseasePackRegistryReader,
   listHospitalGeneralLabPanels,
   loadHospitalBaselineConfig,
 } from '../../hospital-catalog/index.ts'
@@ -18,14 +17,37 @@ export {
   type RegisteredOrderSetTemplateEntry,
 }
 
+/**
+ * 仅通过注册服务端口读取专病包组套（由注册服务统一按 `(namespace, packId, version, contentHash)` 缓存），并叠合医院基础层组套。
+ * 当 `clinical-evidence` 关闭（未注入 `registry`）时，仅返回医院基础层组套，不再从磁盘直读专病包。
+ */
 export function listRegisteredOrderSetEntries(
   registry?: PharmacyDiseasePackRegistryPort,
 ): readonly RegisteredOrderSetTemplateEntry[] {
-  const effectiveRegistry = registry ?? getDefaultDiseasePackRegistryReader()
-  return buildRegisteredOrderSetEntries(
-    effectiveRegistry.listEffective(),
-    loadHospitalBaselineConfig().orderSets,
-  )
+  const baselineEntries = buildRegisteredOrderSetEntries([], loadHospitalBaselineConfig().orderSets)
+  if (registry === undefined) {
+    return baselineEntries
+  }
+  const entries: RegisteredOrderSetTemplateEntry[] = []
+  const seenIds = new Set<string>()
+  for (const effective of registry.listEffective()) {
+    const packEntries = registry.getOrComputeDerived !== undefined
+      ? registry.getOrComputeDerived('pharmacy:order-sets', effective, item => (
+          Object.freeze(buildRegisteredOrderSetEntries([item], []))
+        ))
+      : buildRegisteredOrderSetEntries([effective], [])
+    for (const entry of packEntries) {
+      if (seenIds.has(entry.template.id)) continue
+      seenIds.add(entry.template.id)
+      entries.push(entry)
+    }
+  }
+  for (const entry of baselineEntries) {
+    if (seenIds.has(entry.template.id)) continue
+    seenIds.add(entry.template.id)
+    entries.push(entry)
+  }
+  return entries
 }
 
 export function getOrderSetTemplateEntry(
@@ -42,9 +64,6 @@ export function listOrderSetTemplates(
 ): readonly OrderSetTemplate[] {
   return listRegisteredOrderSetEntries(registry).map(entry => entry.template)
 }
-
-/** 组套定义由已注册专病包与院内基础层动态装配；指纹覆盖全部条目、候选与筛选规则。 */
-export const orderSetTemplates: readonly OrderSetTemplate[] = Object.freeze(listOrderSetTemplates())
 
 export function orderSetTemplate(
   id: OrderSetTemplateId,

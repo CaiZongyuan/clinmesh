@@ -30,7 +30,7 @@ export async function refundCancelledInvestigation(doctor: Page, cashier: Page, 
   await doctor.getByRole('tab', { name: '在诊', exact: true }).click()
   await doctor.getByRole('button', { name: `选择病例 ${detail.patient.name}`, exact: true }).click()
   await openWorkspaceTab(doctor, '检验检查')
-  await doctor.getByRole('tab', { name: kind === 'imaging' ? /^放射检查 \d+$/ : /^病理会诊 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: kind === 'imaging' ? /^放射检查(?:\s+\d+)?$/ : /^病理会诊(?:\s+\d+)?$/ }).click()
   const cancelled = doctor.waitForResponse(response => response.url().endsWith(`/${id}/actions/cancel`))
   await doctor.getByRole('region', { name: /^未完成 / }).getByRole('button', { name: `取消申请：${request.service.name}`, exact: true }).click()
   const cancellation = doctor.getByRole('dialog', { name: '取消申请核对', exact: true })

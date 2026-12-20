@@ -100,7 +100,7 @@ it('完成手术弹窗填写最终总量、勾选释放余量并预览差额后�
         : inpatientSurgerySchema.parse({ admissionId: admission.id, encounterVersion: '2', virtualTime: time, requests: [plan], executions: [], inProgress: [runningExecution] }))
     }
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: [wire, catheter] })
-    if (path.endsWith('/drg/reservations')) return Response.json(reservations)
+    if (path.endsWith('/material-reservations')) return Response.json(reservations)
     if (path.endsWith('/drg/review')) return Response.json(reviewPayload)
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成次级资料暂不可用' } }, { status: 503 })
   }))

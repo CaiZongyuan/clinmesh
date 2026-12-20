@@ -18,7 +18,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantOngoingIndicator } from '../../features/assistant/index.ts'
 
 export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient'
@@ -219,6 +219,12 @@ export function ChatSessionList({
 
   const sections = useMemo(() => buildGroupedSessionSections(rows), [rows])
 
+  useEffect(() => {
+    const writableIds = new Set(rows.filter(({ session }) => session.recovery === undefined || session.recovery.status === 'ready').map(({ session }) => session.sessionId))
+    setRenamingId(current => current !== null && !writableIds.has(current) ? null : current)
+    setConfirmDeleteId(current => current !== null && !writableIds.has(current) ? null : current)
+  }, [rows])
+
   const cancelDeleteConfirm = (sessionId: string) => {
     setConfirmDeleteId(null)
     if (typeof window !== 'undefined') {
@@ -327,8 +333,9 @@ export function ChatSessionList({
               {section.items.map(({ session: item, snippet, depth }) => {
                 const active = item.sessionId === selectedSessionId
                 const itemRunning = item.status === 'running'
-                const isRenaming = renamingId === item.sessionId
-                const isConfirmingDelete = confirmDeleteId === item.sessionId
+                const canWrite = item.recovery === undefined || item.recovery.status === 'ready'
+                const isRenaming = canWrite && renamingId === item.sessionId
+                const isConfirmingDelete = canWrite && confirmDeleteId === item.sessionId
                 const careSetting = resolveSessionCareSetting(item)
                 const isClinical = careSetting !== 'general'
                 const careLabel = careSetting === 'inpatient'
@@ -481,20 +488,22 @@ export function ChatSessionList({
                             </span>
                           ) : null}
                           <div className="cm-session-row-actions">
-                            <Button
-                              aria-label={zh ? `重命名会话 ${item.title}` : `Rename ${item.title}`}
-                              onClick={() => {
-                                setConfirmDeleteId(null)
-                                setRenameDraft(item.title)
-                                setRenamingId(item.sessionId)
-                              }}
-                              size="icon-xs"
-                              title={zh ? '重命名' : 'Rename'}
-                              type="button"
-                              variant="ghost"
-                            >
-                              <PencilIcon aria-hidden="true" className="size-3" />
-                            </Button>
+                            {canWrite ? (
+                              <Button
+                                aria-label={zh ? `重命名会话 ${item.title}` : `Rename ${item.title}`}
+                                onClick={() => {
+                                  setConfirmDeleteId(null)
+                                  setRenameDraft(item.title)
+                                  setRenamingId(item.sessionId)
+                                }}
+                                size="icon-xs"
+                                title={zh ? '重命名' : 'Rename'}
+                                type="button"
+                                variant="ghost"
+                              >
+                                <PencilIcon aria-hidden="true" className="size-3" />
+                              </Button>
+                            ) : null}
                             <Button
                               aria-label={zh ? `导出会话 ${item.title}` : `Export ${item.title}`}
                               onClick={() => onExportSession(item.sessionId)}
@@ -505,23 +514,25 @@ export function ChatSessionList({
                             >
                               <DownloadIcon aria-hidden="true" className="size-3" />
                             </Button>
-                            <Button
-                              aria-label={zh ? `删除会话 ${item.title}` : `Delete ${item.title}`}
-                              onClick={() => {
-                                setRenamingId(null)
-                                setConfirmDeleteId(item.sessionId)
-                              }}
-                              ref={(el) => {
-                                if (el) deleteTriggerRefs.current.set(item.sessionId, el)
-                                else deleteTriggerRefs.current.delete(item.sessionId)
-                              }}
-                              size="icon-xs"
-                              title={zh ? '删除' : 'Delete'}
-                              type="button"
-                              variant="ghost"
-                            >
-                              <Trash2Icon aria-hidden="true" className="size-3" />
-                            </Button>
+                            {canWrite ? (
+                              <Button
+                                aria-label={zh ? `删除会话 ${item.title}` : `Delete ${item.title}`}
+                                onClick={() => {
+                                  setRenamingId(null)
+                                  setConfirmDeleteId(item.sessionId)
+                                }}
+                                ref={(el) => {
+                                  if (el) deleteTriggerRefs.current.set(item.sessionId, el)
+                                  else deleteTriggerRefs.current.delete(item.sessionId)
+                                }}
+                                size="icon-xs"
+                                title={zh ? '删除' : 'Delete'}
+                                type="button"
+                                variant="ghost"
+                              >
+                                <Trash2Icon aria-hidden="true" className="size-3" />
+                              </Button>
+                            ) : null}
                           </div>
                         </>
                       )}

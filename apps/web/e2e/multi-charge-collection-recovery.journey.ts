@@ -66,7 +66,7 @@ export async function recoverSubmittedMultiCharge(page: Page, action: 'confirm' 
 
 /** 同一操作者恢复 A 的原回执时，B 已保存的双费私稿、金额和待缴筛选都保持原状。 */
 export async function runCrossPatientCollectionRecovery(cashier: Page, doctor: Page, server: BillingServer, chargeIds: string[], mode: 'lost-response' | 'late-success' = 'lost-response',
-  navigate: (path: '/components' | '/billing') => Promise<void> = async path => {
+  navigate: (path: '/settings' | '/billing') => Promise<void> = async path => {
     await cashier.evaluate(path => { history.pushState({}, '', path); window.dispatchEvent(new PopStateEvent('popstate')) }, path)
   }) {
   const session = sessionContextSchema.parse(await (await cashier.request.get(`${server.origin}/api/auth/context`)).json())
@@ -84,7 +84,7 @@ export async function runCrossPatientCollectionRecovery(cashier: Page, doctor: P
   await satisfyOutpatientOrderPrerequisitesAndRefresh(doctor, server.origin, second.outpatientCaseId)
   await openWorkspaceTab(doctor, '检验检查')
   await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: original.charges.find(charge => charge.category === 'laboratory')!.descriptionZh, code: '0100101A' })
-  await doctor.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
   await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   const secondTarget = { origin: server.origin, caseId: second.outpatientCaseId }
   const secondClinical = await readDoctorBillingCase(doctor, secondTarget)
@@ -123,7 +123,7 @@ export async function runCrossPatientCollectionRecovery(cashier: Page, doctor: P
   } else {
     await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeDisabled()
     await cashier.keyboard.press('Escape'); await expect(dialog).toBeVisible()
-    await navigate('/components')
+    await navigate('/settings')
     await expect(cashier.getByRole('heading', { name: '门诊收费', exact: true })).toHaveCount(0)
     await expect(dialog).toBeHidden()
     await navigate('/billing')

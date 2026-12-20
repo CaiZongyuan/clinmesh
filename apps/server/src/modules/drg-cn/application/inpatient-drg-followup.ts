@@ -1,3 +1,4 @@
+import { actorKindSchema } from '@clinmesh/contracts/his'
 import {
   inpatientDrgFollowupSchema,
   inpatientDrgFollowupStartInputSchema,
@@ -24,14 +25,27 @@ const actorSchema = z.object({
   epoch: z.string(),
   scenarioRunId: z.string(),
   actorId: z.string(),
+  actorKind: actorKindSchema.optional(),
   practitionerId: z.string(),
   practitionerRoleId: z.string(),
   roleCode: z.string(),
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
+  agentGrantPurpose: z.enum(['assist', 'evaluation']).optional(),
+  autoProposalId: z.string().optional(),
+  delegatingActorId: z.string().nullable().optional(),
+  delegatedSessionId: z.string().nullable().optional(),
 }).strict()
-  .transform(({ agentGrantId, ...context }) => ({ ...context, ...(agentGrantId === undefined ? {} : { agentGrantId }) }))
+  .transform(({ actorKind, agentGrantId, agentGrantPurpose, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
+    ...context,
+    ...(actorKind === undefined ? {} : { actorKind }),
+    ...(agentGrantId === undefined ? {} : { agentGrantId }),
+    ...(agentGrantPurpose === undefined ? {} : { agentGrantPurpose }),
+    ...(autoProposalId === undefined ? {} : { autoProposalId }),
+    ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+    ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
+  }))
 
 const eventSchema = z.object({
   taskId: z.string(),
@@ -204,7 +218,10 @@ export class InpatientDrgFollowup {
       operation: 'inpatient.drg.followup.start',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDrgFollowupSchema,
-      authorize: () => this.deps.inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.deps.inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       this.deps.inpatientContext.assertNotArchived(context, input.admissionId)
       this.deps.inpatientContext.assertAdmitted(context, input.admissionId)
@@ -247,7 +264,10 @@ export class InpatientDrgFollowup {
       operation: 'inpatient.drg.followup.stop',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDrgFollowupSchema,
-      authorize: () => this.deps.inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.deps.inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       this.deps.inpatientContext.admissionBinding(context, input.admissionId)
       const row = this.#row(context.workspaceId, context.epoch, input.admissionId)

@@ -7,6 +7,7 @@ import {
   clinicalPresentationSchema,
   consultationTurnSchema,
   diagnosisDraftContentSchema,
+  diagnosisVerificationStatusSchema,
   type ClinicalCatalog,
   type ClinicalDocumentContent,
   type DoctorCompletedCaseTimelineEvent,
@@ -62,12 +63,18 @@ export type OutpatientCaseStatus = z.infer<typeof outpatientCaseStatusSchema>
 const OUTPATIENT_CASE_TRANSITIONS: Readonly<Record<OutpatientCaseStatus, ReadonlySet<OutpatientCaseStatus>>> = {
   'awaiting-triage': new Set(['awaiting-doctor', 'first-visit']),
   'awaiting-doctor': new Set(['first-visit']),
-  'first-visit': new Set(['awaiting-lab-payment', 'awaiting-medication-payment', 'completed']),
+  'first-visit': new Set([
+    'awaiting-lab-payment',
+    'awaiting-lis',
+    'awaiting-medication-payment',
+    'awaiting-dispense',
+    'completed',
+  ]),
   'awaiting-lab-payment': new Set(['awaiting-lis']),
   'awaiting-lis': new Set(['awaiting-revisit', 'awaiting-report']),
   'awaiting-report': new Set(['awaiting-revisit']),
   'awaiting-revisit': new Set(['revisit-draft']),
-  'revisit-draft': new Set(['awaiting-medication-payment', 'completed']),
+  'revisit-draft': new Set(['awaiting-medication-payment', 'awaiting-dispense', 'completed']),
   'awaiting-medication-payment': new Set(['awaiting-dispense', 'completed']),
   'awaiting-dispense': new Set(['completed']),
   completed: new Set(),
@@ -86,8 +93,10 @@ export interface EncounterCompletionGateInput {
   readonly encounterId: string
   readonly encounterStatus: 'in-progress' | 'completed'
   readonly encounterVersion: string
+  readonly primaryDiagnosisPreliminary?: boolean
   readonly primaryDiagnosisConfirmed: boolean
   readonly signedDocumentContent: ClinicalDocumentContent | undefined
+  readonly handoffCount?: number | undefined
   readonly requiredReportsAcknowledged: boolean
   readonly firstUnacknowledgedReportKind: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly medicationConclusionRecorded: boolean
@@ -118,7 +127,7 @@ export function evaluateEncounterCompletionGate(
     {
       code: 'primary-diagnosis-confirmed',
       status: input.primaryDiagnosisConfirmed ? 'complete' : 'incomplete',
-      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : '待确认主诊断',
+      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : input.primaryDiagnosisPreliminary ? '主诊断仍为初步' : '待确认主诊断',
       target: 'diagnosis',
     },
     {
@@ -131,8 +140,8 @@ export function evaluateEncounterCompletionGate(
       code: 'required-reports-acknowledged',
       status: input.requiredReportsAcknowledged ? 'complete' : 'incomplete',
       statusText: input.requiredReportsAcknowledged
-        ? '必要报告已全部确认已阅'
-        : '待确认必要报告已阅',
+        ? input.handoffCount ? `已出报告已查看，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部查看'
+        : '待查看必要报告',
       target: input.firstUnacknowledgedReportKind ?? 'laboratory',
     },
     {
@@ -261,6 +270,13 @@ export function xhtmlTextValue(value: string): string | undefined {
     .replaceAll('&gt;', '>')
     .replaceAll('&lt;', '<')
     .replaceAll('&amp;', '&')
+}
+
+export function missingRevisionFields(previous: ClinicalDocumentContent, next: ClinicalDocumentContent, requiresReportUpdate: boolean) {
+  const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
+  return (['assessment', 'disposition', 'followUp'] as const)
+    .filter(field => !next[field].trim() || (requiresReportUpdate && next[field].trim() === previous[field].trim()))
+    .map(field => ({ field, label: labels[field] }))
 }
 
 export function structuredClinicalDocumentSections(document: ClinicalDocumentContent) {
@@ -463,7 +479,10 @@ export function readPatientPayerTypeExtension(resource: FhirResource): PatientPa
   return undefined
 }
 
-export function patientSummary(resource: FhirResource): PatientSummary {
+export function patientSummary(
+  resource: FhirResource,
+  options?: { readonly omitAddress?: boolean | undefined },
+): PatientSummary {
   const identifier = Array.isArray(resource.identifier)
     ? (resource.identifier[0] as { value?: unknown } | undefined)?.value
     : undefined
@@ -473,7 +492,7 @@ export function patientSummary(resource: FhirResource): PatientSummary {
   const clinicalName = typeof name === 'string'
     ? name.replace(/^合成(?:候选|密度)?患者/, '').replace(/^Synthetic\s+(?:candidate\s+)?patient\s+/i, '')
     : ''
-  const address = patientAddressText(resource)
+  const address = options?.omitAddress === true ? undefined : patientAddressText(resource)
   return {
     ...(address === undefined ? {} : { address }),
     ...(typeof resource.birthDate === 'string' ? { birthDate: resource.birthDate } : {}),
@@ -642,6 +661,12 @@ export function isInpatientHistoryEntry(entryId: string): boolean {
 
 // ── Shared Outpatient Schemas ───────────────────────────────────────────────
 
+export function primaryDiagnosisState(entries?: readonly { role: string; verificationStatus?: string | undefined }[]) {
+  const primary = entries?.find(entry => entry.role === 'primary')
+  if (!primary || primary.verificationStatus === 'refuted') return 'missing'
+  return primary.verificationStatus === 'confirmed' ? 'confirmed' : 'preliminary'
+}
+
 export const diagnosisCatalogRowSchema = z.object({
   code: z.string().min(1),
   code_system: z.string().url(),
@@ -655,6 +680,10 @@ export const storedDiagnosisDraftContentSchema = diagnosisDraftContentSchema.ext
   entries: z.array(diagnosisDraftContentSchema.shape.entries.element).max(8),
 })
 
+export function hasDiagnosisDraftEntries(draftJson: string | null | undefined): boolean {
+  return draftJson != null && storedDiagnosisDraftContentSchema.parse(JSON.parse(draftJson)).entries.length > 0
+}
+
 export const diagnosisStateRowSchema = z.object({
   draft_json: z.string().nullable(),
   status: z.enum(['draft', 'confirmed']),
@@ -662,6 +691,12 @@ export const diagnosisStateRowSchema = z.object({
 })
 
 export const confirmedDiagnosisConditionSchema = z.object({
+  verificationStatus: z.object({
+    coding: z.array(z.object({
+      code: diagnosisVerificationStatusSchema,
+      system: z.literal('http://terminology.hl7.org/CodeSystem/condition-ver-status'),
+    }).loose()).min(1),
+  }).loose(),
   code: z.object({
     coding: z.array(z.object({
       code: z.string().min(1),
@@ -711,6 +746,7 @@ export const medicationCourseDefaultsSchema = z.object({
 }).passthrough()
 
 export const consultationTurnRowSchema = z.object({
+  assistant_grant_id: z.uuid().nullish(),
   actor_id: z.string().nullable(),
   practitioner_id: z.string().nullable(),
   case_id: z.string().min(1),
@@ -726,6 +762,8 @@ export const consultationTurnRowSchema = z.object({
     'persona-opening',
     'report-card',
     'legacy-question-answer',
+    'patient-channel',
+    'patient-in-person',
     'asr-import',
     'external-sync',
   ]),
@@ -737,6 +775,7 @@ export type ConsultationTurnDto = z.infer<typeof consultationTurnSchema>
 
 export function consultationTurnDto(row: z.infer<typeof consultationTurnRowSchema>): ConsultationTurnDto {
   return {
+    ...(row.assistant_grant_id ? { assistantGrantId: row.assistant_grant_id } : {}),
     actorId: row.actor_id,
     practitionerId: row.practitioner_id,
     id: row.turn_id,
@@ -749,6 +788,16 @@ export function consultationTurnDto(row: z.infer<typeof consultationTurnRowSchem
     source: row.source,
     speaker: row.speaker,
   }
+}
+
+export const returnOriginExtension = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/return-origin'
+const returnOriginSchema = z.object({ url: z.literal(returnOriginExtension), valueReference: z.object({ reference: z.string().regex(/^Encounter\/[^/]+$/) }) })
+
+export function hasReturnOrigin(extensions: unknown, encounterId?: string) {
+  return Array.isArray(extensions) && extensions.some(entry => {
+    const origin = returnOriginSchema.safeParse(entry)
+    return origin.success && (encounterId === undefined || origin.data.valueReference.reference === `Encounter/${encounterId}`)
+  })
 }
 
 export const encounterCompletionResourceSchema = fhirResourceSchema.extend({
@@ -765,6 +814,7 @@ export const encounterCompletionResourceSchema = fhirResourceSchema.extend({
 }).loose()
 
 export const signedClinicalDocumentRowSchema = z.object({
+  origin_snapshot_json: z.string().nullable(),
   bundle_id: z.string().min(1),
   composition_id: z.string().min(1),
   document_id: z.string().min(1),
@@ -820,6 +870,7 @@ export const documentBundleEntrySchema = z.object({
 export const caseEncounterRowSchema = z.object({
   account_id: z.string(),
   case_id: z.string(),
+  department_id: z.string(),
   doctor_task_id: z.string().nullable(),
   encounter_id: z.string(),
   patient_id: z.string(),
@@ -841,6 +892,9 @@ export const priorConditionSchema = z.object({
   }).loose().optional(),
   encounter: z.object({ reference: z.string().optional() }).loose().optional(),
   recordedDate: z.string().optional(),
+  verificationStatus: z.object({
+    coding: z.array(z.object({ code: z.string().optional() }).loose()).optional(),
+  }).loose().optional(),
 }).loose()
 
 export const completedEncounterResourceSchema = encounterCompletionResourceSchema.extend({

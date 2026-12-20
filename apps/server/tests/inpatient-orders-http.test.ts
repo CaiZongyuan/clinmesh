@@ -1,6 +1,6 @@
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
-import { isRetiredCapturedPaymentTable, prePaymentCutoverMigrations } from './fixtures/historical-payment-schema.ts'
-import { serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { isRetiredCapturedTable, prePaymentCutoverMigrations } from './fixtures/historical-payment-schema.ts'
+import { apiErrorSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import type { ReferenceConcept } from '@clinmesh/contracts/reference-data'
 import { applyMigrations, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { dispenseResponseSchema, issuePrescriptionResponseSchema, prescriptionDraftItemSchema, prescriptionReviewResponseSchema, pharmacyQueueSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
@@ -785,7 +785,9 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
     expect((await (await s.request(s.cashier, `${s.path}/charges`)).json()).charges).toMatchObject([{ kind: 'medication', label: '苯磺酸氨氯地平片 1片', amountFen: medication.priceFen }])
     const receipt = await (await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)).json()
     expect(inpatientPharmacyResponseSchema.parse(receipt.response)).toEqual(dispensed)
-    expect((await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)).status).toBe(404)
+    const cashierReceiptRes = await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.execution.dispense&idempotencyKey=${key}`)
+    expect(cashierReceiptRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await cashierReceiptRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const inventory = fhirResourceSchema.parse(await (await s.request(s.pharmacist, `/fhir/R5/InventoryItem/${lot.id}`)).json())
     expect(inventory).toMatchObject({ meta: { versionId: String(lot.version + 1) }, netContent: { value: lot.quantityOnHand - 1 } })
     expect((await s.request(s.pharmacist, `${s.path}/executions/dispense`, input)).status).toBe(409)
@@ -841,7 +843,9 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
     expect(result.data).not.toHaveProperty('orders')
     const receipt = await (await s.request(s.cashier, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)).json()
     expect(inpatientChargesResponseSchema.parse(receipt.response)).toEqual(result)
-    expect((await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)).status).toBe(404)
+    const pharmacistReceiptRes = await s.request(s.pharmacist, `/api/his/v1/command-receipts?operationId=inpatient.charge.reverse&idempotencyKey=${key}`)
+    expect(pharmacistReceiptRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await pharmacistReceiptRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     expect(result.data.chargesFen).toBe(0)
     expect(result.data.charges).toHaveLength(2)
     expect(result.data.charges.find((c: { id: string }) => c.id === charge.id)).toEqual(charge)
@@ -1241,10 +1245,14 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
           warnings: [],
         }),
       )
-      database.driver.prepare('DELETE FROM schema_migration WHERE migration_id IN (?,?,?)').run('0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql')
+      for (const file of ['0060_doctor-recommendations.sql', '0068_doctor-recommendation-execution.sql', '0070_doctor-recommendation-consolidation-stage.sql']) {
+        database.driver.exec(await readFile(join('drizzle', file), 'utf8'))
+      }
+      database.driver.prepare('DELETE FROM schema_migration WHERE migration_id IN (?,?,?,?)').run('0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0158_drop-doctor-recommendations.sql')
       database.driver.pragma('foreign_keys=ON')
       expect(() => database.driver.prepare("UPDATE inpatient_order SET frequency_code='TID'").run()).toThrow(/CHECK/)
-      expect(applyMigrations(database, 'drizzle').applied).toEqual(['0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql'])
+      expect(applyMigrations(database, 'drizzle').applied).toEqual(['0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0158_drop-doctor-recommendations.sql'])
+      expect(database.driver.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'doctor_recommendation_%'").all()).toEqual([])
       expect(database.driver.prepare("SELECT * FROM inpatient_order WHERE order_id != 'legacy-custom-ivgtt-order'").all()).toEqual(
         (orders as Array<Record<string, unknown>>).map(row => ({ ...row, coverage_json: null })),
       )
@@ -1314,13 +1322,13 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
       const tables=z.array(z.object({name:z.string()})).parse(legacy.driver.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='schema_migration'").all())
       legacy.driver.exec('BEGIN')
       for(const {name} of tables) {
-        if (isRetiredCapturedPaymentTable(legacy, name)) continue
+        if (isRetiredCapturedTable(legacy, name)) continue
         const quoted=`"${name.replaceAll('"','""')}"`,columns=z.array(z.object({name:z.string()})).parse(legacy.driver.pragma(`table_info(${quoted})`)),list=columns.map(column=>`"${column.name.replaceAll('"','""')}"`).join(',')
-        // 医保办岗位是 81 迁移新增，77 旧枚举不容纳；升级回归只搬 77 已有岗位行。
-        const source=name==='practitioner_role_binding'?"(SELECT * FROM captured.practitioner_role_binding WHERE role_code NOT IN ('medical-insurance'))":`captured.${quoted}`
+        // 医保办岗位（82 迁移）与随访护士岗位（146 迁移）在 77 旧枚举不容纳；升级回归只搬 77 已有岗位行。
+        const source=name==='practitioner_role_binding'?"(SELECT * FROM captured.practitioner_role_binding WHERE role_code NOT IN ('medical-insurance', 'followup-nurse'))":`captured.${quoted}`
         legacy.driver.exec(`INSERT OR REPLACE INTO ${quoted}(${list}) SELECT ${list} FROM ${source}`)
       }
-      // 成员引用跟着岗位走：清掉指向未搬入岗位（81 新增枚举外）的成员行，保持旧库引用完整。
+      // 成员引用跟着岗位走：清掉指向未搬入岗位（82/146 新增枚举外）的成员行，保持旧库引用完整。
       legacy.driver.prepare(`DELETE FROM membership_practitioner_role WHERE (workspace_id,practitioner_role_id) NOT IN (SELECT workspace_id,practitioner_role_id FROM practitioner_role_binding)`).run()
       legacy.driver.exec('COMMIT');legacy.driver.exec('DETACH DATABASE captured');legacy.driver.pragma('foreign_keys = ON')
       expect(legacy.driver.pragma('foreign_key_check')).toEqual([])

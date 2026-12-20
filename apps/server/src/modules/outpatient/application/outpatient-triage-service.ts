@@ -11,10 +11,7 @@ import {
   triageRecordContentSchema,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
-  type OutpatientTriageRecordedPayload,
-} from '../ports.ts'
+import { shanghaiBusinessDayUtcWindow } from '../infra/outpatient-access-contributor.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -35,7 +32,16 @@ export class OutpatientTriageService {
   ) {
     this.#context.assertRole(context, ['triage-nurse'])
     if (status === 'exception') return { items: [], page, pageSize, total: 0 }
-    const { total, rows } = this.#context.cases.listTriageQueuePage(context, status, page, pageSize)
+    const completedWindow = status === 'completed'
+      ? shanghaiBusinessDayUtcWindow(this.#context.virtualTime(context))
+      : undefined
+    const { total, rows } = this.#context.cases.listTriageQueuePage(
+      context,
+      status,
+      page,
+      pageSize,
+      { completedWindow, excludedCaseIds: this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context) },
+    )
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const locations = this.#context.fhir.readBatch(context, 'Location', rows.map(row => row.location_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))
@@ -137,8 +143,7 @@ export class OutpatientTriageService {
     observationId: string
     status: 'awaiting-doctor'
   }> {
-    let eventPayload: OutpatientTriageRecordedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context: input.context,
       dataSchema: triageResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -146,9 +151,12 @@ export class OutpatientTriageService {
       input: { encounterId: input.encounterId, ...input.triage },
       operation: 'encounter.record-triage',
     }, transaction => {
-      this.#context.assertRole(input.context, ['triage-nurse'])
+      const simulated = input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-triage'
+        && input.context.systemScope?.requestId === input.encounterId
+      if (!simulated) this.#context.assertRole(input.context, ['triage-nurse'])
       const outpatientCase = this.#context.cases.findCaseForTriageByEncounter(input.context, input.encounterId)
-      if (outpatientCase === undefined || outpatientCase.status !== 'awaiting-triage') {
+      if (outpatientCase === undefined || outpatientCase.status !== 'awaiting-triage'
+        || this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(input.context).includes(outpatientCase.case_id)) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not awaiting triage')
       }
       this.#context.assertExpectedVersions(input.expectedVersions, [
@@ -176,7 +184,7 @@ export class OutpatientTriageService {
         subject: { reference: `Patient/${outpatientCase.patient_id}` },
         encounter: { reference: `Encounter/${outpatientCase.encounter_id}` },
         effectiveDateTime: now,
-        performer: [{ reference: `Practitioner/${input.context.practitionerId}` }],
+        performer: simulated ? [{ display: '仿真分诊岗位（合成体征）' }] : [{ reference: `Practitioner/${input.context.practitionerId}` }],
         component: buildVitalObservationComponents(input.triage),
         note: [{ text: input.triage.chiefComplaint }],
       })
@@ -197,6 +205,10 @@ export class OutpatientTriageService {
         status: 'completed',
         executionPeriod: { end: now },
       }, triageTask.meta?.versionId ?? '1')
+      const assignedRoleId = this.#context.cases.findCaseResponsibility(
+        input.context,
+        outpatientCase.case_id,
+      )?.practitioner_role_id ?? 'practitioner-role-outpatient-doctor'
       const doctorTask = transaction.fhir.create(input.context, {
         resourceType: 'Task',
         id: doctorTaskId,
@@ -205,7 +217,7 @@ export class OutpatientTriageService {
         code: { text: 'Outpatient consultation' },
         for: { reference: `Patient/${outpatientCase.patient_id}` },
         focus: { reference: `Encounter/${outpatientCase.encounter_id}` },
-        owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
+        owner: { reference: `PractitionerRole/${assignedRoleId}` },
         authoredOn: now,
       })
       this.#context.cases.insertTriageRecord(input.context, {
@@ -224,13 +236,6 @@ export class OutpatientTriageService {
         doctorTaskId,
         updatedAt: now,
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: outpatientCase.encounter_id,
-        triageId,
-        acuityCode: input.triage.acuityCode,
-        doctorTaskId,
-      }
       return {
         data: {
           doctorTaskId,
@@ -252,9 +257,5 @@ export class OutpatientTriageService {
         })),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_TRIAGE_RECORDED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 }

@@ -1,11 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  statSync,
 } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   link,
@@ -73,6 +77,7 @@ export interface RestoreDatabaseOptions {
   busyTimeoutMs: number
   destinationPath: string
   expectedSchemaVersion: number
+  expectedBackupStateHash?: string
 }
 
 export class RegistrationNumberRecoveryError extends Error {
@@ -82,6 +87,36 @@ export class RegistrationNumberRecoveryError extends Error {
     super(`REGISTRATION_NUMBER_RECOVERY_UNVERIFIED: ${message}`)
     this.name = 'RegistrationNumberRecoveryError'
   }
+}
+
+export function sqliteArtifactExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+}
+
+function prospectiveRealPath(path: string): string {
+  let ancestor = resolve(path)
+  const segments: string[] = []
+  while (!existsSync(ancestor)) {
+    const parent = dirname(ancestor)
+    if (parent === ancestor) throw new Error('SESSION_PATH_UNRESOLVED: 无法解析目标的真实祖先目录')
+    segments.unshift(basename(ancestor))
+    ancestor = parent
+  }
+  return resolve(realpathSync(ancestor), ...segments)
+}
+
+export function sqliteArtifactPaths(path: string): string[] {
+  return [path, `${path}-wal`, `${path}-shm`]
+}
+
+export function assertDifferentSqliteFiles(left: string, right: string): void {
+  const leftPath = prospectiveRealPath(left)
+  const rightPath = prospectiveRealPath(right)
+  const alias = leftPath === rightPath || leftPath.startsWith(`${rightPath}${sep}`) || rightPath.startsWith(`${leftPath}${sep}`)
+    || (existsSync(left) && existsSync(right) && (
+      statSync(left).dev === statSync(right).dev && statSync(left).ino === statSync(right).ino
+    ))
+  if (alias) throw new Error('SESSION_DATABASE_ALIAS: 主库、会话库、备份和现役权威必须使用不同的真实文件')
 }
 
 export function isInMemorySqlitePath(databasePath: string): boolean {
@@ -104,7 +139,9 @@ function readSchemaVersion(driver: Database.Database): number {
 }
 
 export class ClinMeshDatabase {
-  readonly driver: Database.Database
+  readonly #main: Database.Database
+  readonly #preview = new AsyncLocalStorage<Database.Database>()
+  #readAuditChanges = 0
   readonly databasePath: string
   readonly busyTimeoutMs: number
 
@@ -112,9 +149,65 @@ export class ClinMeshDatabase {
     driver: Database.Database,
     metadata: { databasePath?: string; busyTimeoutMs?: number } = {},
   ) {
-    this.driver = driver
+    this.#main = driver
     this.databasePath = metadata.databasePath ?? driver.name
     this.busyTimeoutMs = metadata.busyTimeoutMs ?? Number(driver.pragma('busy_timeout', { simple: true }))
+  }
+
+  get driver(): Database.Database {
+    return this.#preview.getStore() ?? this.#main
+  }
+
+  /** 仅在同一主库连接生命周期内比较。其他连接的提交与自身的业务写入分别计数，排除独立只读审计写入。 */
+  mainWriteStamp(): string {
+    const row = this.#main.prepare(
+      'SELECT data_version AS dataVersion, total_changes() AS totalChanges FROM pragma_data_version',
+    ).get() as { dataVersion: number; totalChanges: number } | undefined
+    if (row === undefined) throw new Error('SQLite write stamp unavailable')
+    return `${row.dataVersion}/${row.totalChanges - this.#readAuditChanges}`
+  }
+
+  /** 在主库外层无活跃事务时执行只读审计写入，不让只读审计行推进 mainWriteStamp。 */
+  runReadAuditTransaction<T>(work: () => T): T {
+    const preview = this.#preview.getStore()
+    // 预演连接不参与主库写戳，按原方式提交即可。
+    if (preview !== undefined) return preview.transaction(work).immediate()
+    if (this.#main.inTransaction) {
+      throw new Error('Read audit transaction must run on the main database outside any active transaction')
+    }
+    const readTotalChanges = this.#main.prepare('SELECT total_changes()').pluck()
+    const before = readTotalChanges.get() as number
+    try {
+      return this.#main.transaction(work).immediate()
+    } finally {
+      this.#readAuditChanges += (readTotalChanges.get() as number) - before
+    }
+  }
+
+  /** 同步切换仓储与命令内核共享的连接。只在静默事务内使用，不跨 await。 */
+  withPreviewSnapshot<T>(work: () => T extends PromiseLike<unknown> ? never : T): T {
+    if (this.#preview.getStore() || this.#main.inTransaction) {
+      throw new Error('Cannot create a preview snapshot inside another transaction')
+    }
+    // sqlite3_serialize 通过连接读出当前一致快照，包含 WAL 中尚未 checkpoint 的页。
+    // 内存库没有 WAL 文件，仅把副本的 SQLite 读写格式字节改为 rollback journal。
+    const image = this.#main.transaction(() => this.#main.serialize()).deferred()
+    if (image[18] === 2 && image[19] === 2) image[18] = image[19] = 1
+    const copy = new Database(image)
+    try {
+      copy.pragma('foreign_keys = ON')
+      copy.pragma('temp_store = MEMORY')
+      return this.#preview.run(copy, () => {
+        const result = work()
+        if (result !== null && (typeof result === 'object' || typeof result === 'function')
+          && 'then' in result && typeof result.then === 'function') {
+          throw new Error('Preview snapshot requires a synchronous callback')
+        }
+        return result
+      })
+    } finally {
+      copy.close()
+    }
   }
 
   close(): void {
@@ -145,6 +238,10 @@ let cachedDefaultMigrations: readonly LoadedMigrationEntry[] | undefined
 
 function defaultMigrationDirectory(): string {
   // 先按本模块自身位置解析，调用方在任何 cwd（如 turbo 从 apps/dsh-web 跑测试）都能找到迁移目录。
+  const bundledDirectory = resolve(dirname(fileURLToPath(import.meta.url)), 'drizzle')
+  if (existsSync(bundledDirectory)) return bundledDirectory
+  const bundledChunkDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../drizzle')
+  if (existsSync(bundledChunkDirectory)) return bundledChunkDirectory
   const moduleDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../../../drizzle')
   if (existsSync(moduleDirectory)) return moduleDirectory
   const packageDirectory = resolve(process.cwd(), 'drizzle')
@@ -194,9 +291,13 @@ function canonicalize(value: unknown): unknown {
 }
 
 function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | 'fhir_resource') {
+  const hasSourceModule = table === 'fhir_resource' && (
+    database.driver.prepare('PRAGMA table_info(fhir_resource)').all() as Array<{ name: string }>
+  ).some(column => column.name === 'source_module')
+  const sourceModuleSelect = hasSourceModule ? ', source_module' : ''
   const rows = database.driver.prepare(`
     SELECT workspace_id, epoch, resource_type, resource_id, version_id,
-      owner_kind, deleted, content_json
+      owner_kind, deleted, content_json${sourceModuleSelect}
     FROM ${table}
     ORDER BY workspace_id, epoch, resource_type, resource_id, version_id
   `).all() as Array<{
@@ -206,6 +307,7 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
     owner_kind: string
     resource_id: string
     resource_type: string
+    source_module?: string
     version_id: number
     workspace_id: string
   }>
@@ -216,15 +318,22 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
     resource: canonicalize(fhirResourceSchema.parse(JSON.parse(row.content_json))),
     resourceId: row.resource_id,
     resourceType: row.resource_type,
+    ...(table === 'fhir_resource' ? { sourceModule: row.source_module ?? 'legacy' } : {}),
     versionId: row.version_id,
     workspaceId: row.workspace_id,
   }))
 }
 
-const NON_AUTHORITATIVE_STATE_TABLES = new Set([
+export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'fhir_history',
   'fhir_resource',
   'fhir_sp_string',
+  'inbound_dead_letter',
+  'inbound_feed_cursor',
+  'inbound_processed_message',
+  'inbound_status_watermark',
+  'launch_ticket_jti',
+  'patient_channel_session',
   'runtime_metadata',
   'schema_migration',
 ])
@@ -252,13 +361,13 @@ function canonicalDomainRow(table: string, row: Record<string, unknown>): Record
   }))
 }
 
-function canonicalDomainTables(database: ClinMeshDatabase): Record<string, unknown[]> {
+function canonicalDomainTables(database: ClinMeshDatabase, excluded: ReadonlySet<string> = new Set()): Record<string, unknown[]> {
   const tables = (database.driver.prepare(`
     SELECT name FROM sqlite_schema
     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     ORDER BY name
   `).all() as Array<{ name: string }>).map(row => row.name)
-    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table) && !table.startsWith('pi_'))
+    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table) && !excluded.has(table) && !table.startsWith('pi_'))
 
   return Object.fromEntries(tables.map((table) => {
     const columns = database.driver.prepare(
@@ -296,6 +405,15 @@ export function applySqliteSynchronousMode(
   driver.pragma(ALLOWED_SYNCHRONOUS_PRAGMAS[synchronous])
 }
 
+export function configureLiveSqliteConnection(driver: Database.Database): void {
+  driver.pragma('synchronous = FULL')
+  driver.pragma('wal_autocheckpoint = 1000')
+  driver.pragma('journal_size_limit = 67108864')
+  for (const [name, expected] of [['synchronous', 2], ['wal_autocheckpoint', 1000], ['journal_size_limit', 67108864]] as const) {
+    if (driver.pragma(name, { simple: true }) !== expected) throw new Error(`SQLITE_DURABILITY_INVALID: ${name}`)
+  }
+}
+
 export function openConfiguredSqliteDriver(
   databasePath: string,
   busyTimeoutMs: number,
@@ -305,9 +423,7 @@ export function openConfiguredSqliteDriver(
   try {
     driver.pragma('foreign_keys = ON')
     driver.pragma('journal_mode = WAL')
-    if (synchronous !== undefined) {
-      applySqliteSynchronousMode(driver, synchronous)
-    }
+    applySqliteSynchronousMode(driver, synchronous ?? 'FULL')
     driver.pragma(`busy_timeout = ${busyTimeoutMs}`)
     return driver
   } catch (error) {
@@ -395,7 +511,9 @@ export function applyMigrations(
         continue
       }
 
-      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql'].includes(migrationFile)
+      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0159_clinical-reported-facts.sql', '0161_downstream-return.sql', '0166_diagnostic-closure.sql', '0180_consultation-roleplay.sql', '0186_clinician-consultation.sql'].includes(migrationFile)
+      const verifyForeignKeysBeforeCommit = rebuildReferences
+        || ['0153_care-team-longitudinal-sources.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')
       try {
         if (!atomic) database.driver.exec('BEGIN IMMEDIATE')
@@ -406,7 +524,7 @@ export function applyMigrations(
           else assertPaymentUpgradeAllowed(database)
         }
         database.driver.exec(sql)
-        if (rebuildReferences && (database.driver.pragma('foreign_key_check') as unknown[]).length > 0) {
+        if (verifyForeignKeysBeforeCommit && (database.driver.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error('Migration violated foreign keys')
         }
         if (migrationFile === '0069_registration-numbering.sql') initializeRegistrationNumbering(database)
@@ -442,7 +560,7 @@ export function applyMigrations(
 export function verifyMigrations(
   database: ClinMeshDatabase,
   migrationDirectory = defaultMigrationDirectory(),
-  options: { allowRetiredRegistrationAuthority?: boolean } = {},
+  options: { allowRetiredRegistrationAuthority?: boolean; allowPending?: boolean } = {},
 ): MigrationResult {
   const migrationEntries = loadMigrationEntries(migrationDirectory)
   const migrationFiles = migrationEntries.map(entry => entry.file)
@@ -470,7 +588,7 @@ export function verifyMigrations(
   }
   const appliedIds = new Set(rows.map(row => row.migration_id))
   const pending = migrationFiles.filter(migrationFile => !appliedIds.has(migrationFile))
-  if (pending.length > 0) {
+  if (pending.length > 0 && options.allowPending !== true) {
     throw new Error(`Pending database migrations: ${pending.join(', ')}`)
   }
   if (rows.some(row => row.migration_id === '0069_registration-numbering.sql')) {
@@ -509,8 +627,26 @@ export function canonicalStateHash(database: ClinMeshDatabase): string {
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
 }
 
+export function registrationRestoreProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter'])
+}
+
+export function registrationTakeoverProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter', 'registration_authority_takeover_log'])
+}
+
+function registrationProtectedHash(database: ClinMeshDatabase, excluded: string[]): string {
+  const canonical = canonicalize({
+    domainTables: canonicalDomainTables(database, new Set(excluded)),
+    fhirCurrent: canonicalFhirRows(database, 'fhir_resource'),
+    fhirHistory: canonicalFhirRows(database, 'fhir_history'),
+  })
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
 function verifySnapshot(database: ClinMeshDatabase): DatabaseSnapshotVerification {
   const diagnostics = database.diagnostics()
+  if ((database.driver.pragma('foreign_key_check') as unknown[]).length > 0) throw new Error('Snapshot foreign key verification failed')
   if (database.driver.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'registration_number_authority'").get() !== undefined) {
     readRegistrationNumberState(database, { allowRetired: true })
   }
@@ -527,13 +663,14 @@ export async function backupDatabase(
 ): Promise<DatabaseSnapshotVerification> {
   if (existsSync(backupPath)) throw new Error(`Backup destination already exists: ${backupPath}`)
   mkdirSync(dirname(resolve(backupPath)), { recursive: true })
-  const sourceVerification = verifySnapshot(database)
-  if (sourceVerification.integrity !== 'ok') {
-    throw new Error(`Backup source failed integrity check: ${sourceVerification.integrity}`)
-  }
+  const reader = isInMemorySqlitePath(database.databasePath) ? undefined : new Database(database.databasePath, { readonly: true, fileMustExist: true })
   let verificationDatabase: ClinMeshDatabase | undefined
   try {
-    await database.driver.backup(backupPath)
+    if (reader !== undefined) reader.exec('BEGIN')
+    const source = reader === undefined ? database : new ClinMeshDatabase(reader)
+    const sourceVerification = verifySnapshot(source)
+    if (sourceVerification.integrity !== 'ok') throw new Error(`Backup source failed integrity check: ${sourceVerification.integrity}`)
+    await source.driver.backup(backupPath)
     verificationDatabase = openClinMeshDatabase({
       busyTimeoutMs: database.diagnostics().busyTimeoutMs,
       databasePath: backupPath,
@@ -556,6 +693,7 @@ export async function backupDatabase(
     throw error
   } finally {
     verificationDatabase?.close()
+    reader?.close()
   }
 }
 
@@ -568,8 +706,11 @@ export async function restoreDatabase(
   if (resolve(options.authorityDatabasePath) === resolve(options.backupPath)) {
     throw new RegistrationNumberRecoveryError('The backup and current issuance authority must be separate files')
   }
+  assertDifferentSqliteFiles(options.authorityDatabasePath, options.backupPath)
+  assertDifferentSqliteFiles(options.authorityDatabasePath, options.destinationPath)
+  assertDifferentSqliteFiles(options.backupPath, options.destinationPath)
   if (!existsSync(options.backupPath)) throw new Error(`Backup does not exist: ${options.backupPath}`)
-  if (existsSync(options.destinationPath)) {
+  if (sqliteArtifactExists(options.destinationPath) || sqliteArtifactExists(`${options.destinationPath}-wal`) || sqliteArtifactExists(`${options.destinationPath}-shm`)) {
     throw new Error(`Restore destination already exists: ${options.destinationPath}`)
   }
   mkdirSync(dirname(resolve(options.destinationPath)), { recursive: true })
@@ -584,6 +725,12 @@ export async function restoreDatabase(
       databasePath: options.backupPath,
     })
     const sourceVerification = verifySnapshot(source)
+    if (readRegistrationNumberState(source, { allowRetired: true }).status === 'retired') {
+      throw new RegistrationNumberRecoveryError('A retired backup is forensic evidence and cannot be reactivated by routine restore')
+    }
+    if (options.expectedBackupStateHash !== undefined && sourceVerification.canonicalStateHash !== options.expectedBackupStateHash) {
+      throw new RegistrationNumberRecoveryError('Restore source does not match the backup set state hash')
+    }
     if (sourceVerification.integrity !== 'ok') {
       throw new Error(`Restore source failed integrity check: ${sourceVerification.integrity}`)
     }
@@ -638,7 +785,11 @@ export async function restoreDatabase(
     authority = undefined
 
     candidate.driver.exec('BEGIN IMMEDIATE')
+    candidate.driver.prepare('UPDATE patient_channel_session SET revoked_at=? WHERE revoked_at IS NULL')
+      .run(new Date().toISOString())
     const merged = [...counters].map(([visitDate, highWater]) => ({ visitDate, highWater }))
+    const protectedHash = registrationRestoreProtectedHash(candidate)
+    const countersChanged = registrationCountersHash(merged) !== registrationCountersHash(backupState.counters)
     const save = candidate.driver.prepare(`
       INSERT INTO registration_number_counter (visit_date, high_water) VALUES (?, ?)
       ON CONFLICT (visit_date) DO UPDATE SET high_water = excluded.high_water
@@ -648,6 +799,10 @@ export async function restoreDatabase(
       .run(registrationCountersHash(merged))
     candidate.driver.exec('COMMIT')
     const restoredVerification = verifySnapshot(candidate)
+    if (registrationRestoreProtectedHash(candidate) !== protectedHash
+      || (!countersChanged && restoredVerification.canonicalStateHash !== sourceVerification.canonicalStateHash)) {
+      throw new RegistrationNumberRecoveryError('Restore protected projection changed outside issuance counters')
+    }
     candidate.close()
     candidate = undefined
     // An exclusive hard link publishes on the same filesystem without the

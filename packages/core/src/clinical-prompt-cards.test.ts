@@ -22,7 +22,6 @@ import {
 import { evaluateKnowledgeSnapshotForPatient } from './knowledge-claims.ts'
 import { evaluateTaskReadiness, validateAndParseDiseasePack } from './disease-pack.ts'
 
-const SHA_A = 'a'.repeat(64)
 const SHA_B = 'b'.repeat(64)
 
 function makeFact(overrides: Partial<ClinicalFact> = {}): ClinicalFact {
@@ -91,6 +90,7 @@ function makeLedger(facts: ClinicalFact[]): ClinicalFactLedger {
       expiredCount: 0,
       externalUnverifiedCount: facts.filter(f => f.institutionScope === 'external' && !f.clinicianVerification.verified).length,
       notAskedCount: facts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: facts.filter(f => f.presence === 'unknown').length,
       supersededCount: facts.filter(f => f.relation.supersededByFactId !== null).length,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -214,12 +214,18 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     ],
     manifest: {
       dependencies: [],
-      fingerprint: SHA_A,
+      formatVersion: 2,
       id,
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'synthetic',
       status: 'active',
       supportedTasks: ['pci-preop-guideline-advice'],
+      terminologyDependencies: [],
       titleEn: `Pack ${id}`,
       titleZh: `专病包 ${id}`,
       version: '1.0.0',
@@ -326,6 +332,7 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     ...overrides,
   })
   return {
+    contentHash: '0'.repeat(64),
     effectiveAllowedTools: [],
     effectiveExamPassThreshold: 0.85,
     effectiveForbiddenActions: [
@@ -338,6 +345,7 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     effectiveValidityDaysByItemCode: {},
     localizations: {},
     pack,
+    trustLevel: 'builtin',
   }
 }
 
@@ -374,6 +382,46 @@ function makeCard(overrides: Partial<ClinicalPromptCard> = {}): ClinicalPromptCa
 }
 
 describe('ClinicalPromptCard core engine', () => {
+  it('本院待采信过敏陈述不作为已确认过敏拦截用药建议', () => {
+    const reportedAllergy = makeFact({ category: 'allergy', qualityFlags: ['reported-unverified'], eligibleForScoringAndRedLine: false,
+      itemCode: { code: 'aspirin', display: '阿司匹林', system: 'urn:synthetic' }, value: { rawText: '疑似阿司匹林过敏', normalizedValue: true } })
+    const result = filterPromptCardsBeforeDisplay({ ledger: makeLedger([reportedAllergy]), effectivePacks: [], cards: [makeCard({ packId: null,
+      suggestions: [{ actionKind: 'draft-medication', id: 'aspirin', isDraftOnly: true, labelZh: '阿司匹林', itemCodes: ['aspirin'] }] })] })
+    expect(result.blockedRecords).toHaveLength(0)
+    expect(result.visibleCards).toHaveLength(1)
+  })
+
+  it('通用比较接受最长包标识、声明标识与单位，并拒绝归属其他包的结果', () => {
+    const packId = 'p'.repeat(64)
+    const declarationId = 'd'.repeat(64)
+    const unit = 'u'.repeat(64)
+    const effective = makeEffectivePack(packId, { knowledgeSnapshots: [], ruleOutChecklist: [], riskTags: [], stages: [{
+      id: 'synthetic-stage', titleZh: '合成阶段', order: 0, orderSetIds: [], taskIds: [], questionnaireItemCodes: [], topicIds: [],
+      entryCondition: { kind: 'fact', category: 'diagnosis', itemCodes: ['I25'], presence: 'present' },
+    }] })
+    effective.pack = validateAndParseDiseasePack({ ...effective.pack, manifest: { ...effective.pack.manifest,
+      comparisons: [{ id: declarationId, itemCode: 'synthetic-marker', labelZh: '合成指标', operatorRef: { id: 'compare', version: 1 } }],
+      operators: [{ id: 'compare', version: 1, outputKind: 'comparison', entryFile: 'operators/compare.js', inputCategories: ['laboratory'], maxInputFacts: 20, params: [], sha256: SHA_B }],
+    } })
+    const entry: DiseasePackRuntimeEntry = {
+      activationReason: 'trigger-matched', activationStatus: 'active', allowedTools: [], currentStageId: null, forbiddenActions: [],
+      localizations: {}, manualOverride: null, manualOverrideVersion: 0, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
+      packId, packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'synthetic', stages: [], status: 'active', titleEn: 'Synthetic', titleZh: '合成包', version: effective.pack.manifest.version,
+      comparisons: [{ declarationId, packId, packVersion: effective.pack.manifest.version, contentHash: effective.contentHash, operatorId: 'compare', operatorVersion: 1,
+        basedOnFactVersions: [{ factId: 'old', recordId: 'old', recordType: 'Observation', recordVersion: '1' }, { factId: 'new', recordId: 'new', recordType: 'Observation', recordVersion: '2' }],
+        result: { kind: 'comparison', itemCode: 'synthetic-marker', unit, delta: 1,
+          baseline: { factId: 'old', measuredAt: '2026-08-20T00:00:00Z', value: 1 }, latest: { factId: 'new', measuredAt: '2026-08-24T00:00:00Z', value: 2 } },
+      }],
+    }
+    const build = () => buildTimingPromptCards({ asOf: '2026-08-24T09:00:00Z', evaluatedPacks: [{ effective, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }], ledger: makeLedger([]), subjectKind: 'outpatient', timing: 'encounter-open' }).cards
+      .filter(card => card.category === 'longitudinal-comparison')
+    const cards = build()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]!.cardId.length).toBeLessThanOrEqual(128)
+    expect(cards[0]!.longitudinalComparison?.operatorResult?.result.unit).toBe(unit)
+    entry.comparisons![0]!.packId = 'other-pack'
+    expect(build()).toEqual([])
+  })
   it('filters all 5 deterministic safety violation classes without LLM calls', () => {
     const packA = makeEffectivePack('synthetic-pack-a')
     const externalUnverified = makeFact({
@@ -582,7 +630,7 @@ describe('ClinicalPromptCard core engine', () => {
     })
 
     const missingKillip = builtOpen.cards.find(c => c.cardId.includes('killip-class'))
-    expect(missingKillip?.summary).toBe('Killip 心功能分级：没问到')
+    expect(missingKillip?.summary).toBe('Killip 心功能分级：没问到（尚未询问）')
 
     const autoVerifiedClaimCard = builtOpen.cards.find(c => c.source.claimId === 'synthetic-pack-a-claim-1')
     expect(autoVerifiedClaimCard?.trialBadgeZh).toBe('试用版')
@@ -1303,19 +1351,29 @@ describe('ClinicalPromptCard core engine', () => {
     expect(built.cards.some(c => ['recommendation', 'order-set-risk', 'medication-safety', 'guideline-advice'].includes(c.category))).toBe(false)
   })
 
-  it('emits recognition prompt card when an active recognition pack is triggered', () => {
+  it.each([
+    ['active', 'encounter-open'],
+    ['inactive', 'encounter-open'],
+    ['inactive', 'report-arrived'],
+  ] as const)('emits recognition prompt card for triggered %s pack at %s', (activationStatus, timing) => {
     const recPackRaw = validateAndParseDiseasePack({
       examSuite: { cases: [{ caseId: 'rec-1', expectedActive: true, titleZh: '识别测试' }], passThreshold: 0.8 },
       formulaRefs: [],
       inapplicablePopulations: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'synthetic-recognition',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'active',
         supportedTasks: ['early-triage-recognition'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Recognition',
         titleZh: '合成识别专病包',
         version: '1.0.0',
@@ -1337,6 +1395,7 @@ describe('ClinicalPromptCard core engine', () => {
       ],
     })
     const recEffective: EffectiveDiseasePack = {
+      contentHash: '1'.repeat(64),
       effectiveAllowedTools: [],
       effectiveExamPassThreshold: 0.8,
       effectiveForbiddenActions: [],
@@ -1344,6 +1403,7 @@ describe('ClinicalPromptCard core engine', () => {
       effectiveValidityDaysByItemCode: {},
       localizations: {},
       pack: recPackRaw,
+      trustLevel: 'builtin',
     }
     const ledger = makeLedger([
       makeFact({
@@ -1358,7 +1418,8 @@ describe('ClinicalPromptCard core engine', () => {
         effective: recEffective,
         entry: {
           activationReason: 'trigger-matched',
-          activationStatus: 'active',
+          activationStatus,
+          ...(activationStatus === 'inactive' ? { bindingStatus: 'suggested' as const } : {}),
           allowedTools: [],
           currentStageId: null,
           forbiddenActions: [],
@@ -1383,10 +1444,11 @@ describe('ClinicalPromptCard core engine', () => {
         vocabulary: PUBLIC_CONCEPT_VOCABULARY,
       }],
       ledger,
-      timing: 'encounter-open',
+      timing,
     })
 
     const recCard = built.cards.find(c => c.category === 'recognition')
+    expect(recCard).toMatchObject({ timing, blockingTier: 'none' })
     expect(recCard?.summary).toContain('快速识别提示卡')
     expect(recCard?.detail).toContain('提示急诊科进一步检查排除高危病变')
     const filtered = filterPromptCardsBeforeDisplay({
@@ -1751,10 +1813,16 @@ describe('ClinicalPromptCard core engine', () => {
       timing: 'encounter-open',
     })
 
+    const localReported = makeFact({
+      factId: 'reported-local-family', institutionScope: 'local', eligibleForScoringAndRedLine: false,
+      qualityFlags: ['reported-unverified'],
+      provenance: { recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: '1', sourceSystemId: 'clinmesh-previsit-intake' },
+      value: { rawText: '家属记得肌酐升高', normalizedValue: null, respondent: 'family' },
+    })
     const reportBuilt = buildTimingPromptCards({
       asOf: '2026-08-24T10:00:00Z',
       evaluatedPacks: [{ effective: pack, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
-      ledger,
+      ledger: makeLedger([...ledger.facts, localReported]),
       subjectKind: 'outpatient',
       timing: 'report-arrived',
     })
@@ -1763,6 +1831,9 @@ describe('ClinicalPromptCard core engine', () => {
     )
     expect(externalCard?.basedOnFactVersions[0]?.factId).toBe(longFactId)
     expect(externalCard?.basedOnFactVersions[0]?.recordId).toBe(longRecordId)
+    const reportedCard = reportBuilt.cards.find(card => card.basedOnFactVersions.some(ref => ref.factId === 'reported-local-family'))
+    expect(reportedCard?.summary).toContain('家属代述')
+    expect(reportedCard?.suggestions[0]?.actionKind).toBe('verify-reported-fact')
 
     const ruleOutCard = built.cards.find(c => c.category === 'rule-out-checklist')
     expect(ruleOutCard?.ruleOutItems[0]?.status).toBe('ordered')
@@ -1783,12 +1854,18 @@ describe('ClinicalPromptCard core engine', () => {
       knowledgeSnapshots: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'recognition-sample',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['early-phenotype-recognition'],
+        terminologyDependencies: [],
         titleEn: 'FH Recognition',
         titleZh: '家族性高胆固醇血症识别',
         version: '1.0.0',
@@ -1799,7 +1876,7 @@ describe('ClinicalPromptCard core engine', () => {
         escalationGuidanceZh: '完善 TSH 及基因检测',
         id: 'fh-recognition',
         suggestedWorkupItems: [
-          { id: 'workup-tsh', itemCodes: ['1201004A'], labelZh: '促甲状腺激素测定' },
+          { id: 'workup-tsh', itemCodes: ['1200604A'], labelZh: '促甲状腺激素测定' },
           { id: 'workup-gene', itemCodes: ['LDLR-APOB-PCSK9-panel'], labelZh: 'FH 致病基因检测' },
         ],
         summaryZh: '发现高 LDL-C 线索',
@@ -1809,6 +1886,7 @@ describe('ClinicalPromptCard core engine', () => {
       triggers: [{ condition: { category: 'diagnosis', itemCodes: ['I21.4'], kind: 'fact', presence: 'present', requireEligible: true }, descriptionZh: '触发', id: 'tr-1' }],
     })
     const recEffective: EffectiveDiseasePack = {
+      contentHash: '1'.repeat(64),
       effectiveAllowedTools: [],
       effectiveExamPassThreshold: 0.8,
       effectiveForbiddenActions: [],
@@ -1816,6 +1894,7 @@ describe('ClinicalPromptCard core engine', () => {
       effectiveValidityDaysByItemCode: {},
       localizations: {},
       pack: recPackRaw,
+      trustLevel: 'builtin',
     }
     const recEntry = makeRuntimeEntryForTest(recEffective, {
       activationStatus: 'active',
@@ -1830,7 +1909,7 @@ describe('ClinicalPromptCard core engine', () => {
       asOf: '2026-08-24T10:00:00Z',
       evaluatedPacks: [{ effective: recEffective, entry: recEntry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
       ledger: makeLedger([diagFact]),
-      resolveCatalogItemForCodes: codes => codes.includes('1201004A')
+      resolveCatalogItemForCodes: codes => codes.includes('1200604A')
         ? {
             allowedIndicationCodes: ['screening'],
             catalogItemId: 'lab-tsh',

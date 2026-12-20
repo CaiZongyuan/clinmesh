@@ -39,7 +39,7 @@ ClinMesh 通过根级 [Glossary Map](../GLOSSARY-MAP.md) 将统一领域语言�
 | 门诊诊疗闭环 | 现场挂号、院后复诊来源冻结、自由问诊、12 字段结构化病历与签署门禁、诊断与七项完诊门禁 | [门诊业务流程](architecture/outpatient-workflows.md) |
 | 住院与手术闭环 | 登记分床、三方转科、手术六要素与知情同意、同台造影转 PCI、耗材核实、出区清床、病案归档与 DRG 核定 | [住院与手术流程](architecture/inpatient-workflows.md) |
 | 处方、医嘱与药事 | 门诊本院／外延处方分轨、住院长临医嘱排班、共享药事安全与受控给药途径、药房发药与护士执行 | [处方、医嘱与药事](architecture/orders-and-pharmacy.md) |
-| 检验、检查与报告 | 四类医技共享内核、门诊预付费放行与取消门禁、住院按采血管合管送检、ECG/TTE/放射/病理与报告修订 | [检验、检查与报告](architecture/examinations-and-reports.md) |
+| 检验、检查与报告 | 四类医技共享内核、门诊预付费放行与取消门禁、住院按采血管合管送检、无像素功能检查、放射、病理与报告修订 | [检验、检查与报告](architecture/examinations-and-reports.md) |
 | 收费、结算与医保 | 门诊多费用合并收款与逐分配原路退款、住院预交金与首次冻结结算、甲乙丙品规医保、DRG 推演与结算后更正 | [收费、结算与医保](architecture/billing-and-insurance.md) |
 | 临床决策支持与质控 | 专病风险评估与六项确定性算子、专病及术后医嘱组套预筛、离线指南专题、四关口双层质控与 `Clinical Override` | [临床决策支持与质控](architecture/clinical-decision-support.md) |
 | CHS-DRG 条件分组 | CHS-DRG 3.0 原程序条件编译、住院输入与冻结规则、离线规则包与独立对照 | [CHS-DRG 条件分组合同](architecture/drg-grouping.md) |

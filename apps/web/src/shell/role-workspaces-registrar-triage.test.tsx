@@ -28,7 +28,13 @@ import {
   stubEmptyRegistrarWorkspace,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
+  waitForRoleWorkspace,
 } from './role-workspaces.fixture.ts'
+
+async function renderScenarioWorkspace() {
+  render(<WebApp />)
+  await waitForRoleWorkspace()
+}
 
 describe('role workspaces: patient library, registrar, and triage', { timeout: 15_000 }, () => {
   registerRoleWorkspaceDomHooks()
@@ -37,12 +43,15 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     const resets: boolean[] = []
     stubScenarioDataWorkspace({ profileAvailable: true, onReset: clear => resets.push(clear) })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(user, '演示准备')
-    expect(await screen.findByRole('heading', { name: '演示准备' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '运行状态与系统管理' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: '工作台总览' })).toBeNull()
     expect(screen.queryByRole('button', { name: '载入标准数据' })).toBeNull()
     expect(screen.queryByRole('heading', { name: '检验服务配置' })).toBeNull()
+    // 管理员首页已降噪：虚拟时钟、PCI 准备与底层轮次重置下沉至二级「数据与环境管理」页
+    await openRoleWorkspaceTab(user, '数据与环境管理')
+    expect(await screen.findByRole('heading', { name: '仿真管理' })).toBeTruthy()
     await waitFor(() => expect(window.location.pathname).toBe('/scenario-data'))
     const reset = screen.getByRole('button', { name: '重置数据' })
     await waitFor(() => expect(reset.hasAttribute('disabled')).toBe(false))
@@ -71,6 +80,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubEmptyRegistrarWorkspace()
 
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     expect(await screen.findByText('今日暂无挂号记录；可以先办理挂号，或切换全部查看历史。')).toBeTruthy()
     expect(screen.queryByRole('link', { name: '模拟数据' })).toBeNull()
@@ -81,7 +91,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     window.history.replaceState(null, '', '/scenario-data')
     stubScenarioDataWorkspace({ profileAvailable: true, translationWarning: true })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(user, '患者库')
 
     expect(await screen.findByText('翻译待确认 1')).toBeTruthy()
@@ -97,7 +107,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     expect(await screen.findByText('CMSYN000001')).toBeTruthy()
@@ -121,7 +131,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     let reads = 0
     stubScenarioDataWorkspace({ profileAvailable: true, secondProfileAvailable: true, onTruthRead: () => { reads += 1 } })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const toggle = await screen.findByText('本次病例真值')
@@ -155,7 +165,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     window.history.replaceState(null, '', '/scenario-data')
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     expect(await screen.findByText('尚未生成患者档案')).toBeTruthy()
@@ -176,7 +186,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const dateColumn = await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ })
@@ -201,7 +211,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ }))
@@ -225,7 +235,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true, secondProfileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const firstDateColumn = await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ })
@@ -243,7 +253,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true, profileUpdateConflict: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: '编辑档案' }))
@@ -259,7 +269,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ }))
@@ -572,14 +582,18 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     await user.type(screen.getByLabelText('临时患者标识'), 'CM-SYN-001')
     await user.type(screen.getByLabelText('出生日期'), '1990-01-01')
     await user.click(within(screen.getByRole('group', { name: '性别' })).getByRole('button', { name: '男' }))
-    await user.click(screen.getByRole('button', { name: '创建临时患者' }))
+    const createPatientButton = screen.getByRole('button', { name: '创建临时患者' })
+    expect(createPatientButton.getAttribute('data-agent-confirm')).toBe('创建临时患者')
+    await user.click(createPatientButton)
 
     expect(await within(screen.getByRole('region', { name: '当前患者' })).findByRole('heading', { name: '合成患者周明' })).toBeTruthy()
     expect((await screen.findByRole('combobox', { name: '科室' })).textContent).toContain('全科医学科')
     expect(screen.getByRole('combobox', { name: '号别' }).textContent).toContain('普通门诊挂号费 · ¥20.00')
     expect(screen.getByRole('combobox', { name: '就诊地点' }).textContent).toContain('发热门诊')
     expect(screen.getByRole('button', { name: '取消选择' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '确认挂号' }))
+    const confirmRegistrationButton = screen.getByRole('button', { name: '确认挂号' })
+    expect(confirmRegistrationButton.getAttribute('data-agent-confirm')).toBe('确认挂号')
+    await user.click(confirmRegistrationButton)
 
     expect(await screen.findByText('已完成挂号，等待分诊护士接诊')).toBeTruthy()
     expect(await within(screen.getByRole('region', { name: '挂号信息' })).findByText('CM-OP-20260824-0001')).toBeTruthy()
@@ -872,11 +886,11 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
         })
         expect(body.input).toEqual({
           acuityCode: 'level-3',
-          bloodPressure: { diastolicMmHg: 78, systolicMmHg: 118 },
+          bloodPressure: { diastolicMmHg: 82, systolicMmHg: 126 },
           chiefComplaint: '发热伴咽痛两天',
-          oxygenSaturationPct: 98,
-          pulseBpm: 92,
-          respirationBpm: 18,
+          oxygenSaturationPct: 97,
+          pulseBpm: 88,
+          respirationBpm: 20,
           temperatureC: 38.2,
         })
         triaged = true
@@ -892,6 +906,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     expect(await screen.findByRole('tab', { name: '待分诊' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '已分诊' })).toBeTruthy()
@@ -902,6 +917,30 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     expect(screen.queryByText('department-general-medicine')).toBeNull()
     expect(screen.queryByText('location-fever-clinic')).toBeNull()
     expect(screen.queryByText('visit-general')).toBeNull()
+    expect(screen.queryByText('默认值不是测量结果')).toBeNull()
+    expect(screen.queryByText('Default values are not measurements')).toBeNull()
+
+    const temperatureInput = screen.getByLabelText<HTMLInputElement>('体温（°C）')
+    const pulseInput = screen.getByLabelText<HTMLInputElement>('脉搏（次/分）')
+    const respirationInput = screen.getByLabelText<HTMLInputElement>('呼吸（次/分）')
+    const systolicInput = screen.getByLabelText<HTMLInputElement>('收缩压（mmHg）')
+    const diastolicInput = screen.getByLabelText<HTMLInputElement>('舒张压（mmHg）')
+    const oxygenInput = screen.getByLabelText<HTMLInputElement>('血氧饱和度（%）')
+    const weightInput = screen.getByLabelText<HTMLInputElement>('体重 (kg，选填)')
+    const heightInput = screen.getByLabelText<HTMLInputElement>('身高 (cm，选填)')
+    const requiredVitalInputs = [temperatureInput, pulseInput, respirationInput, systolicInput, diastolicInput, oxygenInput]
+    const assessment = within(temperatureInput.form!)
+    for (const input of [...requiredVitalInputs, weightInput, heightInput]) {
+      expect(input.value).toBe('')
+    }
+    for (const input of requiredVitalInputs) {
+      expect(input.getAttribute('aria-invalid')).toBeNull()
+    }
+    expect(assessment.queryByText(/请输入\d+–\d+范围内的有效数值/)).toBeNull()
+
+    const completeButton = screen.getByRole<HTMLButtonElement>('button', { name: '完成分诊' })
+    expect(completeButton.disabled).toBe(true)
+
     expect(within(screen.getByRole('group', { name: '分诊级别' }))
       .getByRole('button', { name: '三级 · 急症' }).getAttribute('aria-pressed')).toBe('false')
     await user.click(within(screen.getByRole('group', { name: '分诊级别' }))
@@ -910,13 +949,147 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
       .getByRole('button', { name: '三级 · 急症' }).getAttribute('aria-pressed')).toBe('true')
 
     await user.type(screen.getByLabelText('主诉'), '发热伴咽痛两天')
-    await user.clear(screen.getByLabelText('体温（°C）'))
-    await user.type(screen.getByLabelText('体温（°C）'), '38.2')
-    await user.click(screen.getByRole('button', { name: '完成分诊' }))
+    expect(completeButton.disabled).toBe(true)
+
+    await user.type(temperatureInput, '46')
+    expect(temperatureInput.getAttribute('aria-invalid')).toBe('true')
+    expect(assessment.getByText('请输入30–45范围内的有效数值')).toBeTruthy()
+    await user.type(pulseInput, '88')
+    await user.type(respirationInput, '20')
+    await user.type(systolicInput, '126')
+    await user.type(diastolicInput, '82')
+    expect(completeButton.disabled).toBe(true)
+
+    await user.type(oxygenInput, '97')
+    expect(completeButton.disabled).toBe(true)
+
+    await user.clear(temperatureInput)
+    await user.type(temperatureInput, '38.2')
+    expect(temperatureInput.getAttribute('aria-invalid')).toBeNull()
+    expect(assessment.queryByText('请输入30–45范围内的有效数值')).toBeNull()
+    expect(completeButton.disabled).toBe(false)
+    await user.click(completeButton)
 
     expect(await screen.findByText('分诊完成')).toBeTruthy()
     await user.click(screen.getByRole('tab', { name: '已分诊' }))
     expect(await screen.findByRole('listitem', { name: '选择病例 合成患者周明' })).toBeTruthy()
+  })
+
+  it('starts with empty required vitals and omits the default-value notice in English locale', async () => {
+    window.localStorage.setItem('clinmesh.preferences:v1', JSON.stringify({
+      fontSize: 'standard',
+      locale: 'en-US',
+      theme: 'light',
+    }))
+    let submittedInput: Record<string, unknown> | undefined
+    const queueItem = {
+      arrivedAt: '2026-08-24T09:00:00+08:00',
+      caseId: 'case-en-1',
+      department: { id: 'department-general-medicine', nameEn: 'General Medicine', nameZh: '全科医学科' },
+      encounterId: 'encounter-en-1',
+      encounterVersion: '1',
+      location: { id: 'location-fever-clinic', nameEn: 'Outpatient Clinic', nameZh: '门诊诊疗区' },
+      patient: {
+        birthDate: '1990-05-10',
+        gender: 'female',
+        id: 'patient-en-1',
+        identifier: 'CM-SYN-EN-001',
+        name: 'Synthetic Patient Lin',
+        synthetic: true,
+        versionId: '1',
+      },
+      registrationNumber: 'CM-OP-20260824-0002',
+      riskFlags: [],
+      status: 'awaiting-triage',
+      taskId: 'task-triage-en-1',
+      taskVersion: '1',
+      visitType: { id: 'visit-general', nameEn: 'General outpatient registration', nameZh: '普通门诊挂号费' },
+    }
+    vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/auth/context') return Response.json(triageNurseSession)
+      if (url.pathname === '/api/his/v1/triage/queue') {
+        const status = url.searchParams.get('status') ?? 'pending'
+        const hasItem = status === (submittedInput === undefined ? 'pending' : 'completed')
+        return Response.json({ items: hasItem ? [queueItem] : [], ...pagination(hasItem ? 1 : 0) })
+      }
+      if (url.pathname === '/api/his/v1/encounters/encounter-en-1/actions/record-triage') {
+        submittedInput = (JSON.parse(String(init?.body)) as { input: Record<string, unknown> }).input
+        return Response.json(commandResponse({
+          doctorTaskId: 'task-doctor-en-1',
+          encounterId: 'encounter-en-1',
+          encounterVersion: '2',
+          observationId: 'observation-triage-en-1',
+          status: 'awaiting-doctor',
+        }))
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    render(<WebApp />)
+
+    expect(await screen.findByRole('heading', { name: 'Triage assessment' })).toBeTruthy()
+    await user.click(await screen.findByRole('tab', { name: 'Pending' }))
+    const temperature = await screen.findByLabelText<HTMLInputElement>('Temperature (°C)')
+    expect(within(await screen.findByRole('region', { name: 'Current patient' })).getByText(queueItem.patient.name)).toBeTruthy()
+    expect(temperature.closest('[lang]')?.getAttribute('lang')).toBe('en-US')
+    expect(screen.queryByText('Default values are not measurements')).toBeNull()
+    expect(screen.queryByText('默认值不是测量结果')).toBeNull()
+
+    const pulse = screen.getByLabelText<HTMLInputElement>('Pulse (bpm)')
+    const respiration = screen.getByLabelText<HTMLInputElement>('Respiration (breaths/min)')
+    const systolic = screen.getByLabelText<HTMLInputElement>('Systolic pressure (mmHg)')
+    const diastolic = screen.getByLabelText<HTMLInputElement>('Diastolic pressure (mmHg)')
+    const oxygen = screen.getByLabelText<HTMLInputElement>('Oxygen saturation (%)')
+    const weight = screen.getByLabelText<HTMLInputElement>('Weight (kg, optional)')
+    const height = screen.getByLabelText<HTMLInputElement>('Height (cm, optional)')
+    const requiredInputs = [temperature, pulse, respiration, systolic, diastolic, oxygen]
+    const assessment = within(temperature.form!)
+    for (const input of [...requiredInputs, weight, height]) {
+      expect(input.value).toBe('')
+    }
+    for (const input of requiredInputs) {
+      expect(input.getAttribute('aria-invalid')).toBeNull()
+    }
+    expect(assessment.queryByText(/Enter a valid number from \d+ to \d+/)).toBeNull()
+
+    const completeButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Complete triage' })
+    expect(completeButton.disabled).toBe(true)
+
+    await user.type(screen.getByLabelText('Chief complaint'), 'Dizziness for two days')
+    await user.click(within(screen.getByRole('group', { name: 'Triage acuity' })).getByRole('button', { name: 'Level 3 · Urgent' }))
+    expect(completeButton.disabled).toBe(true)
+
+    await user.type(temperature, '46')
+    expect(temperature.getAttribute('aria-invalid')).toBe('true')
+    expect(assessment.getByText('Enter a valid number from 30 to 45')).toBeTruthy()
+    expect(temperature.getAttribute('aria-describedby')?.split(/\s+/)).toContain('triage-temperature-error')
+    await user.clear(temperature)
+    await user.type(temperature, '36.9')
+    expect(temperature.getAttribute('aria-invalid')).toBeNull()
+    // Exercise the delayed SDK announcement while checking the current form error.
+    expect(await screen.findByText('Enter a valid number from 30 to 45', { selector: '[data-ui-sdk-announcer]' })).toBeTruthy()
+    expect(assessment.queryByText('Enter a valid number from 30 to 45')).toBeNull()
+    expect(temperature.getAttribute('aria-describedby')?.split(/\s+/)).not.toContain('triage-temperature-error')
+    await user.type(pulse, '78')
+    await user.type(respiration, '17')
+    await user.type(systolic, '124')
+    await user.type(diastolic, '76')
+    expect(completeButton.disabled).toBe(true)
+    await user.type(oxygen, '99')
+    expect(completeButton.disabled).toBe(false)
+
+    await user.click(completeButton)
+    await waitFor(() => expect(submittedInput).toEqual({
+      acuityCode: 'level-3',
+      bloodPressure: { diastolicMmHg: 76, systolicMmHg: 124 },
+      chiefComplaint: 'Dizziness for two days',
+      oxygenSaturationPct: 99,
+      pulseBpm: 78,
+      respirationBpm: 17,
+      temperatureC: 36.9,
+    }))
   })
 
 })

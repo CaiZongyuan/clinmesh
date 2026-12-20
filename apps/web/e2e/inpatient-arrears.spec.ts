@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { PRACTITIONER_ROLE_HEADER, sessionContextSchema } from '@clinmesh/contracts/his'
 import { insurancePreviewResponseSchema } from '@clinmesh/contracts/insurance'
+import { inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFinancialSchema, inpatientFinancialResponseSchema } from '@clinmesh/contracts/inpatient-finance'
 import { inpatientPaymentPreviewResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { expect, test } from './fixtures.ts'
@@ -11,8 +13,13 @@ test('医生真实入口在结清、医保重审及后续补收之间同步欠�
   const cashier = await playwright.request.newContext({ baseURL: app.origin, extraHTTPHeaders: { origin: app.origin } })
   try {
     expect((await cashier.post('/api/auth/sign-in/email', { data: { email: 'cashier@demo.clinmesh.local', password: app.password } })).status()).toBe(200)
+    const cashierSession = sessionContextSchema.parse(await (await cashier.get('/api/auth/context')).json())
+    const cashierRoleId = cashierSession.actor.practitionerRoleId!
     const command = async (url: string, input: unknown) => {
-      const response = await cashier.post(url, { headers: { 'idempotency-key': randomUUID() }, data: { input } })
+      const response = await cashier.post(url, {
+        headers: { 'idempotency-key': randomUUID(), [PRACTITIONER_ROLE_HEADER]: cashierRoleId },
+        data: { input },
+      })
       expect(response.status(), await response.text()).toBe(200)
       return response
     }
@@ -40,7 +47,12 @@ test('医生真实入口在结清、医保重审及后续补收之间同步欠�
     })).json()).data
     await page.getByRole('button', { name: '刷新', exact: true }).click()
     await expect(list.getByText('资金待确认', { exact: true })).toBeVisible()
-    await expect(reminders).toContainText('待收费员确认')
+    const pendingDetail = await page.request.get(`${app.origin}${path}`)
+    expect(pendingDetail.status()).toBe(200)
+    expect(inpatientDetailSchema.parse(await pendingDetail.json()).admission.outstandingFen).toBeNull()
+    await lacks('待收费员确认')
+    await lacks('需补交')
+    await expect(list.getByText('欠费', { exact: true })).toHaveCount(0)
     const insurancePath = `${path}/financial-adjustments/${adjusted.adjustments[0]!.adjustmentId}/insurance`
     const cancelled = inpatientFinancialResponseSchema.parse(await (await command(`${insurancePath}/cancel`, {
       settlementId: adjusted.insurance!.active!.id, expectedBalanceVersion: adjusted.insurance!.balance.version, expectedFingerprint: adjusted.fingerprint,
@@ -53,6 +65,7 @@ test('医生真实入口在结清、医保重审及后续补收之间同步欠�
     const amountDue = reminders.getByLabel('当前需补交 ¥2.00，请与收费员核对补缴。', { exact: true })
     await expect(amountDue).toBeVisible()
     await expect(amountDue).toHaveText('需补交 ¥2.00')
+    await expect(list.getByText('资金待确认', { exact: true })).toHaveCount(0)
     await expect(list.getByText('欠费', { exact: true })).toBeVisible()
     await expect(reminders).toContainText('¥2.00')
     const payment = inpatientPaymentPreviewResponseSchema.parse(await (await command(`${path}/financial-adjustments/payments/preview`, {

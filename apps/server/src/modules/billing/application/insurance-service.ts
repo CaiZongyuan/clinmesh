@@ -155,6 +155,11 @@ export class InsuranceService {
 
   #state(context: ActorContext, target: InsuranceTarget) {
     this.#authorize(context)
+    this.contextPort.assertSubjectAccess?.(
+      context,
+      { subjectKind: target.kind, subjectId: target.id },
+      'read',
+    )
     const source = insuranceSourceSchema.parse(this.options.readSource(context, target))
     const history = this.#history(context, target)
     const activeSettlements = activeFromHistory(history)
@@ -181,8 +186,20 @@ export class InsuranceService {
       operation: 'insurance.preview',
       expectedVersions: {},
       dataSchema: insurancePreviewSchema,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        this.contextPort.assertSubjectAccess?.(
+          context,
+          { subjectKind: input.target.kind, subjectId: input.target.id },
+          'write',
+        )
+      },
     }, () => {
+      this.contextPort.assertSubjectAccess?.(
+        context,
+        { subjectKind: input.target.kind, subjectId: input.target.id },
+        'write',
+      )
       const source = insuranceSourceSchema.parse(this.options.readSource(context, input.target))
       const balance = this.balance(context, source.patientId)
       if (source.charges.length === 0) {
@@ -304,8 +321,20 @@ export class InsuranceService {
       operation: 'insurance.confirm',
       expectedVersions: {},
       dataSchema: insuranceResponseSchema.shape.data,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        this.contextPort.assertSubjectAccess?.(
+          context,
+          { subjectKind: input.target.kind, subjectId: input.target.id },
+          'write',
+        )
+      },
     }, transaction => {
+      this.contextPort.assertSubjectAccess?.(
+        context,
+        { subjectKind: input.target.kind, subjectId: input.target.id },
+        'write',
+      )
       const preview = this.reviewedPreview(context, input.previewId, input.commitToken)
       const settlement = preview.settlement
       const source = insuranceSourceSchema.parse(this.options.readSource(context, input.target))
@@ -358,8 +387,20 @@ export class InsuranceService {
       operation: 'insurance.cancel',
       expectedVersions: {},
       dataSchema: insuranceResponseSchema.shape.data,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        this.contextPort.assertSubjectAccess?.(
+          context,
+          { subjectKind: input.target.kind, subjectId: input.target.id },
+          'write',
+        )
+      },
     }, transaction => {
+      this.contextPort.assertSubjectAccess?.(
+        context,
+        { subjectKind: input.target.kind, subjectId: input.target.id },
+        'write',
+      )
       const liveSource = insuranceSourceSchema.parse(this.options.readSource(context, input.target))
       const active = this.activeSettlements(context, input.target).find(item => item.id === input.settlementId)
       const source = active?.source ?? liveSource

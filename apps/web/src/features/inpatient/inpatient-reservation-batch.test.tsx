@@ -241,7 +241,7 @@ it('释放队列冻结原预留依据并按原单项合同提交，不把已变�
   act(() => { expect(mounted.result.current.prepareBatch([{ rowId: row.id, rowRevision: row.revision, label: '合成待释放预留', command: { ...releaseCommand, input: { ...releaseCommand.input, expectedReservationVersion: 3 } } }])).toBe(false) })
   act(() => { expect(mounted.result.current.prepareBatch([{ rowId: row.id, rowRevision: row.revision, label: '合成待释放预留', command: releaseCommand }])).toBe(true) })
   await act(async () => { await mounted.result.current.start(() => true) })
-  expect(posts).toEqual([{ path: '/api/his/v1/inpatient/admissions/admission-1/drg/reservations/reservation-1/release', body: { input: { encounterVersion: '1', expectedReservationVersion: 4, reason: row.reason } } }])
+  expect(posts).toEqual([{ path: '/api/his/v1/inpatient/admissions/admission-1/material-reservations/reservation-1/release', body: { input: { encounterVersion: '1', expectedReservationVersion: 4, reason: row.reason } } }])
   expect(mounted.result.current.value.rows).toEqual([])
 })
 

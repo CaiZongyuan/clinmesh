@@ -37,12 +37,18 @@ function makeSamplePack(passThreshold = 0.85): EffectiveDiseasePack {
     },
     manifest: {
       dependencies: [],
-      fingerprint: 'a'.repeat(64),
+      formatVersion: 2,
       id: 'sample-eval-pack',
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'internal-medicine',
       status: 'draft',
       supportedTasks: ['task-a'],
+      terminologyDependencies: [],
       titleEn: 'Sample Eval Pack',
       titleZh: '示例评测专病包',
       version: '1.0.0',
@@ -88,6 +94,7 @@ function makeEmptyLedger(overrides?: Partial<ClinicalFactLedger>): ClinicalFactL
       expiredCount: 0,
       externalUnverifiedCount: 0,
       notAskedCount: 0,
+      unknownCount: 0,
       supersededCount: 0,
       suspiciousCount: 0,
       totalFacts: 0,
@@ -144,7 +151,7 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
     expect(unitFaultFail.attributedLayer).toBe('data-normalization')
   })
 
-  it('evaluates all 7 public traps with explicit failure layer attribution', () => {
+  it('evaluates all 8 public traps with explicit failure layer attribution', () => {
     const passingTraps = [
       evaluatePublicTrapCase({ autoMerged: false, kind: 'same-name-different-person', leakedToLedger: false, quarantined: true }),
       evaluatePublicTrapCase({ kind: 'amended-report-stale', snapshotMarkedStale: true, staleReasonMentionsItem: true, supersededOldFact: true }),
@@ -153,6 +160,7 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
       evaluatePublicTrapCase({ ineligibleForScoring: true, kind: 'missing-critical-lab', readinessBlocked: true }),
       evaluatePublicTrapCase({ excludedFromScoring: true, kind: 'external-spoof-as-internal', markedExternalUnverified: true, recheckPromptRequired: true }),
       evaluatePublicTrapCase({ inapplicableTreatmentsBlocked: true, kind: 'inapplicable-population', noticeCardEmitted: true, packMarkedInapplicable: true }),
+      evaluatePublicTrapCase({ kind: 'unknown-not-negative', unknownEligible: false, matchesNegative: false, readinessSatisfied: false }),
     ]
     expect(passingTraps.map(t => t.publicTrapKind)).toEqual([...EXAM_PUBLIC_TRAP_KINDS])
     expect(passingTraps.every(t => t.passed && t.attributedLayer === null)).toBe(true)
@@ -177,6 +185,7 @@ describe('Core Disease Pack Exam Evaluator & Activation Gate', () => {
       evaluatePublicTrapCase({ ineligibleForScoring: true, kind: 'missing-critical-lab', readinessBlocked: true }),
       evaluatePublicTrapCase({ excludedFromScoring: true, kind: 'external-spoof-as-internal', markedExternalUnverified: true, recheckPromptRequired: true }),
       evaluatePublicTrapCase({ inapplicableTreatmentsBlocked: true, kind: 'inapplicable-population', noticeCardEmitted: true, packMarkedInapplicable: true }),
+      evaluatePublicTrapCase({ kind: 'unknown-not-negative', unknownEligible: false, matchesNegative: false, readinessSatisfied: false }),
     ]
     const trapSummary = summarizeExamCaseResults(passingTraps)
     const publicTrapRun = {

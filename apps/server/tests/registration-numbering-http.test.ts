@@ -13,6 +13,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { DISEASE_PACK_DECLARATION_READ_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT, PACK_SELECTION_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { registrationCountersHash } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -97,7 +98,10 @@ describe('durable registration numbers through HIS HTTP', () => {
     expect(response.status).toBe(200)
     const result = registrationResponseSchema.parse(await response.json())
     expect(await registrationNumbers(runtime, cookie)).toEqual(['CM-OP-20260824-000001'])
-    const encounter = await runtime.app.request(`/fhir/R5/Encounter/${result.data.encounterId}`, { headers: { cookie } })
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    expect((await runtime.app.request(`/fhir/R5/Encounter/${result.data.encounterId}`, { headers: { cookie } })).status).toBe(404)
+    const encounter = await runtime.app.request(`/fhir/R5/Encounter/${result.data.encounterId}`, { headers: { cookie: doctorCookie } })
+    expect(encounter.status).toBe(200)
     expect(await encounter.json()).toMatchObject({ identifier: [{ value: 'CM-OP-20260824-000001' }] })
     expect(registrationResponseSchema.parse(await (await register(runtime, cookie, patient.id, key)).json())).toEqual(result)
     expect(await registrationNumbers(runtime, cookie)).toEqual(['CM-OP-20260824-000001'])
@@ -177,8 +181,9 @@ describe('durable registration numbers through HIS HTTP', () => {
     const { runtime, cookie } = await openRuntime()
     const patient = await createPatient(runtime, cookie)
     const key = randomUUID()
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
     const encounterIds = async () => {
-      const response = await runtime.app.request('/fhir/R5/Encounter?_count=100', { headers: { cookie } })
+      const response = await runtime.app.request('/fhir/R5/Encounter?_count=100', { headers: { cookie: doctorCookie } })
       expect(response.status).toBe(200)
       return fhirBundleSchema.parse(await response.json()).entry?.map(entry => entry.resource?.id)
     }
@@ -219,9 +224,15 @@ describe('durable registration numbers through HIS HTTP', () => {
     const { runtime, cookie } = await openRuntime()
     const patient = await createPatient(runtime, cookie)
     expect((await register(runtime, cookie, patient.id)).status).toBe(200)
-    const context = { ...(await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor,
+    const primary = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    const context = { ...primary,
       workspaceId: 'workspace-second', epoch: 'epoch-second', scenarioRunId: 'run-second' }
     new WorkspaceRepository(runtime.database).install({ ...context, scenarioId: 'candidate-fever-outpatient-v3', workspaceName: '合成第二工作区' })
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+      VALUES (?, ?, 'human', 'active', '2026-08-24T00:00:00Z')
+      ON CONFLICT (workspace_id, actor_id) DO NOTHING
+    `).run(context.workspaceId, context.actorId)
     runtime.scenario.ensureInitialEpoch(context)
     const otherPatient = runtime.workflow.createPatient({ context, expectedVersions: {}, idempotencyKey: randomUUID(), patient: {
       birthDate: '1990-05-10', gender: 'male', identifier: 'SECOND-SYNTHETIC-PATIENT', name: '合成患者李明',
@@ -229,6 +240,21 @@ describe('durable registration numbers through HIS HTTP', () => {
     const other = runtime.workflow.register({ context, expectedVersions: { [`Patient/${otherPatient.id}`]: '1' }, idempotencyKey: randomUUID(), registration: {
       departmentId: 'department-general-medicine', locationId: 'location-outpatient', patientId: otherPatient.id, visitDate: '2026-08-24', visitTypeId: 'visit-general',
     } })
+    // Only the first workspace has a background principal. The same cue must stay pending in the second.
+    const { ports } = runtime.moduleHost
+    const suggest = (actor: typeof primary, patientId: string) => {
+      const visit = ports.resolve(OUTPATIENT_SUBJECT_RESOLVER_PORT).listOpenVisits!(actor, patientId)[0]!
+      ports.resolve(PACK_SELECTION_PORT).suggest(actor, visit, {
+        kind: 'candidate-preload', sourceId: 'synthetic-cue', version: '1', conceptCodes: ['I25.1'],
+      })
+      return ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(actor, {
+        subjectKind: 'outpatient', subjectId: visit.id, patientId,
+      }).items
+    }
+    expect(suggest(context, otherPatient.id)).toEqual([])
+    expect(suggest(primary, patient.id)).toContainEqual(expect.objectContaining({
+      binding: expect.objectContaining({ status: 'suggested', createdByActorId: 'actor-system-background' }),
+    }))
     expect(runtime.workflow.registrationQueue(context, 20).items.map(item => item.registrationNumber)).toEqual(['CM-OP-20260824-000002'])
     const search = await runtime.app.request('/api/his/v1/patients?query=CM-OP-20260824-000002', { headers: { cookie } })
     expect(patientSearchSchema.parse(await search.json())).toMatchObject({ items: [], total: 0 })
@@ -247,10 +273,13 @@ describe('durable registration numbers through HIS HTTP', () => {
     expect(nextResponse.status).toBe(200)
     const next = registrationResponseSchema.parse(await nextResponse.json())
     expect(next.data.encounterId).not.toBe(first.data.encounterId)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
     const currentPatient = await runtime.app.request(`/fhir/R5/Patient/${patient.id}`, { headers: { cookie } })
     expect(await currentPatient.json()).toMatchObject({ identifier: [{ value: patient.identifier }] })
     for (const [encounterId, value] of [[first.data.encounterId, 'CM-OP-20260824-000001'], [next.data.encounterId, 'CM-OP-20260824-000002']]) {
-      const encounter = await runtime.app.request(`/fhir/R5/Encounter/${encounterId}`, { headers: { cookie } })
+      expect((await runtime.app.request(`/fhir/R5/Encounter/${encounterId}`, { headers: { cookie } })).status).toBe(404)
+      const encounter = await runtime.app.request(`/fhir/R5/Encounter/${encounterId}`, { headers: { cookie: doctorCookie } })
+      expect(encounter.status).toBe(200)
       expect(await encounter.json()).toMatchObject({ identifier: [{ value }] })
     }
   })

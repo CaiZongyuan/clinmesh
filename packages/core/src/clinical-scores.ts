@@ -9,6 +9,9 @@ import type {
   SmokingStatus,
 } from '@clinmesh/contracts/clinical-scores'
 
+export const LIPID_LOWERING_TEXT_PATTERN =
+  /他汀|阿托伐他汀|瑞舒伐他汀|辛伐他汀|匹伐他汀|普伐他汀|氟伐他汀|洛伐他汀|依折麦布|海博麦布|依洛尤单抗|阿利西尤单抗|英克司兰|血脂康|非诺贝特|吉非罗齐|苯扎贝特|statin|atorvastatin|rosuvastatin|simvastatin|pravastatin|pitavastatin|fluvastatin|lovastatin|ezetimibe|evolocumab|alirocumab|inclisiran|fenofibrate|gemfibrozil|bezafibrate/i
+
 export type ClinicalSex = 'male' | 'female'
 
 export interface UnitQuantityInput {

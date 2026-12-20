@@ -4,7 +4,7 @@ import { sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinmesh/contracts/insurance'
 import { InpatientBilling, InpatientBillingRepository } from '../src/modules/billing/index.ts'
-import { createStandaloneBillingInpatientContextAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createStandaloneBillingInpatientContextAdapter } from './fixtures/billing-test-adapters.ts'
 import { inpatientInsuranceFixture } from './fixtures/insurance-inpatient.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -28,7 +28,7 @@ it('ECG与TTE执行费用纳入住院合成医保，并可撤销原待遇', asyn
   }
   const billing = new InpatientBilling({
     repository: new InpatientBillingRepository(s.runtime.database),
-    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir, s.runtime.workflow.businessClock),
     fhir: s.runtime.fhir,
   })
   // Clinical lifecycle tests own execution timing. This seam verifies the authoritative charge-to-coverage adapter.
@@ -99,7 +99,7 @@ it.each([
     // Clinical issue/execution matrices own when those charges are created; no imaging pixels are needed.
     const billing = new InpatientBilling({
     repository: new InpatientBillingRepository(s.runtime.database),
-    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+    inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir, s.runtime.workflow.businessClock),
     fhir: s.runtime.fhir,
   })
     s.runtime.database.driver.transaction(() => {

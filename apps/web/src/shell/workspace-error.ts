@@ -49,6 +49,7 @@ function getConflictStatus(
       ? messages.conflictStatus_clinicalDocumentSigned
       : messages.prescriptionStatus_signed
     case 'superseded': return messages.conflictStatus_superseded
+    case 'returned': return messages.prescriptionStatus_returned
     case 'withdrawn': return messages.prescriptionStatus_withdrawn
   }
 }
@@ -102,6 +103,9 @@ export function getWorkspaceErrorTitle(
   if (error.status === 401) return messages.authenticationRequired
   if (error.status === 403) return messages.permissionDenied
   if (error.status === 409) return messages.operationConflict
+  if (error.status === 503 && error.code === 'MODULE_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN') ? '所属模块未启用' : 'Module disabled'
+  }
   return fallback
 }
 
@@ -164,6 +168,11 @@ export function getWorkspaceErrorMessage(
   fallback = messages.serviceErrorDescription,
 ): string {
   if (!(error instanceof ApiClientError)) return fallback
+  if (error.status === 503 && error.code === 'MODULE_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '该功能所属模块当前未启用，可在设置中心启用后重启生效。'
+      : 'The module for this feature is disabled in the active runtime profile.'
+  }
   if (error.code === 'CLINICAL_DOCUMENT_UNSIGNED') return messages.outpatientOrderGate_documentUnsigned
   if (error.code === 'DIAGNOSIS_UNCONFIRMED') return messages.outpatientOrderGate_diagnosisUnconfirmed
   if (error.reason === 'CLINICAL_HISTORY_REQUIRED') return messages.clinicalHistoryRequiredError
@@ -173,19 +182,42 @@ export function getWorkspaceErrorMessage(
       ? error.message || (red ? '触发药事安全红线，不可越权放行。' : '存在临床质控警示，请补齐依据或登记原因后重新提交。')
       : red ? 'Medication safety red-line block; adjust or remove the blocked item.' : 'Clinical quality alert requires workup/orders or an override reason.'
   }
-  const byReason = prescriptionIssueReasonMessage(error.reason, messages)
+  const byReason = prescriptionIssueReasonMessage(error.reason ?? error.code, messages)
   if (byReason !== null) return byReason
   if (error.status === 401 || error.code === 'AUTHENTICATION_REQUIRED') {
     return messages.authenticationRequiredDescription
   }
+  if (error.code === 'OPERATION_IDENTITY_NOT_ALLOWED') {
+    return messages.operationIdentityNotAllowedDescription
+  }
   if (error.status === 403 || ['CSRF_FAILED', 'ROLE_NOT_ALLOWED'].includes(error.code)) {
     return messages.permissionDeniedDescription
   }
+  if (error.code === 'PRACTITIONER_ROLE_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前请求缺少有效岗位上下文，请刷新页面或重新选择岗位后重试。'
+      : 'This request is missing an active Practitioner Role. Refresh the page or select a role and try again.'
+  }
+  if (error.code === 'ACTIVATION_CODE_INVALID') return messages.activationCodeInvalidDescription
+  if (error.code === 'ACTIVATION_CODE_EXPIRED') return messages.activationCodeExpiredDescription
+  if (error.code === 'PASSWORD_TOO_SHORT') return messages.passwordTooShortDescription
+  if (error.code === 'PASSWORD_TOO_LONG') return messages.passwordTooLongDescription
+  if (error.code === 'STAFF_DEPARTMENT_REQUIRED') return messages.staffDepartmentRequiredDescription
+  if (error.code === 'STAFF_WARD_REQUIRED') return messages.staffWardRequiredDescription
+  if (error.code === 'STAFF_DEPARTMENT_NOT_FOUND') return messages.staffDepartmentNotFoundDescription
+  if (error.code === 'STAFF_WARD_NOT_FOUND') return messages.staffWardNotFoundDescription
+  if (error.code === 'STAFF_WARD_DEPARTMENT_MISMATCH') return messages.staffWardDepartmentMismatchDescription
+  if (error.code === 'STAFF_EMAIL_ALREADY_EXISTS') return messages.staffEmailAlreadyExistsDescription
   if (error.code === 'INSURANCE_PREVIEW_INVALID' || error.code === 'INSURANCE_PREVIEW_STALE') {
     return messages.insurancePreviewStaleDescription
   }
   if (error.code === 'INSURANCE_SOURCE_STALE') return messages.insuranceSourceStaleDescription
   if (error.code === 'INSURANCE_BALANCE_CONFLICT') return messages.insuranceBalanceConflictDescription
+  if (error.code === 'INVESTIGATION_REVIEW_CHANGED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '申请内容或状态已变化，请重新核对；该项未发送。'
+      : 'Request content or status changed. Review again; this item was not sent.'
+  }
   const inpatientMessages: Record<string, string> = {
     INPATIENT_INVESTIGATION_NOT_FOUND: messages.inpatientInvestigationConflictDescription,
     INPATIENT_INVESTIGATION_VERSION_CONFLICT: messages.inpatientInvestigationConflictDescription,
@@ -256,6 +288,7 @@ export function getWorkspaceErrorMessage(
   const inpatientMessage = inpatientMessages[error.code]
   if (inpatientMessage !== undefined) return inpatientMessage
   if (error.code === 'SCENARIO_GENERATION_RUNNING') return messages.scenarioGenerationRunningDescription
+  if (error.code === 'INVALID_READ_REQUEST') return messages.invalidReadDescription
   if (error.code === 'INVALID_INPUT') return messages.invalidInputDescription
   if (error.code === 'NETWORK_ERROR') return messages.networkErrorDescription
   if (error.code === 'REQUEST_TIMEOUT') return messages.requestTimeoutDescription
@@ -291,6 +324,49 @@ export function getWorkspaceErrorMessage(
   if (error.code === 'LABORATORY_REQUEST_VERSION_CONFLICT') {
     return messages.laboratoryRequestVersionConflictDescription
   }
+  if (error.code === 'WORK_ITEM_IN_PERSON_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '面对面随访工作项禁止自动完成，须完成真实复诊核销或人工处置结案。'
+      : 'In-person follow-up work items cannot be auto-completed; verify the visit or resolve manually.'
+  }
+  if (error.code === 'CARE_PLAN_PATIENT_DECEASED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '患者已死亡或通道已关闭，禁止继续外发或交付随访入口。'
+      : 'The patient is deceased or the channel is closed; outbound delivery is blocked.'
+  }
+  if (error.code === 'WORK_ITEM_NOT_FOUND') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '未找到该随访工作项，请刷新随访队列后重试。'
+      : 'Follow-up work item was not found. Refresh the queue and try again.'
+  }
+  if (error.code === 'PATIENT_CHANNEL_SCOPE_DENIED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前账号无权签发或访问该患者通道入口，请核对权限与工作项状态后重试。'
+      : 'Not authorized to issue or access this patient channel entry. Check permissions and item status.'
+  }
+  if (error.code === 'PATIENT_CHANNEL_RATE_LIMITED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '患者入口签发或核对过于频繁，请稍后重试。'
+      : 'Too many patient channel requests. Wait a moment and try again.'
+  }
+  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
+      : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
+  }
+  if (error.code === 'CHANGESET_REV_CONFLICT') {
+    const { currentRev, expectedRev } = error.details ?? {}
+    const versions = typeof currentRev === 'number' && typeof expectedRev === 'number' ? ` (${expectedRev} → ${currentRev})` : ''
+    return messages === getWorkspaceMessages('zh-CN')
+      ? `待签批内容已更新${versions}，请核对最新内容后重试。`
+      : `Pending changes updated${versions}. Review the latest content and retry.`
+  }
+  if (error.code === 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN') ? '引用资料已更新，请核对修改并确认。' : 'Review changes to the source and confirm.'
+  }
+  if (error.code === 'CLINICAL_FACT_VERSION_CONFLICT') {
+    return messages === getWorkspaceMessages('zh-CN') ? '就诊资料已更新，请重新核对所选依据。' : 'Clinical information changed. Review the evidence again.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }
@@ -306,7 +382,7 @@ export function getBatchFailureMessage(
     MEDICATION_ONCE_REQUIRES_TEMPORARY: ['ONCE 仅允许用于临时医嘱', 'ONCE requires a temporary order.'],
     MEDICATION_DOSAGE_NOT_ALLOWED: ['剂量、频次或每次数量超出药品安全范围', 'The dose, frequency or quantity exceeds the medication safety limits.'],
     MEDICATION_ROUTE_NOT_ALLOWED: ['给药途径不在该药品允许范围内', 'The administration route is not allowed for this medication.'],
-    MEDICATION_DIAGNOSIS_NOT_ALLOWED: ['当前确诊不符合药品适应证', 'The current diagnoses do not match the medication indications.'],
+    MEDICATION_DIAGNOSIS_NOT_ALLOWED: ['当前已确认的诊断不符合药品适应证', 'The current diagnoses do not match the medication indications.'],
     MEDICATION_ALLERGY_CONFLICT: ['药品与已确认的药物过敏冲突', 'The medication conflicts with a confirmed allergy.'],
     MEDICATION_COMBINATION_NOT_ALLOWED: ['药品组合存在药理类别互斥，请调整医嘱', 'The medications have mutually exclusive pharmacology classes. Adjust the orders.'],
   }

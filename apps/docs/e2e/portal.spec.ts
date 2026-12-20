@@ -109,7 +109,7 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
 
   // 1. Interactive Product Landing Page (desktop)
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { level: 1, name: /为医疗 Agent 打造的.*虚拟公立医院/ })).toBeVisible()
   const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(desktopOverflow, 'Desktop Landing Page has horizontal overflow').toBe(false)
@@ -266,7 +266,7 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
 
   // 9. Responsive mobile 375x812 check on Landing Page (live sandbox frame + node tabs) + standalone /sandbox/
   await page.setViewportSize({ width: 375, height: 812 })
-  await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { level: 1, name: /为医疗 Agent 打造的.*虚拟公立医院/ })).toBeVisible()
   const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
   expect(mobileOverflow, 'Mobile 375px Landing Page has horizontal overflow').toBe(false)
@@ -276,7 +276,7 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
 
   // Standalone full-screen /sandbox/ route check
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.goto(`${baseUrl}sandbox/?route=%2Fchat&mode=dark`, { waitUntil: 'networkidle' })
+  await page.goto(`${baseUrl}sandbox/?route=%2Fchat&mode=dark`, { waitUntil: 'domcontentloaded' })
   await expect(page.getByText('林建国 · 胸痛评估与开单把关').first()).toBeVisible({ timeout: 15_000 })
 
   await page.goto(`${baseUrl}docs/overview`, { waitUntil: 'networkidle' })

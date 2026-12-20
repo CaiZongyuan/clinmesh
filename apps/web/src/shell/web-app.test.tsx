@@ -91,9 +91,20 @@ async function renderWebApp(options: {
   return rendered
 }
 
+async function renderPublicComponentCatalog() {
+  window.history.replaceState(null, '', '/components')
+  await act(async () => { render(<WebApp />) })
+  if (screen.queryByText('Loading English…')) {
+    await act(async () => { await vi.dynamicImportSettled() })
+  }
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(screen.getByRole('heading', { level: 1 })).toBeTruthy()
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '用户菜单' }))
   await user.click(await screen.findByRole('menuitem', { name: '设置' }))
+  await screen.findByRole('group', { name: '语言' })
 }
 
 function installTrackedTimers(): () => void {
@@ -248,6 +259,27 @@ describe('Web application shell', () => {
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
   })
 
+  it('isolates a failed assistant in the dismissible private sidebar and stays silent when collapsed', async () => {
+    vi.doMock('../features/assistant/clinician-assistant-sidebar.tsx', () => ({
+      ClinicianAssistantSidebar() { throw new Error('assistant unavailable') },
+    }))
+    try {
+      const user = userEvent.setup()
+      await renderWebApp()
+      await screen.findByText('暂无挂号记录')
+      await user.click(screen.getByRole('button', { name: '展开临床助手' }))
+      const panel = await screen.findByTestId('assistant-sidebar-error-boundary')
+      expect(panel.hasAttribute('data-agent-hidden')).toBe(true)
+      await user.click(within(panel).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByText('暂无挂号记录')).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: '展开临床助手' }))
+      expect(await screen.findByText('临床助手侧栏发生渲染异常')).toBeTruthy()
+    } finally {
+      vi.doUnmock('../features/assistant/clinician-assistant-sidebar.tsx')
+    }
+  })
+
   it('opens model usage from Settings', async () => {
     const initialFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation(async input => {
@@ -260,18 +292,24 @@ describe('Web application shell', () => {
     await renderWebApp({ history: createMemoryHistory({ initialEntries: ['/settings'] }) })
     await user.click(screen.getByRole('link', { name: '模型用量' }))
     await screen.findByRole('heading', { name: '模型用量', level: 1 })
-    expect(screen.getByRole('tab', { name: '用量总览' }).getAttribute('aria-selected')).toBe('true')
+    expect((await screen.findByRole('tab', { name: '用量总览' })).getAttribute('aria-selected')).toBe('true')
   })
 
   it('refreshes routes after a role change and clears unsubmitted drafts after sign-out', async () => {
     const initialFetch = vi.mocked(fetch).getMockImplementation()!
     let signedOut = false
-    let registrar = false
-    vi.mocked(fetch).mockImplementation(async input => {
+    const administratorSession = {
+      ...registrarSession,
+      actor: { ...registrarSession.actor, roleCode: 'administrator' as const, practitionerRoleId: 'administrator-role' },
+      availableRoles: [
+        ...registrarSession.availableRoles,
+        { ...registrarSession.availableRoles[0], id: 'administrator-role', code: 'administrator' as const },
+      ],
+    }
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname
       if (path === '/api/auth/role') {
-        registrar = true
-        return Response.json(registrarSession)
+        throw new Error('Browser role switching must not call POST /api/auth/role')
       }
       if (path === '/api/auth/sign-out') {
         signedOut = true
@@ -279,17 +317,13 @@ describe('Web application shell', () => {
       }
       if (path === '/api/auth/context') {
         if (signedOut) return Response.json({ error: { code: 'AUTHENTICATION_REQUIRED', message: 'Sign in' } }, { status: 401 })
-        if (registrar) return Response.json(registrarSession)
-        return Response.json({
-          ...registrarSession,
-          actor: { ...registrarSession.actor, roleCode: 'administrator', practitionerRoleId: 'administrator-role' },
-          availableRoles: [
-            ...registrarSession.availableRoles,
-            { ...registrarSession.availableRoles[0], id: 'administrator-role', code: 'administrator' },
-          ],
-        })
+        const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+        if (requestedRoleId === registrarSession.actor.practitionerRoleId) {
+          return Response.json(registrarSession)
+        }
+        return Response.json(administratorSession)
       }
-      return initialFetch(input)
+      return initialFetch(input, init)
     })
     const user = userEvent.setup()
     await renderWebApp({
@@ -357,7 +391,9 @@ describe('Web application shell', () => {
     const system = groupText('系统')
     expect(system).toContain('管理员')
     expect(system).not.toContain('门诊医生')
-    expect(screen.getByRole('menuitemradio', { name: '挂号员' }).getAttribute('aria-checked')).toBe('true')
+    const current = screen.getByRole('menuitemradio', { name: '挂号员' })
+    expect(current.getAttribute('aria-checked')).toBe('true')
+    expect(current.textContent).toContain('当前岗位')
   })
 
   it('prompts for sign-in when a business request reports an expired session', async () => {
@@ -415,43 +451,38 @@ describe('Web application shell', () => {
     expect(screen.queryByRole('heading', { name: '登录科灵脉智' })).toBeNull()
   })
 
+  it('localizes the public component catalog from the saved Web preference', async () => {
+    localStorage.setItem('clinmesh.preferences:v1', JSON.stringify({
+      locale: 'en-US',
+      theme: 'system',
+    }))
+    await renderPublicComponentCatalog()
+
+    expect(document.documentElement.lang).toBe('en-US')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'Controls and forms' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: '组件目录' })).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('opens the public component catalog without requesting application data', async () => {
-    window.history.replaceState(null, '', '/components')
+    await renderPublicComponentCatalog()
 
-    await renderWebApp()
-
-    expect(screen.getByRole('heading', { level: 1, name: '组件目录' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: '组件目录' })).toBeTruthy()
     expect(fetch).not.toHaveBeenCalled()
   })
 
   it('keeps component theme controls in sync with system changes before an explicit choice', async () => {
     const media = installMatchMedia(false)
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
     expect(document.documentElement.dataset.colorMode).toBe('light')
     expect(document.documentElement.dataset.theme).toBe('default')
     await act(() => media.setPrefersDark(true))
     expect(document.documentElement.dataset.colorMode).toBe('dark')
   })
 
-  it('localizes the public component catalog from the saved Web preference', async () => {
-    localStorage.setItem('clinmesh.preferences:v1', JSON.stringify({
-      locale: 'en-US',
-      theme: 'system',
-    }))
-    window.history.replaceState(null, '', '/components')
-
-    await renderWebApp()
-
-    expect(document.documentElement.lang).toBe('en-US')
-    expect(screen.getByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: 'Controls and forms' })).toBeTruthy()
-    expect(screen.queryByRole('heading', { level: 1, name: '组件目录' })).toBeNull()
-  })
-
   it('shows every component group in one continuous column', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     for (const heading of [
       '控件与表单',
@@ -464,8 +495,7 @@ describe('Web application shell', () => {
   })
 
   it('exposes form, validation, loading, and submit states in the component catalog', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('textbox', { name: '主诉' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: '患者姓名' })).toHaveProperty('disabled', true)
@@ -476,8 +506,7 @@ describe('Web application shell', () => {
   })
 
   it('shows clinical tables, semantic states, loading, and long Chinese content', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('table', { name: '门诊检验结果' })).toBeTruthy()
     expect(screen.getByText('青霉素过敏')).toBeTruthy()
@@ -488,9 +517,8 @@ describe('Web application shell', () => {
   })
 
   it('opens catalog feedback, restores dialog focus, and emits a toast', async () => {
-    window.history.replaceState(null, '', '/components')
     const user = userEvent.setup()
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     const deleteTrigger = screen.getByRole('button', { name: '删除医嘱' })
     await user.click(deleteTrigger)
@@ -504,8 +532,7 @@ describe('Web application shell', () => {
   })
 
   it('keeps a single theme entry in settings without duplicating theme controls in the component catalog header', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('heading', { name: '组件目录' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '暗色主题' })).toBeNull()
@@ -544,7 +571,7 @@ describe('Web application shell', () => {
 
     expect(window.location.pathname).toBe('/settings/developer/components')
     expect(screen.getByRole('heading', { level: 1, name: 'UI 组件' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: '控件与表单' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' }, { timeout: 5000 })).toBeTruthy()
     expect(screen.queryByRole('tablist', { name: '组件分类' })).toBeNull()
   })
 
@@ -555,7 +582,7 @@ describe('Web application shell', () => {
     const applicationRoot = document.querySelector<HTMLElement>('[data-clinmesh-app="web"]')
 
     expect(applicationRoot?.dataset.fontSize).toBe('standard')
-    expect(screen.getByRole('group', { name: '字号' })).toBeTruthy()
+    expect(await screen.findByRole('group', { name: '字号' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '标准' }).getAttribute('aria-pressed')).toBe('true')
 
     await user.click(screen.getByRole('button', { name: '较大' }))
@@ -571,7 +598,7 @@ describe('Web application shell', () => {
     await renderWebApp()
     expect(document.querySelector<HTMLElement>('[data-clinmesh-app="web"]')?.dataset.fontSize)
       .toBe('larger')
-    expect(screen.getByRole('button', { name: '较大' }).getAttribute('aria-pressed')).toBe('true')
+    expect((await screen.findByRole('button', { name: '较大' })).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('localizes the mobile settings navigation dialog', async () => {
@@ -587,6 +614,109 @@ describe('Web application shell', () => {
 
     expect(await screen.findByRole('dialog', { name: '设置导航' })).toBeTruthy()
     expect(screen.getByText('显示移动端设置导航。')).toBeTruthy()
+  })
+
+  it('closes the mobile settings navigation drawer after switching settings pages and leaves the target page interactive', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => (
+      createMediaQueryList(query, query === '(max-width: 767px)')
+    )))
+    const initialFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async input => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/model-usage/overview') return Response.json(usageOverview)
+      if (path === '/api/model-usage/requests') return Response.json({ items: [], total: 0 })
+      return initialFetch(input)
+    })
+    const user = userEvent.setup()
+    await renderWebApp({ history: createMemoryHistory({ initialEntries: ['/settings/model-usage'] }) })
+    await screen.findByRole('heading', { name: '模型用量', level: 1 })
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const drawer = await screen.findByRole('dialog', { name: '设置导航' })
+
+    await user.click(within(drawer).getByRole('link', { name: '通用' }))
+
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+    const largerButton = await screen.findByRole('button', { name: '较大' })
+    await user.click(largerButton)
+    expect(largerButton.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('resets shell overlays, menus, drawers, and sidebar search state on route changes', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => (
+      createMediaQueryList(query, query === '(max-width: 767px)')
+    )))
+    const user = userEvent.setup()
+    const history = createMemoryHistory({ initialEntries: ['/registration'] })
+    await renderWebApp({ history })
+
+    // 1. User / role menu closes when route changes (both cross-space and within settings)
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    await user.keyboard('{Control>},{/Control}')
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    await act(async () => {
+      history.push('/settings/shortcuts')
+    })
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    // 2. Mobile space navigation drawer closes when route changes via history
+    await user.click(screen.getByRole('button', { name: '打开应用空间导航' }))
+    expect(await screen.findByRole('dialog', { name: '应用空间导航' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings')
+    })
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '应用空间导航' })).toBeNull()
+
+    // 3. Global command palette closes when route changes (and opening it from the mobile settings sidebar closes that drawer)
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByRole('dialog', { name: '全局命令面板' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings/shortcuts')
+    })
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '全局命令面板' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const settingsDrawerForCmd = await screen.findByRole('dialog', { name: '设置导航' })
+    await user.click(within(settingsDrawerForCmd).getByRole('button', { name: /命令面板/ }))
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+    expect(await screen.findByRole('dialog', { name: '全局命令面板' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings')
+    })
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '全局命令面板' })).toBeNull()
+
+    // 4. Settings sidebar search query and listbox clear after navigating to another settings page,
+    //    and clicking the currently active settings link also closes the mobile drawer
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const drawer = await screen.findByRole('dialog', { name: '设置导航' })
+    const searchInput = within(drawer).getByRole('textbox', { name: '搜索设置项' })
+    await user.type(searchInput, '字号')
+    expect(within(drawer).getByRole('listbox', { name: '设置搜索结果' })).toBeTruthy()
+    await user.click(within(drawer).getByRole('link', { name: '快捷键' }))
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+
+    // Reopen drawer, confirm search input was cleared, and verify clicking active link closes drawer
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const reopenedDrawer = await screen.findByRole('dialog', { name: '设置导航' })
+    expect((within(reopenedDrawer).getByRole('textbox', { name: '搜索设置项' }) as HTMLInputElement).value).toBe('')
+    expect(within(reopenedDrawer).queryByRole('listbox', { name: '设置搜索结果' })).toBeNull()
+    await user.click(within(reopenedDrawer).getByRole('link', { name: '快捷键' }))
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
   })
 
   it('switches the complete shell to English and restores that preference', async () => {
@@ -605,7 +735,8 @@ describe('Web application shell', () => {
     expect(screen.getByRole('button', { name: 'Larger' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Large' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'User menu' }))
-    expect(await screen.findByRole('menuitem', { name: 'Notifications' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Notifications' })).toBeNull()
     await user.keyboard('{Escape}')
     expect(JSON.parse(localStorage.getItem('clinmesh.preferences:v1') ?? '')).toEqual({
       fontSize: 'standard',
@@ -631,7 +762,7 @@ describe('Web application shell', () => {
     expect(document.documentElement.dataset.colorMode).toBe('light')
 
     await openSettings(user)
-    const appearance = screen.getByRole('region', { name: '外观' })
+    const appearance = await screen.findByRole('region', { name: '外观' })
     await user.click(within(appearance).getByRole('button', { name: '暗色' }))
     expect(document.documentElement.dataset.colorMode).toBe('dark')
 
@@ -662,19 +793,28 @@ describe('Web application shell', () => {
     expect((await screen.findByRole('menuitem', { name: '门诊挂号' })).getAttribute('aria-current')).toBe('page')
   })
 
-  it('opens the notification and user preference menus', async () => {
+  it('redirects from the root path to the active role workspace without remounting the shell or refetching session context', async () => {
+    window.history.replaceState(null, '', '/')
+
+    await renderWebApp()
+
+    expect(await screen.findByRole('heading', { name: '门诊挂号' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/registration')
+    const authCalls = vi.mocked(fetch).mock.calls.filter(([input]) =>
+      new URL(String(input), 'http://localhost').pathname === '/api/auth/context',
+    )
+    expect(authCalls).toHaveLength(1)
+  })
+
+  it('opens the user preference menu without rendering a placeholder notifications entry', async () => {
     const user = userEvent.setup()
     await renderWebApp()
 
+    expect(screen.queryByRole('button', { name: '通知' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '用户菜单' }))
-    await user.click(await screen.findByRole('menuitem', { name: '通知' }))
-    expect(await screen.findByText('当前无待处理通知')).toBeTruthy()
-
-    await user.keyboard('{Escape}')
-    if (screen.queryByRole('menuitem', { name: '退出登录' }) === null) {
-      await user.click(screen.getByRole('button', { name: '用户菜单' }))
-    }
     expect(await screen.findByRole('menuitem', { name: '退出登录' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: '通知' })).toBeNull()
+    expect(screen.queryByText('当前无待处理通知')).toBeNull()
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio', { name: 'English' })).toBeNull()
     expect(screen.getByRole('menuitemradio', { name: '暗色' })).toBeTruthy()

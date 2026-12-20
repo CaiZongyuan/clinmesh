@@ -1,0 +1,77 @@
+diff --git a/dist/page/agent/agent.d.ts b/dist/page/agent/agent.d.ts
+index 7f17c13b291c5478ae8f1b5ba0aeafefe6abca5d..ea3219e59b35d791552a231d719c6e30b287d159 100644
+--- a/dist/page/agent/agent.d.ts
++++ b/dist/page/agent/agent.d.ts
+@@ -258,6 +258,8 @@ declare function createAgent(options?: {
+ };
+ type Allow = (step: AgentAction, context: {
+     signal: AbortSignal;
++    /** Live elements selected by the SDK for this action, including the actual button for press. */
++    targets: readonly HTMLElement[];
+ }) => boolean | Promise<boolean>;
+ /**
+  * Registers an agent's three tools with the browser's own agent through
+diff --git a/dist/page/agent/agent.js b/dist/page/agent/agent.js
+index f169d28cb74528abfff9f9cea31f2b3e0a521078..c3321634155e65c8d7354d12675c76a9d93b052a 100644
+--- a/dist/page/agent/agent.js
++++ b/dist/page/agent/agent.js
+@@ -889,7 +889,7 @@ function createAgent(options = {}) {
+       return;
+     }
+     const { entry, instance } = holder;
+-    const marked = () => {
++    const targets = () => {
+       const parts = bound(instance);
+       const now = instance.get();
+       const taken = [item.value, ...swaps ? [now.value, now.page] : []].map(
+@@ -904,11 +904,12 @@ function createAgent(options = {}) {
+         ].map(String).filter((key) => !taken.includes(key))
+       );
+       const own = internalOf(instance)?.elementOf?.(String(item.value));
+-      return confirmOf([
++      return [
+         ...parts.filter((part) => !others.has(part.key)).map((part) => part.el),
+         ...own ? [own] : []
+-      ]);
++      ];
+     };
++    const marked = () => confirmOf(targets());
+     if (marked()) {
+       return;
+     }
+@@ -938,7 +939,7 @@ function createAgent(options = {}) {
+       action,
+       args: [item.value]
+     };
+-    if (!await allowed(step) || marked() || !live().some((other) => other.instance === instance)) {
++    if (!await allowed(step, targets()) || marked() || !live().some((other) => other.instance === instance)) {
+       return;
+     }
+     const shut = () => {
+@@ -1106,7 +1107,7 @@ function createAgent(options = {}) {
+   let callerAllow;
+   let callerSignal;
+   let refusedBy;
+-  async function allowed(step) {
++  async function allowed(step, targets) {
+     const checks = [options.allow, callerAllow].filter((check) => !!check);
+     if (!checks.length) {
+       return true;
+@@ -1130,7 +1131,7 @@ function createAgent(options = {}) {
+         if (controller.signal.aborted) {
+           return false;
+         }
+-        if (!await check(step, { signal: controller.signal })) {
++        if (!await check(step, { signal: controller.signal, targets })) {
+           refusedBy = check;
+           return false;
+         }
+@@ -1222,7 +1223,7 @@ function createAgent(options = {}) {
+           `Needs a person: "${confirm}". Ask them to ${what} themselves.`
+         );
+       }
+-      if (!await allowed(step)) {
++      if (!await allowed(step, targets2)) {
+         throw new Error(
+           confirm && refusedBy === options.allow ? `The person said no to "${confirm}".` : `The app refused ${action} on ${entry.ref}.`
+         );

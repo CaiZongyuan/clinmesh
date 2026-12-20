@@ -1,17 +1,18 @@
+import { openReport, viewReport } from './fixtures/visit-reports.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
-import { isRetiredCapturedPaymentTable } from './fixtures/historical-payment-schema.ts'
+import { isRetiredCapturedTable } from './fixtures/historical-payment-schema.ts'
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientCatalogSchema, inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferCatalogSchema, inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
-import { apiErrorSchema, issueImagingRequestResponseSchema, issueLaboratoryRequestResponseSchema, laboratoryServiceSnapshotSchema, sessionContextSchema } from '@clinmesh/contracts/his'
+import { createPatientResponseSchema, apiErrorSchema, issueImagingRequestResponseSchema, issueLaboratoryRequestResponseSchema, laboratoryServiceSnapshotSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import { acuteBronchitis, caseBundle, createImagingRuntime, generateCase, mutation, prepareImaging, signIn, snomed, startConsultation } from './fixtures/imaging-scenario.ts'
 import { applyMigrations, canonicalStateHash, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -106,6 +107,53 @@ async function issueInvestigationForDispatch(s: Awaited<ReturnType<typeof setup>
 }
 
 describe('住院检查检验 HTTP 合同', () => {
+  it('取消与重试拒绝其他患者及就诊的申请，逐项校验版本且原取消回执恢复不重复执行', async () => {
+    const s = await setup(), original = await issueInvestigationForDispatch(s, 'laboratory')
+    const patientResponse = await s.runtime.app.request('/api/his/v1/patients', mutation(s.registrar, { expectedVersions: {}, input: { birthDate: '1970-05-12', gender: 'male', identifier: `SYN-W3-11-${randomUUID()}`, name: '合成住院隔离患者' } }))
+    expect(patientResponse.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
+    const patientResource = fhirResourceSchema.parse(await (await s.request(s.registrar, `/fhir/R5/Patient/${patient.id}`)).json())
+    const registeredResponse = await s.request(s.registrar, '/api/his/v1/inpatient/admissions', { expectedEpoch: 'epoch-1', patientId: patient.id, patientVersion: patientResource.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000 })
+    expect(registeredResponse.status).toBe(200)
+    const registered = inpatientCommandResponseSchema.parse(await registeredResponse.json()).data.admission
+    const catalog = inpatientCatalogSchema.parse(await (await s.request(s.nurse, '/api/his/v1/inpatient/catalog')).json())
+    const bed = catalog.beds.find(bed => bed.wardId === 'ward-general' && bed.admissionId === undefined)
+    expect(bed).toBeDefined()
+    const targetPath = `/api/his/v1/inpatient/admissions/${registered.id}`
+    const receive = await s.request(s.nurse, `${targetPath}/receive`, { encounterVersion: registered.versionId, bedId: bed!.id })
+    expect(receive.status).toBe(200)
+    const input = { requestId: original.id, expectedRequestVersion: original.version, serviceRequestVersion: original.serviceRequestVersion, taskVersion: original.taskVersion }
+    const cashier = await signIn(s.runtime, 'cashier@demo.clinmesh.local')
+    const chargesResponse = await s.request(cashier, `${s.path}/charges`)
+    expect(chargesResponse.status).toBe(200)
+    const chargesBefore = inpatientChargesSchema.parse(await chargesResponse.json())
+    for (const action of ['cancel', 'retry']) {
+      const foreign = await s.request(s.doctor, `${targetPath}/investigations/${action}`, input)
+      expect(foreign.status).toBe(404)
+      expect(apiErrorSchema.parse(await foreign.json()).error.code).toBe('INPATIENT_INVESTIGATION_NOT_FOUND')
+    }
+    const conflict = await s.request(s.doctor, `${s.path}/investigations/cancel`, { ...input, expectedRequestVersion: original.version + 1 })
+    expect(conflict.status).toBe(409)
+    expect(apiErrorSchema.parse(await conflict.json()).error.code).toBe('INPATIENT_INVESTIGATION_VERSION_CONFLICT')
+    expect(inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${s.path}/investigations`)).json()).laboratoryRequests[0]?.status).toBe('issued')
+    const key = randomUUID(), response = await s.request(s.doctor, `${s.path}/investigations/cancel`, input, key)
+    expect(response.status).toBe(200)
+    const receipt = inpatientInvestigationResponseSchema.parse(await response.json())
+    const replay = await s.request(s.doctor, `${s.path}/investigations/cancel`, input, key)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(receipt)
+    const lookup = await s.request(s.doctor, `/api/his/v1/command-receipts?${new URLSearchParams({ operationId: 'inpatient.investigation.cancel', idempotencyKey: key })}`)
+    expect(lookup.status).toBe(200)
+    expect(commandReceiptLookupSchema.parse(await lookup.json())).toMatchObject({ status: 'completed', response: receipt })
+    const after = inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${s.path}/investigations`)).json())
+    expect(after.laboratoryRequests).toHaveLength(1)
+    expect(after.laboratoryRequests[0]).toMatchObject({ id: original.id, status: 'cancelled', version: original.version + 1 })
+    expect(inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${targetPath}/investigations`)).json()).laboratoryRequests).toEqual([])
+    const chargesAfter = await s.request(cashier, `${s.path}/charges`)
+    expect(chargesAfter.status).toBe(200)
+    expect(inpatientChargesSchema.parse(await chargesAfter.json())).toEqual(chargesBefore)
+  })
+
   it('同次住院两项送检各保留原回执，重放不重复送检、审计、报告或费用', async () => {
     const s = await setup()
     const requests = [await issueInvestigationForDispatch(s, 'laboratory'), await issueInvestigationForDispatch(s, 'imaging')]
@@ -482,17 +530,17 @@ describe('住院检查检验 HTTP 合同', () => {
     expect((await s.request(s.nurse,`${s.path}/investigations/send`,{requestId:request.id,expectedRequestVersion:request.version,serviceRequestVersion:request.serviceRequestVersion,taskVersion:request.taskVersion})).status).toBe(200)
     await dispatchAll(s.runtime)
     const current=(await(await s.request(s.doctor,`${s.path}/investigations`)).json())[kind==='laboratory'?'laboratoryRequests':'imagingRequests'][0]
-    const oldWrapper=()=>s.runtime.app.request(`/api/his/v1/${kind==='laboratory'?'laboratory':'imaging'}-requests/${current.id}/reports/${current.report.diagnosticReportId}/actions/acknowledge`,mutation(opDoctor,{expectedVersions:{[`DiagnosticReport/${current.report.diagnosticReportId}`]:current.report.diagnosticReportVersion},input:{expectedRequestVersion:current.version}}))
-    const openDenied=await oldWrapper()
-    expect(openDenied.status).toBe(403);expect((await openDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const viewFromOutpatient = () => viewReport(s.runtime, opDoctor, s.visit.encounterId, current.report)
+    const openDenied=await viewFromOutpatient()
+    expect(openDenied.status).toBe(409);expect((await openDenied.json()).error.code).toBe('WORKFLOW_CONFLICT')
     const input={requestId:current.id,expectedRequestVersion:current.version,serviceRequestVersion:current.serviceRequestVersion,taskVersion:current.taskVersion,diagnosticReportId:current.report.diagnosticReportId,diagnosticReportVersion:current.report.diagnosticReportVersion},key=randomUUID()
     const acknowledged=await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input,key)
     expect(acknowledged.status).toBe(200)
     const receipt=await acknowledged.json()
     // 等价归档状态专测遗留公开入口；首页HTTP另行覆盖真实归档全过程。
     s.runtime.database.driver.prepare("UPDATE inpatient_admission SET record_status='archived' WHERE admission_id=?").run(s.admission.id)
-    const archivedDenied=await oldWrapper()
-    expect(archivedDenied.status).toBe(403);expect((await archivedDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const archivedDenied=await viewFromOutpatient()
+    expect(archivedDenied.status).toBe(409);expect((await archivedDenied.json()).error.code).toBe('WORKFLOW_CONFLICT')
     expect(await(await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input,key)).json()).toEqual(receipt)
     const newIntent=await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input)
     expect(newIntent.status).toBe(409);expect((await newIntent.json()).error.code).toBe('INPATIENT_RECORD_ARCHIVED')
@@ -658,7 +706,10 @@ describe('住院检查检验 HTTP 合同', () => {
     expect(inpatientDetailSchema.parse(await (await s.request(targetNurse, s.path)).json()).admission).toMatchObject({
       wardId: 'ward-surgery', organizationId: 'organization-inpatient-surgery', bedId: 'bed-surgery-1',
     })
-    expect((await s.request(s.doctor, s.path)).status).toBe(403)
+    const oldDoctorView = await s.request(s.doctor, s.path)
+    expect(oldDoctorView.status).toBe(200)
+    expect(inpatientDetailSchema.parse(await oldDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await s.request(s.doctor, `${s.path}/transfers/request`, { encounterVersion: s.admission.versionId, targetWardId: 'ward-general', reason: '交接只读写入拦截' })).status).toBe(403)
   })
 
   it('已送检影像缺失素材时不造报告，修复后按原申请重试且只收一次执行费', async () => {
@@ -760,7 +811,7 @@ describe('住院检查检验 HTTP 合同', () => {
     await dispatchAll(s.runtime)
     const detail = await (await s.request(opDoctor, `/api/his/v1/doctor/cases/${s.visit.outpatientCaseId}`)).json()
     const request = detail.imagingRequests.requests[0]
-    expect((await s.runtime.app.request(`/api/his/v1/imaging-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`, mutation(opDoctor, { expectedVersions: { [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1' }, input: { expectedRequestVersion: request.version } }))).status).toBe(200)
+    await openReport(s.runtime, opDoctor, s.visit.encounterId, request.report)
     const labDraft = await s.runtime.app.request(`/api/his/v1/encounters/${s.visit.encounterId}/laboratory-request/draft`, mutation(opDoctor, { expectedVersions: opExpectedVersions, input: { expectedDraftVersion: 0, catalogItemId: 'synthetic-inpatient-wbc', indicationCode: 'clinical-assessment' } }, 'PUT'))
     expect(labDraft.status).toBe(200)
     const labIssue = await s.runtime.app.request(`/api/his/v1/encounters/${s.visit.encounterId}/laboratory-request/actions/issue`, mutation(opDoctor, { expectedVersions: opExpectedVersions, input: { expectedDraftVersion: 1 } }))
@@ -782,8 +833,8 @@ describe('住院检查检验 HTTP 合同', () => {
       const prepaidPreviews = `SELECT workspace_id,epoch,preview_id FROM captured.payment_preview WHERE (workspace_id,epoch,charge_item_id) IN (${prepaidCharges})`
       const historicalChargeResources = `NOT (resource_type='ChargeItem' AND (workspace_id,epoch,resource_id) IN (${prepaidCharges}))`
       const sourceFilters: Record<string, string> = {
-        // 医保办岗位是 81 新增，78 旧枚举不容纳。
-        practitioner_role_binding: "role_code NOT IN ('medical-insurance')",
+        // 医保办岗位（82 迁移）与随访护士岗位（146 迁移）在 78 旧枚举不容纳。
+        practitioner_role_binding: "role_code NOT IN ('medical-insurance', 'followup-nurse')",
         charge_record: `(workspace_id,epoch,charge_item_id) NOT IN (${prepaidCharges})`,
         payment_preview: `(workspace_id,epoch,preview_id) NOT IN (${prepaidPreviews})`,
         payment_transaction: `(workspace_id,epoch,preview_id) NOT IN (${prepaidPreviews})`,
@@ -793,7 +844,7 @@ describe('住院检查检验 HTTP 合同', () => {
       }
       database.driver.exec('BEGIN')
       for (const { name } of tables) {
-        if (isRetiredCapturedPaymentTable(database, name)) continue
+        if (isRetiredCapturedTable(database, name)) continue
         const quoted = `"${name.replaceAll('"', '""')}"`
         const columns = z.array(z.object({ name: z.string() })).parse(database.driver.pragma(`table_info(${quoted})`))
         const list = columns.map(column => `"${column.name.replaceAll('"', '""')}"`).join(',')
@@ -865,15 +916,20 @@ describe('住院检查检验 HTTP 合同', () => {
     expect((await s.request(s.nurse, `${s.path}/transfers/receive`, { ...receive, expectedTransferVersion: transfer.version + 1 })).status).toBe(403)
     const received = await s.request(targetNurse, `${s.path}/transfers/receive`, { ...receive, expectedTransferVersion: transfer.version + 1 })
     expect(received.status).toBe(200)
-    expect((await s.request(s.doctor, s.path)).status).toBe(403)
-    expect((await s.request(s.nurse, `${s.path}/investigations`)).status).toBe(403)
+    // 转科接收后 72 小时内，原病区医护进入交接只读窗口（可读、不可写），新病区接管可写权限。
+    const handedOffDoctorView = await s.request(s.doctor, s.path)
+    expect(handedOffDoctorView.status).toBe(200)
+    expect((await handedOffDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await s.request(s.doctor, `${s.path}/investigations/issue`, { encounterVersion: s.admission.versionId, catalogVersion: 1,
+      selection: { kind: 'imaging', serviceId: 'imaging-chest-radiograph', indication: '交接只读写入拦截验证' } })).status).toBe(403)
+    expect((await s.request(s.nurse, `${s.path}/investigations`)).status).toBe(200)
     const current = await (await s.request(targetDoctor, s.path)).json()
     expect(current.admission).toMatchObject({ id: s.admission.id, wardId: 'ward-surgery', organizationId: 'organization-inpatient-surgery', bedId: 'bed-surgery-1' })
     await dispatchAll(s.runtime)
     const after = await (await s.request(targetDoctor, `${s.path}/investigations`)).json()
     expect(after.imagingRequests[0].status).toBe('reported')
     const studyId = after.imagingRequests[0].report.studyId
-    expect((await s.request(s.doctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(403)
+    expect((await s.request(s.doctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(200)
     expect((await s.request(targetDoctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(200)
     const cashier = await signIn(s.runtime, 'cashier@demo.clinmesh.local')
     const charges = await (await s.request(cashier, `${s.path}/charges`)).json()
@@ -901,7 +957,13 @@ describe('住院检查检验 HTTP 合同', () => {
     expect(replay.status).toBe(200)
     expect(await replay.json()).toEqual(receipt)
     expect(canonicalStateHash(reopened.database)).toBe(before)
-    expect((await reopened.app.request(s.path, { headers: { cookie: s.doctor } })).status).toBe(403)
+    const reopenedOldDoctorView = await reopened.app.request(s.path, { headers: { cookie: s.doctor } })
+    expect(reopenedOldDoctorView.status).toBe(200)
+    expect(inpatientDetailSchema.parse(await reopenedOldDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await reopened.app.request(`${s.path}/investigations/issue`, mutation(s.doctor, { input: {
+      encounterVersion: s.admission.versionId, catalogVersion: 1,
+      selection: { kind: 'imaging', serviceId: 'imaging-chest-radiograph', indication: '重启后交接只读写入拦截' },
+    } }))).status).toBe(403)
   })
 
   it('医生开立后等待护士送检，复用 RIS 发布本次 IMP 报告并只计一次执行费', async () => {

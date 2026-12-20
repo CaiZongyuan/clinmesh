@@ -25,9 +25,10 @@ import {
   paymentResponseSchema,
   pharmacyQueueSchema,
   prescriptionDraftResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
-import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
+import { issuePrescriptionUsingDraft } from './fixtures/outpatient-prescription-issue.ts'
 import { inpatientCatalogSearchSchema, inpatientFullCatalogSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { referenceMedicationCatalogSearchSchema } from '@clinmesh/contracts/reference-data'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
@@ -230,6 +231,59 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issuePrescriptionResponseSchema.parse(await issued.json()).data.prescription.items).toHaveLength(5)
   })
 
+  it('lets an outpatient doctor select the national thyroid diagnosis', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    const response = await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: visit.doctor } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { diagnoses } = clinicalCatalogSchema.parse(await response.json())
+    const thyroid = diagnoses.find(item => item.code === 'E04.100')
+    expect(thyroid).toMatchObject({ nameZh: '非毒性单个甲状腺结节' })
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, thyroid!.id)
+  })
+
+  it('issues linagliptin 5 mg once daily and rejects excess single and daily doses', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    const response = await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: visit.doctor } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { medications } = clinicalCatalogSchema.parse(await response.json())
+    const linagliptin = medications.find(item => item.nameZh === '利格列汀片')
+    expect(linagliptin).toMatchObject({
+      defaultDoseText: '5 mg', defaultFrequencyCode: 'QD', defaultRouteCode: 'PO', dosageForm: '片剂', strength: '5mg',
+      safety: {
+        pharmacologyClasses: ['dpp4'], indicationPrefixes: ['E11'],
+        doseLimits: { unit: 'mg', maximumSingleDose: 5, maximumDailyDose: 5 },
+      },
+    })
+    expect(JSON.stringify(linagliptin?.packageInsert)).toContain('肾功能不全无需调整剂量')
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-type-2-diabetes-hyperglycemia')
+    const expectedVersions = { [visit.encounterRef]: encounterVersion }
+    const regimen = { catalogItemId: linagliptin!.id, doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 7 }
+    const save = (item: typeof regimen) => runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
+      method: 'PUT', headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, items: [item] } }),
+    })
+    for (const unsafe of [{ ...regimen, doseText: '10 mg' }, { ...regimen, frequencyCode: 'BID' }]) {
+      const rejected = await save(unsafe)
+      expect(rejected.status, await rejected.clone().text()).toBe(409)
+      expect(await rejected.json()).toMatchObject({ error: { reason: 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' } })
+    }
+    const saved = await save(regimen)
+    expect(saved.status, await saved.clone().text()).toBe(200)
+    const draft = prescriptionDraftResponseSchema.parse(await saved.json()).data
+    const issued = await runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`, {
+      method: 'POST', headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: draft.draftVersion } }),
+    })
+    expect(issued.status, await issued.clone().text()).toBe(200)
+    const { prescription } = issuePrescriptionResponseSchema.parse(await issued.json()).data
+    expect(prescription.items).toHaveLength(1)
+    expect(prescription.items[0]).toMatchObject(regimen)
+  })
+
   it('exposes hospital pharmacy medication specifications and unit prices in clinicalCatalog', async () => {
     const { password, runtime } = await setupRuntime()
     const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
@@ -402,7 +456,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
-  it('rejects mixing hospital pharmacy and national reference medications across draft save, direct issue, and recommendation confirm', async () => {
+  it('rejects mixing hospital pharmacy and national reference medications across draft save and direct issue', async () => {
     const { password, runtime } = await setupRuntime()
     const visit = await startActiveVisit(runtime, password)
     await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
@@ -447,8 +501,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_MIXED_CATALOG_SOURCES' },
     })
 
-    const confirmMixed = await runtime.app.request(
-      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+    const confirmMixed = await issuePrescriptionUsingDraft(runtime, visit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
@@ -495,16 +548,15 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
-  it('returns fine-grained PRESCRIPTION_* reasons from recommendation prescription confirmation', async () => {
+  it('returns fine-grained PRESCRIPTION_* reasons from prescription draft save and issue', async () => {
     const { password, runtime } = await setupRuntime()
     const visit = await startActiveVisit(runtime, password)
     const confirmPrepared = (
       encounterVersion: string,
       selection: Record<string, unknown>,
-      expectedDraftVersion = 0,
+      expectedDraftVersion: number | undefined = undefined,
       resolveExistingDraft?: boolean,
-    ) => runtime.app.request(
-      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+    ) => issuePrescriptionUsingDraft(runtime, visit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
@@ -630,7 +682,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     const issued = await confirmPrepared(encounterVersion, oseltamivir)
     expect(issued.status).toBe(200)
-    const issuedData = confirmDoctorPreparationResponseSchema.parse(await issued.json()).data
+    const issuedData = issuePrescriptionResponseSchema.parse(await issued.json()).data
 
     const alreadyIssued = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
     expect(alreadyIssued.status).toBe(409)
@@ -650,9 +702,9 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(completed.status).toBe(200)
     const completedVersion = encounterCompletionResponseSchema.parse(await completed.json()).data.encounterVersion
     const inactiveEncounter = await confirmPrepared(completedVersion, oseltamivir, issuedData.draftVersion)
-    expect(inactiveEncounter.status).toBe(409)
+    expect(inactiveEncounter.status).toBe(403)
     expect(apiErrorSchema.parse(await inactiveEncounter.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ENCOUNTER_NOT_ACTIVE' },
+      error: { code: 'ROLE_NOT_ALLOWED' },
     })
   })
 
@@ -661,12 +713,14 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const visit = await startActiveVisit(runtime, password)
     await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
     const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-fever')
-    const confirm = (selections: Array<Record<string, unknown>>) => runtime.app.request(
-      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+    let expectedDraftVersion = 0
+    const confirm = (selections: Array<Record<string, unknown>>) => issuePrescriptionUsingDraft(
+      runtime,
+      visit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
-          input: { expectedDraftVersion: 0, selections: selections.map(selection => ({ kind: 'prescription', source: 'manual', ...selection })) },
+          input: { expectedDraftVersion: expectedDraftVersion++, selections: selections.map(selection => ({ kind: 'prescription', source: 'manual', ...selection })) },
         }),
         headers: commandHeaders(visit.doctor),
         method: 'POST',
@@ -689,7 +743,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
-  it('returns PRESCRIPTION_NO_MEDICATION_RECORDED from recommendation confirmation after no-medication is confirmed', async () => {
+  it('returns PRESCRIPTION_NO_MEDICATION_RECORDED from prescription draft save after no-medication is confirmed', async () => {
     const second = await setupRuntime()
     const secondVisit = await startActiveVisit(second.runtime, second.password)
     const secondGate = await satisfyOutpatientOrderPrerequisites(second.runtime, secondVisit.doctor, secondVisit.caseId)
@@ -714,8 +768,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     expect(noMedRes.status).toBe(200)
     const noMedDraftVersion = confirmNoMedicationResponseSchema.parse(await noMedRes.json()).data.draftVersion
-    const noMedBlocked = await second.runtime.app.request(
-      `/api/his/v1/doctor/cases/${secondVisit.caseId}/recommendations/prescription/actions/confirm`,
+    const noMedBlocked = await issuePrescriptionUsingDraft(second.runtime, secondVisit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [secondVisit.encounterRef]: secondGate.encounterVersion },
@@ -749,8 +802,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       'diagnosis-fever',
     )
 
-    const confirmRes = await runtime.app.request(
-      `/api/his/v1/doctor/cases/${visitA.caseId}/recommendations/prescription/actions/confirm`,
+    const confirmRes = await issuePrescriptionUsingDraft(runtime, visitA.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visitA.encounterRef]: encounterVersionA },
@@ -774,7 +826,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       },
     )
     expect(confirmRes.status).toBe(200)
-    const confirmed = confirmDoctorPreparationResponseSchema.parse(await confirmRes.json())
+    const confirmed = issuePrescriptionResponseSchema.parse(await confirmRes.json())
     expect(confirmed.effects.some(effect => effect.reference.startsWith('ChargeItem/'))).toBe(false)
     expect(confirmed.effects.some(effect => effect.reference.startsWith('Prescription/'))).toBe(true)
     expect(confirmed.effects.some(effect => effect.reference.startsWith('MedicationRequest/'))).toBe(true)
@@ -919,6 +971,97 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     expect(withdrawResB.status).toBe(200)
     expect(withdrawPrescriptionResponseSchema.parse(await withdrawResB.json()).data.status).toBe('withdrawn')
+  })
+
+  it('撤回无需用药后重置完诊条件，旧结论不能撤回新结论，完诊后保留两次历史', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-fever')
+    const path = `/api/his/v1/encounters/${visit.encounterId}`
+    const post = (action: string, input: object, headers = commandHeaders(visit.doctor)) =>
+      runtime.app.request(path + action, {
+        method: 'POST', headers, body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: encounterVersion }, input }),
+      })
+    const confirm = async (expectedDraftVersion: number) => confirmNoMedicationResponseSchema.parse(
+      await (await post('/medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion })).json(),
+    ).data
+    const withdraw = (conclusionId: string, headers = commandHeaders(visit.doctor)) =>
+      post('/medication-conclusion/actions/withdraw-no-medication', { conclusionId, expectedConclusionVersion: 1 }, headers)
+    const first = await confirm(0)
+    const headers = commandHeaders(visit.doctor)
+    const result = await withdraw(first.noMedication.id, headers)
+    expect(result.status, await result.clone().text()).toBe(200)
+    const receipt = withdrawNoMedicationResponseSchema.parse(await result.json()).data
+    expect(receipt).toMatchObject({ status: 'withdrawn', conclusionId: first.noMedication.id, conclusionVersion: 2 })
+    const read = async (url: string) => (await runtime.app.request(url, { headers: { cookie: visit.doctor } })).json()
+    const preview = encounterCompletionPreviewSchema.parse(await read(path + '/completion'))
+    expect(preview.canComplete).toBe(false)
+    expect(preview.items).toContainEqual(expect.objectContaining({ code: 'medication-conclusion-recorded', status: 'incomplete' }))
+    const detail = doctorCaseDetailSchema.parse(await read(`/api/his/v1/doctor/cases/${visit.caseId}`))
+    expect(detail.medicationConclusion?.noMedication).toBeUndefined()
+    const second = await confirm(detail.medicationConclusion!.draftVersion)
+    expect((await withdraw(first.noMedication.id)).status).toBe(409)
+    expect(withdrawNoMedicationResponseSchema.parse(await (await withdraw(first.noMedication.id, headers)).json()).data).toEqual(receipt)
+    expect((await post('/actions/complete', {})).status).toBe(200)
+    expect((await withdraw(second.noMedication.id)).status).toBe(403)
+    const completed = doctorCompletedCaseDetailSchema.parse(await read(`/api/his/v1/doctor/completed-cases/${visit.caseId}`))
+    expect(completed.medicationConclusion).toMatchObject({
+      noMedication: second.noMedication,
+      noMedicationHistory: [second.noMedication, { id: first.noMedication.id, withdrawal: receipt.withdrawal }],
+    })
+    expect(completed.timeline).toContainEqual(expect.objectContaining({
+      kind: 'no-medication-withdrawn', relatedReferences: [`NoMedicationConclusion/${first.noMedication.id}`],
+    }))
+  })
+
+  it('撤回处方后改方重开，当前结论只取新方，诊中及完诊后保留原方与撤回记录', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-fever')
+    const expectedVersions = { [visit.encounterRef]: encounterVersion }
+    const command = (input: object, versions = expectedVersions) => ({
+      method: 'POST', headers: commandHeaders(visit.doctor), body: JSON.stringify({ expectedVersions: versions, input }),
+    })
+    const issue = async (expectedDraftVersion: number, quantity: number) => {
+      const response = await issuePrescriptionUsingDraft(runtime, visit.caseId, command({
+        expectedDraftVersion,
+        selections: [{
+          kind: 'prescription', source: 'manual', catalogItemId: 'medication-acetaminophen',
+          courseDays: 3, doseText: '0.5 g', frequencyCode: 'PRN', quantity, routeCode: 'PO',
+        }],
+      }))
+      expect(response.status, await response.clone().text()).toBe(200)
+      return issuePrescriptionResponseSchema.parse(await response.json()).data
+    }
+    const first = await issue(0, 6)
+    const old = first.prescription
+    const withdrawal = await runtime.app.request(`/api/his/v1/prescriptions/${old.id}/actions/withdraw`,
+      command({ expectedPrescriptionVersion: old.version }, Object.fromEntries(
+        old.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
+      )))
+    expect(withdrawal.status).toBe(200)
+    const { prescription } = await issue(first.draftVersion, 3)
+    expect(prescription.id).not.toBe(old.id)
+    const read = async (path: string) => (await runtime.app.request(`/api/his/v1/doctor/${path}/${visit.caseId}`,
+      { headers: { cookie: visit.doctor } })).json()
+    const current = doctorCaseDetailSchema.parse(await read('cases'))
+    const expected = {
+      prescription: { id: prescription.id, status: 'signed', items: [{ quantity: 3 }] },
+      prescriptionHistory: [
+        { id: prescription.id, status: 'signed' },
+        { id: old.id, status: 'withdrawn', items: [{ quantity: 6 }], withdrawal: { prescriptionId: old.id } },
+      ],
+    }
+    expect(current.medicationConclusion).toMatchObject(expected)
+    expect((await runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/actions/complete`, command({}))).status).toBe(200)
+    const completed = doctorCompletedCaseDetailSchema.parse(await read('completed-cases'))
+    expect(completed.medicationConclusion).toMatchObject(expected)
+    expect(completed.timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'prescription-withdrawn', relatedReferences: [`Prescription/${old.id}`] }),
+      expect.objectContaining({ kind: 'prescription-issued', reference: `Prescription/${prescription.id}` }),
+    ]))
   })
 
   it('preserves the hospital pharmacy billing, payment, and batch dispensing closed loop', async () => {
@@ -1074,14 +1217,14 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const outpatientCatalog = clinicalCatalogSchema.parse(
       await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctor } })).json(),
     )
-    expect(outpatientCatalog.medications).toHaveLength(22)
+    expect(outpatientCatalog.medications).toHaveLength(23)
     expect(outpatientCatalog.medications.every(item => item.packageInsert !== undefined)).toBe(true)
 
     const doctorContext = z.object({ actor: z.any() }).parse(
       await (await runtime.app.request('/api/auth/context', { headers: { cookie: doctor } })).json(),
     )
     const recommendationMedications = runtime.workflow.doctorRecommendationMedications(doctorContext.actor)
-    expect(recommendationMedications).toHaveLength(22)
+    expect(recommendationMedications).toHaveLength(23)
     expect(recommendationMedications.every(item => !('packageInsert' in item))).toBe(true)
 
     const prepareRes = await runtime.app.request('/api/his/v1/inpatient/pci-data/prepare', {

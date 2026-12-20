@@ -12,6 +12,7 @@ import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
+import { AGENT_RUNTIME_PORT } from '../src/modules/agent-runtime/index.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 
@@ -138,12 +139,26 @@ it('retains per-attempt unknown usage and cross-Epoch summaries without exposing
 })
 
 it('uses current case responsibility for details and isolates every query from other Workspaces', async () => {
-  let dispatched = 0
   const { runtime } = await setup({ syntheaProvider: new StubSyntheaProvider(), patientPersonaModel: 'synthetic-model', consultationModel: 'synthetic-model',
     chatCompletionsProvider: new OpenAIChatCompletionsClient({ apiKey: 'synthetic-only', baseUrl: 'https://synthetic.invalid',
-      fetch: async () => { dispatched++; return Response.json({ model: 'actual-synthetic',
-        choices: [{ message: { content: JSON.stringify(dispatched === 1 ? persona : { reply: '站起来的时候会晕。' }) } }],
-      }) },
+      fetch: async (_url, init) => {
+        const body = typeof init?.body === 'string'
+          ? JSON.parse(init.body) as { response_format?: { json_schema?: { name?: string } }; tools?: Array<{ function?: { name?: string } }> }
+          : {}
+        const schemaName = body.response_format?.json_schema?.name ?? body.tools?.[0]?.function?.name ?? 'unknown'
+        const content = schemaName === 'patient_persona'
+          ? persona
+          : schemaName === 'consultation_history_increment'
+            ? { changes: [] }
+          : schemaName === 'doctor_recommendations'
+            ? { judgment: '起立时头晕待核对', missing: [], questions: [], keyEvidenceIds: [], candidateIds: [], citedGuidelineIds: [] }
+          : schemaName === 'background_draft'
+            ? { summaryZh: '后台整理已核对', proposals: [] }
+            : { reply: '站起来的时候会晕。' }
+        return Response.json({ model: 'actual-synthetic',
+          choices: [{ message: { content: JSON.stringify(content) } }],
+        })
+      },
     }),
   })
   const started = await startConsultationCase(runtime)
@@ -155,6 +170,10 @@ it('uses current case responsibility for details and isolates every query from o
       input: { expectedConsultationVersion: 2, message: '什么时候晕？' } }),
   })
   expect(ask.status, await ask.text()).toBe(200)
+  await runtime.moduleHost.ports
+    .tryResolve(AGENT_RUNTIME_PORT)
+    ?.ambientTrigger
+    ?.waitForIdle({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, started.outpatientCaseId)
   const listFor = async (cookie: string) => modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests', { headers: { cookie } })).json())
   const clinical = await listFor(doctor)
   expect(clinical.items.map(item => item.feature)).toEqual(['patient_dialogue_reply'])
@@ -173,9 +192,17 @@ it('uses current case responsibility for details and isolates every query from o
     (attempt_id, workspace_id, epoch, case_id, feature, provider, requested_model, actual_model, status, started_at, record_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(foreign.id, foreign.context.workspaceId, foreign.context.epoch,
       foreign.context.caseId ?? null, foreign.feature, foreign.provider, foreign.requestedModel, foreign.actualModel, foreign.status, foreign.startedAt, JSON.stringify(foreign))
-  expect((await listFor(admin)).total).toBe(2)
+  const adminList = await listFor(admin)
+  expect(adminList.total).toBe(5)
+  expect(adminList.items.map(item => item.feature).toSorted()).toEqual([
+    'background_draft',
+    'consultation_history_increment',
+    'doctor_recommendations',
+    'patient_dialogue_reply',
+    'patient_persona',
+  ])
   const overview = modelUsageOverviewSchema.parse(await (await runtime.app.request('/api/model-usage/overview', { headers: { cookie: doctor } })).json())
-  expect(overview.totals.requests).toBe(2)
+  expect(overview.totals.requests).toBe(5)
   expect((await runtime.app.request(`/api/model-usage/requests/${foreign.id}`, { headers: { cookie: admin } })).status).toBe(404)
 })
 
@@ -201,8 +228,8 @@ it('按当前住院科室和病区授权模型明细，岗位切换和 Epoch 重
   const request = (cookie: string, path: string, input?: unknown) => runtime.app.request(path, input === undefined
     ? { headers: { cookie } }
     : { method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }) })
-  const encounter = z.object({ subject: z.object({ reference: z.string() }) }).parse(await (await request(admin, `/fhir/R5/Encounter/${started.encounterId}`)).json())
-  const patient = fhirResourceSchema.parse(await (await request(admin, `/fhir/R5/${encounter.subject.reference}`)).json())
+  const encounter = z.object({ subject: z.object({ reference: z.string() }) }).parse(await (await request(outpatient, `/fhir/R5/Encounter/${started.encounterId}`)).json())
+  const patient = fhirResourceSchema.parse(await (await request(registrar, `/fhir/R5/${encounter.subject.reference}`)).json())
   const registered = inpatientCommandResponseSchema.parse(await (await request(registrar, '/api/his/v1/inpatient/admissions', {
     expectedEpoch: 'epoch-1', patientId: patient.id, patientVersion: patient.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000,
   })).json()).data.admission

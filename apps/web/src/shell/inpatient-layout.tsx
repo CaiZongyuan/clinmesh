@@ -8,10 +8,11 @@ import { WorkspaceHeaderPatient, WorkspaceTabs, type WorkspaceTabItem } from './
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 /** 七岗位共用一行患者上下文：身份后接本岗位主业字段，右侧放最要紧的一项；窄 DTO 只传入实际可读的事实。 */
-export function InpatientPatientHeader({ name, identity, status, statusVariant = 'outline', location, fields, trailing, children }: {
+export function InpatientPatientHeader({ name, identity, status, statusTitle, statusVariant = 'outline', location, fields, trailing, children }: {
   name: string
   identity?: ReactNode
   status?: ReactNode
+  statusTitle?: string | undefined
   statusVariant?: 'default' | 'secondary' | 'destructive' | 'success' | 'warning' | 'info' | 'outline'
   location?: ReactNode
   fields?: ReactNode
@@ -20,7 +21,7 @@ export function InpatientPatientHeader({ name, identity, status, statusVariant =
 }) {
   return <><WorkspaceHeaderPatient>{name}</WorkspaceHeaderPatient><div className="clinmesh-inpatient-head">
     <div className="clinmesh-inpatient-head-main"><h2>{name}</h2>{identity ? <span className="text-sm text-muted-foreground">{identity}</span> : null}
-      {status ? <Badge variant={statusVariant}>{status}</Badge> : null}{location ? <span className="text-sm text-muted-foreground">{location}</span> : null}
+      {status ? <Badge title={statusTitle} variant={statusVariant}>{status}</Badge> : null}{location ? <span className="text-sm text-muted-foreground">{location}</span> : null}
       {fields ? <div className="clinmesh-inpatient-head-fields">{fields}</div> : null}
       {trailing ? <div className="clinmesh-inpatient-head-trailing">{trailing}</div> : null}
     </div>
@@ -56,7 +57,7 @@ export function InpatientTabs(props: { id: string; items: readonly WorkspaceTabI
 export function InpatientStageCard({ title, turn, owners, children }: { title: ReactNode; turn: ReactNode; owners?: ReactNode; children: ReactNode }) {
   const isMine = typeof turn === 'string' && (turn.startsWith('轮到你') || turn.startsWith('Your turn'))
   return <section className="clinmesh-inpatient-stage"><h2 aria-hidden="true" className="sr-only">{title}</h2>
-    <div className="clinmesh-inpatient-turn"><p data-turn-mine={isMine || undefined}>{turn}<span data-slot="inpatient-turn-extra" /></p>{owners}</div>
+    {turn || owners ? <div className="clinmesh-inpatient-turn"><p data-turn-mine={isMine || undefined}>{turn}<span data-slot="inpatient-turn-extra" /></p>{owners}</div> : null}
     <div className="clinmesh-inpatient-stage-body">{children}</div>
   </section>
 }

@@ -23,7 +23,6 @@ import type {
 import type {
   InpatientDrgSimulation,
   InpatientDrgSimulationInput,
-  InpatientMaterialReservationList,
 } from '@clinmesh/contracts/inpatient-drg-simulation'
 import type {
   inpatientRecordSchema,
@@ -116,7 +115,11 @@ export interface DrgInpatientContextPort {
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
   assertAdmitted(context: ActorContext, admissionId: string): DrgAdmissionBinding
-  admissionBinding(context: ActorContext, admissionId: string): DrgAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): DrgAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): DrgAdmissionBinding
   readAdmissionRecordStatus(context: RepositoryContext, admissionId: string): string | undefined
   virtualTime(context: ActorContext): string
@@ -227,7 +230,7 @@ export interface DrgCnPort {
   readonly rules: DrgRules | null
   readonly materialEstimateReadPort: DrgMaterialEstimateReadPort
 
-  // Core DRG pregrouping, simulation, reservations & payer review
+  // Core DRG pregrouping, simulation & payer review
   readPregroup(context: ActorContext, admissionId: string): InpatientDrgPregroupResult
   pregroup(context: ActorContext, admissionId: string): InpatientDrgPregroupResult
   readSimulation(
@@ -248,10 +251,6 @@ export interface DrgCnPort {
   ): void
   freezeForArchive(recordRevision: number, snapshot: InpatientRecordSnapshot): string | null
   paymentReference(result: DrgGroupingResult): InpatientDrgSimulation['paymentReference']
-  readReservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList
-  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
-  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
-  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
   readPayerReviewPreview(context: ActorContext, admissionId: string): InpatientDrgPayerReviewPreview
   payerReview(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientDrgPayerReviewList>
   readPayerReviews(context: ActorContext, admissionId: string): InpatientDrgPayerReviewList
@@ -348,7 +347,8 @@ export interface DrgCnPort {
 
   // Lifecycle
   refreshPending(workspaceId?: string, epoch?: string): void
+  refreshPendingReviews(workspaceId?: string, epoch?: string): void
   close(): void
 }
 
-export const DRG_CN_PORT = createPortToken<DrgCnPort>('drg-cn.port')
+export const DRG_CN_PORT = createPortToken<DrgCnPort>('drg-cn.port', { owner: 'drg-cn' })

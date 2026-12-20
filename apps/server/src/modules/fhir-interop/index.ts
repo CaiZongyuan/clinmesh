@@ -5,16 +5,21 @@ export {
 } from './ports.ts'
 export {
   createCapabilityStatement,
+  createFhirExposurePolicy,
   fhirErrorStatus,
   fhirIssueCode,
   getResourceCapability,
   getResourceOwnership,
   getResourceSearchParameters,
+  isSignedFhirComposition,
   isSupportedResourceType,
   isSupportedSearchParameter,
   operationOutcome,
+  type FhirExposurePolicy,
   type FhirResourceOwnerKind,
+  type FhirSliceExposureInput,
   type SearchCapability,
+  type SupportedFhirResourceType,
 } from './domain/capabilities.ts'
 export { FhirInteropService } from './application/fhir-interop-service.ts'
 export {

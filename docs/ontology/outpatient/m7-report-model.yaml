@@ -4,6 +4,29 @@ version: "5.0"
 domain: clinmesh-outpatient-walkin
 
 query_reports:
+  - id: RPT-EXTERNAL-DOCUMENTS
+    name: 本次挂号的待核对外院资料
+    alias: 外院资料列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-EXTERNAL-DOCUMENTS
+    description: 接诊责任校验后按病例解析患者和挂号，仅返回未归档资料的元数据。
+    primarySource: { aggregateRef: AGG-EXTERNAL-DOCUMENT, alias: doc }
+    parameters:
+      - { name: caseId, label: 接诊病例, type: String, required: true }
+      - { name: workspaceId, label: 服务端绑定工作区, type: String, required: true }
+      - { name: epoch, label: 服务端绑定纪元, type: String, required: true }
+    resultColumns:
+      - { name: documentId, label: 资料标识, sourceExpr: doc.documentId, dataType: String }
+      - { name: version, label: 确切版本, sourceExpr: doc.version, dataType: Integer }
+      - { name: source, label: 来源, sourceExpr: doc.source, dataType: String }
+    referenceSql:
+      dialect: SQLite
+      sql: >-
+        SELECT doc.document_id AS documentId, doc.version, 'patient-upload' AS source FROM patient_document doc
+        JOIN registration reg USING (workspace_id, epoch, patient_id, registration_id)
+        WHERE reg.case_id = :caseId AND doc.workspace_id = :workspaceId AND doc.epoch = :epoch AND doc.version = 1
+      parameterMappings: [caseId, workspaceId, epoch]
+      resultMappings: [documentId, version, source]
   - id: RPT-READY-SYNTHETIC-CASES
     name: 待挂号合成病例列表视图
     alias: 待挂号病例列表
@@ -205,7 +228,7 @@ query_reports:
     alias: 完诊七项门禁预览
     queryType: DETAIL_QUERY
     behaviorRef: BEH-QRY-COMPLETION-PREVIEW
-    description: 实时评估并返回主诊断已确认、病历已签署、必要报告已阅、用药结论已记录、无未处理草稿（含签后修订差异）、处置完整与随访完整七项检查结果。
+    description: 实时评估主诊断确认、病历签署、必要报告已阅、用药结论、无未处理草稿（含签后修订差异）、处置与随访完整性。启用纵向照护时，已出报告均已阅且在途申请可随完诊转交本人负责的闭环，即满足报告条件。
     primarySource:
       aggregateRef: AGG-ENCOUNTER
       alias: enc
@@ -433,3 +456,284 @@ query_reports:
         - status
     uiScreenRefs:
       - SCR-PHARMACY-WORKBENCH
+
+  - id: RPT-CARE-TEAM-ASSIGNMENTS
+    name: 门诊与住院照护团队分配查询视图
+    alias: 照护团队分配列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-CARE-TEAM-LIST
+    description: 返回指定门诊病例或住院记录在 identity 域 care_team_assignment 中的单元池、当前主诊及 72 小时交班只读记录。
+    primarySource:
+      aggregateRef: AGG-ENCOUNTER
+      alias: enc
+    joins: []
+    parameters:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 照护主体标识
+        type: String
+        required: true
+      - name: status
+        label: 分配状态筛选
+        type: String
+        required: false
+    conditions:
+      - conditionId: COND-CTA-SUBJECT-ID
+        field: enc.outpatientCaseId
+        operator: "="
+        parameterRef: subjectId
+    resultColumns:
+      - name: assignmentId
+        label: 分配记录标识
+        sourceExpr: enc.id
+        dataType: String
+      - name: responsiblePractitionerRoleId
+        label: 主诊执业岗位
+        sourceExpr: enc.responsiblePractitionerRoleId
+        dataType: String
+      - name: status
+        label: 照护状态
+        sourceExpr: enc.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: enc.outpatientCaseId
+        direction: ASC
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT cta.assignment_id AS assignmentId, cta.practitioner_role_id AS responsiblePractitionerRoleId, cta.status FROM care_team_assignment cta WHERE cta.subject_kind = :subjectKind AND cta.subject_id = :subjectId AND (:status IS NULL OR cta.status = :status) ORDER BY cta.assigned_at DESC, cta.assignment_id DESC"
+      parameterMappings:
+        - subjectKind
+        - subjectId
+        - status
+      resultMappings:
+        - assignmentId
+        - responsiblePractitionerRoleId
+        - status
+    uiScreenRefs:
+      - SCR-DOCTOR-CASE-WORKBENCH
+
+  - id: RPT-CARE-PLAN-LIST
+    name: 照护计划列表视图
+    alias: 照护计划列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-CARE-PLAN-LIST
+    description: 按工作区和当前 Epoch 逐份核验计划读取权限。来源主体类型与标识成对提供时，另行查询可采用方案。
+    primarySource:
+      aggregateRef: AGG-CARE-PLAN
+      alias: cp
+    parameters:
+      - name: patientId
+        label: 患者标识
+        type: String
+        required: true
+      - name: subjectKind
+        label: 来源主体类型
+        type: String
+        required: false
+      - name: subjectId
+        label: 来源主体标识
+        type: String
+        required: false
+    conditions:
+      - field: cp.patientId
+        operator: "="
+        parameterRef: patientId
+    resultColumns:
+      - name: planId
+        label: 计划标识
+        sourceExpr: cp.planId
+        dataType: String
+      - name: version
+        label: 当前版本
+        sourceExpr: cp.version
+        dataType: Integer
+      - name: status
+        label: 计划状态
+        sourceExpr: cp.status
+        dataType: String
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT plan_id AS planId, current_version AS version, status FROM care_plan WHERE patient_id = :patientId ORDER BY plan_id"
+      parameterMappings: [patientId]
+      resultMappings: [planId, version, status]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-CARE-PLAN-READ
+    name: 照护计划详情视图
+    alias: 照护计划详情
+    queryType: DETAIL_QUERY
+    behaviorRef: BEH-QRY-CARE-PLAN-READ
+    description: 按工作区、当前 Epoch 和计划主体权限读取当前签批版本。工作台直接展开已获授权的列表快照。
+    primarySource:
+      aggregateRef: AGG-CARE-PLAN
+      alias: cp
+    parameters:
+      - name: planId
+        label: 计划标识
+        type: String
+        required: true
+    conditions:
+      - field: cp.planId
+        operator: "="
+        parameterRef: planId
+    resultColumns:
+      - name: planId
+        label: 计划标识
+        sourceExpr: cp.planId
+        dataType: String
+      - name: version
+        label: 当前版本
+        sourceExpr: cp.version
+        dataType: Integer
+      - name: status
+        label: 计划状态
+        sourceExpr: cp.status
+        dataType: String
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT plan_id AS planId, current_version AS version, status FROM care_plan WHERE plan_id = :planId"
+      parameterMappings: [planId]
+      resultMappings: [planId, version, status]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-LIST
+    name: 随访工作项摘要列表视图
+    alias: 随访工作项列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-LIST
+    description: 按当前工作区与 Epoch 及照护团队访问裁决返回患者或岗位有权访问的随访工作项摘要。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: patientId
+        label: 患者标识
+        type: String
+        required: false
+      - name: carePlanId
+        label: 照护计划标识
+        type: String
+        required: false
+      - name: status
+        label: 工作项状态
+        type: String
+        required: false
+      - name: tier
+        label: 分档
+        type: String
+        required: false
+    conditions:
+      - field: wi.patientId
+        operator: "="
+        parameterRef: patientId
+    resultColumns:
+      - name: workItemId
+        label: 工作项标识
+        sourceExpr: wi.workItemId
+        dataType: String
+      - name: tier
+        label: 分档
+        sourceExpr: wi.tier
+        dataType: String
+      - name: status
+        label: 状态
+        sourceExpr: wi.status
+        dataType: String
+      - name: dueAt
+        label: 到期时间
+        sourceExpr: wi.dueAt
+        dataType: DateTime
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT work_item_id AS workItemId, tier, status, due_at AS dueAt FROM care_work_item WHERE patient_id = :patientId ORDER BY due_at, work_item_id"
+      parameterMappings: [patientId]
+      resultMappings: [workItemId, tier, status, dueAt]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-READ
+    name: 随访工作项详情视图
+    alias: 随访工作项详情
+    queryType: DETAIL_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-READ
+    description: 按工作项主体访问裁决读取随访卡、交付计时、联系记录与回复分档。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: workItemId
+        label: 工作项标识
+        type: String
+        required: true
+    conditions:
+      - field: wi.workItemId
+        operator: "="
+        parameterRef: workItemId
+    resultColumns:
+      - name: workItemId
+        label: 工作项标识
+        sourceExpr: wi.workItemId
+        dataType: String
+      - name: tier
+        label: 分档
+        sourceExpr: wi.tier
+        dataType: String
+      - name: status
+        label: 状态
+        sourceExpr: wi.status
+        dataType: String
+      - name: revision
+        label: 修订版本
+        sourceExpr: wi.revision
+        dataType: Integer
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT work_item_id AS workItemId, tier, status, revision FROM care_work_item WHERE work_item_id = :workItemId"
+      parameterMappings: [workItemId]
+      resultMappings: [workItemId, tier, status, revision]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-OUTREACH-LIST
+    name: 随访外发与原始问答记录视图
+    alias: 随访外发与原始问答
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    description: 按随访工作项读取人工联系交付证据、外发状态、通话摘要与患者原始问答快照，绝不返回明文入口令牌或 Cookie。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: workItemId
+        label: 工作项标识
+        type: String
+        required: true
+    conditions:
+      - field: wi.workItemId
+        operator: "="
+        parameterRef: workItemId
+    resultColumns:
+      - name: attemptId
+        label: 外发记录标识
+        sourceExpr: oa.attemptId
+        dataType: String
+      - name: status
+        label: 外发状态
+        sourceExpr: oa.status
+        dataType: String
+      - name: channel
+        label: 触达渠道
+        sourceExpr: oa.channel
+        dataType: String
+      - name: deliveredAt
+        label: 实际交付时间
+        sourceExpr: oa.deliveredAt
+        dataType: DateTime
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT attempt_id AS attemptId, status, channel, delivered_at AS deliveredAt FROM care_outreach_attempt WHERE work_item_id = :workItemId ORDER BY created_at ASC, rowid ASC"
+      parameterMappings: [workItemId]
+      resultMappings: [attemptId, status, channel, deliveredAt]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]

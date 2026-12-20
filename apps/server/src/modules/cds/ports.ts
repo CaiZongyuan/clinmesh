@@ -1,7 +1,23 @@
+import type { ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
+import type {
+  DismissClinicalChangesetInput,
+  DismissClinicalChangesetResponse,
+  ProposeClinicalChangesetInput,
+  ProposeClinicalChangesetResponse,
+  ReadClinicalChangesetQuery,
+  ReadClinicalChangesetResponse,
+} from '@clinmesh/contracts/clinical-proposal'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
 } from '@clinmesh/contracts/clinical-fact-ledger'
+import type {
+  ChestPainAssessment,
+  ClinicalPromptBundle,
+  ClinicalPromptCard,
+  clinicalPromptDismissReplayBodySchema,
+} from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   ClinicalOverrideInput,
   ClinicalQualityCheck,
@@ -32,6 +48,7 @@ import type {
   GuidelineTopicId,
   PackSourceSummary,
 } from '@clinmesh/contracts/guideline-topics'
+import type { ExaminationServiceSnapshot } from '@clinmesh/contracts/his'
 import type { CoronaryVesselFinding } from '@clinmesh/contracts/inpatient-angiography'
 import type { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import type { pciMeasurementSchema } from '@clinmesh/contracts/inpatient-pci-selection'
@@ -48,6 +65,7 @@ import {
   type CommandResponse,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { ClinicalEvidenceInpatientHost } from '../clinical-evidence/ports.ts'
 import type { GuidelinePatientPopulation } from './domain/guideline-corpus-policy.ts'
 import type {
   GuidelineTopicDefinition,
@@ -85,6 +103,109 @@ export class CdsDomainError extends Error {
     super(message)
     this.name = 'CdsDomainError'
   }
+}
+
+export class ClinicalPromptCardError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 400 | 403 | 404 | 409 = 409,
+  ) {
+    super(message)
+    this.name = 'ClinicalPromptCardError'
+  }
+}
+
+interface AdviceCommand<T> {
+  context: ActorContext
+  body: T
+  idempotencyKey: string
+}
+
+export interface AdviceProposalPort {
+  readChangeset(context: ActorContext, query: ReadClinicalChangesetQuery): ReadClinicalChangesetResponse
+  dismiss(command: AdviceCommand<DismissClinicalChangesetInput>): DismissClinicalChangesetResponse
+  propose(command: AdviceCommand<ProposeClinicalChangesetInput>): ProposeClinicalChangesetResponse
+}
+
+export interface AdviceHost {
+  proposal: AdviceProposalPort
+  diagnoses(context: ActorContext): ClinicalCatalog['diagnoses']
+  readContext(context: ActorContext, caseId: string): Pick<DoctorCaseDetail,
+    'patient' | 'triage' | 'laboratoryRequests' | 'examinationRequests' | 'imagingRequests' | 'pathologyRequests'
+  > & { signed: ClinicalDocumentContent | undefined; chiefComplaint: string }
+}
+
+export interface ClinicalPromptCardReadPort {
+  adviceFacts?(context: ActorContext, caseId: string): VisitFacts | undefined
+  findOutpatientCaseByEncounter(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    encounterId: string,
+  ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
+  findOutpatientCaseById(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly encounter_id: string; readonly patient_id: string } | undefined
+  findInpatientAdmissionBasic(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): { readonly admission_id: string; readonly patient_id: string } | undefined
+  listActiveMedicationCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly name_zh: string
+  }>
+  listActiveHospitalServiceCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly name_zh: string
+    readonly service_id: string
+    readonly version: number
+  }>
+  listActiveOutpatientOrderCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly kind: string
+    readonly name_zh: string
+    readonly price_fen: number
+    readonly version: number
+  }>
+  findActiveHospitalServiceCatalogItem(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    serviceId: string,
+  ): {
+    readonly code: string
+    readonly config_json: string
+    readonly name_zh: string
+    readonly service_id: string
+  } | undefined
+  findActiveOutpatientCatalogItem(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    itemId: string,
+  ): {
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly kind: string
+    readonly name_zh: string
+  } | undefined
+  findMedicationRequestCompletedAt(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    orderId: string,
+  ): string | null | undefined
+}
+
+export interface ClinicalPromptCardInpatientHost extends ClinicalEvidenceInpatientHost {
+  readonly cdsInpatientPort?: CdsInpatientDataPort | undefined
 }
 
 export type { QualityMedication }
@@ -151,6 +272,7 @@ export interface CdsOutpatientCaseBinding {
 export interface CdsOutpatientDataPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   caseByEncounter(context: ActorContext, encounterId: string): CdsOutpatientCaseBinding
@@ -248,7 +370,11 @@ export interface CdsInpatientDataPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
-  admissionBinding(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): CdsInpatientAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
   readAdmissionDetail(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
   readAdmissionTiming(
@@ -315,7 +441,7 @@ export interface CdsClinicalDataPort {
   ): ReadonlyArray<{
     readonly contentJson: string
     readonly diagnosticReportId: string
-    readonly examCode: 'ecg-12-lead' | 'tte'
+    readonly examCode: ExaminationServiceSnapshot['examCode']
   }>
   listCaseActiveLaboratoryReports(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -396,9 +522,15 @@ export interface GuidelineTopicSourceReadResult {
 
 export interface CdsDiseasePackRegistryPort {
   listEffective(): readonly EffectiveDiseasePack[]
+  getOrComputeDerived?<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T
 }
 
 export interface CdsActiveRuntimeSummary {
+  readonly registry: CdsDiseasePackRegistryPort
   readonly activePacks: readonly EffectiveDiseasePack[]
   readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
   readonly allowedPackOrderSetIds: readonly string[]
@@ -411,11 +543,15 @@ export interface CdsActiveRuntimeSummary {
 
 export interface CdsDiseasePackRuntimePort {
   readonly registry: CdsDiseasePackRegistryPort
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
+  registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): CdsDiseasePackRegistryPort
+  registryForContext?(context: ActorContext): CdsDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    currentBindings?: boolean,
   ): CdsActiveRuntimeSummary
   resolvePatientEncounterMap(
     context: ActorContext,
@@ -424,6 +560,7 @@ export interface CdsDiseasePackRuntimePort {
 }
 
 export interface CdsFactLedgerPort {
+  canMemoizePreviewReads?(): boolean
   buildInternalLedger(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
@@ -651,6 +788,31 @@ export interface CdsPort {
     pendingIndications?: ClinicalQualityPendingIndication[]
     receipt?: ClinicalQualityReceipt
   }
+  attachAdviceHost?(host: AdviceHost): void
+  readAdviceHistory(context: ActorContext, caseId: string): {
+    adviceHistory: NonNullable<ClinicalPromptBundle['adviceHistory']>
+    adviceRuns: NonNullable<ClinicalPromptBundle['adviceRun']>[]
+  }
+  readOutpatientClinicalPrompts(
+    context: ActorContext,
+    caseId: string,
+    query: Record<string, string>,
+  ): Promise<ClinicalPromptBundle>
+  dismissOutpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { cardId: string; caseId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard>
+  readInpatientClinicalPrompts(
+    context: ActorContext,
+    admissionId: string,
+    query: Record<string, string>,
+  ): Promise<ClinicalPromptBundle>
+  dismissInpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { admissionId: string; cardId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard>
 }
 
 export const CDS_PORT = createPortToken<CdsPort>('cds.service', {
@@ -662,3 +824,128 @@ export const CDS_GUIDELINE_TOPIC_PORT = createPortToken<CdsGuidelineTopicPort>('
   owner: 'cds',
   description: 'Deterministic offline clinical guideline topic registry and fixed-reference evidence reader',
 })
+
+export interface CdsDiagnosticsPeerPort {
+  listLaboratoryReportRevisions(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>): Array<{
+    readonly diagnosticReportId: string
+    readonly revisionOfDiagnosticReportId: string
+  }>
+  readExaminationReportIssuedAt(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    diagnosticReportId: string,
+  ): string | undefined
+  listCaseEcgExaminationReports(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    options?: { readonly excludeSuperseded?: boolean },
+  ): Array<{
+    readonly authoredAt: string | null
+    readonly contentJson: string
+    readonly diagnosticReportId: string
+    readonly issuedAt: string | null
+  }>
+  listCaseExaminationReports(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): Array<{
+    readonly contentJson: string
+    readonly diagnosticReportId: string
+    readonly examCode: ExaminationServiceSnapshot['examCode']
+  }>
+  listCaseActiveLaboratoryReports(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): Array<{
+    readonly diagnosticReportId: string
+    readonly reportTime: string | null
+  }>
+}
+
+export interface CdsPharmacyPeerPort {
+  readOutpatientPrescriptionDraftItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): Array<{ readonly catalogItemId: string; readonly doseText?: string | undefined; readonly frequencyCode?: string | undefined }>
+  readLocalPrescriptionMetaByMedicationRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): Map<string, { readonly courseDurationMs: number; readonly prescriptionStatus: string }>
+  listWithdrawnPrescriptionMedicationRequestIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): Set<string>
+  listCompletedInpatientMedicationExecutions(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): Array<{ readonly administrationId: string | null; readonly scheduledFor: string }>
+  listActiveExecutedInpatientMedicationOrders(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): Array<{ readonly catalogItemId: string; readonly display: string; readonly orderId: string; readonly version: number }>
+  listInpatientMedicationOrdersWithExecutionsByAdmissionIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionIds: readonly string[],
+  ): Array<{
+    readonly admissionId: string
+    readonly catalogItemId: string
+    readonly completedExecutions: Array<{ readonly administrationId: string | null; readonly scheduledFor: string }>
+    readonly display: string
+    readonly orderId: string
+    readonly signedAt: string
+    readonly state: string
+    readonly stoppedAt: string | null
+    readonly version: number
+  }>
+  listLongTermInpatientMedicationsBeforeCutoff(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+    cutoff: string,
+    includeStoppedAfterCutoff: boolean,
+  ): Array<{ readonly catalogItemId: string; readonly orderId: string; readonly stoppedAt: string | null }>
+}
+
+export interface CdsOutpatientPeerPort extends CdsOutpatientDataPort {
+  readOutpatientTriageChiefComplaint(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly chiefComplaint: string; readonly observationId: string | null; readonly observationVersion: string | null } | undefined
+  findOutpatientCaseByEncounter(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    encounterId: string,
+  ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
+  findOutpatientCaseById(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly encounter_id: string; readonly patient_id: string } | undefined
+}
+
+export interface CdsInpatientPeerPort extends CdsInpatientDataPort {
+  listAdmissionIdsForPatient(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): readonly string[]
+  findInpatientAdmissionBasic(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): { readonly admission_id: string; readonly patient_id: string } | undefined
+  readonly promptCardsHost?: ClinicalPromptCardInpatientHost | undefined
+}
+
+export const CDS_DIAGNOSTICS_PEER_PORT = createPortToken<CdsDiagnosticsPeerPort>(
+  'cds.diagnostics-peer',
+  { owner: 'cds', description: 'Consumer-defined diagnostics clinical data port implemented by diagnostics' },
+)
+
+export const CDS_PHARMACY_PEER_PORT = createPortToken<CdsPharmacyPeerPort>(
+  'cds.pharmacy-peer',
+  { owner: 'cds', description: 'Consumer-defined pharmacy clinical data port implemented by pharmacy' },
+)
+
+export const CDS_OUTPATIENT_PEER_PORT = createPortToken<CdsOutpatientPeerPort>(
+  'cds.outpatient-peer',
+  { owner: 'cds', description: 'Consumer-defined outpatient clinical data port implemented by outpatient' },
+)
+
+export const CDS_INPATIENT_PEER_PORT = createPortToken<CdsInpatientPeerPort>(
+  'cds.inpatient-peer',
+  { owner: 'cds', description: 'Consumer-defined inpatient clinical data port implemented by inpatient' },
+)

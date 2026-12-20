@@ -1,7 +1,14 @@
 interface ImportMeta {
+  readonly env: {
+    readonly DEV: boolean
+    readonly PROD: boolean
+  }
   readonly hot?: {
     dispose(callback: () => void): void
   }
+  readonly glob: <T = Record<string, unknown>>(
+    pattern: string | readonly string[],
+  ) => Record<string, () => Promise<T>>
 }
 
 declare module '*.webp' {

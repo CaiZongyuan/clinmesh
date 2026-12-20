@@ -19,7 +19,7 @@ export async function runMultiChargeAllocationRefund(page: Page, doctor: Page, s
   await doctor.reload()
   await expect(doctor.getByRole('heading', { name: '门诊诊疗', exact: true })).toBeVisible()
   await openWorkspaceTab(doctor, '检验检查')
-  await doctor.getByRole('tab', { name: /^放射检查 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
   const cancelled = doctor.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith(`/${request.id}/actions/cancel`))
   await doctor.getByRole('region', { name: /^未完成 / }).getByRole('button', { name: `取消申请：${request.service.name}`, exact: true }).click()
   await doctor.getByRole('dialog', { name: '取消申请核对', exact: true }).getByRole('button', { name: '确认取消申请', exact: true }).click()

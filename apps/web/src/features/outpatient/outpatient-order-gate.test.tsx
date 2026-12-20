@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render as renderComponent, screen, within } from '@testing-library/react'
+import { cleanup, render as renderComponent, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
+import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalDocumentContent, DoctorCaseDetail, ImagingRequest } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
@@ -10,6 +11,7 @@ import { ClinicalDocumentPage, type ClinicalDocumentPageActions } from './clinic
 import { ExaminationPage } from './examination-page.tsx'
 import { ImagingRequestList, type ImagingViewState } from './imaging-page.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import {
   OutpatientOrderGateGuidance,
   assertOutpatientAgentOrderPrerequisites,
@@ -17,12 +19,21 @@ import {
 } from './outpatient-order-gate.tsx'
 
 const clients: QueryClient[] = []
-function render(element: ReactElement) {
+function render(
+  element: ReactElement,
+  options?: { initialChangeset?: ClinicalChangesetView | null; recorder?: { current: OutpatientChangesetTestRecorder | null } },
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   return renderComponent(
     <QueryClientProvider client={client}>
-      <DoctorDraftMarksProvider>{element}</DoctorDraftMarksProvider>
+      <OutpatientTestChangesetProvider
+        initialChangeset={options?.initialChangeset ?? null}
+        recorder={options?.recorder}
+        subjectId="case-gate-1"
+      >
+        <DoctorDraftMarksProvider>{element}</DoctorDraftMarksProvider>
+      </OutpatientTestChangesetProvider>
     </QueryClientProvider>,
   )
 }
@@ -181,10 +192,17 @@ describe('outpatient order prerequisite gate (#515)', () => {
     expect(resolveOutpatientOrderPrerequisiteGate(legacyDetail).blocked).toBe(false)
   })
 
-  it('renders jump actions and disables ExaminationPage issue button while keeping draft save/delete available', async () => {
+  it('renders jump actions on ExaminationPage while keeping single-track changeset drafting available', async () => {
     const user = userEvent.setup()
     const navigated: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [] })))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.endsWith('/examination-services')) {
+        return Response.json({ items: [{ available: true, service: baseConsultationDetail.examinationRequests!.draft!.service }] })
+      }
+      return Response.json({ items: [] })
+    }))
 
     const gate = resolveOutpatientOrderPrerequisiteGate(baseConsultationDetail, section => navigated.push(section))
     render(
@@ -198,15 +216,19 @@ describe('outpatient order prerequisite gate (#515)', () => {
         orderGate={gate}
         readOnly={false}
       />,
+      { recorder },
     )
 
-    expect((screen.getByRole('button', { name: '开立功能检查' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: '删除草稿' }) as HTMLButtonElement).disabled).toBe(false)
     expect(screen.getByText('开单前须先签署首版病历并确认主诊断')).toBeTruthy()
-
     await user.click(screen.getByRole('button', { name: '去签署首版病历' }))
     await user.click(screen.getByRole('button', { name: '去确认诊断' }))
     expect(navigated).toEqual(['record', 'diagnosis'])
+
+    // 病历与主诊断未签前仍可向待签批变更起草功能检查（后续可在底部签批栏一并签署）
+    await user.type(screen.getByLabelText('检查指征'), '胸闷待查')
+    await user.click(screen.getByRole('button', { name: '添加功能检查' }))
+    expect(recorder.current?.edits).toHaveLength(1)
+    expect(screen.getByText('胸闷待查')).toBeTruthy()
 
     cleanup()
     render(
@@ -223,26 +245,58 @@ describe('outpatient order prerequisite gate (#515)', () => {
     expect(screen.getByRole('button', { name: '去确认诊断' })).toBeTruthy()
   })
 
-  it('auto-opens post-sign clinical document revision draft and supports saving or discarding it', async () => {
+  it('auto-opens post-sign clinical document single-track revision draft and supports editing or discarding it', async () => {
     const user = userEvent.setup()
-    const savedDocuments: ClinicalDocumentContent[] = []
     const changedDocuments: ClinicalDocumentContent[] = []
-    const revisionDraft = {
-      ...documentContent,
-      auxiliaryExamination: '胸部 CT 平扫（2026-10-16 10:00，第 1 版）：右肺中叶少许斑片影。',
-      updatedAt: '2026-10-16T10:05:00+08:00',
-      version: 2,
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const initialChangeset: ClinicalChangesetView = {
+      changesetId: 'cs-case-gate-1',
+      patientId: 'patient-gate-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-gate-1',
+      rev: 2,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'doc-test',
+      closedReason: null,
+      createdAt: '2026-12-09T10:00:00+08:00',
+      updatedAt: '2026-12-09T10:00:00+08:00',
+      closedAt: null,
+      groups: [{
+        groupId: 'grp-note-rev',
+        groupKind: 'clinical-note',
+        investigationKind: null,
+        orderAction: null,
+        stepNo: 1,
+        createdSeq: 1,
+        status: 'draft',
+        payload: {
+          auxiliaryExamination: '胸部 CT 平扫（2026-10-16 10:00，第 1 版）：右肺中叶少许斑片影。',
+        },
+        lockedFieldPaths: ['clinicalNote.auxiliaryExamination'],
+        agentDrafts: [],
+        executionBinding: 'internal-command',
+        executionIdempotencyKey: null,
+        attemptActorId: null,
+        attemptPractitionerRoleId: null,
+        leaseVersion: 0,
+        reconciliationState: null,
+        supersededByGroupId: null,
+        directiveReceipt: null,
+        error: null,
+        downstreamStatus: null,
+        downstreamSource: null,
+        downstreamReason: null,
+        returnResolution: null,
+        createdAt: '2026-12-09T10:00:00+08:00',
+        updatedAt: '2026-12-09T10:00:00+08:00',
+      }],
     }
     const actions: ClinicalDocumentPageActions = {
       prepareSign: { data: undefined, error: null, onReset: vi.fn(), onSubmit: vi.fn(), pending: false },
       revise: { error: null, onSubmit: vi.fn(), pending: false, success: false },
-      save: {
-        error: null,
-        hasUnsavedChanges: false,
-        onSubmit: doc => savedDocuments.push(doc),
-        pending: false,
-        success: false,
-      },
       sign: { error: null, onSubmit: vi.fn(), pending: false, success: false },
     }
 
@@ -253,28 +307,24 @@ describe('outpatient order prerequisite gate (#515)', () => {
         defaultRevisionOpen={false}
         detail={{
           ...baseConsultationDetail,
-          clinicalDocument: { draft: revisionDraft, signed: [signedDocument] },
+          clinicalDocument: { signed: [signedDocument] },
         }}
         elementId="clinical-doc-gate"
         locale="zh-CN"
         messages={getWorkspaceMessages('zh-CN')}
         onDocumentChange={doc => changedDocuments.push(doc)}
-        workingDocument={revisionDraft}
+        workingDocument={documentContent}
       />,
+      { initialChangeset, recorder },
     )
 
-    expect(screen.getByText('存在待签署的病历修订草稿')).toBeTruthy()
-    const form = screen.getByRole('form', { name: '修订病历版本' })
-    expect((within(form).getByLabelText('辅助检查') as HTMLTextAreaElement).value)
-      .toContain('胸部 CT 平扫')
+    // 存在待签批病历修订组时自动展开单轨修订编辑器
+    const auxField = screen.getByLabelText('辅助检查') as HTMLTextAreaElement
+    expect(auxField.value).toContain('胸部 CT 平扫')
 
-    await user.click(within(form).getByRole('button', { name: '保存修订草稿' }))
-    expect(savedDocuments).toHaveLength(1)
-    expect(savedDocuments[0]?.auxiliaryExamination).toContain('胸部 CT 平扫')
-
-    await user.click(within(form).getByRole('button', { name: '放弃修订草稿' }))
+    await user.click(screen.getByRole('button', { name: '放弃修订草稿' }))
+    expect(recorder.current?.edits.at(-1)).toEqual([{ groupKind: 'clinical-note', action: 'discard-group' }])
     expect(changedDocuments.at(-1)).toEqual(signedDocument.content)
-    expect(savedDocuments.at(-1)).toEqual(signedDocument.content)
   })
 
   it('offers post-sign report summary insertion into revision draft with 1-click navigation to record', async () => {

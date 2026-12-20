@@ -1,5 +1,5 @@
 {
-  "contentHash": "f57a624291b46caa7cb5d83f7686cb0040a417f8f592119889ea751f4c2a74e1",
+  "contentHash": "e798970204ec4b1f0199b079a01507c079777f484889d326bd36d7a80e01e217",
   "mappingSetId": "clinmesh-synthea-nhsa-diagnosis",
   "mappings": [
     {
@@ -64,6 +64,26 @@
     },
     {
       "direction": "source-to-target",
+      "evidence": ["ClinMesh #796；SNOMED CT 190237002；nhc-icd10-clinical@2022.r4 E04.100"],
+      "mappingId": "snomed-nontoxic-uninodular-goitre-to-nhsa-e04-100",
+      "relationship": "equivalent",
+      "source": {
+        "code": "190237002",
+        "display": "Non-toxic uninodular goitre",
+        "system": "http://snomed.info/sct",
+        "version": "http://snomed.info/sct/900000000000207008/version/20250201"
+      },
+      "status": "active",
+      "target": {
+        "catalogItemId": "diagnosis-nontoxic-single-thyroid-nodule",
+        "code": "E04.100",
+        "display": "非毒性单个甲状腺结节",
+        "system": "urn:clinmesh:reference:nhsa-diagnosis",
+        "version": "nhsa-diagnosis-2026-08-07"
+      }
+    },
+    {
+      "direction": "source-to-target",
       "evidence": ["ClinMesh #49 synthetic hypertension case review"],
       "mappingId": "snomed-essential-hypertension-to-nhsa-i10",
       "relationship": "equivalent",
@@ -88,5 +108,5 @@
   "sourceVersion": "http://snomed.info/sct/900000000000207008/version/20250201",
   "targetSystem": "urn:clinmesh:reference:nhsa-diagnosis",
   "targetVersion": "nhsa-diagnosis-2026-08-07",
-  "version": "2026-08-28"
+  "version": "2026-12-09"
 }

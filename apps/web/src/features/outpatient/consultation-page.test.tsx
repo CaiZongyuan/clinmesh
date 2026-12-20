@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { documentQualityFetch } from '../../shell/role-workspaces.fixture.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { ConsultationPage } from './consultation-page.tsx'
+import { ConsultationPageHarness as ConsultationPage } from './consultation-page.fixture.tsx'
 
 const clients: QueryClient[] = []
 
@@ -15,15 +16,18 @@ function renderConsultation(ui: React.ReactElement) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
     if (url.includes('/api/voice/config')) {
       return Response.json({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhida-v1',
+        defaultVoice: null,
         sampleRate: 16_000,
         voices: [],
       })
@@ -54,14 +58,14 @@ it.each(['executing', 'blocked', 'failed', 'unknown'] as const)('shows a persist
     expect(screen.getByRole('button', { name: '等待当前回答' })).toBeDefined()
     expect(screen.getByText('患者回答仍在生成，等待将复用本次回答。')).toBeDefined()
   } else if (status === 'blocked') {
-    expect(screen.getByRole('button', { name: '等待模型控制恢复' })).toHaveProperty('disabled', true)
-    expect(screen.getByText('医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。')).toBeDefined()
+    expect(screen.getByRole('button', { name: '等待恢复' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('问题已保存，等待恢复回答。')).toBeDefined()
   } else {
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByRole('button', { name: '重试患者回答' })).toBeDefined()
     expect(screen.getByText(status === 'unknown'
-      ? '上次回答结果未知，未自动补答。明确重试将使用当前 ClinMesh 模型设置。'
-      : '患者回答失败。重试将使用当前 ClinMesh 模型设置。')).toBeDefined()
+      ? '上次回复未完成，请重试。'
+      : '患者暂未回复，请重试。')).toBeDefined()
   }
 })
 
@@ -152,4 +156,17 @@ it('手动文字提问与语音听写发送后均立即滚动对话区至最底�
   expect(onAsk).toHaveBeenLastCalledWith('最近睡眠怎么样？')
   expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' })
   expect(viewport.scrollTop).toBe(1200)
+})
+
+it('不再渲染已被悬浮窗顶栏双态切换替代的旧三选一应答方工具条', () => {
+  const submit = vi.fn().mockResolvedValue(undefined)
+  renderConsultation(<ConsultationPage action={{ error: null, pending: false, onAsk: vi.fn(), onRetry: vi.fn(), participate: submit }}
+    consultation={{ mode: 'simulated-agent', version: 4, turns: [{
+      actorId: 'doctor', practitionerId: 'practitioner', id: 'doctor-turn',
+      kind: 'text', speaker: 'doctor', source: 'doctor-typed', messageText: '什么时候晕？', sequence: 3,
+      personaRevision: null, reportReference: null, recordedAt: '2026-10-20T00:00:00.000Z',
+    }] }} locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} patientName="合成患者" readOnly={false} />)
+  expect(screen.queryByRole('button', { name: '独立设备' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '确认记录回答' })).toBeNull()
+  expect(screen.queryByLabelText('当前应答方')).toBeNull()
 })

@@ -2,7 +2,7 @@ import { InpatientInvestigationSend } from './inpatient-investigation-send.tsx'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { InpatientItemRow } from '../../shell/inpatient-layout.tsx'
 import { goldenCaseUnprepopulatedErrorMessage, laboratoryGenerationErrorMessage } from './laboratory-generation-error.ts'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { PlusIcon } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -14,14 +14,15 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { apiGet, getImagingStudy, getImagingStudyBlock } from '../../shell/api-client.ts'
+import { ImagingViewerSlot, useIsPluginEnabled, type ImagingViewerSource } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { InpatientPrimaryAction } from '../../shell/inpatient-workspace-actions.tsx'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
-import { InpatientInvestigationComposer } from './inpatient-investigation-composer.tsx'
-import { investigationDraftKey, type InvestigationAttempt } from './inpatient-investigation-drafts.ts'
+import { InpatientChangesetBoundary, InpatientDownstreamReturns } from '../clinical-proposal/index.ts'
+import { InpatientInvestigationComposer, InpatientInvestigationDrafts } from './inpatient-investigation-composer.tsx'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { formatLabReferenceRange, formatLabResultDisplay } from './inpatient-report-format.ts'
 import { InpatientReportBody } from './inpatient-report-body.tsx'
@@ -33,9 +34,13 @@ type Props={admission:InpatientAdmission;session:SessionContext;locale:Workspace
 type InvestigationRequest = z.infer<typeof inpatientInvestigationsSchema>['laboratoryRequests'][number] | ImagingRequest | ExaminationRequest
 type Report = NonNullable<InvestigationRequest['report']>
 const reportKey = (admissionId: string, report: Report) => `${admissionId}:${report.diagnosticReportId}:${report.diagnosticReportVersion}`
-const ImagingViewer=lazy(()=>import('./imaging/imaging-viewer.tsx').then(module=>({default:module.ImagingViewer})))
 
-export function InpatientInvestigations({admission,session,locale,write,onOpenStage,active=true}:Props) {
+export function InpatientInvestigations(props: Props) {
+  return <InpatientChangesetBoundary admission={props.admission} session={props.session}><InpatientInvestigationsContent {...props} /></InpatientChangesetBoundary>
+}
+
+function InpatientInvestigationsContent({admission,session,locale,write,onOpenStage,active=true}:Props) {
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const zh=locale==='zh-CN',t=(cn:string,en:string)=>zh?cn:en,doctor=session.actor.roleCode==='inpatient-doctor',nurse=session.actor.roleCode==='ward-nurse',messages=getWorkspaceMessages(locale)
   const key=['inpatient',session.user.id,session.actor]
   const scope=['inpatient',session.actor.workspaceId,session.actor.epoch,session.actor.practitionerRoleId]
@@ -44,8 +49,6 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
   const surgery=useQuery({queryKey:[...scope,admission.id,'surgeries'],enabled:doctor||nurse,queryFn:({signal})=>apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`,inpatientSurgerySchema,signal)})
   const [issuing,setIssuing]=useState(false),[shownReports,setShownReports]=useState<ReadonlySet<string>>(()=>new Set())
   const blocked=write.blocked||admission.status!=='admitted'
-  const issue=(attempt:InvestigationAttempt,isCurrent:()=>boolean)=>write.mutation.mutateAsync({operation:'inpatient.investigation.issue',...attempt,isCurrent})
-  const recover=(attempt:InvestigationAttempt,isCurrent:()=>boolean)=>write.mutation.mutateAsync({operation:'inpatient.investigation.issue',...attempt,isCurrent,recoverOriginal:true})
   const markShown=useCallback((reportId:string,shown:boolean)=>setShownReports(current=>{
     if(current.has(reportId)===shown)return current
     const next=new Set(current); if(shown)next.add(reportId); else next.delete(reportId); return next
@@ -54,16 +57,17 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
   const status=(value:string,sent:boolean)=>({issued:sent?t('已送检，待受理','Sent, awaiting acceptance'):t('待送检','Awaiting dispatch'),accepted:t('已受理','Accepted'),'in-progress':t('执行中','In progress'),'generation-failed':t('结果生成失败','Result failed'),reported:t('待阅','Awaiting review'),acknowledged:t('报告已阅','Acknowledged'),cancelled:t('已取消','Cancelled')}[value]??value)
   const rows=[...(facts.data?.laboratoryRequests??[]).map(request=>({kind:'laboratory' as const,request})),...(facts.data?.examinationRequests??[]).map(request=>({kind:'examination' as const,request})),...(facts.data?.imagingRequests??[]).map(request=>({kind:'imaging' as const,request}))]
   const nameOf=(request:typeof rows[number]['request'])=>'service' in request?request.service.name:request.laboratoryService?.nameZh??request.referenceConcept?.display??request.catalogItemId
-  const unread=rows.filter(row=>row.request.status==='reported'&&row.request.report!==undefined)
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const renderInvestigation = ({kind,request}: typeof rows[number], sendChoice?: ReactNode, sendMetadata?: ReactNode) => {
       const sent=facts.data?.sent.some(item=>item.requestId===request.id)===true
       const isAngio = kind === 'imaging' && 'service' in request && (request.service.name.includes('造影') || request.service.code.toLowerCase().includes('angio'))
       const renderRow = (imageActions?: ReactNode, imageContent?: ReactNode) => <InpatientItemRow key={request.id} title={nameOf(request)} complete={request.status === 'acknowledged'}
         badge={<span className="text-xs text-muted-foreground">{kind==='examination'?t('功能检查','Functional examination'):kind==='imaging'?t('检查','Imaging'):t('检验','Laboratory')}</span>}
-        metadata={<>{sendMetadata}{request.surgeryExecutionId ? <span>{t('术后复查 · ', 'Postoperative recheck · ')}{surgery.data?.executions.find(item => item.id === request.surgeryExecutionId)?.actualProcedure.coding.display ?? t('已关联手术', 'Linked procedure')}</span> : null}{request.report ? <>{!doctor || request.status === 'acknowledged' ? <ReportSummary report={request.report} locale={locale} compact={doctor} /> : null}{'studyId' in request.report && request.status === 'reported' && !shownReports.has(reportKey(admission.id, request.report)) ? <span>{t('先查看影像，再已阅', 'View images before acknowledging')}</span> : null}<span>{t('签发 ', 'Issued ')}{formatClinicalDateTime(request.report.issuedAt, locale)}</span></> : null}</>}
+        metadata={<>{sendMetadata}{request.surgeryExecutionId ? <span>{t('术后复查 · ', 'Postoperative recheck · ')}{surgery.data?.executions.find(item => item.id === request.surgeryExecutionId)?.actualProcedure.coding.display ?? t('已关联手术', 'Linked procedure')}</span> : null}{request.report ? <>{!doctor || request.status === 'acknowledged' ? <ReportSummary report={request.report} locale={locale} compact={doctor} /> : null}{imagingViewerEnabled && 'studyId' in request.report && request.status === 'reported' && !shownReports.has(reportKey(admission.id, request.report)) ? <span>{t('先查看影像，再已阅', 'View images before acknowledging')}</span> : null}<span>{t('签发 ', 'Issued ')}{formatClinicalDateTime(request.report.issuedAt, locale)}</span></> : null}</>}
         actions={<><Badge variant={request.status==='reported'||request.status==='generation-failed'?'warning':'outline'}>{status(request.status,sent)}</Badge>
           {sendChoice}
           {imageActions}
+          {doctor && canWrite && request.status === 'reported' && request.report ? <Button size="sm" data-agent-confirm disabled={write.blocked || imagingViewerEnabled && 'studyId' in request.report && !shownReports.has(reportKey(admission.id, request.report))} onClick={() => write.mutation.mutate({ operation: 'inpatient.investigation.acknowledge', input: { admissionId: admission.id, requestId: request.id, expectedRequestVersion: request.version, serviceRequestVersion: request.serviceRequestVersion, taskVersion: request.taskVersion, diagnosticReportId: request.report!.diagnosticReportId, diagnosticReportVersion: request.report!.diagnosticReportVersion } })}>{t('已阅', 'Acknowledge')}</Button> : null}
           {doctor && request.report && (request.status === 'acknowledged' || request.previousReports.length > 0) ? <InpatientReportDetails key={`${JSON.stringify(key)}:${reportKey(admission.id, request.report)}`} request={request} name={nameOf(request)} locale={locale} /> : null}
         </>}>
         {isAngio && request.report && 'findings' in request.report && (!doctor || request.status === 'reported') ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/30 bg-info/5 px-3 py-1.5 text-xs">
@@ -78,27 +82,27 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
         </div></details>:null}
         {imageContent}
       </InpatientItemRow>
-      return kind === 'imaging' && 'service' in request && request.report
+      return imagingViewerEnabled && kind === 'imaging' && 'service' in request && request.report
         ? <InpatientImage key={`${reportKey(admission.id, request.report)}:${request.status}`} admissionId={admission.id} request={request} locale={locale} scope={key} onShown={markShown}>{renderRow}</InpatientImage>
         : renderRow()
   }
   return <section aria-label={t('住院检查检验','Inpatient investigations')} className="flex flex-col gap-3">
+    {doctor ? <InpatientDownstreamReturns locale={locale} kind="investigations" readOnly={!canWrite || admission.status !== 'admitted'} /> : null}
     {error?<Alert variant="destructive"><AlertDescription>{t('检查检验读取失败：', 'Investigations failed to load: ')}{getWorkspaceErrorMessage(error,messages)}<Button variant="outline" size="sm" onClick={() => { void facts.refetch(); void catalog.refetch() }}>{t('重试检查检验', 'Retry investigations')}</Button></AlertDescription></Alert>:null}
     {facts.isPending?<Skeleton className="h-24 w-full" />:null}
-    {doctor && facts.data ? <InpatientInvestigationActionBatch admission={admission} session={session} locale={locale} write={write} data={facts.data} surgeries={surgery.data?.executions}
+    {doctor && canWrite && facts.data ? <InpatientInvestigationActionBatch admission={admission} session={session} locale={locale} write={write} data={facts.data} surgeries={surgery.data?.executions}
       loading={facts.isPending || facts.isError} refresh={async () => { const fresh = await facts.refetch(); return fresh.isSuccess ? fresh.data : undefined }} /> : null}
-    {doctor && facts.data ? <InpatientReportReader admission={admission} session={session} locale={locale} write={write} data={facts.data}
+    {doctor && canWrite && facts.data ? <InpatientReportReader minimumUnreadCount={2} admission={admission} session={session} locale={locale} write={write} data={facts.data}
       loading={facts.isPending || facts.isError} refresh={async () => { const fresh = await facts.refetch(); return fresh.isSuccess ? fresh.data : undefined }} /> : null}
-    {nurse ? <InpatientInvestigationSend key={JSON.stringify([session.user.id, session.actor, admission.id])} admission={admission} session={session} locale={locale} data={facts.data} surgeries={surgery.data?.executions} loading={facts.isPending || facts.isError || facts.isFetching} active={active}
+    {nurse && canWrite ? <InpatientInvestigationSend key={JSON.stringify([session.user.id, session.actor, admission.id])} admission={admission} session={session} locale={locale} data={facts.data} surgeries={surgery.data?.executions} loading={facts.isPending || facts.isError || facts.isFetching} active={active}
       refresh={async () => { const result = await facts.refetch(); return result.isError ? undefined : result.data }} write={write}
       renderEntry={(entry, choice, metadata) => { const row = rows.find(row => row.request.id === entry.snapshot.id); return row ? renderInvestigation(row, choice, metadata) : null }} /> : rows.filter(row => !doctor || row.request.report !== undefined).map(row => renderInvestigation(row))}
     {facts.data&&rows.length===0?<p>{t('暂无检查检验申请','No investigations')}</p>:null}
-    {doctor ? <div><Button variant="outline" size="sm" disabled={write.mutation.isPending} onClick={() => setIssuing(true)}><PlusIcon aria-hidden="true" />{t('开立住院检查', 'Order investigation')}</Button></div> : null}
-    {doctor ? <InpatientInvestigationComposer key={investigationDraftKey(session,admission)} draftKey={investigationDraftKey(session,admission)} admissionId={admission.id} encounterVersion={admission.versionId}
-      open={issuing} onOpenChange={setIssuing} items={catalog.data?.items ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={blocked} loading={catalog.isPending||catalog.isFetching} onIssue={issue} onRecover={recover}
-      disabledReason={admission.status!=='admitted'?t('当前住院状态不允许新开立，可查看待开清单或恢复原操作','This admission cannot receive new orders; view drafts or recover the original operation'):write.blocked?t('请先恢复原操作，再办理新开立','Recover the original operation before issuing new orders'):undefined}
+    {doctor && canWrite && !issuing ? <InpatientInvestigationDrafts items={catalog.data?.items ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={blocked} /> : null}
+    {doctor && canWrite ? <InpatientInvestigationComposer key={`${session.user.id}:${scope.join(':')}:${admission.id}`} admissionId={admission.id}
+      open={issuing} onOpenChange={setIssuing} items={catalog.data?.items ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={blocked} loading={catalog.isPending||catalog.isFetching}
       onReload={()=>void catalog.refetch()} error={catalog.error ? getWorkspaceErrorMessage(catalog.error,messages) : undefined} /> : null}
-    {doctor ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar showWithoutAction reason={unread.length > 0 ? t(`共 ${unread.length} 份待阅，请打开连续阅读住院报告`, `${unread.length} unread reports; open the inpatient report reader`) : t('送检和出报告由其他岗位完成，报告签发后这里会提醒你', 'Dispatch and reporting are completed by other roles; you will be notified here once reports are issued')} /></InpatientPrimaryAction> : null}
+    {doctor && canWrite ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar action={<Button aria-haspopup="dialog" disabled={admission.status !== 'admitted' || write.blocked} onClick={() => setIssuing(true)}><PlusIcon aria-hidden="true" />{t('开立住院检查', 'Order investigation')}</Button>} /></InpatientPrimaryAction> : null}
   </section>
 }
 
@@ -126,18 +130,23 @@ function InpatientReportDetails({ request, name, locale }: { request: Investigat
 }
 
 function InpatientImage({admissionId,request,locale,scope,onShown,children}:{admissionId:string;request:ImagingRequest;locale:WorkspaceLocale;scope:unknown[];onShown:(reportId:string,shown:boolean)=>void;children:(actions:ReactNode,viewer:ReactNode)=>ReactNode}) {
-  const zh=locale==='zh-CN',[open,setOpen]=useState(false),[shown,setShown]=useState(false)
+  const zh=locale==='zh-CN',[open,setOpen]=useState(false)
   const studyId=request.report!.studyId
   const study=useQuery({queryKey:[...scope,'inpatient-imaging-study',studyId],enabled:open,gcTime:0,queryFn:({signal})=>getImagingStudy(studyId,signal)})
   const source=useMemo(()=>study.data===undefined?undefined:{study:study.data,loadBlock:(path:string,signal:AbortSignal)=>getImagingStudyBlock(studyId,path,signal)},[study.data,studyId])
   const reportId = reportKey(admissionId, request.report!), available = study.data?.available === true && !study.error
-  useEffect(() => { onShown(reportId, shown && available); return () => onShown(reportId, false) }, [onShown, reportId, shown, available])
   const actions = <>
     <Button variant="outline" onClick={()=>setOpen(!open)}>{open?(zh?'收起影像':'Hide images'):(zh?'查看影像':'View images')}</Button>
   </>
   const viewer = <>
     {study.error?<Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(study.error,getWorkspaceMessages(locale))}</AlertDescription></Alert>:null}
-    {open&&source?<Suspense fallback={<p>{zh?'正在加载影像':'Loading images'}</p>}><ImagingViewer key={studyId} locale={locale} source={source} onFrameShown={()=>{ setShown(true) }}/></Suspense>:null}
+    {open&&source?<InpatientImageViewer key={`${studyId}:${available}`} locale={locale} source={source} reportId={reportId} available={available} onShown={onShown}/>:null}
   </>
   return children(actions, viewer)
+}
+
+function InpatientImageViewer({ locale, source, reportId, available, onShown }: { locale: WorkspaceLocale; source: ImagingViewerSource; reportId: string; available: boolean; onShown: (reportId: string, shown: boolean) => void }) {
+  const [shown, setShown] = useState(false)
+  useEffect(() => { onShown(reportId, shown && available); return () => onShown(reportId, false) }, [onShown, reportId, shown, available])
+  return <ImagingViewerSlot locale={locale} source={source} onFrameShown={() => setShown(true)} />
 }

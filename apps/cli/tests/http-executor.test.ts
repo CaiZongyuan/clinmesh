@@ -2,6 +2,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHttpExecutor } from '../src/http-executor.ts'
 
 describe('HIS HTTP operation executor', () => {
+  it('encodes a declared action context as strict JSON without forwarding admissionId', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      blockedAuditCount: 0, cards: [], evaluatedAt: '2026-12-10T00:00:00Z', historicalReplay: null,
+      llmInvocationCount: 0, sideBySideGroups: [], subjectId: 'admission-1', subjectKind: 'inpatient',
+    }))
+    const execute = createHttpExecutor({ baseUrl: 'http://localhost', credential: { kind: 'human', cookie: 'synthetic' }, fetch })
+    const actionContext = { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }
+    await execute('inpatient.clinical-prompts.read', { admissionId: 'admission-1', timing: 'action', actionContext })
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.pathname).toBe('/api/his/v1/inpatient/admissions/admission-1/clinical-prompts')
+    expect(JSON.parse(url.searchParams.get('actionContext')!)).toEqual(actionContext)
+    expect(url.searchParams.get('timing')).toBe('action')
+    expect(url.searchParams.has('admissionId')).toBe(false)
+  })
+
   it('encodes a Catalog query and validates the response for a human session', async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({
       items: [],

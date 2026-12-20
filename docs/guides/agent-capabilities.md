@@ -1,57 +1,101 @@
 # 临床助手能力与协作指南
 
-本文说明 ClinMesh Web 工作台内置 `Clinician Assistant`（基于 `pi-durable` 与 `@ui-sdk/react`）的实际能力边界、黑名单默认放行策略、前端协同操作、视觉反馈时序与人工审批恢复。可执行权限分级与事件清单由 [`agent-capabilities.ts`](../../packages/contracts/src/agent-capabilities.ts) 与 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 唯一权威定义，架构边界见[Agent 接入与能力边界](../architecture/agent-integration.md)。
+本文说明内置 `Clinician Assistant` 的委托身份、起草与页面辅助边界。工具投影由 [`agent-capabilities.ts`](../../packages/contracts/src/agent-capabilities.ts) 与 [`hisOperationCatalog`](../../packages/contracts/src/his-operations.ts) 定义，技术合同见[Agent 接入与能力边界](../architecture/agent-integration.md)。
 
 <a id="业务会话"></a>
 
+## 外院资料
+
+责任医生本人可在接诊资料浮窗打开原件。使用 CLI 时，按[医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)查询本次挂号的资料列表，逐项核验指标或按确切版本忽略归档。助手不能代办这些操作，详见[外院资料权限](../architecture/agent-integration.md#外院资料权限)。
+
+## 检查结果闭环
+
+门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。本人负责的医生核对详情后，可用 `clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>` 提交闭环编号、患者编号、报告编号和版本，字段见 [医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。
+
+核对后从工作列表或顶栏打开「闭环签批」，核对报告版本和待回申请，保存说明与下一步。预演后由医生本人签批。CLI 对应 `clinmesh longitudinal action edit`、`preview` 和 `apply`。版本变化时重新读取并核对，禁止将旧说明自动套用到新版。参见[逐版放行与更正追回](../architecture/examinations-and-reports.md#闭环逐版放行与更正追回)。
+
+## 照护计划
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal care-plan list --patient-id <patient-id>` 查询当前岗位有权读取的计划，用 `clinmesh longitudinal care-plan read --plan-id <plan-id>` 核对签批目标和方案。
+
+门诊医生查询候选时附加 `--subject-kind outpatient --subject-id <case-id>`。无当前就诊时可用 `--subject-kind patient --subject-id <patient-id>`。助手从已采用的候选中起草[计划建议](../architecture/agent-integration.md#照护计划查询与提议)，医生核对个体目标、日程、异常升级和责任分配后采纳或编辑。采纳后仍需责任医生本人单独预演并签批计划组。预演结果变化时重新核对摘要，助手和护士均不可代签。
+
+## 随访工作项
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal work-item list --patient-id <patient-id>`、`clinmesh longitudinal work-item read --work-item-id <work-item-id>` 与 `clinmesh longitudinal work-item outreach list --work-item-id <work-item-id>` 只读查看随访工作项及外发／原始问答记录。认领（`claim`）、人工联系与入口交付登记（`record-contact`）、升级责任医生（`escalate`）与结案（`resolve`）均仅限有权人类本人执行，具体示例与错误合同见 `clinmesh-followup` Skill 与[随访工作项查询与人工处置边界](../architecture/agent-integration.md#随访工作项查询与人工处置边界)。
+
 ## 业务会话与能力策略
 
-在临床工作台右侧抽屉、左侧 `AppRail` 的全屏聊天空间（`/chat`）或个人智能体空间（`/agents`）新建会话时，助手自动绑定当前登录人类的工作空间、Epoch、岗位与当前打开病例（如已选定）。用户可在输入栏通过 `@` 快速附带当前病例的结构化实体（体征、问诊、检验、影像、功能检查、病理、用药）、按会话开关「可视化与产物（`presentationEnabled`）」（临床抽屉默认关闭以保持门诊极速响应、`/chat` 与 `/agents` 默认开启），也可点击消息打开不污染主上下文的 Side Chat，或在标题栏打开 **Context Inspector** 实时查看 8 类降序 Token 构成（占比 `≥ 75%` 时一键触发 `/compact`）与每次模型调用耗时；对话支持按住／连续语音听写（由阿里云百炼 Paraformer 或浏览器 Web Speech 提供，仅填入草稿不自动发送）。个人智能体空间（`/agents`）同步展示当前岗位实时能力清单、“我的产物（Artifacts）”版本库及个人临床记忆（支持 `approved` / `disabled` / `dismissed` 状态切换）。
+患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。
 
-临床助手实行「**黑名单 + 高危确认红线，其余默认放行**」（`blacklist-default-allow`）策略，并在助手标题栏的“能力与边界”菜单动态呈现 `GET /api/agents/capabilities` 返回的当前岗位实时清单：
+助手对话绑定登录账号、工作空间、Epoch、当前患者及创建时的执业岗位。它以 `actor-clinician-assistant` 委托会话行动，不转发或缓存医生的 Cookie／token。其他页面切岗不影响已有对话；登出、会话过期或委托岗位停用后，下一次调用被拒绝，已有草稿与提议保留。
 
-- **硬黑名单（永久禁止）**：`auth.*`（认证与切岗）、`agent.*`（会话与模型密钥管理）、`[data-agent-hidden]`（未公开 `Case Truth` 与助手侧栏自身控件）、`[data-agent-secret]`（密码与 API Key 字段）。
-- **默认放行**：当前岗位授权范围内的临床数据读取、工作区页签切换与页面读取、未保存表单草稿预填与服务端草稿保存、预签／完诊质控核验、QuickJS `codemode` 并行只读／草稿编排、`tool_search` 按需工具发现及五大确定性临床宏。
-- **高危确认红线（一键审批）**：严格以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为全系统唯一 `Clinical Risk Tier` 真源（与 human mode CLI `--yes` 共享同一分级，覆盖门诊病历签署/诊断确诊/检查检验开立/处方签发/完诊、分诊记录、管理员目录发布以及住院医嘱开立与停嘱/发药给药/手术全链路与耗材/冲正/住院检查/转科分床/出院结算/病案归档/DRG 核定等全部不可逆正式写入），调用时一律经 `pi-durable` Park 挂起等待登录医生一键审批，且物理排除出 QuickJS `codemode` 沙箱（详见[双轨高危审批与单一风险真源决策](../decisions/implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)）。
+临床右栏保留对话、`@` 资料引用、语音听写、发送与停止，顶部保留新建、历史、更多与收起。模型和推理选择在设置页，开发反思与会话上下文检查在开发者工具；分支、侧边追问、上下文占用环与逐条回复的模型和耗时不出现在临床右栏。高级组件仍在全屏聊天等入口复用，自动压缩继续在后台执行。
+
+内置助手只能直接执行当前岗位允许的查询、只读预检与提议。直接业务命令、医生草稿写入和会写入预览记录的预检不出现在工具面，调用入口也拒绝它们。认证、密钥、纯人类治理入口、隐藏内容与私密字段继续受黑名单保护；模块、世界、岗位、访问范围与部署策略不能由提示词或审批放宽。能力响应保留原 `policyMode` wire 值，实际可用内容以工具投影为准。
 
 <a id="医生诊疗栏目与-tool-发布"></a>
 
 ## 内置能力与工具分层
 
-内置临床助手不再受外部宿主 32 个平铺工具上限限制，而是通过“按需发现 + 宏聚合 + UI 桥接 + 批量确认”四层组合覆盖当前岗位全量授权操作：
+| 能力 | 行为与人工边界 |
+| --- | --- |
+| 读取与核查 | 读取医生可见病例、报告、体征、指南、评分与目录，执行只读预检，不返回隐藏病例真值、密钥或影像／切片像素 |
+| 临床起草 | 经 `clinical-changeset.propose` 写入待签批变更的智能体草稿层，不改医生内容或正式记录；右栏只回一行起草位置，医生在中栏采纳与签批 |
+| 修改采纳 | 仅医生本人可在 `clinical-changeset.edit` 中用 `adoptedFromDraftId` 指定建议。独立手写不采纳。过期建议须医生核对后逐操作确认（`confirmStale: true`），助手不能代为确认。见[接入合同](../architecture/agent-integration.md) |
+| 操作建议 | 经第 ② 档操作提议机制提出具体建议（包括问诊追问），按审批设置处理；右栏不重复审批同一事项 |
+| 页面辅助 | 读取页面、导航、切换页签、展开收起、滚动定位、打开入口和搜索输入；责任控件只能高亮说明 |
+| 表单代填与撤销 | 未接入单轨的工作面可在浏览器内暂存并撤销助手修改，保留医生手改；已接入单轨的临床草稿统一走待签批变更，不通过表单代填保存业务 |
+| 非临床审批 | 工作偏好建议可挂起等待本人确认或拒绝，重启后恢复原审批；确认不授予临床命令权限 |
+| 可选只读代码执行 | 默认关闭，管理员开启后仅用于编排查询；提议、预检、页面操作与工作偏好不能在代码执行中绕过门禁 |
+| 信息卡片与协作画布 | 展示指南依据、评分、病例摘要与分析产物；保持只读临床投影与既有插件、导出策略边界 |
 
-| 能力类别 | 代表工具 | 权限层级 | 行为与边界 |
-| --- | --- | --- | --- |
-| 感知与只读核查（`perceive`） | `ui_read_workspace`、`macro_clinical_briefing`、`doctor_case_get`、各类只读临床查询 | 默认放行 | 读取当前工作区控件、未保存人工输入、病例摘要、报告文字、生命体征、指南专题与确定性评分；永不返回 `Case Truth` 或影像／切片像素 |
-| 界面导航（`navigate`） | `ui_navigate_workspace`、`ui_act_workspace` | 默认放行 | 在问诊、病历、诊断、检验检查、处方及住院各阶段页签间切换与展开面板 |
-| 草稿起草与问诊（`draft`） | `ui_stage_form_draft`、`macro_consultation_ask`、各类 `*.draft.set` 工具 | 默认放行 | 自动起草结构化病历、诊断、处方与检查申请草稿或预填未保存表单（避开医生手改字段）；`macro_consultation_ask` 封装一步虚拟患者问诊 |
-| 沙箱编排与目录发现（`compute`） | `codemode`、`tool_search`、`read_clinical_playbook`、`list_agent_capabilities`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight` | 默认放行 | 在 QuickJS 沙箱中并行执行只读／草稿／预览查询、按岗位延迟检索 `hisOperationCatalog` 并查阅精简 `Clinical Playbook` |
-| 预签与完诊核验（`verify`） | `macro_safety_completion_audit`、`encounter_clinical_document_sign_preview`、`encounter_completion_preview`、`encounter_clinical_quality_read` | 默认放行 | 核查首版病历签署前提、七项完诊阻断项、双层事中临床质控与风险评分 |
-| 高危正式提交（`approval`） | `batch_confirm_clinical_orders`、病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款 | 一键确认 | 自动经 `pi-durable` Park 挂起并渲染结构化临床确认卡片（展示操作摘要、关键业务明细与参数预览），等待登录医生批准后提交共享 Command |
-| 撤销助手修改（`revert`） | `ui_undo_agent_edits` | 默认放行 | 一键撤销助手对当前前端表单的全部修改，完整保留医生自己的手工编辑内容 |
-| 可视化与产物展示（按会话开关） | `load_ui_guidelines`、`show_widget`、`create_artifact`、`read_artifact`、`update_artifact` | 开启后只读放行 | 仅在 `presentationEnabled` 开启时挂载；在隔离沙箱 iframe 内呈现交互式临床图表、评分卡与多版本文档产物，支持晋升保存、历史版本对比恢复与单文件离线 HTML 导出，严禁反向写回草稿或 HIS Command |
-| 协作画布（可选，默认关闭） | `Artifact`、`ArtifactData`、`ArtifactComments`、`oa_list_files`、`oa_read_file`、`oa_write_file` | 显式启用后放行（个人空间优先） | 在「设置 → 开发者 → 协作画布」或 `/agents` 显式开启后生效；提供演示文稿、电子表格、协同文档、数据看板、无限白板、界面画板、设计系统、动态短片与自由应用页共 9 类可交互编辑、批注双向回传与多格式导出文档；文件工具严格限定于本机独立存储目录，对 HIS 临床状态严格只读且严禁写入真实患者隐私 |
+医生可亲自录入查体发现。智能体可附出处引用已记录的客观测量原值，或逐字引用同诊次[口述查体专道定稿](../architecture/outpatient-workflows.md#门诊知情听写与医生口述)提出建议，由医生在中栏逐条核对采纳。普通听写不得生成查体发现。不得臆造查体发现、检验结果或未公开诊断。所有正式业务写入继续经共享命令执行器、版本校验、幂等与审计，临床助手没有另一套状态机。
 
-关键运行时约束：
+### 第 ② 档操作提议与授权
 
-- **医生手改保护与非破坏草稿**：助手通过 `@ui-sdk/react` 写入 `Staged Draft` 前先感知页面当前值，支持独立撤销助手来源修改，不静默抹除医生正在编辑的内容；草稿保存不等同于正式临床签发。
-- **零像素阅片门禁**：助手只读取已签发报告文字，返回载荷不含素材 ID、来源 UID 或像素；放射影像或病理切片仍须由医生在浏览器阅片器中实际渲染后确认已阅。
-- **多任务并发控制**：助手运行期间，用户可在输入框选择转向（`steer`）或排队追加（`followUp`），也可随时撤回排队消息或一键停止当前生成与挂起的 UI／审批等待。
+管理员按目标操作配置 `agentWriteApproval.operations`，可从能力矩阵核对生效模式。`agent-action.propose` 在提出时固定模式，改设置不追溯已提事项。审批人须有目标岗位与患者范围权限，不能自审。
+
+| 模式 | 处理方式 |
+| --- | --- |
+| 逐条 `per-item`（默认） | 逐条核对；批量中含逐条项则整批拒绝 |
+| 批量 `batch` | 可一起批准，各项独立执行，逐项核对结果 |
+| 免审批 `auto` | 提议落库后由服务端分发，助手不能直调目标命令；中断后查原回执，不自动重跑 |
+
+外部智能体须有提议入口权限，将目标操作列入授权清单 `proposeOperationIds`（`'propose'`，仅可提议），不能同时列入 `operationIds`（`'invoke'`，直接调用）。这与目录操作自身的 `mode: 'propose'` 不同。内置助手通过锁定岗位的委托会话提出，不借用外部授权。三种设置都不能放开高危写入或让助手触发签批预演；仅 `sandbox` 专用评测授权可在授权范围内代行被测医生操作。
+
+### 平台管理与院内集成目录操作速览（与 `clinmesh` CLI 共享）
+
+内置助手只投影操作目录中符合委托规则的子集。人类 CLI、外部智能体授权与内置助手具有各自的身份合同；不能把某项操作允许人类调用理解为助手也可代理执行。平台治理、术语映射、院内接入、报告入账、科室排班与模型配额以各自操作目录和 [CLI Skills](../../apps/cli/skills) 为准，内置助手不投影直接命令工具。跨运行入口的身份、岗位与恢复细则见[Agent 接入合同](../architecture/agent-integration.md#77-agent-cli-与-operation-catalog)。
+
+- **专病包正式安装与版本查询**：`admin.disease-packs.install` 和仅 sandbox 开发可用的 `admin.disease-packs.dev-reload` 为人类管理员专属高危写入，彻底排除出助手及全部外部 Agent Grant，经原幂等键恢复回执；均只安装，启用由管理员独立执行。生产／live 发现面隐藏开发重载，直接调用在读取开发文件前拒绝。`admin.disease-packs.versions.list` 按工作区只读查询永久保留的版本和证据。详细合同见[临床决策支持](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，命令示例归[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
+
+- **患者长期专病入组**：确认及退出只由责任医生本人执行。智能体可获授权读取入组、核验完整退出影响和定位入口，不可代点。责任、依据、修订及原键恢复规则见[患者长期入组合同](../architecture/clinical-decision-support.md#患者长期入组与主体绑定)，操作示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md#患者长期专病入组)。
+- **本次就诊专病采用**：助手可按授权读取指定主体的锁版与状态。本次采用、停用和恢复自动均由责任医生本人操作，不改变患者长期入组。
+- **诊前补充病史读取**：门诊医生与内置／获授权助手在接诊后可通过 `clinmesh doctor case previsit get --case-id <case-id>`（`outpatient.previsit.read`）按当前病例照护权限只读查看诊前小结、填写人、原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`。诊前自报事实在采信或采纳草稿前不进入评分与红线，规则见[诊前补充病史](../architecture/outpatient-workflows.md#诊前补充病史)与[接入合同](../architecture/agent-integration.md#77-agent-cli-与-operation-catalog)，命令示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。
 
 <a id="反馈时序"></a>
 
-## Agent Presence 视觉反馈时序
+## 页面辅助与反馈
 
-当临床助手执行工作区感知、导航、预填或发起审批时，`apps/web/src/shell/agent-presence-overlay.tsx` 与 `agent-presence-store.ts` 依据七类活动事件渲染非阻塞的 **Agent Presence** 特效层（可在“设置 → 外观”随时开启或关闭，系统减少动效偏好下自动减弱动画）：
+`workspace.events` 是职工浏览器专用的 NDJSON 失效通知流。Agent 可通过 `clinmesh operations schema workspace.events` 了解帧格式，但不能用 Agent 令牌订阅。获取最新业务状态时，使用当前授权允许的业务查询，不把通知或游标当作临床事实、写入版本或命令回执。
 
-- **感知与计算（`scan` / `region-glow`）**：在工作区边缘绘制流光边框与温和扫描线，直观提示助手正在读取可见病例或执行预检，不锁死或抢夺人工输入框焦点。
-- **导航与表单起草（`cursor-click` / `cursor-fill`）**：使用独立虚拟光标与元素高亮定位目标页签或字段，草稿写入完毕后自动退出特效，不人为延迟真实业务操作。
-- **等待人工确认（`approval-beacon`）**：当高危写入挂起等待确认时，保持静态审批提示卡片与目标定位引导，明确展示待提交的业务明细与风险级别；批准或拒绝后立即清理提示，并在业务拒绝或版本冲突时如实呈现错误原因。
-- **一键撤销（`revert-flash`）**：执行 `ui_undo_agent_edits` 后以短暂提示确认已回退助手填写并保留人工修改。
+临床助手辅助操作时只轻高亮目标位置。提交、签署、确认、作废、发送、临床采纳、检查取消／重试等责任控件由人亲自操作；助手不能在右栏获批后代点。草稿的替换、追加、忽略、丢弃与撤销本轮同样由本人操作；建议展开、目录／药品资料／评分重读仍可辅助执行。设计系统使用页面责任标记，前端桥接在真实目标与祖先上强制检查，点击、press、键盘提交、导航回退及 WebMCP 共用该边界，临床字段的等价值修改也不能放行，确认策略与右栏审批不能改变该边界。
+
+门诊与住院检查默认行内取消／重试；达到条件后从“更多”进入多选，选中后才出现紧凑操作条。助手可以打开入口、搜索和选择记录，行内责任按钮、批量核对及最终执行均由人操作。既有患者／就诊范围、资格、逐项版本校验、失败结果和原回执恢复不变。
+
+信息卡片保持临床用语，不重复展示免责条或源码摘要。右栏的起草回执只定位中栏，不提供临床数据的采纳、批准或签批按钮。工作偏好等非临床审批保留可见的人工确认与拒绝；拒绝、超时或失效都不能触发临床命令。
 
 ## 异常、冲突与恢复
 
-- **审批拒绝与过期**：人类医生拒绝审批卡片后，助手立即收到明确的拒绝结果，不会自动绕过或重复提交同一高危动作；刷新页面、切换患者或点击停止会中止当前瞬时 UI 桥接等待，后端无半成品写入。
-- **版本冲突与质控警示**：若等待确认期间发生并发修改导致 `expectedVersion` 冲突，或命中第二层 `Clinical Quality Alert`，共享 Command 返回结构化错误；医生或助手须先重读最新状态、补齐诊疗依据或显式填写 `Clinical Override` 后再重新确认。
-- **结果未知（`ambiguous_outcome`）**：网络中断或 5xx 导致正式写操作结果未明时，页面与 CLI 统一遵循原 `operationId + idempotencyKey` 的 `command receipt` 查询恢复流程，禁止直接换键重发；详情见[输入、输出与恢复](../architecture/agent-integration.md#79-输入输出与恢复)与[连续办理私稿与逐项原回执恢复](../architecture/clinical-workflows.md#连续办理私稿与逐项原回执恢复)。
-- **开发期自检反馈**：开发环境中若触发 Dev Watchdog 连续失败或摩擦预警，侧栏会呈现脱敏的反思卡片，开发者确认保存后写入本地 `.dev-reflections/` 供后续优化工具契约与提示词，亦可直接忽略。
+职工本人可运行 `clinmesh personal-item list` 查看当前岗位待办，助手不能代查。用 `clinmesh personal-item list --key <item-key>` 打开前会重新核对权限；若返回 404，刷新列表，不再使用旧键。详见[本人事项查询边界](../architecture/agent-integration.md)。
+
+遇到[下游退回或取消](../architecture/orders-and-pharmacy.md#下游退回与新组重签)，助手可提示来源和理由，只有医生本人能选择原组并建立重签关系。已有独立草稿时由医生查看、签批或丢弃，助手不自动关联；外部已受理但来源变化时由医生核对回执，不重复发送。
+
+- 委托会话失效后重新登录并核查已有草稿／提议，不通过换工具或页面点击绕过授权。
+- 版本冲突、预检警示与未完成签批由中栏处理；操作提议按其原审批模式处理。
+- 结果未知时沿用原操作与幂等键查询回执，不换键重复执行。恢复合同见[输入、输出与恢复](../architecture/agent-integration.md#79-输入输出与恢复)与[临床工作流](../architecture/clinical-workflows.md#连续办理私稿与逐项原回执恢复)。
+- 页面刷新、切患者、停止或桥接超时使瞬时页面动作失效，不自动重放。未接入工作面的浏览器代填不保存业务。
+- 开发反思只在开发／测试环境提供，按原脱敏与人工落盘策略执行；生产构建继续剥离相关模块。会话上下文检查按需打开，不占用临床右栏。
+
+取舍依据见[内置助手提议与页面人工责任决策](../decisions/implemented/architecture/2026-12-10-assistant-proposals-and-human-page-responsibility.md)。

@@ -1,3 +1,9 @@
+import type { AdviceHost } from '../ports.ts'
+import type {
+  ClinicalPromptBundle,
+  ClinicalPromptCard,
+  clinicalPromptDismissReplayBodySchema,
+} from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   ClinicalOverrideInput,
   ClinicalQualityCheck,
@@ -19,6 +25,7 @@ import type {
 import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
+import type { z } from 'zod'
 import type {
   ActorContext,
   CommandEffect,
@@ -29,6 +36,7 @@ import type {
 import {
   CdsDomainError,
   type CdsClinicalDataPort,
+  type CdsDiseasePackRegistryPort,
   type CdsDiseasePackRuntimePort,
   type CdsGuidelineCorpusPort,
   type CdsGuidelineTopicPort,
@@ -41,6 +49,7 @@ import {
   type QualityMedication,
   type QualityMedicationCandidate,
 } from '../ports.ts'
+import type { ClinicalPromptCardService } from './clinical-prompt-card-service.ts'
 import type { ClinicalQualityService } from './clinical-quality-service.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
 import {
@@ -54,14 +63,23 @@ import type { InpatientGuidelineAdvice } from './inpatient-guideline-advice.ts'
 
 export function createCdsGuidelineTopicPort(options: {
   readonly clinicalData: CdsClinicalDataPort
+  readonly defaultRegistry?: (() => CdsDiseasePackRegistryPort | undefined) | undefined
   readonly fhir: FhirRepository
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
 }): CdsGuidelineTopicPort {
+  const resolveRegistry = (registry?: CdsDiseasePackRegistryPort): CdsDiseasePackRegistryPort | undefined => (
+    registry ?? options.defaultRegistry?.()
+  )
   return {
-    listTopicDefinitions: registry => listGuidelineTopicDefinitions(registry),
-    getTopicDefinition: (topicId, registry) => getGuidelineTopicDefinition(topicId, registry),
-    collectActivePackTopicIds: (activeRuntime, registry) => collectActivePackGuidelineTopicIds(activeRuntime, registry),
-    readTopicSource: (topicId, readOptions) => readGuidelineTopicSource(topicId, options.guidelines, readOptions),
+    listTopicDefinitions: registry => listGuidelineTopicDefinitions(resolveRegistry(registry)),
+    getTopicDefinition: (topicId, registry) => getGuidelineTopicDefinition(topicId, resolveRegistry(registry)),
+    collectActivePackTopicIds: (activeRuntime, registry) => (
+      collectActivePackGuidelineTopicIds(activeRuntime, resolveRegistry(registry))
+    ),
+    readTopicSource: (topicId, readOptions) => readGuidelineTopicSource(topicId, options.guidelines, {
+      ...readOptions,
+      registry: resolveRegistry(readOptions?.registry),
+    }),
     extractSupplementaryIndicators: extractOptions => extractSupplementaryIndicators({
       ...extractOptions,
       clinicalData: options.clinicalData,
@@ -74,29 +92,59 @@ export interface CdsServiceOptions {
   readonly clinicalData: CdsClinicalDataPort
   readonly clinicalQuality: ClinicalQualityService
   readonly clinicalScores: ClinicalScoreService
+  readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly fhir: FhirRepository
   readonly guidelineAdvice?: InpatientGuidelineAdvice | undefined
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
   readonly inpatientData?: CdsInpatientDataPort | undefined
+  readonly promptCards?: ClinicalPromptCardService | undefined
 }
 
 export class CdsService implements CdsPort {
   readonly guidelineTopics: CdsGuidelineTopicPort
   readonly #clinicalQuality: ClinicalQualityService
   readonly #clinicalScores: ClinicalScoreService
+  #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #guidelineAdvice: InpatientGuidelineAdvice | undefined
   readonly #inpatientData: CdsInpatientDataPort | undefined
+  #promptCards: ClinicalPromptCardService | undefined
 
   constructor(options: CdsServiceOptions) {
     this.#clinicalQuality = options.clinicalQuality
     this.#clinicalScores = options.clinicalScores
+    this.#diseasePacks = options.diseasePacks
     this.#guidelineAdvice = options.guidelineAdvice
     this.#inpatientData = options.inpatientData
+    this.#promptCards = options.promptCards
     this.guidelineTopics = createCdsGuidelineTopicPort({
       clinicalData: options.clinicalData,
+      defaultRegistry: () => this.#diseasePacks?.registry,
       fhir: options.fhir,
       guidelines: options.guidelines,
     })
+  }
+
+  get clinicalQuality(): ClinicalQualityService {
+    return this.#clinicalQuality
+  }
+
+  get clinicalScores(): ClinicalScoreService {
+    return this.#clinicalScores
+  }
+
+  get promptCards(): ClinicalPromptCardService | undefined {
+    return this.#promptCards
+  }
+
+  attachPromptCards(promptCards: ClinicalPromptCardService | undefined): void {
+    this.#promptCards = promptCards
+  }
+
+  #requirePromptCards(): ClinicalPromptCardService {
+    if (this.#promptCards === undefined) {
+      throw new CdsDomainError('CDS_PROMPT_CARDS_UNAVAILABLE', 'Clinical prompt card service is not wired into CDS', 503)
+    }
+    return this.#promptCards
   }
 
   #requireInpatientData(): CdsInpatientDataPort {
@@ -107,6 +155,7 @@ export class CdsService implements CdsPort {
   }
 
   setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void {
+    this.#diseasePacks = diseasePacks
     this.#clinicalQuality.setDiseasePacks(diseasePacks)
     this.#clinicalScores.setDiseasePacks(diseasePacks)
     this.#guidelineAdvice?.setDiseasePacks(diseasePacks)
@@ -248,7 +297,7 @@ export class CdsService implements CdsPort {
       readonly reportReferences?: readonly string[] | undefined
     },
   ): ClinicalQualityCheck {
-    return this.#clinicalQuality.inpatientPciPlan(
+    const check = this.#clinicalQuality.inpatientPciPlan(
       this.#requireInpatientData(),
       context,
       input.admissionId,
@@ -257,6 +306,16 @@ export class CdsService implements CdsPort {
         ...(input.reportReferences === undefined ? {} : { reportReferences: input.reportReferences }),
       },
     )
+    const promptCards = this.#requirePromptCards()
+    const inpatientHost = promptCards.inpatientHost
+    if (inpatientHost === undefined) {
+      throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient host is not wired into CDS prompt cards', 503)
+    }
+    promptCards.evaluateInpatientActionPrompts(inpatientHost, context, input.admissionId, {
+      actionId: 'inpatient.pci-selection.confirm',
+      contextKey: 'pci-plan',
+    }, check)
+    return check
   }
 
   checkOrderIndication(input: {
@@ -406,5 +465,55 @@ export class CdsService implements CdsPort {
     receipt?: ClinicalQualityReceipt
   } {
     return this.#clinicalQuality.enforce(context, input)
+  }
+
+  attachAdviceHost(host: AdviceHost) {
+    this.#requirePromptCards().adviceHost = host
+  }
+
+  readAdviceHistory(context: ActorContext, caseId: string) {
+    return this.#requirePromptCards().readAdviceHistory(context, caseId)
+  }
+
+  readOutpatientClinicalPrompts(
+    context: ActorContext,
+    caseId: string,
+    query: Record<string, string>,
+  ): Promise<ClinicalPromptBundle> {
+    return this.#requirePromptCards().readOutpatientPrompts(context, caseId, query)
+  }
+
+  dismissOutpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { cardId: string; caseId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard> {
+    return this.#requirePromptCards().dismissOutpatientPrompt(context, input, idempotencyKey)
+  }
+
+  readInpatientClinicalPrompts(
+    context: ActorContext,
+    admissionId: string,
+    query: Record<string, string>,
+  ): Promise<ClinicalPromptBundle> {
+    const promptCards = this.#requirePromptCards()
+    const inpatientHost = promptCards.inpatientHost
+    if (inpatientHost === undefined) {
+      throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient host is not wired into CDS prompt cards', 503)
+    }
+    return promptCards.readInpatientPrompts(inpatientHost, context, admissionId, query)
+  }
+
+  dismissInpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { admissionId: string; cardId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard> {
+    const promptCards = this.#requirePromptCards()
+    const inpatientHost = promptCards.inpatientHost
+    if (inpatientHost === undefined) {
+      throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient host is not wired into CDS prompt cards', 503)
+    }
+    return promptCards.dismissInpatientPrompt(inpatientHost, context, input, idempotencyKey)
   }
 }

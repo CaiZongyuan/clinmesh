@@ -107,6 +107,21 @@ describe('FHIR R5 HTTP contract', () => {
     expect(conditionBundle.total).toBe(1)
     expect(conditionBundle.entry?.[0]?.resource.id).toBe('condition-a1')
 
+    // Strict reference search parameter validation: reject leading '/', missing '/', and comma-separated values.
+    for (const invalidReference of [
+      '/Patient/patient-a1',
+      'patient-a1',
+      'Patient/patient-a1,Patient/patient-a2',
+      'Patient/patient-a1/extra',
+    ]) {
+      const invalidRefResp = await appA.request(
+        `/fhir/R5/Condition?patient=${encodeURIComponent(invalidReference)}`,
+      )
+      expect(invalidRefResp.status, `reference=${invalidReference} must be rejected`).toBe(400)
+      expect(invalidRefResp.headers.get('content-type')).toContain('application/fhir+json')
+      expect(operationOutcomeSchema.parse(await invalidRefResp.json()).issue[0]?.code).toBe('invalid')
+    }
+
     const appB = createApp({
       fhir: { repository, resolveContext: () => workspaceB },
     })
@@ -150,12 +165,44 @@ describe('FHIR R5 HTTP contract', () => {
       diagnostics: 'A valid session is required',
     })
 
-    for (const method of ['DELETE', 'PATCH', 'POST'] as const) {
+    for (const method of ['DELETE', 'PATCH', 'POST', 'PUT'] as const) {
       const response = await authenticatedApp.request('/fhir/R5/Patient/patient-1', { method })
       expect(response.status).toBe(405)
       expect(response.headers.get('content-type')).toContain('application/fhir+json')
       expect(operationOutcomeSchema.parse(await response.json()).issue[0]?.code).toBe('not-supported')
     }
+
+    const unauthPutResponse = await unauthenticatedApp.request('/fhir/R5/Patient/patient-1', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/fhir+json' },
+      body: JSON.stringify({ resourceType: 'Patient', id: 'patient-1' }),
+    })
+    expect(unauthPutResponse.status).toBe(401)
+    expect(operationOutcomeSchema.parse(await unauthPutResponse.json()).issue[0]?.code).toBe('login')
+
+    // 当 ActorContext 缺失访问裁决器（getAccessPredicatePort 返回 undefined）时必须失败关闭返回 403 forbidden
+    const failClosedApp = createApp({
+      fhir: {
+        repository,
+        resolveContext: () => ({
+          actorId: 'actor-doctor-fail-closed',
+          workspaceId: 'workspace-a',
+          epoch: 'epoch-a1',
+          scenarioRunId: 'run-a1',
+          roleCode: 'outpatient-doctor',
+          practitionerRoleId: 'role-doctor-1',
+        }),
+        getAccessPredicatePort: () => undefined,
+      },
+    })
+    const failClosedSearch = await failClosedApp.request('/fhir/R5/Patient')
+    expect(failClosedSearch.status).toBe(403)
+    expect(operationOutcomeSchema.parse(await failClosedSearch.json()).issue[0]?.code).toBe('forbidden')
+
+    const failClosedRead = await failClosedApp.request('/fhir/R5/Patient/patient-1')
+    expect(failClosedRead.status).toBe(403)
+    expect(operationOutcomeSchema.parse(await failClosedRead.json()).issue[0]?.code).toBe('forbidden')
+
     database.close()
   })
 })

@@ -1,6 +1,6 @@
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import {
   clinicalScoreBundleSchema,
+  type BedsideQuestionnaireValueInput,
   type ClinicalRiskAssessmentFieldsInput,
   type ClinicalRiskAssessmentRecord,
   type ClinicalScoreBundle,
@@ -9,6 +9,7 @@ import {
   type PriorBleedingHistory,
   type SmokingStatus,
 } from '@clinmesh/contracts/clinical-scores'
+import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS } from '@clinmesh/core/clinical-fact-ledger'
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -20,20 +21,24 @@ import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
+export { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
+import { InpatientReportedFactVerification, OutpatientReportedFactVerification } from './reported-fact-verification.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
 type Write = ReturnType<typeof useInpatientWriteIntent>
 
 interface RiskFormState {
   anginaEpisodes24h: string
-  aspirinUsedLast7Days: '' | 'true' | 'false'
-  cardiacArrestOnAdmission: '' | 'true' | 'false'
-  familyHistoryPrematureCad: '' | 'true' | 'false'
-  killipClass: '' | KillipClass
-  knownCoronaryStenosisGe50: '' | 'true' | 'false'
-  priorBleedingHistory: '' | PriorBleedingHistory
-  smokingStatus: '' | SmokingStatus
-  stSegmentDeviation: '' | 'true' | 'false'
+  aspirinUsedLast7Days: '' | 'unknown' | 'true' | 'false'
+  cardiacArrestOnAdmission: '' | 'unknown' | 'true' | 'false'
+  familyHistoryPrematureCad: '' | 'unknown' | 'true' | 'false'
+  killipClass: '' | 'unknown' | KillipClass
+  knownCoronaryStenosisGe50: '' | 'unknown' | 'true' | 'false'
+  priorBleedingHistory: '' | 'unknown' | PriorBleedingHistory
+  smokingStatus: '' | 'unknown' | SmokingStatus
+  stSegmentDeviation: '' | 'unknown' | 'true' | 'false'
 }
 
 const boolKeys = ['aspirinUsedLast7Days', 'cardiacArrestOnAdmission', 'familyHistoryPrematureCad', 'knownCoronaryStenosisGe50', 'stSegmentDeviation'] as const
@@ -48,19 +53,31 @@ function toRiskForm(record: ClinicalRiskAssessmentRecord | undefined): RiskFormS
     smokingStatus: v?.smokingStatus ?? '',
   } as RiskFormState
   for (const k of boolKeys) out[k] = v?.[k] == null ? '' : String(v[k]) as 'true' | 'false'
+  for (const descriptor of LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS) {
+    if (record?.questionnaireAnswers?.some(answer => answer.code === descriptor.code && answer.presence === 'unknown')) out[descriptor.key] = 'unknown'
+  }
   return out
 }
 
 function parseRiskFields(form: RiskFormState): ClinicalRiskAssessmentFieldsInput {
   const anginaTrim = form.anginaEpisodes24h.trim()
   const out: Record<string, unknown> = {
-    anginaEpisodes24h: anginaTrim === '' ? null : Number(anginaTrim),
-    killipClass: form.killipClass || null,
-    priorBleedingHistory: form.priorBleedingHistory || null,
-    smokingStatus: form.smokingStatus || null,
+    anginaEpisodes24h: anginaTrim === '' || anginaTrim === 'unknown' ? null : Number(anginaTrim),
+    killipClass: form.killipClass === 'unknown' ? null : form.killipClass || null,
+    priorBleedingHistory: form.priorBleedingHistory === 'unknown' ? null : form.priorBleedingHistory || null,
+    smokingStatus: form.smokingStatus === 'unknown' ? null : form.smokingStatus || null,
   }
-  for (const k of boolKeys) out[k] = form[k] === '' ? null : form[k] === 'true'
+  for (const k of boolKeys) out[k] = form[k] === '' || form[k] === 'unknown' ? null : form[k] === 'true'
   return out as ClinicalRiskAssessmentFieldsInput
+}
+
+function parseRiskAnswers(form: RiskFormState): BedsideQuestionnaireValueInput[] {
+  const fields = parseRiskFields(form)
+  return LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.map(({ code, key }) => {
+    if (form[key] === 'unknown') return { code, presence: 'unknown' }
+    const value = fields[key] ?? null
+    return { code, ...(typeof value === 'boolean' ? { booleanValue: value } : typeof value === 'number' ? { numberValue: value } : { textValue: value }) }
+  })
 }
 
 function RemoteAdvanceAlert({ current, base, isVitals, zh, onSync }: { current: number; base: number | undefined; isVitals?: boolean; zh: boolean; onSync: () => void }) {
@@ -80,7 +97,7 @@ function ClinicalScoresBody({
   loading,
   locale,
   onClearSaveError,
-  onRetry,
+  onRetry: onReloadScores,
   onSaveRisk,
   riskRecord,
   savingRisk,
@@ -93,7 +110,7 @@ function ClinicalScoresBody({
   locale: WorkspaceLocale
   onClearSaveError?: () => void
   onRetry: () => void
-  onSaveRisk: (expectedRevision: number, fields: ClinicalRiskAssessmentFieldsInput) => void
+  onSaveRisk: (expectedRevision: number, fields: ClinicalRiskAssessmentFieldsInput, questionnaireAnswers: BedsideQuestionnaireValueInput[]) => void
   riskRecord: ClinicalRiskAssessmentRecord | undefined
   savingRisk: boolean
 }) {
@@ -119,7 +136,7 @@ function ClinicalScoresBody({
       if (prev.identityKey !== identityKey) return mkRiskDraft()
       if (effectiveRecord !== undefined && prev.recordSyncKey !== recordSyncKey) {
         const next = mkRiskDraft(effectiveRecord)
-        const matchesRemote = JSON.stringify(parseRiskFields(prev.form)) === JSON.stringify(parseRiskFields(next.form))
+        const matchesRemote = JSON.stringify(parseRiskAnswers(prev.form)) === JSON.stringify(parseRiskAnswers(next.form))
         if (!prev.dirty || prev.baseRevision === undefined || matchesRemote) return next
       }
       return prev
@@ -135,7 +152,7 @@ function ClinicalScoresBody({
     setDraft(prev => ({ ...prev, dirty: true, form: updater(prev.form) }))
   }
 
-  const anginaInvalid = form.anginaEpisodes24h.trim() !== ''
+  const anginaInvalid = form.anginaEpisodes24h !== 'unknown' && form.anginaEpisodes24h.trim() !== ''
     && (!Number.isInteger(Number(form.anginaEpisodes24h)) || Number(form.anginaEpisodes24h) < 0 || Number(form.anginaEpisodes24h) > 100)
 
   return (
@@ -144,7 +161,7 @@ function ClinicalScoresBody({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-2">
             <span>{getWorkspaceErrorMessage(error, messages)}</span>
-            <Button onClick={onRetry} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
+            <Button onClick={onReloadScores} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -152,7 +169,7 @@ function ClinicalScoresBody({
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">{t('六项确定性临床评分', 'Deterministic clinical scores')}</span>
-          <Button disabled={loading} onClick={onRetry} size="sm" type="button" variant="ghost">{t('刷新评分', 'Refresh scores')}</Button>
+          <Button disabled={loading} onClick={onReloadScores} size="sm" type="button" variant="ghost">{t('刷新评分', 'Refresh scores')}</Button>
         </div>
         {bundle === undefined ? (
           <p className="text-muted-foreground">{loading ? t('正在读取客观记录并计算…', 'Evaluating from recorded clinical data…') : t('展开后按已记录指标实时计算。', 'Computed from recorded clinical indicators.')}</p>
@@ -188,7 +205,7 @@ function ClinicalScoresBody({
         onSubmit={event => {
           event.preventDefault()
           if (!canEditEffective || savingRisk || anginaInvalid) return
-          onSaveRisk(draft.baseRevision ?? effectiveRecord.revision, parseRiskFields(form))
+          onSaveRisk(draft.baseRevision ?? effectiveRecord.revision, parseRiskFields(form), parseRiskAnswers(form))
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -222,10 +239,22 @@ function ClinicalScoresBody({
             ['knownCoronaryStenosisGe50', t('已知冠脉狭窄 ≥50%', 'Known CAD stenosis ≥50%'), [['false', t('无 / <50%', 'No / <50%')], ['true', t('有 (≥50%)', 'Yes (≥50%)')]]],
             ['priorBleedingHistory', t('既往自发性出血史', 'Prior spontaneous bleeding'), [['negative', t('无出血史', 'None')], ['non-spontaneous', t('仅外伤/手术出血', 'Traumatic/operative only')], ['spontaneous', t('有自发性出血（需医疗救治/干预）', 'Spontaneous (requiring medical attention)')]]],
           ] as const).map(entry => entry === null ? (
-            <label className="flex flex-col gap-1" key="anginaEpisodes24h">
-              <span>{t('24h 心绞痛次数', '24h angina count')}</span>
-              <Input className="h-8 text-xs" disabled={!canEditEffective || savingRisk} max={100} min={0} onChange={e => { const v = e.currentTarget.value; updateForm(s => ({ ...s, anginaEpisodes24h: v })) }} placeholder={t('未记录', 'Not recorded')} step={1} type="number" value={form.anginaEpisodes24h} />
-            </label>
+            <div className="flex flex-col gap-1" key="anginaEpisodes24h">
+              <label htmlFor={`${formId}-angina-count`}>{t('24h 心绞痛次数', '24h angina count')}</label>
+              <WorkspaceSelect
+                ariaLabel={t('24h 心绞痛次数状态', '24h angina count status')}
+                id={`${formId}-angina-status`}
+                disabled={!canEditEffective || savingRisk}
+                items={[
+                  { value: '__empty__', label: t('未记录', 'Not recorded') },
+                  { value: 'unknown', label: t('不详（患者答不清）', 'Unknown (patient unsure)') },
+                  { value: '__known__', label: t('明确次数', 'Known count') },
+                ]}
+                onValueChange={value => updateForm(s => ({ ...s, anginaEpisodes24h: value === 'unknown' ? 'unknown' : value === '__known__' ? '0' : '' }))}
+                value={form.anginaEpisodes24h === 'unknown' ? 'unknown' : form.anginaEpisodes24h === '' ? '__empty__' : '__known__'}
+              />
+              <Input className="h-8 text-xs" disabled={!canEditEffective || savingRisk || form.anginaEpisodes24h === 'unknown'} id={`${formId}-angina-count`} max={100} min={0} onChange={e => { const v = e.currentTarget.value; updateForm(s => ({ ...s, anginaEpisodes24h: v })) }} placeholder={t('未记录', 'Not recorded')} step={1} type="number" value={form.anginaEpisodes24h === 'unknown' ? '' : form.anginaEpisodes24h} />
+            </div>
           ) : (
             <div className="flex flex-col gap-1" key={entry[0]}>
               <label htmlFor={`${formId}-${entry[0]}`}>{entry[1]}</label>
@@ -235,6 +264,7 @@ function ClinicalScoresBody({
                 id={`${formId}-${entry[0]}`}
                 items={[
                   { value: '__empty__', label: t('未记录', 'Not recorded') },
+                  { value: 'unknown', label: t('不详（患者答不清）', 'Unknown (patient unsure)') },
                   ...entry[2].map(([val, text]) => ({ value: val, label: text })),
                 ]}
                 onValueChange={val => {
@@ -247,7 +277,7 @@ function ClinicalScoresBody({
           ))}
           {canEditRisk ? (
             <div className="flex items-end">
-              <Button className="w-full" disabled={!canEditEffective || savingRisk || anginaInvalid} size="sm" type="submit" variant="outline">
+              <Button className="w-full" data-agent-confirm={t('保存风险评估', 'Save risk assessment')} disabled={!canEditEffective || savingRisk || anginaInvalid} size="sm" type="submit" variant="outline">
                 {savingRisk ? t('保存中…', 'Saving…') : t('保存风险评估', 'Save risk assessment')}
               </Button>
             </div>
@@ -259,28 +289,8 @@ function ClinicalScoresBody({
 }
 
 /** 门诊评分查询键前缀：写入成功后按它整体失效。 */
-export const doctorClinicalScoresKey = (scope: unknown, caseId: string) => ['doctor-clinical-scores', scope, caseId] as const
 
-export function buildOutpatientClinicalScoreRevision(
-  detail: Partial<Pick<
-    DoctorCaseDetail,
-    'diagnosis' | 'examinationRequests' | 'laboratoryRequests' | 'medicationConclusion' | 'triage'
-  >>,
-  baseRevision?: string,
-): string {
-  const reqKey = (items: ReadonlyArray<{ id: string; version: number; status: string; report?: { diagnosticReportId: string; diagnosticReportVersion: string } | undefined }> | undefined) =>
-    (items ?? []).map(r => `${r.id}:${r.version}:${r.status}:${r.report?.diagnosticReportId ?? ''}:${r.report?.diagnosticReportVersion ?? ''}`).join(',')
-  const examKey = reqKey(detail.examinationRequests?.requests)
-  const labKey = reqKey(detail.laboratoryRequests?.requests)
-  const rxKey = JSON.stringify(detail.medicationConclusion ?? null)
-  const dxKey = (detail.diagnosis?.confirmation?.entries ?? [])
-    .map(d => `${d.conditionId}:${d.conditionVersion}:${d.code}`)
-    .join(',')
-  const triageKey = detail.triage === undefined
-    ? ''
-    : `${detail.triage.bloodPressure.systolicMmHg}/${detail.triage.bloodPressure.diastolicMmHg}:${detail.triage.pulseBpm}:${detail.triage.weightKg ?? ''}:${detail.triage.heightCm ?? ''}`
-  return [baseRevision ?? '', examKey, labKey, rxKey, dxKey, triageKey].join('|')
-}
+export { buildOutpatientClinicalScoreRevision } from './clinical-score-query-keys.ts'
 
 export function OutpatientClinicalScoresDisclosure({
   caseId,
@@ -307,16 +317,17 @@ export function OutpatientClinicalScoresDisclosure({
     enabled: open,
     queryFn: ({ signal }) => getOutpatientClinicalScores(caseId, signal),
     queryKey: scoresKey,
-    refetchInterval: open && !readOnly ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(open && !readOnly, 3_000),
     refetchIntervalInBackground: false,
   })
   const saveRisk = useMutation({
-    mutationFn: (payload: { expectedRevision: number; fields: ClinicalRiskAssessmentFieldsInput }) =>
+    mutationFn: (payload: { expectedRevision: number; fields: ClinicalRiskAssessmentFieldsInput; questionnaireAnswers: BedsideQuestionnaireValueInput[] }) =>
       recordOutpatientRiskAssessment({
         encounterId,
         encounterVersion,
         expectedRevision: payload.expectedRevision,
         fields: payload.fields,
+        questionnaireAnswers: payload.questionnaireAnswers,
       }, newIdempotencyKey()),
     onSuccess: async () => {
       await Promise.all([
@@ -338,6 +349,7 @@ export function OutpatientClinicalScoresDisclosure({
         {zh ? '专病风险评估与临床评分' : 'Clinical risk assessment & scores'}
         {completeCount === undefined ? null : <span className="ml-2 text-xs text-muted-foreground tabular-nums">{zh ? `已就绪 ${completeCount}/6` : `${completeCount}/6 complete`}</span>}
       </summary>
+      <OutpatientReportedFactVerification caseId={caseId} enabled={open && !readOnly} locale={locale} scope={scope} />
       <ClinicalScoresBody
         bundle={scores.data}
         canEditRisk={!readOnly}
@@ -347,7 +359,7 @@ export function OutpatientClinicalScoresDisclosure({
         locale={locale}
         onClearSaveError={() => saveRisk.reset()}
         onRetry={() => { void scores.refetch() }}
-        onSaveRisk={(expectedRevision, fields) => saveRisk.mutate({ expectedRevision, fields })}
+        onSaveRisk={(expectedRevision, fields, questionnaireAnswers) => saveRisk.mutate({ expectedRevision, fields, questionnaireAnswers })}
         riskRecord={scores.data?.riskAssessment}
         savingRisk={saveRisk.isPending}
       />
@@ -435,6 +447,7 @@ export function InpatientVitalsAndScoresDisclosure({
   admissionId,
   archived = false,
   canEdit,
+  canVerifyFacts = false,
   clinicalRevision,
   encounterVersion,
   latestVitalSigns,
@@ -448,6 +461,7 @@ export function InpatientVitalsAndScoresDisclosure({
   admissionId: string
   archived?: boolean | undefined
   canEdit: boolean
+  canVerifyFacts?: boolean | undefined
   clinicalRevision?: string | undefined
   encounterVersion: string
   latestVitalSigns: InpatientVitalSignsRecord | undefined
@@ -508,7 +522,7 @@ export function InpatientVitalsAndScoresDisclosure({
     enabled: scoresOpen,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${encodeURIComponent(admissionId)}/clinical-scores`, clinicalScoreBundleSchema, signal),
     queryKey: scoresKey,
-    refetchInterval: scoresOpen && active && !archived ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(scoresOpen && active && !archived, 3_000),
     refetchIntervalInBackground: false,
   })
 
@@ -572,7 +586,7 @@ export function InpatientVitalsAndScoresDisclosure({
           ))}
           {canEdit ? (
             <div className="col-span-2 flex justify-end sm:col-span-4">
-              <Button disabled={!vitalsValid || write.blocked} size="sm" type="submit" variant="outline">{t('记录生命体征', 'Record vital signs')}</Button>
+              <Button data-agent-confirm={t('记录生命体征', 'Record vital signs')} disabled={!vitalsValid || write.blocked} size="sm" type="submit" variant="outline">{t('记录生命体征', 'Record vital signs')}</Button>
             </div>
           ) : null}
         </form>
@@ -590,6 +604,7 @@ export function InpatientVitalsAndScoresDisclosure({
           {t('专病风险评估与临床评分', 'Clinical risk assessment & scores')}
           {completeCount === undefined ? null : <span className="ml-2 text-xs font-normal text-muted-foreground tabular-nums">{t(`已就绪 ${completeCount}/6`, `${completeCount}/6 complete`)}</span>}
         </summary>
+        <InpatientReportedFactVerification admissionId={admissionId} enabled={scoresOpen && canEdit && canVerifyFacts} locale={locale} scope={scope} />
         <ClinicalScoresBody
           bundle={scores.data}
           canEditRisk={canEdit}
@@ -599,13 +614,14 @@ export function InpatientVitalsAndScoresDisclosure({
           locale={locale}
           onClearSaveError={() => write.mutation.reset?.()}
           onRetry={() => { void scores.refetch() }}
-          onSaveRisk={(expectedRevision, fields) => {
+          onSaveRisk={(expectedRevision, fields, questionnaireAnswers) => {
             void write.mutation.mutateAsync({
               input: {
                 admissionId,
                 encounterVersion,
                 expectedRevision,
                 fields,
+                questionnaireAnswers,
               },
               operation: 'inpatient.risk-assessment.record',
             }).then(() => queryClient.invalidateQueries({ queryKey: [...scope, admissionId, 'clinical-scores'] })).catch(() => undefined)

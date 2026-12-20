@@ -45,14 +45,14 @@ export class BetterSqliteAdapter implements SqliteDatabase {
     this.isolatedConnection = options.isolatedConnection ?? this.#ownsDriver
   }
 
-  static openForDatabase(database: ClinMeshDatabase): BetterSqliteAdapter {
+  static openForDatabase(database: ClinMeshDatabase, databasePath = database.databasePath): BetterSqliteAdapter {
     if (isInMemorySqlitePath(database.databasePath)) {
       return new BetterSqliteAdapter(database.driver, {
         ownsDriver: false,
         isolatedConnection: false,
       })
     }
-    const driver = openConfiguredSqliteDriver(database.databasePath, database.busyTimeoutMs)
+    const driver = openConfiguredSqliteDriver(databasePath, database.busyTimeoutMs)
     return new BetterSqliteAdapter(driver, {
       ownsDriver: true,
       isolatedConnection: true,

@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { apiConflictSchema, apiErrorSchema, sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { inpatientInvestigationAcknowledgeInputSchema, inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
@@ -30,7 +30,7 @@ export type ReportSnapshot = z.infer<typeof snapshotSchema>
 export type ReportFailure = z.infer<typeof failureSchema>
 type Facts = z.infer<typeof inpatientInvestigationsSchema>
 export type ReportRecord = { kind: 'laboratory' | 'imaging' | 'examination'; title: string; request: Facts['laboratoryRequests'][number] | Facts['imagingRequests'][number] | Facts['examinationRequests'][number] }
-const prefix = 'clinmesh.inpatient-report-reader:v1:', changedEvent = 'clinmesh.inpatient-report-reader.changed'
+const prefix = diagnosticDraftPrefixes.inpatientReport, changedEvent = 'clinmesh.inpatient-report-reader.changed'
 const discard = createDraftDiscard(prefix, () => window.dispatchEvent(new CustomEvent(changedEvent)), (key, raw) => {
   const draft = draftSchema.parse(JSON.parse(raw))
   if (reportDraftKey(draft.scope) !== key) throw new Error('Report context mismatch')

@@ -1,3 +1,4 @@
+import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
   compactAgentSessionRequestSchema,
@@ -14,6 +15,7 @@ import {
   submitAgentUiBridgeResultRequestSchema,
   testLlmProviderRequestSchema,
   updateAgentDevReflectionSettingsRequestSchema,
+  updateAgentExecutionPolicyRequestSchema,
   updateClinicianMemoryRequestSchema,
   type AgentSessionSseEvent,
 } from '@clinmesh/contracts/agent-sessions'
@@ -25,34 +27,36 @@ import {
   restoreArtifactVersionRequestSchema,
 } from '@clinmesh/contracts/artifacts'
 import {
+  ambientTriggerPauseRequestSchema,
+} from '@clinmesh/contracts/encounter-review'
+import {
   modelUsageControlUpdateSchema,
+  modelUsageFeatureQuotaUpdateBodySchema,
+  modelUsageFeatureSchema,
   modelUsageFilterSchema,
   modelUsageReconcileSchema,
   modelUsageRepriceSchema,
   modelUsageRetentionUpdateSchema,
 } from '@clinmesh/contracts/model-usage'
-import {
-  updateOpenArtifactConfigRequestSchema,
-  updateOpenArtifactMetadataRequestSchema,
-  type OpenArtifactSseEvent,
-  type OpenArtifactStatusResponse,
-  type OpenArtifactSummary,
-} from '@clinmesh/contracts/open-artifact'
 import { AgentOutputScorerError } from '@clinmesh/core/agent-output-scorer'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import {
   apiErrorBody,
+  deploymentPolicyErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  CredentialStoreError,
+  DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import { InpatientError } from '../../inpatient/ports.ts'
@@ -62,13 +66,14 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   ConsultationDialogueError,
+  ModelUsageControlError,
   ModelUsagePolicyError,
   OpenArtifactServiceError,
   type AgentRuntimePort,
   type AgentSessionActor,
 } from '../ports.ts'
 
-const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
+const IS_PRODUCTION_BUILD = typeof __CLINMESH_PRODUCTION_BUILD__ !== 'undefined' && __CLINMESH_PRODUCTION_BUILD__ === true
 
 const artifactListQuerySchema = z.object({
   encounterId: z.string().trim().max(128).optional(),
@@ -85,8 +90,6 @@ const artifactVersionListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).optional(),
 }).strict()
 
-const openArtifactIdParamSchema = z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9._-]+$/)
-
 function normalizeOptionalQueryParam(value: string | undefined): string | undefined {
   return value !== undefined && value.length > 0 ? value : undefined
 }
@@ -102,6 +105,15 @@ function agentRuntimeErrorResponse(
   if (error instanceof AgentOutputScorerError) {
     const status = error.code === 'LIVE_MODEL_SCORING_PERMISSION_REQUIRED' ? 403 : 400
     return context.json(apiErrorBody(context, error.code, error.message), status)
+  }
+  if (error instanceof DeploymentPolicyError) {
+    return deploymentPolicyErrorResponse(context, error)
+  }
+  if (error instanceof ByokSsrfError) {
+    return context.json(apiErrorBody(context, error.code, error.message), 400)
+  }
+  if (error instanceof CredentialStoreError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (
     error instanceof IdentityError
@@ -134,6 +146,7 @@ function agentRuntimeErrorResponse(
     || error instanceof ExpectedVersionConflictError
     || error instanceof FhirRepositoryError
     || error instanceof WorkspaceContextError
+    || error instanceof ModelUsageControlError
   ) {
     return context.json(apiErrorBody(context, error.code, error.message), 409)
   }
@@ -143,12 +156,13 @@ function agentRuntimeErrorResponse(
 export interface AgentRuntimeRouterDeps {
   readonly identity: IdentityPort
   readonly agentRuntime: AgentRuntimePort
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
 }
 
 export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   const router = new Hono()
-  const { identity, agentRuntime } = deps
-  const { agentSessions, artifacts, openArtifact, modelUsage, agentOutputScorer } = agentRuntime
+  const { identity, agentRuntime, deploymentPolicy } = deps
+  const { agentSessions, artifacts, modelUsage, agentOutputScorer } = agentRuntime
 
   if (agentOutputScorer !== undefined) {
     router.post('/api/his/v1/evaluation/agent-output-score', async (context) => {
@@ -171,15 +185,40 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   }
 
   async function resolveAgentActor(context: Context): Promise<AgentSessionActor> {
-    const session = await identity.resolveSessionContext(context.req.raw.headers)
+    const binding = identity.resolveDelegatedSessionBinding !== undefined
+      ? await identity.resolveDelegatedSessionBinding(context.req.raw.headers)
+      : { authSessionId: undefined, session: await identity.resolveSessionContext(context.req.raw.headers) }
+    const { session, authSessionId } = binding
+    const availableRoleCodes = session.availableRoles.map(role => role.code)
     const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
       session.actor.roleCode,
-      session.availableRoles.map(role => role.code),
+      availableRoleCodes,
     )
     return {
       ...session.actor,
       accessibleRoleCodes,
+      availableRoleCodes,
+      ...(authSessionId === undefined ? {} : { delegatedSessionId: authSessionId }),
     }
+  }
+
+  const askPatient = agentRuntime.consultationDialogue?.askPatient
+  if (askPatient) {
+    router.on(['GET', 'POST'], '/api/agents/consultation/:encounterId/grant', async context => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const write = context.req.method === 'POST'
+        if (write) identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const change = write ? {
+          enabled: z.object({ enabled: z.boolean() }).strict().parse(await context.req.json()).enabled,
+          key: requestIdempotencyKey(context),
+        } : undefined
+        return context.json(askPatient.state(actor, context.req.param('encounterId')!, change))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
   }
 
   // ── Model Usage Routes (/api/model-usage/*) ────────────────────────────────
@@ -222,16 +261,16 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       router.post(`/api/model-usage/requests/:attemptId/${operation}`, async (context) => {
         try {
           identity.assertTrustedMutation(context.req.raw.headers)
-          const administrator = await identity.resolveAdministratorActor(
-            context.req.raw.headers,
-            context.req.raw.method,
-            context.req.path,
-          )
+          // Preserve the non-catalog model-usage dual-permission contract: administrator membership + active inpatient clinical read role.
+          const session = await identity.resolveSessionContext(context.req.raw.headers)
+          if (!session.availableRoles.some(role => role.code === 'administrator')) {
+            throw new IdentityError('ROLE_NOT_ALLOWED', 'An administrator account is required')
+          }
           const id = z.uuid().parse(context.req.param('attemptId'))
           const body: unknown = await context.req.json()
           return context.json(operation === 'reconcile'
-            ? modelUsage.reconcile(administrator, id, modelUsageReconcileSchema.parse(body), requestIdempotencyKey(context), true)
-            : modelUsage.reprice(administrator, id, modelUsageRepriceSchema.parse(body), requestIdempotencyKey(context), true))
+            ? modelUsage.reconcile(session.actor, id, modelUsageReconcileSchema.parse(body), requestIdempotencyKey(context), true)
+            : modelUsage.reprice(session.actor, id, modelUsageRepriceSchema.parse(body), requestIdempotencyKey(context), true))
         } catch (error) {
           return agentRuntimeErrorResponse(context, error)
         }
@@ -292,6 +331,44 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         return agentRuntimeErrorResponse(context, error)
       }
     })
+
+    router.get('/api/his/v1/admin/model-usage/feature-quotas', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        return context.json(modelUsage.featureQuotas(actor))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.put('/api/his/v1/admin/model-usage/feature-quotas/:feature', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        const feature = modelUsageFeatureSchema.parse(context.req.param('feature'))
+        const body = modelUsageFeatureQuotaUpdateBodySchema.parse(await context.req.json())
+        const idempotencyKey = requestIdempotencyKey(context)
+        return context.json(
+          modelUsage.updateFeatureQuota(
+            actor,
+            { feature, ...body },
+            idempotencyKey,
+          ),
+        )
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The model usage feature quota update payload is invalid')
+      }
+    })
   }
 
   // ── Agent Session Routes (/api/agents/*) ───────────────────────────────────
@@ -299,9 +376,39 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       const actor = await resolveAgentActor(context)
-      return context.json(buildRoleAgentCapabilitiesManifest(actor.roleCode))
+      const assemblyFilter = agentSessions.getActiveAssemblyFilter?.()
+      return context.json(buildRoleAgentCapabilitiesManifest(actor.roleCode, {
+        codeExecutionEnabled: agentSessions.isCodeExecutionEnabled(actor.workspaceId),
+        ...(assemblyFilter?.enabledModules === undefined ? {} : { enabledModules: assemblyFilter.enabledModules }),
+        ...(assemblyFilter?.worldMode === undefined ? {} : { worldMode: assemblyFilter.worldMode }),
+      }))
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/agents/execution-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveAgentActor(context)
+      return context.json({
+        policy: agentSessions.getExecutionPolicy(actor),
+      })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error)
+    }
+  })
+
+  router.patch('/api/agents/execution-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const body = updateAgentExecutionPolicyRequestSchema.parse(await context.req.json())
+      const policy = await agentSessions.updateExecutionPolicy(actor, body)
+      return context.json({ policy })
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The agent execution policy payload is invalid')
     }
   })
 
@@ -332,19 +439,23 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveAgentActor(context)
+      const actor = await resolveAgentActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
-      if (body.mode === 'local' && !agentSessions.providers.localProvidersEnabled) {
-        throw new AgentSessionError(
-          'AGENT_SESSION_FORBIDDEN',
-          '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
-          403,
-        )
+      if (body.mode === 'local') {
+        deploymentPolicy?.assertAllowed('local-cli-credentials')
+        if (!agentSessions.providers.localProvidersEnabled) {
+          throw new AgentSessionError(
+            'AGENT_SESSION_FORBIDDEN',
+            '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
+            403,
+          )
+        }
       }
       const result = await agentSessions.providers.testConnection(
         body,
         context.req.raw.headers,
         context.req.raw.signal,
+        { usageActor: actor },
       )
       return context.json(result)
     } catch (error) {
@@ -739,60 +850,64 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     }
   })
 
-  router.get('/api/agents/dev-reflections', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      const actor = await resolveAgentActor(context)
-      const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
-      const result = await agentSessions.listDevReflections(actor, { status })
-      return context.json(result)
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflections query is invalid')
-    }
-  })
+  if (!IS_PRODUCTION_BUILD && agentSessions.isDevReflectionMounted?.() === true) {
+    const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
 
-  router.patch('/api/agents/dev-reflections/settings', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
-      const settings = await agentSessions.updateDevReflectionSettings(actor, body)
-      return context.json({ settings })
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflection settings payload is invalid')
-    }
-  })
+    router.get('/api/agents/dev-reflections', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await resolveAgentActor(context)
+        const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
+        const result = await agentSessions.listDevReflections(actor, { status })
+        return context.json(result)
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflections query is invalid')
+      }
+    })
 
-  router.post('/api/agents/dev-reflections/settings/reset', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const settings = await agentSessions.resetDevReflectionSettings(actor)
-      return context.json({ settings })
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error)
-    }
-  })
+    router.patch('/api/agents/dev-reflections/settings', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
+        const settings = await agentSessions.updateDevReflectionSettings(actor, body)
+        return context.json({ settings })
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflection settings payload is invalid')
+      }
+    })
 
-  router.post('/api/agents/sessions/:sessionId/dev-reflections/:reflectionId', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const body = resolveAgentDevReflectionRequestSchema.parse(await context.req.json())
-      const result = await agentSessions.resolveDevReflection(
-        actor,
-        context.req.param('sessionId'),
-        context.req.param('reflectionId'),
-        body,
-      )
-      return context.json(result)
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflection action payload is invalid')
-    }
-  })
+    router.post('/api/agents/dev-reflections/settings/reset', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const settings = await agentSessions.resetDevReflectionSettings(actor)
+        return context.json({ settings })
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.post('/api/agents/sessions/:sessionId/dev-reflections/:reflectionId', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const body = resolveAgentDevReflectionRequestSchema.parse(await context.req.json())
+        const result = await agentSessions.resolveDevReflection(
+          actor,
+          context.req.param('sessionId'),
+          context.req.param('reflectionId'),
+          body,
+        )
+        return context.json(result)
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflection action payload is invalid')
+      }
+    })
+  }
 
   router.post('/api/agents/sessions/:sessionId/fork', async (context) => {
     context.header('Cache-Control', 'no-store')
@@ -903,6 +1018,18 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       }
     })
 
+    router.get('/api/artifacts/:artifactId/export', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await resolveAgentActor(context)
+        deploymentPolicy?.assertAllowed('local-file-export', { roleCode: actor.roleCode })
+        const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
+        return context.json(artifacts.getArtifactDetail(actor, artifactId))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The artifact identifier is invalid')
+      }
+    })
+
     router.get('/api/artifacts/:artifactId/versions', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
@@ -980,279 +1107,49 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     })
   }
 
-  // ── Open Artifact Routes (/api/open-artifact/*) ────────────────────────────
-  if (openArtifact !== undefined) {
-    const filterOwnedArtifacts = async (
-      actor: AgentSessionActor,
-      list: readonly OpenArtifactSummary[],
-    ): Promise<OpenArtifactSummary[]> => {
-      const accessCache = new Map<string, boolean>()
-      const owned: OpenArtifactSummary[] = []
-      for (const item of list) {
-        const sessionId = item.sessionId?.trim() ?? ''
-        if (sessionId.length === 0) continue
-        let allowed = accessCache.get(sessionId)
-        if (allowed === undefined) {
-          allowed = await agentSessions.canAccessClinicianSession(actor, sessionId)
-          accessCache.set(sessionId, allowed)
+  if (agentRuntime.ambientTrigger !== undefined) {
+    const ambientTrigger = agentRuntime.ambientTrigger
+
+    router.get('/api/his/v1/doctor/cases/:caseId/encounter-review', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
+      } catch (error) {
+        if (error instanceof z.ZodError || error instanceof SyntaxError) {
+          const body = apiErrorBody(context, 'INTERNAL_ERROR', '诊疗回顾数据读取失败')
+          console.error('诊疗回顾数据读取失败', body.error.correlationId, error instanceof z.ZodError
+            ? error.issues.map(({ path, code }) => ({ path, code })) : error.name)
+          return context.json(body, 500)
         }
-        if (allowed) owned.push(item)
-      }
-      return owned
-    }
-
-    const scopeStatus = async (
-      actor: AgentSessionActor,
-      status: OpenArtifactStatusResponse,
-    ): Promise<OpenArtifactStatusResponse> => ({
-      ...status,
-      artifacts: await filterOwnedArtifacts(actor, status.artifacts),
-    })
-
-    const assertArtifactOwned = async (
-      actor: AgentSessionActor,
-      artifactId: string,
-      options: { startIfStopped?: boolean } = {},
-    ): Promise<void> => {
-      const summary = await openArtifact.getArtifactSummary(artifactId, options)
-      if (summary === null) {
-        throw new OpenArtifactServiceError('OPEN_ARTIFACT_NOT_FOUND', '未找到指定的协作画布产物。', 404)
-      }
-      const sessionId = summary.sessionId?.trim() ?? ''
-      if (sessionId.length === 0 || !(await agentSessions.canAccessClinicianSession(actor, sessionId))) {
-        throw new OpenArtifactServiceError('OPEN_ARTIFACT_FORBIDDEN', '无权访问其他账号或未归属当前会话的协作画布产物。', 403)
-      }
-    }
-
-    router.get('/api/open-artifact/status', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const actor = await resolveAgentActor(context)
-        const status = await openArtifact.getStatus()
-        return context.json(await scopeStatus(actor, status))
-      } catch (error) {
         return agentRuntimeErrorResponse(context, error)
       }
     })
 
-    router.patch('/api/open-artifact/config', async (context) => {
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const patch = updateOpenArtifactConfigRequestSchema.parse(await context.req.json())
-        const status = await agentSessions.updateOpenArtifactConfig(actor, patch)
-        return context.json(await scopeStatus(actor, status))
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(ambientTrigger.retry(actor, caseId))
       } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The Open Artifact configuration payload is invalid')
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger retry payload is invalid')
       }
     })
 
-    router.post('/api/open-artifact/config/reset', async (context) => {
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/pause', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const status = await agentSessions.resetOpenArtifactConfig(actor)
-        return context.json(await scopeStatus(actor, status))
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        const body = ambientTriggerPauseRequestSchema.parse(await context.req.json())
+        return context.json(ambientTrigger.setPaused(actor, caseId, body.paused))
       } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger pause payload is invalid')
       }
-    })
-
-    router.post('/api/open-artifact/daemon/start', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const status = await agentSessions.startOpenArtifactDaemon(actor)
-        return context.json(await scopeStatus(actor, status))
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.post('/api/open-artifact/daemon/stop', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const status = await agentSessions.stopOpenArtifactDaemon(actor)
-        return context.json(await scopeStatus(actor, status))
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.post('/api/open-artifact/daemon/restart', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const status = await agentSessions.restartOpenArtifactDaemon(actor)
-        return context.json(await scopeStatus(actor, status))
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.get('/api/open-artifact/artifacts', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        const actor = await resolveAgentActor(context)
-        const list = await openArtifact.listArtifactsAndTypes()
-        return context.json({
-          ...list,
-          artifacts: await filterOwnedArtifacts(actor, list.artifacts),
-        })
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.post('/api/open-artifact/artifacts/:id/open', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const id = openArtifactIdParamSchema.parse(context.req.param('id'))
-        await assertArtifactOwned(actor, id, { startIfStopped: true })
-        return context.json(await openArtifact.openArtifact(id))
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The Open Artifact identifier is invalid')
-      }
-    })
-
-    router.patch('/api/open-artifact/artifacts/:id', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const id = openArtifactIdParamSchema.parse(context.req.param('id'))
-        const patch = updateOpenArtifactMetadataRequestSchema.parse(await context.req.json())
-        await assertArtifactOwned(actor, id, { startIfStopped: true })
-        const artifact = await openArtifact.updateArtifactMetadata(id, patch)
-        return context.json({ artifact })
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The Open Artifact update payload is invalid')
-      }
-    })
-
-    router.delete('/api/open-artifact/artifacts/:id', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const id = openArtifactIdParamSchema.parse(context.req.param('id'))
-        await assertArtifactOwned(actor, id, { startIfStopped: true })
-        return context.json(await openArtifact.deleteArtifact(id))
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The Open Artifact identifier is invalid')
-      }
-    })
-
-    router.get('/api/open-artifact/artifacts/:id/thumbnail', async (context) => {
-      try {
-        const actor = await resolveAgentActor(context)
-        const id = openArtifactIdParamSchema.parse(context.req.param('id'))
-        const version = context.req.query('v')
-        await assertArtifactOwned(actor, id, { startIfStopped: false })
-        const thumb = await openArtifact.fetchArtifactThumbnail(id, version)
-        if (!thumb) {
-          return context.json({ error: 'No thumbnail available' }, 404)
-        }
-        return new Response(Buffer.from(thumb.bytes), {
-          status: 200,
-          headers: {
-            'content-type': thumb.contentType,
-            'cache-control': 'private, max-age=60',
-            'x-content-type-options': 'nosniff',
-            'content-security-policy': "default-src 'none'; sandbox",
-          },
-        })
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.post('/api/open-artifact/sessions/:sessionId/wakes/:wakeId/dismiss', async (context) => {
-      context.header('Cache-Control', 'no-store')
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await resolveAgentActor(context)
-        const detail = await agentSessions.dismissPendingOpenArtifactWake(
-          actor,
-          context.req.param('sessionId'),
-          context.req.param('wakeId'),
-        )
-        return context.json(detail)
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-    })
-
-    router.get('/api/open-artifact/events', async (context) => {
-      let actor: AgentSessionActor
-      try {
-        actor = await resolveAgentActor(context)
-      } catch (error) {
-        return agentRuntimeErrorResponse(context, error)
-      }
-
-      context.header('Cache-Control', 'no-cache, no-transform')
-      context.header('X-Accel-Buffering', 'no')
-      return streamSSE(context, async (stream) => {
-        const controller = new AbortController()
-        const onAbort = () => controller.abort()
-        context.req.raw.signal.addEventListener('abort', onAbort, { once: true })
-        stream.onAbort(onAbort)
-
-        let writeChain = Promise.resolve()
-        const enqueue = (event: OpenArtifactSseEvent) => {
-          if (controller.signal.aborted) return
-          writeChain = writeChain.then(async () => {
-            if (controller.signal.aborted) return
-            if (event.type === 'host-open' || event.type === 'artifact-changed') {
-              const sessionId = event.sessionId?.trim() ?? ''
-              if (sessionId.length === 0) return
-              const allowed = await agentSessions.canAccessClinicianSession(actor, sessionId)
-              if (!allowed || controller.signal.aborted) return
-            }
-            await stream.writeSSE({
-              event: event.type,
-              data: JSON.stringify(event),
-            })
-          }).catch(() => undefined)
-        }
-
-        const initialStatus = await openArtifact.getStatus()
-        enqueue({
-          type: 'state',
-          daemonState: initialStatus.daemonState,
-          daemonUrl: initialStatus.daemonUrl,
-          daemonError: initialStatus.daemonError,
-          embedOrigins: initialStatus.embedOrigins,
-        })
-
-        const unsubscribe = openArtifact.subscribe(enqueue)
-        const ping = setInterval(() => {
-          if (controller.signal.aborted) return
-          writeChain = writeChain.then(async () => {
-            if (controller.signal.aborted) return
-            await stream.writeSSE({ event: 'ping', data: '{}' })
-          }).catch(() => undefined)
-        }, 20_000)
-
-        await new Promise<void>((resolveDone) => {
-          if (controller.signal.aborted) {
-            resolveDone()
-            return
-          }
-          controller.signal.addEventListener('abort', () => resolveDone(), { once: true })
-        })
-        clearInterval(ping)
-        unsubscribe()
-      })
     })
   }
 

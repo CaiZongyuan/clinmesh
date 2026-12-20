@@ -1044,6 +1044,10 @@ export class HospitalCatalogRepository {
     }
   }
 
+  hasDepartmentCode(workspaceId: string, epoch: string, code: string): boolean {
+    return this.#database.driver.prepare("SELECT 1 FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? AND kind = 'department' AND code = ?").get(workspaceId, epoch, code) !== undefined
+  }
+
   findOutpatientDepartmentCode(
     workspaceId: string,
     epoch: string,
@@ -1112,6 +1116,65 @@ export class HospitalCatalogRepository {
       `).all(workspaceId, epoch, kind, ...uniqueIds),
     )
     for (const row of rows) map.set(row.item_id, row)
+    return map
+  }
+
+  listActiveOutpatientCatalogItemsByKindAndIds(
+    workspaceId: string,
+    epoch: string,
+    kind: 'department' | 'laboratory' | 'medication' | 'visit-type',
+    ids: readonly string[],
+  ): Map<string, {
+    code: string
+    config_json?: string | undefined
+    item_id: string
+    name_en: string
+    name_zh: string
+    price_fen: number
+    version: number
+  }> {
+    const map = new Map<string, {
+      code: string
+      config_json?: string | undefined
+      item_id: string
+      name_en: string
+      name_zh: string
+      price_fen: number
+      version: number
+    }>()
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) return map
+    const chunkSize = 500
+    for (let offset = 0; offset < uniqueIds.length; offset += chunkSize) {
+      const chunk = uniqueIds.slice(offset, offset + chunkSize)
+      const rows = z.array(z.object({
+        code: z.string(),
+        config_json: z.string().nullable().optional(),
+        item_id: z.string(),
+        name_en: z.string(),
+        name_zh: z.string(),
+        price_fen: z.number(),
+        version: z.number(),
+      })).parse(
+        this.#database.driver.prepare(`
+          SELECT code, item_id, name_zh, name_en, price_fen, version, config_json
+          FROM outpatient_catalog
+          WHERE workspace_id = ? AND epoch = ? AND kind = ? AND active = 1
+            AND item_id IN (${chunk.map(() => '?').join(', ')})
+        `).all(workspaceId, epoch, kind, ...chunk),
+      )
+      for (const row of rows) {
+        map.set(row.item_id, {
+          code: row.code,
+          ...(row.config_json === null || row.config_json === undefined ? {} : { config_json: row.config_json }),
+          item_id: row.item_id,
+          name_en: row.name_en,
+          name_zh: row.name_zh,
+          price_fen: row.price_fen,
+          version: row.version,
+        })
+      }
+    }
     return map
   }
 
@@ -1909,5 +1972,186 @@ export class HospitalCatalogRepository {
     for (const diagnosis of diagnoses) {
       insertDiagnosis.run(workspaceId, epoch, ...diagnosis)
     }
+  }
+
+  readOutpatientMedicationItem(
+    workspaceId: string,
+    epoch: string,
+    catalogItemId: string,
+    options?: { readonly activeOnly?: boolean; readonly medicationKindOnly?: boolean },
+  ): { readonly code: string; readonly configJson: string; readonly nameZh: string } | undefined {
+    const clauses = ['workspace_id = ?', 'epoch = ?', 'item_id = ?']
+    if (options?.medicationKindOnly) clauses.push("kind = 'medication'")
+    if (options?.activeOnly) clauses.push('active = 1')
+    const row = z.object({
+      code: z.string(),
+      config_json: z.string(),
+      name_zh: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT code, name_zh, config_json
+        FROM outpatient_catalog
+        WHERE ${clauses.join(' AND ')}
+      `).get(workspaceId, epoch, catalogItemId),
+    )
+    return row === undefined ? undefined : { code: row.code, configJson: row.config_json, nameZh: row.name_zh }
+  }
+
+  listMedicationCatalogItems(
+    workspaceId: string,
+    epoch: string,
+    options?: { readonly activeOnly?: boolean },
+  ): Array<{ item_id: string; code: string; name_zh: string; config_json: string }> {
+    const activeClause = options?.activeOnly ? 'AND active = 1' : ''
+    return z.array(z.object({
+      code: z.string(),
+      config_json: z.string(),
+      item_id: z.string(),
+      name_zh: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, code, name_zh, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND kind = 'medication' ${activeClause}
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  listActiveHospitalServiceCatalogItems(
+    workspaceId: string,
+    epoch: string,
+  ): Array<{ code: string; config_json: string; name_zh: string; service_id: string; version: number }> {
+    return z.array(z.object({
+      code: z.string(),
+      config_json: z.string(),
+      name_zh: z.string(),
+      service_id: z.string(),
+      version: z.number().int().positive(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT service_id, code, name_zh, version, config_json
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND active = 1
+        ORDER BY name_zh ASC, code ASC, service_id ASC
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  listActiveOutpatientOrderCatalogItems(
+    workspaceId: string,
+    epoch: string,
+  ): Array<{
+    code: string
+    config_json: string
+    item_id: string
+    kind: string
+    name_zh: string
+    price_fen: number
+    version: number
+  }> {
+    return z.array(z.object({
+      code: z.string(),
+      config_json: z.string(),
+      item_id: z.string(),
+      kind: z.string(),
+      name_zh: z.string(),
+      price_fen: z.number().int().nonnegative(),
+      version: z.number().int().positive(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, kind, code, name_zh, price_fen, version, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ?
+          AND kind IN ('laboratory', 'examination', 'imaging', 'pathology', 'procedure')
+          AND active = 1
+        ORDER BY name_zh ASC, code ASC, item_id ASC
+      `).all(workspaceId, epoch),
+    )
+  }
+
+  findActiveHospitalServiceCatalogItemBasic(
+    workspaceId: string,
+    epoch: string,
+    serviceId: string,
+  ): { code: string; config_json: string; name_zh: string; service_id: string } | undefined {
+    return z.object({
+      code: z.string(),
+      config_json: z.string(),
+      name_zh: z.string(),
+      service_id: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT service_id, code, name_zh, config_json
+        FROM hospital_service_catalog
+        WHERE workspace_id = ? AND epoch = ? AND service_id = ? AND active = 1
+      `).get(workspaceId, epoch, serviceId),
+    )
+  }
+
+  findActiveOutpatientCatalogItemBasic(
+    workspaceId: string,
+    epoch: string,
+    itemId: string,
+  ): { code: string; config_json: string; item_id: string; kind: string; name_zh: string } | undefined {
+    return z.object({
+      code: z.string(),
+      config_json: z.string(),
+      item_id: z.string(),
+      kind: z.string(),
+      name_zh: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, kind, code, name_zh, config_json
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND item_id = ? AND active = 1
+      `).get(workspaceId, epoch, itemId),
+    )
+  }
+
+  listOutpatientCatalogPricingByIds(
+    workspaceId: string,
+    epoch: string,
+    itemIds: readonly string[],
+  ): Map<string, { name_zh: string; name_en: string; price_fen: number }> {
+    const result = new Map<string, { name_zh: string; name_en: string; price_fen: number }>()
+    const unique = [...new Set(itemIds)]
+    if (unique.length === 0) return result
+    const placeholders = unique.map(() => '?').join(', ')
+    const rows = z.array(z.object({
+      item_id: z.string(),
+      name_en: z.string(),
+      name_zh: z.string(),
+      price_fen: z.number().int().nonnegative(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT item_id, name_zh, name_en, price_fen
+        FROM outpatient_catalog
+        WHERE workspace_id = ? AND epoch = ? AND item_id IN (${placeholders})
+      `).all(workspaceId, epoch, ...unique),
+    )
+    for (const row of rows) {
+      result.set(row.item_id, { name_zh: row.name_zh, name_en: row.name_en, price_fen: row.price_fen })
+    }
+    return result
+  }
+
+  listInpatientSurgeryMaterialSnapshotsByExecutionIdsAndUseIds(
+    workspaceId: string,
+    epoch: string,
+    executionIds: readonly string[],
+    materialUseIds: readonly string[],
+  ): string[] {
+    if (executionIds.length === 0 || materialUseIds.length === 0) return []
+    const execPlaceholders = executionIds.map(() => '?').join(', ')
+    const usePlaceholders = materialUseIds.map(() => '?').join(', ')
+    return z.array(z.object({ item_json: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT DISTINCT item_json
+        FROM inpatient_surgery_material
+        WHERE workspace_id = ? AND epoch = ?
+          AND execution_id IN (${execPlaceholders})
+          AND material_use_id IN (${usePlaceholders})
+      `).all(workspaceId, epoch, ...executionIds, ...materialUseIds),
+    ).map(row => row.item_json)
   }
 }

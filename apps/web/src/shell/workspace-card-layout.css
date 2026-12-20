@@ -208,3 +208,113 @@
   body:has([data-registration-receipt], [data-billing-receipt]) :is(header, nav, aside, .clinmesh-shell-assistant, .clinmesh-card-flow, .clinmesh-card-queue, .clinmesh-card-scrim, .clinmesh-card-patient, .clinmesh-card-action, [aria-labelledby='registration-records-heading'], [data-billing-non-receipt]) { display: none !important; }
   .clinmesh-card-workspace:has([data-registration-receipt], [data-billing-receipt]), .clinmesh-card-workspace:has([data-registration-receipt], [data-billing-receipt]) :is(.clinmesh-card-columns, .clinmesh-card-main, .clinmesh-card-content) { height: auto; overflow: visible; padding: 0; border: 0; box-shadow: none; }
 }
+
+/* 门诊标签是可往返的工作分区。下划线只标记当前工作面。 */
+[data-doctor-region] .clinmesh-workspace-tabs[data-has-panels] { padding-inline: 0; }
+[data-doctor-region] .clinmesh-workspace-tabs > [data-slot='tabs'] { gap: 0; }
+[data-doctor-region] .clinmesh-workspace-tabs > [data-slot='tabs'] > div:first-child {
+  padding-inline: 1.125rem;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list {
+  height: auto;
+  min-height: 2.65rem;
+  padding: 0;
+  overflow: visible;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab'] {
+  position: relative;
+  min-height: 2.65rem;
+  padding: 0.5rem 0;
+  margin-inline-end: 1.125rem;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab']:hover { color: var(--info); }
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab'][aria-selected='true'] {
+  color: var(--info);
+  font-weight: 650;
+  box-shadow: inset 0 -2px 0 var(--info);
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [data-slot='tabs-indicator'] { display: none; }
+[data-doctor-region] .clinmesh-workspace-tab-measures [data-tab-measure] { padding-inline: 0.575rem; }
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea):not(:focus) {
+  box-shadow: none;
+  background: transparent;
+}
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea):hover { background: var(--muted); }
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea) { line-height: 1.55; }
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-action-end > button[data-variant='default'] {
+  background: var(--info);
+  color: var(--background);
+}
+@media (min-width: 1024px) {
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) { width: clamp(12rem, 15.3vw, 15.5rem); }
+  .cm-doctor-advice {
+    background: var(--card);
+    margin: 0.75rem 0.75rem 0.75rem 0;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border);
+  }
+  [data-cm='app-shell-card']:has(> .cm-doctor-advice),
+  [data-workspace-id='outpatient-doctor'] { background: var(--app-shell); }
+
+}
+
+[data-doctor-region] [data-clinical-document-field='auxiliaryExamination'] { scroll-margin-top: 0.75rem; }
+[data-doctor-region] :is([data-clinical-document-field='menstrualHistory'], [data-clinical-document-field='obstetricHistory']) { min-height: 4rem; }
+@container clinmesh-card-main (min-width: 35rem) and (max-width: 48rem) {
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center > * { max-width: 21rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cm-evidence-arrival {
+    animation: cm-report-arrival var(--cm-duration-step, 440ms) var(--cm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  .cm-advice-surface {
+    animation: cm-surface-fade var(--cm-duration-surface, 160ms) var(--cm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  .cm-context-section, .cm-disclosure-panel, .cm-previsit-expanded, .cm-previsit-compact {
+    animation: cm-glide-in var(--cm-duration-surface, 160ms) var(--cm-ease-glide, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  @keyframes cm-report-arrival {
+    from { box-shadow: inset 3px 0 var(--info), 0 0 0 2px color-mix(in srgb, var(--info) 16%, transparent); }
+    to { box-shadow: inset 0 0 transparent; }
+  }
+  @keyframes cm-surface-fade {
+    from { opacity: 0.72; }
+    to { opacity: 1; }
+  }
+  @keyframes cm-glide-in {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+.cm-advice-progress::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 40%;
+  background: var(--info);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-advice-updating] .cm-advice-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 38%, color-mix(in oklab, var(--info) 7%, transparent) 50%, transparent 62%);
+    animation: cm-advice-sweep 3.4s cubic-bezier(.4,0,.2,1) infinite both;
+  }
+  [data-advice-updating] .cm-advice-card:nth-of-type(2)::after { animation-delay: .25s; }
+  [data-advice-updating] .cm-advice-card:nth-of-type(3)::after { animation-delay: .5s; }
+  .cm-advice-progress::after { animation: cm-advice-progress 1.2s ease-in-out infinite; }
+  .cm-advice-card[data-updated] { animation: cm-advice-ring 2.4s ease-out both; }
+}
+@keyframes cm-advice-progress { from { left: -40%; } to { left: 100%; } }
+@keyframes cm-advice-ring { from { box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 55%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+@keyframes cm-advice-sweep { 0% { transform: translateX(-100%); } 45%, 100% { transform: translateX(100%); } }

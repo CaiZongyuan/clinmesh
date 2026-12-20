@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -35,7 +36,7 @@ function mount(options: { locale?: WorkspaceLocale; materials?: typeof materials
     if (custom) return custom
     if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '1', virtualTime: time, requests: [plan], executions: [], inProgress: [] })
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: options.materials ?? materials })
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: options.reservations?.() ?? [], reservationSets: [] })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: options.reservations?.() ?? [], reservationSets: [] })
     throw new Error(`Unexpected ${path}`)
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client)
@@ -81,7 +82,9 @@ it('坏稿只在同键成功回执证明计划归属且明确确认后丢弃，�
   await user.type(await release.findByRole('textbox', { name: '释放预留共同理由' }), reason)
   await user.click(await release.findByRole('checkbox', { name: /选择合成钛夹/ }))
   await user.click(release.getByRole('button', { name: '审阅释放预留' }))
-  await user.click(screen.getByRole('button', { name: '确认释放所选预留' }))
+  const confirmReleaseBtn = screen.getByRole('button', { name: '确认释放所选预留' })
+  expect(confirmReleaseBtn.hasAttribute('data-agent-confirm')).toBe(false)
+  await user.click(confirmReleaseBtn)
   await screen.findByRole('button', { name: '核查并恢复原预留请求' })
   original.unmount()
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.reservation-batch:'))!
@@ -212,7 +215,9 @@ it('集中确认逐项办理且第二项明确失败保留输入，其他成功�
   expect(review.textContent).toContain('腹腔镜下胆囊切除术')
   expect(review.textContent).toContain('单独缝合用途')
   expect(posts).toEqual([])
-  await user.click(within(review).getByRole('button', { name: '确认新增所选预留' }))
+  const confirmCreateBtn = within(review).getByRole('button', { name: '确认新增所选预留' })
+  expect(confirmCreateBtn.hasAttribute('data-agent-confirm')).toBe(false)
+  await user.click(confirmCreateBtn)
   await waitFor(() => expect(posts).toHaveLength(3))
   await waitFor(() => expect(screen.getByRole('region', { name: '新增预留逐项结果' }).textContent).toContain('目录或业务规则已变化，请刷新后重新选择。'))
   expect(posts.map(post => post.body.input.materialId)).toEqual(['material-1', 'material-2', 'material-3'])
@@ -297,8 +302,8 @@ it('释放保留逐项原预留和最终理由，审阅后资料变化拦截整�
   await user.click(screen.getByRole('button', { name: '确认释放所选预留' }))
   await waitFor(() => expect(posts).toHaveLength(2))
   expect(posts.map(post => [post.path, post.body.input.expectedReservationVersion, post.body.input.reason])).toEqual(expect.arrayContaining([
-    ['/api/his/v1/inpatient/admissions/admission-1/drg/reservations/reservation-1/release', 5, '手术方案调整释放'],
-    ['/api/his/v1/inpatient/admissions/admission-1/drg/reservations/reservation-2/release', 4, '单项余量无需备用'],
+    ['/api/his/v1/inpatient/admissions/admission-1/material-reservations/reservation-1/release', 5, '手术方案调整释放'],
+    ['/api/his/v1/inpatient/admissions/admission-1/material-reservations/reservation-2/release', 4, '单项余量无需备用'],
   ]))
 })
 

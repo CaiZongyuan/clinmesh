@@ -364,7 +364,10 @@ export class InpatientMaterialReservations {
       operation: 'inpatient.drg.reservation.create',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientMaterialReservationListSchema,
-      authorize: () => this.#inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.#inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.#inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       this.#inpatientContext.assertNotArchived(context, input.admissionId)
       const admission = this.#inpatientContext.assertAdmitted(context, input.admissionId)
@@ -416,7 +419,10 @@ export class InpatientMaterialReservations {
       operation: 'inpatient.drg.reservation.replace-batch',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientMaterialReservationListSchema,
-      authorize: () => this.#inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.#inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.#inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       const effects: CommandEffect[] = []
       const data = this.replaceReservationsInTransaction(context, input, effects)
@@ -503,8 +509,12 @@ export class InpatientMaterialReservations {
       operation: 'inpatient.drg.reservation.release',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientMaterialReservationListSchema,
-      authorize: () => this.#inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.#inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.#inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId)
       const row = this.#repository.findMaterialReservationStatus(context, input.admissionId, input.reservationId)
       if (row === undefined) {
         throw new BillingError('INPATIENT_RESERVATION_NOT_FOUND', '未找到本次住院的耗材预留', 404)

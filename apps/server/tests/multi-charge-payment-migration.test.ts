@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor } from '../src/kernel/index.ts'
+import { CommandExecutor, createBusinessClock } from '../src/kernel/index.ts'
 import { BillingRepository, PaymentCollection, PaymentLedger } from '../src/modules/billing/index.ts'
-import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createBillingContextAdapter, createBillingSimulatorAdapter } from './fixtures/billing-test-adapters.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
@@ -43,12 +43,13 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
         .run(context.workspaceId, context.epoch, id, id, `ServiceRequest/${id}`, amount, amount, now)
     }
     const billingRepo = new BillingRepository(database)
+    const businessClock = createBusinessClock({ mode: 'wall', now: () => new Date(now) })
     const collection = new PaymentCollection({
       repository: billingRepo,
-      contextPort: createBillingContextAdapter(database),
+      contextPort: createBillingContextAdapter(database, businessClock),
       simulator: createBillingSimulatorAdapter(database),
     })
-    const commands = new CommandExecutor(database, new FhirRepository(database))
+    const commands = new CommandExecutor(database, new FhirRepository(database), { businessClock })
     const config = { context, operation: 'payment.confirm', input: { previewId: 'original-preview', commitToken: 'synthetic-original-token' },
       expectedVersions: {}, idempotencyKey: 'synthetic-original-key', dataSchema: z.object({ paymentId: z.string() }) }
     const original = commands.execute(config, () => {
@@ -95,11 +96,34 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
       '0129_clinical-prompt-cards.sql',
       '0130_pack-exit-state.sql',
       '0131_disease-pack-activation.sql',
+      '0132_drop-dsh-agent-dead-tables.sql',
+      '0133_agent-grant-purpose.sql',
+      '0134_diagnostic-system-actors.sql',
+      '0135_workspace-world-mode.sql',
+      '0136_drop-legacy-audio-tables.sql',
+      '0137_drop-scenario-epoch-state-definition-fk.sql',
+      '0138_fhir-resource-source-module.sql',
+      '0139_hospital-concept-mapping.sql',
+      '0140_outpatient-intake-and-payment-policies.sql',
+      '0141_inbound-reliability-and-system-background.sql',
+      '0142_external-report-receipt-and-finding-link.sql',
+      '0143_launch-ticket-jti.sql',
+      '0144_inbound-processed-message.sql',
+      '0145_command-delegation-columns.sql',
+      '0146_practitioner-role-followup-nurse.sql',
+      '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql',
     ])
     preservedTables.forEach((table, index) => expect(database.driver.prepare(`SELECT * FROM ${table}`).all()).toEqual(
       table === 'charge_record'
-        ? (originalRows[index] as Array<Record<string, unknown>>).map(row => ({ ...row, coverage_json: null }))
-        : originalRows[index],
+        ? rowList.parse(originalRows[index]).map(row => ({ ...row, coverage_json: null }))
+        : table === 'command_receipt'
+          ? rowList.parse(originalRows[index]).map(row => ({
+              ...row,
+              agent_grant_id: null,
+              delegated_session_id: null,
+              delegating_actor_id: null,
+            }))
+          : originalRows[index],
     ))
     expect(database.driver.prepare('SELECT * FROM outpatient_refund_preview ORDER BY preview_id').all())
       .toEqual(previews.map(preview => ({ ...preview, charge_item_id: 'charge' })))

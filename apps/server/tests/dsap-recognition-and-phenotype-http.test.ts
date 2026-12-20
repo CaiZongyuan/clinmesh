@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -43,10 +44,9 @@ import { resolveEffectiveConceptVocabulary } from '@clinmesh/core/concept-vocabu
 import { evaluatePackTrigger } from '@clinmesh/core/disease-pack'
 import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core/phenotype-matcher'
 import {
-  DiseasePackRegistry,
-  computeDiseasePackFingerprint,
   listFrozenDsapGoldenCases,
 } from '../src/modules/case-simulation/index.ts'
+import { DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -277,7 +277,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       testItem('2100604A', '脑利钠肽测定', '血清、血浆', 'ng/L', 1, [upperRule(100, 5)]),
       testItem('2100704A', '氨基末端脑利钠肽前体测定', '血清、血浆', 'ng/L', 0, [upperRule(125, 15)]),
       testItem('1700404A', '肌酐测定', '血清、血浆', 'umol/L', 0, [rangeRule(57, 97)]),
-      testItem('1201004A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
+      testItem('1200604A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
     ]
     const panels = [
       panelItem('CN-LAB-LIPIDS', '血脂全套组合', '血清、血浆', ['2000104A', '2000204A', '2000304A', '2000404A', '2000604A', '2000704A']),
@@ -377,7 +377,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(effective).toBeDefined()
     expect(effective!.pack.manifest.packType).toBe('recognition')
     expect(effective!.pack.manifest.status).toBe('active')
-    expect(computeDiseasePackFingerprint(effective!.pack)).toMatch(/^[a-f0-9]{64}$/)
+    expect(effective!.contentHash).toMatch(/^[a-f0-9]{64}$/)
 
     const catalogRes = await ready.app.request('/api/his/v1/catalogs/disease-packs', {
       headers: { cookie: cookies.doctor },
@@ -391,7 +391,8 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     const fhCatalog = catalog.items.find(item => item.id === 'familial-hypercholesterolemia')!
     expect(fhCatalog.packType).toBe('recognition')
     expect(fhCatalog.status).toBe('active')
-    expect(fhCatalog.fingerprint).toBe(effective!.pack.manifest.fingerprint)
+    expect(fhCatalog.fingerprint).toBe(effective!.contentHash)
+    expect(fhCatalog.contentHash).toBe(effective!.contentHash)
   })
 
   it('activates familial-hypercholesterolemia ONLY on fh-premature-cad-clue-v1 and stays inactive across all other 9 frozen golden cases', async () => {
@@ -558,6 +559,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     const preLabLdlSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-ldl')
     const preLabGeneSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-genetic')
     expect(preLabTshSuggestion?.catalogItemId).toBeTruthy()
+    expect(preLabTshSuggestion?.itemCodes).toEqual(['1200604A', '3016-3'])
     expect(preLabTshSuggestion?.allowedIndicationCodes?.length).toBeGreaterThan(0)
     expect(preLabTshSuggestion?.reviewedService?.outpatientBilling).not.toBeNull()
     expect(preLabLdlSuggestion?.catalogItemId).toBeTruthy()
@@ -618,17 +620,8 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     )).json())
     const reportedLipids = detailAfterDispatch.laboratoryRequests!.requests.find(r => r.id === issuedLab.id)!
     expect(reportedLipids.status).toBe('reported')
-    const ackLabRes = await postJson(
-      `/api/his/v1/laboratory-requests/${reportedLipids.id}/reports/${reportedLipids.report!.diagnosticReportId}/actions/acknowledge`,
-      cookies.doctor,
-      {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedLipids.report!.diagnosticReportId}`]: reportedLipids.report!.diagnosticReportVersion,
-        },
-        input: { expectedRequestVersion: reportedLipids.version },
-      },
-    )
-    expect(ackLabRes.status, await ackLabRes.clone().text()).toBe(200)
+    await openReport(ready, cookies.doctor, fhVisit.encounterId, reportedLipids.report!)
+    await resolveReportDraft(ready, cookies.doctor, fhVisit.outpatientCaseId, 'sign')
 
     // Check FH recognition pack activation without E78.01 + recognitionCard clues
     const postLabBundle = diseasePackRuntimeBundleSchema.parse(await (await ready.app.request(
@@ -636,7 +629,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       { headers: { cookie: cookies.doctor } },
     )).json())
     const fhActive = postLabBundle.packs.find(pack => pack.packId === 'familial-hypercholesterolemia')!
-    expect(fhActive.activationStatus).toBe('active')
+    expect(fhActive).toMatchObject({ activationStatus: 'inactive', bindingStatus: 'suggested', currentStageId: null, allowedTools: [] })
     expect(fhActive.matchedTriggerIds).toEqual(expect.arrayContaining([
       'fh-longitudinal-ldl-and-cad-or-fhx',
       'fh-fhx-and-marked-ldl-cross-time',
@@ -660,6 +653,11 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(triggerEval.matched).toBe(true)
     expect(triggerEval.matchedFactIds.length).toBeGreaterThanOrEqual(3)
 
+    const adopted = await postJson(`/api/his/v1/outpatient/cases/${fhVisit.outpatientCaseId}/disease-packs/${fhActive.packId}/toggle`, cookies.doctor, {
+      input: { expectedVersion: fhActive.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认识别建议' },
+    })
+    expect(adopted.status, await adopted.clone().text()).toBe(200)
+    expect(await adopted.json()).toMatchObject({ data: { activationStatus: 'active', bindingStatus: 'adopted' } })
     // Tool policy: read-only authorized (200), write / forbidden action denied (403)
     const readAuthRes = await postJson(
       `/api/his/v1/outpatient/cases/${fhVisit.outpatientCaseId}/disease-packs/familial-hypercholesterolemia/tools/authorize`,

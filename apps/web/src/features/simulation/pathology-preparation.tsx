@@ -20,7 +20,7 @@ import {
   newIdempotencyKey,
   preparePathologyCases,
 } from '../../shell/api-client.ts'
-import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
+import { ImagingViewerSlot, type ImagingViewerSource } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -159,7 +159,7 @@ export function PatientPathologyPreparation({ caseId, locale }: { caseId: string
                   <AlertDescription>{getWorkspaceErrorMessage(prepare.error, getWorkspaceMessages(locale))}</AlertDescription>
                 </Alert>
               ) : null}
-              <Button className="mt-3" disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
+              <Button agentResponsibility className="mt-3" disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
                 {zh ? '按当前清单重新准备' : 'Prepare with the current catalog'}
               </Button>
             </div>
@@ -198,7 +198,7 @@ function PathologyAssetReview({ assetId, locale }: { assetId: string; locale: Wo
   }
   return (
     <div className="mt-2 grid gap-3">
-      <ImagingViewer key={assetId} locale={locale} source={source} />
+      <ImagingViewerSlot key={assetId} locale={locale} source={source} />
       {asset.data.reports.map(report => (
         <div className="text-sm" key={report.revision}>
           <p className="text-xs text-muted-foreground">{zh ? `报告修订 ${report.revision}` : `Report revision ${report.revision}`}</p>
@@ -319,7 +319,7 @@ export function PathologyCoveragePanel({ locale }: { locale: WorkspaceLocale }) 
               })}
               <div className="flex flex-wrap items-center gap-3 border-t pt-3">
                 <span className="text-sm">{zh ? `已准备 ${coverage.data.cases.prepared} / ${coverage.data.cases.total} 例` : `Prepared ${coverage.data.cases.prepared} / ${coverage.data.cases.total} cases`}</span>
-                <Button disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
+                <Button agentResponsibility disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
                   {zh ? '准备下一批病例' : 'Prepare the next batch'}
                 </Button>
                 {prepare.data === undefined ? null : (

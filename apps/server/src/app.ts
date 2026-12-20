@@ -1,78 +1,64 @@
-import { extname } from 'node:path'
 import type { HealthResponse } from '@clinmesh/contracts/health'
-import { serveStatic } from '@hono/node-server/serve-static'
-import { Hono, type Context } from 'hono'
-import { z } from 'zod'
-import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
-import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
-import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
+import { Hono } from 'hono'
+import {
+  createAgentActionApproveHandler,
+  createAgentActionListHandler,
+  createAgentActionProposeHandler,
+  createAgentActionRejectHandler,
+} from './http/agent-action-proposal-handler.ts'
+import {
+  createAppErrorHandler,
+  createCommandReceiptsHandler,
+  createRequestContextMiddleware,
+  mountStaticWebAssets,
+  mountPatientAssets,
+} from './http/app-runtime-handlers.ts'
+import { createDemoProfileGuardMiddleware } from './http/demo-profile-guard.ts'
+import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
+import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
+import { createWorkspaceErrorHandler } from './http/workspace-error-handler.ts'
+import { createWorkspaceEventsHandler } from './http/workspace-events-handler.ts'
+import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
+import type {
+  AgentActionProposalService,
+  BusinessClock,
+  ClinMeshTelemetry,
+  CommandExecutor,
+  InboundReliabilityPort,
+  ModuleHost,
+  OutboxDispatcher,
+} from './kernel/index.ts'
+import { createIdentityRouter } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
-import type { VoicePort } from './modules/voice/ports.ts'
-import { reportRuntimeError } from './runtime-error-reporting.ts'
+import { loadOptionalPluginEntry } from './optional-plugin-loader.ts'
+import type { RuntimeFhirInteropRuntime, RuntimeVoiceHandle } from './optional-plugin-ports.ts'
 
 export interface CreateAppOptions {
+  readonly dispatcher?: OutboxDispatcher | undefined
+  readonly agentActionProposals?: AgentActionProposalService | undefined
+  readonly businessClock?: BusinessClock | undefined
   readonly commands?: CommandExecutor | undefined
-  readonly fhir?: FhirInteropRuntime | undefined
+  readonly fhir?: RuntimeFhirInteropRuntime | undefined
   readonly identity?: IdentityPort | undefined
+  readonly inboundReliability?: InboundReliabilityPort | undefined
   readonly moduleHost?: ModuleHost | undefined
-  readonly voice?: VoicePort | undefined
+  readonly telemetry?: ClinMeshTelemetry | undefined
+  readonly voice?: RuntimeVoiceHandle | undefined
+  readonly patientRoot?: string | undefined
   readonly webRoot?: string | undefined
 }
 
-const commandReceiptQuerySchema = z.object({
-  idempotencyKey: z.string().min(8).max(128),
-  operationId: z.string().min(1).max(128),
-}).strict()
-
-const requestCorrelationIds = new WeakMap<Request, string>()
-
-function isServicePath(path: string): boolean {
-  return path === '/api' || path.startsWith('/api/') || path === '/fhir' || path.startsWith('/fhir/')
-}
-
-function disabledModuleResponse(context: Context, moduleId: string) {
-  return context.json(
-    apiErrorBody(context, 'MODULE_DISABLED', `Optional module "${moduleId}" is disabled in the active Runtime Assembly Profile`),
-    503,
-  )
-}
-
-function handleAppError(error: unknown, context: Context) {
-  const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
-  reportRuntimeError({
-    correlationId,
-    error,
-    method: context.req.method,
-    route: context.req.routePath,
-    scope: 'http',
-  })
-  context.header('X-Correlation-Id', correlationId)
-  if (context.req.path === '/fhir' || context.req.path.startsWith('/fhir/')) {
-    return context.json(
-      {
-        resourceType: 'OperationOutcome' as const,
-        issue: [{ severity: 'error' as const, code: 'exception', diagnostics: 'The FHIR request could not be completed' }],
-      },
-      500,
-      { 'Content-Type': 'application/fhir+json' },
-    )
-  }
-  return context.json({
-    error: { code: 'INTERNAL_ERROR', correlationId, message: 'The ClinMesh request could not be completed' },
-  }, 500)
-}
-
-export function createApp(options: CreateAppOptions = {}): Hono {
+export function createApp(options: CreateAppOptions = {}) {
   const app = new Hono()
+  const workspaceEvents = new AbortController()
+  const handleAppError = createAppErrorHandler(options.telemetry)
 
-  app.use('*', async (context, next) => {
-    const correlationId = ensureRequestCorrelationId(context)
-    requestCorrelationIds.set(context.req.raw, correlationId)
-    await next()
-    context.header('X-Correlation-Id', correlationId)
-  })
+  app.use('*', createRequestContextMiddleware(options.telemetry))
   app.onError(handleAppError)
+
+  // `/metrics` 仅在独立指标监听器（默认 127.0.0.1）提供；主业务服务端口必须确定返回 404。
+  app.all('/metrics', context => context.notFound())
+  app.all('/metrics/*', context => context.notFound())
 
   app.get('/api/health', (context) => {
     const response: HealthResponse = { service: 'clinmesh-server', status: 'ok', fhirVersion: '5.0.0' }
@@ -80,20 +66,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   })
 
   if (options.moduleHost !== undefined) {
-    app.route('/', options.moduleHost.app)
-    const booted = options.moduleHost.bootedModules
-    if (!booted.includes('drg-cn')) app.all('/api/his/v1/inpatient/admissions/:admissionId/drg/*', c => disabledModuleResponse(c, 'drg-cn'))
-    if (!booted.includes('voice')) app.all('/api/voice/*', c => disabledModuleResponse(c, 'voice'))
-    if (!booted.includes('fhir-interop')) app.all('/fhir/R5/*', c => disabledModuleResponse(c, 'fhir-interop'))
-    if (!booted.includes('lakehouse')) app.all('/api/data/v1/lakehouse/*', c => disabledModuleResponse(c, 'lakehouse'))
-    if (!booted.includes('agent-mirage')) app.all('/api/agent/mirage/*', c => disabledModuleResponse(c, 'agent-mirage'))
+    app.use('*', createDemoProfileGuardMiddleware(options.moduleHost.demoProfile))
+    options.moduleHost.mountRoutes(app)
   } else {
     if (options.identity !== undefined) {
       app.route('/', createIdentityRouter({ identity: options.identity }))
     }
     let standaloneFhirApp: Promise<Hono> | undefined
     app.all('/fhir/R5/*', async (context) => {
-      standaloneFhirApp ??= import('./modules/fhir-interop/index.ts').then(({ createFhirInteropRouter }) => {
+      standaloneFhirApp ??= loadOptionalPluginEntry<{
+        createFhirInteropRouter: (opts?: { fhir?: RuntimeFhirInteropRuntime }) => Hono
+      }>('fhir-interop').then(({ createFhirInteropRouter }) => {
         const sub = new Hono()
         sub.onError(handleAppError)
         sub.route('/', createFhirInteropRouter(options.fhir === undefined ? {} : { fhir: options.fhir }))
@@ -103,51 +86,57 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     })
   }
 
+  if (options.identity !== undefined) {
+    app.get('/api/his/v1/operations', createHisOperationsListHandler(options.identity, options.moduleHost))
+    app.post('/api/his/v1/workspace/errors', createWorkspaceErrorHandler(options.identity))
+  }
+
+  if (options.identity !== undefined && options.businessClock !== undefined) {
+    app.get('/api/his/v1/workspace/events', createWorkspaceEventsHandler(options.identity, options.businessClock, options, workspaceEvents.signal))
+    app.get('/api/his/v1/workspace/clock', createWorkspaceClockHandler(options.identity, options.businessClock))
+  }
+
+  if (options.identity !== undefined && options.inboundReliability !== undefined) {
+    const inboundHandlers = createInboundReliabilityHandlers(options.identity, options.inboundReliability)
+    app.get('/api/his/v1/inbound/sources', inboundHandlers.listSources)
+    app.get('/api/his/v1/inbound/dead-letters', inboundHandlers.listDeadLetters)
+    app.post('/api/his/v1/inbound/sources/actions/backfill', inboundHandlers.triggerBackfill)
+    app.post('/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry', inboundHandlers.retryDeadLetter)
+    app.post('/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard', inboundHandlers.discardDeadLetter)
+  }
+
   if (options.identity !== undefined && options.commands !== undefined) {
-    const { identity, commands } = options
-    app.get('/api/his/v1/command-receipts', async (context) => {
-      try {
-        const query = commandReceiptQuerySchema.parse(context.req.query())
-        const actor = await identity.resolveReceiptActor(
-          context.req.raw.headers,
-          context.req.raw.method,
-          context.req.path,
-          query.operationId,
-        )
-        return context.json(readHisCommandReceipt(commands, actor, query.operationId, query.idempotencyKey))
-      } catch (error) {
-        if (error instanceof z.ZodError) return invalidInputResponse(context)
-        if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
-          return context.json(apiErrorBody(context, error.code, error.message), error.status)
-        }
-        if (error instanceof CommandConflictError || error instanceof WorkspaceContextError) {
-          return context.json(apiErrorBody(context, error.code, error.message), 409)
-        }
-        throw error
-      }
-    })
+    app.get('/api/his/v1/command-receipts', createCommandReceiptsHandler(options.identity, options.commands))
   }
 
+  if (options.identity !== undefined && options.agentActionProposals !== undefined) {
+    app.post(
+      '/api/his/v1/agent-actions/proposals',
+      createAgentActionProposeHandler(options.identity, options.agentActionProposals),
+    )
+    app.get(
+      '/api/his/v1/agent-actions/proposals',
+      createAgentActionListHandler(options.identity, options.agentActionProposals),
+    )
+    app.post(
+      '/api/his/v1/agent-actions/proposals/actions/approve',
+      createAgentActionApproveHandler(options.identity, options.agentActionProposals),
+    )
+    app.post(
+      '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      createAgentActionRejectHandler(options.identity, options.agentActionProposals),
+    )
+  }
+
+  mountPatientAssets(
+    app,
+    options.patientRoot,
+    options.moduleHost?.worldMode === 'sandbox',
+    options.moduleHost?.demoProfile,
+  )
   if (options.webRoot !== undefined) {
-    app.use('/assets/*', async (context, next) => {
-      await next()
-      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
-        context.header('Access-Control-Allow-Origin', '*')
-      }
-    })
-    app.use('/widget-runtime/*', async (context, next) => {
-      await next()
-      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
-        applyWidgetRuntimeSecurityHeaders(context)
-      }
-    })
-    app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))
-    const serveEntryPoint = serveStatic({ root: options.webRoot, path: 'index.html' })
-    app.get('*', async (context, next) => {
-      if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
-      return (await serveEntryPoint(context, next)) ?? context.notFound()
-    })
+    mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }
 
-  return app
+  return Object.assign(app, { closeWorkspaceEvents: () => workspaceEvents.abort() })
 }

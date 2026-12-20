@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { execFile, spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -6,18 +7,22 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ServerType } from '@hono/node-server'
 import {
   agentCapabilityGrantSchema,
   agentClientSchema,
+  type AgentCapabilityGrantPurpose,
 } from '@clinmesh/contracts/agent'
+import type { WorldMode } from '@clinmesh/contracts/his'
+import type { HisOperationIdentity } from '@clinmesh/contracts/his-operations'
+import { CliProblem, assertCliOperationPolicy } from '../../cli/src/operation-policy.ts'
+import { IdentityError, assertOperationGatewayPolicy } from '../src/modules/identity/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
 import { z } from 'zod'
 import { pciCaseSourceResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   sendConsultationMessageResponseSchema,
   retryConsultationReplyResponseSchema,
   billingQueueSchema,
@@ -178,10 +183,7 @@ class CliE2eChatProvider implements JsonChatCompletionsProvider {
 
   async completeJson(input: JsonChatCompletionInput) {
     if (input.schemaName === 'clinical_document_quality' || input.schemaName === 'clinical_document_quality_verification') {
-      return { content: JSON.stringify({ issues: [], agentFactChecks: [], recordingChecks: [] }), model: input.model }
-    }
-    if (input.usageContext?.stage === 'recording') {
-      return { content: JSON.stringify({ additions: [] }), model: input.model }
+      return { content: JSON.stringify({ issues: [], agentFactChecks: [] }), model: input.model }
     }
     this.requests.push(input)
     const output = this.#outputs.shift()
@@ -301,51 +303,59 @@ function responseDroppingProxy(upstreamOrigin: string): Server {
   })
 }
 
-describe('clinmesh CLI process over real HTTP', () => {
-  it('recovers one response-lost Agent write through its Command receipt without duplicating the Effect', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-process-'))
-    const password = 'synthetic-cli-process-password'
-    const port = await reservePort()
-    const serverOrigin = `http://127.0.0.1:${port}`
-    const runtime = await createClinMeshRuntime({
-      authBaseUrl: serverOrigin,
-      authSecret: 'synthetic-cli-process-secret-32-bytes',
-      cursorSecret: 'synthetic-cli-process-cursor-secret',
-      databasePath: join(directory, 'clinmesh.sqlite'),
-      demoPassword: password,
-      migrationMode: 'apply',
-      trustedOrigins: [serverOrigin],
-    })
-    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
-    expect(await listen(server)).toBe(serverOrigin)
-    cleanups.push(async () => {
-      await closeServer(server)
-      await runtime.close()
-      await rm(directory, { force: true, recursive: true })
-    })
+async function createAdministratorCliProcessFixture() {
+  const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-process-'))
+  const password = 'synthetic-cli-process-password'
+  const port = await reservePort()
+  const serverOrigin = `http://127.0.0.1:${port}`
+  const runtime = await createClinMeshRuntime({
+    authBaseUrl: serverOrigin,
+    authSecret: 'synthetic-cli-process-secret-32-bytes',
+    cursorSecret: 'synthetic-cli-process-cursor-secret',
+    databasePath: join(directory, 'clinmesh.sqlite'),
+    demoPassword: password,
+    migrationMode: 'apply',
+    trustedOrigins: [serverOrigin],
+  })
+  const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
+  expect(await listen(server)).toBe(serverOrigin)
+  cleanups.push(async () => {
+    await closeServer(server)
+    await runtime.close()
+    await rm(directory, { force: true, recursive: true })
+  })
 
-    const humanEnv = { CLINMESH_CONFIG_DIR: join(directory, 'cli-config') }
-    const humanLogin = await runCli([
-      'auth', 'login',
-      '--profile', 'admin',
-      '--server-url', serverOrigin,
-      '--email', 'admin@demo.clinmesh.local',
-      '--password-stdin',
-    ], humanEnv, `${password}\n`)
-    expect(humanLogin).toMatchObject({ code: 0, stderr: '' })
-    expect(JSON.parse(humanLogin.stdout)).toMatchObject({
-      data: { authMode: 'human', profile: 'admin', serverUrl: serverOrigin },
-      ok: true,
-    })
-    const humanContext = await runCli(
-      ['context', 'show', '--profile', 'admin'],
-      humanEnv,
-    )
-    expect(humanContext).toMatchObject({ code: 0, stderr: '' })
-    expect(JSON.parse(humanContext.stdout)).toMatchObject({
-      data: { actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' } },
-      ok: true,
-    })
+  const humanEnv = { CLINMESH_CONFIG_DIR: join(directory, 'cli-config') }
+  const humanLogin = await runCli([
+    'auth', 'login',
+    '--profile', 'admin',
+    '--server-url', serverOrigin,
+    '--email', 'admin@demo.clinmesh.local',
+    '--password-stdin',
+  ], humanEnv, `${password}\n`)
+  expect(humanLogin).toMatchObject({ code: 0, stderr: '' })
+  expect(JSON.parse(humanLogin.stdout)).toMatchObject({
+    data: { authMode: 'human', profile: 'admin', serverUrl: serverOrigin },
+    ok: true,
+  })
+  const humanContext = await runCli(
+    ['context', 'show', '--profile', 'admin'],
+    humanEnv,
+  )
+  expect(humanContext).toMatchObject({ code: 0, stderr: '' })
+  expect(JSON.parse(humanContext.stdout)).toMatchObject({
+    data: {
+      actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' },
+      worldMode: 'sandbox',
+    },
+    ok: true,
+  })
+  return { humanEnv, serverOrigin }
+}
+
+describe('clinmesh CLI process over real HTTP', () => {
+  it('prepares PCI data idempotently and synchronizes the local data catalog through built CLI processes', async () => {
+    const { humanEnv } = await createAdministratorCliProcessFixture()
 
     const prepareArgs = ['admin', 'pci-case', 'prepare', '--expected-epoch', 'epoch-1', '--profile', 'admin', '--idempotency-key', 'cli-pci-prepare-1']
     const prepared = cliData(await runCli(prepareArgs, humanEnv), 'admin.pci-case.prepare', pciCaseSourceResponseSchema)
@@ -355,42 +365,59 @@ describe('clinmesh CLI process over real HTTP', () => {
     expect(repeated.data).toEqual(prepared.data)
     expect(repeated.effects).toEqual([])
 
-    const signIn = await fetch(`${serverOrigin}/api/auth/sign-in/email`, {
-      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
-      headers: { 'content-type': 'application/json', origin: serverOrigin },
-      method: 'POST',
+    const dataSyncOutput = await runCli(['data', 'sync', '--profile', 'admin'], humanEnv)
+    expect(dataSyncOutput).toMatchObject({ code: 0, stderr: '' })
+    expect(JSON.parse(dataSyncOutput.stdout)).toMatchObject({
+      data: { registeredCount: expect.any(Number) },
+      ok: true,
     })
-    expect(signIn.status).toBe(200)
-    const cookie = signIn.headers.getSetCookie()[0]?.split(';', 1)[0] ?? ''
-    const controlHeaders = {
-      'content-type': 'application/json',
-      cookie,
-      origin: serverOrigin,
-    }
-    const clientResponse = await fetch(`${serverOrigin}/api/agent/v1/clients`, {
-      body: JSON.stringify({ name: 'CLI process registrar' }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-client-create-1' },
-      method: 'POST',
-    })
-    const client = agentClientSchema.parse(await clientResponse.json())
-    const grantResponse = await fetch(`${serverOrigin}/api/agent/v1/grants`, {
-      body: JSON.stringify({
-        agentClientId: client.agentClientId,
-        operationIds: ['fhir.metadata.read', 'patient.create', 'patient.search'],
-        practitionerRoleId: 'practitioner-role-registrar',
-        ttlSeconds: 3600,
-      }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-registrar-grant-1' },
-      method: 'POST',
-    })
-    expect(grantResponse.status).toBe(200)
-    const grant = agentCapabilityGrantSchema.parse(await grantResponse.json())
+  }, 30_000)
+
+  it('recovers one response-lost Agent write through its Command receipt without duplicating the Effect', async () => {
+    const { humanEnv, serverOrigin } = await createAdministratorCliProcessFixture()
+    const clientCreateOutput = await runCli([
+      'agent', 'client', 'create',
+      '--profile', 'admin',
+      '--name', 'CLI process registrar',
+      '--idempotency-key', 'cli-e2e-client-create-1',
+    ], humanEnv)
+    expect(clientCreateOutput).toMatchObject({ code: 0, stderr: '' })
+    const client = agentClientSchema.parse(
+      (JSON.parse(clientCreateOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
+    const grantCreateOutput = await runCli([
+      'agent', 'grant', 'create',
+      '--profile', 'admin',
+      '--agent-client-id', client.agentClientId,
+      '--practitioner-role-id', 'practitioner-role-registrar',
+      '--purpose', 'evaluation',
+      '--operation', 'fhir.metadata.read',
+      '--operation', 'patient.create',
+      '--operation', 'patient.search',
+      '--ttl-seconds', '3600',
+      '--idempotency-key', 'cli-e2e-registrar-grant-1',
+    ], humanEnv)
+    expect(grantCreateOutput).toMatchObject({ code: 0, stderr: '' })
+    const grant = agentCapabilityGrantSchema.parse(
+      (JSON.parse(grantCreateOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
     const agentEnv = {
       CLINMESH_AGENT_ID: 'cli-process-agent',
       CLINMESH_AGENT_TASK_ID: 'cli-process-task',
       CLINMESH_SERVER_URL: serverOrigin,
       CLINMESH_TOKEN: grant.token,
     }
+
+    const agentContextOutput = await runCli(['context', 'show'], agentEnv)
+    expect(agentContextOutput).toMatchObject({ code: 0, stderr: '' })
+    expect(JSON.parse(agentContextOutput.stdout)).toMatchObject({
+      data: {
+        grant: { purpose: 'evaluation' },
+        purpose: 'evaluation',
+        worldMode: 'sandbox',
+      },
+      ok: true,
+    })
 
     const metadata = await runCli(['fhir', 'metadata'], agentEnv)
     expect(metadata).toMatchObject({ code: 0, stderr: '' })
@@ -454,18 +481,20 @@ describe('clinmesh CLI process over real HTTP', () => {
       ok: true,
     })
 
-    const triageGrantResponse = await fetch(`${serverOrigin}/api/agent/v1/grants`, {
-      body: JSON.stringify({
-        agentClientId: client.agentClientId,
-        operationIds: ['triage.record'],
-        practitionerRoleId: 'practitioner-role-triage-nurse',
-        ttlSeconds: 3600,
-      }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-triage-grant-1' },
-      method: 'POST',
-    })
-    expect(triageGrantResponse.status).toBe(200)
-    const triageGrant = agentCapabilityGrantSchema.parse(await triageGrantResponse.json())
+    const triageGrantOutput = await runCli([
+      'agent', 'grant', 'create',
+      '--profile', 'admin',
+      '--agent-client-id', client.agentClientId,
+      '--practitioner-role-id', 'practitioner-role-triage-nurse',
+      '--purpose', 'evaluation',
+      '--operation', 'triage.record',
+      '--ttl-seconds', '3600',
+      '--idempotency-key', 'cli-e2e-triage-grant-1',
+    ], humanEnv)
+    expect(triageGrantOutput).toMatchObject({ code: 0, stderr: '' })
+    const triageGrant = agentCapabilityGrantSchema.parse(
+      (JSON.parse(triageGrantOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
     const crossGrantReceipt = await runCli([
       'command', 'receipt', 'get',
       '--operation-id', 'patient.create',
@@ -499,7 +528,27 @@ describe('clinmesh CLI process over real HTTP', () => {
     })
   }, 30_000)
 
-  it('completes one generated Synthetic Case across all HIS roles through built CLI processes', async () => {
+  describe.sequential('completes one generated Synthetic Case across all HIS roles through built CLI processes', () => {
+    let close: (() => Promise<void>) | undefined
+    let consultation: Awaited<ReturnType<typeof consult>>
+    let investigation: Awaited<ReturnType<typeof investigate>>
+
+    afterAll(async () => { await close?.() })
+
+    it('生成病例、挂号分诊并恢复问诊回复', async () => {
+      consultation = await consult(cleanup => { close = cleanup })
+    }, 60_000)
+
+    it('签署病历、确认诊断并完成检验缴费和报告确认', async () => {
+      investigation = await investigate(consultation)
+    }, 60_000)
+
+    it('开具处方、完诊、收款并审方发药', async () => {
+      await dispensePrescription(consultation, investigation)
+    }, 60_000)
+  })
+
+  async function consult(onClose: (cleanup: () => Promise<void>) => void) {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-cross-role-'))
     const password = 'synthetic-cli-cross-role-password'
     const port = await reservePort()
@@ -534,7 +583,7 @@ describe('clinmesh CLI process over real HTTP', () => {
     })
     const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
     expect(await listen(server)).toBe(serverOrigin)
-    cleanups.push(async () => {
+    onClose(async () => {
       await closeServer(server)
       await runtime.close()
       await rm(directory, { force: true, recursive: true })
@@ -551,6 +600,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       'content-type': 'application/json',
       cookie,
       origin: serverOrigin,
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
     }
     const adminContext = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
     await runtime.scenarioData.enqueueGeneration({
@@ -601,6 +651,7 @@ describe('clinmesh CLI process over real HTTP', () => {
           agentClientId: client.agentClientId,
           operationIds,
           practitionerRoleId: `practitioner-role-${role}`,
+          purpose: 'evaluation',
           ttlSeconds: 3600,
         }),
         headers: { ...controlHeaders, 'idempotency-key': idempotencyKey },
@@ -610,6 +661,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       return agentCapabilityGrantSchema.parse(await response.json()).token
     }
     const agentEnv = (token: string) => ({
+      NODE_COMPILE_CACHE: join(directory, 'compile-cache'),
       CLINMESH_AGENT_ID: 'cli-cross-role-agent',
       CLINMESH_AGENT_TASK_ID: 'cli-cross-role-task',
       CLINMESH_SERVER_URL: serverOrigin,
@@ -711,7 +763,6 @@ describe('clinmesh CLI process over real HTTP', () => {
       'encounter.laboratory-request.issue',
       'encounter.prescription.draft.set',
       'encounter.prescription.issue',
-      'laboratory-report.acknowledge',
     ], 'cli-cross-role-doctor-grant-1')
     const doctorQueue = cliData(
       await execute(doctorToken, ['doctor', 'queue', 'list']),
@@ -771,6 +822,11 @@ describe('clinmesh CLI process over real HTTP', () => {
     chatProvider.currentModel = 'synthetic-model-c'
     expect(cliData(await execute(doctorToken, retryArgs, retryInput), 'encounter.consultation.reply.retry', retryConsultationReplyResponseSchema)).toEqual(recovered)
     expect(chatProvider.requests).toHaveLength(modelCallCount)
+    return { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem, password, serverOrigin }
+  }
+
+  async function investigate(consultation: Awaited<ReturnType<typeof consult>>) {
+    const { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem } = consultation
     const laboratoryCatalog = cliData(
       await execute(doctorToken, [
         'doctor', 'case', 'laboratory-catalog', 'search',
@@ -944,21 +1000,26 @@ describe('clinmesh CLI process over real HTTP', () => {
     )
     const laboratoryRequest = reportedCase.laboratoryRequests?.requests[0]
     if (laboratoryRequest?.report === undefined) throw new Error('LIS did not create a report')
-    cliData(
-      await execute(doctorToken, [
-        'laboratory-report', 'acknowledge',
-        '--input', '-',
-        '--idempotency-key', 'cli-cross-role-report-ack-1',
-      ], {
-        diagnosticReportId: laboratoryRequest.report.diagnosticReportId,
-        diagnosticReportVersion: laboratoryRequest.report.diagnosticReportVersion,
-        expectedRequestVersion: laboratoryRequest.version,
-        requestId: laboratoryRequest.id,
-      }),
-      'laboratory-report.acknowledge',
-      acknowledgeLaboratoryReportResponseSchema,
-    )
+    // CLI 查询不产生医生查看记录，转由责任医生本人在工作台查看。
+    expect(reportedCase.sameVisitReportViews).toEqual([])
+    const login = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: consultation.serverOrigin },
+      body: JSON.stringify({ email: 'doctor@demo.clinmesh.local', password: consultation.password }),
+    })
+    expect(login.status).toBe(200)
+    const doctor = login.headers.getSetCookie()[0]!.split(';', 1)[0]!
+    await openReport(runtime, doctor, doctorItem.encounterId, laboratoryRequest.report, consultation.serverOrigin)
+    await resolveReportDraft(runtime, doctor, doctorItem.caseId, 'discard', consultation.serverOrigin)
 
+    return { cashierToken, diagnosis }
+  }
+
+  async function dispensePrescription(
+    consultation: Awaited<ReturnType<typeof consult>>,
+    investigation: Awaited<ReturnType<typeof investigate>>,
+  ) {
+    const { execute, doctorToken, doctorItem, mintGrant } = consultation
+    const { cashierToken, diagnosis } = investigation
     const prescriptionDraft = cliData(
       await execute(doctorToken, [
         'encounter', 'prescription', 'draft', 'set',
@@ -1103,5 +1164,99 @@ describe('clinmesh CLI process over real HTTP', () => {
       dispenseResponseSchema,
     ).data
     expect(dispense).toMatchObject({ scenarioStatus: 'completed', status: 'completed' })
-  }, 60_000)
+  }
+
+  it('maintains 100% problem-code parity between CLI assertCliOperationPolicy and server assertOperationGatewayPolicy across Steps 1-3', () => {
+    const worldModes: readonly WorldMode[] = ['sandbox', 'live']
+    const operationWorldSets: ReadonlyArray<readonly WorldMode[]> = [
+      ['sandbox'],
+      ['live'],
+      ['sandbox', 'live'],
+    ]
+    const operationIdentitySets: ReadonlyArray<readonly HisOperationIdentity[]> = [
+      ['human'],
+      ['agent'],
+      ['system'],
+      ['human', 'agent'],
+      ['human', 'system'],
+      ['agent', 'system'],
+      ['human', 'agent', 'system'],
+    ]
+    const authModes: readonly ('human' | 'agent')[] = ['human', 'agent']
+    const grantPurposes: ReadonlyArray<AgentCapabilityGrantPurpose | undefined> = [undefined, 'assist', 'evaluation']
+    const allowlistStates: readonly ('missing' | 'denied' | 'allowed')[] = ['missing', 'denied', 'allowed']
+
+    const runCli = (input: Parameters<typeof assertCliOperationPolicy>[0]): string | null => {
+      try {
+        assertCliOperationPolicy(input)
+        return null
+      } catch (error) {
+        expect(error).toBeInstanceOf(CliProblem)
+        return (error as CliProblem).problem.code
+      }
+    }
+
+    const runServer = (input: Parameters<typeof assertOperationGatewayPolicy>[0]): string | null => {
+      try {
+        assertOperationGatewayPolicy(input)
+        return null
+      } catch (error) {
+        expect(error).toBeInstanceOf(IdentityError)
+        return (error as IdentityError).code
+      }
+    }
+
+    let checked = 0
+    for (const worldMode of worldModes) {
+      for (const worlds of operationWorldSets) {
+        for (const identities of operationIdentitySets) {
+          const operation = {
+            id: 'parity.test.operation',
+            identities,
+            roles: ['outpatient-doctor'] as const,
+            worlds,
+          }
+          for (const authMode of authModes) {
+            const purposes = authMode === 'human' ? ([undefined] as const) : grantPurposes
+            const allowlistedOptions = authMode === 'human' ? (['allowed'] as const) : allowlistStates
+            for (const grantPurpose of purposes) {
+              for (const allowlistState of allowlistedOptions) {
+                const cliGrantIds = allowlistState === 'missing'
+                  ? undefined
+                  : allowlistState === 'allowed'
+                    ? [operation.id]
+                    : []
+                const serverIsAllowlisted = allowlistState === 'missing'
+                  ? undefined
+                  : () => allowlistState === 'allowed'
+                const cliCode = runCli({
+                  authMode,
+                  ...(authMode === 'agent' && cliGrantIds !== undefined ? { grantOperationIds: cliGrantIds } : {}),
+                  ...(grantPurpose === undefined ? {} : { grantPurpose }),
+                  operation,
+                  worldMode,
+                })
+                const serverCode = runServer({
+                  actorKind: authMode,
+                  currentWorld: worldMode,
+                  ...(grantPurpose === undefined ? {} : { grantPurpose }),
+                  ...(authMode === 'agent' && serverIsAllowlisted !== undefined ? { isAllowlisted: serverIsAllowlisted } : {}),
+                  operation,
+                  roleCode: 'outpatient-doctor',
+                })
+                expect(
+                  cliCode,
+                  `mismatch for world=${worldMode} opWorlds=${worlds.join(',')} identities=${identities.join(',')} auth=${authMode} purpose=${String(grantPurpose)} allowlist=${allowlistState}`,
+                ).toBe(serverCode)
+                checked += 1
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2 worldModes * 3 opWorldSets * 7 identitySets * (1 human + 3 purposes * 3 allowlistStates) = 42 * 10 = 420 cases
+    expect(checked).toBe(420)
+  })
 })

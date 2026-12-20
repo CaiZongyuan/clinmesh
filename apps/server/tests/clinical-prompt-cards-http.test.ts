@@ -1,9 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import { waitForAdvice } from './wait-for-advice.ts'
+import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
+import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { adminDiseasePackEnablementResponseSchema, diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   clinicalPromptBundleSchema,
@@ -11,6 +15,7 @@ import {
   clinicalPromptDismissResponseSchema,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import { clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality'
+import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import {
   apiErrorSchema,
   createPatientResponseSchema,
@@ -22,12 +27,21 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
+import { inpatientPciSelectionResponseSchema, inpatientPciSelectionSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
+import { AGENT_RUNTIME_PORT } from '../src/modules/agent-runtime/index.ts'
+import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
+import { createReferenceMedicationListAdapter } from '../src/adapters/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
+import { MEDICATION_LIST_PORT } from '../src/kernel/index.ts'
+import {
+  createClinMeshRuntime,
+  type ClinMeshSliceAssemblyOptions,
+} from '../src/runtime.ts'
 import {
   createPciPaymentDrgFixture,
   parsePciResponse,
@@ -38,6 +52,16 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 import { pciGuidelineDocuments } from './fixtures/dsap-browser.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
+
+function versionedArtifact(base: LoadedDiseasePackArtifact, version: string, update?: (files: Map<string, Uint8Array>) => void) {
+  const files = new Map(base.files)
+  files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, version })))
+  update?.(files)
+  files.set('checksums.json', Buffer.from(JSON.stringify({ files: [...files]
+    .filter(([path]) => path !== 'manifest.json' && path !== 'checksums.json')
+    .map(([path, bytes]) => ({ path, sha256: createHash('sha256').update(bytes).digest('hex') })) })))
+  return assembleDiseasePackArtifact(files)
+}
 
 const auditDetailSchema = z.object({
   cardId: z.string(),
@@ -82,7 +106,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     if (options.withSyntheticPack) {
       prepared.options.diseasePackDirs = [options.syntheticPackDir ?? SYNTHETIC_PACK_DIR]
-      if (options.syntheticPackDir !== undefined) prepared.options.diseasePackVerifyFingerprint = false
+    // All pack directories are always checksum-verified by default; no bypass switch exists.
+    if (options.syntheticPackDir !== undefined) prepared.options.diseasePackDirs = [options.syntheticPackDir]
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',
@@ -114,6 +139,21 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         const payload = JSON.parse(body.messages[1]!.content) as unknown
         modelCalls.push({ payload, schemaName })
         if (!options.onModelCall) {
+          if (schemaName === 'doctor_recommendations') {
+            const advice = { judgment: '现有资料待核对', questions: [], missing: [], candidateIds: [], citedGuidelineIds: [], keyEvidenceIds: [] }
+            return Response.json({
+              choices: [{ message: { content: JSON.stringify(advice) } }], id: 'syn-advice-' + modelCalls.length,
+              model: 'synthetic-s8-model', usage: { completion_tokens: 20, prompt_tokens: 100, total_tokens: 120 },
+            })
+          }
+          if (schemaName === 'background_draft') {
+            return Response.json({
+              choices: [{ message: { content: JSON.stringify({ summaryZh: '后台整理已核对', proposals: [] }) } }],
+              id: `syn-s8-${modelCalls.length}`,
+              model: 'synthetic-s8-model',
+              usage: { completion_tokens: 12, prompt_tokens: 60, total_tokens: 72 },
+            })
+          }
           throw new Error(`Unexpected LLM invocation on zero-LLM path: ${schemaName}`)
         }
         const content = options.onModelCall(schemaName, payload, modelCalls.length)
@@ -128,6 +168,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    if (options.withSyntheticPack) await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), options.syntheticPackDir ?? SYNTHETIC_PACK_DIR)
     return { fixture, modelCalls }
   }
 
@@ -142,6 +183,28 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       WHERE workspace_id = ? AND epoch = ?
     `).get(row.workspace_id, row.epoch) as { virtual_time: string }
     return { epoch: row.epoch, virtualTime: timeRow.virtual_time, workspaceId: row.workspace_id }
+  }
+
+  const expectOnlyDraftAndAdvice = (
+    calls: ReadonlyArray<{ payload: unknown; schemaName: string }>,
+    expectedTriggerKinds: readonly string[],
+    adviceCount: number,
+  ) => {
+    const advice = calls.filter(call => call.schemaName === 'doctor_recommendations')
+    expect(advice).toHaveLength(adviceCount)
+    for (const call of advice) {
+      expect(call.payload).toMatchObject({ visitFacts: { version: 0, facts: [] }, verifiedEvidence: expect.any(Array) })
+    }
+    expect(calls.filter(call => call.schemaName !== 'doctor_recommendations')
+      .map(call => [call.schemaName, (call.payload as { triggerKind?: string }).triggerKind]),
+    ).toEqual(expectedTriggerKinds.map(kind => ['background_draft', kind]))
+  }
+
+  async function waitForAmbientIdle(fixture: PciPaymentDrgFixture, caseId: string) {
+    await fixture.runtime.moduleHost.ports
+      .tryResolve(AGENT_RUNTIME_PORT)
+      ?.ambientTrigger
+      ?.waitForIdle(currentScope(fixture), caseId)
   }
 
   async function createOutpatientVisit(
@@ -159,11 +222,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       }, randomUUID(), {}),
     )).data.patient
     const catalog = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const registered = (await parsePciResponse(
       registrationResponseSchema,
       await fixture.request('registrar', '/api/his/v1/registrations/actions/register', {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: generalDepartment!.id,
+        locationId: generalLocation!.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
@@ -197,6 +264,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     const queue = await fixture.read('doctor', '/api/his/v1/doctor/queue', doctorQueueSchema)
     const item = queue.items.find(row => row.encounterId === registered.encounterId)!
+    await waitForAmbientIdle(fixture, item.caseId)
     const detail = await fixture.read('doctor', `/api/his/v1/doctor/cases/${item.caseId}`, doctorCaseDetailSchema)
     return { caseId: item.caseId, detail, encounterId: registered.encounterId, patientId: registered.patientId }
   }
@@ -356,12 +424,306 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     return id
   }
 
-  it('sync encounter-open and order-draft-select timings run with 0 LLM calls, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
+  it('历史比较在主体采用后、停用前仍锁定首次采用的包版本', async () => {
+    const { fixture } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) {
+      insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    }
+    const packs = fixture.runtime.workflow.diseasePacks
+    const old = packs.registry.getArtifact('coronary-cad')
+    const toggle = `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`
+    const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', toggle, { overrideMode: 'enabled', expectedVersion: 0 }))
+    expect(adopted.data.version).toBe(old.manifest.version)
+    const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', z.object({ scenarioRunId: z.string(), virtualTime: z.string() }).loose())
+    const asOf = new Date(Date.parse(scenario.virtualTime) + 60_000).toISOString()
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), versionedArtifact(old, '2099.0.0'), 1)
+    const advanced = await fixture.request('admin', `/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: scenario.virtualTime, targetVirtualTime: new Date(Date.parse(asOf) + 60_000).toISOString(),
+    })
+    expect(advanced.status, await advanced.clone().text()).toBe(200)
+    const disabled = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', toggle, { overrideMode: 'disabled', expectedVersion: 1 }))
+    expect(disabled.data).toMatchObject({ bindingStatus: 'disabled', version: old.manifest.version })
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts`
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie: await fixture.login('doctor') }), 'GET', path)
+    const subject = { kind: 'outpatient' as const, id: visit.caseId, patientId: visit.patientId }
+    for (const timing of ['encounter-open', 'report-arrived']) {
+      const history = await fixture.read('doctor', `${path}?timing=${timing}&asOf=${encodeURIComponent(asOf)}`, clinicalPromptBundleSchema)
+      const card = history.cards.find(item => item.category === 'longitudinal-comparison')
+      expect(card?.longitudinalComparison?.operatorResult).toMatchObject({ packVersion: old.manifest.version, contentHash: old.contentHash })
+    }
+    const summary = packs.activeRuntimeSummaryForSubject(actor, subject, asOf)
+    expect(summary.entries.find(entry => entry.packId === 'coronary-cad')).toMatchObject({ version: old.manifest.version, activationStatus: 'active' })
+    const now = await fixture.read('doctor', `${path}?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(now.cards.filter(card => card.category === 'longitudinal-comparison')).toEqual([])
+  })
+
+  it('两条提示 HTTP 链仅消费本包声明的沙箱比较，展示事实版本、规范单位和变化而不判达标', async () => {
+    const { fixture, modelCalls } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
+    const baselineId = insertLabObservation(fixture, { ...visit, code: '1700303A', display: 'LDL-C', unit: 'mg/dL', value: 139.212, effectiveAt: '2026-08-20T08:00:00+08:00' })
+    const external = await fixture.request('admin', '/api/his/v1/evidence/external-reports/ingest', {
+      patientId: visit.patientId, encounterId: visit.encounterId, ingestionChannel: 'external-evidence-source',
+      sourceSystem: 'comparison-outside', fillerReportNo: 'comparison-outside-1', category: 'laboratory', reportStatus: 'final',
+      issuedAt: currentScope(fixture).virtualTime,
+      observations: [{ code: '13457-7', display: 'LDL-C', status: 'final', effectiveAt: '2026-08-19T00:00:00Z', valueQuantity: { value: 9, unit: 'mmol/L' } }],
+    })
+    expect(external.status, await external.clone().text()).toBe(200)
+    insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'uncomparable', value: 8, effectiveAt: '2026-08-21T00:00:00Z' })
+    const basePath = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts`
+    const before = await fixture.read('doctor', `${basePath}?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(before.cards.filter(card => card.category === 'longitudinal-comparison')).toEqual([])
+    const latestId = insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value: 1.25, effectiveAt: '2026-08-24T08:00:00+08:00' })
+    const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
+    const coronary = packs.packs.find(pack => pack.packId === 'coronary-cad')!
+    expect(coronary).not.toHaveProperty('followUpLdlSummary')
+    expect(packs.packs.find(pack => pack.packId === 't2dm-renal-care')?.comparisons).toBeUndefined()
+    const comparison = coronary.comparisons?.[0]
+    expect(comparison).toMatchObject({
+      contentHash: fixture.runtime.workflow.diseasePacks.registry.getEffective('coronary-cad').contentHash,
+      declarationId: 'ldl-follow-up', operatorId: 'ldl-comparison', operatorVersion: 1,
+      packId: 'coronary-cad', packVersion: '2026-12-11.r1',
+      result: { kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
+        baseline: { value: 3.6, measuredAt: '2026-08-20T00:00:00.000Z' }, latest: { value: 1.25, measuredAt: '2026-08-24T00:00:00.000Z' } },
+    })
+    expect(comparison?.basedOnFactVersions.map(ref => [ref.recordId, ref.recordVersion])).toEqual([[baselineId, '1'], [latestId, '1']])
+    for (const timing of ['encounter-open', 'report-arrived']) {
+      const prompts = await fixture.read('doctor', `${basePath}?timing=${timing}`, clinicalPromptBundleSchema)
+      const cards = prompts.cards.filter(card => card.category === 'longitudinal-comparison')
+      expect(cards).toHaveLength(1)
+      expect(cards[0]).toMatchObject({ packId: 'coronary-cad', indicator: 'info', longitudinalComparison: { operatorResult: comparison } })
+      expect(cards[0]!.summary).toContain('3.6 -> 1.25 mmol/L（下降 2.35 mmol/L）')
+      expect(cards[0]!.summary).not.toMatch(/达标|1\.4/)
+      expect(cards[0]!.basedOnFactVersions).toEqual(comparison?.basedOnFactVersions)
+    }
+    const scope = currentScope(fixture)
+    const original = fixture.runtime.fhir.read(scope, 'Observation', latestId)
+    fixture.runtime.fhir.update(scope, { ...original, status: 'corrected', valueQuantity: { value: 1.1, unit: 'mmol/L' } }, original.meta!.versionId!)
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie: await fixture.login('doctor') }), 'GET', basePath)
+    await fixture.runtime.workflow.promptCards.handleReportArrived(actor, { ...visit, id: visit.caseId, kind: 'outpatient' })
+    const corrected = await fixture.read('doctor', `${basePath}?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(corrected.cards.find(card => card.category === 'longitudinal-comparison' && !card.stale)?.longitudinalComparison?.operatorResult).toMatchObject({
+      result: { latest: { value: 1.1 }, delta: -2.5 }, basedOnFactVersions: [{ recordVersion: '1' }, { recordVersion: '2' }],
+    })
+    const latest = fixture.runtime.fhir.read(scope, 'Observation', latestId)
+    fixture.runtime.fhir.update(scope, { ...latest, status: 'entered-in-error' }, latest.meta!.versionId!)
+    const withdrawn = await fixture.read('doctor', `${basePath}?timing=report-arrived`, clinicalPromptBundleSchema)
+    expect(withdrawn.cards.filter(card => card.category === 'longitudinal-comparison' && !card.stale)).toEqual([])
+    expect(withdrawn.cards.some(card => card.category !== 'longitudinal-comparison')).toBe(true)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
+  })
+
+  it('已采信病例来源历史作为最早基线，与本院复查经真实沙箱比较并保留事实版本', async () => {
+    const { fixture, modelCalls } = await setupFixture()
+    const stay = await fixture.preparePciAdmission()
+    const scope = currentScope(fixture)
+    const sourceReference = 'Observation/source-ldl-baseline'
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_resource (workspace_id, case_id, source_reference, resource_type, resource_json)
+      VALUES (?, ?, ?, 'Observation', ?)
+    `).run(scope.workspaceId, stay.sourceCaseId, sourceReference, JSON.stringify({
+      code: { coding: [{ code: '13457-7', display: 'LDL-C', system: 'http://loinc.org' }] },
+      effectiveDateTime: '2026-08-20T00:00:00Z', issued: '2026-08-20T01:00:00Z', status: 'final',
+      valueQuantity: { value: 3.6, unit: 'mmol/L' },
+    }))
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_history (workspace_id, case_id, sequence, source_reference, resource_type, clinical_date, title)
+      VALUES (?, ?, 999, ?, 'Observation', '2026-08-20T01:00:00Z', '外院血脂基线')
+    `).run(scope.workspaceId, stay.sourceCaseId, sourceReference)
+    const visit = { caseId: stay.admissionId, encounterId: stay.admissionId, patientId: stay.patientId }
+    const latestId = insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value: 1.25, effectiveAt: '2026-08-24T00:00:00Z' })
+    const path = `/api/his/v1/inpatient/admissions/${stay.admissionId}`
+    const ledger = await fixture.read('inpatient-doctor', `${path}/clinical-fact-ledger`, clinicalFactLedgerSchema)
+    const baseline = ledger.facts.find(fact => fact.provenance.recordId === sourceReference)!
+    expect(baseline.eligibleForScoringAndRedLine).toBe(false)
+    expect((await fixture.read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)).packs.find(pack => pack.packId === 'coronary-cad')?.comparisons).toBeUndefined()
+    const verified = await fixture.request('inpatient-doctor', `${path}/clinical-fact-verifications`, {
+      factId: baseline.factId, decision: 'verified', expectedSourceVersion: baseline.provenance.recordVersion,
+      note: '核对病例来源血脂原件后采信',
+    })
+    expect(verified.status, await verified.clone().text()).toBe(200)
+    const verifiedLedger = await fixture.read('inpatient-doctor', `${path}/clinical-fact-ledger`, clinicalFactLedgerSchema)
+    expect(verifiedLedger.facts.find(fact => fact.factId === baseline.factId)?.eligibleForScoringAndRedLine).toBe(true)
+    const assertComparison = async () => {
+      const packs = await fixture.read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+      const comparison = packs.packs.find(pack => pack.packId === 'coronary-cad')?.comparisons?.[0]
+      expect(comparison).toMatchObject({ result: { kind: 'comparison', unit: 'mmol/L', delta: -2.35,
+        baseline: { factId: baseline.factId, value: 3.6, measuredAt: '2026-08-20T00:00:00.000Z' },
+        latest: { value: 1.25, measuredAt: '2026-08-24T00:00:00.000Z' } } })
+      expect(comparison?.basedOnFactVersions.map(ref => [ref.recordId, ref.recordVersion])).toEqual([[sourceReference, '1'], [latestId, '1']])
+      for (const timing of ['encounter-open', 'report-arrived']) {
+        const prompts = await fixture.read('inpatient-doctor', `${path}/clinical-prompts?timing=${timing}`, clinicalPromptBundleSchema)
+        expect(prompts.cards.find(card => card.category === 'longitudinal-comparison' && !card.stale)?.longitudinalComparison?.operatorResult).toEqual(comparison)
+      }
+    }
+    await assertComparison()
+    insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value: 2.8, effectiveAt: '2026-08-22T00:00:00Z' })
+    await assertComparison()
+    expect(modelCalls).toHaveLength(0)
+  })
+
+  it('两次外院复查经真实接入和责任医生采信入口后才参与沙箱比较', async () => {
+    const { fixture, modelCalls } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    for (const [index, code, value, unit, effectiveAt] of [
+      [1, '1700303A', 139.212, 'mg/dL', '2026-08-20T00:00:00Z'],
+      [2, '13457-7', 1.25, 'mmol/L', '2026-08-24T00:00:00Z'],
+    ] as const) {
+      const ingested = await fixture.request('admin', '/api/his/v1/evidence/external-reports/ingest', {
+        patientId: visit.patientId, encounterId: visit.encounterId, ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'synthetic-comparison-rechecks', fillerReportNo: `recheck-${index}`, sourceRevision: 'v1',
+        category: 'laboratory', reportStatus: 'final', issuedAt: currentScope(fixture).virtualTime,
+        observations: [{ code, display: 'LDL-C', status: 'final', effectiveAt, valueQuantity: { value, unit } }],
+      })
+      expect(ingested.status, await ingested.clone().text()).toBe(200)
+    }
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`
+    const compare = async () => (await fixture.read('doctor', path, clinicalPromptBundleSchema)).cards.filter(card => card.category === 'longitudinal-comparison')
+    expect(await compare()).toEqual([])
+    const ledger = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-ledger`, clinicalFactLedgerSchema)
+    const facts = ledger.facts.filter(fact => fact.category === 'laboratory' && fact.institutionScope === 'external')
+    expect(facts).toHaveLength(2)
+    expect(facts.every(fact => !fact.eligibleForScoringAndRedLine)).toBe(true)
+    for (const [index, fact] of facts.entries()) {
+      const verified = await fixture.request('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-verifications`, {
+        factId: fact.factId, decision: 'verified', expectedSourceVersion: fact.provenance.recordVersion,
+        note: '核对合成外院检验原件与患者身份后采信',
+      }, randomUUID())
+      expect(verified.status, await verified.clone().text()).toBe(200)
+      if (index === 0) expect(await compare()).toEqual([])
+    }
+    const cards = await compare()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]!.longitudinalComparison?.operatorResult?.result).toMatchObject({
+      kind: 'comparison', unit: 'mmol/L', baseline: { value: 3.6 }, latest: { value: 1.25 }, delta: -2.35,
+    })
+    expect(cards[0]!.basedOnFactVersions.map(ref => ref.factId).sort()).toEqual(facts.map(fact => fact.factId).sort())
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
+  })
+
+  it('比较沙箱失败只降级当前包算子，其他提示继续可用', async () => {
+    const { fixture, modelCalls } = await setupFixture()
+    const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact('coronary-cad')
+    const operator = base.manifest.operators[0]!
+    const source = Buffer.from(base.files.get(operator.entryFile)!).toString('utf8').replace(
+      'var input = JSON.parse(inputJson)',
+      'var input = JSON.parse(inputJson); if (input.facts.some(function (fact) { return fact.value.normalizedValue && fact.value.normalizedValue.value === 1.25 })) throw new Error("synthetic comparison failure")',
+    )
+    const artifact = versionedArtifact(base, '2099.0.0', files => {
+      files.set(operator.entryFile, Buffer.from(source))
+      files.set('manifest.json', Buffer.from(JSON.stringify({
+        ...base.manifest, version: '2099.0.0',
+        operators: [{ ...operator, version: 2, sha256: createHash('sha256').update(source).digest('hex') }],
+        comparisons: base.manifest.comparisons?.map(comparison => ({ ...comparison, operatorRef: { ...comparison.operatorRef, version: 2 } })),
+      })))
+      files.set('data/exam-suite.json', Buffer.from(Buffer.from(base.files.get('data/exam-suite.json')!).toString('utf8').replaceAll('"operatorVersion": 1', '"operatorVersion": 2')))
+    })
+    const installed = await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, 1)
+    expect(installed.installed.version.examResult.passed).toBe(true)
+    const visit = await createOutpatientVisit(fixture)
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
+    for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    const prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(prompts.cards.some(card => card.category === 'longitudinal-comparison')).toBe(false)
+    expect(prompts.cards.length).toBeGreaterThan(0)
+    const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ version: '2099.0.0', degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 2, detail: expect.stringContaining('synthetic comparison failure') }] } })
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
+  })
+
+  it.each(['hospital', 'department'] as const)('表型提示按 %s 范围停用，并使用启用快照的精确版本', async kind => {
+    const { fixture, modelCalls } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '高脂血症复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    for (const [value, effectiveAt] of [[7.2, '2026-08-20T00:00:00Z'], [7.4, '2026-08-24T00:00:00Z']] as const) {
+      insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    }
+    const packId = 'familial-hypercholesterolemia'
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`
+    const before = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    expect(before.cards.some(card => card.packId === packId)).toBe(true)
+    const departmentId = (await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema))
+      .departments.find(department => department.id === 'department-general-medicine')!.id
+    const current = currentScope(fixture)
+    const departmentCode = fixture.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(current.workspaceId, current.epoch)!.organization.departments.find(department => department.id === departmentId)!.code
+    const scope = kind === 'hospital' ? { kind } : { kind, departmentCode }
+    await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/disable`, {
+      scope, expectedRevision: kind === 'hospital' ? 1 : 0,
+    }))
+    expect((await fixture.read('doctor', path, clinicalPromptBundleSchema)).cards.filter(card => card.packId === packId)).toEqual([])
+    const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact(packId)
+    const artifact = versionedArtifact(base, '2099.0.0')
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, kind === 'hospital' ? 2 : 1)
+    if (kind === 'department') {
+      expect((await fixture.read('doctor', path, clinicalPromptBundleSchema)).cards.filter(card => card.packId === packId)).toEqual([])
+      await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/enable`, {
+        scope, packVersion: artifact.manifest.version, expectedRevision: 1,
+      }))
+    }
+    const after = await waitForAdvice(() => fixture.read('doctor', path, clinicalPromptBundleSchema))
+    const recognition = after.cards.filter(card => card.packId === packId)
+    expect(recognition.length).toBeGreaterThan(0)
+    expect(recognition.every(card => card.packVersion === artifact.manifest.version)).toBe(true)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
+  })
+
+  it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
+    const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture, '常规随诊')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    const observationId = insertLabObservation(fixture, { ...visit, code: '2160-0', display: '血清肌酐', unit: 'umol/L', value: 160 })
+    const packId = 'coronary-cad'
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select`
+    const before = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    expect(before.cards.some(card => card.packId === packId && card.basedOnFactVersions.some(ref => ref.recordId === observationId)), JSON.stringify(before.cards.map(card => ({ packId: card.packId, category: card.category, refs: card.basedOnFactVersions })))).toBe(true)
+    const scope = currentScope(fixture)
+    const original = fixture.runtime.fhir.read(scope, 'Observation', observationId)
+    fixture.runtime.fhir.update(scope, { ...original, status: 'corrected', valueQuantity: { value: 170, unit: 'umol/L' } }, original.meta!.versionId!)
+    const cookie = await fixture.login('doctor')
+    const actor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    await fixture.runtime.workflow.promptCards.handleReportArrived(actor, { ...visit, id: visit.caseId, kind: 'outpatient' })
+    const amended = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const stale = amended.cards.filter(card => card.packId === packId && card.stale)
+    expect(stale.length).toBeGreaterThan(0)
+    const snapshots = () => fixture.runtime.database.driver.prepare('SELECT card_json FROM clinical_prompt_card_snapshot WHERE subject_id = ? AND pack_id = ?').all(visit.caseId, packId)
+      .map(row => clinicalPromptCardSchema.parse(JSON.parse(z.object({ card_json: z.string() }).parse(row).card_json)))
+    const retained = snapshots().filter(card => card.stale)
+    expect(retained.length).toBeGreaterThan(0)
+    if (action === 'disable') {
+      await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/disable`, { scope: { kind: 'hospital' }, expectedRevision: 1 }))
+    } else {
+      const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact(packId)
+      await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), versionedArtifact(base, '2099.0.0'), 1)
+    }
+    expect(snapshots()).toEqual(expect.arrayContaining(retained))
+    const current = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const cards = current.cards.filter(card => card.packId === packId)
+    if (action === 'disable') expect(cards).toEqual([])
+    else {
+      expect(cards.length).toBeGreaterThan(0)
+      expect(cards.every(card => card.packVersion === '2099.0.0')).toBe(true)
+    }
+    if (action === 'disable') expect(snapshots()).toEqual(expect.arrayContaining(retained))
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
+  })
+
+  it('接诊与事实变化各生成一次建议，开单提示零模型调用, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
     const { fixture, modelCalls } = await setupFixture({
       withGuidelineCorpus: true,
       withSyntheticPack: true,
     })
     const visit = await createOutpatientVisit(fixture, '胸闷胸痛伴活动后气短')
+    const packPath = `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`
+    const suggestion = (await fixture.read('doctor', packPath, diseasePackRuntimeBundleSchema)).packs.find(entry => entry.packId === 'coronary-cad')!
+    expect(suggestion.bindingStatus).toBe('suggested')
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', `${packPath}/coronary-cad/toggle`, {
+      expectedVersion: suggestion.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认胸痛评估',
+    }))
     insertCondition(fixture, {
       code: 'R07.4',
       display: '胸痛',
@@ -388,8 +750,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expect(openBundle.llmInvocationCount).toBe(1)
+    await waitForAdvice(() => fixture.read('doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema))
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     // 门诊不出床旁缺项卡；排雷清单照常出现
     expect(openBundle.cards.some(c => c.category === 'missing-fact')).toBe(false)
@@ -422,7 +786,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderDraftBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     const daptCard = orderDraftBundle.cards.find(
       c => c.category === 'order-set-risk' && c.riskTags.some(t => t.id === 'dapt-bleeding-risk'),
@@ -574,6 +938,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const visit = await createOutpatientVisit(fixture, '胸闷评估合并严重肾功能不全')
     const doctorCookie = await fixture.login('doctor')
     const gate = await satisfyOutpatientOrderPrerequisites(fixture.runtime, doctorCookie, visit.caseId)
+    await waitForAmbientIdle(fixture, visit.caseId)
     insertCondition(fixture, {
       code: 'I25.1',
       display: '冠状动脉粥样硬化性心脏病',
@@ -632,7 +997,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderSignPrompts.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start', 'diagnosis-revised'], 2)
     const gateCards = orderSignPrompts.cards.filter(c => c.category === 'quality-gate')
     expect(gateCards.some(c => c.blockingTier === 'red-line' && c.indicator === 'critical')).toBe(true)
     expect(gateCards.length).toBe(expectedRxQuality.redLines.length + expectedRxQuality.alerts.length)
@@ -661,7 +1026,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     const pciPrompts = await fixture.read(
       'inpatient-doctor',
-      `${stay.path}/clinical-prompts?timing=pci-plan`,
+      `${stay.path}/clinical-prompts?timing=action&actionContext=${encodeURIComponent(JSON.stringify({ actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }))}`,
       clinicalPromptBundleSchema,
     )
     expect(pciPrompts.llmInvocationCount).toBe(0)
@@ -670,13 +1035,198 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
   })
 
+  it('通过真实 HTTP 匹配另一个合成动作上下文，拒绝未声明、错主体和未登记动作', async () => {
+    const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-action-context-'))
+    cleanups.push(() => rm(packDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, packDir, { recursive: true })
+    const actionContext = { actionId: 'inpatient.discharge.issue', contextKey: 'synthetic-specialist-review' }
+    const clinicalPath = join(packDir, 'data/clinical.json')
+    const clinical = JSON.parse(await readFile(clinicalPath, 'utf8')) as Record<string, unknown>
+    const content = `${JSON.stringify({ ...clinical, actionContexts: [actionContext], riskTags: [{
+      id: 'synthetic-action-risk', labelZh: '合成专科动作核查', severity: 'warning',
+      timing: 'action', actionContext,
+      condition: { kind: 'fact', category: 'diagnosis', itemCodes: ['I25.103'], presence: 'present', requireEligible: true },
+    }] }, null, 2)}\n`
+    await writeFile(clinicalPath, content)
+    const checksumPath = join(packDir, 'checksums.json')
+    const checksums = JSON.parse(await readFile(checksumPath, 'utf8')) as { files: Array<{ path: string; sha256: string }> }
+    checksums.files = checksums.files.map(file => file.path === 'data/clinical.json'
+      ? { ...file, sha256: createHash('sha256').update(content).digest('hex') } : file)
+    await writeFile(checksumPath, `${JSON.stringify(checksums, null, 2)}\n`)
+    const { fixture, modelCalls } = await setupFixture({ syntheticPackDir: packDir, withSyntheticPack: true, withGuidelineCorpus: true })
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92, adoptPackId: 'synthetic-test-syndrome' })
+    const query = (context: unknown) => `timing=action&actionContext=${encodeURIComponent(JSON.stringify(context))}`
+    const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?${query(actionContext)}`, clinicalPromptBundleSchema)
+    expect(bundle.cards).toContainEqual(expect.objectContaining({ timing: 'action', actionContext, summary: '合成专科动作核查' }))
+    expect(bundle.llmInvocationCount).toBe(0)
+    expect(modelCalls).toHaveLength(0)
+    const syntheticCard = bundle.cards.find(card => card.summary === '合成专科动作核查')!
+    const dismissalState = () => ({
+      dismissals: fixture.runtime.database.driver.prepare('SELECT * FROM clinical_prompt_card_dismissal').all(),
+      snapshots: fixture.runtime.database.driver.prepare('SELECT * FROM clinical_prompt_card_snapshot').all(),
+      successAudits: fixture.runtime.database.driver.prepare("SELECT * FROM audit_log WHERE operation = 'inpatient.clinical-prompts.dismiss' AND outcome = 'success'").all(),
+    })
+    const beforeDismiss = dismissalState()
+    for (const invalidContext of [
+      { timing: 'action', actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' } },
+      { timing: 'action', actionContext: { ...actionContext, contextKey: 'different-context' } },
+      { timing: 'action' },
+      { timing: 'encounter-open' },
+      {},
+    ]) {
+      const rejected = await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, {
+        ...invalidContext, reasonCode: 'clinical-judgement', note: '合成测试：动作卡必须明确匹配上下文',
+      })
+      expect(rejected.status, JSON.stringify(invalidContext)).toBe(400)
+      expect(apiErrorSchema.parse(await rejected.json()).error.code).toBe('INVALID_INPUT')
+      expect(dismissalState()).toEqual(beforeDismiss)
+    }
+    const dismissKey = randomUUID()
+    const dismissBody = { timing: 'action', actionContext, reasonCode: 'clinical-judgement', note: '合成测试：匹配上下文后忽略' }
+    const dismissed = await parsePciResponse(clinicalPromptDismissResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, dismissBody, dismissKey,
+    ))
+    expect(dismissed.data).toMatchObject({ timing: 'action', actionContext, status: 'dismissed' })
+    const afterDismiss = dismissalState()
+    const replayed = await parsePciResponse(clinicalPromptDismissResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, dismissBody, dismissKey,
+    ))
+    expect(replayed).toEqual(dismissed)
+    expect(dismissalState()).toEqual(afterDismiss)
+    for (const invalid of [
+      { ...actionContext, contextKey: 'undeclared' },
+      { ...actionContext, actionId: 'arbitrary.write' },
+      { ...actionContext, path: '/arbitrary' },
+    ]) {
+      const response = await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts?${query(invalid)}`)
+      expect(response.status, await response.clone().text()).toBe(400)
+    }
+    const visit = await createOutpatientVisit(fixture)
+    const wrongSubject = await fixture.request('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?${query(actionContext)}`)
+    expect(wrongSubject.status).toBe(400)
+    const open = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(open.cards.flatMap(card => card.riskTags).some(tag => tag.id === 'synthetic-action-risk')).toBe(false)
+  })
+
+  it('PCI 业务入口消费包声明动作提示，确认无需先查询提示接口', async () => {
+    const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-pci-action-context-'))
+    cleanups.push(() => rm(packDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, packDir, { recursive: true })
+    const actionContext = { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }
+    const clinicalPath = join(packDir, 'data/clinical.json')
+    const clinical = JSON.parse(await readFile(clinicalPath, 'utf8')) as Record<string, unknown>
+    const content = `${JSON.stringify({ ...clinical, actionContexts: [actionContext], riskTags: [{
+      id: 'synthetic-pci-action-risk', labelZh: '合成 PCI 动作核查', severity: 'warning',
+      timing: 'action', actionContext,
+      condition: { kind: 'fact', category: 'diagnosis', itemCodes: ['I25.103'], presence: 'present', requireEligible: true },
+    }] }, null, 2)}\n`
+    await writeFile(clinicalPath, content)
+    const checksumPath = join(packDir, 'checksums.json')
+    const checksums = JSON.parse(await readFile(checksumPath, 'utf8')) as { files: Array<{ path: string; sha256: string }> }
+    checksums.files = checksums.files.map(file => file.path === 'data/clinical.json'
+      ? { ...file, sha256: createHash('sha256').update(content).digest('hex') } : file)
+    await writeFile(checksumPath, `${JSON.stringify(checksums, null, 2)}\n`)
+    const { fixture, modelCalls } = await setupFixture({ syntheticPackDir: packDir, withSyntheticPack: true, withGuidelineCorpus: true })
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92, adoptPackId: 'synthetic-test-syndrome' })
+    const scope = currentScope(fixture)
+    const readActionSnapshots = () => fixture.runtime.database.driver.prepare(`
+      SELECT card_json FROM clinical_prompt_card_snapshot
+      WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).all(scope.workspaceId, scope.epoch, stay.admissionId).map(row =>
+      clinicalPromptCardSchema.parse(JSON.parse(z.object({ card_json: z.string() }).parse(row).card_json)),
+    )
+    const expectedCard = { timing: 'action', actionContext, summary: '合成 PCI 动作核查', packId: 'synthetic-test-syndrome' }
+    expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
+    fixture.runtime.database.driver.prepare(`
+      DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).run(scope.workspaceId, scope.epoch, stay.admissionId)
+    const selection = await fixture.read('inpatient-doctor', `${stay.path}/pci-selection`, inpatientPciSelectionSchema)
+    const confirmed = await parsePciResponse(inpatientPciSelectionResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/pci-selection/confirm`, {
+        expectedVersion: selection.confirmation?.version ?? 0,
+        parameters: {
+          requestId: stay.requestId, treatmentPlan: '合成 PCI 计划', targetSite: '前降支中段',
+          measurements: [], plannedQuantities: [], approvedMaterialIds: [],
+        },
+      },
+    ))
+    expect(confirmed.data.confirmation?.parameters.requestId).toBe(stay.requestId)
+    expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
+      { expectedVersion: (await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)).packs.find(entry => entry.packId === 'synthetic-test-syndrome')!.manualOverrideVersion, overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
+    ))
+    fixture.runtime.database.driver.prepare(`
+      DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).run(scope.workspaceId, scope.epoch, stay.admissionId)
+    const reconfirmed = await parsePciResponse(inpatientPciSelectionResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/pci-selection/confirm`, {
+        expectedVersion: confirmed.data.confirmation!.version,
+        parameters: confirmed.data.confirmation!.parameters,
+      },
+    ))
+    expect(reconfirmed.data.confirmation?.version).toBe(confirmed.data.confirmation!.version + 1)
+    expect(readActionSnapshots().some(card => card.summary === expectedCard.summary)).toBe(false)
+    expect(modelCalls).toHaveLength(0)
+  })
+
+  it('旧 PCI 提示卡、忽略与安全审计保留原引用，旧命令只重放已有回执', async () => {
+    const { fixture } = await setupFixture()
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92 })
+    const scope = currentScope(fixture)
+    const cookie = await fixture.login('inpatient-doctor')
+    const actor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    const legacyCard = {
+      cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION', timing: 'pci-plan', category: 'quality-gate',
+      detail: '合成历史 PCI 计划依据', indicator: 'warning', knowledgeSnapshotVersion: null,
+      knowledgeStatus: 'published', packId: null, packVersion: null, source: { label: '合成历史质控' },
+      summary: '合成历史 PCI 计划警示', stale: true,
+    }
+    fixture.runtime.database.driver.prepare(`INSERT INTO clinical_prompt_card_snapshot
+      (workspace_id, epoch, subject_kind, subject_id, encounter_id, card_id, timing, delivery_mode, based_on_fact_versions_json, card_json, created_at, created_as_of)
+      VALUES (?, ?, 'inpatient', ?, ?, ?, 'pci-plan', 'display', '[]', ?, ?, ?)`)
+      .run(scope.workspaceId, scope.epoch, stay.admissionId, stay.admissionId, legacyCard.cardId, JSON.stringify(legacyCard), scope.virtualTime, scope.virtualTime)
+    fixture.runtime.database.driver.prepare(`INSERT INTO clinical_prompt_card_dismissal VALUES (?, ?, 'inpatient', ?, ?, NULL, 'clinical-judgement', '合成历史忽略依据', ?, ?, 'legacy-dismiss-audit')`)
+      .run(scope.workspaceId, scope.epoch, stay.admissionId, legacyCard.cardId, actor.actorId, scope.virtualTime)
+    fixture.runtime.database.driver.prepare(`INSERT INTO clinical_prompt_safety_block_audit VALUES (?, ?, 'legacy-safety-audit', 'inpatient', ?, ?, 'pci-plan', NULL, 'forbidden-action', '合成历史拦截', '{}', ?)`)
+      .run(scope.workspaceId, scope.epoch, stay.admissionId, scope.virtualTime, actor.actorId)
+    const query = `timing=action&actionContext=${encodeURIComponent(JSON.stringify({ actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }))}`
+    const hidden = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?${query}`, clinicalPromptBundleSchema)
+    expect(hidden.cards.some(card => card.cardId === legacyCard.cardId)).toBe(false)
+    const history = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?${query}&includeDismissed=true`, clinicalPromptBundleSchema)
+    expect(history.cards).toContainEqual(expect.objectContaining({
+      cardId: legacyCard.cardId, timing: 'action',
+      actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' },
+      dismissal: expect.objectContaining({ auditId: 'legacy-dismiss-audit', note: '合成历史忽略依据' }),
+    }))
+    expect(history.blockedAuditCount).toBeGreaterThanOrEqual(1)
+    const input = { admissionId: stay.admissionId, cardId: legacyCard.cardId, timing: 'pci-plan', reasonCode: 'clinical-judgement', note: '合成历史回执依据' }
+    const key = randomUUID()
+    const receipt = fixture.runtime.commands.execute({
+      context: actor, dataSchema: z.unknown(), expectedVersions: {}, idempotencyKey: key,
+      input, operation: 'inpatient.clinical-prompts.dismiss',
+    }, () => ({ data: legacyCard, effects: [] }))
+    const { admissionId: _admissionId, cardId: _cardId, ...body } = input
+    const replay = await parsePciResponse(clinicalPromptDismissResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts/${legacyCard.cardId}/dismiss`, body, key))
+    expect(replay).toMatchObject({ auditId: receipt.auditId, requestId: receipt.requestId, data: { cardId: legacyCard.cardId, timing: 'action' } })
+    const newLegacyWrite = await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts/${legacyCard.cardId}/dismiss`, body)
+    expect(newLegacyWrite.status).toBe(400)
+  })
+
   it('skips packs whose knowledge is not yet effective at the virtual clock when replaying asOf history', async () => {
     const futurePackDir = await mkdtemp(join(tmpdir(), 'clinmesh-future-knowledge-'))
     cleanups.push(() => rm(futurePackDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, futurePackDir, { recursive: true })
-    const knowledgePath = join(futurePackDir, 'knowledge.json')
+    const knowledgePath = join(futurePackDir, 'data', 'knowledge.json')
     const knowledge = await readFile(knowledgePath, 'utf8')
-    await writeFile(knowledgePath, knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"'))
+    const updatedKnowledge = knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"')
+    await writeFile(knowledgePath, updatedKnowledge)
+    const checksumsPath = join(futurePackDir, 'checksums.json')
+    const checksums = JSON.parse(await readFile(checksumsPath, 'utf8')) as { files: Array<{ path: string; sha256: string }> }
+    const newSha = createHash('sha256').update(updatedKnowledge, 'utf8').digest('hex')
+    checksums.files = checksums.files.map(entry =>
+      entry.path === 'data/knowledge.json' ? { ...entry, sha256: newSha } : entry)
+    await writeFile(checksumsPath, `${JSON.stringify(checksums, null, 2)}\n`)
     const { fixture } = await setupFixture({ syntheticPackDir: futurePackDir, withGuidelineCorpus: true, withSyntheticPack: true })
     const visit = await createOutpatientVisit(fixture, 'PCI 术后门诊复诊二级预防评估')
     insertCondition(fixture, {
@@ -722,7 +1272,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(replayBundle.llmInvocationCount).toBe(0)
-    expect(modelCalls).toHaveLength(0)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
     expect(replayBundle.historicalReplay).toMatchObject({
       asOf: '2026-06-15T00:00:00Z',
       baselineSnapshotVersions: { 'coronary-cad': '2026.06.v1' },
@@ -772,7 +1322,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openPrompts.llmInvocationCount).toBe(0)
+    expect(openPrompts.llmInvocationCount).toBe(1)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'synthetic-test-syndrome')).toBe(true)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'coronary-cad' && c.summary.includes('超出本包范围，请医生自行决策'))).toBe(true)
 
@@ -861,7 +1411,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92 })
     const inpatientPrompts = await fixture.read(
       'inpatient-doctor',
-      `${stay.path}/clinical-prompts?timing=pci-plan`,
+      `${stay.path}/clinical-prompts?timing=action&actionContext=${encodeURIComponent(JSON.stringify({ actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }))}`,
       clinicalPromptBundleSchema,
     )
     expect(inpatientPrompts.llmInvocationCount).toBe(0)
@@ -1324,6 +1874,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
       {
         note: '当前时点手动关闭专病包',
+        expectedVersion: 0,
         overrideMode: 'disabled',
       },
     )
@@ -1382,17 +1933,17 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect((await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
-      { note: '测试坏时间戳开关', overrideMode: 'disabled' },
+      { expectedVersion: 0, note: '测试坏时间戳开关', overrideMode: 'disabled' },
     )).status).toBe(200)
 
     fixture.runtime.database.driver.prepare(`
       UPDATE clinical_prompt_card_dismissal SET dismissed_at = 'not-a-timestamp'
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
     `).run(workspaceId, epoch, visit.caseId)
-    fixture.runtime.database.driver.prepare(`
-      UPDATE disease_pack_activation_override SET updated_at = 'not-a-timestamp'
+    expect(() => fixture.runtime.database.driver.prepare(`
+      UPDATE patient_pack_binding SET updated_at = 'not-a-timestamp', revision = revision + 1
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
-    `).run(workspaceId, epoch, visit.caseId)
+    `).run(workspaceId, epoch, visit.caseId)).toThrow(/CHECK/)
 
     // Historical asOf replay must fail-closed: malformed override and dismissal timestamps MUST be excluded (card remains active)
     const replayed = await fixture.read(
@@ -1615,4 +2166,367 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       spy.mockRestore()
     }
   })
+
+  it('wires external medication-list narrow port into outpatient CDS so active external medications trigger DAPT bleeding-risk prompts (connected-with-meds)', async () => {
+    const medAdapter = createReferenceMedicationListAdapter()
+    const slice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+
+    const visit = await createSliceOutpatientVisit(slice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(slice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+    })
+
+    // External pharmacy reports patient is actively taking clopidogrel (P2Y12 inhibitor)
+    medAdapter.setPatientMedications(visit.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-001',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'medication-clopidogrel',
+        medicationDisplay: '硫酸氢氯吡格雷片 75mg',
+        doseText: '75 mg',
+        frequencyText: 'QD',
+        status: 'active',
+      },
+    ])
+
+    // Doctor selects aspirin candidate class -> combined with active external P2Y12 must trigger DAPT bleeding-risk warning
+    const prompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const daptCard = prompts.cards.find(
+      c => c.category === 'order-set-risk' && c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk',
+    )
+    expect(daptCard).toBeDefined()
+    expect(daptCard?.indicator).toBe('warning')
+    expect(daptCard?.riskTags.some(t => t.id === 'dapt-bleeding-risk')).toBe(true)
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+
+    // External local pharmacy code with matching hospital catalog display also resolves P2Y12 cleanly
+    medAdapter.setPatientMedications(visit.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-002',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'EXT-HIS-CLOP-75',
+        medicationDisplay: '硫酸氢氯吡格雷片',
+        status: 'active',
+      },
+    ])
+    const localCodePrompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(localCodePrompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(true)
+    expect(localCodePrompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+  })
+
+  it('distinguishes connected-empty medication-list from unavailable states without emitting medication-list warnings or false DAPT prompts', async () => {
+    const medAdapter = createReferenceMedicationListAdapter()
+    const slice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+
+    const visit = await createSliceOutpatientVisit(slice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(slice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+    })
+    medAdapter.clearPatientMedications(visit.patientId)
+
+    const prompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(false)
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+  })
+
+  it('emits explicit fail-safe warnings when medication-list is unconnected or degraded (unknown) without falsely assuming zero active medications', async () => {
+    // Part A: unconnected slice (pharmacy disabled & no external medication-list adapter)
+    const unconnectedSlice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+    })
+    const visitUnconnected = await createSliceOutpatientVisit(unconnectedSlice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(unconnectedSlice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visitUnconnected.encounterId,
+      patientId: visitUnconnected.patientId,
+    })
+
+    const unconnectedPrompts = await unconnectedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitUnconnected.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const unconnectedWarning = unconnectedPrompts.cards.find(
+      c => c.cardId === 'order-draft-select:medication-list-unavailable',
+    )
+    expect(unconnectedWarning).toBeDefined()
+    expect(unconnectedWarning?.category).toBe('missing-fact')
+    expect(unconnectedWarning?.indicator).toBe('warning')
+    expect(unconnectedWarning?.ruleId).toBe('medication-list:unconnected')
+    expect(unconnectedWarning?.source.conclusionKind).toBe('medication-list-unconnected')
+    expect(unconnectedWarning?.detail).toContain('不能假定患者无在用药物')
+
+    // Part B: degraded/faulted external adapter returns status='unknown' -> fail-safe unknown warning, then clean recovery
+    const medAdapter = createReferenceMedicationListAdapter()
+    const degradedSlice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+    const visitDegraded = await createSliceOutpatientVisit(degradedSlice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(degradedSlice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visitDegraded.encounterId,
+      patientId: visitDegraded.patientId,
+    })
+    medAdapter.setPatientMedications(visitDegraded.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-recover',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'medication-clopidogrel',
+        medicationDisplay: '硫酸氢氯吡格雷片 75mg',
+        status: 'active',
+      },
+    ])
+    medAdapter.faults.enqueueFault('queryActiveMedications', {
+      kind: 'timeout',
+      reason: '外部药房接口响应超时',
+    })
+
+    const unknownPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const unknownWarning = unknownPrompts.cards.find(
+      c => c.cardId === 'order-draft-select:medication-list-unavailable',
+    )
+    expect(unknownWarning).toBeDefined()
+    expect(unknownWarning?.category).toBe('missing-fact')
+    expect(unknownWarning?.indicator).toBe('warning')
+    expect(unknownWarning?.ruleId).toBe('medication-list:unknown')
+    expect(unknownWarning?.source.conclusionKind).toBe('medication-list-unknown')
+    expect(unknownWarning?.detail).toContain('不能假定患者无在用药物')
+
+    // Subsequent call after upstream recovery must drop the ephemeral warning and restore DAPT detection
+    const recoveredPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+    expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(true)
+
+    // Historical replay with reevaluateWithLatestKnowledge=true must never pollute knowledge reevaluateDiffs
+    // with the runtime connectivity warning card (`medication-list-unavailable`).
+    const replayPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent('2026-06-15T10:00:00+08:00')}&reevaluateWithLatestKnowledge=true`,
+      clinicalPromptBundleSchema,
+    )
+    expect(
+      (replayPrompts.reevaluateDiffs ?? []).some(
+        diff => diff.cardId === 'encounter-open:medication-list-unavailable',
+      ),
+    ).toBe(false)
+  })
+
+  async function setupOutpatientSlice(assembly: ClinMeshSliceAssemblyOptions) {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    const guidelineDbPath = join(prepared.directory, 'guidelines.sqlite')
+    const writer = new GuidelineCorpus({ databasePath: guidelineDbPath })
+    cleanups.push(async () => writer.close())
+    writer.importDocuments(pciGuidelineDocuments())
+    const { enabledModules: _omitted, ...baseOptions } = prepared.options
+    const runtime = await createClinMeshRuntime({
+      ...baseOptions,
+      assembly,
+      guidelineDatabasePath: guidelineDbPath,
+    })
+    cleanups.push(() => runtime.close())
+    const sessions = new Map<string, { cookie: string; practitionerRoleId: string }>()
+    const login = async (role: string) => {
+      const cached = sessions.get(role)
+      if (cached !== undefined) return cached
+      const response = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email: `${role}@demo.clinmesh.local`, password: prepared.password }),
+      })
+      expect(response.status).toBe(200)
+      const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+      const context = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+      const practitionerRoleId = context.actor.practitionerRoleId!
+      const session = { cookie, practitionerRoleId }
+      sessions.set(role, session)
+      return session
+    }
+    const request = async (
+      role: string,
+      path: string,
+      input?: unknown,
+      key = randomUUID(),
+      expectedVersions?: Record<string, string>,
+    ) => {
+      const session = await login(role)
+      return input === undefined
+        ? runtime.app.request(path, { headers: { cookie: session.cookie } })
+        : runtime.app.request(path, {
+            method: 'POST',
+            headers: {
+              cookie: session.cookie,
+              origin: 'http://localhost',
+              'content-type': 'application/json',
+              'idempotency-key': key,
+              'x-clinmesh-practitioner-role': session.practitionerRoleId,
+            },
+            body: JSON.stringify({ input, ...(expectedVersions === undefined ? {} : { expectedVersions }) }),
+          })
+    }
+    const read = async <T>(role: string, path: string, schema: z.ZodType<T>) => (
+      parsePciResponse(schema, await request(role, path))
+    )
+    return { read, request, runtime }
+  }
+
+  async function createSliceOutpatientVisit(
+    slice: Awaited<ReturnType<typeof setupOutpatientSlice>>,
+    chiefComplaint: string,
+  ) {
+    const patient = (await parsePciResponse(
+      createPatientResponseSchema,
+      await slice.request('registrar', '/api/his/v1/patients', {
+        birthDate: '1965-05-10',
+        gender: 'male',
+        identifier: `SYN-MEDLIST-${randomUUID()}`,
+        name: '外部用药窄端口测试患者',
+      }, randomUUID(), {}),
+    )).data.patient
+    const catalog = await slice.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
+    const registered = (await parsePciResponse(
+      registrationResponseSchema,
+      await slice.request('registrar', '/api/his/v1/registrations/actions/register', {
+        departmentId: generalDepartment!.id,
+        locationId: generalLocation!.id,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId: catalog.visitTypes[0]!.id,
+      }, randomUUID(), {
+        [`Patient/${patient.id}`]: patient.versionId,
+      }),
+    )).data
+    const triaged = await parsePciResponse(
+      triageResponseSchema,
+      await slice.request('triage', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
+        acuityCode: 'level-2',
+        bloodPressure: { diastolicMmHg: 82, systolicMmHg: 134 },
+        chiefComplaint,
+        heightCm: 170,
+        oxygenSaturationPct: 98,
+        pulseBpm: 76,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+        weightKg: 72,
+      }, randomUUID(), {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      }),
+    )
+    await parsePciResponse(
+      startVisitResponseSchema,
+      await slice.request('doctor', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, randomUUID(), {
+        [`Encounter/${registered.encounterId}`]: triaged.data.encounterVersion,
+        [`Task/${triaged.data.doctorTaskId}`]: '1',
+      }),
+    )
+    const queue = await slice.read('doctor', '/api/his/v1/doctor/queue', doctorQueueSchema)
+    const item = queue.items.find(row => row.encounterId === registered.encounterId)!
+    return { caseId: item.caseId, encounterId: registered.encounterId, patientId: registered.patientId }
+  }
+
+  function insertSliceCondition(
+    slice: Awaited<ReturnType<typeof setupOutpatientSlice>>,
+    input: { code: string; display: string; encounterId: string; patientId: string },
+  ) {
+    const row = slice.runtime.database.driver.prepare(`
+      SELECT workspace_id, epoch FROM scenario_run
+      WHERE status = 'active'
+      ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; workspace_id: string }
+    const timeRow = slice.runtime.database.driver.prepare(`
+      SELECT virtual_time FROM scenario_epoch_state
+      WHERE workspace_id = ? AND epoch = ?
+    `).get(row.workspace_id, row.epoch) as { virtual_time: string }
+    slice.runtime.fhir.create({ epoch: row.epoch, workspaceId: row.workspace_id }, {
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
+      code: { coding: [{ code: input.code, display: input.display, system: 'http://hl7.org/fhir/sid/icd-10' }], text: input.display },
+      encounter: { reference: `Encounter/${input.encounterId}` },
+      id: `cond-${randomUUID()}`,
+      recordedDate: timeRow.virtual_time,
+      resourceType: 'Condition',
+      subject: { reference: `Patient/${input.patientId}` },
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
+    })
+  }
 })

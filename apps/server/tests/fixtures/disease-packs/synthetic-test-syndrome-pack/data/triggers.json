@@ -1,0 +1,152 @@
+{
+  "inapplicablePopulations": [
+    {
+      "condition": {
+        "category": "diagnosis",
+        "itemCodes": [
+          "O99.8"
+        ],
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "descriptionZh": "妊娠合并症人群不适用",
+      "id": "pregnancy-inapplicable"
+    }
+  ],
+  "triggers": [
+    {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "conceptCodes": [
+            "I25.1",
+            "I25.103",
+            "SYN-DX-01"
+          ]
+        }
+      ],
+      "condition": {
+        "category": "diagnosis",
+        "itemCodes": [
+          "I25.1",
+          "I25.103",
+          "SYN-DX-01"
+        ],
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "descriptionZh": "确诊冠脉或合成测试综合征诊断后激活专病包",
+      "id": "synthetic-dx-trigger"
+    },
+    {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "conceptCodes": [
+            "SYN-DX-01",
+            "I25.1"
+          ]
+        },
+        {
+          "category": "laboratory",
+          "conceptCodes": [
+            "SYN-HS-CTNI",
+            "89579-7",
+            "2160-0"
+          ]
+        },
+        {
+          "category": "procedure",
+          "conceptCodes": [
+            "00.66"
+          ]
+        }
+      ],
+      "condition": {
+        "kind": "allOf",
+        "nodes": [
+          {
+            "first": {
+              "category": "laboratory",
+              "itemCodes": [
+                "SYN-HS-CTNI",
+                "89579-7"
+              ],
+              "kind": "fact",
+              "minValue": 50,
+              "presence": "present",
+              "requireEligible": true,
+              "unit": "ng/L"
+            },
+            "kind": "sequence",
+            "maxGapDays": 30,
+            "requireDistinctEncounters": true,
+            "then": {
+              "category": "laboratory",
+              "itemCodes": [
+                "2160-0"
+              ],
+              "kind": "fact",
+              "minValue": 120,
+              "presence": "present",
+              "requireEligible": true,
+              "unit": "umol/L"
+            },
+            "timestampField": "effectiveAt"
+          },
+          {
+            "kind": "anyOf",
+            "nodes": [
+              {
+                "category": "diagnosis",
+                "itemCodes": [
+                  "SYN-DX-01",
+                  "I25.1"
+                ],
+                "kind": "fact",
+                "presence": "present",
+                "requireEligible": true
+              },
+              {
+                "category": "procedure",
+                "itemCodes": [
+                  "00.66"
+                ],
+                "kind": "fact",
+                "presence": "present",
+                "requireEligible": true
+              }
+            ]
+          },
+          {
+            "kind": "not",
+            "node": {
+              "category": "diagnosis",
+              "itemCodes": [
+                "O99.8"
+              ],
+              "kind": "fact",
+              "presence": "present",
+              "requireEligible": true
+            }
+          }
+        ]
+      },
+      "descriptionZh": "跨就诊序列、合取/析取与否定组合触发规则（合成测试专用）",
+      "id": "synthetic-cross-time-composite-trigger"
+    },
+    {
+      "id": "synthetic-mobility-progression",
+      "condition": {
+        "kind": "sequence",
+        "first": { "kind": "fact", "category": "bedside-questionnaire", "itemCodes": ["synthetic-mobility-score"], "presence": "present", "requireEligible": true, "maxValue": 1, "unit": "point" },
+        "then": { "kind": "fact", "category": "bedside-questionnaire", "itemCodes": ["synthetic-mobility-score"], "presence": "present", "requireEligible": true, "minValue": 3, "unit": "point" },
+        "requireDistinctEncounters": true,
+        "maxGapDays": 1,
+        "timestampField": "effectiveAt"
+      }
+    }
+  ]
+}

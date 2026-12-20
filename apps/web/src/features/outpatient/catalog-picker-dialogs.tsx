@@ -1,5 +1,7 @@
-import { formatMedicationFrequency, formatMedicationRoute, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
-import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
+import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
+import { evidenceKey, type EvidenceOption } from './diagnosis-evidence.tsx'
+import { formatMedicationFrequency, formatMedicationRoute, medicationScheduledHours, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
+import { medicationFrequencySchema, medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type {
   CaseLaboratoryCatalogSearch,
@@ -7,7 +9,7 @@ import type {
   DiagnosisDraftEntry,
   LaboratoryServiceSnapshot,
 } from '@clinmesh/contracts/his'
-import { prescriptionDraftItemSchema } from '@clinmesh/contracts/his'
+import { diagnosisVerificationStatusSchema, prescriptionDraftItemSchema, type DiagnosisVerificationStatus } from '@clinmesh/contracts/his'
 import { useDiagnosisComposerDraft } from './diagnosis-draft-storage.ts'
 import type {
   ReferenceConcept,
@@ -26,7 +28,6 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@clinmesh/ui/components/dialog'
@@ -47,10 +48,7 @@ import {
   ChevronUpIcon,
   CircleAlertIcon,
   CircleIcon,
-  ListPlusIcon,
   LoaderCircleIcon,
-  PencilIcon,
-  PlusIcon,
   SearchIcon,
 } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
@@ -69,7 +67,6 @@ import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { DoctorDraftField as Field, useDoctorDraftFieldEdit } from './doctor-draft-fields.tsx'
 import { usePrescriptionComposerDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
 
-type TriggerMode = 'add' | 'replace' | 'select'
 type PrescriptionCatalog = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>
 type PrescriptionMedication = PrescriptionCatalog['medications'][number]
 export type MedicationCatalogSource = 'local' | 'reference'
@@ -361,44 +358,6 @@ function CatalogPagination({
   )
 }
 
-function CatalogTriggerButton({
-  catalog,
-  disabled,
-  label,
-  mode,
-  onClick,
-}: {
-  catalog: 'diagnosis' | 'laboratory' | 'medication'
-  disabled?: boolean
-  label: string
-  mode: TriggerMode
-  onClick: () => void
-}) {
-  if (mode === 'replace') {
-    return (
-      <Button
-        data-agent-catalog-trigger={catalog}
-        aria-label={label}
-        disabled={disabled}
-        onClick={onClick}
-        size="icon-sm"
-        title={label}
-        type="button"
-        variant="ghost"
-      >
-        <PencilIcon />
-      </Button>
-    )
-  }
-  return (
-    <Button data-agent-catalog-trigger={catalog} disabled={disabled} onClick={onClick} size="sm" type="button" variant="outline">
-      {mode === 'add'
-        ? <PlusIcon data-icon="inline-start" />
-        : <ListPlusIcon data-icon="inline-start" />}
-      {label}
-    </Button>
-  )
-}
 
 function SelectionButton({
   disabled,
@@ -436,7 +395,7 @@ export interface DiagnosisCatalogSelection {
   referenceConcept?: DiagnosisDraftEntry['referenceConcept']
 }
 
-function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
+export function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
   return {
     code: concept.code,
     display: concept.display,
@@ -622,39 +581,17 @@ export function DiagnosisCatalogPicker({
   </section>
 }
 
-export function DiagnosisCatalogDialog({ disabled, excludedIds, localCatalog, locale, mode = 'add', onOpenChange, onSelect, search }: {
-  disabled?: boolean
-  excludedIds: ReadonlySet<string>
-  localCatalog: ClinicalCatalog['diagnoses']
-  locale: WorkspaceLocale
-  mode?: TriggerMode
-  onOpenChange?: (open: boolean) => void
-  onSelect: (selection: DiagnosisCatalogSelection) => void
-  search: ReferenceCatalogSearches['diagnoses']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<DiagnosisCatalogSelection>()
-  const changeOpen = (next: boolean) => {
-    setOpen(next)
-    onOpenChange?.(next)
-  }
-  const confirm = (selection = selected) => {
-    if (selection === undefined || search.isFetching || excludedIds.has(selection.catalogItemId)) return
-    onSelect(selection)
-    changeOpen(false)
-  }
-  return <Dialog onOpenChange={changeOpen} open={open}>
-    <CatalogTriggerButton catalog="diagnosis" {...(disabled === undefined ? {} : { disabled })} label={mode === 'replace' ? messages.replaceDiagnosis : messages.addDiagnosis} mode={mode} onClick={() => { setSelected(undefined); changeOpen(true) }} />
-    <DialogContent data-agent-catalog="diagnosis" className="h-[min(680px,calc(100svh-2rem))] sm:max-w-4xl">
-      <DialogHeader><DialogTitle>{messages.chooseDiagnosis}</DialogTitle><DialogDescription>{messages.diagnosisDescription}</DialogDescription></DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-0">{open ? <DiagnosisCatalogPicker active={open} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected} search={search} selectedId={selected?.catalogItemId} /> : null}</div>
-      <DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose><Button disabled={selected === undefined || search.isFetching} onClick={() => confirm()} type="button">{messages.confirmDiagnosis}</Button></DialogFooter>
-    </DialogContent>
-  </Dialog>
+
+
+export function diagnosisStatusLabel(locale: WorkspaceLocale, status: DiagnosisVerificationStatus = 'provisional') {
+  return locale === 'zh-CN'
+    ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }[status]
+    : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }[status]
 }
 
 export interface DiagnosisComposerTarget {
+  evidence?: DiagnosisDraftEntry['evidence']
+  verificationStatus?: DiagnosisVerificationStatus | undefined
   key: string
   catalogItemId: string
   code: string
@@ -666,16 +603,18 @@ export interface DiagnosisComposerTarget {
 
 /** 同窗连续加入；页面拥有完整诊断组，未加入的输入也按就诊私有保存。 */
 export function DiagnosisComposerDialog({
-  atCapacity = false, defaultRole, disabled = false, draftScope, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
+  evidenceOptions = [], atCapacity = false, defaultRole, disabled = false, draftScope, errorMessage, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
+  evidenceOptions?: EvidenceOption[]
   defaultRole: DiagnosisDraftEntry['role']
   disabled?: boolean
-  draftScope: string
+  draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
-  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean
+  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus, evidence?: DiagnosisDraftEntry['evidence']) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode
@@ -687,8 +626,14 @@ export function DiagnosisComposerDialog({
   const composer = useDiagnosisComposerDraft(draftScope, target?.key)
   const selected = composer.value ?? undefined
   const role = selected?.role ?? defaultRole
+  const verificationStatus = selected?.verificationStatus === 'unconfirmed' ? 'provisional' : selected?.verificationStatus ?? 'provisional'
+  const evidence = selected?.evidence ?? []
+  const choices = new Map(evidenceOptions.map(option => [evidenceKey(option.ref), option]))
+  for (const ref of evidence) {
+    if (!choices.has(evidenceKey(ref))) choices.set(evidenceKey(ref), { ref, label: locale === 'zh-CN' ? '依据已失效' : 'Unavailable', text: '' })
+  }
   const note = selected?.note ?? ''
-  const setRole = (role: DiagnosisDraftEntry['role']) => composer.save(previous => previous === null ? null : { ...previous, role })
+  const category = role === 'primary' || verificationStatus === 'confirmed' ? role : 'differential'
   const setNote = (note: string) => composer.save(previous => previous === null ? null : { ...previous, note })
   // latest-ref：打开瞬间读取当时的编辑目标，避免把易变 target 写进重置副作用的依赖。
   const targetRef = useRef(target)
@@ -701,7 +646,7 @@ export function DiagnosisComposerDialog({
       composer.save(previous => current === undefined ? previous?.editingId === undefined ? previous : null
         : previous?.editingId === current.key ? previous : {
             catalogItemId: current.catalogItemId, code: current.code, display: current.display,
-            note: current.note, role: current.role, editingId: current.key,
+            note: current.note, evidence: current.evidence, role: current.role, editingId: current.key, verificationStatus: current.verificationStatus,
             ...(current.referenceConcept === undefined ? {} : { referenceConcept: current.referenceConcept }),
           })
     }
@@ -710,23 +655,26 @@ export function DiagnosisComposerDialog({
   const select = (selection: DiagnosisCatalogSelection | undefined) => {
     if (selection === undefined || disabled || composer.failed || atCapacity && target === undefined) return
     // 换选目录项只更换编码，保留已填的角色与备注（医生填到一半发现选错病，备注仍然适用）。
-    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole, note: previous?.note ?? '',
+    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole,
+      evidence: previous?.catalogItemId === selection.catalogItemId ? previous.evidence : undefined,
+      verificationStatus: previous?.catalogItemId === selection.catalogItemId ? previous.verificationStatus : 'provisional', note: previous?.note ?? '',
       ...(target === undefined ? {} : { editingId: target.key }) }))
   }
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || composer.failed || atCapacity && target === undefined || excludedIds.has(selected.catalogItemId)) return
-    if (!onConfirm(selected, role, note.trim())) return
+    if (!await onConfirm(selected, role, note.trim(), verificationStatus, evidence.length ? evidence : undefined)) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="diagnosis">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseDiagnosis : messages.editDiagnosis}</DialogTitle>
           <DialogDescription>{messages.diagnosisDescription}</DialogDescription>
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <DiagnosisCatalogPicker active={open} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onSelect={select} search={search} selectedId={selected?.catalogItemId} /> : null}>
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {pendingItems}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '诊断输入无法读取或保存，请确认清空草稿后再试。' : 'The diagnosis draft could not be read or saved. Confirm discarding it before continuing.'}</p> : null}
           {selected === undefined ? null : (
@@ -741,19 +689,51 @@ export function DiagnosisComposerDialog({
                   <FieldTitle>{messages.diagnosisRole}</FieldTitle>
                   <ToggleGroup aria-label={messages.diagnosisRole} className="max-w-full flex-wrap" disabled={disabled} onValueChange={value => {
                     const next = value[0]
-                    if (next === 'primary' || next === 'secondary') {
-                      if (next !== role) markEdited('diagnosis-composer-role')
-                      setRole(next)
-                    }
-                  }} size="sm" spacing={1} value={[role]} variant="outline">
-                    <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                    {/* 与页面编辑器同一保护：主诊断要先让位给其他条目，才能降为次诊断。 */}
-                    <ToggleGroupItem disabled={role === 'primary'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    if (next !== 'primary' && next !== 'secondary' && next !== 'differential') return
+                    if (next === category) return
+                    markEdited('diagnosis-composer-role')
+                    composer.save(previous => previous && { ...previous,
+                      role: next === 'primary' ? 'primary' : 'secondary',
+                      verificationStatus: next === 'secondary' ? 'confirmed' : next === 'differential' ? 'provisional' : verificationStatus,
+                    })
+                  }} size="sm" spacing={1} value={[category]} variant="outline">
+                    <ToggleGroupItem disabled={verificationStatus === 'refuted'} value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem disabled={role === 'primary' || verificationStatus === 'refuted'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem disabled={role === 'primary'} value="differential">{locale === 'zh-CN' ? '鉴别' : 'Differential'}</ToggleGroupItem>
                   </ToggleGroup>
-                  <FieldDescription>{locale === 'zh-CN'
-                    ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
-                    : 'Keep one primary diagnosis; all other diagnoses are secondary.'}</FieldDescription>
                 </Field>
+                <Field draftKey="diagnosis-composer-verification">
+                  <FieldTitle>{locale === 'zh-CN' ? '核实状态' : 'Verification status'}</FieldTitle>
+                  <ToggleGroup aria-label={locale === 'zh-CN' ? '核实状态' : 'Verification status'} className="max-w-full flex-wrap" disabled={disabled}
+                    onValueChange={value => {
+                      const next = diagnosisVerificationStatusSchema.safeParse(value[0])
+                      if (!next.success || next.data === verificationStatus) return
+                      markEdited('diagnosis-composer-verification')
+                      composer.save(previous => previous && { ...previous, verificationStatus: next.data })
+                    }} size="sm" spacing={1} value={[verificationStatus]} variant="outline">
+                    {diagnosisVerificationStatusSchema.options.filter(status => category === 'primary' ? status === 'confirmed' || status === 'provisional' : category === 'secondary' ? status === 'confirmed' : status === 'provisional' || status === 'refuted').map(status => (
+                      <ToggleGroupItem key={status} value={status}>{diagnosisStatusLabel(locale, status)}</ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                  {role === 'primary' && verificationStatus === 'refuted'
+                    ? <FieldDescription>{locale === 'zh-CN' ? '签署前请另选有效主诊断。' : 'Choose another primary diagnosis before signing.'}</FieldDescription>
+                    : null}
+                </Field>
+                {choices.size > 0 && <Field>
+                  <FieldTitle>{locale === 'zh-CN' ? '依据' : 'Evidence'}</FieldTitle>
+                  <div className="flex flex-wrap gap-1">
+                    {Array.from(choices, ([key, option]) => {
+                      const active = evidence.some(ref => evidenceKey(ref) === key)
+                      return <Button key={key} type="button" size="xs" disabled={disabled}
+                        aria-pressed={active} variant={active ? 'default' : 'outline'} title={option.text}
+                        onClick={() => {
+                          markEdited('diagnosis-composer-evidence')
+                          composer.save(previous => previous && { ...previous, evidence: active
+                            ? evidence.filter(ref => evidenceKey(ref) !== key) : [...evidence, option.ref] })
+                        }}>{active && <CheckIcon aria-hidden="true" />}{option.label}</Button>
+                    })}
+                  </div>
+                </Field>}
                 <Field>
                   <FieldLabel htmlFor="diagnosis-composer-note">{messages.diagnosisNote}</FieldLabel>
                   <Textarea aria-label={messages.diagnosisNote} className="min-h-28" disabled={disabled} id="diagnosis-composer-note"
@@ -766,7 +746,7 @@ export function DiagnosisComposerDialog({
         </OrderComposerLayout>
         <OrderComposerFooter hint={disabled ? (locale === 'zh-CN' ? '正在处理，请稍候' : 'Processing, please wait') : selected === undefined ? (locale === 'zh-CN' ? '请先从左侧选择项目' : 'Choose an item first') : (locale === 'zh-CN' ? '核对右侧信息后加入' : 'Review the fields before adding')}>
           <DialogClose render={<Button type="button" variant="outline" />}>{locale === 'zh-CN' ? '完成选择' : 'Finish selection'}</DialogClose>
-          <Button aria-busy={disabled || undefined} data-busy={disabled || undefined} disabled={selected === undefined || disabled || composer.failed || atCapacity && target === undefined || selected !== undefined && excludedIds.has(selected.catalogItemId)} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmDiagnosis : messages.updateDiagnosis}</Button>
+          <Button agentResponsibility aria-busy={disabled || undefined} data-busy={disabled || undefined} disabled={selected === undefined || disabled || composer.failed || atCapacity && target === undefined || selected !== undefined && excludedIds.has(selected.catalogItemId)} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmDiagnosis : messages.updateDiagnosis}</Button>
         </OrderComposerFooter>
       </DialogContent>
     </Dialog>
@@ -780,6 +760,22 @@ export interface MedicationComposerFields {
   instructions?: string | undefined
   quantity: number | null
   routeCode: string
+}
+
+function regimenQuantity(medication: PrescriptionMedication, { doseText, frequencyCode, courseDays }: MedicationComposerFields) {
+  const frequency = medicationFrequencySchema.safeParse(frequencyCode)
+  if (!frequency.success || !courseDays || !medication.unit) return
+  const times = medicationScheduledHours(frequency.data).length
+  if (!times || !medicationRegimenDoseAllowed(medication, doseText, frequencyCode)) return
+  // 单方规格可带计量成分说明，不将浓度、复方或包装总量当作每制剂含量。
+  const strength = /^(\d+(?:\.\d+)?)\s*([a-zA-Zμµ]+)(?:[（(][按以][^()（）]+计[)）])?$/.exec(medication.strength?.trim() ?? '')
+  const dose = resolveInpatientDose({
+    unit: medication.unit, doses: [], maxDoseQuantity: 1000,
+    ...(strength && !['盒', '瓶', '包'].includes(medication.unit) ? { doseBasis: { amount: Number(strength[1]), unit: strength[2]! } } : {}),
+  }, doseText)
+  if (!('quantity' in dose)) return
+  const quantity = dose.quantity * times * courseDays
+  return medicationQuantityAllowed(medication, quantity, courseDays, frequencyCode) ? quantity : undefined
 }
 
 export interface MedicationComposerTarget {
@@ -828,17 +824,18 @@ export function referenceProductInsertTarget(product: ReferenceMedicationProduct
 
 /** 目录保持打开以连续加入；待开清单由处方页面拥有，最终仍整单开具。 */
 export function MedicationComposerDialog({
-  atCapacity = false, disabled = false, draftItems, draftScope, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, disabled = false, draftItems, draftScope, errorMessage, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
   disabled?: boolean
   draftItems: PrescriptionDraftLine[]
-  draftScope: string
+  draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: PrescriptionMedication[]
   locale: WorkspaceLocale
   lockedSource?: MedicationCatalogSource | undefined
-  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean
+  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode | ((openInsert: (target: MedicationPackageInsertTarget) => void) => ReactNode)
@@ -860,7 +857,16 @@ export function MedicationComposerDialog({
   const doseText = draft?.fields.doseText ?? '', frequencyCode = draft?.fields.frequencyCode ?? '', routeCode = draft?.fields.routeCode ?? '', instructions = draft?.fields.instructions ?? ''
   const courseDays = draft?.fields.courseDays ?? null, quantity = draft?.fields.quantity ?? null
   const changeField = <Field extends keyof MedicationComposerFields>(field: Field, value: MedicationComposerFields[Field]) => {
-    if (!disabled) composer.save(previous => previous === null ? null : { ...previous, fields: { ...previous.fields, [field]: value } })
+    if (disabled) return
+    composer.save(previous => {
+      if (!previous) return null
+      const fields = { ...previous.fields, [field]: value }
+      const quantityEdited = field === 'quantity' || previous.quantityEdited === true
+      if (localMedication && !quantityEdited && (field === 'doseText' || field === 'frequencyCode' || field === 'courseDays')) {
+        fields.quantity = regimenQuantity(localMedication, fields) ?? localMedication.defaultQuantity
+      }
+      return { ...previous, fields, quantityEdited }
+    })
   }
   const setDoseText = (value: string) => changeField('doseText', value)
   const setFrequencyCode = (value: string) => changeField('frequencyCode', value)
@@ -880,6 +886,8 @@ export function MedicationComposerDialog({
         ? previous
         : previous ?? {
             catalogItemId: medicationComposerSelectionId(current.selection), fields: current.fields,
+            quantityEdited: current.selection.kind === 'local' && current.fields.quantity !==
+              (regimenQuantity(current.selection.medication, current.fields) ?? current.selection.medication.defaultQuantity),
             ...(current.selection.kind === 'reference' ? { referenceProduct: current.selection.product } : {}),
           })
     }
@@ -892,13 +900,15 @@ export function MedicationComposerDialog({
     if (selection === undefined || disabled || atCapacity && target === undefined) return
     // 换选药品时剂量/频次/途径/疗程/数量的值域随药品变化，重置为该药品默认值；重复点选同一药品保留已填内容。
     if (selected === undefined || medicationComposerSelectionId(selected) !== medicationComposerSelectionId(selection)) {
-      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection),
-        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}),
-        fields: { doseText: selection.kind === 'local' ? selection.medication.defaultDoseText : '',
-          frequencyCode: selection.kind === 'local' ? selection.medication.defaultFrequencyCode : '',
-          routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
-          courseDays: selection.kind === 'local' ? selection.medication.defaultCourseDays : 3,
-          quantity: selection.kind === 'local' ? selection.medication.defaultQuantity : 1 } }))
+      const medication = selection.kind === 'local' ? selection.medication : undefined
+      const fields = {
+        doseText: medication?.defaultDoseText ?? '', frequencyCode: medication?.defaultFrequencyCode ?? '',
+        routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
+        courseDays: medication?.defaultCourseDays ?? 3, quantity: medication?.defaultQuantity ?? 1,
+      }
+      if (medication) fields.quantity = regimenQuantity(medication, fields) ?? fields.quantity
+      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection), fields,
+        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}) }))
     }
   }
   // 字段值域复用 prescriptionDraftItemSchema 各字段 schema，避免手抄边界与合同漂移；本院药另按目录 allowed 值域收紧。
@@ -921,14 +931,14 @@ export function MedicationComposerDialog({
   }
   const fieldsValid = selected !== undefined && !composer.failed && invalidFields.size === 0 && !(atCapacity && target === undefined)
   const invalidLabels = [...invalidFields].flatMap(field => field === 'instructions' ? [] : [({ doseText: messages.dose, frequencyCode: messages.frequency, routeCode: messages.route, courseDays: messages.course, quantity: messages.quantity })[field]]).join(locale === 'zh-CN' ? '、' : ', ')
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || !fieldsValid) return
-    if (!onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
+    if (!await onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="medication">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseMedication : messages.editMedication}</DialogTitle>
@@ -936,6 +946,7 @@ export function MedicationComposerDialog({
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <MedicationCatalogPicker active={open} defaultSource={target?.selection.kind ?? (draft?.referenceProduct === undefined ? 'local' : 'reference')} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} lockedSource={lockedSource} onOpenInsert={setInsertTarget} onSelect={select} search={search} {...(selected === undefined ? {} : { selectedId: medicationComposerSelectionId(selected) })} /> : null}>
           {typeof pendingItems === 'function' ? pendingItems(setInsertTarget) : pendingItems}
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '用药输入无法读取或保存，请确认清空草稿后再试。' : 'The medicine draft could not be read or saved. Confirm discarding the draft before continuing.'}</p> : null}
           {selected === undefined ? null : (
             <section aria-label={messages.medicationDetails} className="flex flex-col gap-4 border-t p-4">
@@ -1005,9 +1016,9 @@ export function MedicationComposerDialog({
         <OrderComposerFooter hint={disabled ? (locale === 'zh-CN' ? '正在处理，请稍候' : 'Processing, please wait') : selected === undefined ? (locale === 'zh-CN' ? '请先从左侧选择项目' : 'Choose an item first')
           : !fieldsValid ? `${locale === 'zh-CN' ? '还差：' : 'Complete: '}${invalidLabels}` : (locale === 'zh-CN' ? '核对右侧信息后加入' : 'Review the fields before adding')}>
           <DialogClose render={<Button type="button" variant="outline" />}>{target === undefined ? (locale === 'zh-CN' ? '完成选择' : 'Finish selecting') : messages.close}</DialogClose>
-          <Button aria-busy={disabled || undefined} data-busy={disabled || undefined} data-unavailable={!fieldsValid || disabled ? '' : undefined} disabled={!fieldsValid || disabled} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmMedication : messages.updateMedication}</Button>
+          <Button agentResponsibility aria-busy={disabled || undefined} data-busy={disabled || undefined} data-unavailable={!fieldsValid || disabled ? '' : undefined} disabled={!fieldsValid || disabled} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmMedication : messages.updateMedication}</Button>
         </OrderComposerFooter>
-        <MedicationPackageInsertSheet locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
+        <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
       </DialogContent>
     </Dialog>
   )
@@ -1176,40 +1187,7 @@ export function LaboratoryCatalogPicker({ active = true, collapsible = false, lo
   )
 }
 
-export function LaboratoryCatalogDialog({ locale, onSelect, search }: {
-  locale: WorkspaceLocale
-  onSelect: (selection: LaboratoryCatalogSelection) => void
-  search: ReferenceCatalogSearches['laboratory']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<LaboratoryCatalogSelection>()
-  const confirm = (selection = selected) => {
-    if (selection === undefined) return
-    onSelect(selection)
-    setOpen(false)
-  }
-  return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      <CatalogTriggerButton catalog="laboratory" label={messages.selectLaboratory} mode="select"
-        onClick={() => { setSelected(undefined); setOpen(true) }} />
-      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col overflow-y-auto sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle>{messages.chooseLaboratory}</DialogTitle>
-          <DialogDescription>{messages.laboratoryDescription}</DialogDescription>
-        </DialogHeader>
-        <div className="flex min-h-0 flex-1 flex-col p-0"><LaboratoryCatalogPicker active={open} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected}
-          search={search} {...(selected === undefined ? {} : { selectedId: selected.catalogItemId })} /></div>
-        <DialogFooter>
-          <DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose>
-          <Button disabled={selected === undefined} onClick={() => confirm()} type="button">
-            {messages.confirmLaboratory}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
+
 
 export type MedicationCatalogSelection =
   | { kind: 'local'; medication: PrescriptionMedication }
@@ -1220,24 +1198,7 @@ interface MedicationProductGroup {
   variants: ReferenceMedicationCatalogItem[]
 }
 
-export function resolveMedicationDisplayMeta(
-  item: {
-    packageDescription?: string | undefined
-    referenceProduct?: ReferenceMedicationProduct | undefined
-    strength?: string | undefined
-    unit?: string | undefined
-  },
-  catalogEntry?: {
-    packageDescription?: string | undefined
-    strength?: string | undefined
-    unit?: string | undefined
-  },
-) {
-  const strength = item.referenceProduct?.strength ?? item.strength ?? catalogEntry?.strength
-  const packageDescription = item.referenceProduct?.packageDescription ?? item.packageDescription ?? catalogEntry?.packageDescription
-  const unit = item.unit ?? (item.referenceProduct === undefined ? catalogEntry?.unit : undefined)
-  return { packageDescription, specText: formatMedicationSpec(strength, packageDescription), unit }
-}
+export { resolveMedicationDisplayMeta } from './medication-display.ts'
 
 function medicationProductGroupKey(product: ReferenceMedicationCatalogItem): string {
   return JSON.stringify([
@@ -1585,40 +1546,4 @@ const confirm = (selection: MedicationCatalogSelection) => {
         ) : null}
         </div>
   </section>
-}
-
-export function MedicationCatalogDialog({ disabled, excludedIds, localCatalog, locale, mode = 'add', onOpenChange, onSelect, search }: {
-  disabled?: boolean
-  excludedIds: ReadonlySet<string>
-  localCatalog: PrescriptionMedication[]
-  locale: WorkspaceLocale
-  mode?: TriggerMode
-  onOpenChange?: (open: boolean) => void
-  onSelect: (selection: MedicationCatalogSelection) => void
-  search: ReferenceCatalogSearches['medications']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<MedicationCatalogSelection>()
-  const changeOpen = (next: boolean) => {
-    setOpen(next)
-    onOpenChange?.(next)
-  }
-  const selectionId = selected === undefined ? undefined : medicationComposerSelectionId(selected)
-  const fetchBusy = selected?.kind === 'reference' && search.isFetching
-  const confirm = (selection = selected) => {
-    if (selection === undefined || (selection.kind === 'reference' && search.isFetching)) return
-    const id = medicationComposerSelectionId(selection)
-    if (excludedIds.has(id)) return
-    onSelect(selection)
-    changeOpen(false)
-  }
-  return <Dialog onOpenChange={changeOpen} open={open}>
-    <CatalogTriggerButton catalog="medication" {...(disabled === undefined ? {} : { disabled })} label={mode === 'replace' ? messages.replaceMedication : messages.addMedication} mode={mode} onClick={() => { setSelected(undefined); changeOpen(true) }} />
-    <DialogContent data-agent-catalog="medication" className="h-[min(720px,calc(100svh-2rem))] sm:max-w-6xl">
-      <DialogHeader><DialogTitle>{messages.chooseMedication}</DialogTitle><DialogDescription>{messages.medicationDescription}</DialogDescription></DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-0">{open ? <MedicationCatalogPicker active={open} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected} search={search} selectedId={selectionId} /> : null}</div>
-      <DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose><Button disabled={selected === undefined || fetchBusy} onClick={() => confirm()} type="button">{messages.confirmMedication}</Button></DialogFooter>
-    </DialogContent>
-  </Dialog>
 }

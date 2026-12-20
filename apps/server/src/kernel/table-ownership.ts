@@ -1,26 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CLINMESH_MODULE_IDS, type ClinMeshModuleId } from './module-catalog.ts'
 
 const MIGRATION_FILE_PATTERN = /^\d{4}_[a-z0-9-]+\.sql$/
 
-export const MODULE_OWNER_IDS = [
-  'kernel',
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'diagnostics',
-  'pharmacy',
-  'billing',
-  'cds',
-  'outpatient',
-  'inpatient',
-  'case-simulation',
-  'agent-runtime',
-  'voice',
-] as const
+export const MODULE_OWNER_IDS = ['kernel', ...CLINMESH_MODULE_IDS] as const
 
-export type ModuleOwnerId = (typeof MODULE_OWNER_IDS)[number]
+export type ModuleOwnerId = 'kernel' | ClinMeshModuleId
 
 export interface TableOwnershipEntry {
   readonly owner: ModuleOwnerId
@@ -64,26 +51,38 @@ export const TABLE_PREFIX_OWNERSHIP: readonly TablePrefixOwnershipEntry[] = [
 export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEntry>> = {
   // L0: kernel (shared foundation, FHIR store, commands, audit, outbox, migrations)
   action_trace: { owner: 'kernel' },
+  agent_action_proposal: { owner: 'kernel' },
   audit_head: { owner: 'kernel' },
   audit_log: { owner: 'kernel' },
+  clinical_request_context: { owner: 'kernel' },
   command_effect: { owner: 'kernel' },
   command_receipt: { owner: 'kernel' },
   fhir_history: { owner: 'kernel' },
   fhir_resource: { owner: 'kernel' },
   fhir_sp_string: { owner: 'kernel' },
+  inbound_dead_letter: { owner: 'kernel' },
+  inbound_feed_cursor: { owner: 'kernel' },
+  inbound_processed_message: { owner: 'kernel' },
+  inbound_status_watermark: { owner: 'kernel' },
   outbox_event: { owner: 'kernel' },
   runtime_metadata: { owner: 'kernel' },
+  scenario_epoch_state: { owner: 'kernel' }, // Business Clock 状态表（保留既有表名与列结构）
   scenario_run: { owner: 'kernel' },
   schema_migration: { owner: 'kernel', runtimeCreated: true },
   workspace: { owner: 'kernel' },
   workspace_epoch: { owner: 'kernel' },
 
-  // L1: identity (Better Auth, memberships, practitioner roles, agent capability grants)
+  // L1: identity (Better Auth, memberships, practitioner roles, agent capability grants, care team assignments)
   account: { owner: 'identity' },
   agent_capability_grant: { owner: 'identity' },
   agent_client: { owner: 'identity' },
   agent_grant_operation: { owner: 'identity' },
   auth_session_context: { owner: 'identity' },
+  care_team_assignment: { owner: 'identity' },
+  duty_roster_entry: { owner: 'identity' },
+  launch_ticket_jti: { owner: 'identity' },
+  patient_channel_consent: { owner: 'identity' },
+  patient_channel_session: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },
@@ -94,6 +93,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
 
   // L1: hospital-catalog (hospital configuration, local service/diagnosis/ward/bed/surgery/material catalogs)
   diagnosis_catalog: { owner: 'hospital-catalog' },
+  hospital_concept_mapping: { owner: 'hospital-catalog' },
   hospital_service_catalog: { owner: 'hospital-catalog' },
   inpatient_bed: { owner: 'hospital-catalog' },
   inpatient_surgery_catalog: { owner: 'hospital-catalog' },
@@ -104,7 +104,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   outpatient_catalog: { owner: 'hospital-catalog' },
 
   // L2: diagnostics (ClinicalRequestKernel + lab, functional examination, imaging, pathology, inpatient investigations)
-  clinical_request_context: { owner: 'diagnostics' },
   examination_report_content: { owner: 'diagnostics' },
   examination_request_detail: { owner: 'diagnostics' },
   examination_request_state: { owner: 'diagnostics' },
@@ -116,6 +115,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_investigation: { owner: 'diagnostics' },
   inpatient_postoperative_investigation: { owner: 'diagnostics' },
   laboratory_report_acknowledgement: { owner: 'diagnostics' },
+  same_visit_report_view: { owner: 'diagnostics' },
   laboratory_report_revision: { owner: 'diagnostics' },
   laboratory_request: { owner: 'diagnostics' },
   laboratory_request_state: { owner: 'diagnostics' },
@@ -135,6 +135,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inventory_lot: { owner: 'pharmacy' },
   inventory_movement: { owner: 'pharmacy' },
   no_medication_conclusion: { owner: 'pharmacy' },
+  no_medication_conclusion_withdrawal: { owner: 'pharmacy' },
   prescription: { owner: 'pharmacy' },
   prescription_authorship: { owner: 'pharmacy' },
   prescription_draft_state: { owner: 'pharmacy' },
@@ -183,14 +184,40 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   refund_tender: { owner: 'billing' },
   refund_transaction: { owner: 'billing' },
 
-  // L2: cds (clinical scoring, risk assessment, clinical quality gates, guidelines)
+  // L2: clinical-evidence (clinical fact ledger verification, external report receipts, cross-period finding links, disease packs, local ingestion & identity quarantine)
+  clinical_reported_fact: { owner: 'clinical-evidence' },
+  visit_fact_snapshot: { owner: 'clinical-evidence' },
+  previsit_task: { owner: 'previsit' },
+  clinical_fact_verification: { owner: 'clinical-evidence' },
+  clinical_finding_link: { owner: 'clinical-evidence' },
+  disease_pack_activation_override: { owner: 'clinical-evidence' },
+  disease_pack_exit_state: { owner: 'clinical-evidence' },
+  disease_pack_registry_activation: { owner: 'clinical-evidence' },
+  ambient_scribe_session: { owner: 'voice' },
+  ambient_scribe_segment: { owner: 'voice' },
+  patient_pack_binding: { owner: 'clinical-evidence' },
+  disease_pack_enablement: { owner: 'clinical-evidence' },
+  disease_pack_version: { owner: 'clinical-evidence' },
+  disease_pack_stage_audit: { owner: 'clinical-evidence' },
+  external_report_receipt: { owner: 'clinical-evidence' },
+  patient_document: { owner: 'clinical-evidence' },
+  local_ingestion_batch: { owner: 'clinical-evidence' },
+  local_ingestion_quarantine: { owner: 'clinical-evidence' },
+  local_ingestion_record: { owner: 'clinical-evidence' },
+
+  // L2: cds (clinical scoring, risk assessment, clinical quality gates, guidelines, clinical prompt cards)
   bedside_questionnaire_answers: { owner: 'cds' },
+  clinical_prompt_card_dismissal: { owner: 'cds' },
+  clinical_prompt_card_snapshot: { owner: 'cds' },
+  outpatient_advice_revision: { owner: 'cds' },
+  outpatient_advice_run: { owner: 'cds' },
+  clinical_prompt_safety_block_audit: { owner: 'cds' },
   clinical_quality_override: { owner: 'cds' },
   clinical_risk_assessment: { owner: 'cds' },
   inpatient_guideline_advice: { owner: 'cds' },
 
   // L2: outpatient (registration, triage, consultation, structured clinical docs, recommendations, outpatient diagnosis)
-  clinical_document_agent_content: { owner: 'outpatient' },
+  previsit_intake_session: { owner: 'outpatient' },
   clinical_document_draft: { owner: 'outpatient' },
   clinical_document_quality: { owner: 'outpatient' },
   clinical_document_quality_review: { owner: 'outpatient' },
@@ -198,14 +225,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_draft: { owner: 'outpatient' },
   clinical_sign_preview: { owner: 'outpatient' },
   consultation: { owner: 'outpatient' },
-  consultation_history_addition: { owner: 'outpatient' },
-  consultation_history_addition_batch: { owner: 'outpatient' },
-  consultation_recording: { owner: 'outpatient' },
-  consultation_recording_batch: { owner: 'outpatient' },
-  consultation_recording_candidate_failure: { owner: 'outpatient' },
-  consultation_recording_job: { owner: 'outpatient' },
-  consultation_recording_source: { owner: 'outpatient' },
-  consultation_recording_verification: { owner: 'outpatient' },
   consultation_reply_attempt: { owner: 'outpatient' },
   consultation_reply_intent: { owner: 'outpatient' },
   consultation_turn: { owner: 'outpatient' },
@@ -213,15 +232,11 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   diagnosis_entry: { owner: 'outpatient' },
   diagnosis_state: { owner: 'outpatient' },
   doctor_consideration_disposition: { owner: 'outpatient' },
-  doctor_recommendation_execution: { owner: 'outpatient' },
-  doctor_recommendation_execution_continue: { owner: 'outpatient' },
-  doctor_recommendation_execution_plan: { owner: 'outpatient' },
-  doctor_recommendation_execution_unit: { owner: 'outpatient' },
-  doctor_recommendation_state: { owner: 'outpatient' },
   outpatient_case: { owner: 'outpatient' },
   outpatient_case_responsibility: { owner: 'outpatient' },
   outpatient_case_source: { owner: 'outpatient' },
   registration: { owner: 'outpatient' },
+  registration_authority_takeover_log: { owner: 'kernel' },
   registration_number_authority: { owner: 'outpatient' },
   registration_number_counter: { owner: 'outpatient' },
   signed_clinical_document: { owner: 'outpatient' },
@@ -247,31 +262,33 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_transfer: { owner: 'inpatient' },
   inpatient_vital_signs: { owner: 'inpatient' },
 
-  // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots, DSAP packs/ledgers/prompts)
-  clinical_fact_verification: { owner: 'case-simulation' },
-  clinical_prompt_card_dismissal: { owner: 'case-simulation' },
-  clinical_prompt_card_snapshot: { owner: 'case-simulation' },
-  clinical_prompt_safety_block_audit: { owner: 'case-simulation' },
-  disease_pack_activation_override: { owner: 'case-simulation' },
-  disease_pack_exit_state: { owner: 'case-simulation' },
-  disease_pack_registry_activation: { owner: 'case-simulation' },
-  disease_pack_stage_audit: { owner: 'case-simulation' },
+  // L3: clinical-proposal (unified clinical changeset, proposal groups, directive receipts)
+  clinical_changeset: { owner: 'clinical-proposal' },
+  clinical_changeset_group: { owner: 'clinical-proposal' },
+  clinical_directive_receipt: { owner: 'clinical-proposal' },
+  diagnostic_closure: { owner: 'longitudinal-care' },
+  care_plan: { owner: 'longitudinal-care' },
+  care_plan_revision: { owner: 'longitudinal-care' },
+  care_work_item: { owner: 'longitudinal-care' },
+  care_outreach_attempt: { owner: 'longitudinal-care' },
+  diagnostic_closure_report_link: { owner: 'longitudinal-care' },
+
+  // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
   imaging_case_binding: { owner: 'case-simulation' },
   imaging_case_preparation: { owner: 'case-simulation' },
   investigation_result_snapshot: { owner: 'case-simulation' },
-  local_ingestion_batch: { owner: 'case-simulation' },
-  local_ingestion_quarantine: { owner: 'case-simulation' },
-  local_ingestion_record: { owner: 'case-simulation' },
   pathology_case_binding: { owner: 'case-simulation' },
   pathology_case_preparation: { owner: 'case-simulation' },
   patient_persona_job: { owner: 'case-simulation' },
   patient_persona_revision: { owner: 'case-simulation' },
   scenario_definition: { owner: 'case-simulation' },
-  scenario_epoch_state: { owner: 'case-simulation' },
   scenario_generation_job: { owner: 'case-simulation' },
   scenario_hidden_fact: { owner: 'case-simulation' },
   scenario_reveal_policy: { owner: 'case-simulation' },
   scenario_simulator_rule: { owner: 'case-simulation' },
+  coronary_handoff: { owner: 'case-simulation' },
+  coronary_time_advance: { owner: 'case-simulation' },
+  coronary_visit_date: { owner: 'case-simulation' },
   synthetic_case_instance: { owner: 'case-simulation' },
   synthetic_case_materialization: { owner: 'case-simulation' },
   synthetic_case_truth: { owner: 'case-simulation' },
@@ -282,13 +299,10 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_batch: { owner: 'case-simulation' },
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
-  // L4: agent-runtime (artifacts, agent workflow proposals/calls, model bindings, usage & task recovery)
+  // L4: agent-runtime (artifacts, model bindings, usage & task recovery)
+  ambient_trigger_run: { owner: 'agent-runtime' },
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
-  agent_page_context: { owner: 'agent-runtime' },
-  agent_proposal: { owner: 'agent-runtime' },
-  agent_review_decision: { owner: 'agent-runtime' },
-  agent_tool_call: { owner: 'agent-runtime' },
   ai_model_binding: { owner: 'agent-runtime' },
   model_host_wait: { owner: 'agent-runtime' },
   model_reply_wait: { owner: 'agent-runtime' },

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { createPatientResponseSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
 import { expect } from '@playwright/test'
+import { currentRoleHeader } from './request-role.ts'
 
 export const queueCardRoles = [
   ['registrar', 'registration', '患者选择'], ['triage', 'triage', '分诊队列'],
@@ -40,16 +41,17 @@ export async function prepareTriageQueue(page: Page, app: { origin: string; pass
     headers: { origin: app.origin }, data: { email: 'registrar@demo.clinmesh.local', password: app.password },
   })
   expect(login.status()).toBe(200)
+  const roleHeader = await currentRoleHeader(page, app.origin)
   const catalog = registrationCatalogSchema.parse(await (await page.request.get(`${app.origin}/api/his/v1/catalogs/registration`)).json())
   for (let index = 0; index < count; index++) {
     const response = await page.request.post(`${app.origin}/api/his/v1/patients`, {
-      headers: { origin: app.origin, 'idempotency-key': crypto.randomUUID() },
+      headers: { origin: app.origin, 'idempotency-key': crypto.randomUUID(), ...roleHeader },
       data: { expectedVersions: {}, input: { name: `合成队列高度患者${index}`, identifier: `SYN-QUEUE-HEIGHT-${index}`, birthDate: '1990-01-01', gender: 'female' } },
     })
     expect(response.status()).toBe(200)
     const patient = createPatientResponseSchema.parse(await response.json()).data.patient
     const registration = await page.request.post(`${app.origin}/api/his/v1/registrations/actions/register`, {
-      headers: { origin: app.origin, 'idempotency-key': crypto.randomUUID() },
+      headers: { origin: app.origin, 'idempotency-key': crypto.randomUUID(), ...roleHeader },
       data: { expectedVersions: { [`Patient/${patient.id}`]: patient.versionId }, input: {
         patientId: patient.id, departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id,
         visitTypeId: catalog.visitTypes[0]!.id, visitDate: catalog.virtualDate,

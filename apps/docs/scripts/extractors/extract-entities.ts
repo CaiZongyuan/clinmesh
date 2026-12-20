@@ -4,6 +4,7 @@ import {
   isForbiddenPublicSource,
   routeToUrlPath,
 } from '../../public-manifest.ts'
+import { DEFAULT_PORTAL_LABEL_BY_KIND } from '../../src/lib/entity-hub.ts'
 import {
   PORTAL_ROUTES,
   toActionPlaygroundUrl,
@@ -81,32 +82,34 @@ export interface HubEntityRecord {
   readonly subtitle?: string
   readonly summary: string
   readonly badges: readonly string[]
-  readonly keywords: readonly string[]
+  readonly keywords?: readonly string[]
   readonly sourcePath?: string
   readonly sourceAnchor?: string
   readonly portalRoute: string
-  readonly portalLabel: string
+  readonly portalLabel?: string
   readonly domain?: string
-  readonly status: 'implemented' | 'planned'
+  readonly status?: 'implemented' | 'planned'
   readonly risk?: 'read' | 'write' | 'high-risk-write'
   readonly detail?: HubEntityDetail
 }
 
-export interface HubRelationEdge {
-  readonly source: string
-  readonly target: string
+export interface HubRelationEdge<Endpoint = string> {
+  readonly source: Endpoint
+  readonly target: Endpoint
   readonly kind: HubRelationKind
   readonly label?: string
 }
 
-export interface EntityHubProjection {
+export type CompactEntityHubProjection = EntityHubProjection<number>
+
+export interface EntityHubProjection<Endpoint = string> {
   readonly stats: {
     readonly totalEntities: number
     readonly totalRelations: number
     readonly countsByKind: Readonly<Record<HubEntityKind, number>>
   }
   readonly entities: readonly HubEntityRecord[]
-  readonly relations: readonly HubRelationEdge[]
+  readonly relations: readonly HubRelationEdge<Endpoint>[]
   readonly featuredHubIds: readonly string[]
 }
 
@@ -259,7 +262,28 @@ function safeSourcePath(path: string | undefined): string | undefined {
  * - Merges the 6 curated public ADR pages onto their corresponding `adr:` entities to prevent duplication.
  * - Produces byte-identical, deterministically sorted output on repeated runs.
  */
-export function extractEntityHubProjection(input: ExtractEntityHubInput): EntityHubProjection {
+export function extractEntityHubProjection(input: ExtractEntityHubInput): CompactEntityHubProjection {
+  return compactEntityHub(buildEntityHubGraph(input))
+}
+
+export function compactEntityHub(graph: EntityHubProjection): CompactEntityHubProjection {
+  const indices = new Map(graph.entities.map((entity, index) => [entity.id, index]))
+  function indexOf(id: string): number {
+    const index = indices.get(id)
+    if (index === undefined) throw new Error(`Unknown entity hub endpoint: ${id}`)
+    return index
+  }
+  return {
+    ...graph,
+    relations: graph.relations.map(edge => ({
+      ...edge,
+      source: indexOf(edge.source),
+      target: indexOf(edge.target),
+    })),
+  }
+}
+
+export function buildEntityHubGraph(input: ExtractEntityHubInput): EntityHubProjection {
   const { glossaries, ontology, operations, architecture, decisions } = input
 
   const entityMap = new Map<string, HubEntityRecord>()
@@ -272,12 +296,21 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
     const detailTokens = entity.detail !== undefined
       ? Object.values(entity.detail).flatMap(val => (Array.isArray(val) ? val : typeof val === 'string' ? [val] : []))
       : []
-    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${detailTokens.join(' ')}`.toLowerCase()
-    const prunedKeywords = entity.keywords.filter(kw => !haystack.includes(kw.toLowerCase()))
+    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${entity.domain ?? ''} ${detailTokens.join(' ')}`.toLowerCase()
+    const prunedKeywords = (entity.keywords ?? []).filter(kw => !haystack.includes(kw.toLowerCase()))
+    const {
+      keywords: _rawKeywords,
+      portalLabel,
+      status,
+      ...rest
+    } = entity
+    const keepPortalLabel = portalLabel !== undefined && portalLabel !== DEFAULT_PORTAL_LABEL_BY_KIND[entity.kind]
     entityMap.set(entity.id, {
-      ...entity,
+      ...rest,
       summary: compactSummary,
-      keywords: prunedKeywords,
+      ...(prunedKeywords.length > 0 ? { keywords: prunedKeywords } : {}),
+      ...(keepPortalLabel ? { portalLabel } : {}),
+      ...(status === 'planned' ? { status } : {}),
     })
   }
 

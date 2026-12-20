@@ -7,7 +7,7 @@ import {
   SelectValue,
 } from '@clinmesh/ui/components/select'
 import { cn } from '@clinmesh/ui/lib/utils'
-import type { ReactNode } from 'react'
+import type { AriaAttributes, ReactNode } from 'react'
 
 export interface WorkspaceSelectItem<Value extends string = string> {
   disabled?: boolean
@@ -17,6 +17,8 @@ export interface WorkspaceSelectItem<Value extends string = string> {
 
 export function WorkspaceSelect<Value extends string>({
   ariaLabel,
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
   disabled = false,
   id,
   items,
@@ -24,7 +26,7 @@ export function WorkspaceSelect<Value extends string>({
   placeholder,
   value,
   wrapLabels = false,
-}: {
+}: Pick<AriaAttributes, 'aria-invalid' | 'aria-describedby'> & {
   ariaLabel?: string
   disabled?: boolean
   id: string
@@ -36,7 +38,7 @@ export function WorkspaceSelect<Value extends string>({
 }): React.JSX.Element {
   return (
     <Select disabled={disabled} items={items} onValueChange={onValueChange} value={value}>
-      <SelectTrigger aria-label={ariaLabel} className={cn('w-full', wrapLabels && 'min-h-8 min-w-0 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none')} id={id}>
+      <SelectTrigger aria-label={ariaLabel} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy} className={cn('w-full', wrapLabels && 'min-h-8 min-w-0 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none')} id={id}>
         <SelectValue className={cn(wrapLabels && 'min-w-0 wrap-anywhere')} {...(placeholder === undefined ? {} : { placeholder })} />
       </SelectTrigger>
       <SelectContent align={wrapLabels ? 'start' : 'center'} alignItemWithTrigger={!wrapLabels}>

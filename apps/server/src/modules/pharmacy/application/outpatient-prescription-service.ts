@@ -1,3 +1,7 @@
+import {
+  medicationConclusionGroupPayloadSchema,
+  prescriptionSheetGroupPayloadSchema,
+} from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput, ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import {
   confirmNoMedicationResponseSchema,
@@ -8,7 +12,10 @@ import {
   prescriptionDraftContentSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  returnPrescriptionResponseSchema,
   prescriptionWithdrawalSchema,
+  noMedicationConclusionWithdrawalSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
   type ApiConflict,
   type PrescriptionConflictReason,
@@ -32,7 +39,10 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   FhirRepositoryError,
+  provenanceAgents,
+  resolveActorKind,
   type ActorContext,
+  type CommandEffect,
   type CommandExecutor,
   type CommandResponse,
   type CommandTransaction,
@@ -63,18 +73,14 @@ import {
 } from '../domain/pharmacy-helpers.ts'
 import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
-  PHARMACY_PRESCRIPTION_DISPENSED_EVENT,
-  PHARMACY_PRESCRIPTION_ISSUED_EVENT,
-  PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT,
+  type PharmacyChangesetExecutionResult,
   type PharmacyContextPort,
+  type PharmacyDownstreamReturnExtension,
+  type PharmacyLegacyDraftOwnershipGuard,
   type PharmacyOutpatientContextPort,
   type PharmacyWorkflowErrorCode,
 } from '../ports.ts'
-import {
-  createPharmacyWorkflowError,
-  type PendingPharmacyEvent,
-  type PharmacyEventPublisher,
-} from './pharmacy-events.ts'
+import { createPharmacyWorkflowError } from './pharmacy-events.ts'
 
 export type OutpatientPrescriptionBillingPort = Pick<
   BillingPharmacyPort,
@@ -92,13 +98,14 @@ export interface OutpatientPrescriptionServiceOptions {
   readonly cds: OutpatientPrescriptionCdsPort
   readonly commands: CommandExecutor
   readonly contextPort: PharmacyContextPort
-  readonly events?: PharmacyEventPublisher | undefined
   readonly fhir: FhirRepository
   readonly outpatientContext: PharmacyOutpatientContextPort
   readonly repository: PharmacyRepository
+  readonly isLocalPaymentRequired?: (() => boolean) | undefined
 }
 
 interface CodedWorkflowLikeError extends Error {
+  readonly catalogItemId?: string
   readonly code: PharmacyWorkflowErrorCode
   readonly conflict?: ApiConflict | undefined
   readonly reason?: string | undefined
@@ -124,10 +131,12 @@ export class OutpatientPrescriptionService {
   readonly #cds: OutpatientPrescriptionCdsPort
   readonly #commands: CommandExecutor
   readonly #contextPort: PharmacyContextPort
-  readonly #events: PharmacyEventPublisher | undefined
   readonly #fhir: FhirRepository
   readonly #outpatient: PharmacyOutpatientContextPort
   readonly #repository: PharmacyRepository
+  readonly #isLocalPaymentRequired: () => boolean
+  #downstreamReturnExtension: PharmacyDownstreamReturnExtension | undefined
+  #legacyDraftOwnershipGuard: PharmacyLegacyDraftOwnershipGuard | undefined
 
   constructor(options: OutpatientPrescriptionServiceOptions) {
     this.#billing = options.billing
@@ -135,10 +144,10 @@ export class OutpatientPrescriptionService {
     this.#cds = options.cds
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
     this.#repository = options.repository
+    this.#isLocalPaymentRequired = options.isLocalPaymentRequired ?? (() => true)
   }
 
   #workflowError(
@@ -147,9 +156,54 @@ export class OutpatientPrescriptionService {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    catalogItemId?: string,
     details?: Record<string, unknown>,
   ): Error {
-    return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality, details)
+    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality, details)
+    if (catalogItemId && Object.isExtensible(error)) Object.defineProperty(error, 'catalogItemId', { value: catalogItemId })
+    return error
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#downstreamReturnExtension = extension
+  }
+
+  setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedPrescriptionDraft(
+    context: ActorContext,
+    caseId: string,
+  ): PrescriptionDraftItem[] | undefined {
+    const state = this.#repository.findPrescriptionDraftState(context, caseId)
+    if (state === undefined || state.draft_json === null) return undefined
+    const parsed = prescriptionDraftContentSchema.parse(JSON.parse(state.draft_json))
+    if (parsed.items.length === 0) return undefined
+    return parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      courseDays: item.courseDays,
+      doseText: item.doseText,
+      frequencyCode: item.frequencyCode,
+      routeCode: item.routeCode,
+      quantity: item.quantity,
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
+    }))
+  }
+
+  #assertLegacyDraftWritable(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    operationId: string,
+    bypass?: boolean,
+  ): void {
+    if (bypass === true) return
+    this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+      context,
+      caseId,
+      groupKind: 'prescription-sheet',
+      operationId,
+    })
   }
 
   #resolvePractitionerRoleDisplayName(
@@ -297,8 +351,10 @@ export class OutpatientPrescriptionService {
   medicationConclusionState(context: ActorContext, caseId: string) {
     const prescriptionDraftState = this.#repository.findPrescriptionDraftState(context, caseId)
     if (prescriptionDraftState === undefined) return undefined
-    const issuedPrescription = this.issuedPrescription(context, caseId)
-    const noMedication = this.noMedicationConclusion(context, caseId)
+    const prescriptionHistory = this.issuedPrescriptions(context, caseId)
+    const issuedPrescription = prescriptionHistory[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => !item.withdrawal)
     return {
       ...(prescriptionDraftState.draft_json === null
         ? {}
@@ -309,28 +365,28 @@ export class OutpatientPrescriptionService {
           }),
       draftVersion: prescriptionDraftState.version,
       ...(noMedication === undefined ? {} : { noMedication }),
-      ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription }),
+      ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
+      ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription, prescriptionHistory }),
     }
   }
 
   completedCaseMedicationConclusion(context: ActorContext, caseId: string) {
-    const prescription = this.issuedPrescription(context, caseId)
-    const completedPrescription = prescription === undefined
-      ? undefined
-      : {
-          ...prescription,
-          withdrawalSupported: this.prescriptionConclusionSupportedInContext(context)
-            && (
-              prescription.status === 'signed' || prescription.status === 'paid'
-            )
-            && !this.prescriptionHasDispensedQuantity(context, prescription.id)
-            && !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id),
-        }
-    const noMedication = this.noMedicationConclusion(context, caseId)
-    if (completedPrescription === undefined && noMedication === undefined) return undefined
+    const supported = this.prescriptionConclusionSupportedInContext(context)
+    const prescriptionHistory = this.issuedPrescriptions(context, caseId).map(prescription => ({
+      ...prescription,
+      withdrawalSupported: supported
+        && (prescription.status === 'signed' || prescription.status === 'paid')
+        && !this.prescriptionHasDispensedQuantity(context, prescription.id)
+        && (!this.#isLocalPaymentRequired() || !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id)),
+    }))
+    const completedPrescription = prescriptionHistory[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => !item.withdrawal)
+    if (completedPrescription === undefined && !noMedicationHistory.length) return undefined
     return {
       ...(noMedication === undefined ? {} : { noMedication }),
-      ...(completedPrescription === undefined ? {} : { prescription: completedPrescription }),
+      ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
+      ...(completedPrescription === undefined ? {} : { prescription: completedPrescription, prescriptionHistory }),
     }
   }
 
@@ -339,7 +395,7 @@ export class OutpatientPrescriptionService {
     const prescriptionDraft = this.#repository.findPrescriptionDraftState(context, caseId)
     return {
       hasDraft: prescriptionDraft?.draft_json !== null && prescriptionDraft?.draft_json !== undefined,
-      hasIssuedPrescription: prescription !== undefined && prescription.status !== 'withdrawn',
+      hasIssuedPrescription: prescription !== undefined && !['withdrawn', 'returned'].includes(prescription.status),
       hasNoMedicationConclusion: this.noMedicationConclusion(context, caseId) !== undefined,
       prescriptionConclusionSupported: this.prescriptionConclusionSupportedInContext(context),
     }
@@ -499,6 +555,7 @@ export class OutpatientPrescriptionService {
   }
 
   savePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -507,6 +564,11 @@ export class OutpatientPrescriptionService {
     items: PrescriptionDraftItem[]
   }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: prescriptionDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -521,6 +583,7 @@ export class OutpatientPrescriptionService {
   }
 
   applySavePrescriptionDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -531,6 +594,13 @@ export class OutpatientPrescriptionService {
     this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
     this.assertPrescriptionConclusionSupported(input.context)
     const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+    this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+    this.#assertLegacyDraftWritable(
+      input.context,
+      outpatientCase.case_id,
+      'encounter.prescription.draft.set',
+      input.bypassChangesetOwnershipGuard,
+    )
     const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw this.#workflowError(
@@ -550,7 +620,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_NO_MEDICATION_RECORDED',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -615,6 +685,7 @@ export class OutpatientPrescriptionService {
   }
 
   deletePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -649,6 +720,12 @@ export class OutpatientPrescriptionService {
     }, () => {
       this.assertPrescriptionConclusionSupported(input.context)
       const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+      this.#assertLegacyDraftWritable(
+        input.context,
+        outpatientCase.case_id,
+        'encounter.prescription.draft.delete',
+        input.bypassChangesetOwnershipGuard,
+      )
       const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
       if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
         throw this.#workflowError(
@@ -728,13 +805,18 @@ export class OutpatientPrescriptionService {
   issuePrescription(input: {
     clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof issuePrescriptionResponseSchema.shape.data>> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: issuePrescriptionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -745,9 +827,7 @@ export class OutpatientPrescriptionService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'encounter.issue-prescription',
-    }, transaction => this.applyIssuePrescription(transaction, input, pendingEvents))
-    this.#events?.flush(pendingEvents)
-    return response
+    }, transaction => this.applyIssuePrescription(transaction, input))
   }
 
   applyIssuePrescription(
@@ -755,13 +835,12 @@ export class OutpatientPrescriptionService {
     input: {
       clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
+      draftingAgentActorIds?: readonly string[] | undefined
       encounterId: string
       expectedDraftVersion: number
       expectedVersions: Record<string, string>
       idempotencyKey: string
-      operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
     },
-    pendingEvents?: PendingPharmacyEvent[],
   ) {
     this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
     this.assertPrescriptionConclusionSupported(input.context)
@@ -769,6 +848,7 @@ export class OutpatientPrescriptionService {
       throw this.#workflowError('ROLE_NOT_ALLOWED', 'A Practitioner Role is required to issue a prescription')
     }
     const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+    this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw this.#workflowError(
@@ -801,7 +881,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DRAFT_STALE',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -827,8 +907,9 @@ export class OutpatientPrescriptionService {
       input.context,
       outpatientCase.case_id,
     )
-    const confirmedDiagnosisIds = new Set(confirmedDiagnoses?.entries.map(entry => entry.catalogItemId))
-    if (confirmedDiagnosisIds.size === 0) {
+    const definitive = confirmedDiagnoses?.entries.filter(entry => entry.verificationStatus === 'confirmed') ?? []
+    const confirmedDiagnosisIds = new Set(definitive.map(entry => entry.catalogItemId))
+    if (!definitive.some(entry => entry.role === 'primary')) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'A confirmed diagnosis is required to issue a prescription',
@@ -836,7 +917,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED',
       )
     }
-    const confirmedCodes = confirmedDiagnoses?.entries.map(entry => entry.code) ?? []
+    const confirmedCodes = definitive.map(entry => entry.code)
     const disallowedIds = medications.filter(medication => {
       if (medication.external) return false
       const config = prescriptionMedicationCatalogConfigSchema.parse(
@@ -853,6 +934,7 @@ export class OutpatientPrescriptionService {
         undefined,
         'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
         undefined,
+        disallowedIds.length === 1 ? disallowedIds[0] : undefined,
         { medicationCatalogItemIds: disallowedIds },
       )
     }
@@ -865,7 +947,7 @@ export class OutpatientPrescriptionService {
           .filter(medication => !medication.external)
           .map(medication => this.#qualityMedication(input.context, medication)),
       }),
-      operation: input.operation ?? 'encounter.issue-prescription',
+      operation: 'encounter.issue-prescription',
       override: input.clinicalOverride,
       patientId: outpatientCase.patient_id,
       subjectReference: `Encounter/${input.encounterId}`,
@@ -1016,7 +1098,7 @@ export class OutpatientPrescriptionService {
     })
     const isExternalPrescription = medications.every(medication => medication.external)
     let chargeEffect: { kind: 'created'; reference: string; versionId: string } | undefined
-    if (!isExternalPrescription) {
+    if (!isExternalPrescription && this.#isLocalPaymentRequired()) {
       const medicationTotalFen = medications.reduce(
         (total, medication) => total + medication.catalog.price_fen * medication.quantity,
         0,
@@ -1042,7 +1124,7 @@ export class OutpatientPrescriptionService {
             }
           : {}),
         totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
-      })
+      }, { sourceModule: 'billing' })
       this.#billing.recordOutpatientPrescriptionCharge(input.context, {
         chargeId,
         caseId: outpatientCase.case_id,
@@ -1106,18 +1188,25 @@ export class OutpatientPrescriptionService {
       status: 'signed',
       version: 1,
     })
-    this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_ISSUED_EVENT, {
-      prescriptionId,
-      prescriptionNumber,
-      caseId: outpatientCase.case_id,
-      encounterId: input.encounterId,
-      itemCount: issuedItems.length,
-      isExternal: isExternalPrescription,
-      authoredBy: input.context.actorId,
-    }, {
-      workspaceId: input.context.workspaceId,
-      epoch: input.context.epoch,
-    })
+    let provenanceEffect: CommandEffect | undefined
+    if (input.draftingAgentActorIds !== undefined) {
+      const provenanceId = uuidv7()
+      const provenance = transaction.fhir.createImmutable(input.context, {
+        resourceType: 'Provenance',
+        id: provenanceId,
+        target: issuedItems.map(item => ({ reference: `MedicationRequest/${item.medicationRequestId}` })),
+        recorded: authoredAt,
+        activity: { text: 'Outpatient prescription signing' },
+        agent: provenanceAgents(input.context, 'Prescription signer', {
+          draftingAgentActorIds: input.draftingAgentActorIds,
+        }),
+      })
+      provenanceEffect = {
+        kind: 'created' as const,
+        reference: `Provenance/${provenance.id}`,
+        versionId: provenance.meta?.versionId ?? '1',
+      }
+    }
     return {
       data: { draftVersion, prescription },
       effects: [
@@ -1132,6 +1221,7 @@ export class OutpatientPrescriptionService {
           versionId: item.medicationRequestVersion,
         })),
         ...(chargeEffect === undefined ? [] : [chargeEffect]),
+        ...(provenanceEffect === undefined ? [] : [provenanceEffect]),
         {
           kind: 'updated' as const,
           reference: `PrescriptionDraft/${outpatientCase.case_id}`,
@@ -1145,12 +1235,18 @@ export class OutpatientPrescriptionService {
 
   confirmNoMedication(input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: confirmNoMedicationResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1160,7 +1256,7 @@ export class OutpatientPrescriptionService {
         expectedDraftVersion: input.expectedDraftVersion,
       },
       operation: 'encounter.confirm-no-medication',
-    }, () => {
+    }, transaction => {
       this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
       this.assertPrescriptionConclusionSupported(input.context)
       if (input.context.practitionerRoleId === undefined) {
@@ -1227,6 +1323,25 @@ export class OutpatientPrescriptionService {
           throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription draft version has changed')
         }
       }
+      let provenanceEffect: CommandEffect | undefined
+      if (input.draftingAgentActorIds !== undefined) {
+        const provenanceId = uuidv7()
+        const provenance = transaction.fhir.createImmutable(input.context, {
+          resourceType: 'Provenance',
+          id: provenanceId,
+          target: [{ reference: `Encounter/${input.encounterId}` }],
+          recorded: authoredAt,
+          activity: { text: 'Outpatient no-medication conclusion signing' },
+          agent: provenanceAgents(input.context, 'Medication conclusion signer', {
+            draftingAgentActorIds: input.draftingAgentActorIds,
+          }),
+        })
+        provenanceEffect = {
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        }
+      }
       const noMedication = noMedicationConclusionSchema.parse({
         authoredAt,
         authoredByActorId: input.context.actorId,
@@ -1242,10 +1357,230 @@ export class OutpatientPrescriptionService {
             reference: `NoMedicationConclusion/${conclusionId}`,
             versionId: '1',
           },
+          ...(provenanceEffect === undefined ? [] : [provenanceEffect]),
           {
             kind: draftState === undefined ? 'created' as const : 'updated' as const,
             reference: `PrescriptionDraft/${outpatientCase.case_id}`,
             versionId: String(draftVersion),
+          },
+        ],
+      }
+    })
+  }
+
+  executeChangesetPrescriptionSheetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.encounterId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = prescriptionSheetGroupPayloadSchema.parse(input.payload)
+    if (parsed.items.length === 0) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', '处方组缺少可签发的药品条目')
+    }
+    const catalogDefaultDaysById = new Map<string, number>()
+    const catalogSlice = this.catalogSlice(input.context)
+    if (catalogSlice.prescriptionConclusionSupported) {
+      for (const medication of catalogSlice.medications) {
+        catalogDefaultDaysById.set(medication.id, medication.defaultCourseDays)
+      }
+    }
+    const items: PrescriptionDraftItem[] = parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      courseDays: item.courseDays ?? catalogDefaultDaysById.get(item.catalogItemId) ?? 7,
+      doseText: item.doseText,
+      frequencyCode: item.frequencyCode,
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
+      quantity: item.quantity,
+      routeCode: item.routeCode,
+    }))
+    const currentDraftVersion = this.#repository.findPrescriptionDraftState(
+      input.context,
+      input.caseId,
+    )?.version ?? 0
+    const draftResult = this.savePrescriptionDraft({
+      bypassChangesetOwnershipGuard: true,
+      context: input.context,
+      encounterId: input.encounterId,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:draft`,
+      items,
+    })
+    const issueResult = this.issuePrescription({
+      clinicalOverride: input.clinicalOverride,
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds ?? [],
+      encounterId: input.encounterId,
+      expectedDraftVersion: draftResult.data.draftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    const provenanceRef = issueResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'encounter.prescription.issue',
+      commandOperation: 'encounter.issue-prescription',
+      data: {
+        ...(issueResult.data as Record<string, unknown>),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: [...draftResult.effects, ...issueResult.effects],
+      warnings: [...draftResult.warnings, ...issueResult.warnings],
+      updatedVersions: {},
+    }
+  }
+
+  executeChangesetMedicationConclusionGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.encounterId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = medicationConclusionGroupPayloadSchema.parse(input.payload)
+    if (parsed.decision !== 'no-medication') {
+      throw this.#workflowError('WORKFLOW_CONFLICT', '无需用药组须明确设置 decision 为 no-medication')
+    }
+    const currentDraftVersion = this.#repository.findPrescriptionDraftState(
+      input.context,
+      input.caseId,
+    )?.version ?? 0
+    const confirmResult = this.confirmNoMedication({
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds ?? [],
+      encounterId: input.encounterId,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    const provenanceRef = confirmResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'encounter.medication-conclusion.confirm-none',
+      commandOperation: 'encounter.confirm-no-medication',
+      data: {
+        ...(confirmResult.data as Record<string, unknown>),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: confirmResult.effects,
+      warnings: confirmResult.warnings,
+      updatedVersions: {},
+    }
+  }
+
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    conclusionId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>> {
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
+      context: input.context,
+      dataSchema: withdrawNoMedicationResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: {
+        encounterId: input.encounterId,
+        conclusionId: input.conclusionId,
+        expectedConclusionVersion: input.expectedConclusionVersion,
+      },
+      operation: 'encounter.withdraw-no-medication',
+    }, () => {
+      this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+      this.assertPrescriptionConclusionSupported(input.context)
+      if (input.context.practitionerRoleId === undefined) {
+        throw this.#workflowError(
+          'ROLE_NOT_ALLOWED',
+          'A Practitioner Role is required to withdraw a no-medication conclusion',
+        )
+      }
+      const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+      const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
+      if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'The Encounter is not available for withdrawing a no-medication conclusion',
+        )
+      }
+      this.#outpatient.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
+      const activeConclusion = this.#repository.findNoMedicationConclusion(input.context, outpatientCase.case_id)
+      if (activeConclusion === undefined) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'No active no-medication conclusion exists for this Encounter',
+        )
+      }
+      if (activeConclusion.conclusion_id !== input.conclusionId || activeConclusion.version !== input.expectedConclusionVersion) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'The active no-medication conclusion has changed',
+        )
+      }
+      const withdrawnAt = this.#contextPort.virtualTime(input.context)
+      const withdrawalId = uuidv7()
+      this.#repository.insertNoMedicationConclusionWithdrawal(input.context, {
+        withdrawalId,
+        conclusionId: activeConclusion.conclusion_id,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+        withdrawnAt,
+      })
+      const updated = this.#repository.bumpNoMedicationConclusionVersionForWithdrawal(
+        input.context,
+        activeConclusion.conclusion_id,
+        input.expectedConclusionVersion,
+      )
+      if (!updated) {
+        throw this.#workflowError('WORKFLOW_CONFLICT', 'The no-medication conclusion changed concurrently')
+      }
+      const nextVersion = input.expectedConclusionVersion + 1
+      const withdrawal = noMedicationConclusionWithdrawalSchema.parse({
+        conclusionId: activeConclusion.conclusion_id,
+        id: withdrawalId,
+        version: 1,
+        withdrawnAt,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+      })
+      return {
+        data: {
+          conclusionId: activeConclusion.conclusion_id,
+          conclusionVersion: nextVersion,
+          status: 'withdrawn' as const,
+          withdrawal,
+        },
+        effects: [
+          {
+            kind: 'created' as const,
+            reference: `NoMedicationConclusionWithdrawal/${withdrawalId}`,
+            versionId: '1',
+          },
+          {
+            kind: 'updated' as const,
+            reference: `NoMedicationConclusion/${activeConclusion.conclusion_id}`,
+            versionId: String(nextVersion),
           },
         ],
       }
@@ -1259,8 +1594,7 @@ export class OutpatientPrescriptionService {
     idempotencyKey: string
     prescriptionId: string
   }): CommandResponse<z.infer<typeof withdrawPrescriptionResponseSchema.shape.data>> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
         this.assertPrescriptionConclusionSupported(input.context)
@@ -1274,7 +1608,11 @@ export class OutpatientPrescriptionService {
         if (caseId === undefined) {
           throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription was not found')
         }
-        this.#outpatient.assertCaseResponsibility(input.context, caseId)
+        if (this.#outpatient.assertCasePersonalOwner !== undefined) {
+          this.#outpatient.assertCasePersonalOwner(input.context, caseId)
+        } else {
+          this.#outpatient.assertCaseResponsibility(input.context, caseId)
+        }
       },
       context: input.context,
       dataSchema: withdrawPrescriptionResponseSchema.shape.data,
@@ -1339,7 +1677,7 @@ export class OutpatientPrescriptionService {
           },
         )
       }
-      if (this.#billing.prescriptionHasUnsettledFunds(input.context, input.prescriptionId)) {
+      if (this.#isLocalPaymentRequired() && this.#billing.prescriptionHasUnsettledFunds(input.context, input.prescriptionId)) {
         throw this.#workflowError(
           'WORKFLOW_CONFLICT',
           'The prescription cannot be withdrawn with active insurance allocations or unresolved or partially collected payments; cancel its insurance settlement first',
@@ -1401,6 +1739,7 @@ export class OutpatientPrescriptionService {
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
       }
+      this.#outpatient.clearCasePrescription(input.context, prescription.case_id, input.prescriptionId, withdrawnAt)
       const withdrawal = prescriptionWithdrawalSchema.parse({
         id: withdrawalId,
         prescriptionId: input.prescriptionId,
@@ -1410,15 +1749,6 @@ export class OutpatientPrescriptionService {
         withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
       })
       const nextVersion = input.expectedPrescriptionVersion + 1
-      this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT, {
-        prescriptionId: input.prescriptionId,
-        caseId: prescription.case_id,
-        withdrawalId,
-        prescriptionVersion: nextVersion,
-      }, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-      })
       return {
         data: {
           medicationRequests,
@@ -1446,8 +1776,6 @@ export class OutpatientPrescriptionService {
         ],
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   pharmacyQueue(input: {
@@ -1461,10 +1789,12 @@ export class OutpatientPrescriptionService {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
     }
     const caseStatus = input.status === 'pending' ? 'awaiting-dispense' : 'completed'
-    const prescriptionStatus = input.status === 'pending' ? 'paid' : 'dispensed'
-    const candidatePrescriptions = this.#repository.listNonWithdrawnPrescriptionsByStatus(
+    const candidateStatuses: readonly ('signed' | 'paid' | 'dispensed')[] = input.status === 'pending'
+      ? (this.#isLocalPaymentRequired() ? ['paid'] : ['signed', 'paid'])
+      : ['dispensed']
+    const candidatePrescriptions = this.#repository.listNonWithdrawnPrescriptionsByStatuses(
       input.context,
-      prescriptionStatus,
+      candidateStatuses,
     )
     if (candidatePrescriptions.length === 0) {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
@@ -1565,6 +1895,55 @@ export class OutpatientPrescriptionService {
     }
   }
 
+  returnPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof returnPrescriptionResponseSchema.shape.data>> {
+    return this.#commands.execute({
+      context: input.context,
+      dataSchema: returnPrescriptionResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: { prescriptionId: input.prescriptionId, expectedPrescriptionVersion: input.expectedPrescriptionVersion, reason: input.reason },
+      operation: 'prescription.return',
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['pharmacist'])
+        if (resolveActorKind(input.context) !== 'human') throw this.#workflowError('ROLE_NOT_ALLOWED', '仅药师本人可以退回处方')
+      },
+    }, transaction => {
+      const prescription = this.#repository.findPrescriptionWithReviewAndWithdrawal(input.context, input.prescriptionId)
+      const items = this.#repository.listPrescriptionItemDispensingState(input.context, input.prescriptionId)
+      if (prescription === undefined || !['signed', 'paid'].includes(prescription.status)
+        || prescription.version !== input.expectedPrescriptionVersion || prescription.withdrawal_id !== null
+        || prescription.review_id !== null || items.length === 0 || items.some(item => item.dispensed_quantity > 0)) {
+        throw this.#workflowError('WORKFLOW_CONFLICT', '只能退回尚未审方发药的有效处方')
+      }
+      const reason = input.reason.trim()
+      if (reason.length === 0) throw this.#workflowError('WORKFLOW_CONFLICT', '退回理由不能为空')
+      const reviewId = uuidv7()
+      const returnedAt = this.#contextPort.virtualTime(input.context)
+      this.#repository.insertPrescriptionReview(input.context, { reviewId, prescriptionId: input.prescriptionId,
+        status: 'returned', note: reason, reviewedBy: input.context.actorId, reviewedAt: returnedAt })
+      this.#repository.markPrescriptionReturned(input.context, input.prescriptionId, input.expectedPrescriptionVersion)
+      this.#outpatient.clearCasePrescription(input.context, prescription.case_id, input.prescriptionId, returnedAt)
+      const effects: CommandEffect[] = []
+      for (const item of items) {
+        const request = transaction.fhir.read(input.context, 'MedicationRequest', item.medication_request_id)
+        const updated = transaction.fhir.update(input.context, { ...request, status: 'cancelled' }, request.meta!.versionId!)
+        effects.push({ kind: 'updated', reference: `MedicationRequest/${updated.id}`, versionId: updated.meta!.versionId! })
+      }
+      this.#downstreamReturnExtension?.onReturned({ context: input.context, subjectKind: 'outpatient', subjectId: prescription.case_id,
+        resourceId: input.prescriptionId, source: 'internal-pharmacist-review', reason, returnedAt })
+      return { data: { prescriptionId: input.prescriptionId, prescriptionVersion: prescription.version + 1, reviewId, status: 'returned' as const },
+        effects: [...effects, { kind: 'created', reference: `PrescriptionReview/${reviewId}`, versionId: '1' },
+          { kind: 'updated', reference: `Prescription/${input.prescriptionId}`, versionId: String(prescription.version + 1) }] }
+    })
+  }
+
   reviewPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number
@@ -1601,10 +1980,14 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
+      const statusEligible = prescription !== undefined && (
+        prescription.status === 'paid'
+        || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
+      )
       if (
         prescription === undefined
         || caseRow === undefined
-        || prescription.status !== 'paid'
+        || !statusEligible
         || caseRow.status !== 'awaiting-dispense'
         || prescription.version !== input.expectedPrescriptionVersion
         || prescription.withdrawal_id !== null
@@ -1635,6 +2018,7 @@ export class OutpatientPrescriptionService {
         input.context,
         input.prescriptionId,
         input.expectedPrescriptionVersion,
+        prescription.status === 'signed' ? 'signed' : 'paid',
       )
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed during review')
@@ -1673,8 +2057,7 @@ export class OutpatientPrescriptionService {
     scenarioStatus: 'completed' | 'active'
     status: 'completed' | 'partial'
   }> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: dispenseResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1700,10 +2083,14 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
+      const statusEligible = prescription !== undefined && (
+        prescription.status === 'paid'
+        || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
+      )
       if (
         prescription === undefined
         || caseRow === undefined
-        || prescription.status !== 'paid'
+        || !statusEligible
         || prescription.review_id === null
         || caseRow.status !== 'awaiting-dispense'
         || prescription.version !== input.expectedPrescriptionVersion
@@ -1840,11 +2227,13 @@ export class OutpatientPrescriptionService {
         })
         return medicationDispense
       })
+      const currentPrescriptionStatus = prescription.status === 'signed' ? 'signed' as const : 'paid' as const
       const updated = this.#repository.updatePaidPrescriptionStatus(
         input.context,
         input.prescriptionId,
-        dispenseStatus === 'completed' ? 'dispensed' : 'paid',
+        dispenseStatus === 'completed' ? 'dispensed' : currentPrescriptionStatus,
         input.expectedPrescriptionVersion,
+        currentPrescriptionStatus,
       )
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
@@ -1855,16 +2244,6 @@ export class OutpatientPrescriptionService {
       const scenario = this.#outpatient.completeScenarioIfReady(input.context, now)
       const nextVersion = input.expectedPrescriptionVersion + 1
       const medicationDispenseIds = medicationDispenses.map(dispense => dispense.id)
-      this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_DISPENSED_EVENT, {
-        prescriptionId: input.prescriptionId,
-        caseId: caseRow.case_id,
-        status: dispenseStatus,
-        prescriptionVersion: nextVersion,
-        medicationDispenseIds,
-      }, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-      })
       return {
         data: {
           medicationDispenseIds,
@@ -1898,8 +2277,6 @@ export class OutpatientPrescriptionService {
         ],
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   prescriptionDraftConflictStatus(
@@ -1910,6 +2287,33 @@ export class OutpatientPrescriptionService {
     const state = this.#repository.findPrescriptionDraftState(context, outpatientCase.case_id)
     if (state === undefined) return 'missing'
     return state.draft_json === null ? 'empty' : 'draft'
+  }
+
+  noMedicationConclusionHistory(
+    context: ActorContext,
+    caseId: string,
+  ): Array<z.infer<typeof noMedicationConclusionSchema>> {
+    return this.#repository.listNoMedicationConclusionsByCase(context, caseId).map(row =>
+      noMedicationConclusionSchema.parse({
+        authoredAt: row.authored_at,
+        authoredByActorId: row.authored_by_actor_id,
+        authoredByPractitionerRoleId: row.authored_by_practitioner_role_id,
+        id: row.conclusion_id,
+        version: row.version,
+        ...(row.withdrawal_id === null
+          ? {}
+          : {
+              withdrawal: noMedicationConclusionWithdrawalSchema.parse({
+                conclusionId: row.conclusion_id,
+                id: row.withdrawal_id,
+                version: row.withdrawal_version!,
+                withdrawnAt: row.withdrawn_at!,
+                withdrawnByActorId: row.withdrawn_by_actor_id!,
+                withdrawnByPractitionerRoleId: row.withdrawn_by_practitioner_role_id!,
+              }),
+            }),
+      }),
+    )
   }
 
   noMedicationConclusion(
@@ -1967,6 +2371,7 @@ export class OutpatientPrescriptionService {
         undefined,
         reason,
         check.redLines.length > 0 ? check : undefined,
+        contraindicated.item_id,
       )
     }
   }
@@ -1985,6 +2390,7 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError(
           'CATALOG_CONFLICT',
           `The medication ${medication.catalogItemId} is unavailable for outpatient care`,
+          undefined, undefined, undefined, medication.catalogItemId,
         )
       }
       const config = legacyMedicationCatalogConfigSchema.parse(rawConfig)
@@ -1999,6 +2405,8 @@ export class OutpatientPrescriptionService {
           `The route is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (!medicationRegimenDoseAllowed(config, medication.doseText, medication.frequencyCode)) {
@@ -2007,6 +2415,8 @@ export class OutpatientPrescriptionService {
           `The dose or frequency is not allowed for ${medication.catalogItemId}`,
           undefined,
           dosageReason,
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (
@@ -2025,6 +2435,8 @@ export class OutpatientPrescriptionService {
           `The course or quantity is not allowed for ${medication.catalogItemId}`,
           undefined,
           dosageReason ?? 'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (
@@ -2044,6 +2456,7 @@ export class OutpatientPrescriptionService {
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
           undefined,
+          disallowedIds.length === 1 ? disallowedIds[0] : undefined,
           { medicationCatalogItemIds: disallowedIds },
         )
       }
@@ -2125,7 +2538,7 @@ export class OutpatientPrescriptionService {
           medications: localMedications.map(medication => this.#qualityMedication(context, medication)),
         })
         if (check.redLines.length > 0) {
-          throw this.#workflowError(error.code, error.message, error.conflict, error.reason, check)
+          throw this.#workflowError(error.code, error.message, error.conflict, error.reason, check, error.catalogItemId)
         }
       }
       throw error
@@ -2149,6 +2562,8 @@ export class OutpatientPrescriptionService {
           `The route is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
     }
@@ -2173,6 +2588,7 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError(
           'CATALOG_CONFLICT',
           `The medication ${medication.catalogItemId} is unavailable for outpatient care`,
+          undefined, undefined, undefined, medication.catalogItemId,
         )
       }
       const config = prescriptionMedicationCatalogConfigSchema.parse(rawConfig)
@@ -2185,6 +2601,8 @@ export class OutpatientPrescriptionService {
           `The course or quantity is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
     }
@@ -2208,12 +2626,20 @@ export class OutpatientPrescriptionService {
     return prescription.status
   }
 
-  issuedPrescription(
+  issuedPrescription(context: ActorContext, caseId: string) {
+    const row = this.#repository.listIssuedPrescriptionsByCase(context, caseId)[0]
+    return row && this.#projectIssuedPrescription(context, row)
+  }
+
+  private issuedPrescriptions(context: ActorContext, caseId: string) {
+    return this.#repository.listIssuedPrescriptionsByCase(context, caseId)
+      .map(row => this.#projectIssuedPrescription(context, row))
+  }
+
+  #projectIssuedPrescription(
     context: ActorContext,
-    caseId: string,
-  ): z.infer<typeof issuedPrescriptionSchema> | undefined {
-    const prescription = this.#repository.findIssuedPrescriptionByCase(context, caseId)
-    if (prescription === undefined) return undefined
+    prescription: ReturnType<PharmacyRepository['listIssuedPrescriptionsByCase']>[number],
+  ): z.infer<typeof issuedPrescriptionSchema> {
     const withdrawal = this.prescriptionWithdrawal(
       context,
       prescription.prescription_id,

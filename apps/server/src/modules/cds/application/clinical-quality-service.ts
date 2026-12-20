@@ -24,11 +24,12 @@ import {
   type QualityMedication,
   type RenalFunctionFact,
 } from '@clinmesh/core/clinical-quality'
+import { resolveEffectiveConceptVocabulary } from '@clinmesh/core/concept-vocabulary'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
-import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
+import { evaluateOrderIndicationRules, hasPotentialOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor, FhirRepository } from '../../../kernel/index.ts'
+import { canonicalJsonHash, type ActorContext, type CommandEffect, type CommandExecutor, type FhirRepository } from '../../../kernel/index.ts'
 import { inpatientMedicationConfigSchema } from '../../hospital-catalog/index.ts'
 import type { CdsRepository } from '../infra/cds-repository.ts'
 import {
@@ -166,6 +167,34 @@ export class ClinicalQualityService {
     return doseText
   }
 
+  #enrichMedicationCandidate(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    candidate: QualityMedicationCandidate,
+  ): QualityMedicationCandidate {
+    const needsCatalogEntry = candidate.code === undefined || candidate.display === candidate.catalogItemId
+    const needsSafety = candidate.doseLimits === undefined || candidate.pharmacologyClasses.length === 0
+    if (!needsCatalogEntry && !needsSafety) return candidate
+    const entry = needsCatalogEntry
+      ? this.#medicationCatalog.readMedication(context, candidate.catalogItemId, { medicationKindOnly: true })
+      : undefined
+    const safety = needsSafety ? this.medicationSafety(context, candidate.catalogItemId) : undefined
+    const code = candidate.code ?? entry?.code
+    const display = candidate.display === candidate.catalogItemId && entry !== undefined
+      ? entry.nameZh
+      : candidate.display
+    const pharmacologyClasses = candidate.pharmacologyClasses.length > 0
+      ? candidate.pharmacologyClasses
+      : [...(safety?.pharmacologyClasses ?? [])]
+    const doseLimits = candidate.doseLimits ?? safety?.doseLimits
+    return {
+      ...candidate,
+      ...(code === undefined ? {} : { code }),
+      display,
+      pharmacologyClasses,
+      ...(doseLimits === undefined ? {} : { doseLimits }),
+    }
+  }
+
   outpatientPrescription(context: ActorContext, input: {
     caseId?: string | undefined
     patientId?: string | undefined
@@ -175,7 +204,7 @@ export class ClinicalQualityService {
     return this.#check(context, 'outpatient-prescription', {
       allergyCodes: input.patientId === undefined ? undefined : this.#outpatientData.patientAllergyCodes(context, input.patientId),
       diagnosisCodes: input.diagnosisCodes,
-      medications: input.medications,
+      medications: input.medications.map(medication => this.#enrichMedicationCandidate(context, medication)),
       renal: input.caseId === undefined ? undefined : () => renalFact(this.#scores.outpatientSnapshot(context, input.caseId!)),
     })
   }
@@ -220,7 +249,7 @@ export class ClinicalQualityService {
       activeMedications: active,
       allergyCodes: this.#outpatientData.patientAllergyCodes(context, patientId),
       diagnosisCodes: inpatient.listDiagnosisCodes(context, admissionId),
-      medications: [medication],
+      medications: [this.#enrichMedicationCandidate(context, medication)],
       renal: options?.skipRenal ? undefined : () => renalFact(this.#scores.inpatientSnapshot(inpatient, context, admissionId)),
     })
   }
@@ -295,7 +324,11 @@ export class ClinicalQualityService {
   ): ClinicalQualityCheck {
     this.#outpatientData.assertRole(context, ['outpatient-doctor'])
     const outpatientCase = this.#outpatientData.caseByEncounter(context, input.encounterId)
-    this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
+    if (this.#outpatientData.assertCaseReadable !== undefined) {
+      this.#outpatientData.assertCaseReadable(context, outpatientCase.caseId)
+    } else {
+      this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
+    }
     const subject = { id: outpatientCase.caseId, kind: 'outpatient' as const, patientId: outpatientCase.patientId }
     const asOf = this.#outpatientData.virtualTime(context)
     if (input.gate === 'outpatient-completion') {
@@ -345,6 +378,13 @@ export class ClinicalQualityService {
     if (!this.#factLedger || !this.#diseasePacks) {
       return this.#result(input.context, input.gate, [], [])
     }
+    if (this.#commands.isInSilentScope() && this.#factLedger.canMemoizePreviewReads?.() === true && !hasPotentialOrderIndicationRules({
+      itemCode: input.itemCode, orderKind: input.orderKind,
+      ...(input.candidateCodes === undefined ? {} : { candidateCodes: input.candidateCodes }),
+      packs: this.#diseasePacks.registry.listEffective().map(effective => effective.pack),
+    })) {
+      return this.#result(input.context, input.gate, [], [])
+    }
     const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf: input.asOf,
       includeSuperseded: false,
@@ -361,7 +401,18 @@ export class ClinicalQualityService {
         return []
       }
       const effective = runtimeSummary.activePacks.find(p => p.pack.manifest.id === entry.packId)
-      return effective === undefined ? [] : [{ effective, entry }]
+      if (effective === undefined) return []
+      const compile = (item: typeof effective) => ({
+        pack: item.pack,
+        vocabulary: resolveEffectiveConceptVocabulary({
+          ...(item.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: item.hospitalOverlay.conceptVocabulary }),
+          ...(item.pack.conceptVocabulary === undefined ? {} : { packLayer: item.pack.conceptVocabulary }),
+        }),
+      })
+      const compiled = this.#diseasePacks!.registry.getOrComputeDerived?.(
+        `cds:order-indications:${canonicalJsonHash(effective.hospitalOverlay ?? null)}`, effective, compile,
+      ) ?? compile(effective)
+      return [{ ...compiled, entry }]
     })
     const evalResult = evaluateOrderIndicationRules({
       asOf: input.asOf,

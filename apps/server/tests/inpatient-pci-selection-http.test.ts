@@ -148,7 +148,7 @@ it('公开确认拒绝错误岗位、跨责任病区和不受信Origin，并保�
   expect(switched.status).toBe(200)
   for (const response of [await s.request(s.doctor, `${s.path}/pci-selection`), await s.request(s.doctor, `${s.path}/pci-selection/confirm`, input)]) {
     expect(response.status).toBe(403)
-    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('INPATIENT_SCOPE_FORBIDDEN')
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
   }
   const nurseRead = inpatientPciSelectionSchema.parse(await (await s.request(s.nurse, `${s.path}/pci-selection`)).json())
   expect(nurseRead.confirmation).toBeNull()

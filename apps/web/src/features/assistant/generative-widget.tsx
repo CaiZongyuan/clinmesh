@@ -1,5 +1,9 @@
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import type { ArtifactSource } from '@clinmesh/contracts/artifacts'
+import {
+  LazyOpenUiWidgetRenderer,
+  extractOpenUiTextSummary,
+} from '@clinmesh/openui/clinical'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
@@ -8,6 +12,8 @@ import {
   AlertTriangleIcon,
   BookmarkCheckIcon,
   BookmarkPlusIcon,
+  CheckIcon,
+  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
   LayersIcon,
@@ -17,7 +23,11 @@ import {
   SparklesIcon,
   WrenchIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { getSessionWidgetContent, promoteWidgetToArtifact } from './artifact-api.ts'
 import { exportArtifactToOfflineFile } from './artifact-export.ts'
 import { IsolatedWidgetFrame } from './isolated-widget-frame.tsx'
@@ -92,6 +102,8 @@ export interface GenerativeWidgetCardProps {
   onOpenArtifact?: (artifact: { artifactId: string; versionId: string; title: string }) => void
   onOpenInFullChat?: () => void
   onAskFix?: (prompt: string) => void
+  onNavigate?: (path: string) => void
+  onAskAssistant?: (prompt: string) => void
 }
 
 export function GenerativeWidgetCard({
@@ -102,6 +114,8 @@ export function GenerativeWidgetCard({
   onOpenArtifact,
   onOpenInFullChat,
   onAskFix,
+  onNavigate,
+  onAskAssistant,
 }: GenerativeWidgetCardProps): React.JSX.Element {
   const queryClient = useQueryClient()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -116,12 +130,33 @@ export function GenerativeWidgetCard({
     title: string
   } | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [copiedSummary, setCopiedSummary] = useState(false)
+  const copiedTimerRef = useRef<number | null>(null)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
   const lastPreviewHtmlRef = useRef<string>('')
   if (block.previewHtml && block.previewHtml.trim().length > 0) {
     lastPreviewHtmlRef.current = block.previewHtml
   }
+  const lastPreviewProgramRef = useRef<string>('')
+  if (block.previewProgram && block.previewProgram.trim().length > 0) {
+    lastPreviewProgramRef.current = block.previewProgram
+  }
+  const contentQuery = useQuery({
+    queryKey: ['session-widget', sessionId, block.callId],
+    queryFn: ({ signal }) => getSessionWidgetContent(sessionId, block.callId, signal),
+    enabled: block.status === 'ready' && hasEnteredViewport && presentationEnabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+  const isOpenUi = block.format === 'openui' || contentQuery.data?.format === 'openui'
 
   const isFrameActive = useIsInlineWidgetFrameActive(slotId)
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current)
+    }
+  }, [])
 
   // Lazy mount on viewport entry
   useEffect(() => {
@@ -147,21 +182,15 @@ export function GenerativeWidgetCard({
     return () => observer.disconnect()
   }, [block.status])
 
-  // Acquire LRU iframe slot during streaming and ready so the iframe stays mounted continuously without flashing.
+  // Acquire LRU iframe slot strictly for HTML widgets (OpenUI renders natively via React with zero iframe).
   useEffect(() => {
+    if (isOpenUi) return
     if ((block.status !== 'streaming' && block.status !== 'ready') || !hasEnteredViewport || !presentationEnabled) return
     acquireInlineWidgetFrameSlot(slotId)
     return () => {
       releaseInlineWidgetFrameSlot(slotId)
     }
-  }, [block.status, hasEnteredViewport, presentationEnabled, slotId])
-
-  const contentQuery = useQuery({
-    queryKey: ['session-widget', sessionId, block.callId],
-    queryFn: ({ signal }) => getSessionWidgetContent(sessionId, block.callId, signal),
-    enabled: block.status === 'ready' && hasEnteredViewport && presentationEnabled,
-    staleTime: Number.POSITIVE_INFINITY,
-  })
+  }, [block.status, hasEnteredViewport, isOpenUi, presentationEnabled, slotId])
 
   const promoteMutation = useMutation({
     mutationFn: () => promoteWidgetToArtifact({
@@ -179,14 +208,44 @@ export function GenerativeWidgetCard({
     },
   })
 
-  const resolvedTitle = contentQuery.data?.title ?? (block.title || (zh ? '临床可视化小组件' : 'Clinical Widget'))
+  const resolvedTitle = contentQuery.data?.title ?? (block.title || (isOpenUi ? (zh ? '智能视图' : 'Intelligence UI') : (zh ? '临床可视化小组件' : 'Clinical Widget')))
   const resolvedSources = contentQuery.data?.sources ?? block.sources ?? []
   const resolvedBytes = contentQuery.data?.contentBytes ?? block.contentBytes
+  const resolvedLibraryVersion = contentQuery.data?.libraryVersion ?? block.libraryVersion
   const finalHtml = block.status === 'ready' ? contentQuery.data?.html : undefined
   const activeFrameHtml = finalHtml ?? (block.previewHtml?.trim() ? block.previewHtml : lastPreviewHtmlRef.current)
   const activeFrameMode: 'preview' | 'final' = finalHtml ? 'final' : 'preview'
-  const shouldKeepLiveFrame = (block.status === 'streaming' && activeFrameHtml.length > 0)
-    || (block.status === 'ready' && isFrameActive && !contentQuery.isError && activeFrameHtml.length > 0)
+  const finalProgram = block.status === 'ready' ? contentQuery.data?.program : undefined
+  const activeOpenUiProgram = finalProgram ?? (block.previewProgram?.trim() ? block.previewProgram : lastPreviewProgramRef.current)
+  const shouldRenderOpenUi = isOpenUi
+    && hasEnteredViewport
+    && presentationEnabled
+    && (
+      (block.status === 'streaming' && activeOpenUiProgram.length > 0)
+      || (block.status === 'ready' && !contentQuery.isError && activeOpenUiProgram.length > 0)
+    )
+  const shouldKeepLiveFrame = !isOpenUi
+    && (
+      (block.status === 'streaming' && activeFrameHtml.length > 0)
+      || (block.status === 'ready' && isFrameActive && !contentQuery.isError && activeFrameHtml.length > 0)
+    )
+
+  const handleOpenUiRuntimeError = useCallback((message: string | null) => {
+    setRuntimeError(message)
+  }, [])
+
+  const handleCopyOpenUiSummary = async () => {
+    if (!activeOpenUiProgram) return
+    const text = extractOpenUiTextSummary(activeOpenUiProgram, resolvedTitle, resolvedSources, zh)
+    try {
+      await navigator.clipboard?.writeText(text)
+      setCopiedSummary(true)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => setCopiedSummary(false), 2000)
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  }
 
   const handleExpandToPanel = async () => {
     if (promotedArtifact) {
@@ -206,6 +265,10 @@ export function GenerativeWidgetCard({
   }
 
   const handleOfflineExport = async () => {
+    if (!localFileExportAllowed) {
+      setRuntimeError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
     const html = contentQuery.data?.html ?? block.previewHtml
     if (!html) return
     setExporting(true)
@@ -294,7 +357,22 @@ export function GenerativeWidgetCard({
 
         <div className="flex shrink-0 items-center gap-1">
           <ArtifactSourcesPopover sources={resolvedSources} zh={zh} />
-          {block.status === 'ready' ? (
+          {block.status === 'ready' && isOpenUi ? (
+            <Button
+              aria-label={zh ? '复制结构化摘要' : 'Copy structured summary'}
+              className="h-6 gap-1 px-1.5 text-[11px]"
+              disabled={!activeOpenUiProgram}
+              onClick={() => { void handleCopyOpenUiSummary() }}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              {copiedSummary
+                ? <CheckIcon aria-hidden="true" className="size-3 text-success" />
+                : <CopyIcon aria-hidden="true" className="size-3" />}
+              <span>{copiedSummary ? (zh ? '已复制' : 'Copied') : (zh ? '复制摘要' : 'Copy')}</span>
+            </Button>
+          ) : block.status === 'ready' ? (
             <>
               {promotedArtifact ? (
                 <Button
@@ -309,6 +387,7 @@ export function GenerativeWidgetCard({
                 </Button>
               ) : (
                 <Button
+                  agentResponsibility
                   className="h-6 gap-1 px-1.5 text-[11px]"
                   disabled={promoteMutation.isPending}
                   onClick={() => promoteMutation.mutate()}
@@ -322,6 +401,7 @@ export function GenerativeWidgetCard({
               )}
               {onOpenArtifact ? (
                 <Button
+                  agentResponsibility
                   aria-label={zh ? '在产物工作区展开' : 'Expand in artifact panel'}
                   className="h-6 gap-1 px-1.5 text-[11px]"
                   disabled={promoteMutation.isPending}
@@ -335,11 +415,16 @@ export function GenerativeWidgetCard({
                 </Button>
               ) : null}
               <Button
-                aria-label={zh ? '离线导出单文件 HTML' : 'Export offline HTML'}
+                aria-label={localFileExportAllowed
+                  ? (zh ? '离线导出单文件 HTML' : 'Export offline HTML')
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
                 className="h-6 px-1.5 text-[11px]"
-                disabled={!contentQuery.data?.html || exporting}
+                disabled={!contentQuery.data?.html || exporting || !localFileExportAllowed}
                 onClick={() => { void handleOfflineExport() }}
                 size="xs"
+                title={localFileExportAllowed
+                  ? undefined
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
                 type="button"
                 variant="ghost"
               >
@@ -373,6 +458,29 @@ export function GenerativeWidgetCard({
         <div className="px-3 py-3 text-xs text-muted-foreground">
           {zh ? '该可视化小组件在生成过程中已中断，未落盘完整内容。' : 'Widget generation was cancelled before completion.'}
         </div>
+      ) : shouldRenderOpenUi ? (
+        <Suspense
+          fallback={(
+            <div className="flex items-center gap-2 px-3 py-6 text-xs text-muted-foreground">
+              <SparklesIcon aria-hidden="true" className="size-3.5 animate-pulse text-primary" />
+              <span>{zh ? '正在按需加载智能视图引擎…' : 'Loading Intelligence UI renderer…'}</span>
+            </div>
+          )}
+        >
+          <LazyOpenUiWidgetRenderer
+            callId={block.callId}
+            isStreaming={block.status === 'streaming' || !finalProgram}
+            libraryVersion={resolvedLibraryVersion}
+            onAskAssistant={onAskAssistant ?? onAskFix}
+            onNavigate={onNavigate}
+            onRuntimeError={handleOpenUiRuntimeError}
+            program={activeOpenUiProgram}
+            sessionId={sessionId}
+            sources={resolvedSources}
+            title={resolvedTitle}
+            zh={zh}
+          />
+        </Suspense>
       ) : shouldKeepLiveFrame ? (
         <IsolatedWidgetFrame
           html={activeFrameHtml}
@@ -438,13 +546,7 @@ export function GenerativeWidgetCard({
         </div>
       ) : null}
 
-      {/* Subtle clinical disclaimer */}
-      <div className="flex items-center justify-between border-t bg-muted/20 px-3 py-1 text-[10px] text-muted-foreground">
-        <span>{zh ? '临床只读分析视图 · 仅供辅助分析，非正式临床医嘱' : 'Read-only clinical projection · for decision support only'}</span>
-        {promoteMutation.isError ? (
-          <span className="text-destructive">{zh ? '保存产物失败，请重试' : 'Save failed'}</span>
-        ) : null}
-      </div>
+      {promoteMutation.isError ? <p className="border-t px-3 py-1 text-xs text-destructive">{zh ? '保存失败，请重试' : 'Save failed'}</p> : null}
     </div>
   )
 }

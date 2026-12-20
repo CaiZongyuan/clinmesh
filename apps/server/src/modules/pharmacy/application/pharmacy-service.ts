@@ -2,23 +2,27 @@ import type {
   OrderSetScope,
   OrderSetTemplateId,
 } from '@clinmesh/contracts/order-set-templates'
-import type { ActorContext, CommandEffect, CommandTransaction, DomainEventBus, RepositoryContext } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandTransaction, RepositoryContext } from '../../../kernel/index.ts'
 import type {
   MedicationRuleSelection,
   PharmacyCatalogRow,
+  PharmacyChangesetExecutorPort,
   PharmacyDiseasePackRuntimePort,
+  PharmacyDownstreamReturnExtension,
+  PharmacyLegacyDraftOwnershipGuard,
   PharmacyPort,
+  PharmacySeedInventoryLotInput,
 } from '../ports.ts'
+import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import type { InpatientOrders } from './inpatient-orders.ts'
 import type { OrderSetDraftService } from './order-set-draft-service.ts'
 import type { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
-import type { PharmacyEventPublisher } from './pharmacy-events.ts'
 
 export interface PharmacyServiceOptions {
-  readonly events: PharmacyEventPublisher
   readonly inpatientOrders: InpatientOrders
   readonly orderSets: OrderSetDraftService
   readonly outpatientPrescriptions: OutpatientPrescriptionService
+  readonly repository?: PharmacyRepository | undefined
 }
 
 /**
@@ -27,28 +31,58 @@ export interface PharmacyServiceOptions {
  * pharmacy queue/inventory, and clinical order-set templates & drafts.
  */
 export class PharmacyService implements PharmacyPort {
-  readonly #events: PharmacyEventPublisher
   readonly #inpatientOrders: InpatientOrders
   readonly #orderSets: OrderSetDraftService
   readonly #outpatientPrescriptions: OutpatientPrescriptionService
+  readonly #repository: PharmacyRepository | undefined
 
   constructor(options: PharmacyServiceOptions) {
-    this.#events = options.events
     this.#inpatientOrders = options.inpatientOrders
     this.#orderSets = options.orderSets
     this.#outpatientPrescriptions = options.outpatientPrescriptions
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.#events.detach()
+    this.#repository = options.repository
   }
 
   setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
     this.#orderSets.setDiseasePacks(diseasePacks)
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#outpatientPrescriptions.setDownstreamReturnExtension(extension)
+    this.#inpatientOrders.setDownstreamReturnExtension(extension)
+  }
+
+  setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
+    this.#outpatientPrescriptions.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  createChangesetExecutor(): PharmacyChangesetExecutorPort {
+    return {
+      executePrescriptionSheetGroup: (input) => (
+        this.#outpatientPrescriptions.executeChangesetPrescriptionSheetGroup(input)
+      ),
+      executeMedicationConclusionGroup: (input) => (
+        this.#outpatientPrescriptions.executeChangesetMedicationConclusionGroup(input)
+      ),
+      executeInpatientOrderIssueGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderIssueGroup(input)
+      ),
+      executeInpatientOrderRequestStopGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderRequestStopGroup(input)
+      ),
+    }
+  }
+
+  readUncommittedPrescriptionDraft(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.readUncommittedPrescriptionDraft(context, caseId)
+  }
+
+  seedEpochInventoryLots(
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ): void {
+    this.#repository?.seedEpochInventoryLots(workspaceId, epoch, lots)
   }
 
   // ── Outpatient prescriptions & pharmacy queue ─────────────────────────────
@@ -228,12 +262,20 @@ export class PharmacyService implements PharmacyPort {
     return this.#outpatientPrescriptions.confirmNoMedication(input)
   }
 
+  withdrawNoMedication(input: Parameters<PharmacyPort['withdrawNoMedication']>[0]) {
+    return this.#outpatientPrescriptions.withdrawNoMedication(input)
+  }
+
   withdrawPrescription(input: Parameters<PharmacyPort['withdrawPrescription']>[0]) {
     return this.#outpatientPrescriptions.withdrawPrescription(input)
   }
 
   pharmacyQueue(input: Parameters<PharmacyPort['pharmacyQueue']>[0]) {
     return this.#outpatientPrescriptions.pharmacyQueue(input)
+  }
+
+  returnPrescription(input: Parameters<PharmacyPort['returnPrescription']>[0]) {
+    return this.#outpatientPrescriptions.returnPrescription(input)
   }
 
   reviewPrescription(input: Parameters<PharmacyPort['reviewPrescription']>[0]) {
@@ -285,6 +327,10 @@ export class PharmacyService implements PharmacyPort {
 
   issueInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.#inpatientOrders.issue(context, raw, idempotencyKey)
+  }
+
+  returnInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return') {
+    return this.#inpatientOrders.returnOrder(context, raw, idempotencyKey, action)
   }
 
   actionInpatientOrder(
@@ -390,5 +436,33 @@ export class PharmacyService implements PharmacyPort {
 
   listInpatientMedicationsForHistory(context: RepositoryContext, admissionId: string) {
     return this.#inpatientOrders.listMedicationsForHistory(context, admissionId)
+  }
+
+  assertInpatientAdmitted(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.assertAdmitted(context, admissionId)
+  }
+
+  readInpatientOrderFacts(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.facts(context, admissionId)
+  }
+
+  readInpatientOrderChargeFacts(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.chargeFacts(context, admissionId)
+  }
+
+  readInpatientOrderDiagnosis(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.diagnosis(context, admissionId)
+  }
+
+  readInpatientOrdersCatalog(context: ActorContext) {
+    return this.#inpatientOrders.medicationsAndServices(context)
+  }
+
+  listPendingInpatientOrders(context: RepositoryContext, admissionId: string) {
+    return this.#inpatientOrders.listPendingOrders(context, admissionId)
+  }
+
+  readInpatientOrderDependencyFacts(context: ActorContext, admissionId: string) {
+    return this.#inpatientOrders.readOrderDependencyFacts(context, admissionId)
   }
 }

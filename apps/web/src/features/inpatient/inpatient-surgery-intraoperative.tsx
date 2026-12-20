@@ -61,7 +61,7 @@ export function IntraoperativeMaterialRows({ admissionId, locale, execution, cat
               <TableCell className="tabular-nums">{plannedQuantity || '—'} {unit}</TableCell><TableCell className="tabular-nums">{used ? `${used} ${unit}` : t('未用', 'Not used')}{over ? <Badge variant="secondary" className="ml-1">{t('多 ', 'Extra ')}{used - plannedQuantity}</Badge> : null}</TableCell>
               <TableCell className="text-right tabular-nums">{used ? formatFen(execution.materials.filter(use => use.item.id === id).reduce((sum, use) => sum + use.amountFen, 0), locale) : '—'}</TableCell>
               <TableCell className="whitespace-normal text-right"><div className="flex flex-wrap justify-end gap-1">
-                {material && plannedEntry > 0 ? <Button size="sm" disabled={blocked} aria-label={`${t('用', 'Use')} ${plannedEntry} ${unit} ${display}`} onClick={() => register({ materialId: material.id, catalogVersion: material.version, quantity: plannedEntry,
+                {material && plannedEntry > 0 ? <Button size="sm" data-agent-confirm={`${t('登记耗材使用：', 'Record material use: ')}${display} × ${plannedEntry} ${unit}`} disabled={blocked} aria-label={`${t('用', 'Use')} ${plannedEntry} ${unit} ${display}`} onClick={() => register({ materialId: material.id, catalogVersion: material.version, quantity: plannedEntry,
                   reservationId: reservation!.id, expectedReservationVersion: reservation!.version }, basis.trim() ? `${t('按计划', 'As planned')} · ${basis.trim()}` : undefined, () => undefined)}>{t('用', 'Use')} {plannedEntry} {unit}</Button>
                   : material && extraId !== id ? <Button variant="link" size="sm" disabled={blocked} aria-label={`${t('再用', 'Use another')} 1 ${unit} ${display}`} onClick={() => { setExtraId(id); setExtraNote('') }}>{t('再用', 'Use another')} 1 {unit}</Button> : null}
                 {uses.length ? <Button variant="ghost" size="sm" disabled={!editable} aria-label={`${t('更正', 'Correct')} ${display} × ${uses[0]!.quantity}`} onClick={() => onCorrect(uses)}>{t('更正', 'Correct')}</Button> : null}
@@ -71,7 +71,7 @@ export function IntraoperativeMaterialRows({ admissionId, locale, execution, cat
                 <div className="flex flex-wrap gap-1">{extraReasons.map(([cn, en]) => <Button key={cn} variant="outline" size="sm" disabled={blocked} onClick={() => setExtraNote(t(cn, en))}>{t(cn, en)}</Button>)}</div>
                 <Input id={`extra-note-${execution.id}-${id}`} maxLength={2000} value={extraNote} disabled={blocked} placeholder={t('点上面的选项，或直接写', 'Choose a reason above or enter your own')} onChange={event => setExtraNote(event.currentTarget.value)} /></Field>
               <Button variant="ghost" size="sm" disabled={write.blocked} onClick={() => setExtraId(null)}>{t('取消', 'Cancel')}</Button>
-              <Button size="sm" disabled={blocked || !extraNote.trim()} onClick={() => register({ materialId: material.id, catalogVersion: material.version, quantity: 1 }, extraNote, () => { setExtraId(null); setExtraNote('') })}>{t('登记这笔', 'Record entry')}</Button>
+              <Button size="sm" data-agent-confirm={t('登记这笔', 'Record entry')} disabled={blocked || !extraNote.trim()} onClick={() => register({ materialId: material.id, catalogVersion: material.version, quantity: 1 }, extraNote, () => { setExtraId(null); setExtraNote('') })}>{t('登记这笔', 'Record entry')}</Button>
             </div></TableCell></TableRow> : null}
           </Fragment>
         })}
@@ -81,7 +81,7 @@ export function IntraoperativeMaterialRows({ admissionId, locale, execution, cat
         <Field><FieldLabel htmlFor={`other-material-${execution.id}`}>{t('耗材', 'Material')}</FieldLabel><WorkspaceSelect id={`other-material-${execution.id}`} value={otherId} disabled={blocked} items={items.map(item => ({ value: item.id, label: item.display }))} onValueChange={setOtherId} /></Field>
         <Field><FieldLabel htmlFor={`other-quantity-${execution.id}`}>{t('数量', 'Quantity')}</FieldLabel><Input id={`other-quantity-${execution.id}`} type="number" min="1" max="1000" step="1" value={quantity} disabled={blocked} onChange={event => setQuantity(event.currentTarget.value)} /></Field>
         <Field><FieldLabel htmlFor={`other-note-${execution.id}`}>{t('依据', 'Basis')}</FieldLabel><Input id={`other-note-${execution.id}`} maxLength={2000} value={otherNote} disabled={blocked} placeholder={t('例如：分支保护', 'e.g. side branch protection')} onChange={event => setOtherNote(event.currentTarget.value)} /></Field>
-        <Button size="sm" disabled={blocked || !otherMaterial || !Number.isSafeInteger(amount) || amount <= 0 || amount > 1000 || !otherNote.trim()}
+        <Button size="sm" data-agent-confirm={t('登记这笔', 'Record entry')} disabled={blocked || !otherMaterial || !Number.isSafeInteger(amount) || amount <= 0 || amount > 1000 || !otherNote.trim()}
           onClick={() => { if (otherMaterial) register({ materialId: otherMaterial.id, catalogVersion: otherMaterial.version, quantity: amount }, otherNote, () => { setOtherId(null); setQuantity('1'); setOtherNote('') }) }}>{t('登记这笔', 'Record entry')}</Button>
       </FieldGroup>
     </section> : null}

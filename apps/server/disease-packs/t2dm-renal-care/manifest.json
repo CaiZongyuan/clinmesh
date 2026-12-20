@@ -1,14 +1,72 @@
 {
+  "applicability": {
+    "autoActivateOn": {
+      "completedProcedureCodePrefixes": [],
+      "confirmedDiagnosisCodePrefixes": [
+        "E11"
+      ],
+      "hospitalEnrollmentTags": [
+        "t2dm-renal-management"
+      ]
+    },
+    "departmentCodes": [
+      "ENDO",
+      "NEPH",
+      "GM"
+    ],
+    "specialtyClinicCodes": [
+      "CLINIC-ENDO-DM",
+      "CLINIC-DKD"
+    ]
+  },
   "dependencies": [],
-  "fingerprint": "af9eea19b4b55d9d1074223551b62e01845588305c51ede3d3e2b923257321d7",
+  "exclusiveSlots": [
+    "stages-and-pathway",
+    "primary-follow-up-protocol"
+  ],
+  "formatVersion": 2,
   "id": "t2dm-renal-care",
+  "operators": [],
   "packType": "full",
+  "platformVersionRange": "0.0.0",
+  "publisher": "clinmesh-official",
+  "referenceDataDependencies": [
+    {
+      "id": "guidelines-2026-10-26-v1",
+      "versionRange": "guidelines-2026-10-26-v1",
+      "optional": true
+    }
+  ],
+  "relations": [],
+  "signingKeyId": null,
   "specialty": "endocrinology",
   "status": "active",
   "supportedTasks": [
     "t2dm-renal-medication"
   ],
+  "terminologyDependencies": [
+    {
+      "id": "clinmesh-preview-reference-seed",
+      "versionRange": "clinmesh-preview-reference-seed-v1",
+      "optional": true
+    },
+    {
+      "id": "cn-health-nhc-icd10-clinical",
+      "versionRange": "nhc-icd10-clinical@2022.r4",
+      "optional": true
+    },
+    {
+      "id": "cn-health-loinc-zh-cn",
+      "versionRange": "*",
+      "optional": true
+    },
+    {
+      "id": "cn-health-laboratory-cn",
+      "versionRange": "laboratory-cn@2026-09-01.r1",
+      "optional": true
+    }
+  ],
   "titleEn": "Type 2 Diabetes Renal Function Medication Care",
   "titleZh": "2 型糖尿病肾功能用药专病包",
-  "version": "2026-11-26.r1"
+  "version": "2026-12-11.r1"
 }

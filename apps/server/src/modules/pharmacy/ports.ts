@@ -15,6 +15,8 @@ import type {
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  returnPrescriptionResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type {
@@ -25,13 +27,14 @@ import type {
   inpatientFullCatalogSchema,
   inpatientFullClinicalResponseSchema,
   inpatientFullClinicalSchema,
+  inpatientOrderReturnResponseSchema,
   inpatientOrderIssueInputSchema,
   inpatientPharmacyListSchema,
   inpatientPharmacyResponseSchema,
   inpatientPharmacySchema,
 } from '@clinmesh/contracts/inpatient-clinical'
 import type { InpatientSurgeryAutoStopOrderPreview, PreopOrderPolicy } from '@clinmesh/contracts/inpatient-surgery'
-import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
+import type { medicationFrequencySchema, MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type {
   OrderSetDraftBundle,
   OrderSetScope,
@@ -42,12 +45,10 @@ import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/referen
 import { z } from 'zod'
 import {
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type ExpectedVersionConflictError,
   type RepositoryContext,
 } from '../../kernel/index.ts'
@@ -92,109 +93,7 @@ export class PharmacyError extends Error {
   }
 }
 
-// ── Typed Domain Events ─────────────────────────────────────────────────────
-
-export const pharmacyPrescriptionIssuedPayloadSchema = z.object({
-  prescriptionId: z.string().min(1),
-  prescriptionNumber: z.string().min(1),
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  itemCount: z.number().int().positive(),
-  isExternal: z.boolean(),
-  authoredBy: z.string().min(1),
-}).strict()
-
-export const pharmacyPrescriptionDispensedPayloadSchema = z.object({
-  prescriptionId: z.string().min(1),
-  caseId: z.string().min(1),
-  status: z.enum(['partial', 'completed']),
-  prescriptionVersion: z.number().int().positive(),
-  medicationDispenseIds: z.array(z.string().min(1)),
-}).strict()
-
-export const pharmacyPrescriptionWithdrawnPayloadSchema = z.object({
-  prescriptionId: z.string().min(1),
-  caseId: z.string().min(1),
-  withdrawalId: z.string().min(1),
-  prescriptionVersion: z.number().int().positive(),
-}).strict()
-
-export const pharmacyInpatientOrderIssuedPayloadSchema = z.object({
-  orderId: z.string().min(1),
-  admissionId: z.string().min(1),
-  kind: z.enum(['medication', 'service']),
-  duration: z.enum(['long', 'temporary']),
-  catalogItemId: z.string().min(1),
-  signedBy: z.string().min(1),
-}).strict()
-
-export const pharmacyInpatientExecutionDispensedPayloadSchema = z.object({
-  executionId: z.string().min(1),
-  orderId: z.string().min(1),
-  admissionId: z.string().min(1),
-  dispenseIds: z.array(z.string().min(1)),
-}).strict()
-
-export const pharmacyInpatientExecutionAdministeredPayloadSchema = z.object({
-  executionId: z.string().min(1),
-  orderId: z.string().min(1),
-  admissionId: z.string().min(1),
-  administrationId: z.string().min(1),
-}).strict()
-
-export type PharmacyPrescriptionIssuedPayload = z.infer<typeof pharmacyPrescriptionIssuedPayloadSchema>
-export type PharmacyPrescriptionDispensedPayload = z.infer<typeof pharmacyPrescriptionDispensedPayloadSchema>
-export type PharmacyPrescriptionWithdrawnPayload = z.infer<typeof pharmacyPrescriptionWithdrawnPayloadSchema>
-export type PharmacyInpatientOrderIssuedPayload = z.infer<typeof pharmacyInpatientOrderIssuedPayloadSchema>
-export type PharmacyInpatientExecutionDispensedPayload = z.infer<typeof pharmacyInpatientExecutionDispensedPayloadSchema>
-export type PharmacyInpatientExecutionAdministeredPayload = z.infer<typeof pharmacyInpatientExecutionAdministeredPayloadSchema>
-
-export const PHARMACY_PRESCRIPTION_ISSUED_EVENT = defineDomainEvent(
-  'pharmacy.prescription.issued',
-  pharmacyPrescriptionIssuedPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_PRESCRIPTION_DISPENSED_EVENT = defineDomainEvent(
-  'pharmacy.prescription.dispensed',
-  pharmacyPrescriptionDispensedPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT = defineDomainEvent(
-  'pharmacy.prescription.withdrawn',
-  pharmacyPrescriptionWithdrawnPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_INPATIENT_ORDER_ISSUED_EVENT = defineDomainEvent(
-  'pharmacy.inpatient_order.issued',
-  pharmacyInpatientOrderIssuedPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT = defineDomainEvent(
-  'pharmacy.inpatient_execution.dispensed',
-  pharmacyInpatientExecutionDispensedPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT = defineDomainEvent(
-  'pharmacy.inpatient_execution.administered',
-  pharmacyInpatientExecutionAdministeredPayloadSchema,
-  { producerModuleId: 'pharmacy' },
-)
-
-export const PHARMACY_DOMAIN_EVENTS = [
-  PHARMACY_PRESCRIPTION_ISSUED_EVENT,
-  PHARMACY_PRESCRIPTION_DISPENSED_EVENT,
-  PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT,
-  PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
-  PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-  PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-] as const
-
-// ── Narrow Context Ports (bridged by legacy adapter until M3.5/M3.6) ────────
+// ── Narrow Context Ports ────────────────────────────────────────────────────
 
 export interface PharmacyContextPort {
   virtualTime(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'> & { scenarioRunId?: string | undefined }): string
@@ -244,6 +143,8 @@ export interface PharmacyQueueCaseRow {
 export interface PharmacyOutpatientContextPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCasePersonalOwner?(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertNoLegacyPrescriptionOwner(context: ActorContext, caseId: string): void
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
@@ -262,6 +163,7 @@ export interface PharmacyOutpatientContextPort {
       readonly pageSize: number
     },
   ): { readonly total: number; readonly rows: PharmacyQueueCaseRow[] }
+  clearCasePrescription(context: RepositoryContext, caseId: string, prescriptionId: string, updatedAt: string): void
   bindCasePrescriptionIfUnset(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -383,16 +285,23 @@ export interface PharmacyInpatientContextPort {
         readonly ordinal: number
       }>
     },
-  ): void
+  ): CommandEffect[]
 }
 
 // ── Disease-pack structural ports (no L3 case-simulation imports) ───────────
 
 export interface PharmacyDiseasePackRegistryPort {
   listEffective(): readonly EffectiveDiseasePack[]
+  getOrComputeDerived?<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T
 }
 
 export interface PharmacyActiveRuntimeSummary {
+  readonly registry?: PharmacyDiseasePackRegistryPort
+  readonly blockedPackIds?: readonly string[]
   readonly allowedPackOrderSetIds: readonly string[]
   readonly hasStageScopeRestriction: boolean
   readonly primaryPack: PackSourceSummary | undefined
@@ -401,6 +310,8 @@ export interface PharmacyActiveRuntimeSummary {
 
 export interface PharmacyDiseasePackRuntimePort {
   readonly registry: PharmacyDiseasePackRegistryPort
+  registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): PharmacyDiseasePackRegistryPort
+  registryForContext?(context: ActorContext): PharmacyDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
@@ -408,14 +319,54 @@ export interface PharmacyDiseasePackRuntimePort {
   ): PharmacyActiveRuntimeSummary
 }
 
+// ── Legacy Draft Ownership Guard Extension Point ───────────────────────────
+
+export interface PharmacyLegacyDraftOwnershipGuard {
+  assertLegacyDraftWritable(input: {
+    readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+    readonly caseId: string
+    readonly groupKind: 'prescription-sheet'
+    readonly operationId: string
+  }): void
+}
+
 // ── Public PharmacyPort ─────────────────────────────────────────────────────
 
 export type { DoctorRecommendationMedicationCatalogItem }
 
+export interface PharmacySeedInventoryLotInput {
+  readonly lotId: string
+  readonly itemId: string
+  readonly lotNumber: string
+  readonly expiresOn: string
+  readonly quantity: number
+}
+
+export interface PharmacyDownstreamReturnExtension {
+  onReturned(input: {
+    readonly context: ActorContext
+    readonly subjectKind: 'outpatient' | 'inpatient'
+    readonly subjectId: string
+    readonly resourceId: string
+    readonly source: 'internal-pharmacist-review' | 'internal-ward-nurse-verification' | 'internal-pharmacist-dispensing'
+    readonly reason: string
+    readonly returnedAt: string
+  }): void
+}
+
 export interface PharmacyPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
+  setDownstreamReturnExtension?(extension: PharmacyDownstreamReturnExtension | undefined): void
   setDiseasePacks?(diseasePacks: PharmacyDiseasePackRuntimePort): void
+  setLegacyDraftOwnershipGuard?(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void
+  readUncommittedPrescriptionDraft?(
+    context: ActorContext,
+    caseId: string,
+  ): PrescriptionDraftItem[] | undefined
+  seedEpochInventoryLots?(
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ): void
 
   // Outpatient prescriptions & pharmacy queue
   outpatientMedicationCatalogSlice(
@@ -553,6 +504,7 @@ export interface PharmacyPort {
   applySavePrescriptionDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -570,7 +522,6 @@ export interface PharmacyPort {
       expectedDraftVersion: number
       expectedVersions: Record<string, string>
       idempotencyKey: string
-      operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
     },
   ): {
     clinicalQuality?: ClinicalQualityReceipt | undefined
@@ -578,6 +529,7 @@ export interface PharmacyPort {
     effects: CommandEffect[]
   }
   savePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -586,6 +538,7 @@ export interface PharmacyPort {
     items: PrescriptionDraftItem[]
   }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>>
   deletePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -607,6 +560,14 @@ export interface PharmacyPort {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>>
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    conclusionId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>>
   withdrawPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number
@@ -625,6 +586,14 @@ export interface PharmacyPort {
     pageSize: number
     total: number
   }
+  returnPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof returnPrescriptionResponseSchema.shape.data>>
   reviewPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number
@@ -672,6 +641,7 @@ export interface PharmacyPort {
     raw: unknown,
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  returnInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return'): CommandResponse<z.infer<typeof inpatientOrderReturnResponseSchema.shape.data>>
   actionInpatientOrder(
     context: ActorContext,
     raw: unknown,
@@ -801,9 +771,182 @@ export interface PharmacyPort {
     routeCode: MedicationRoute
     state: 'signed' | 'verified' | 'stop-requested' | 'stopped' | 'completed'
   }>
+  assertInpatientAdmitted(
+    context: ActorContext,
+    admissionId: string,
+  ): PharmacyInpatientAdmissionBinding
+  readInpatientOrderFacts(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly orders: z.infer<typeof inpatientFullClinicalSchema>['orders']
+    readonly executions: z.infer<typeof inpatientFullClinicalSchema>['executions']
+    readonly dispenses: z.infer<typeof inpatientFullClinicalSchema>['dispenses']
+    readonly charges: z.infer<typeof inpatientFullClinicalSchema>['charges']
+  }
+  readInpatientOrderChargeFacts(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly charges: z.infer<typeof inpatientChargesSchema>['charges']
+    readonly chargesFen: number
+  }
+  readInpatientOrderDiagnosis(
+    context: ActorContext,
+    admissionId: string,
+  ): z.infer<typeof inpatientDiagnosisSchema>
+  readInpatientOrdersCatalog(context: ActorContext): {
+    readonly medications: ReadonlyArray<{ readonly id: string; readonly version: number; readonly display: string; readonly priceFen: number }>
+    readonly services: ReadonlyArray<{ readonly id: string; readonly version: number; readonly display: string; readonly priceFen: number }>
+  }
+  listPendingInpatientOrders(
+    context: RepositoryContext,
+    admissionId: string,
+  ): Array<{
+    readonly orderId: string
+    readonly kind: string
+    readonly display: string
+    readonly duration: string
+    readonly frequencyCode: z.infer<typeof medicationFrequencySchema>
+    readonly doseQuantity: number
+    readonly priceFen: number
+    readonly pendingExecutions: number
+  }>
+  readInpatientOrderDependencyFacts(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly orders: Array<{ readonly order_id: string; readonly version: number; readonly state: string }>
+    readonly executions: Array<{ readonly execution_id: string; readonly version: number; readonly status: string }>
+    readonly catalogPrices: {
+      readonly medications: [string, number, number][]
+      readonly services: [string, number, number][]
+    }
+  }
 }
 
 export const PHARMACY_PORT = createPortToken<PharmacyPort>('pharmacy.service', {
   owner: 'pharmacy',
   description: 'Outpatient prescriptions, inpatient medication and service orders, verification/execution/dispensing, pharmacy inventory, and order-set templates & drafts',
 })
+
+// ── Consumer-Defined Peer & Reverse Ports ───────────────────────────────────
+
+export interface PharmacySimulationPolicyPort {
+  scenarioSupportsPrescriptionConclusion(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): boolean
+}
+
+export interface PharmacyDrgOrderReviewPort {
+  assertOrderReview(
+    context: ActorContext,
+    admissionId: string,
+    selection: z.infer<typeof inpatientOrderIssueInputSchema>['selection'],
+    expectedDrgFingerprint: string,
+  ): void
+}
+
+export interface PharmacyScopeLookupPort {
+  findPrescriptionCaseId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    resourceId: string,
+    resourceKind?: 'Prescription' | 'PrescriptionReview' | 'MedicationRequest',
+  ): string | undefined
+}
+
+export const PHARMACY_OUTPATIENT_PEER_PORT = createPortToken<PharmacyOutpatientContextPort>(
+  'pharmacy.outpatient-peer',
+  {
+    owner: 'pharmacy',
+    description: 'Consumer-defined outpatient context port implemented by outpatient',
+  },
+)
+
+export const PHARMACY_INPATIENT_PEER_PORT = createPortToken<PharmacyInpatientContextPort>(
+  'pharmacy.inpatient-peer',
+  {
+    owner: 'pharmacy',
+    description: 'Consumer-defined inpatient context port implemented by inpatient',
+  },
+)
+
+export const PHARMACY_SIMULATION_POLICY_PORT = createPortToken<PharmacySimulationPolicyPort>(
+  'pharmacy.simulation-policy',
+  {
+    owner: 'pharmacy',
+    description: 'Consumer-defined sandbox scenario policy port implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const PHARMACY_DRG_ORDER_REVIEW_PORT = createPortToken<PharmacyDrgOrderReviewPort>(
+  'pharmacy.drg-order-review',
+  {
+    owner: 'pharmacy',
+    description: 'Consumer-defined optional DRG order review port implemented by drg-cn when enabled',
+  },
+)
+
+export const PHARMACY_SCOPE_LOOKUP_PORT = createPortToken<PharmacyScopeLookupPort>(
+  'pharmacy.scope-lookup',
+  {
+    owner: 'pharmacy',
+    description: 'Read-only pharmacy prescription scope lookup for agent-runtime patient scope guard',
+  },
+)
+
+export interface PharmacyChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface PharmacyChangesetExecutorPort {
+  executePrescriptionSheetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeMedicationConclusionGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeInpatientOrderIssueGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeInpatientOrderRequestStopGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+}
+
+export const PHARMACY_CHANGESET_EXECUTOR_PORT = createPortToken<PharmacyChangesetExecutorPort>(
+  'pharmacy.changeset-executor',
+  {
+    owner: 'pharmacy',
+    description: 'Internal changeset group executor for outpatient prescription-sheet/medication-conclusion and inpatient-order (issue/request-stop) groups',
+  },
+)

@@ -28,10 +28,10 @@ async function setupMaintenance() {
   const requestId = surgery.requests[0]!.id
   const input = { encounterVersion: surgery.encounterVersion, requestId,
     materialId: 'hospital-material-catheter', catalogVersion: 1, quantity: 3, reason: '合成医生审阅计划用量' }
-  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
-  const create = (value: unknown = input, key = randomUUID()) => s.request(s.doctor, `${s.path}/drg/reservations`, value, key)
+  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
+  const create = (value: unknown = input, key = randomUUID()) => s.request(s.doctor, `${s.path}/material-reservations`, value, key)
   const release = (reservationId: string, value: unknown, key = randomUUID()) =>
-    s.request(s.doctor, `${s.path}/drg/reservations/${reservationId}/release`, value, key)
+    s.request(s.doctor, `${s.path}/material-reservations/${reservationId}/release`, value, key)
   const successfulAudits = async (operation: string) => {
     const response = await s.request(s.doctor, '/fhir/R5/AuditEvent?_total=accurate&_count=100')
     expect(response.status).toBe(200)
@@ -156,14 +156,14 @@ it('跨患者引用与非医生释放被拒绝，原患者预留不变', async (
   const other = inpatientCommandResponseSchema.parse(await received.json()).data.admission
   const releaseInput = { encounterVersion: other.versionId, expectedReservationVersion: reservation.version, reason: '合成越界释放应拒绝' }
   const crossPatient = await s.request(s.doctor,
-    `/api/his/v1/inpatient/admissions/${other.id}/drg/reservations/${reservation.id}/release`, releaseInput)
+    `/api/his/v1/inpatient/admissions/${other.id}/material-reservations/${reservation.id}/release`, releaseInput)
   expect(crossPatient.status).toBe(404)
   expect(apiErrorSchema.parse(await crossPatient.json()).error.code).toBe('INPATIENT_RESERVATION_NOT_FOUND')
-  const crossPlan = await s.request(s.doctor, `/api/his/v1/inpatient/admissions/${other.id}/drg/reservations`, {
+  const crossPlan = await s.request(s.doctor, `/api/his/v1/inpatient/admissions/${other.id}/material-reservations`, {
     ...s.input, encounterVersion: other.versionId,
   })
   expect(crossPlan.status).toBe(404)
-  const forbidden = await s.request(s.nurse, `${s.path}/drg/reservations/${reservation.id}/release`, {
+  const forbidden = await s.request(s.nurse, `${s.path}/material-reservations/${reservation.id}/release`, {
     ...releaseInput, encounterVersion: saved.encounterVersion,
   })
   expect(forbidden.status).toBe(403)

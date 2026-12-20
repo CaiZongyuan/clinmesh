@@ -40,7 +40,7 @@ import {
   StethoscopeIcon,
   XIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   agentQueryKeys,
   ArtifactCard,
@@ -53,22 +53,23 @@ import {
   AssistantTurnView,
   ClinicianApprovalCard,
   ContextInspectorOverlay,
-  DevReflectionCard,
-  dismissOpenArtifactWake,
   GenerativeWidgetCard,
-  getOpenArtifactStatus,
-  OpenArtifactCard,
-  OpenArtifactFrame,
-  openOpenArtifact,
+  loadDevReflectionCard,
   PendingUiBridgeBanner,
   RetryCountdownBanner,
+  SessionRecoveryNotice,
   searchAgentSessions,
-  subscribeOpenArtifactEvents,
   updateAgentSession,
   useClinicianChatController,
-  type OpenArtifactCardTarget,
 } from '../../features/assistant/index.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import {
+  CollaborationCanvasCardSlot,
+  CollaborationCanvasFrameSlot,
+  useIsPluginEnabled,
+  usePluginRegistry,
+  type OpenArtifactCardTarget,
+} from '../plugin-registry.tsx'
 import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import {
   WorkspaceHeaderActions,
@@ -77,6 +78,10 @@ import {
 } from '../workspace-card-layout.tsx'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore, type ChatHandoffScope } from './chat-handoff.ts'
+
+const LazyDevReflectionCard = import.meta.env.DEV && loadDevReflectionCard !== null
+  ? lazy(loadDevReflectionCard)
+  : null
 import {
   ChatSessionList,
   resolveSessionCareSetting,
@@ -170,6 +175,8 @@ export function ChatSpace({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
+  const pluginRegistry = usePluginRegistry()
+  const canvasPluginEnabled = useIsPluginEnabled('collaboration-canvas')
   const consumeHandoff = useChatHandoffStore(s => s.consumeHandoff)
   const llmSettings = useLlmSettings()
 
@@ -342,6 +349,8 @@ export function ChatSpace({
     syncSessionSummary,
     applySessionDetailSnapshot,
     startNewDraftSession,
+    isSessionReadOnly,
+    sessionRecovery,
     selectExistingSession,
     handleSend,
     handleEditAndBranch,
@@ -384,18 +393,30 @@ export function ChatSpace({
     enabled: debouncedSearch.length > 0,
   })
 
+  useEffect(() => {
+    if (isSessionReadOnly) setSideChatOpen(false)
+  }, [isSessionReadOnly])
+
   const openArtifactStatusQuery = useQuery({
     queryKey: ['open-artifact-status'],
-    queryFn: ({ signal }) => getOpenArtifactStatus(signal),
+    enabled: canvasPluginEnabled,
+    queryFn: async ({ signal }) => {
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) return null
+      return await plugin.getOpenArtifactStatus(signal)
+    },
     staleTime: 30_000,
     retry: false,
   })
-  const openArtifactEnabled = openArtifactStatusQuery.data?.config.enabled === true
+  const openArtifactEnabled = canvasPluginEnabled && openArtifactStatusQuery.data?.config.enabled === true
 
   const handleOpenOpenArtifact = useCallback(async (target: OpenArtifactCardTarget) => {
+    if (!canvasPluginEnabled) return
     setActiveArtifact(null)
     try {
-      const opened = await openOpenArtifact(target.artifactId)
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) return
+      const opened = await plugin.openOpenArtifact(target.artifactId)
       setActiveOpenArtifact({
         artifactId: opened.artifact.id,
         url: opened.artifact.url,
@@ -422,7 +443,7 @@ export function ChatSpace({
           : (zh ? '无法打开协作画布编辑器，请检查本地编辑服务状态。' : 'Unable to open Canvas editor. Please check the local editing service.'),
       )
     }
-  }, [flashNotice, openArtifactStatusQuery.data?.embedOrigins, zh])
+  }, [canvasPluginEnabled, flashNotice, openArtifactStatusQuery.data?.embedOrigins, pluginRegistry, zh])
 
   // Apply any cross-space handoff draft, scope, instructions, or focused artifact
   useEffect(() => {
@@ -697,8 +718,13 @@ export function ChatSpace({
   }, [sessionArtifacts.length, toggleArtifactPanel])
 
   const dismissWakeMutation = useMutation({
-    mutationFn: ({ sessionId, wakeId }: { sessionId: string; wakeId: string }) =>
-      dismissOpenArtifactWake(sessionId, wakeId),
+    mutationFn: async ({ sessionId, wakeId }: { sessionId: string; wakeId: string }) => {
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) {
+        throw new Error(zh ? '协作画布插件未启用' : 'Collaboration canvas plugin is disabled')
+      }
+      return await plugin.dismissOpenArtifactWake(sessionId, wakeId)
+    },
     onSuccess: (detail) => {
       applySessionDetailSnapshot(detail)
     },
@@ -708,27 +734,36 @@ export function ChatSpace({
   // Subscribe to Open Artifact host.open & artifact-changed events only when studio is enabled
   useEffect(() => {
     if (!openArtifactEnabled) return
-    return subscribeOpenArtifactEvents({
-      onEvent: (event) => {
-        if (event.type === 'host-open') {
-          if (effectivePresentationEnabled && (event.sessionId === null || event.sessionId === selectedSessionId)) {
-            setActiveArtifact(null)
-            setActiveOpenArtifact({
-              artifactId: event.artifactId,
-              url: event.url,
-              viewUrl: event.viewUrl,
-              title: event.title,
-              artifactType: event.artifactType ?? 'artifact',
-              embedOrigins: event.embedOrigins,
-            })
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
+    void pluginRegistry.loadPlugin('collaboration-canvas').then((plugin) => {
+      if (disposed || plugin === null) return
+      unsubscribe = plugin.subscribeOpenArtifactEvents({
+        onEvent: (event) => {
+          if (event.type === 'host-open') {
+            if (effectivePresentationEnabled && (event.sessionId === null || event.sessionId === selectedSessionId)) {
+              setActiveArtifact(null)
+              setActiveOpenArtifact({
+                artifactId: event.artifactId,
+                url: event.url,
+                viewUrl: event.viewUrl,
+                title: event.title,
+                artifactType: event.artifactType ?? 'artifact',
+                embedOrigins: event.embedOrigins,
+              })
+            }
+          } else if (event.type === 'artifact-changed') {
+            void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
+            void queryClient.invalidateQueries({ queryKey: ['open-artifact-list'] })
           }
-        } else if (event.type === 'artifact-changed') {
-          void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
-          void queryClient.invalidateQueries({ queryKey: ['open-artifact-list'] })
-        }
-      },
+        },
+      })
     })
-  }, [effectivePresentationEnabled, openArtifactEnabled, queryClient, selectedSessionId])
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [effectivePresentationEnabled, openArtifactEnabled, pluginRegistry, queryClient, selectedSessionId])
 
   const isHeroStage = groupedMessages.length === 0
     && pendingApprovals.length === 0
@@ -737,8 +772,11 @@ export function ChatSpace({
     && devReflections.length === 0
     && (activeDetail?.pendingOpenArtifactWakes?.length ?? 0) === 0
 
-  const renderComposer = (composerVariant: 'inline' | 'hero') => (
+  const renderComposer = (composerVariant: 'inline' | 'hero') => isSessionReadOnly ? (
+    <SessionRecoveryNotice status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'} zh={zh} onNewConversation={startNewDraftSession} />
+  ) : (
     <AssistantComposer
+      voiceScopeKey={JSON.stringify([session.user.id, session.actor, selectedSessionId, newSessionScope])}
       attachedEntities={attachedEntities}
       catalog={catalogQuery.data}
       catalogFetching={catalogFetching}
@@ -908,7 +946,7 @@ export function ChatSpace({
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="cm-header-aux-actions flex shrink-0 items-center gap-1">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
-            <AssistantPreferencesMenu
+            {!isSessionReadOnly ? <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
               onOpenOverrideChange={setPreferencesOpen}
@@ -920,10 +958,11 @@ export function ChatSpace({
               sessionId={selectedSessionId}
               workspaceId={session.actor.workspaceId}
               zh={zh}
-            />
+            /> : null}
             {selectedSessionId ? (
               <>
-                <Button
+                {!isSessionReadOnly ? <Button
+                  agentResponsibility
                   aria-label={zh ? '创建对话分支' : 'Fork conversation'}
                   disabled={groupedMessages.length === 0 || isRunning || forkMutation.isPending}
                   onClick={() => forkMutation.mutate({ sourceSessionId: selectedSessionId })}
@@ -933,7 +972,7 @@ export function ChatSpace({
                   variant="ghost"
                 >
                   <GitForkIcon aria-hidden="true" className="size-3.5" />
-                </Button>
+                </Button> : null}
                 <Button
                   aria-label={zh ? '查看上下文窗口 (/context)' : 'Inspect context window (/context)'}
                   onClick={() => {
@@ -949,7 +988,7 @@ export function ChatSpace({
                 </Button>
               </>
             ) : null}
-            <Button
+            {!isSessionReadOnly ? <Button
               onClick={() => {
                 setSideChatNonce(n => n + 1)
                 setSideChatOpen(open => !open)
@@ -959,7 +998,7 @@ export function ChatSpace({
               variant="outline"
             >
               <span>/side</span>
-            </Button>
+            </Button> : null}
           </div>
 
           {/* Persistent right-pane Artifacts toggle / switcher (never fades out at rest) */}
@@ -1221,7 +1260,8 @@ export function ChatSpace({
                         scrollAnchor={msg.role === 'user'}
                       >
                         <AssistantTurnView
-                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning)}
+                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}
+                          readOnly={isSessionReadOnly}
                           forkPending={forkMutation.isPending}
                           isEditingBranch={pendingBranchEdit?.sourceMessageId === msg.id}
                           isLatestAssistant={msg.id === latestAssistantId}
@@ -1257,10 +1297,15 @@ export function ChatSpace({
                               return (
                                 <GenerativeWidgetCard
                                   block={block}
+                                  onAskAssistant={(prompt) => {
+                                    setComposerText(prompt)
+                                    focusComposer()
+                                  }}
                                   onAskFix={(prompt) => {
                                     setComposerText(prompt)
                                     focusComposer()
                                   }}
+                                  onNavigate={onNavigate}
                                   onOpenArtifact={handleOpenArtifact}
                                   presentationEnabled={effectivePresentationEnabled}
                                   sessionId={selectedSessionId}
@@ -1281,7 +1326,7 @@ export function ChatSpace({
                             }
                             if (block.type === 'open-artifact') {
                               return (
-                                <OpenArtifactCard
+                                <CollaborationCanvasCardSlot
                                   active={activeOpenArtifact?.artifactId === block.artifactId}
                                   block={block}
                                   onOpen={target => { void handleOpenOpenArtifact(target) }}
@@ -1336,18 +1381,20 @@ export function ChatSpace({
                 zh={zh}
               />
 
-              {devReflections.length > 0 ? (
-                <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
-                  {devReflections.slice(-2).map(reflection => (
-                    <DevReflectionCard
-                      key={reflection.reflectionId}
-                      onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
-                      pending={resolveDevReflectionMutation.isPending}
-                      reflection={reflection}
-                      zh={zh}
-                    />
-                  ))}
-                </div>
+              {import.meta.env.DEV && LazyDevReflectionCard !== null && devReflections.length > 0 ? (
+                <Suspense fallback={null}>
+                  <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
+                    {devReflections.slice(-2).map(reflection => (
+                      <LazyDevReflectionCard
+                        key={reflection.reflectionId}
+                        onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
+                        pending={resolveDevReflectionMutation.isPending}
+                        reflection={reflection}
+                        zh={zh}
+                      />
+                    ))}
+                  </div>
+                </Suspense>
               ) : null}
 
               {retryState !== null ? (
@@ -1359,7 +1406,7 @@ export function ChatSpace({
                 />
               ) : null}
 
-              {(activeDetail?.pendingOpenArtifactWakes?.length ?? 0) > 0 && selectedSessionId !== null ? (
+              {!isSessionReadOnly && (activeDetail?.pendingOpenArtifactWakes?.length ?? 0) > 0 && selectedSessionId !== null ? (
                 <div className="flex flex-col gap-1.5" data-testid="open-artifact-pending-wakes">
                   {activeDetail!.pendingOpenArtifactWakes!.map(wake => (
                     <div
@@ -1382,7 +1429,7 @@ export function ChatSpace({
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
+                        <Button data-agent-responsibility=""
                           disabled={sendMutation.isPending || dismissWakeMutation.isPending}
                           onClick={() => {
                             const targetSessionId = selectedSessionId
@@ -1409,6 +1456,7 @@ export function ChatSpace({
                           {zh ? '发送到对话' : 'Send to chat'}
                         </Button>
                         <Button
+                          agentResponsibility
                           disabled={dismissWakeMutation.isPending}
                           onClick={() => dismissWakeMutation.mutate({ sessionId: selectedSessionId, wakeId: wake.wakeId })}
                           size="xs"
@@ -1423,7 +1471,7 @@ export function ChatSpace({
                 </div>
               ) : null}
 
-              {selectedPassage !== null ? (
+              {selectedPassage !== null && !isSessionReadOnly ? (
                 <div className="cm-selection-quote-bar" data-testid="assistant-selection-bar">
                   <span className="truncate text-muted-foreground">
                     {zh ? `已选中：${selectedPassage.slice(0, 48)}` : `Selected: ${selectedPassage.slice(0, 48)}`}
@@ -1490,9 +1538,7 @@ export function ChatSpace({
             initialSelectedCallId={inspectCallId}
             latestContextCall={activeDetail?.latestContextCall ?? null}
             onClose={() => setContextOpen(false)}
-            onCompact={requestCompact}
-            onReset={requestReset}
-            onToggleAutoCompact={handleToggleAutoCompact}
+            {...(isSessionReadOnly ? {} : { onCompact: requestCompact, onReset: requestReset, onToggleAutoCompact: handleToggleAutoCompact })}
             open={contextOpen && selectedSessionId !== null}
             resetPending={resetMutation.isPending}
             sessionId={selectedSessionId}
@@ -1522,7 +1568,7 @@ export function ChatSpace({
               setSideChatOpen(false)
               focusComposer()
             }}
-            open={sideChatOpen}
+            open={sideChatOpen && !isSessionReadOnly}
             openNonce={sideChatNonce}
             sessionId={selectedSessionId}
             sidebarWidth={0}
@@ -1569,7 +1615,7 @@ export function ChatSpace({
           testId="open-artifact-error-boundary"
           variant="panel"
         >
-          <OpenArtifactFrame
+          <CollaborationCanvasFrameSlot
             artifactId={activeOpenArtifact.artifactId}
             artifactType={activeOpenArtifact.artifactType}
             embedOrigins={activeOpenArtifact.embedOrigins}

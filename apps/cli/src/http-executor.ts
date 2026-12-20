@@ -1,11 +1,11 @@
 import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
-import { apiErrorSchema, correlationIdSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, apiErrorSchema, correlationIdSchema } from '@clinmesh/contracts/his'
 import { operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { z } from 'zod'
 
 export type HttpCredential =
-  | { cookie: string; kind: 'human' }
+  | { cookie: string; kind: 'human'; practitionerRoleId?: string | undefined }
   | { kind: 'agent'; token: string }
 
 interface HttpExecutorOptions {
@@ -127,6 +127,24 @@ function httpResponseError(
   const correlationId = parsed.success
     ? parsed.data.error.correlationId ?? responseCorrelationId(response)
     : responseCorrelationId(response)
+  if (
+    response.status === 503
+    && parsed.success
+    && parsed.data.error.code === 'MODULE_DISABLED'
+  ) {
+    return new HttpOperationError(3, {
+      code: 'MODULE_DISABLED',
+      ...(correlationId === undefined ? {} : { correlationId }),
+      ...(execution?.idempotencyKey === undefined
+        ? {}
+        : { idempotencyKey: execution.idempotencyKey }),
+      message: parsed.data.error.message,
+      operationId,
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
+    })
+  }
   if (write && response.status >= 500) {
     return new HttpOperationError(7, {
       code: 'ambiguous_outcome',
@@ -274,6 +292,12 @@ export function createHttpExecutor(options: HttpExecutorOptions) {
     const headers: Record<string, string> = { accept: 'application/json' }
     if (options.credential.kind === 'human') {
       headers.cookie = options.credential.cookie
+      if (
+        options.credential.practitionerRoleId !== undefined
+        && options.credential.practitionerRoleId.length > 0
+      ) {
+        headers[PRACTITIONER_ROLE_HEADER] = options.credential.practitionerRoleId
+      }
     } else {
       headers.authorization = `Bearer ${options.credential.token}`
     }

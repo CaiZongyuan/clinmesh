@@ -19,7 +19,7 @@ it('marks only changed displayed fields, preserves unseen changes across cases a
   rerender({ caseId: 'first', document: manual })
   rerender({ caseId: 'first', document: { ...manual } })
   expect(result.current.fields).toEqual({})
-  const recorded = { ...manual, historyOfPresentIllness: '自动整理现病史', familyHistory: '父亲患高血压' }
+  const recorded = { ...manual, historyOfPresentIllness: '外部更新现病史', familyHistory: '父亲患高血压' }
   rerender({ caseId: 'first', document: recorded })
   expect(Object.keys(result.current.fields).sort()).toEqual(['familyHistory', 'historyOfPresentIllness'])
   const pending = result.current.fields

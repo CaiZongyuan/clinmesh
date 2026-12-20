@@ -1,8 +1,16 @@
 import {
+  inpatientOrderIssueGroupPayloadSchema,
+  inpatientOrderStopGroupPayloadSchema,
+} from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
+import {
   inpatientChargeReverseInputSchema,
   inpatientChargesResponseSchema,
   inpatientChargesSchema,
   inpatientDiagnosisConfirmInputSchema,
+  inpatientDispenseReturnInputSchema,
+  inpatientOrderReturnResponseSchema,
+  inpatientOrderReturnInputSchema,
   inpatientDispenseInputSchema,
   inpatientDispenseSchema,
   inpatientExecutionActionInputSchema,
@@ -22,7 +30,7 @@ import {
 import type { InpatientSurgeryAutoStopOrderPreview } from '@clinmesh/contracts/inpatient-surgery'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import { SHANGHAI_OFFSET_MS } from '@clinmesh/core/as-of-cutoff'
-import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
+import { resolveInpatientDose, resolveInpatientOrderTiming } from '@clinmesh/core/inpatient-dose'
 import {
   medicationCombinationConflict,
   medicationDoseConflict,
@@ -33,12 +41,14 @@ import {
 } from '@clinmesh/core/medication-safety'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type {
-  ActorContext,
-  CommandEffect,
-  CommandExecutor,
-  FhirRepository,
-  RepositoryContext,
+import {
+  provenanceAgents,
+  resolveActorKind,
+  type ActorContext,
+  type CommandEffect,
+  type CommandExecutor,
+  type FhirRepository,
+  type RepositoryContext,
 } from '../../../kernel/index.ts'
 import {
   freezeCatalogCoverageJson,
@@ -63,18 +73,13 @@ import type {
   PharmacyRepository,
 } from '../infra/pharmacy-repository.ts'
 import {
-  PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-  PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-  PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
+  type PharmacyChangesetExecutionResult,
   type PharmacyContextPort,
+  type PharmacyDownstreamReturnExtension,
   type PharmacyInpatientAdmissionBinding,
   type PharmacyInpatientContextPort,
 } from '../ports.ts'
-import {
-  createPharmacyInpatientError,
-  type PendingPharmacyEvent,
-  type PharmacyEventPublisher,
-} from './pharmacy-events.ts'
+import { createPharmacyInpatientError } from './pharmacy-events.ts'
 
 export type InpatientOrdersBillingPort = Pick<
   BillingPharmacyPort,
@@ -100,7 +105,6 @@ export interface InpatientOrdersOptions {
   readonly cds: InpatientOrdersCdsPort
   readonly commands: CommandExecutor
   readonly contextPort: PharmacyContextPort
-  readonly events?: PharmacyEventPublisher | undefined
   readonly fhir: FhirRepository
   readonly inpatientContext: PharmacyInpatientContextPort
   readonly repository: PharmacyRepository
@@ -113,9 +117,9 @@ export class InpatientOrders {
   readonly #cds: InpatientOrdersCdsPort
   readonly #commands: CommandExecutor
   readonly #context: PharmacyContextPort
-  readonly #events: PharmacyEventPublisher | undefined
   readonly #fhir: FhirRepository
   readonly #inpatient: PharmacyInpatientContextPort
+  #downstreamReturnExtension: PharmacyDownstreamReturnExtension | undefined
   readonly #repository: PharmacyRepository
 
   constructor(options: InpatientOrdersOptions) {
@@ -124,10 +128,13 @@ export class InpatientOrders {
     this.#cds = options.cds
     this.#commands = options.commands
     this.#context = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#inpatient = options.inpatientContext
     this.#repository = options.repository
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#downstreamReturnExtension = extension
   }
 
   #parseMedicationConfig(priceFen: number, configJson: string) {
@@ -403,10 +410,14 @@ export class InpatientOrders {
     return admission
   }
 
-  issue(context: ActorContext, raw: unknown, idempotencyKey: string) {
+  issue(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+  ) {
     const input = inpatientOrderIssueInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -417,7 +428,7 @@ export class InpatientOrders {
         this.#inpatient.assertRole(context, ['inpatient-doctor'])
         this.#inpatient.admissionBinding(context, input.admissionId)
       },
-    }, () => {
+    }, transaction => {
       this.#inpatient.assertNotArchived(context, input.admissionId)
       const admission = this.assertAdmitted(context, input.admissionId)
       if (input.surgeryExecutionId !== undefined) {
@@ -726,33 +737,94 @@ export class InpatientOrders {
         authoredOn: now,
         requester: { reference: `PractitionerRole/${context.practitionerRoleId}` },
       })
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
-        {
-          orderId: id,
-          admissionId: admission.id,
-          kind: selection.kind,
-          duration: input.duration,
-          catalogItemId: itemId,
-          signedBy: context.actorId,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
+      const effects: CommandEffect[] = [
+        { kind: 'created' as const, reference: `${request.resourceType}/${id}`, versionId: '1' },
+        ...quality.effects,
+      ]
+      if (options?.draftingAgentActorIds !== undefined) {
+        const provenanceId = uuidv7()
+        const provenance = transaction.fhir.createImmutable(context, {
+          resourceType: 'Provenance',
+          id: provenanceId,
+          target: [{ reference: `${request.resourceType}/${id}` }],
+          recorded: now,
+          activity: { text: 'Inpatient order signing' },
+          agent: provenanceAgents(context, 'Inpatient order signer', {
+            draftingAgentActorIds: options.draftingAgentActorIds,
+          }),
+        })
+        effects.push({
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        })
+      }
       return {
         data: this.read(context, admission.id),
-        effects: [{ kind: 'created' as const, reference: `${request.resourceType}/${id}`, versionId: '1' }, ...quality.effects],
+        effects,
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
-  action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'verify' | 'request-stop' | 'verify-stop') {
+  returnOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return') {
+    const input = (action === 'return' ? inpatientOrderReturnInputSchema : inpatientDispenseReturnInputSchema).parse(raw)
+    return this.#commands.execute({ context, input, idempotencyKey, expectedVersions: {},
+      operation: action === 'return' ? 'inpatient.order.return' : 'inpatient.dispense.return',
+      dataSchema: inpatientOrderReturnResponseSchema.shape.data,
+      authorize: () => {
+        this.#inpatient.assertRole(context, action === 'return' ? ['ward-nurse'] : ['pharmacist'])
+        if (resolveActorKind(context) !== 'human' || context.practitionerRoleId === undefined) {
+          throw createPharmacyInpatientError(this.#context, 'ROLE_NOT_ALLOWED', '仅对应岗位本人可以退回医嘱', 403)
+        }
+        this.#inpatient.admissionBinding(context, input.admissionId)
+      },
+    }, transaction => {
+      this.#inpatient.assertNotArchived(context, input.admissionId)
+      this.assertAdmitted(context, input.admissionId)
+      const order = this.order(context, input.admissionId, input.orderId)
+      if (order.version !== input.expectedOrderVersion || order.state !== (action === 'return' ? 'signed' : 'verified')) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_ORDER_CONFLICT', '医嘱状态或版本已变化，不能退回')
+      }
+      const executions = this.#repository.listInpatientExecutions(context, input.admissionId).filter(item => item.order_id === order.order_id)
+      const dispenses = this.#repository.listInpatientDispenses(context, input.admissionId)
+      if (executions.some(item => item.status === 'dispensed' || item.status === 'completed'
+        || dispenses.some(dispense => dispense.execution_id === item.execution_id))) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '已发药或已执行的医嘱不能退回')
+      }
+      if (action === 'dispense-return') {
+        const executionInput = inpatientDispenseReturnInputSchema.parse(input)
+        const execution = this.execution(context, input.admissionId, executionInput.executionId)
+        if (order.kind !== 'medication' || execution.order_id !== order.order_id || execution.status !== 'pending'
+          || execution.version !== executionInput.expectedExecutionVersion) {
+          throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '发药任务状态、归属或版本已变化')
+        }
+      } else if (executions.length > 0) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '已生成执行任务的医嘱不能在校对时退回')
+      }
+      const now = this.#context.virtualTime(context)
+      this.#repository.markInpatientOrderReturned(context, { orderId: order.order_id, expectedVersion: order.version,
+        kind: action, actorId: context.actorId, practitionerRoleId: context.practitionerRoleId!, returnedAt: now, reason: input.reason })
+      const effects: CommandEffect[] = []
+      for (const execution of executions) if (execution.status === 'pending') this.updateExecution(context, execution, 'cancelled', effects)
+      const request = transaction.fhir.read(context, order.kind === 'medication' ? 'MedicationRequest' : 'ServiceRequest', order.order_id)
+      const updated = transaction.fhir.update(context, { ...request, status: order.kind === 'medication' ? 'cancelled' : 'revoked',
+        extension: [{ url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/inpatient-order-state', valueCode: 'returned' }] }, request.meta!.versionId!)
+      effects.push({ kind: 'updated', reference: `${updated.resourceType}/${updated.id}`, versionId: updated.meta!.versionId! })
+      this.#downstreamReturnExtension?.onReturned({ context, subjectKind: 'inpatient', subjectId: input.admissionId, resourceId: order.order_id,
+        source: action === 'return' ? 'internal-ward-nurse-verification' : 'internal-pharmacist-dispensing', reason: input.reason, returnedAt: now })
+      return { data: { admissionId: input.admissionId, orderId: order.order_id, orderVersion: order.version + 1, state: 'returned' as const,
+        cancelledExecutionIds: executions.filter(item => item.status === 'pending').map(item => item.execution_id) }, effects }
+    })
+  }
+
+  action(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'verify' | 'request-stop' | 'verify-stop',
+    options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+  ) {
     const input = (action === 'request-stop' ? inpatientOrderReasonInputSchema : inpatientOrderActionInputSchema).parse(raw)
     return this.#commands.execute({
       context,
@@ -765,7 +837,7 @@ export class InpatientOrders {
         this.#inpatient.assertRole(context, action === 'request-stop' ? ['inpatient-doctor'] : ['ward-nurse'])
         this.#inpatient.admissionBinding(context, input.admissionId)
       },
-    }, () => {
+    }, transaction => {
       this.#inpatient.assertNotArchived(context, input.admissionId)
       if (action === 'verify') {
         this.assertAdmitted(context, input.admissionId)
@@ -789,6 +861,25 @@ export class InpatientOrders {
       if (action === 'request-stop') {
         const reason = 'reason' in input && typeof input.reason === 'string' ? input.reason : ''
         this.#markOrderStopRequested(context, row, now, reason, effects)
+        if (options?.draftingAgentActorIds !== undefined) {
+          const provenanceId = uuidv7()
+          const targetResourceType = row.kind === 'medication' ? 'MedicationRequest' : 'ServiceRequest'
+          const provenance = transaction.fhir.createImmutable(context, {
+            resourceType: 'Provenance',
+            id: provenanceId,
+            target: [{ reference: `${targetResourceType}/${row.order_id}` }],
+            recorded: now,
+            activity: { text: 'Inpatient order stop request signing' },
+            agent: provenanceAgents(context, 'Inpatient order stop requester', {
+              draftingAgentActorIds: options.draftingAgentActorIds,
+            }),
+          })
+          effects.push({
+            kind: 'created' as const,
+            reference: `Provenance/${provenance.id}`,
+            versionId: provenance.meta?.versionId ?? '1',
+          })
+        }
       } else {
         const state = action === 'verify' ? 'verified' : 'stopped'
         this.#repository.applyInpatientOrderVerification(context, {
@@ -835,6 +926,203 @@ export class InpatientOrders {
       }
       return { data: this.read(context, input.admissionId), effects }
     })
+  }
+
+  executeChangesetOrderIssueGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.admissionId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw createPharmacyInpatientError(
+        this.#context,
+        'INPATIENT_STATE_CONFLICT',
+        `期望版本必须包含 ${encounterRef}`,
+      )
+    }
+    const parsed = inpatientOrderIssueGroupPayloadSchema.parse(input.payload)
+    if (parsed.kind === undefined) {
+      throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院医嘱开立草稿缺少医嘱类别（kind）')
+    }
+    if (parsed.catalogItemId === undefined) {
+      throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院医嘱开立草稿缺少目录项目编号（catalogItemId）')
+    }
+    const { duration: mappedDuration, frequencyCode: effectiveFrequency } = resolveInpatientOrderTiming(parsed)
+    if (mappedDuration === undefined) {
+      throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院医嘱开立草稿缺少医嘱时效（duration）')
+    }
+
+    let rawCommandInput: Record<string, unknown>
+    if (parsed.kind === 'medication') {
+      if (
+        effectiveFrequency === undefined
+        || !['QD', 'BID', 'TID', 'QN', 'PRN', 'ONCE'].includes(effectiveFrequency)
+      ) {
+        throw createPharmacyInpatientError(
+          this.#context,
+          'CATALOG_CONFLICT',
+          '住院药品医嘱缺少合法频次（frequencyCode）',
+          409,
+          'MEDICATION_DOSAGE_NOT_ALLOWED',
+        )
+      }
+      if (parsed.doseText === undefined || parsed.doseText.trim().length === 0) {
+        throw createPharmacyInpatientError(
+          this.#context,
+          'CATALOG_CONFLICT',
+          '住院药品医嘱缺少剂量文本（doseText）',
+          409,
+          'MEDICATION_DOSAGE_NOT_ALLOWED',
+        )
+      }
+      if (parsed.doseQuantity === undefined || !Number.isInteger(parsed.doseQuantity) || parsed.doseQuantity <= 0) {
+        throw createPharmacyInpatientError(
+          this.#context,
+          'CATALOG_CONFLICT',
+          '住院药品医嘱缺少合法每次数量（doseQuantity）',
+          409,
+          'MEDICATION_DOSAGE_NOT_ALLOWED',
+        )
+      }
+      if (parsed.routeCode === undefined) {
+        throw createPharmacyInpatientError(
+          this.#context,
+          'CATALOG_CONFLICT',
+          '住院药品医嘱缺少给药途径（routeCode）',
+          409,
+          'MEDICATION_ROUTE_NOT_ALLOWED',
+        )
+      }
+      const resolvedCatalogVersion = parsed.catalogVersion
+        ?? this.catalog(input.context).medications.find(item => item.id === parsed.catalogItemId)?.version
+      if (resolvedCatalogVersion === undefined) {
+        throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院药品目录或版本无效')
+      }
+      const instructions = parsed.reason !== undefined && parsed.reason.trim().length > 0
+        ? parsed.reason.trim()
+        : undefined
+      rawCommandInput = {
+        admissionId: input.admissionId,
+        encounterVersion,
+        duration: mappedDuration,
+        ...(parsed.surgeryExecutionId === undefined ? {} : { surgeryExecutionId: parsed.surgeryExecutionId }),
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+        selection: {
+          kind: 'medication',
+          catalogItemId: parsed.catalogItemId,
+          catalogVersion: resolvedCatalogVersion,
+          doseText: parsed.doseText,
+          doseQuantity: parsed.doseQuantity,
+          frequencyCode: effectiveFrequency,
+          routeCode: parsed.routeCode,
+          ...(instructions === undefined ? {} : { instructions }),
+        },
+      }
+    } else {
+      const resolvedServiceVersion = parsed.catalogVersion
+        ?? this.catalog(input.context).services.find(item => item.id === parsed.catalogItemId)?.version
+      if (resolvedServiceVersion === undefined) {
+        throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院服务目录或版本无效')
+      }
+      const quantity = parsed.doseQuantity ?? 1
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院服务医嘱数量必须为正整数')
+      }
+      rawCommandInput = {
+        admissionId: input.admissionId,
+        encounterVersion,
+        duration: mappedDuration,
+        ...(parsed.surgeryExecutionId === undefined ? {} : { surgeryExecutionId: parsed.surgeryExecutionId }),
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+        selection: {
+          kind: 'service',
+          serviceId: parsed.catalogItemId,
+          serviceVersion: resolvedServiceVersion,
+          quantity,
+        },
+      }
+    }
+
+    const issueResult = this.issue(input.context, rawCommandInput, input.idempotencyKey, {
+      draftingAgentActorIds: input.draftingAgentActorIds ?? [],
+    })
+    const createdOrderEffect = issueResult.effects.find(
+      effect => effect.kind === 'created'
+        && (effect.reference.startsWith('MedicationRequest/') || effect.reference.startsWith('ServiceRequest/')),
+    )
+    const orderId = createdOrderEffect === undefined
+      ? undefined
+      : createdOrderEffect.reference.slice(createdOrderEffect.reference.indexOf('/') + 1)
+    const order = orderId === undefined
+      ? undefined
+      : issueResult.data.orders.find(item => item.id === orderId)
+    const provenanceRef = issueResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'inpatient.order.issue',
+      commandOperation: 'inpatient.order.issue',
+      data: {
+        admissionId: input.admissionId,
+        ...(orderId === undefined ? {} : { orderId }),
+        ...(order === undefined ? {} : { order }),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: issueResult.effects,
+      warnings: issueResult.warnings,
+      updatedVersions: {},
+    }
+  }
+
+  executeChangesetOrderRequestStopGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const parsed = inpatientOrderStopGroupPayloadSchema.parse(input.payload)
+    if (parsed.orderId === undefined) {
+      throw createPharmacyInpatientError(this.#context, 'INPATIENT_ORDER_CONFLICT', '住院停嘱草稿缺少医嘱编号（orderId）')
+    }
+    if (parsed.expectedOrderVersion === undefined) {
+      throw createPharmacyInpatientError(this.#context, 'INPATIENT_ORDER_CONFLICT', '住院停嘱草稿缺少期望医嘱版本（expectedOrderVersion）')
+    }
+    if (parsed.reason === undefined || parsed.reason.trim().length === 0) {
+      throw createPharmacyInpatientError(this.#context, 'INPATIENT_ORDER_CONFLICT', '住院停嘱草稿缺少停嘱理由（reason）')
+    }
+    const stopResult = this.action(
+      input.context,
+      {
+        admissionId: input.admissionId,
+        orderId: parsed.orderId,
+        expectedOrderVersion: parsed.expectedOrderVersion,
+        reason: parsed.reason.trim(),
+      },
+      input.idempotencyKey,
+      'request-stop',
+      { draftingAgentActorIds: input.draftingAgentActorIds ?? [] },
+    )
+    const order = stopResult.data.orders.find(item => item.id === parsed.orderId)
+    const provenanceRef = stopResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'inpatient.order.request-stop',
+      commandOperation: 'inpatient.order.request-stop',
+      data: {
+        admissionId: input.admissionId,
+        orderId: parsed.orderId,
+        ...(order === undefined ? {} : { order }),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: stopResult.effects,
+      warnings: stopResult.warnings,
+      updatedVersions: {},
+    }
   }
 
   #listAutoStoppableLongTermOrders(context: ActorContext, admissionId: string, requestId: string): InpatientOrderRow[] {
@@ -1006,8 +1294,7 @@ export class InpatientOrders {
 
   dispense(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientDispenseInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1143,30 +1430,13 @@ export class InpatientOrders {
         )
       }
       this.updateExecution(context, execution, 'dispensed', effects)
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-        {
-          executionId: execution.execution_id,
-          orderId: order.order_id,
-          admissionId: admission.id,
-          dispenseIds,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
       return { data: this.pharmacy(context, admission.id), effects }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   administer(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientExecutionActionInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1224,24 +1494,8 @@ export class InpatientOrders {
       effects.push({ kind: 'created', reference: `MedicationAdministration/${id}`, versionId: '1' })
       this.updateExecution(context, execution, 'completed', effects, id)
       this.completeTemporaryOrder(context, order, effects)
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-        {
-          executionId: execution.execution_id,
-          orderId: order.order_id,
-          admissionId: admission.id,
-          administrationId: id,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
       return { data: this.read(context, admission.id), effects }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   completeService(context: ActorContext, raw: unknown, idempotencyKey: string) {
@@ -1449,7 +1703,7 @@ export class InpatientOrders {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#inpatient.assertRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
+    this.#inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
     const admission = this.#inpatient.readAdmissionDetail(context, admissionId)
     const latestVitalSigns = this.#cds.latestInpatientVitalSigns(context, admissionId)
     const riskAssessment = this.#cds.latestRiskAssessment(context, admissionId)
@@ -1476,7 +1730,7 @@ export class InpatientOrders {
         this.#inpatient.assertRole(context, ['inpatient-doctor'])
         this.#inpatient.admissionBinding(context, input.admissionId)
       },
-    }, () => {
+    }, transaction => {
       this.#inpatient.assertNotArchived(context, input.admissionId)
       const admission = this.#inpatient.readAdmissionDetail(context, input.admissionId)
       if (!['admitted', 'discharge-pending', 'departed', 'cleared'].includes(admission.status)) {
@@ -1498,9 +1752,9 @@ export class InpatientOrders {
       const now = this.#context.virtualTime(context)
       const effects: CommandEffect[] = []
       for (const entry of previous.entries) {
-        const existing = this.#fhir.read(context, 'Condition', entry.conditionId)
+        const existing = transaction.fhir.read(context, 'Condition', entry.conditionId)
         const { clinicalStatus: _status, ...rest } = existing
-        const updated = this.#fhir.update(
+        const updated = transaction.fhir.update(
           context,
           {
             ...rest,
@@ -1521,7 +1775,7 @@ export class InpatientOrders {
         readonly ordinal: number
       }> = []
       const encounterDiagnoses = selected.map((entry, index) => {
-        const condition = this.#fhir.create(context, {
+        const condition = transaction.fhir.create(context, {
           resourceType: 'Condition',
           id: uuidv7(),
           category: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'encounter-diagnosis' }] }],
@@ -1565,17 +1819,30 @@ export class InpatientOrders {
           }],
         }
       })
-      this.#inpatient.recordDiagnosisConfirmation(context, {
+      effects.push(...this.#inpatient.recordDiagnosisConfirmation(context, {
         admissionId: admission.id,
         revision: previous.revision + 1,
         recordedAt: now,
         entries: recordedEntries,
-      })
-      const encounter = this.#fhir.read(context, 'Encounter', admission.id)
-      const updated = this.#fhir.update(context, { ...encounter, diagnosis: encounterDiagnoses }, input.encounterVersion)
+      }))
+      const encounter = transaction.fhir.read(context, 'Encounter', admission.id)
+      const updated = transaction.fhir.update(context, { ...encounter, diagnosis: encounterDiagnoses }, input.encounterVersion)
       effects.push({ kind: 'updated', reference: `Encounter/${admission.id}`, versionId: updated.meta!.versionId! })
       return { data: this.read(context, admission.id), effects }
     })
+  }
+
+  listPendingOrders(context: RepositoryContext, admissionId: string) {
+    return this.#repository.listPendingInpatientOrdersWithExecCount(context, admissionId)
+  }
+
+  readOrderDependencyFacts(context: ActorContext, admissionId: string) {
+    const { orders, executions } = this.#repository.listInpatientOrderDependencyFacts(context, admissionId)
+    return {
+      orders,
+      executions,
+      catalogPrices: this.catalogPrices(context),
+    }
   }
 }
 

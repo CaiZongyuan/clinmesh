@@ -123,7 +123,7 @@ export const pathologyRequestPolicy: ClinicalRequestPolicy = {
 
 /**
  * 版本固定的本院功能检查服务定义。服务明确部位、检查方式、执行科室、适用范围与报告结构；
- * 两项常备服务均输出结构化指标，不生成波形或影像像素。
+ * 常备服务均采用无像素报告结构，检查结果由执行端提供。
  */
 export const examinationServiceBaseline: ExaminationServiceSnapshot[] = [
   {
@@ -156,7 +156,45 @@ export const examinationServiceBaseline: ExaminationServiceSnapshot[] = [
     outpatientBilling: serviceOutpatientPrice('examination', 'examination-tte'),
     version: 1,
   },
+  {
+    id: 'examination-thyroid-neck-ultrasound',
+    code: 'US-THYROID-NECK',
+    name: '甲状腺及颈部淋巴结彩色多普勒超声',
+    examCode: 'thyroid-neck-ultrasound',
+    modality: 'US',
+    department: '超声科',
+    bodySite: '甲状腺及颈部淋巴结',
+    method: '彩色多普勒超声',
+    applicability: '甲状腺及颈部淋巴结评估与随访',
+    insuranceCoverage: CLASS_B_10_COVERAGE,
+    reportSections: ['technique', 'findings', 'impression'],
+    outpatientBilling: serviceOutpatientPrice('examination', 'examination-thyroid-neck-ultrasound'),
+    version: 1,
+  },
 ]
+
+const inpatientExaminationPrices: ReadonlyMap<ExaminationServiceSnapshot['examCode'], number> = new Map([
+  ['ecg-12-lead', 3000],
+  ['tte', 18000],
+])
+
+export const inpatientReadyExamCodes: ReadonlySet<ExaminationServiceSnapshot['examCode']> = new Set(inpatientExaminationPrices.keys())
+
+export function inpatientExaminationBilling(service: ExaminationServiceSnapshot) {
+  const priceFen = inpatientExaminationPrices.get(service.examCode)
+  if (priceFen === undefined) return undefined
+  return {
+    id: `charge-definition-inpatient-${service.id}`,
+    version: 1,
+    effectiveOn: '2026-08-24',
+    display: service.name,
+    priceFen,
+    currency: 'CNY',
+    trigger: 'execution-completed',
+    source: 'synthetic-hospital-price-2026',
+    availableScopes: ['inpatient'],
+  }
+}
 
 /**
  * 版本固定的本院放射服务定义。服务明确部位、检查方式、执行科室、适用范围与报告结构；

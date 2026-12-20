@@ -1,4 +1,5 @@
-import type { SessionContext } from '@clinmesh/contracts/his'
+import type { GuidelineVerificationLevel, ReferenceDataLevel } from '@clinmesh/contracts/runtime-assembly'
+import { roleCodeSchema, type RoleCode, type SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -40,27 +41,32 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
-  getCurrentScenario,
   resetScenario,
+  runtimeBootedModulesQueryKey,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
+import { getRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import {
   SettingsCard,
   SettingsScopeBadge,
   SettingsSection,
 } from '../../shell/settings-layout.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { AgentActionPendingApprovalsPanel } from './agent-action-pending-approvals-panel.tsx'
 import {
   checkServerHealth,
   dataGovernanceQueryKeys,
   getAssemblyProfile,
   getCatalogAssets,
   getDataPacks,
+  getDeploymentPolicy,
   requestAssemblyRestart,
   rollbackDataPack,
   switchDataPack,
   syncCatalog,
   updateAssemblyProfile,
+  updateDeploymentPolicy,
   verifyDataPack,
 } from './api.ts'
 import {
@@ -73,6 +79,8 @@ import type {
   AssemblyModuleStatus,
   CatalogPackActivationRecord,
   ClinMeshModuleId,
+  DeploymentPolicy,
+  DeploymentPolicyKey,
   ModuleTier,
   PackKind,
   PackVerificationReport,
@@ -81,28 +89,48 @@ import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
   isModuleToggleLocked,
+  isRequiredDomainModule,
   resolveAssemblyModules,
   validateAssemblySelection,
   type ClientToggleOffValidation,
 } from './topology.ts'
 
+const REFERENCE_DATA_LEVEL_LABELS = {
+  full: { zh: '全量参考库', en: 'Full reference library' },
+  'builtin-seed': { zh: '内置种子', en: 'Built-in seed' },
+  fixture: { zh: '合成夹具', en: 'Synthetic fixtures' },
+} satisfies Record<ReferenceDataLevel, { zh: string; en: string }>
+
+const GUIDELINE_VERIFICATION_LEVEL_LABELS = {
+  'full-text': { zh: '完整原文核验', en: 'Full-text verification' },
+  'anchor-fingerprint': { zh: '锚点指纹核验', en: 'Anchor fingerprint verification' },
+  unavailable: { zh: '未启用', en: 'Unavailable' },
+} satisfies Record<GuidelineVerificationLevel, { zh: string; en: string }>
+
 const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; readonly en: string }>> = {
   identity: { zh: '身份与权限内核', en: 'Identity & RBAC Core' },
   'hospital-catalog': { zh: '医院配置与参考目录', en: 'Hospital Catalog & Reference' },
   'data-governance': { zh: '数据治理与装配中心', en: 'Data Governance & Assembly' },
+  'clinical-evidence': { zh: '临床证据、专病包与本地摄取', en: 'Clinical Evidence & Disease Packs' },
   cds: { zh: '临床决策支持与质控', en: 'Clinical Decision Support' },
   diagnostics: { zh: '检验检查与影像病理内核', en: 'Diagnostics & Imaging Kernel' },
   pharmacy: { zh: '处方医嘱与药房库存', en: 'Pharmacy & Medications' },
   billing: { zh: '计费、收费与医保结算', en: 'Billing & Insurance Ledger' },
   'drg-cn': { zh: 'CHS-DRG 3.0 分组与支付测算', en: 'CHS-DRG 3.0 Grouping' },
+  'remote-distribution': { zh: '远端分发仓库（Local / S3 / HF）', en: 'Remote Distribution (Local / S3 / HF)' },
+  previsit: { zh: '预问诊', en: 'Previsit' },
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
+  'longitudinal-care': { zh: '纵向照护', en: 'Longitudinal Care' },
+  'clinical-proposal': { zh: '待签批变更与智能体提案', en: 'Clinical Changeset & Proposals' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },
   'fhir-interop': { zh: 'FHIR R5 互操作门面', en: 'FHIR R5 Interoperability' },
-  lakehouse: { zh: 'DuckLake 科研湖仓分析', en: 'DuckLake Analytical Lakehouse' },
-  'agent-mirage': { zh: 'Mirage 虚拟文件系统投影', en: 'Mirage VFS Projection' },
+  'collaboration-canvas': { zh: '协作画布（演示 / 表格 / 文档 / 白板）', en: 'Collaboration Canvas (Slides / Sheets / Docs)' },
+  'imaging-viewer': { zh: '影像与病理阅片器', en: 'Imaging & Pathology Viewer' },
+  lakehouse: { zh: '临床科研', en: 'Clinical Research (Lakehouse)' },
+  'agent-mirage': { zh: 'Mirage 虚拟文件系统投影（实验）', en: 'Mirage VFS Projection (Experimental)' },
 }
 
 const TIER_META: readonly {
@@ -128,10 +156,10 @@ const TIER_META: readonly {
   },
   {
     tier: 'optional',
-    titleZh: '可选扩展层（Optional · 按需启停）',
-    titleEn: 'Optional Extensions (Toggleable)',
-    descriptionZh: '按需启停的重型扩展能力（DRG-CN、语音、FHIR R5、DuckLake 湖仓与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
-    descriptionEn: 'On-demand extension modules (DRG-CN, Voice, FHIR R5, Lakehouse, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
+    titleZh: '可选插件层（Optional · 按需启停）',
+    titleEn: 'Optional Plugins (Toggleable)',
+    descriptionZh: '按需启停的可选插件（DRG-CN、远端分发、语音、FHIR R5、协作画布、影像阅片器、临床科研与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
+    descriptionEn: 'On-demand optional plugins (DRG-CN, Remote Distribution, Voice, FHIR R5, Collaboration Canvas, Imaging Viewer, Clinical Research, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
   },
 ]
 
@@ -185,6 +213,120 @@ const PACK_KIND_META: readonly {
     descriptionEn: 'Composite environment snapshot locking hospital config, references, guidelines, and case packs together.',
   },
 ]
+
+const DEPLOYMENT_POLICY_ITEMS_META: readonly {
+  readonly key: DeploymentPolicyKey
+  readonly field: keyof Omit<DeploymentPolicy, 'localFileExportAllowedRoles' | 'patientDocuments'>
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly descriptionZh: string
+  readonly descriptionEn: string
+}[] = [
+  {
+    key: 'external-llm',
+    field: 'externalLlm',
+    titleZh: '调用院外大模型',
+    titleEn: 'External LLM calls',
+    descriptionZh: '关闭后仅允许访问服务端已登记的院内推理端点，保留 SSRF 地址白名单校验。',
+    descriptionEn: 'When closed, only server-registered on-prem LLM endpoints are allowed; SSRF allowlist remains active.',
+  },
+  {
+    key: 'cloud-and-browser-voice',
+    field: 'cloudAndBrowserVoice',
+    titleZh: '云语音与浏览器内置语音识别',
+    titleEn: 'Cloud & browser voice',
+    descriptionZh: '关闭后同时拦截阿里云百炼云语音与浏览器内置 SpeechRecognition / speechSynthesis。',
+    descriptionEn: 'When closed, blocks both Alibaba Bailian cloud voice and browser SpeechRecognition / speechSynthesis.',
+  },
+  {
+    key: 'remote-distribution',
+    field: 'remoteDistribution',
+    titleZh: '远端分发推送与拉取',
+    titleEn: 'Remote distribution push/pull',
+    descriptionZh: '控制是否允许向远端 Artifact 仓库推送或拉取数据包。',
+    descriptionEn: 'Controls pushing or pulling data packs against remote artifact repositories.',
+  },
+  {
+    key: 'local-file-export',
+    field: 'localFileExport',
+    titleZh: '导出到本机文件',
+    titleEn: 'Local file export',
+    descriptionZh: '控制会话 Markdown、产物与科研数据导出到本机文件；关闭时可按角色单独授权白名单。',
+    descriptionEn: 'Controls exporting sessions, artifacts, and CSVs to local files; supports per-role allowlist when closed.',
+  },
+  {
+    key: 'plugin-write-business-db',
+    field: 'pluginWriteBusinessDb',
+    titleZh: '插件把数据写出业务库',
+    titleEn: 'Plugin write-out of business DB',
+    descriptionZh: '控制可选插件向业务数据库外写出数据的策略边界。',
+    descriptionEn: 'Controls whether optional plugins may write data outside the operational business database.',
+  },
+  {
+    key: 'byok-model-keys',
+    field: 'byokModelKeys',
+    titleZh: '自带模型密钥（BYOK）',
+    titleEn: 'BYOK model & voice keys',
+    descriptionZh: '控制是否允许用户录入服务端加密个人模型/语音密钥或发起 BYOK 模型请求。',
+    descriptionEn: 'Controls saving encrypted personal model/voice keys on the server and running BYOK turns.',
+  },
+  {
+    key: 'local-cli-credentials',
+    field: 'localCliCredentials',
+    titleZh: '读取本机命令行工具凭证',
+    titleEn: 'Local CLI credentials',
+    descriptionZh: '控制是否允许服务端读取宿主机 ~/.pi、~/.claude、~/.codex 凭证（sandbox 仅开发模式默认开启）。',
+    descriptionEn: 'Controls reading host ~/.pi, ~/.claude, ~/.codex credentials (sandbox dev-mode default only).',
+  },
+  {
+    key: 'external-agent-grants',
+    field: 'externalAgentGrants',
+    titleZh: '签发外部智能体授权',
+    titleEn: 'External agent grants',
+    descriptionZh: '控制管理员是否可以签发外部智能体访问令牌（Agent Capability Grant）。',
+    descriptionEn: 'Controls issuing external agent capability grants.',
+  },
+]
+
+const EXPORT_OVERRIDE_ROLE_LABELS: Readonly<
+  Record<RoleCode, { readonly labelZh: string; readonly labelEn: string }>
+> = {
+  administrator: { labelZh: '管理员', labelEn: 'Administrator' },
+  cashier: { labelZh: '收费员', labelEn: 'Cashier' },
+  'outpatient-doctor': { labelZh: '门诊医生', labelEn: 'Outpatient Doctor' },
+  'inpatient-doctor': { labelZh: '住院医生', labelEn: 'Inpatient Doctor' },
+  'ward-nurse': { labelZh: '病区护士', labelEn: 'Ward Nurse' },
+  'medical-records': { labelZh: '病案室', labelEn: 'Medical Records' },
+  'medical-insurance': { labelZh: '医保办', labelEn: 'Medical Insurance' },
+  pharmacist: { labelZh: '药师', labelEn: 'Pharmacist' },
+  registrar: { labelZh: '挂号员', labelEn: 'Registrar' },
+  'triage-nurse': { labelZh: '分诊护士', labelEn: 'Triage Nurse' },
+  'followup-nurse': { labelZh: '随访护士', labelEn: 'Follow-up Nurse' },
+}
+
+const EXPORT_OVERRIDE_ROLES: readonly {
+  readonly code: RoleCode
+  readonly labelZh: string
+  readonly labelEn: string
+}[] = roleCodeSchema.options.map(code => ({
+  code,
+  ...EXPORT_OVERRIDE_ROLE_LABELS[code],
+}))
+
+function sameDeploymentPolicy(left: DeploymentPolicy, right: DeploymentPolicy): boolean {
+  const leftRoles = [...new Set(left.localFileExportAllowedRoles)].toSorted()
+  const rightRoles = [...new Set(right.localFileExportAllowedRoles)].toSorted()
+  return left.externalLlm === right.externalLlm
+    && left.cloudAndBrowserVoice === right.cloudAndBrowserVoice
+    && left.remoteDistribution === right.remoteDistribution
+    && left.localFileExport === right.localFileExport
+    && left.pluginWriteBusinessDb === right.pluginWriteBusinessDb
+    && left.byokModelKeys === right.byokModelKeys
+    && left.localCliCredentials === right.localCliCredentials
+    && left.externalAgentGrants === right.externalAgentGrants
+    && leftRoles.length === rightRoles.length
+    && leftRoles.every((role, idx) => role === rightRoles[idx])
+}
 
 interface PackVersionEntry {
   readonly key: string
@@ -315,6 +457,9 @@ export function ModulesAndPacksSettingsPage({
   const workspaceScope = `workspace:${session.actor.workspaceId}`
 
   const [draftEnabledModules, setDraftEnabledModules] = useState<ClinMeshModuleId[] | null>(null)
+  const [draftDeploymentPolicy, setDraftDeploymentPolicy] = useState<DeploymentPolicy | null>(null)
+  const [policySaveNotice, setPolicySaveNotice] = useState<string | null>(null)
+  const [policySaveError, setPolicySaveError] = useState<string | null>(null)
   const [focusedModuleId, setFocusedModuleId] = useState<ClinMeshModuleId | null>(null)
   const [toggleBlock, setToggleBlock] = useState<ClientToggleOffValidation | null>(null)
   const [autoEnableNote, setAutoEnableNote] = useState<string | null>(null)
@@ -342,6 +487,20 @@ export function ModulesAndPacksSettingsPage({
     enabled: isAdmin,
   })
 
+  const deploymentPolicyQuery = useQuery({
+    queryKey: dataGovernanceQueryKeys.deploymentPolicy,
+    queryFn: ({ signal }) => getDeploymentPolicy(signal),
+    enabled: isAdmin,
+    retry: false,
+  })
+
+  const capabilitiesQuery = useQuery({
+    queryKey: dataGovernanceQueryKeys.capabilities,
+    queryFn: ({ signal }) => getRuntimeCapabilities(signal),
+    enabled: isAdmin,
+    retry: false,
+  })
+
   const packsQuery = useQuery({
     queryKey: dataGovernanceQueryKeys.packs('all'),
     queryFn: ({ signal }) => getDataPacks(undefined, signal),
@@ -354,12 +513,66 @@ export function ModulesAndPacksSettingsPage({
     enabled: isAdmin,
   })
 
-  const scenarioQuery = useQuery({
-    queryKey: ['current-scenario', session.actor.workspaceId, session.actor.epoch],
-    queryFn: ({ signal }) => getCurrentScenario(signal),
-    enabled: isAdmin,
-  })
+  const serverDeploymentPolicy = deploymentPolicyQuery.data?.policy ?? assemblyQuery.data?.deploymentPolicy ?? null
+  const serverDeploymentPolicyKey = serverDeploymentPolicy === null ? '' : JSON.stringify(serverDeploymentPolicy)
 
+  useEffect(() => {
+    if (serverDeploymentPolicy !== null) {
+      setDraftDeploymentPolicy({
+        ...serverDeploymentPolicy,
+        localFileExportAllowedRoles: [...serverDeploymentPolicy.localFileExportAllowedRoles],
+      })
+    }
+    // Sync deployment policy draft when server state updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverDeploymentPolicyKey])
+
+  const effectiveDeploymentPolicy = draftDeploymentPolicy ?? serverDeploymentPolicy
+  const isDeploymentPolicyDirty = serverDeploymentPolicy !== null
+    && effectiveDeploymentPolicy !== null
+    && !sameDeploymentPolicy(serverDeploymentPolicy, effectiveDeploymentPolicy)
+
+  const updateDeploymentPolicyMutation = useMutation({
+    mutationFn: (policy: DeploymentPolicy) => updateDeploymentPolicy(
+      {
+        externalLlm: policy.externalLlm,
+        cloudAndBrowserVoice: policy.cloudAndBrowserVoice,
+        remoteDistribution: policy.remoteDistribution,
+        localFileExport: policy.localFileExport,
+        localFileExportAllowedRoles: policy.localFileExportAllowedRoles,
+        pluginWriteBusinessDb: policy.pluginWriteBusinessDb,
+        byokModelKeys: policy.byokModelKeys,
+        localCliCredentials: policy.localCliCredentials,
+        externalAgentGrants: policy.externalAgentGrants,
+      },
+      createIdempotencyKey('deployment-policy'),
+    ),
+    onMutate: () => {
+      setPolicySaveError(null)
+      setPolicySaveNotice(null)
+    },
+    onSuccess: async (result) => {
+      setPolicySaveError(null)
+      setPolicySaveNotice(
+        zh
+          ? '8 项部署策略已审计保存至 .data/runtime-assembly.json 并立即生效。'
+          : 'Deployment policy saved with audit log to .data/runtime-assembly.json and is active immediately.',
+      )
+      queryClient.setQueryData(dataGovernanceQueryKeys.deploymentPolicy, result.data)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
+        queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
+        queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+        queryClient.invalidateQueries({ queryKey: ['llm-provider-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['llm-provider-catalog'] }),
+        queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] }),
+      ])
+    },
+    onError: (error) => {
+      setPolicySaveError(formatErrorMessage(error, zh))
+    },
+  })
   const desiredModules = assemblyQuery.data?.desiredProfile.enabledModules ?? null
   const desiredModulesKey = desiredModules === null ? '' : sortedIds(desiredModules).join(',')
 
@@ -419,8 +632,15 @@ export function ModulesAndPacksSettingsPage({
           if (sawRestartCycle || healthPollIntervalMs <= 50) {
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
+              queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
+              queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.catalogAssets }),
+              queryClient.invalidateQueries({ queryKey: runtimeBootedModulesQueryKey }),
+              queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+              queryClient.invalidateQueries({ queryKey: ['llm-provider-status'] }),
+              queryClient.invalidateQueries({ queryKey: ['llm-provider-catalog'] }),
+              queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] }),
               queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
             ])
             if (!pollCancelledRef.current) {
@@ -596,9 +816,8 @@ export function ModulesAndPacksSettingsPage({
         version: entry.version,
         notes: `Switched from Settings UI (${entry.packId}@${entry.version})`,
       })
-      const scenarioRunId = scenarioQuery.data?.scenarioRunId ?? session.actor.scenarioRunId
       const resetResult = await resetScenario(
-        scenarioRunId,
+        session.actor.scenarioRunId,
         createIdempotencyKey(`pack-switch-${entry.packId}`),
         false,
       )
@@ -616,7 +835,6 @@ export function ModulesAndPacksSettingsPage({
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
         queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
-        queryClient.invalidateQueries({ queryKey: ['current-scenario'] }),
       ])
     },
     onError: (error) => {
@@ -635,10 +853,15 @@ export function ModulesAndPacksSettingsPage({
     onSuccess: async (res) => {
       setPendingRollbackPack(null)
       setPackActionError(null)
+      const liveWorld = session.worldMode === 'live' || assemblyQuery.data?.desiredProfile.worldMode === 'live'
       setPackActionNotice(
-        zh
-          ? `已将工作区 ${res.activation.packId} 回滚至 ${res.activation.version}（将于下一 Epoch 生效）。`
-          : `Rolled back workspace ${res.activation.packId} to ${res.activation.version} (effective on next Epoch).`,
+        liveWorld
+          ? (zh
+              ? `已将工作区 ${res.activation.packId} 的目标绑定回滚至 ${res.activation.version}（真实世界运行在单一常驻 Epoch 下，变更将于受控维护重启后生效）。`
+              : `Rolled back workspace binding for ${res.activation.packId} to ${res.activation.version} (live world runs on a single persistent Epoch; effective after controlled maintenance restart).`)
+          : (zh
+              ? `已将工作区 ${res.activation.packId} 回滚至 ${res.activation.version}（将于下一 Epoch 生效）。`
+              : `Rolled back workspace ${res.activation.packId} to ${res.activation.version} (effective on next Epoch).`),
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
@@ -654,6 +877,13 @@ export function ModulesAndPacksSettingsPage({
   const handleToggleModule = (mod: AssemblyModuleStatus, nextChecked: boolean) => {
     setSaveNotice(null)
     if (isModuleToggleLocked(mod)) {
+      return
+    }
+    if (
+      nextChecked
+      && mod.id === 'collaboration-canvas'
+      && serverDeploymentPolicy?.pluginWriteBusinessDb === false
+    ) {
       return
     }
     if (!nextChecked) {
@@ -694,8 +924,9 @@ export function ModulesAndPacksSettingsPage({
     }
   }
 
-  const activeEpoch = scenarioQuery.data?.epoch ?? session.actor.epoch
+  const activeEpoch = session.actor.epoch
   const currentEpochScope = `epoch:${session.actor.workspaceId}:${activeEpoch}`
+  const isLiveWorld = session.worldMode === 'live' || assemblyQuery.data?.desiredProfile.worldMode === 'live'
 
   const packGroups = useMemo(() => {
     const installed = packsQuery.data?.installed ?? []
@@ -850,6 +1081,7 @@ export function ModulesAndPacksSettingsPage({
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Button
+              agentResponsibility
               disabled={syncCatalogMutation.isPending}
               onClick={() => syncCatalogMutation.mutate()}
               size="sm"
@@ -863,6 +1095,8 @@ export function ModulesAndPacksSettingsPage({
               disabled={assemblyQuery.isFetching || packsQuery.isFetching}
               onClick={() => {
                 void assemblyQuery.refetch()
+                void deploymentPolicyQuery.refetch()
+                void capabilitiesQuery.refetch()
                 void packsQuery.refetch()
                 void assetsQuery.refetch()
               }}
@@ -1126,6 +1360,7 @@ export function ModulesAndPacksSettingsPage({
                 </Button>
               ) : null}
               <Button
+                agentResponsibility
                 data-testid="save-assembly-profile-btn"
                 disabled={!isDirty || selectionViolations.length > 0 || saveProfileMutation.isPending || isRestartBusy}
                 onClick={() => {
@@ -1218,8 +1453,11 @@ export function ModulesAndPacksSettingsPage({
                       {tierModules.map(mod => {
                         const checked = effectiveDraftSet.has(mod.id)
                         const isCore = mod.tier === 'core'
-                        const isRequiredDomain = mod.tier === 'domain'
+                        const isRequiredDomain = isRequiredDomainModule(mod)
                         const isLocked = isModuleToggleLocked(mod)
+                        const isBlockedByWritePolicy = mod.id === 'collaboration-canvas'
+                          && !checked
+                          && serverDeploymentPolicy?.pluginWriteBusinessDb === false
                         const label = MODULE_LABELS[mod.id]
                         const pendingChange = activeBootSet.has(mod.id) !== checked
                         const isHighlighted = focusedModule !== null && (
@@ -1270,6 +1508,16 @@ export function ModulesAndPacksSettingsPage({
                                     <LockIcon aria-hidden="true" className="size-3" />
                                     {zh ? '标准运行域' : 'Required Domain'}
                                   </Badge>
+                                ) : mod.installed === false ? (
+                                  <Badge data-testid={`module-not-installed-badge-${mod.id}`} variant="destructive">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '未安装' : 'Not installed'}
+                                  </Badge>
+                                ) : isBlockedByWritePolicy ? (
+                                  <Badge data-testid={`module-policy-blocked-badge-${mod.id}`} variant="outline">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '已被部署策略关闭' : 'Blocked by policy'}
+                                  </Badge>
                                 ) : !mod.implementedInModuleHost ? (
                                   <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">
                                     <LockIcon aria-hidden="true" className="size-3" />
@@ -1297,6 +1545,13 @@ export function ModulesAndPacksSettingsPage({
                               <p className="text-xs leading-relaxed text-muted-foreground">
                                 {mod.summary}
                               </p>
+                              {isBlockedByWritePolicy ? (
+                                <p className="text-[11px] text-warning" data-testid={`module-policy-blocked-hint-${mod.id}`}>
+                                  {zh
+                                    ? '开启协作画布前须在部署策略中允许「插件把数据写出业务库」（当前已被部署策略关闭）。'
+                                    : 'Enabling collaboration-canvas requires allowing "Plugin write-out of business DB" in Deployment Policy.'}
+                                </p>
+                              ) : null}
 
                               {/* Topological Dependency Chips */}
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
@@ -1351,7 +1606,7 @@ export function ModulesAndPacksSettingsPage({
                                 aria-label={zh ? `启用模块 ${mod.id}` : `Enable module ${mod.id}`}
                                 checked={checked}
                                 data-testid={`module-switch-${mod.id}`}
-                                disabled={isLocked || saveProfileMutation.isPending || isRestartBusy}
+                                disabled={isLocked || isBlockedByWritePolicy || saveProfileMutation.isPending || isRestartBusy}
                                 onCheckedChange={(next) => handleToggleModule(mod, next)}
                               />
                             </div>
@@ -1366,7 +1621,285 @@ export function ModulesAndPacksSettingsPage({
           )}
         </SettingsSection>
 
-        {/* Section 2: Layered Data Packs */}
+        {/* Section 2: Deployment Policy (8 Egress & Credential Controls) */}
+        <SettingsSection
+          action={(
+            <div className="flex flex-wrap items-center gap-2">
+              {isDeploymentPolicyDirty ? (
+                <Button
+                  disabled={updateDeploymentPolicyMutation.isPending}
+                  onClick={() => {
+                    if (serverDeploymentPolicy !== null) {
+                      setDraftDeploymentPolicy({
+                        ...serverDeploymentPolicy,
+                        localFileExportAllowedRoles: [...serverDeploymentPolicy.localFileExportAllowedRoles],
+                      })
+                    }
+                    setPolicySaveNotice(null)
+                    setPolicySaveError(null)
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '还原策略' : 'Discard'}
+                </Button>
+              ) : null}
+              <Button
+                data-agent-confirm={zh ? '确认修改部署策略并写入审计日志' : 'Confirm updating deployment policy with audit log'}
+                data-testid="save-deployment-policy-btn"
+                disabled={!isDeploymentPolicyDirty || effectiveDeploymentPolicy === null || updateDeploymentPolicyMutation.isPending}
+                onClick={() => {
+                  if (effectiveDeploymentPolicy !== null) {
+                    updateDeploymentPolicyMutation.mutate(effectiveDeploymentPolicy)
+                  }
+                }}
+                size="sm"
+                type="button"
+                variant="default"
+              >
+                <SaveIcon aria-hidden="true" className="size-3.5" />
+                <span>
+                  {updateDeploymentPolicyMutation.isPending
+                    ? (zh ? '保存中…' : 'Saving…')
+                    : (zh ? '保存部署策略' : 'Save Policy')}
+                </span>
+              </Button>
+            </div>
+          )}
+          description={
+            zh
+              ? '管理 8 项外发与凭据策略边界（仅管理员人类可修改，操作记录完整审计并立即生效）。live 世界默认全部关闭，sandbox 默认允许（本机 CLI 凭证仅开发模式默认开启）。'
+              : 'Configure the 8 egress and credential deployment policies (human administrator only, audited, effective immediately).'
+          }
+          title={(
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {zh ? '部署策略（8 项外发与凭据控制）' : 'Deployment Policy (8 Egress & Credential Controls)'}
+              </h3>
+              <Badge className="font-mono text-[11px]" variant="outline">
+                {deploymentPolicyQuery.data?.worldMode ?? profile?.desiredProfile.worldMode ?? 'sandbox'}
+              </Badge>
+              {isDeploymentPolicyDirty ? (
+                <Badge variant="warning">{zh ? '未保存变更' : 'Unsaved changes'}</Badge>
+              ) : null}
+            </div>
+          )}
+        >
+          <div className="space-y-3" data-testid="deployment-policy-section">
+            {policySaveError ? (
+              <Alert variant="destructive">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertTitle>{zh ? '保存部署策略失败' : 'Failed to save deployment policy'}</AlertTitle>
+                <AlertDescription>{policySaveError}</AlertDescription>
+              </Alert>
+            ) : null}
+            {policySaveNotice ? (
+              <Alert data-testid="deployment-policy-save-notice">
+                <CheckCircle2Icon aria-hidden="true" className="text-success" />
+                <AlertTitle>{zh ? '部署策略已更新' : 'Deployment policy updated'}</AlertTitle>
+                <AlertDescription>{policySaveNotice}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            {effectiveDeploymentPolicy === null ? (
+              <SettingsCard>
+                <div className="space-y-3 p-4">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                </div>
+              </SettingsCard>
+            ) : (
+              <SettingsCard>
+                {DEPLOYMENT_POLICY_ITEMS_META.map(item => {
+                  const allowed = effectiveDeploymentPolicy[item.field]
+                  return (
+                    <div
+                      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
+                      data-testid={`deployment-policy-row-${item.key}`}
+                      key={item.key}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-medium text-foreground">
+                            {zh ? item.titleZh : item.titleEn}
+                          </span>
+                          <Badge className="font-mono text-[10px]" variant="outline">
+                            {item.key}
+                          </Badge>
+                          <Badge variant={allowed ? 'success' : 'destructive'}>
+                            {allowed
+                              ? (zh ? '允许' : 'Allowed')
+                              : (zh ? '已被部署策略关闭' : 'Closed by policy')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {zh ? item.descriptionZh : item.descriptionEn}
+                        </p>
+                        {item.key === 'local-file-export' ? (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] text-muted-foreground">
+                              {zh ? '按角色例外允许导出：' : 'Per-role allowlist override:'}
+                            </span>
+                            {EXPORT_OVERRIDE_ROLES.map(role => {
+                              const selected = effectiveDeploymentPolicy.localFileExportAllowedRoles.includes(role.code)
+                              return (
+                                <Button
+                                  aria-pressed={selected}
+                                  className="h-5 px-2 text-[11px]"
+                                  data-testid={`deployment-policy-export-role-${role.code}`}
+                                  disabled={updateDeploymentPolicyMutation.isPending}
+                                  key={role.code}
+                                  onClick={() => {
+                                    setPolicySaveNotice(null)
+                                    setDraftDeploymentPolicy(current => {
+                                      const base = current ?? effectiveDeploymentPolicy
+                                      const nextRoles = selected
+                                        ? base.localFileExportAllowedRoles.filter(r => r !== role.code)
+                                        : [...base.localFileExportAllowedRoles, role.code]
+                                      return { ...base, localFileExportAllowedRoles: nextRoles }
+                                    })
+                                  }}
+                                  size="xs"
+                                  type="button"
+                                  variant={selected ? 'secondary' : 'outline'}
+                                >
+                                  {zh ? role.labelZh : role.labelEn}
+                                </Button>
+                              )
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center sm:pt-0.5">
+                        <Switch
+                          aria-label={zh ? `部署策略 ${item.titleZh}` : `Deployment policy ${item.titleEn}`}
+                          checked={allowed}
+                          data-testid={`deployment-policy-switch-${item.key}`}
+                          disabled={updateDeploymentPolicyMutation.isPending}
+                          onCheckedChange={(checked) => {
+                            setPolicySaveNotice(null)
+                            setDraftDeploymentPolicy(current => ({
+                              ...(current ?? effectiveDeploymentPolicy),
+                              [item.field]: checked,
+                            }))
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </SettingsCard>
+            )}
+          </div>
+        </SettingsSection>
+
+        {/* Section 3: Runtime Capability Matrix (Ports, Plugins, Policy, Launch Signature) */}
+        <SettingsSection
+          description={
+            zh
+              ? '只读展示当前运行时对外暴露的能力矩阵（11 项业务端口、可选插件状态、8 项部署策略生效态与启动签名状态），不暴露任何密钥或底层配置细节。'
+              : 'Read-only runtime capability matrix (11 ports, optional plugins from catalog, 8 deployment policy states, launch signature status) with zero config details or secrets.'
+          }
+          title={(
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {zh ? '运行时能力矩阵（Capability Matrix）' : 'Runtime Capability Matrix'}
+              </h3>
+              <Badge className="font-mono text-[11px]" data-testid="capability-launch-signature-badge" variant="secondary">
+                {zh
+                  ? `启动签名：${capabilitiesQuery.data?.launchSignature ?? profile?.launchSignature ?? 'disabled'}`
+                  : `Launch signature: ${capabilitiesQuery.data?.launchSignature ?? profile?.launchSignature ?? 'disabled'}`}
+              </Badge>
+            </div>
+          )}
+        >
+          <div className="space-y-4" data-testid="capability-matrix-section">
+            <SettingsCard>
+              {capabilitiesQuery.data && (
+                <div className="flex flex-wrap gap-2 px-4 py-3">
+                  <Badge variant="secondary">
+                    {zh ? '参考目录：' : 'Reference catalogs: '}
+                    {REFERENCE_DATA_LEVEL_LABELS[capabilitiesQuery.data.referenceDataLevel][zh ? 'zh' : 'en']}
+                  </Badge>
+                  <Badge variant="secondary">
+                    {zh ? '指南核验：' : 'Guideline verification: '}
+                    {GUIDELINE_VERIFICATION_LEVEL_LABELS[capabilitiesQuery.data.guidelineVerificationLevel][zh ? 'zh' : 'en']}
+                  </Badge>
+                </div>
+              )}
+              <div className="space-y-2 px-4 py-3">
+                <div className="text-xs font-semibold text-foreground">
+                  {zh ? '可选插件装配态（动态来自模块目录 tier: optional）' : 'Optional Plugins (Dynamic from Catalog)'}
+                </div>
+                <div className="flex flex-wrap gap-2" data-testid="capability-matrix-plugins">
+                  {(capabilitiesQuery.data?.plugins ?? profile?.plugins ?? []).map(plugin => (
+                    <Badge
+                      className="font-mono text-[11px]"
+                      data-testid={`capability-plugin-${plugin.moduleId}`}
+                      key={plugin.moduleId}
+                      variant={plugin.enabled ? 'success' : 'outline'}
+                    >
+                      {plugin.moduleId} · {plugin.enabled ? (zh ? '已启用' : 'enabled') : (zh ? '未启用' : 'disabled')}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-2 px-4 py-3">
+                <div className="text-xs font-semibold text-foreground">
+                  {zh ? '业务能力端口与同步状态' : 'Capability Ports & Sync Status'}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="capability-matrix-ports">
+                  {(capabilitiesQuery.data?.items ?? profile?.capabilityMatrix ?? []).map(item => (
+                    <div
+                      className="flex items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5 text-xs"
+                      data-testid={`capability-port-${item.portKey}`}
+                      key={item.portKey}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[11px] font-medium text-foreground">{item.portKey}</div>
+                        <div className="truncate text-[11px] text-muted-foreground">{item.sourceLabelZh}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Badge className="text-[10px]" variant={item.readOnly ? 'outline' : 'secondary'}>
+                          {item.readOnly ? (zh ? '只读' : 'RO') : item.provider}
+                        </Badge>
+                        {item.syncStatus !== undefined ? (
+                          <Badge className="text-[10px]" variant={item.syncStatus === 'ok' ? 'success' : 'destructive'}>
+                            {item.syncStatus === 'ok' ? (zh ? '同步正常' : 'ok') : (zh ? '同步中断' : 'interrupted')}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </SettingsCard>
+          </div>
+        </SettingsSection>
+
+        {/* Section 3.5: Non-Patient Pending Action Proposals (Integration & Operations) */}
+        <SettingsSection
+          description={
+            zh
+              ? '不属于单个患者的第 ② 档运维与集成操作提议（如入站补拉、死信重试、目录与资料准备）统一在此审阅与批准。'
+              : 'Review and approve pending non-patient Tier-2 operational and integration proposals.'
+          }
+          title={(
+            <h3 className="text-sm font-semibold text-foreground">
+              {zh ? '管理与集成待批准提议' : 'Admin & Integration Pending Approvals'}
+            </h3>
+          )}
+        >
+          <AgentActionPendingApprovalsPanel
+            locale={locale}
+            scope="non-patient"
+            session={session}
+          />
+        </SettingsSection>
+
+        {/* Section 4: Layered Data Packs */}
         <SettingsSection
           description={
             zh
@@ -1389,17 +1922,29 @@ export function ModulesAndPacksSettingsPage({
         >
           <Alert data-testid="epoch-immutability-callout">
             <ShieldCheckIcon aria-hidden="true" className="text-info" />
-            <AlertTitle>{zh ? 'Epoch 版本冻结与状态说明' : 'Epoch Version Freeze & Status Guide'}</AlertTitle>
+            <AlertTitle>
+              {isLiveWorld
+                ? (zh ? '真实世界单一常驻 Epoch 与数据包说明' : 'Live World Single Persistent Epoch & Pack Guide')
+                : (zh ? 'Epoch 版本冻结与状态说明' : 'Epoch Version Freeze & Status Guide')}
+            </AlertTitle>
             <AlertDescription className="space-y-1.5">
               <p>
-                {zh
-                  ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
-                  : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`}
+                {isLiveWorld
+                  ? (zh
+                      ? `当前处于真实世界（live）单一常驻 Epoch（${activeEpoch}），不支持热切、开启新 Epoch 或重置清空。数据包版本变更与回滚仅更新 ${workspaceScope} 工作区目标绑定，供受控维护窗口重启后生效，不会篡改已有真实业务记录。`
+                      : `Live world runs on a single persistent Epoch (${activeEpoch}) and does not support hot Epoch switching or reset. Pack updates and rollbacks only record target bindings at ${workspaceScope} for controlled maintenance restart without mutating historical clinical records.`)
+                  : (zh
+                      ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
+                      : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`)}
               </p>
               <p className="text-[11px] text-muted-foreground">
-                {zh
-                  ? '状态速览：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验与热切，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
-                  : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification and hot switching, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.'}
+                {isLiveWorld
+                  ? (zh
+                      ? '状态速览：“工作区活跃”表示当前工作区登记的目标数据包版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
+                      : 'Legend: "Workspace" marks the target pack version recorded for this workspace; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.')
+                  : (zh
+                      ? '状态速览：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验与热切，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
+                      : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification and hot switching, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.')}
               </p>
             </AlertDescription>
           </Alert>
@@ -1613,6 +2158,7 @@ export function ModulesAndPacksSettingsPage({
                                 zh={zh}
                               >
                                 <Button
+                                  agentResponsibility
                                   aria-label={zh ? `校验 ${entry.packId}@${entry.version}` : `Verify ${entry.packId}@${entry.version}`}
                                   disabled={!entry.canVerify || isVerifyingThis}
                                   onClick={() => verifyPackMutation.mutate(entry)}
@@ -1655,34 +2201,36 @@ export function ModulesAndPacksSettingsPage({
                                 </GuideHoverCard>
                               ) : null}
 
-                              <GuideHoverCard
-                                align="end"
-                                focusableChild
-                                guide={entry.canSwitch
-                                  ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
-                                  : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
-                                side="top"
-                                testId={`pack-apply-help-${entry.packId}-${entry.version}`}
-                                triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
-                                zh={zh}
-                              >
-                                <Button
-                                  aria-label={zh
-                                    ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
-                                    : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
-                                  data-agent-confirm={zh
-                                    ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
-                                    : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
-                                  disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
-                                  onClick={() => setPendingApplyPack(entry)}
-                                  size="xs"
-                                  type="button"
-                                  variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                              {!isLiveWorld ? (
+                                <GuideHoverCard
+                                  align="end"
+                                  focusableChild
+                                  guide={entry.canSwitch
+                                    ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
+                                    : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
+                                  side="top"
+                                  testId={`pack-apply-help-${entry.packId}-${entry.version}`}
+                                  triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
+                                  zh={zh}
                                 >
-                                  <PlayIcon aria-hidden="true" className="size-3" />
-                                  <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
-                                </Button>
-                              </GuideHoverCard>
+                                  <Button
+                                    aria-label={zh
+                                      ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
+                                      : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
+                                    data-agent-confirm={zh
+                                      ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
+                                      : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
+                                    disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
+                                    onClick={() => setPendingApplyPack(entry)}
+                                    size="xs"
+                                    type="button"
+                                    variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                                  >
+                                    <PlayIcon aria-hidden="true" className="size-3" />
+                                    <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
+                                  </Button>
+                                </GuideHoverCard>
+                              ) : null}
                             </div>
                           </div>
                         )
@@ -1696,45 +2244,47 @@ export function ModulesAndPacksSettingsPage({
         </SettingsSection>
       </div>
 
-      {/* Confirm Apply & Start New Epoch Dialog */}
-      <AlertDialog
-        onOpenChange={(open) => {
-          if (!open) setPendingApplyPack(null)
-        }}
-        open={pendingApplyPack !== null}
-        pending={applyAndNewEpochMutation.isPending}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingApplyPack
-                ? (zh
-                    ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
-                    : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
-                : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
-            <AlertDialogAction
-              data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
-              disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
-              onClick={() => {
-                if (pendingApplyPack !== null) {
-                  applyAndNewEpochMutation.mutate(pendingApplyPack)
-                }
-              }}
-            >
-              {applyAndNewEpochMutation.isPending
-                ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
-                : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Confirm Apply & Start New Epoch Dialog (sandbox only) */}
+      {!isLiveWorld ? (
+        <AlertDialog
+          onOpenChange={(open) => {
+            if (!open) setPendingApplyPack(null)
+          }}
+          open={pendingApplyPack !== null}
+          pending={applyAndNewEpochMutation.isPending}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {pendingApplyPack
+                  ? (zh
+                      ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
+                      : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
+                  : ''}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
+              <AlertDialogAction
+                data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
+                disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
+                onClick={() => {
+                  if (pendingApplyPack !== null) {
+                    applyAndNewEpochMutation.mutate(pendingApplyPack)
+                  }
+                }}
+              >
+                {applyAndNewEpochMutation.isPending
+                  ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
+                  : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
 
       {/* Confirm Rollback Dialog */}
       <AlertDialog
@@ -1751,9 +2301,13 @@ export function ModulesAndPacksSettingsPage({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingRollbackPack
-                ? (zh
-                    ? `将把工作区 ${pendingRollbackPack.packId} 从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}，并于下一次新 Epoch 生效。`
-                    : `Rolls back workspace ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'} for the next Epoch.`)
+                ? (isLiveWorld
+                    ? (zh
+                        ? `将把工作区 ${pendingRollbackPack.packId} 的目标绑定从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}。真实世界运行在单一常驻 Epoch（${activeEpoch}）下，不会切换或重置当前 Epoch；变更将于受控维护重启后生效。`
+                        : `Rolls back workspace target binding for ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'}. Live world runs on a single persistent Epoch (${activeEpoch}) and does not switch or reset Epochs; changes take effect after controlled maintenance restart.`)
+                    : (zh
+                        ? `将把工作区 ${pendingRollbackPack.packId} 从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}，并于下一次新 Epoch 生效。`
+                        : `Rolls back workspace ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'} for the next Epoch.`))
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -1,16 +1,18 @@
 import {
   type CapabilityStatement,
+  type FhirResourceOwnerKind,
+  type FhirSearchCapability,
+  type FhirSliceExposureInput,
   fhirCapabilityRegistry,
+  getExposedFhirResourceCapabilities,
   getFhirResourceCapability,
   getFhirResourceOwnership,
   getFhirResourceSearchParameters,
   isSupportedFhirResourceType,
   isSupportedFhirSearchParameter,
-  type FhirResourceOwnerKind,
-  type FhirSearchCapability,
 } from '@clinmesh/contracts/fhir'
 
-export type { FhirResourceOwnerKind }
+export type { FhirResourceOwnerKind, FhirSliceExposureInput }
 export type SearchCapability = FhirSearchCapability
 export {
   getFhirResourceCapability as getResourceCapability,
@@ -30,7 +32,13 @@ function ownershipDocumentation(ownerKind: FhirResourceOwnerKind): string {
   return 'FHIR-native resource; workflow state transitions use the owning business command.'
 }
 
-export function createCapabilityStatement(options: { includeResources?: boolean } = {}): CapabilityStatement {
+export function createCapabilityStatement(options: {
+  includeResources?: boolean
+  exposure?: FhirSliceExposureInput | undefined
+} = {}): CapabilityStatement {
+  const exposedResources = options.includeResources === true
+    ? getExposedFhirResourceCapabilities(options.exposure)
+    : undefined
   return {
     resourceType: 'CapabilityStatement',
     url: 'https://caizongyuan.github.io/clinmesh/fhir/CapabilityStatement/clinmesh-server',
@@ -53,9 +61,9 @@ export function createCapabilityStatement(options: { includeResources?: boolean 
     format: ['application/fhir+json'],
     rest: [{
       mode: 'server',
-      ...(options.includeResources === true
+      ...(exposedResources !== undefined && exposedResources.length > 0
         ? {
-            resource: fhirCapabilityRegistry.resources.map(resourceCapability => ({
+            resource: exposedResources.map(resourceCapability => ({
               type: resourceCapability.type,
               documentation: ownershipDocumentation(resourceCapability.ownerKind),
               interaction: resourceCapability.interactions.map(code => ({ code })),

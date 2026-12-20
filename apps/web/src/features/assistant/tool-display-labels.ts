@@ -9,23 +9,30 @@ interface BilingualLabel {
 }
 
 const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
+  ask_patient: { zh: '向患者提问', en: 'Ask the patient' },
+  clinical_changeset_propose: { zh: '在中栏起草临床建议', en: 'Draft clinical suggestions' },
+  clinical_changeset_read: { zh: '核对待签批内容', en: 'Review pending changes' },
+  agent_action_propose: { zh: '提出操作建议', en: 'Propose an action' },
+  agent_action_list: { zh: '查看操作建议进度', en: 'Review action proposals' },
   // Legacy Step 3 eager read tools
   read_visible_case_summary: { zh: '读取可见病例摘要', en: 'Read visible case summary' },
   read_lab_results: { zh: '读取可见检验报告', en: 'Read visible lab results' },
   read_imaging_reports: { zh: '读取影像与检查报告', en: 'Read imaging & exam reports' },
   read_medication_orders: { zh: '读取处方与过敏史', en: 'Read medications & allergies' },
   read_vital_trends: { zh: '读取生命体征与问诊', en: 'Read vitals & consultation' },
-  propose_clinician_preference: { zh: '提议医生偏好记忆', en: 'Propose clinician preference' },
+  propose_clinician_preference: { zh: '建议工作偏好', en: 'Propose clinician preference' },
 
-  // Discovery, sandbox & playbooks
+  // Discovery, playbooks & optional read-only code execution
   tool_search: { zh: '按需检索临床能力目录', en: 'Search clinical tool catalog' },
-  codemode: { zh: '沙箱并行核查与计算', en: 'Sandboxed parallel query' },
+  codemode: { zh: '只读代码执行', en: 'Read-only code execution' },
   read_clinical_playbook: { zh: '查阅临床操作指引', en: 'Read clinical playbook' },
   list_agent_capabilities: { zh: '核查当前岗位能力清单', en: 'List role capabilities' },
-  dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' },
+  ...(import.meta.env.DEV
+    ? { dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' } }
+    : {}),
 
   // Deterministic outpatient clinical macros & batch confirmation
-  macro_clinical_briefing: { zh: '执行接诊全景核查宏', en: 'Run clinical briefing macro' },
+  macro_clinical_briefing: { zh: '核对接诊资料', en: 'Run clinical briefing macro' },
   macro_consultation_ask: { zh: '向虚拟患者发起问诊', en: 'Ask virtual patient' },
   macro_search_clinical_catalog: { zh: '检索医院诊断/药品/检查目录', en: 'Search clinical catalogs' },
   macro_outpatient_write_preflight: { zh: '核验门诊开立前置条件', en: 'Run outpatient write preflight' },
@@ -54,8 +61,13 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     en: 'Render inline interactive widget',
     phase: 'visualizing',
   },
+  show_openui_widget: {
+    zh: '生成智能视图',
+    en: 'Render Intelligence UI view',
+    phase: 'visualizing',
+  },
   create_artifact: {
-    zh: '创建持久化分析产物',
+    zh: '整理分析资料',
     en: 'Create persisted artifact',
     phase: 'visualizing',
   },
@@ -65,7 +77,7 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
     phase: 'visualizing',
   },
   update_artifact: {
-    zh: '迭代更新分析产物版本',
+    zh: '更新分析资料',
     en: 'Update artifact to new version',
     phase: 'visualizing',
   },
@@ -113,6 +125,7 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
 const PRESENTATION_TOOL_NAMES = new Set([
   'load_ui_guidelines',
   'show_widget',
+  'show_openui_widget',
   'create_artifact',
   'read_artifact',
   'update_artifact',
@@ -188,17 +201,23 @@ export function summarizeToolArguments(
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
     const obj = parsed as Record<string, unknown>
 
-    if (toolName === 'show_widget' || toolName === 'create_artifact' || toolName === 'update_artifact') {
+    if (toolName === 'show_widget' || toolName === 'show_openui_widget' || toolName === 'create_artifact' || toolName === 'update_artifact') {
       const title = typeof obj.title === 'string' && obj.title.trim().length > 0 ? obj.title.trim() : null
-      const kind = typeof obj.kind === 'string' ? obj.kind : null
+      const kind = toolName === 'show_openui_widget'
+        ? (zh ? '智能视图' : 'Intelligence UI')
+        : typeof obj.kind === 'string'
+          ? obj.kind
+          : null
       const bodyStr = typeof obj.html === 'string'
         ? obj.html
-        : typeof obj.content === 'string'
-          ? obj.content
-          : null
+        : typeof obj.program === 'string'
+          ? obj.program
+          : typeof obj.content === 'string'
+            ? obj.content
+            : null
       const parts: string[] = []
       if (title) parts.push(title)
-      if (kind) parts.push(kind.toUpperCase())
+      if (kind) parts.push(toolName === 'show_openui_widget' ? kind : kind.toUpperCase())
       if (bodyStr !== null) {
         parts.push(formatByteSize(new TextEncoder().encode(bodyStr).byteLength))
       }

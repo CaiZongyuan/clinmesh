@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 // 新岗位界面结构断言：护士一览板、医生右栏提醒与医保办核定台。
 test('护士一览板、医生右栏提醒与医保办核定台呈现真实岗位界面', async ({ page, browserApp }) => {
@@ -11,15 +12,16 @@ test('护士一览板、医生右栏提醒与医保办核定台呈现真实岗�
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
   const name = `合成纸张岗位${randomUUID().slice(0, 6)}`
+  const roleHeader = await currentRoleHeader(page, origin)
   const created = await page.request.post(`${origin}/api/his/v1/patients`, {
-    headers: { origin, 'idempotency-key': randomUUID() },
+    headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader },
     data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })
   expect(created.status()).toBe(200)
   const patient = (await created.json()).data.patient
   const session = await (await page.request.get(`${origin}/api/auth/context`)).json()
   const registered = await page.request.post(`${origin}/api/his/v1/inpatient/admissions`, {
-    headers: { origin, 'idempotency-key': randomUUID() },
+    headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader },
     data: { input: { expectedEpoch: session.actor.epoch, patientId: patient.id, patientVersion: patient.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000 } },
   })
   expect(registered.status(), await registered.text()).toBe(200)

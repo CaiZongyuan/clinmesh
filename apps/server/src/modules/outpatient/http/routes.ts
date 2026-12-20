@@ -3,15 +3,12 @@ import {
   doctorCaseHistoryInputSchema,
 } from '@clinmesh/contracts/agent'
 import {
-  confirmDoctorPreparationRequestSchema,
-  doctorRecommendationKindSchema,
-} from '@clinmesh/contracts/doctor-recommendations'
-import {
   cancelClinicalDocumentSignRequestSchema,
   completeEncounterRequestSchema,
   completeHospitalServiceRequestSchema,
   confirmClinicalVisitKindRequestSchema,
   confirmDiagnosisRequestSchema,
+  directIntakeRequestSchema,
   doctorQueueViewSchema,
   orderHospitalServiceRequestSchema,
   previewClinicalDocumentSignRequestSchema,
@@ -51,6 +48,7 @@ interface CodedHttpError extends Error {
   readonly clinicalQuality?: unknown
   readonly code: string
   readonly conflict?: unknown
+  readonly details?: unknown
   readonly reason?: string
   readonly status: HttpErrorStatus
 }
@@ -70,7 +68,7 @@ function isCodedHttpError(error: unknown): error is CodedHttpError {
   )
 }
 
-function outpatientErrorResponse(
+export function outpatientErrorResponse(
   context: Context,
   error: unknown,
   invalidInputMessage?: string,
@@ -113,6 +111,7 @@ function outpatientErrorResponse(
         error.conflict,
         error.reason,
         error.clinicalQuality,
+        error.details,
       ),
       error.status,
     )
@@ -288,6 +287,21 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     }
   })
 
+  router.post('/api/his/v1/outpatient/cases/actions/direct-intake', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = directIntakeRequestSchema.parse(await context.req.json())
+      return context.json(outpatient.directIntake({
+        context: await actor(context),
+        expectedVersions: body.expectedVersions,
+        idempotencyKey: requestIdempotencyKey(context),
+        intake: body.input,
+      }))
+    } catch (error) {
+      return outpatientErrorResponse(context, error)
+    }
+  })
+
   // ── Triage ─────────────────────────────────────────────────────────────────
 
   router.get('/api/his/v1/triage/queue', async (context) => {
@@ -427,32 +441,10 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     }
   })
 
-  router.get('/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey', async (context) => {
+  router.get('/api/his/v1/doctor/cases/:caseId/previsit', async context => {
     try {
-      return context.json(outpatient.doctorRecommendationsConfirmationReceipt(
-        await actor(context),
-        context.req.param('caseId'),
-        doctorRecommendationKindSchema.parse(context.req.param('kind')),
-        z.string().min(8).max(128).parse(context.req.param('idempotencyKey')),
-      ))
-    } catch (error) {
-      return outpatientErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      return context.json(await outpatient.confirmDoctorRecommendations(
-        await actor(context),
-        context.req.param('caseId'),
-        doctorRecommendationKindSchema.parse(context.req.param('kind')),
-        confirmDoctorPreparationRequestSchema.parse(await context.req.json()),
-        requestIdempotencyKey(context),
-      ))
-    } catch (error) {
-      return outpatientErrorResponse(context, error)
-    }
+      return context.json(outpatient.previsitSummary(await actor(context), context.req.param('caseId')))
+    } catch (error) { return outpatientErrorResponse(context, error) }
   })
 
   router.get('/api/his/v1/doctor/cases/:caseId', async (context) => {
@@ -483,7 +475,7 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = completeEncounterRequestSchema.parse(await context.req.json())
-      return context.json(outpatient.completeEncounter({
+      return context.json(await outpatient.completeEncounter({
         clinicalOverride: body.input.clinicalOverride,
         context: await actor(context),
         encounterId: context.req.param('encounterId'),

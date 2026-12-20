@@ -9,22 +9,29 @@ import { useVoiceSettings } from './voice-settings-storage.ts'
 export interface UseAssistantDictationOptions {
   zh: boolean
   disabled: boolean
+  resetKey: string
   onAppendTranscript: (text: string) => void
 }
 
 export function useAssistantDictation({
   zh,
   disabled,
+  resetKey,
   onAppendTranscript,
 }: UseAssistantDictationOptions) {
-  const { config } = useVoiceConfig()
+  const { config, moduleDisabled, policyDisabled } = useVoiceConfig()
   const settings = useVoiceSettings()
 
   const capture = useVoiceCapture({
     sttProvider: config.sttProvider,
+    resetKey,
+    destination: 'assistant-whisper',
+    privateInput: true,
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
-    disabled,
+    disabled: disabled || moduleDisabled,
+    policyDisabled,
+    browserFallbackAllowed: config.browserFallbackAllowed,
     onFinal: onAppendTranscript,
   })
 
@@ -42,8 +49,11 @@ export function useAssistantDictation({
 
   return {
     ...capture,
+    moduleDisabled,
+    policyDisabled,
     sttProvider: config.sttProvider,
     toggleDictation: () => {
+      if (moduleDisabled || policyDisabled) return
       if (capture.isListening) capture.stop()
       else void capture.startContinuous()
     },
@@ -54,7 +64,7 @@ export function AssistantDictationBanner({
   isListening,
   interimText,
   error,
-  needsBailianConfig = false,
+  needsVoiceConfig = false,
   level,
   onStop,
   onDismissError,
@@ -63,7 +73,7 @@ export function AssistantDictationBanner({
   isListening: boolean
   interimText: string
   error: string | null
-  needsBailianConfig?: boolean
+  needsVoiceConfig?: boolean
   level: number
   onStop: () => void
   onDismissError: () => void
@@ -90,11 +100,11 @@ export function AssistantDictationBanner({
             <XIcon aria-hidden="true" />
           </Button>
         </div>
-        {needsBailianConfig ? (
+        {needsVoiceConfig ? (
           <div>
             <VoiceSettingsLinkButton
               iconClassName="size-3"
-              label={zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
+              label={zh ? '前往配置语音' : 'Configure Voice'}
               testId="assistant-voice-open-settings-link"
             />
           </div>
@@ -121,7 +131,7 @@ export function AssistantDictationBanner({
         <span className="truncate text-foreground">
           {interimText.length > 0
             ? interimText
-            : (zh ? '语音听写中，请直接口述指令…（按 Esc 结束）' : 'Dictating… speak your request (Esc to stop)')}
+            : (zh ? '助手私语中（不入病历或患者端）…按 Esc 结束' : 'Private assistant whisper (not added to record)… Esc to stop')}
         </span>
       </div>
       <Button

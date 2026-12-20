@@ -21,13 +21,11 @@ import {
   SaveIcon,
   WrenchIcon,
 } from 'lucide-react'
+import { AgentContextTools } from './agent-context-tools.tsx'
 import { useEffect, useState } from 'react'
 import {
   agentQueryKeys,
-  listAgentDevReflections,
-  resetAgentDevReflectionSettings,
-  resolveAgentDevReflection,
-  updateAgentDevReflectionSettings,
+  loadDevReflectionsApi,
   writeSessionDetailCache,
 } from '../assistant/index.ts'
 import {
@@ -39,6 +37,16 @@ import {
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 type ReflectionStatusFilter = 'all' | 'pending' | 'saved' | 'dismissed'
+
+const devReflectionsRootKey = ['dev-reflections'] as const
+const devReflectionsListKey = (statusFilter: ReflectionStatusFilter) => ['dev-reflections', statusFilter] as const
+
+async function requireDevReflectionsApi() {
+  if (!import.meta.env.DEV || loadDevReflectionsApi === null) {
+    throw new Error('Dev reflections are only available in development mode')
+  }
+  return loadDevReflectionsApi()
+}
 
 const CATEGORY_LABELS: Record<AgentDevReflectionCategory, { zh: string; en: string }> = {
   'missing-field': { zh: '字段缺失', en: 'Missing field' },
@@ -155,8 +163,11 @@ export function DevReflectionsSettingsPage({
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const reflectionsQuery = useQuery({
-    queryKey: agentQueryKeys.devReflections(statusFilter),
-    queryFn: ({ signal }) => listAgentDevReflections(statusFilter, signal),
+    queryKey: devReflectionsListKey(statusFilter),
+    queryFn: async ({ signal }) => {
+      const api = await requireDevReflectionsApi()
+      return api.listAgentDevReflections(statusFilter, signal)
+    },
   })
 
   useEffect(() => {
@@ -166,32 +177,41 @@ export function DevReflectionsSettingsPage({
   }, [reflectionsQuery.data?.settings])
 
   const saveSettingsMutation = useMutation({
-    mutationFn: (next: AgentDevReflectionSettings) => updateAgentDevReflectionSettings(next),
+    mutationFn: async (next: AgentDevReflectionSettings) => {
+      const api = await requireDevReflectionsApi()
+      return api.updateAgentDevReflectionSettings(next)
+    },
     onSuccess: (res) => {
       setDraft(toSettingsDraft(res.settings))
       setSaveNotice(zh ? '反思策略参数已保存并实时生效。' : 'Reflection thresholds saved and applied.')
-      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
+      void queryClient.invalidateQueries({ queryKey: devReflectionsRootKey })
     },
   })
 
   const resetSettingsMutation = useMutation({
-    mutationFn: () => resetAgentDevReflectionSettings(),
+    mutationFn: async () => {
+      const api = await requireDevReflectionsApi()
+      return api.resetAgentDevReflectionSettings()
+    },
     onSuccess: (res) => {
       setDraft(toSettingsDraft(res.settings))
       setSaveNotice(zh ? '已恢复默认保守反思策略。' : 'Restored default calm reflection thresholds.')
-      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
+      void queryClient.invalidateQueries({ queryKey: devReflectionsRootKey })
     },
   })
 
   const resolveItemMutation = useMutation({
-    mutationFn: ({ sessionId, reflectionId, action }: {
+    mutationFn: async ({ sessionId, reflectionId, action }: {
       sessionId: string
       reflectionId: string
       action: 'save' | 'dismiss'
-    }) => resolveAgentDevReflection(sessionId, reflectionId, { action }),
+    }) => {
+      const api = await requireDevReflectionsApi()
+      return api.resolveAgentDevReflection(sessionId, reflectionId, { action })
+    },
     onSuccess: (res, variables) => {
       writeSessionDetailCache(queryClient, res.detail)
-      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.devReflectionsRoot() })
+      void queryClient.invalidateQueries({ queryKey: devReflectionsRootKey })
       void queryClient.invalidateQueries({
         queryKey: agentQueryKeys.sessionDetail(variables.sessionId),
         exact: true,
@@ -236,6 +256,7 @@ export function DevReflectionsSettingsPage({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" data-testid="dev-reflections-settings-page">
+      <AgentContextTools zh={zh} />
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 pb-8">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -288,6 +309,7 @@ export function DevReflectionsSettingsPage({
             draft ? (
               <div className="flex items-center gap-2">
                 <Button
+                  agentResponsibility
                   data-testid="dev-reflection-reset-btn"
                   disabled={resetSettingsMutation.isPending || saveSettingsMutation.isPending}
                   onClick={() => {
@@ -302,6 +324,7 @@ export function DevReflectionsSettingsPage({
                   <span>{zh ? '恢复默认' : 'Reset defaults'}</span>
                 </Button>
                 <Button
+                  agentResponsibility
                   data-testid="dev-reflection-save-settings-btn"
                   disabled={!isDirty || normalizedDraft === null || saveSettingsMutation.isPending}
                   onClick={() => {
@@ -621,6 +644,7 @@ export function DevReflectionsSettingsPage({
                         </Button>
                         {item.status !== 'dismissed' ? (
                           <Button
+                            agentResponsibility
                             disabled={resolveItemMutation.isPending}
                             onClick={() => resolveItemMutation.mutate({
                               sessionId: item.sessionId,
@@ -636,6 +660,7 @@ export function DevReflectionsSettingsPage({
                         ) : null}
                         {item.status !== 'saved' ? (
                           <Button
+                            agentResponsibility
                             disabled={resolveItemMutation.isPending}
                             onClick={() => resolveItemMutation.mutate({
                               sessionId: item.sessionId,

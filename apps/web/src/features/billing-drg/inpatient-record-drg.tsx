@@ -7,6 +7,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { ApiClientError, apiGet } from '../../shell/api-client.ts'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
 import { DrgError } from './inpatient-drg.tsx'
 import { DrgSummaryFacts, drgGroupingStatusLabel } from './inpatient-drg-summary.tsx'
 import { formatFen } from '../../shell/workspace-format.ts'
@@ -15,11 +16,13 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 /** 病案岗位已有许可的正式分组读取；归档后继续展示冻结结果。 */
 export function InpatientRecordDrgSummary({ admission, session, locale }: { admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale }) {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  const grouping = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-pregroup'], retry: false,
+  const drgEnabled = useModuleEnabled('drg-cn', session)
+  const grouping = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-pregroup'], enabled: drgEnabled, retry: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/pregroup`, inpatientDrgPregroupResultSchema, signal) })
   // 与同页病案正文共用原查询；归档费用始终来自归档快照，不回退到当前住院金额。
-  const record = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'record'], retry: false,
+  const record = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'record'], enabled: drgEnabled, retry: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/record`, inpatientRecordSchema, signal) })
+  if (!drgEnabled || isModuleDisabledError(grouping.error)) return null
   const data = grouping.error === null ? grouping.data : undefined
   const snapshot = record.error === null ? data?.frozen ? record.data?.archive?.snapshot : record.data?.snapshot : undefined
   const unknown = <span aria-label={t('当前资料未提供', 'Not provided in the current data')}>—</span>

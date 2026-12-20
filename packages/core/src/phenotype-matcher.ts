@@ -192,11 +192,11 @@ function partitionLedgerFacts(
       supersededCount += 1
       continue
     }
-    if (fact.recordStatus === 'entered-in-error' || fact.presence === 'not-asked') {
+    if (fact.recordStatus === 'entered-in-error' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) {
       notAskedOrErrorCount += 1
       continue
     }
-    if (fact.ineligibleReasons.includes('clinician-rejected')) {
+    if (fact.ineligibleReasons.includes('clinician-rejected') || fact.qualityFlags.includes('reported-unverified')) {
       notAskedOrErrorCount += 1
       continue
     }

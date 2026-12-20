@@ -18,6 +18,7 @@ import { getTriageQueue, newIdempotencyKey, recordTriage } from '../../shell/api
 import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { patientAge } from './patient-summary.tsx'
 import { RegistrationNumber } from '../../shell/registration-number.tsx'
+import { PersonalItems } from './personal-items.tsx'
 import { QueuePatientRow } from '../../shell/queue-patient-row.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
@@ -69,8 +70,8 @@ interface CompletedTriageSnapshot {
   completedAt?: string | undefined
 }
 const defaultDraft: TriageDraft = {
-  chiefComplaint: '', temperatureC: '37.0', pulseBpm: '92', respirationBpm: '18',
-  systolicMmHg: '118', diastolicMmHg: '78', oxygenSaturationPct: '98', weightKg: '', heightCm: '', acuityCode: '', assisted: [],
+  chiefComplaint: '', temperatureC: '', pulseBpm: '', respirationBpm: '',
+  systolicMmHg: '', diastolicMmHg: '', oxygenSaturationPct: '', weightKg: '', heightCm: '', acuityCode: '', assisted: [],
 }
 
 export function TriageWorkspace({ locale, session }: TriageWorkspaceProps): React.JSX.Element {
@@ -257,6 +258,7 @@ export function TriageWorkspace({ locale, session }: TriageWorkspaceProps): Reac
     <WorkspaceCardLayout id="triage" locale={locale} flow={outpatientFlow(locale, flowState)}
       patient={patientCard ?? undefined} action={actionBar} queue={
       <section aria-labelledby="triage-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <PersonalItems session={session} locale={locale} queueTab={status} selectedCaseId={selectedCaseId} onOpen={() => undefined} />
         <WorkspaceQueueCard className="flex-1">
         <div className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-2">
@@ -414,10 +416,7 @@ export function TriageWorkspace({ locale, session }: TriageWorkspaceProps): Reac
                 <FieldLabel htmlFor="triage-chief-complaint">{messages.chiefComplaint}</FieldLabel>
                 <Textarea id="triage-chief-complaint" onChange={event => setField('chiefComplaint', event.currentTarget.value)} required value={chiefComplaint} />
               </Field></AgentDraftField>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="font-semibold">{locale === 'zh-CN' ? '生命体征' : 'Vital signs'}</h3>
-                <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '默认值不是测量结果' : 'Default values are not measurements'}</p>
-              </div>
+              <h3 className="font-semibold">{locale === 'zh-CN' ? '生命体征' : 'Vital signs'}</h3>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <VitalField id="triage-temperature" label={messages.temperatureC} {...vitalRanges.temperatureC} locale={locale} assisted={draft.assisted.includes('temperatureC')} onChange={value => setField('temperatureC', value)} value={temperatureC} />
                 <VitalField id="triage-pulse" label={messages.pulseBpm} {...vitalRanges.pulseBpm} locale={locale} assisted={draft.assisted.includes('pulseBpm')} onChange={value => setField('pulseBpm', value)} value={pulseBpm} />
@@ -571,7 +570,7 @@ function VitalField({
   step?: number
   value: string
 }): React.JSX.Element {
-  const invalid = optional ? value.trim() !== '' && !validVital(value, { min, max, step }) : !validVital(value, { min, max, step })
+  const invalid = value.trim() !== '' && !validVital(value, { min, max, step })
   return (
     <AgentDraftField assisted={assisted} locale={locale}><Field data-invalid={invalid || undefined}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>

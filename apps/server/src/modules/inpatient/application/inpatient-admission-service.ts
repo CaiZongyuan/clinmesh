@@ -1,3 +1,4 @@
+import { VirtualBusinessClock } from '../../../kernel/index.ts'
 import { doctorInpatientHistoryRecordSchema } from '@clinmesh/contracts/agent'
 import {
   advanceVirtualTimeInputSchema,
@@ -17,11 +18,12 @@ import {
 import { inpatientProcedureItemSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type {
-  ActorContext,
-  CommandEffect,
-  CommandTransaction,
-  RepositoryContext,
+import {
+  buildEncounterToOutpatientSubjectSqlPredicate,
+  type ActorContext,
+  type CommandEffect,
+  type CommandTransaction,
+  type RepositoryContext,
 } from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
 import {
@@ -34,7 +36,6 @@ import {
   formatInpatientConceptLabel,
   parseInpatientConcept,
 } from '../domain/inpatient-rules.ts'
-import { INPATIENT_ADMISSION_CREATED_EVENT } from '../ports.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
 
 export class InpatientAdmissionService {
@@ -51,12 +52,24 @@ export class InpatientAdmissionService {
   list(context: ActorContext) {
     this.#unit.assertReadRole(context, INPATIENT_READERS)
     return this.#unit.external.consistentRead(() => {
+      const accessPredicate = this.#unit.accessJudgment?.buildSubjectAccessPredicate(
+        context,
+        {
+          workspaceIdExpr: 'inpatient_admission.workspace_id',
+          epochExpr: 'inpatient_admission.epoch',
+          subjectIdExpr: 'inpatient_admission.admission_id',
+          patientIdExpr: 'inpatient_admission.patient_id',
+        },
+        { subjectKind: 'inpatient', mode: 'read' },
+      )
       const scoped = (INPATIENT_CLINICAL_ROLES as readonly string[]).includes(context.roleCode)
       const ids = this.#unit.admissionRepo.listAdmissionIds(
         context,
-        scoped
-          ? { organizationId: context.organizationId ?? '', wardId: context.locationId ?? '' }
-          : undefined,
+        accessPredicate !== undefined
+          ? { accessPredicate }
+          : scoped
+            ? { organizationId: context.organizationId ?? '', wardId: context.locationId ?? '' }
+            : undefined,
       )
       return inpatientListSchema.parse({
         items: ids.map(id => this.#unit.detail(context, id).admission),
@@ -110,16 +123,31 @@ export class InpatientAdmissionService {
 
   referrals(context: ActorContext) {
     this.#unit.assertReadRole(context, ['registrar', 'outpatient-doctor'])
-    const allRows = this.#unit.admissionRepo.listReferrals(context)
-    const rows = context.roleCode === 'outpatient-doctor'
-      ? (() => {
+    const accessJudgment = this.#unit.accessJudgment
+    const rows = context.roleCode === 'outpatient-doctor' && accessJudgment !== undefined
+      ? this.#unit.admissionRepo.listReferrals(
+          context,
+          buildEncounterToOutpatientSubjectSqlPredicate(
+            {
+              workspaceIdExpr: 'inpatient_referral.workspace_id',
+              epochExpr: 'inpatient_referral.epoch',
+              encounterIdExpr: 'inpatient_referral.encounter_id',
+            },
+            subjectRefs => accessJudgment.buildSubjectAccessPredicate(context, subjectRefs, {
+              subjectKind: 'outpatient',
+              mode: 'read',
+            }),
+          ),
+        )
+      : (() => {
+          const allRows = this.#unit.admissionRepo.listReferrals(context)
+          if (context.roleCode !== 'outpatient-doctor') return allRows
           const allowedEncounters = this.#unit.outpatient.listResponsibleEncounterIds(
             context,
             context.practitionerRoleId ?? '',
           )
           return allRows.filter(row => allowedEncounters.has(row.encounter_id))
         })()
-      : allRows
     return inpatientReferralListSchema.parse({
       items: rows.map((row) => {
         const patient = this.#unit.fhir.read(context, 'Patient', row.patient_id)
@@ -163,6 +191,7 @@ export class InpatientAdmissionService {
 
   issueReferral(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientReferralInputSchema.parse(raw)
+    let responsiblePatientId: string | undefined
     return this.#unit.commands.execute({
       context,
       input,
@@ -170,15 +199,42 @@ export class InpatientAdmissionService {
       operation: 'inpatient.referral.issue',
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
       dataSchema: inpatientReferralResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['outpatient-doctor'])
+        const accessJudgment = this.#unit.accessJudgment
+        if (accessJudgment !== undefined) {
+          const subject = this.#unit.admissionRepo.findOutpatientSubjectByEncounter(context, input.encounterId)
+          if (subject === undefined) {
+            throw new InpatientError('ROLE_NOT_ALLOWED', '仅负责门诊医生可开具住院证', 403)
+          }
+          const decision = accessJudgment.evaluateSubjectAccess(context, {
+            subjectKind: 'outpatient',
+            subjectId: subject.caseId,
+            patientId: subject.patientId,
+          })
+          if (decision.source !== 'personal-responsibility' || decision.handoffReadonly) {
+            throw new InpatientError('ROLE_NOT_ALLOWED', '仅负责门诊医生可开具住院证', 403)
+          }
+          responsiblePatientId = subject.patientId
+          return
+        }
+        responsiblePatientId = this.#unit.outpatient.findResponsibleEncounterPatientId(
+          context,
+          input.encounterId,
+          context.practitionerRoleId ?? '',
+        )
+        if (responsiblePatientId === undefined) {
+          throw new InpatientError('ROLE_NOT_ALLOWED', '仅负责门诊医生可开具住院证', 403)
+        }
+      },
     }, () => {
-      const patientId = this.#unit.outpatient.findResponsibleEncounterPatientId(
+      const patientId = responsiblePatientId ?? this.#unit.outpatient.findResponsibleEncounterPatientId(
         context,
         input.encounterId,
         context.practitionerRoleId ?? '',
       )
       if (patientId === undefined) {
-        throw new InpatientError('INPATIENT_REFERRAL_FORBIDDEN', '仅负责门诊医生可开具住院证', 403)
+        throw new InpatientError('ROLE_NOT_ALLOWED', '仅负责门诊医生可开具住院证', 403)
       }
       if (!this.catalog(context).wards.some(ward => ward.id === input.wardId)) {
         throw new InpatientError('INPATIENT_WARD_NOT_FOUND', '住院病区不存在', 404)
@@ -217,17 +273,7 @@ export class InpatientAdmissionService {
 
   register(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientRegistrationInputSchema.parse(raw)
-    let createdPayload: {
-      admissionId: string
-      patientId: string
-      inpatientNumber: string
-      wardId: string
-      organizationId: string
-      admissionRoute: 'direct' | 'outpatient' | 'transfer'
-      referralId: string | null
-      registeredAt: string
-    } | undefined
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -240,25 +286,7 @@ export class InpatientAdmissionService {
           throw new InpatientError('INPATIENT_EPOCH_CONFLICT', '登记意图所属数据世代已变化，请核对当前住院与费用记录')
         }
       },
-    }, (transaction) => {
-      const applied = this.applyRegister(transaction, context, input)
-      const admission = applied.data.admission
-      createdPayload = {
-        admissionId: admission.id,
-        patientId: admission.patientId,
-        inpatientNumber: admission.inpatientNumber,
-        wardId: admission.wardId,
-        organizationId: admission.organizationId,
-        admissionRoute: admission.admissionRoute,
-        referralId: admission.referralId ?? null,
-        registeredAt: admission.registeredAt,
-      }
-      return applied
-    })
-    if (createdPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_ADMISSION_CREATED_EVENT, createdPayload, context)
-    }
-    return response
+    }, (transaction) => this.applyRegister(transaction, context, input))
   }
 
   applyRegister(
@@ -315,6 +343,14 @@ export class InpatientAdmissionService {
       organizationId: ward.organization_id,
       registeredAt: time,
     })
+    this.#unit.careTeamWrite?.recordInpatientAdmissionPool(context, {
+      admissionId: id,
+      patientId: input.patientId,
+      organizationId: ward.organization_id,
+      wardId: input.wardId,
+      sourceReference: `Encounter/${id}`,
+      assignedAt: time,
+    })
     this.#unit.diagnostics.registerInpatientRequestContext(context, {
       admissionId: id,
       patientId: input.patientId,
@@ -351,7 +387,8 @@ export class InpatientAdmissionService {
       const updated = transaction.fhir.update(context, { ...referral, status: 'completed' }, referral.meta!.versionId!)
       effects.push({ kind: 'updated', reference: `ServiceRequest/${input.referralId}`, versionId: updated.meta!.versionId! })
     }
-    return { data: this.#unit.detailUnchecked(context, id), effects }
+    effects.push(...(this.#unit.packSelection?.visitCreated(context, { kind: 'inpatient', id, patientId: input.patientId }) ?? []))
+    return { data: this.#unit.detailUnchecked(context, id, undefined, { skipAccessCheck: true }), effects }
   }
 
   assignBed(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'receive' | 'move-bed') {
@@ -363,8 +400,12 @@ export class InpatientAdmissionService {
       operation: `inpatient.admission.${action}`,
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDetailSchema,
-      authorize: () => this.#unit.assertRole(context, ['ward-nurse']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['ward-nurse'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.#unit.admissionBinding(context, input.admissionId)
       const admission = this.#unit.detail(context, input.admissionId).admission
       this.#unit.assertNotArchived(context, input.admissionId)
       assertAdmissionBedActionAllowed(action, admission.status)
@@ -396,8 +437,14 @@ export class InpatientAdmissionService {
         [`Encounter/${input.otherAdmissionId}`]: input.otherEncounterVersion,
       },
       dataSchema: inpatientSwapResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['ward-nurse']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['ward-nurse'])
+        this.#unit.admissionBinding(context, input.admissionId)
+        this.#unit.admissionBinding(context, input.otherAdmissionId)
+      },
     }, () => {
+      this.#unit.admissionBinding(context, input.admissionId)
+      this.#unit.admissionBinding(context, input.otherAdmissionId)
       const a = this.#unit.detail(context, input.admissionId).admission
       const b = this.#unit.detail(context, input.otherAdmissionId).admission
       this.#unit.assertNotArchived(context, input.admissionId)
@@ -437,7 +484,11 @@ export class InpatientAdmissionService {
     }, () => {
       const current = this.#unit.virtualTime(context)
       const targetMs = Date.parse(input.targetVirtualTime)
-      if (Date.parse(input.expectedVirtualTime) !== Date.parse(current) || targetMs < Date.parse(current)) {
+      const expectedMs = Date.parse(input.expectedVirtualTime)
+      const anchor = this.#unit.commands.businessClock
+      if (!(anchor instanceof VirtualBusinessClock) ||
+        expectedMs < Date.parse(anchor.state.readEpochState(context)!.virtualTime) ||
+        expectedMs > Date.parse(current) || targetMs < Date.parse(current)) {
         throw new InpatientError('VIRTUAL_TIME_CONFLICT', '虚拟时间已变化或目标时间早于当前时间')
       }
       const midnights = enumerateShanghaiBusinessMidnights(current, input.targetVirtualTime)

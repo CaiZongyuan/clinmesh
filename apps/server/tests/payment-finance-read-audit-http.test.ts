@@ -78,7 +78,7 @@ describe('财务读取公共 HTTP 审计', () => {
     expect(before.history).toEqual([])
     const denied = await s.request(s.doctor, path)
     expect(denied.status).toBe(403)
-    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('INSURANCE_ROLE_FORBIDDEN')
+    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     expect(await s.audits('insurance.get')).toEqual(expect.arrayContaining([
       expect.objectContaining({ action: 'R', outcome: { code: { code: '0' } } }),
       expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } }),
@@ -123,7 +123,7 @@ describe('财务读取公共 HTTP 审计', () => {
     expect(before).toMatchObject({ payments: [], refunds: [], depositFen: 1000, refundedFen: 0, pendingCount: 0 })
     const denied = await s.request(s.doctor, path)
     expect(denied.status).toBe(403)
-    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('INPATIENT_ROLE_FORBIDDEN')
+    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     expect(await s.audits('inpatient.payment.read')).toEqual(expect.arrayContaining([
       expect.objectContaining({ action: 'R', outcome: { code: { code: '0' } } }),
       expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } }),
@@ -158,7 +158,7 @@ describe('财务读取公共 HTTP 审计', () => {
     expect(before).toMatchObject({ adjustments: [], payments: [], refunds: [], currentChargesFen: 0, currentFundsFen: 0 })
     const denied = await s.request(s.doctor, `${path}/financial-adjustments`)
     expect(denied.status).toBe(403)
-    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('INPATIENT_ROLE_FORBIDDEN')
+    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     expect(await s.audits('inpatient.financial.read')).toEqual(expect.arrayContaining([
       expect.objectContaining({ action: 'R', outcome: { code: { code: '0' } } }),
       expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } }),
@@ -175,9 +175,9 @@ describe('财务读取公共 HTTP 审计', () => {
       BEGIN SELECT RAISE(ABORT,'synthetic read audit unavailable'); END`)
     const reads = [
       { path: '/api/his/v1/billing/cases/nonexistent/refunds', code: 'ROLE_NOT_ALLOWED' },
-      { path: '/api/his/v1/inpatient/admissions/nonexistent/payments', code: 'INPATIENT_ROLE_FORBIDDEN' },
-      { path: '/api/his/v1/inpatient/admissions/nonexistent/financial-adjustments', code: 'INPATIENT_ROLE_FORBIDDEN' },
-      { path: '/api/his/v1/insurance/inpatient/nonexistent', code: 'INSURANCE_ROLE_FORBIDDEN' },
+      { path: '/api/his/v1/inpatient/admissions/nonexistent/payments', code: 'ROLE_NOT_ALLOWED' },
+      { path: '/api/his/v1/inpatient/admissions/nonexistent/financial-adjustments', code: 'ROLE_NOT_ALLOWED' },
+      { path: '/api/his/v1/insurance/inpatient/nonexistent', code: 'ROLE_NOT_ALLOWED' },
     ]
     for (const { path, code } of reads) {
       const response = await s.request(s.doctor, path)

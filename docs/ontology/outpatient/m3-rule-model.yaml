@@ -24,6 +24,47 @@ rules:
     uiValidationRefs:
       - EV-REG-START-VISIT
 
+  - id: RULE-DIRECT-INTAKE-AUTHORIZATION
+    name: 门诊直入接诊授权边界与动态责任绑定规则
+    alias: 直入接诊授权与责任绑定规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: outpatient.case.direct-intake 仅允许授权门诊医生（outpatient-doctor）与入站数据流系统主体调用，禁止智能体及其他岗位调用；intakeSource=external-sync 仅允许系统主体调用；医生任务与主接诊责任均动态绑定目标有效门诊医生执业角色且不产生挂号费。
+    referencedObjects:
+      - AGG-REGISTRATION
+      - AGG-ENCOUNTER
+      - AGG-QUEUE-TASK
+    expression: '(actor.kind == "system" && actor.roleCode in ["system-background", "previsit-intake-system"]) || (actor.kind == "human" && actor.roleCode == "outpatient-doctor" && intakeSource != "external-sync")'
+    violationMessage: 门诊直入接诊仅允许授权门诊医生或入站数据流系统主体调用，且 external-sync 外部同步仅限系统主体（ROLE_NOT_ALLOWED）。
+    reusedBy:
+      - BEH-OUTPATIENT-DIRECT-INTAKE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-DIRECT-INTAKE
+
+  - id: RULE-PAYMENT-GATE-POLICY
+    name: 范围正交收费门禁策略与无跨模块写收费表规则
+    alias: 收费门禁策略规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 内置本地缴费状态仅在全院范围且收费模块启用并配置为 required 时生效；专科轻切面无论哪个世界均无内置缴费状态（waived 保持 waived，其余生效为 external）；external/waived 在收费启用时由收费模块写无收费项放行记录，收费关闭时医技经 payment-gate-policy 端口直接放行且绝不跨模块写收费表。
+    referencedObjects:
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-CHARGE-ITEM
+    expression: '(capabilityScope == "full-hospital" && billingEnabled && paymentGatePolicy == "required") ? billingStatus == "paid" : (paymentGateDecision == "pass")'
+    violationMessage: 当前生效收费门禁未放行或缺少有效本地缴费凭证（WORKFLOW_CONFLICT）。
+    reusedBy:
+      - BEH-LAB-ISSUE
+      - BEH-PAY-CONFIRM
+      - BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
   - id: RULE-DOC-SIGNED-ORDER-GATE
     name: 现代门诊首版病历已签署开单前置门禁
     alias: 首版病历签署前置门禁
@@ -75,12 +116,12 @@ rules:
       - EV-DOC-CONFIRM-NO-MED
 
   - id: RULE-DOCTOR-RESPONSIBILITY-BINDING
-    name: 普通门诊单主接诊医生持久责任绑定
+    name: 普通门诊单主接诊医生持久责任绑定与照护团队同步
     alias: 主接诊医生责任绑定规则
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 每个普通门诊 Encounter 同时仅允许绑定一名主接诊责任医生（outpatient_case_responsibility），非责任医生发起接管、临床写入、完诊或完诊后纠错均返回权限冲突。
+    version: "2.0"
+    description: 每个普通门诊 Encounter 同时仅允许绑定一名主接诊责任医生（outpatient_case_responsibility 与 identity 域 care_team_assignment active outpatient-attending 事务内强同步），非责任医生发起接管、临床写入、完诊或完诊后纠错均返回权限冲突；仅允许当前人类主诊医生经 care-team.transfer 在同科室单元池或医院本级范围内受控转交。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -93,10 +134,50 @@ rules:
       - BEH-DIAG-CONFIRM
       - BEH-LAB-ISSUE
       - BEH-RX-ISSUE
+      - BEH-CARE-TEAM-TRANSFER
       - BEH-ENCOUNTER-COMPLETE
     triggeredByEvents: []
     producedEvents: []
     triggeredBehaviors: []
+
+  - id: RULE-REPORT-ACK-AUTHORIZATION
+    name: 当前报告已阅访问与复核授权规则
+    alias: 报告已阅授权规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 执业医生对所属病例具有写权限或获报告复核授权时可已阅当前已签报告；重复已阅只返回首次确认事实，同键重放也须重验当前授权及报告是否仍当前，交班失权或复核授权撤销返回 ROLE_NOT_ALLOWED，被取代旧版返回 WORKFLOW_CONFLICT。
+    referencedObjects:
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+    expression: 'actor.isPractitioner && (subjectWriteAllowed || reportReviewAuthorized) && report.isCurrent && report.status in ["final", "amended", "corrected"]'
+    violationMessage: 当前岗位无已阅权限（ROLE_NOT_ALLOWED），或目标报告已被取代（WORKFLOW_CONFLICT）。
+    reusedBy:
+      - BEH-LAB-REPORT-ACK
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-ACK-LAB-REPORT
+
+  - id: RULE-CARE-TEAM-TRANSFER-SCOPE
+    name: 门诊照护团队同科室转交边界、人工直操与前置阻塞守卫规则
+    alias: 门诊病例转交范围与守卫规则
+    ruleType: RISK_CONTROL
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: care-team.transfer 仅允许人类门诊医生本人（禁止智能体、住院医生及其他岗位）携带幂等键与 expectedAssignmentId 执行；目标医生必须为同科室单元池或医院本级机构下生效中的 outpatient-doctor（否则返回 403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE），且须通过已注册的转交前置阻塞守卫（如执行中变更集返回 409 CHANGESET_EXECUTING）；转交成功后原主诊自动转为 handed-off-readonly 并设置业务时钟 +72h UTC Z 只读截止时间，同时原子更新 outpatient_case_responsibility。
+    referencedObjects:
+      - AGG-ENCOUNTER
+    expression: 'actor.kind == "human" && actor.roleCode == "outpatient-doctor" && target.active && target.roleCode == "outpatient-doctor" && (target.organizationId == case.departmentId || isHospitalRoot(target.organizationId)) && noTransferBlockerActive()'
+    violationMessage: 转交目标不在同一科室单元池或医院本级门诊医生范围内（CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE），或存在阻塞转交的前置在途状态。
+    reusedBy:
+      - BEH-CARE-TEAM-TRANSFER
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-TRANSFER-CARE-TEAM
 
   - id: RULE-DOC-DYNAMIC-HISTORY-V2
     name: 专科动态病史策略 outpatient-history-v2
@@ -122,12 +203,12 @@ rules:
       - EV-DOC-SIGN-CLINICAL-DOC
 
   - id: RULE-COMPLETION-SEVEN-GATES
-    name: 门诊七项完诊门禁与急性胸痛事中质控
-    alias: 七项完诊门禁规则
+    name: 门诊完诊门禁（七项基础条件与待签批变更／结构化指令扩展点）
+    alias: 完诊门禁规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "2.0"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件（主诊断已确认、首版病历已签署、必要报告已阅、用药结论已记录、无未处理草稿含签后未提交修订差异、处置完整、随访完整）并校验急性胸痛 ECG/肌钙蛋白临床质控。
+    version: "3.2"
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊完诊条件（含七项基础条件、clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁与 structured-directives-acknowledged 结构化指令录入确认门禁；关闭药房模块时经用药结论扩展端口采认已签批的外部处方或无需用药指令）；完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。未处理的下游退回处方不满足 medication-conclusion-recorded，未处理的退回或取消检查不满足 required-reports-acknowledged，沿用 ENCOUNTER_COMPLETION_BLOCKED；仅有下游退回时医生仍可编辑并以新组重签或放弃原退回，失败与冻结组优先处理。外部已完成组后续有效退回或取消仅作只读更正，展示来源与理由，不可重签或放弃，不触发重复执行或阻断完诊。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -135,8 +216,8 @@ rules:
       - AGG-INVESTIGATION-REQUEST
       - AGG-DIAGNOSTIC-REPORT
       - AGG-PRESCRIPTION
-    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete
-    violationMessage: 存在未满足的门诊七项完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
+    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete && noUnsignedAdoptedChangeset && structuredDirectivesAcknowledged
+    violationMessage: 存在未满足的门诊完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED，含已采纳未签批变更 no-unsigned-adopted-changeset 与未确认录入结构化指令 structured-directives-acknowledged）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
     reusedBy:
       - BEH-ENCOUNTER-COMPLETE
     triggeredByEvents: []
@@ -165,12 +246,12 @@ rules:
     triggeredBehaviors: []
 
   - id: RULE-INV-PREPAID-RELEASE-GATE
-    name: 门诊独立检查 prepaid-v1 预付费确定性放行门禁
-    alias: 医技预付费放行规则
+    name: 门诊独立检查收费放行门禁（prepaid-v1 / external-v1 / waived-v1）
+    alias: 医技收费放行规则
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 仅当原费用净实收加有效医保覆盖足额覆盖净应收且不存在任何未知收退款时，方允许冻结首次放行快照将申请推进至 accepted 并排入 LIS 执行。
+    version: "2.0"
+    description: 全院 required 策略下仅当原费用净实收加有效医保覆盖足额覆盖净应收且无未知资金时冻结首次放行快照进入 accepted；external/waived 策略下开立即写入无收费项放行记录或经 payment-gate-policy 端口直接放行，收费模块关闭时绝不写收费表。
     referencedObjects:
       - AGG-INVESTIGATION-REQUEST
       - AGG-CHARGE-ITEM
@@ -214,7 +295,7 @@ rules:
     ruleType: RISK_CONTROL
     scope: CROSS_OBJECT
     version: "1.0"
-    description: 患者回答模型输入严格隔离仿真私有真值，仅消费固定档案与可见病史；出口检查拦截尚未获知的隐藏诊断术语并重试或降级为安全患者应答；同一时刻仅允许一条待答医生轮次。
+    description: 患者回答模型输入严格隔离仿真私有真值，仅消费固定档案与可见病史；出口检查拦截尚未获知的隐藏诊断术语并重试或降级为安全患者应答；同一时刻仅允许一条待答医生轮次。沙盘真人对讲期间仅绑定本问诊的患者通道可按当前版本和待答轮次回复，切换时撤销旧入口并排除迟到应答。
     referencedObjects:
       - AGG-CONSULTATION
       - AGG-ENCOUNTER
@@ -231,8 +312,8 @@ rules:
     alias: 药房发药资格规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 门诊药房仅受理 Encounter 已完诊、未撤回、费用已全额结清的本院药房处方，调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    version: "2.0"
+    description: 门诊药房仅受理 Encounter 已完诊、未撤回、未退回的本院药房处方（全院 required 策略要求费用已全额结清；external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
     referencedObjects:
       - AGG-DISPENSE
       - AGG-PRESCRIPTION

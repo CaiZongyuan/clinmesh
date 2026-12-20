@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,7 @@ import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import { startBrowserServer } from '../browser-server.ts'
 import { signInitialOutpatientDocument } from './outpatient-order-gate.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import { insertSyntheticEcgReport } from './synthetic-ecg-report.ts'
 
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
@@ -199,9 +201,24 @@ export async function postJson(runtime: Runtime, path: string, cookie: string, b
       cookie,
       'idempotency-key': randomUUID(),
       origin,
+      ...practitionerRoleHeader(cookie),
     },
     method,
   })
+}
+
+export async function adoptClinicalPack(runtime: Runtime, cookie: string, subjectPath: string, packId = 'coronary-cad') {
+  const path = `${subjectPath}/disease-packs`
+  const bundle = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(path, { headers: { cookie } })).json())
+  const entry = bundle.packs.find(item => item.packId === packId)
+  assert.ok(entry)
+  assert.notEqual(entry.activationStatus, 'inapplicable')
+  const result = await postJson(runtime, `${path}/${packId}/toggle`, cookie, {
+    input: { expectedVersion: entry.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次评估' },
+  })
+  const adopted = diseasePackToggleResponseSchema.parse(await result.json()).data
+  assert.equal(adopted.bindingStatus, 'adopted')
+  assert.equal(adopted.version, entry.version)
 }
 
 export async function dispatchAll(runtime: Runtime) {
@@ -229,15 +246,19 @@ export async function startGoldenOutpatientVisit(
     '/api/his/v1/catalogs/registration',
     { headers: { cookie: cookies.admin } },
   )).json())
+  const generalMedicineDepartment = registration.departments.find(department => department.id === 'department-general-medicine')
+  assert.ok(generalMedicineDepartment, 'Expected department-general-medicine in registration catalog')
+  const generalOutpatientLocation = registration.locations.find(location => location.id === 'location-outpatient')
+  assert.ok(generalOutpatientLocation, 'Expected location-outpatient in registration catalog')
   const started = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await postJson(
     runtime,
     `/api/his/v1/synthetic-cases/${syntheticCase.caseId}/actions/start-outpatient-visit`,
     cookies.admin,
     {
       activeBriefRevision: syntheticCase.activeBriefRevision,
-      departmentId: registration.departments[0]!.id,
+      departmentId: generalMedicineDepartment.id,
       expectedCaseRevision: syntheticCase.revision,
-      locationId: registration.locations[0]!.id,
+      locationId: generalOutpatientLocation.id,
       visitDate: registration.virtualDate,
       visitTypeId: registration.visitTypes[0]!.id,
     },
@@ -483,13 +504,15 @@ async function login(app: DsapBrowserApp, role: string) {
     method: 'POST',
   })
   assert.equal(response.status, 200, await response.clone().text())
-  return response.headers.get('set-cookie')!.split(';', 1)[0]!
+  const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+  await rememberCookiePractitionerRole(app.runtime, cookie)
+  return cookie
 }
 
 async function api(app: DsapBrowserApp, path: string, cookie: string, body: unknown, method: 'POST' | 'PUT' = 'POST') {
   const response = await app.runtime.app.request(path, {
     body: JSON.stringify(body),
-    headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin: app.origin },
+    headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin: app.origin, ...practitionerRoleHeader(cookie) },
     method,
   })
   assert.equal(response.status, 200, `${path}: ${await response.clone().text()}`)
@@ -640,7 +663,10 @@ export async function prepareDsapScenarios(app: DsapBrowserApp): Promise<DsapSce
 }
 
 /** 启动浏览器服务端：DSAP 参考库 + 合成病例；`close` 一并删除参考库临时目录。 */
-export async function startDsapBrowserServer(webRoot: string) {
+export async function startDsapBrowserServer(
+  webRoot: string,
+  options: { readonly patientRoot?: string | undefined } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-browser-'))
   let app: Awaited<ReturnType<typeof startBrowserServer>> | undefined
   try {
@@ -649,7 +675,9 @@ export async function startDsapBrowserServer(webRoot: string) {
     try { corpus.importDocuments(pciGuidelineDocuments()) } finally { corpus.close() }
     app = await startBrowserServer(webRoot, {
       activeReferenceReleaseId: dsapReferenceReleaseId,
+      extraEnabledModules: ['clinical-proposal'],
       guidelineDatabasePath,
+      ...(options.patientRoot === undefined ? {} : { patientRoot: options.patientRoot }),
       referenceDatabasePath: await buildDsapReferenceDb(directory),
     })
     const scenarios = await prepareDsapScenarios(app)

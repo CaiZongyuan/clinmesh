@@ -255,7 +255,7 @@ const CAPABILITY_TILES: readonly CapabilityTile[] = [
     category: 'agent',
     color: '#7c3aed',
     icon: ShieldCheckIcon,
-    roleTag: '单岗位短期 Grant + QuickJS 编排',
+    roleTag: '单岗位短期 Grant + 按需工具发现',
     prompt: '任务 Agent 通过单岗位 Grant 调起 clinmesh CLI，或由内置助手经 tool_search 与 UI-SDK 协同。',
     surfaceBadge: 'apps/cli/skills/clinmesh-*',
     docTo: '/agent/operations',

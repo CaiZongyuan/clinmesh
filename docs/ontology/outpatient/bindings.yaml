@@ -36,11 +36,17 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/case-simulation/application/synthetic-case-visit-service.ts
         label: 合成病例现场开诊共享物化内核
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+        label: 门诊挂号与直入接诊服务
+      - path: apps/server/src/modules/outpatient/application/previsit.ts
+        label: 单项挂号诊前采集与红旗处置
       - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
         label: 耐用门诊号发行器
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
+      - apps/server/tests/previsit-intake.test.ts
       - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
   - ontologyId: AGG-ENCOUNTER
     context: clinical-business
@@ -55,10 +61,13 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
         label: 门诊工作流与完诊服务
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 照护团队授权投影与门诊病例转交服务
       - path: apps/server/src/kernel/command-executor.ts
         label: 共享 CommandExecutor
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
       - apps/server/tests/command-executor.test.ts
 
   - ontologyId: AGG-QUEUE-TASK
@@ -93,6 +102,23 @@ objects:
         symbol: clinicalPresentationSchema
     testRefs:
       - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
+
+  - ontologyId: AGG-AMBIENT-SCRIBE
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: 门诊知情听写与医生口述
+      label: 门诊听写知情与句段出处
+    sourceRefs:
+      - path: apps/server/src/modules/voice/application/ambient-scribe.ts
+        label: 知情控制与采集授权
+      - path: apps/server/src/modules/voice/infra/ambient-repository.ts
+        label: 会话与句段仓储
+    testRefs:
+      - apps/server/tests/ambient-scribe.test.ts
 
   - ontologyId: AGG-CONSULTATION
     context: clinical-business
@@ -159,11 +185,73 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/diagnostics/application/clinical-request-kernel.ts
         label: 四类医技共享申请内核
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-payment-gate.ts
+        label: 医技收费门禁端口桥接器
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
       - path: apps/server/src/modules/billing/application/outpatient-investigation-billing.ts
-        label: prepaid-v1 预付费与首次放行快照
+        label: 门诊检查计费与无收费项放行策略
     testRefs:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - ontologyId: AGG-EXTERNAL-DOCUMENT
+    context: clinical-business
+    fhirResourceType: DocumentReference
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/upload-document.ts
+      - path: apps/patient-h5/src/upload.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: AGG-CARE-PLAN
+    context: clinical-business
+    fhirResourceType: CarePlan
+    fhirOwnership: domain-projection
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/plan-actions.ts
+    testRefs:
+      - apps/server/tests/w4-8a-care-plan.test.ts
+
+  - ontologyId: AGG-CARE-WORK-ITEM
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/work-item-service.ts
+      - path: apps/server/src/modules/longitudinal-care/domain/work-item-rules.ts
+      - path: apps/server/src/modules/longitudinal-care/infra/outreach-store.ts
+      - path: apps/server/src/modules/longitudinal-care/infra/patient-followup.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
+      - apps/server/tests/w4-9a-work-item-migration.test.ts
+      - apps/server/tests/w4-13a-followup-channel.test.ts
+      - apps/server/tests/w4-13a-outreach-migration.test.ts
+
+  - ontologyId: AGG-DIAGNOSTIC-CLOSURE
+    context: clinical-business
+    fhirResourceType: Task
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/reports.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
 
   - ontologyId: AGG-DIAGNOSTIC-REPORT
     context: clinical-business
@@ -274,6 +362,21 @@ operations:
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
 
+  - ontologyId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+        label: 门诊直入接诊单事务受理
+      - path: apps/server/src/modules/outpatient/http/routes.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
   - ontologyId: BEH-QRY-TRIAGE-QUEUE
     operationId: triage.queue.list
     status: implemented
@@ -327,6 +430,36 @@ operations:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+
+  - ontologyId: BEH-QRY-CARE-TEAM-LIST
+    operationId: care-team.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 照护团队分配列表只读查询
+      - path: apps/server/src/modules/identity/http/routes.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - ontologyId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 门诊主诊照护团队转交与前置阻塞扩展点
+      - path: apps/server/src/modules/outpatient/infra/outpatient-case-repository.ts
+        label: 门诊主接诊责任表逆向端口原子同步
+      - path: apps/server/src/modules/identity/http/routes.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: BEH-QRY-BILLING-QUEUE
     operationId: billing.queue.list
@@ -438,16 +571,199 @@ operations:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
 
   - ontologyId: BEH-LAB-REPORT-ACK
-    operationId: laboratory-report.acknowledge
+    operationId: encounter.complete
     status: implemented
     visibility: public
     docRef:
       path: docs/architecture/examinations-and-reports.md
       anchor: "门诊与住院连续阅读及集中已阅"
     sourceRefs:
-      - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts
     testRefs:
-      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
+
+  - ontologyId: BEH-QRY-EXTERNAL-DOCUMENTS
+    operationId: evidence.document.list
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/http/doctor-documents.ts
+      - path: apps/web/src/features/outpatient/external-documents.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: BEH-REVIEW-EXTERNAL-DOCUMENT
+    operationId: evidence.document.review
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/doctor-documents.ts
+      - path: apps/web/src/features/outpatient/external-documents.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    operationId: evidence.document.archive
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/doctor-documents.ts
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: BEH-QRY-CARE-PLAN-LIST
+    operationId: longitudinal.care-plan.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/care-plans.ts
+    testRefs:
+      - apps/server/tests/w5-4b-patient-enrollment-http.test.ts
+
+  - ontologyId: BEH-QRY-CARE-PLAN-READ
+    operationId: longitudinal.care-plan.read
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/care-plans.ts
+    testRefs:
+      - apps/server/tests/w4-8a-care-plan.test.ts
+
+  - ontologyId: BEH-QRY-WORK-ITEM-LIST
+    operationId: longitudinal.work-item.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
+
+  - ontologyId: BEH-QRY-WORK-ITEM-READ
+    operationId: longitudinal.work-item.read
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
+
+  - ontologyId: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    operationId: longitudinal.work-item.outreach.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/server/src/modules/longitudinal-care/infra/outreach-store.ts
+    testRefs:
+      - apps/server/tests/w4-13a-followup-channel.test.ts
+
+  - ontologyId: BEH-WORK-ITEM-CLAIM
+    operationId: longitudinal.work-item.claim
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-RECORD-CONTACT
+    operationId: longitudinal.work-item.record-contact
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-ESCALATE
+    operationId: longitudinal.work-item.escalate
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-RESOLVE
+    operationId: longitudinal.work-item.resolve
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-CLOSURE-EDIT
+    operationId: longitudinal.action.edit
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-proposal/infra/closure-changesets.ts
+    testRefs:
+      - apps/web/src/features/outpatient/doctor-queue-navigation.test.tsx
+
+  - ontologyId: BEH-CLOSURE-PREVIEW
+    operationId: longitudinal.action.preview
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/module.ts
+    testRefs:
+      - apps/server/tests/w2-18-preset-boot-matrix-and-live-world.test.ts
+
+  - ontologyId: BEH-CLOSURE-APPLY
+    operationId: longitudinal.action.apply
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/module.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
 
   - ontologyId: BEH-LAB-REPORT-CORRECT
     operationId: laboratory-report.correct
@@ -458,8 +774,10 @@ operations:
       anchor: "受控不可变报告修订"
     sourceRefs:
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
+      - path: apps/server/src/modules/diagnostics/http/routes.ts
     testRefs:
       - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+      - apps/server/tests/system-principals-http.test.ts
 
   - ontologyId: BEH-RX-ISSUE
     operationId: encounter.prescription.issue
@@ -561,6 +879,18 @@ operations:
     testRefs:
       - apps/server/tests/shared-payment-collection-http.test.ts
 
+  - ontologyId: BEH-RX-RETURN
+    operationId: prescription.return
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "下游退回与新组重签"
+    sourceRefs:
+      - path: apps/server/src/modules/pharmacy/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/w3-15-downstream-return.test.ts
+
   - ontologyId: BEH-RX-REVIEW
     operationId: prescription.review
     status: implemented
@@ -599,6 +929,37 @@ rules:
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
 
+  - ontologyId: RULE-DIRECT-INTAKE-AUTHORIZATION
+    errorCodes:
+      - ROLE_NOT_ALLOWED
+      - CATALOG_CONFLICT
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - ontologyId: RULE-PAYMENT-GATE-POLICY
+    errorCodes:
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "预付费冻结逐项确认与首次放行快照"
+    sourceRefs:
+      - path: apps/server/src/kernel/runtime-assembly.ts
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-payment-gate.ts
+      - path: apps/server/src/modules/billing/application/outpatient-investigation-billing.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
   - ontologyId: RULE-DOC-SIGNED-ORDER-GATE
     errorCodes:
       - CLINICAL_DOCUMENT_UNSIGNED
@@ -632,7 +993,7 @@ rules:
   - ontologyId: RULE-DOCTOR-RESPONSIBILITY-BINDING
     errorCodes:
       - FORBIDDEN
-      - OUTPATIENT_RESPONSIBILITY_CONFLICT
+      - ROLE_NOT_ALLOWED
     status: implemented
     visibility: public
     docRef:
@@ -640,8 +1001,44 @@ rules:
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-workflow-context.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/outpatient-responsibility-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - ontologyId: RULE-REPORT-ACK-AUTHORIZATION
+    errorCodes:
+      - ROLE_NOT_ALLOWED
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "门诊与住院连续阅读及集中已阅"
+    sourceRefs:
+      - path: apps/server/src/modules/diagnostics/application/clinical-request-kernel.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
+
+  - ontologyId: RULE-CARE-TEAM-TRANSFER-SCOPE
+    errorCodes:
+      - CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+      - CARE_TEAM_ASSIGNMENT_CONFLICT
+      - CARE_TEAM_TRANSFER_CONFLICT
+      - OPERATION_IDENTITY_NOT_ALLOWED
+      - ROLE_NOT_ALLOWED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/domain/care-team.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: RULE-DOC-DYNAMIC-HISTORY-V2
     errorCodes:
@@ -667,10 +1064,15 @@ rules:
       path: docs/architecture/outpatient-workflows.md
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
-      - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-workflow-context.ts
+      - path: apps/server/src/modules/outpatient/ports.ts
       - path: apps/web/src/features/outpatient/completion-checklist.tsx
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+      - apps/server/tests/w3-6a-changeset-preview-and-sign.test.ts
+      - apps/server/tests/w3-7-external-write-and-directives.test.ts
       - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
@@ -755,6 +1157,17 @@ events:
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
 
+  - ontologyId: EVT-DIRECT-INTAKE-CREATED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
   - ontologyId: EVT-PAY-CONFIRMED
     outboxKind: laboratory.request.accept
     status: implemented
@@ -790,6 +1203,17 @@ events:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+
+  - ontologyId: EVT-CARE-TEAM-TRANSFERRED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: EVT-RX-DISPENSED
     status: implemented
@@ -882,6 +1306,7 @@ roles:
     abacDimensions:
       - workspace-epoch-isolation
       - outpatient-case-responsibility
+      - care-team-assignment-scope
       - encounter-in-progress
     status: implemented
     visibility: public
@@ -890,9 +1315,11 @@ roles:
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
       - path: apps/server/src/modules/identity/application/identity-service.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: ROLE-CASHIER
     roleCode: cashier
@@ -941,8 +1368,24 @@ roles:
     visibility: public
     sourceRefs:
       - path: apps/server/src/kernel/outbox-dispatcher.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
     testRefs:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+      - apps/server/tests/system-principals-http.test.ts
+
+  - ontologyId: ROLE-PREVISIT-INTAKE-SYSTEM
+    roleCode: previsit-intake-system
+    abacDimensions:
+      - system-principal-only
+      - active-epoch-reverified
+      - target-practitioner-role-verified
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
 screens:
   - ontologyId: SCR-REGISTRAR-WORKBENCH

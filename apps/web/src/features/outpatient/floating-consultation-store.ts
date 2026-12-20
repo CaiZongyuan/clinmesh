@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import {
   CONSULTATION_PEEK_OPACITY_BOUNDS,
   CONSULTATION_PIP_PREFS_STORAGE_KEY,
@@ -42,7 +43,7 @@ export const FLOATING_CONSULTATION_DEFAULTS = {
   compactHeight: 348,
   minWidth: 336,
   maxWidth: 640,
-  minHeight: 320,
+  minHeight: 348,
   maxHeight: 720,
   marginX: 8,
   minTop: 52,
@@ -60,7 +61,7 @@ export function resolveFloatingConsultationSize(
   if (viewport.width < FLOATING_CONSULTATION_DEFAULTS.narrowBreakpoint) {
     return {
       w: Math.max(240, viewport.width - FLOATING_CONSULTATION_DEFAULTS.marginX * 2),
-      h: Math.min(compact ? 320 : 440, maxH),
+      h: Math.min(compact ? FLOATING_CONSULTATION_DEFAULTS.compactHeight : 440, maxH),
     }
   }
   const rawW = compact ? FLOATING_CONSULTATION_DEFAULTS.compactWidth : rect.w
@@ -198,6 +199,12 @@ subscribeConsultationPipPreferences(() => {
     }
   })
 })
+
+export function resetFloatingConsultationSession(): void {
+  useFloatingConsultationStore.setState({ draftsByCaseId: {}, expanded: false })
+}
+
+registerSignOutCleanup(resetFloatingConsultationSession)
 
 export function resetFloatingConsultationView(): void {
   useFloatingConsultationStore.getState().reset()

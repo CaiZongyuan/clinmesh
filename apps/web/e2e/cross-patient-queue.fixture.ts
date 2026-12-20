@@ -10,6 +10,7 @@ import {
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test as base } from './fixtures.ts'
 import { drgBrowserApi } from './inpatient-drg.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 export const libraryTest = base
 
@@ -28,7 +29,7 @@ export async function preparePatientLibraryQueue(page: Pick<Page, 'request'>, ap
   await api.login('admin')
   const session = sessionContextSchema.parse(await (await api.get('/api/auth/context')).json())
   const response = await page.request.post(`${app.origin}/api/sim/v1/synthetic-cases/authored-pack/prepare`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin, session.actor.practitionerRoleId)) },
     data: { input: { expectedEpoch: session.actor.epoch } },
   })
   expect(response.status()).toBe(200)

@@ -1,6 +1,7 @@
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Building2Icon, KeyRoundIcon, LaptopIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { WebPluginId } from './plugin-contracts.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 export type SettingsScope = 'device' | 'device-secret' | 'workspace'
@@ -9,6 +10,7 @@ export interface SettingsSearchItem {
   id: string
   path: string
   anchor?: string
+  requiredPlugin?: WebPluginId
   titleZh: string
   titleEn: string
   sectionZh: string
@@ -134,35 +136,59 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     keywords: ['module', 'assembly', 'restart', 'safe mode', 'pack', 'epoch', 'drg', 'lakehouse', 'voice', '模块', '重启', '数据包', '安全模式'],
   },
   {
+    id: 'agent-write-approval',
+    path: '/settings/agent-write-approval',
+    titleZh: '第 ② 档审批设置与待批准提议列表',
+    titleEn: 'Tier-2 Approval Settings & Pending Action Proposals',
+    sectionZh: '第 ② 档审批设置',
+    sectionEn: 'Tier-2 Approvals',
+    keywords: ['approval', 'proposal', 'batch', 'per-item', 'auto', 'tier', 'agent', '审批', '提议', '批量确认', '逐条审批', '免审批', '待批准'],
+  },
+  {
+    id: 'staff-accounts',
+    path: '/settings/staff',
+    titleZh: '职工账号、科室病区与一次性激活码',
+    titleEn: 'Staff Accounts, Department/Ward & One-Time Activation',
+    sectionZh: '职工账号',
+    sectionEn: 'Staff Accounts',
+    keywords: ['staff', 'account', 'activation', 'department', 'ward', 'role', '职工', '账号', '激活', '科室', '病区', '全院出诊'],
+  },
+  {
     id: 'artifact-remotes',
     path: '/settings/remotes',
+    requiredPlugin: 'remote-distribution',
     titleZh: '远端分发仓库（Local / S3 / R2 / Hugging Face Hub）',
     titleEn: 'Artifact Remotes (Local / S3 / R2 / Hugging Face Hub)',
     sectionZh: '远端分发仓库',
     sectionEn: 'Artifact Remotes',
     keywords: ['remote', 's3', 'r2', 'rustfs', 'huggingface', 'hf', 'push', 'pull', 'discover', '远端', '仓库', '推送', '拉取'],
   },
-  {
-    id: 'components',
-    path: '/settings/developer/components',
-    titleZh: '开发者 UI 组件目录',
-    titleEn: 'Developer UI Component Catalog',
-    sectionZh: '开发者',
-    sectionEn: 'Developer',
-    keywords: ['component', 'catalog', 'ui', '组件', '目录'],
-  },
-  {
-    id: 'dev-reflections',
-    path: '/settings/developer/reflections',
-    titleZh: '工具调用反思与摩擦探针参数',
-    titleEn: 'Tool Call Reflections & Watchdog Thresholds',
-    sectionZh: '开发者',
-    sectionEn: 'Developer',
-    keywords: ['reflection', 'watchdog', 'friction', 'tool', 'threshold', 'cooldown', '反思', '探针', '工具', '阈值', '冷却'],
-  },
+  ...(import.meta.env.DEV
+    ? [
+        {
+          id: 'components',
+          path: '/settings/developer/components',
+          titleZh: '开发者 UI 组件目录',
+          titleEn: 'Developer UI Component Catalog',
+          sectionZh: '开发者',
+          sectionEn: 'Developer',
+          keywords: ['component', 'catalog', 'ui', '组件', '目录'],
+        },
+        {
+          id: 'dev-reflections',
+          path: '/settings/developer/reflections',
+          titleZh: '工具调用反思与摩擦探针参数',
+          titleEn: 'Tool Call Reflections & Watchdog Thresholds',
+          sectionZh: '开发者',
+          sectionEn: 'Developer',
+          keywords: ['reflection', 'watchdog', 'friction', 'tool', 'threshold', 'cooldown', '反思', '探针', '工具', '阈值', '冷却'],
+        },
+      ]
+    : []),
   {
     id: 'open-artifact-studio',
     path: '/settings/developer/canvas',
+    requiredPlugin: 'collaboration-canvas',
     titleZh: '协作画布（演示文稿 / 表格 / 文档 / 白板）',
     titleEn: 'Canvas (Slides / Sheets / Docs / Whiteboard)',
     sectionZh: '开发者',

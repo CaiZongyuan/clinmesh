@@ -116,6 +116,7 @@ export interface Pcm16CaptureHandle {
 }
 
 export interface StartPcm16CaptureOptions {
+  signal?: AbortSignal
   deviceId?: string | undefined
   onChunk: (pcm16: ArrayBuffer, rms: number) => void
 }
@@ -143,22 +144,37 @@ export async function startPcm16Capture(
   }
 
   const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    for (const track of stream.getTracks()) track.stop()
+  }
+  if (options.signal?.aborted) { release(); options.signal.throwIfAborted() }
+  options.signal?.addEventListener('abort', release, { once: true })
   const AudioContextCtor = window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioContextCtor) {
-    for (const track of stream.getTracks()) track.stop()
+    release()
     throw new Error('当前浏览器不支持 Web Audio API。')
   }
 
-  const context = new AudioContextCtor({ sampleRate: VOICE_SAMPLE_RATE })
-  if (context.state === 'suspended') {
-    await context.resume().catch(() => undefined)
-  }
-  const source = context.createMediaStreamSource(stream)
-  // Silent sink keeps the audio graph pulling without outputting microphone audio to speakers.
-  const silentGain = context.createGain()
-  silentGain.gain.value = 0
-  silentGain.connect(context.destination)
+  const { context, source, silentGain } = await (async () => {
+    let createdContext: AudioContext | undefined
+    try {
+      createdContext = new AudioContextCtor({ sampleRate: VOICE_SAMPLE_RATE })
+      if (createdContext.state === 'suspended') await createdContext.resume()
+      const source = createdContext.createMediaStreamSource(stream)
+      const silentGain = createdContext.createGain()
+      silentGain.gain.value = 0
+      silentGain.connect(createdContext.destination)
+      return { context: createdContext, source, silentGain }
+    } catch (error) {
+      release()
+      await createdContext?.close().catch(() => undefined)
+      throw error
+    }
+  })()
 
   let stopped = false
   let workletUrl: string | null = null
@@ -180,9 +196,7 @@ export async function startPcm16Capture(
     }
     try { source.disconnect() } catch { /* ignore */ }
     try { silentGain.disconnect() } catch { /* ignore */ }
-    for (const track of stream.getTracks()) {
-      try { track.stop() } catch { /* ignore */ }
-    }
+    release()
     if (workletUrl !== null) {
       URL.revokeObjectURL(workletUrl)
       workletUrl = null

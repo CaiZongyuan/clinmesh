@@ -22,6 +22,6 @@
 
 ## PCI 耗材推荐的临床输入与证据边界
 
-结合 [CVIT 2021 血管内超声专家共识](https://link.springer.com/article/10.1007/s12928-021-00824-0) 与项目耗材模型（[`pci-data.ts`](../../apps/server/src/modules/case-simulation/domain/pci-data.ts)、[`cardiovascular-materials.ts`](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)、[`inpatient-surgery.ts`](../../packages/contracts/src/inpatient-surgery.ts)）核验：
+结合 [CVIT 2021 血管内超声专家共识](https://link.springer.com/article/10.1007/s12928-021-00824-0) 与项目耗材模型（[`pci-data.ts`](../../apps/server/src/modules/inpatient/domain/pci-data.ts)、[`cardiovascular-materials.ts`](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)、[`inpatient-surgery.ts`](../../packages/contracts/src/inpatient-surgery.ts)）核验：
 - **测量语义不可混用**：病变直径、近远端参考血管管腔/外弹力膜（EEM）直径与病变长度具有严格方法学边界（如无电动回撤系统的手动回撤不可测长），不能把单一“直径”数字直接等同于器械规格，未知测量必须保持未知。
 - **合成方案不等于临床 IFU**：本院四项心血管耗材（`0.014` 导丝、`6F` 导引导管、`2.5×15 mm` 预扩球囊、`3.0×18 mm` 药物洗脱支架）及单枚支架底稿属于显式标记的**有界合成适配方案**，未接入真实器械注册说明书（IFU）与跨品牌组合兼容认证；因此耗材预计只比较医生已确认方向与有限合成兼容候选并展示价格口径，严禁从 DRG 支付参考额倒推耗材规格或数量。

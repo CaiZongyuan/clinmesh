@@ -170,7 +170,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
         {write.storageFailure !== null ? <Alert variant="destructive"><AlertTitle>{zh ? '原操作存储不可用' : 'Original intent storage unavailable'}</AlertTitle><AlertDescription>{zh ? '请恢复浏览器存储并重新打开，保留原操作意图。' : 'Restore browser storage and reopen to preserve the original intent.'}</AlertDescription></Alert> : null}
         {ownPending ? <Alert><AlertTitle>{pendingPreview ? (zh ? '原预览结果待查' : 'Original preview needs recovery') : (zh ? '原合并收款操作结果待查' : 'Original payment command needs recovery')}</AlertTitle><AlertDescription>
           <p>{zh ? '保留原选择、原费用版本及幂等键；先查询原预览结果，未找到回执时只按原键重放。' : 'Query the original receipt first; replay only the same intent and key if no receipt exists.'}</p>
-          <Button disabled={preview.isPending || write.storageFailure !== null} variant="outline" onClick={() => {
+          <Button agentResponsibility data-agent-confirm={pendingPreview ? undefined : (zh ? '查询原合并收款操作' : 'Recover original payment command')} disabled={preview.isPending || write.storageFailure !== null} variant="outline" onClick={() => {
             attempt.current = { signature: current.current, revision: revision.current }
             preview.mutate(undefined)
           }}>{pendingPreview ? (zh ? '查询原预览结果' : 'Recover original preview') : (zh ? '查询原合并收款操作' : 'Recover original payment command')}</Button>
@@ -183,7 +183,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
           </AlertDescription></Alert>}
         {state.failure !== null ? <Alert variant="destructive"><AlertTitle>{zh ? '草稿存储不可用' : 'Draft storage unavailable'}</AlertTitle><AlertDescription>
           <p>{state.failure === 'read' ? zh ? '草稿读取失败，原记录保留。请重试读取，或明确丢弃后重新填写。' : 'Draft reading failed. Retry reading the retained record or explicitly discard it before editing.' : zh ? '草稿保存失败，当前输入保留。请重试保存，或明确丢弃草稿。' : 'Draft saving failed. Retry saving the retained input or explicitly discard it.'}</p>
-          <Button disabled={draftLocked} onClick={retryDraft} variant="outline">{state.failure === 'read' ? zh ? '重试读取草稿' : 'Retry reading draft' : zh ? '重试保存草稿' : 'Retry saving draft'}</Button>
+          <Button data-agent-responsibility="" disabled={draftLocked} onClick={retryDraft} variant="outline">{state.failure === 'read' ? zh ? '重试读取草稿' : 'Retry reading draft' : zh ? '重试保存草稿' : 'Retry saving draft'}</Button>
         </AlertDescription></Alert> : null}
         <FieldGroup className="flex flex-col gap-3 sm:flex-row sm:items-end">
           <Field className="flex-1"><FieldLabel htmlFor={`${fieldsId}-filter`}>{zh ? '筛选费用' : 'Filter charges'}</FieldLabel>
@@ -241,7 +241,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
         {discarding ? <Alert><AlertTitle>{zh ? '丢弃完整私稿？' : 'Discard this draft?'}</AlertTitle><AlertDescription>
           <p>{zh ? '将移除本次选择、支付方式、处理结果和筛选，不影响原资金尝试。' : 'Remove this selection, tenders, simulator and filters.'}</p>
           <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setDiscarding(false)}>{messages.cancel}</Button>
-            <Button disabled={draftLocked} onClick={() => { if (draftLocked) return; revision.current += 1; setFrozen(undefined); preview.reset(); try { storage.discard(); setState({ draft: emptyMultiChargeDraft(), failure: null }); setDiscarding(false) } catch { setState(current => ({ ...current, failure: current.failure ?? 'save' })) } }}>{zh ? '确认丢弃草稿' : 'Confirm discard draft'}</Button></div>
+            <Button data-agent-responsibility="" disabled={draftLocked} onClick={() => { if (draftLocked) return; revision.current += 1; setFrozen(undefined); preview.reset(); try { storage.discard(); setState({ draft: emptyMultiChargeDraft(), failure: null }); setDiscarding(false) } catch { setState(current => ({ ...current, failure: current.failure ?? 'save' })) } }}>{zh ? '确认丢弃草稿' : 'Confirm discard draft'}</Button></div>
         </AlertDescription></Alert> : null}
       </div>
       <DialogFooter>
@@ -256,7 +256,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
               charges: reviewed.charges.map(charge => ({ chargeItemId: charge.chargeItemId, chargeVersion: charge.chargeVersion })) },
             isCurrent: () => mounted.current && submittedSignature === current.current && Date.parse(reviewed.expiresAt) > Date.now() })
         }}>{zh ? '确认合并收款' : 'Confirm combined payment'}</Button>}
-        <Button disabled={blocked || inputLocked || state.failure !== null || draft.selectedChargeIds.length < 2 || invalid || tenderError !== ''} onClick={() => {
+        <Button agentResponsibility disabled={blocked || inputLocked || state.failure !== null || draft.selectedChargeIds.length < 2 || invalid || tenderError !== ''} onClick={() => {
           if (blocked || inputLocked || state.failure !== null) return
           try { storage.save(draft) } catch { setState(current => ({ ...current, failure: 'save' })); return }
           setFrozen(undefined)

@@ -13,7 +13,9 @@ import { syntheticDrgIdentity, syntheticDrgSource } from '../../server/tests/fix
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
+import { signInpatientFixtureDraft } from './inpatient-changeset.fixture.ts'
 import { expect, test as base } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 /** 合成规则只验证产品 wiring；固定 CHS-DRG PCI 分组由联合 HTTP 验收拥有。 */
 export const test = base.extend({ browserApp: async ({ webRoot }, use) => {
@@ -33,7 +35,7 @@ export const test = base.extend({ browserApp: async ({ webRoot }, use) => {
     await runReferenceDatabaseCli(['migrate', '--database', referenceDatabasePath])
     await runReferenceDatabaseCli(['import', '--database', referenceDatabasePath, '--manifest', join(directory, 'release.json')])
     await writeDrgBrowserRules(drgRulesDirectory)
-    app = await startBrowserServer(webRoot, { referenceDatabasePath, activeReferenceReleaseId: 'synthetic-drg-browser', drgRulesDirectory, autoDispatchIntervalMs: 250 })
+    app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'], referenceDatabasePath, activeReferenceReleaseId: 'synthetic-drg-browser', drgRulesDirectory, autoDispatchIntervalMs: 250 })
     await use(app)
   } finally { try { await app?.close() } finally { await rm(directory, { recursive: true, force: true }) } }
 } })
@@ -56,11 +58,19 @@ export async function writeDrgBrowserRules(drgRulesDirectory: string, sourceVers
 export { expect }
 
 export function drgBrowserApi(page: Pick<Page, 'request'>, app: { origin: string; password: string }) {
-  const login = async (role: string) => expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { maxRetries: 1, headers: { origin: app.origin },
-    data: { email: `${role}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
-  const post = (path: string, input: unknown, expectedVersions?: object) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
-  })
+  let roleHeader: Record<string, string> = {}
+  const login = async (role: string) => {
+    expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { maxRetries: 1, headers: { origin: app.origin },
+      data: { email: `${role}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
+    roleHeader = await currentRoleHeader(page, app.origin)
+  }
+  const post = async (path: string, input: unknown, expectedVersions?: object) => {
+    const resolvedHeader = Object.keys(roleHeader).length > 0 ? roleHeader : await currentRoleHeader(page, app.origin)
+    return page.request.post(app.origin + path, {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...resolvedHeader },
+      data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
+    })
+  }
   const get = (path: string) => page.request.get(app.origin + path, { maxRetries: 1 })
   return { login, post, get }
 }
@@ -81,8 +91,8 @@ export async function createDrgBrowserPatient(page: Pick<Page, 'request'>, app: 
 }
 
 export async function submitDrgBrowserPatient(s: Awaited<ReturnType<typeof createDrgBrowserPatient>>) {
-  const current = inpatientDetailSchema.parse(await (await s.api.get(s.path)).json()).admission
-  const issued = inpatientCommandResponseSchema.parse(await (await s.api.post(`${s.path}/discharge/issue`, { encounterVersion: current.versionId, reason: '合成治疗完成' })).json()).data.admission
+  await signInpatientFixtureDraft(s.api, s.admissionId, { groupKind: 'inpatient-discharge', action: 'patch', operations: [{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '合成治疗完成' }] })
+  const issued = inpatientDetailSchema.parse(await (await s.api.get(s.path)).json()).admission
   await s.api.login('ward-nurse')
   expect((await s.api.post(`${s.path}/discharge/depart`, { encounterVersion: issued.versionId, reason: '合成出区核对', departureMethod: 'home' })).status()).toBe(200)
   await s.api.login('cashier')

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { copyFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,6 +23,7 @@ import { prepareDrgRulesPackage } from '../../src/infrastructure/reference-data/
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import {
   createTestClinMeshRuntime,
   createWorkerTemplateCache,
@@ -187,12 +189,14 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       body: JSON.stringify({ email: `${role}@demo.clinmesh.local`, password }) })
     assert.equal(response.status, 200)
     const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+    await rememberCookiePractitionerRole(runtime, cookie)
     cookies.set(role, cookie)
     return cookie
   }
   async function requestRaw(role: string, path: string, body: unknown, method = 'POST', key = randomUUID()) {
-    return runtime.app.request(path, { method, headers: { cookie: await login(role), origin: 'http://localhost',
-      'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) })
+    const cookie = await login(role)
+    return runtime.app.request(path, { method, headers: { cookie, origin: 'http://localhost',
+      'content-type': 'application/json', 'idempotency-key': key, ...practitionerRoleHeader(cookie) }, body: JSON.stringify(body) })
   }
   async function request(role: string, path: string, input?: unknown, key = randomUUID(), expectedVersions?: Record<string, string>) {
     return input === undefined ? runtime.app.request(path, { headers: { cookie: await login(role) } })
@@ -208,17 +212,19 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
     const path = `/api/his/v1/inpatient/admissions/${registered.id}`
     const admission = (await parsePciResponse(inpatientCommandResponseSchema, await request('ward-nurse', `${path}/receive`, {
       encounterVersion: registered.versionId, bedId }))).data.admission
-    const diagnosis = await parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
+    const diagnosisKey = randomUUID()
+    const confirmDiagnosis = async () => parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
       encounterVersion: admission.versionId, expectedRevision: 0, entries: codes.map((code, index) => ({
         catalogItemId: clinicalConcepts.find(concept => concept.code === code)!.id,
         role: index === 0 ? 'primary' : 'secondary', admissionCondition: '1',
         note: code === 'I10.x09' ? '合并高血压，演示既有药品计量；不作为PCI抗栓方案' : '合成固定成人诊断',
-      })) }))
-    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion }
+      })) }, diagnosisKey))
+    const diagnosis = await confirmDiagnosis()
+    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion, diagnosis, replayDiagnosis: confirmDiagnosis }
   }
   async function preparePciAdmission(
     materialIds = ['hospital-material-pci-stent', 'hospital-material-pci-balloon', 'hospital-material-pci-guidewire', 'hospital-material-pci-guiding-catheter'],
-    prepareOptions?: { baselineCreatinineUmolL?: number },
+    prepareOptions?: { baselineCreatinineUmolL?: number; adoptPackId?: string },
   ) {
     const { epoch } = await read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     await parsePciResponse(inpatientPciDataResponseSchema, await request('admin', '/api/his/v1/inpatient/pci-data/prepare', { expectedEpoch: epoch }))
@@ -254,6 +260,15 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       })
     }
     const path = stay.path
+    if (prepareOptions?.adoptPackId) {
+      const bundle = await read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+      const candidate = bundle.packs.find(pack => pack.packId === prepareOptions.adoptPackId)
+      assert.equal(candidate?.bindingStatus, 'suggested')
+      const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await request('inpatient-doctor', `${path}/disease-packs/${candidate.packId}/toggle`, {
+        overrideMode: 'enabled', expectedVersion: candidate.manualOverrideVersion, note: '合成医生确认术前专病核查',
+      }))
+      assert.equal(adopted.data.bindingStatus, 'adopted')
+    }
     const catalog = await read('inpatient-doctor', '/api/his/v1/inpatient/surgery-catalog', inpatientSurgeryCatalogSchema)
     const procedure = catalog.procedures.find(item => item.coding.code === '36.0700')!
     assert.equal(procedure.coding.code, '36.0700')
@@ -268,7 +283,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       const material = catalog.materials.find(item => item.id === materialId)
       assert.ok(material, `missing executable synthetic material ${materialId}`)
       const current = await read('inpatient-doctor', path, inpatientDetailSchema)
-      const result = await parsePciResponse(reservationResponse, await request('inpatient-doctor', `${path}/drg/reservations`, {
+      const result = await parsePciResponse(reservationResponse, await request('inpatient-doctor', `${path}/material-reservations`, {
         encounterVersion: current.admission.versionId, materialId, catalogVersion: material.version, quantity: 1, requestId: planned.id, reason: '合成PCI院内耗材预留' }))
       reservations = result.data.reservations
     }
@@ -424,7 +439,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
   }
   try {
     if (process.env.CLINMESH_TEST_REFERENCE_DATABASE) {
-      const releases = await read('admin', '/api/sim/v1/reference-data/releases', referenceDataReleaseListSchema)
+      const releases = await read('admin', '/api/his/v1/reference-data/releases', referenceDataReleaseListSchema)
       const active = releases.items.find(item => item.releaseId === options.activeReferenceReleaseId)
       assert.ok(active, 'The external reference release must be published')
       assert.equal(active.releaseId, 'clinmesh-cn-health-2026-09-15.r1', 'Full PCI acceptance requires the reviewed clinical release')
@@ -441,3 +456,16 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
 }
 
 export type PciPaymentDrgFixture = Awaited<ReturnType<typeof createPciPaymentDrgFixture>>
+
+export async function adoptVisitPack(fixture: PciPaymentDrgFixture, path: string, packId: string) {
+  const role = path.includes('/inpatient/') ? 'inpatient-doctor' : 'doctor'
+  const packs = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+  const candidate = packs.packs.find(entry => entry.packId === packId)
+  assert.ok(candidate)
+  assert.notEqual(candidate.activationStatus, 'inapplicable')
+  const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, `${path}/disease-packs/${packId}/toggle`, {
+    expectedVersion: candidate.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次评估',
+  }))
+  assert.equal(adopted.data.bindingStatus, 'adopted')
+  assert.equal(adopted.data.version, candidate.version)
+}

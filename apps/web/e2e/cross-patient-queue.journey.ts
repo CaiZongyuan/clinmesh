@@ -6,6 +6,7 @@ import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { syntheticCaseInstanceSchema, syntheticPatientProfileDetailSchema } from '@clinmesh/contracts/scenario'
 import { createDrgBrowserPatient, drgBrowserApi, expect, submitDrgBrowserPatient } from './inpatient-drg.fixture.ts'
 import { observeQueuePage, preparePatientLibraryQueue } from './cross-patient-queue.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 type App = Parameters<typeof preparePatientLibraryQueue>[1]
 export type QueueJourneyOptions = {
@@ -217,7 +218,7 @@ export async function runPatientLibraryRecoveryJourney(page: Page, app: App, opt
   const catalog = registrationCatalogSchema.parse(await (await prepared.api.get('/api/his/v1/catalogs/registration')).json())
   const currentTarget = syntheticCaseInstanceSchema.parse(await (await prepared.api.get(`/api/sim/v1/synthetic-cases/${targetCase.caseId}`)).json())
   const external = await page.request.post(`${app.origin}/api/his/v1/synthetic-cases/${targetCase.caseId}/actions/start-outpatient-visit`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: {
       activeBriefRevision: currentTarget.activeBriefRevision, expectedCaseRevision: currentTarget.revision,
       departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id,
       visitTypeId: catalog.visitTypes[0]!.id, visitDate: catalog.virtualDate,

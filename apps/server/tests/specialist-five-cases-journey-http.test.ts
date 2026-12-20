@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,6 +13,7 @@ import {
 } from '@clinmesh/contracts/agent'
 import { clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   apiErrorSchema,
@@ -45,7 +47,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { hisOperationCatalog, isHumanOnlyNoAgentGrantOperation } from '@clinmesh/contracts/his-operations'
 import { commandReceiptLookupSchema, getHisOperation } from '@clinmesh/contracts/his-operations-runtime'
 import { inpatientCommandResponseSchema, inpatientDetailSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
@@ -280,12 +282,16 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
 
   async function startOutpatientByGrant(caseId: string, revision: number, activeBriefRevision: number, chiefComplaint: string) {
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const started = (await grantOp('registrar', 'registration.synthetic-case.start', {
       activeBriefRevision,
       caseId,
-      departmentId: regCatalog.departments[0]!.id,
+      departmentId: generalDepartment!.id,
       expectedCaseRevision: revision,
-      locationId: regCatalog.locations[0]!.id,
+      locationId: generalLocation!.id,
       visitDate: regCatalog.virtualDate,
       visitTypeId: regCatalog.visitTypes[0]!.id,
     }, z.object({ data: startSyntheticCaseResultSchema }).passthrough())).data
@@ -433,12 +439,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.laboratoryRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status, JSON.stringify(reported.generationError)).toBe('reported')
-    await grantOp('doctor', 'laboratory-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 
@@ -463,12 +465,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.examinationRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status).toBe('reported')
-    await grantOp('doctor', 'examination-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 
@@ -488,6 +486,25 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       encounterVersion: adm.versionId,
     }, inpatientCommandResponseSchema)).data.admission
     return { ...started, admission: received }
+  }
+
+  // 普通病区不按心内科诊断自动采用，由住院医生本人确认本次建议。
+  async function adoptCoronaryPack(admissionId: string) {
+    const role = 'inpatient-doctor'
+    const bundle = await grantOp(role, 'inpatient.disease-packs.read', { admissionId }, diseasePackRuntimeBundleSchema)
+    const candidate = bundle.packs.find(pack => pack.packId === 'coronary-cad')
+    expect(candidate).toMatchObject({ bindingStatus: 'suggested', currentStageId: null })
+    const response = await runtime.app.request(`/api/his/v1/inpatient/admissions/${admissionId}/disease-packs/coronary-cad/toggle`, {
+      method: 'POST',
+      headers: { cookie: cookies.get(role)!, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { overrideMode: 'enabled', expectedVersion: candidate!.manualOverrideVersion, note: '已核对冠心病诊断及本次住院治疗计划' } }),
+    })
+    const text = await response.text()
+    assertNoCaseTruthLeak(text, '住院医生采用冠心病包')
+    expect(response.status, text).toBe(200)
+    expect(diseasePackToggleResponseSchema.parse(JSON.parse(text)).data).toMatchObject({
+      packId: 'coronary-cad', version: candidate!.version, bindingStatus: 'adopted', activationStatus: 'active',
+    })
   }
 
   async function runInpatientLabByGrant(admissionId: string, displayQuery: string, acknowledge = true) {
@@ -754,9 +771,13 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const patients = await grantOp('registrar', 'patient.search', { query: patientName }, patientSearchSchema)
     const patient = patients.items.find(item => item.id === patientId)!
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const reg = (await grantOp('registrar', 'registration.create', {
-      departmentId: regCatalog.departments[0]!.id,
-      locationId: regCatalog.locations[0]!.id,
+      departmentId: generalDepartment!.id,
+      locationId: generalLocation!.id,
       patientId,
       patientVersion: patient.versionId,
       visitDate: regCatalog.virtualDate,
@@ -812,9 +833,9 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
             dialoguePayloads.push({ systemPrompt: input.systemPrompt, userPayload: input.userPayload })
             return { content: JSON.stringify({ reply: '医生您好，我胸口闷痛一阵一阵的，伴轻微出汗。' }), model: input.model }
           }
-          if (input.schemaName === 'clinical_document_quality' || input.usageContext?.stage === 'recording') {
+          if (input.schemaName === 'clinical_document_quality') {
             return {
-              content: JSON.stringify(input.schemaName === 'clinical_document_quality' ? { agentFactChecks: [], issues: [], recordingChecks: [] } : { changes: [] }),
+              content: JSON.stringify({ agentFactChecks: [], issues: [] }),
               model: input.model,
             }
           }
@@ -856,13 +877,17 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
         headers: { cookie: cookies.get(role)! },
       })).json())
       const operationIds = hisOperationCatalog
-        .filter(op => (op.roles as readonly string[]).includes(session.actor.roleCode))
+        .filter(op =>
+          (op.roles as readonly string[]).includes(session.actor.roleCode)
+          && !isHumanOnlyNoAgentGrantOperation(op.id),
+        )
         .map(op => op.id)
       const grantRes = await runtime.app.request('/api/agent/v1/grants', {
         body: JSON.stringify({
           agentClientId: agentClient.agentClientId,
           operationIds,
           practitionerRoleId: session.actor.practitionerRoleId,
+          purpose: 'evaluation',
           ttlSeconds: 3_600,
         }),
         headers: { 'content-type': 'application/json', cookie: adminCookie, 'idempotency-key': randomUUID(), origin: 'http://localhost' },
@@ -1098,6 +1123,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const ipScores = await grantOp('inpatient-doctor', 'inpatient.clinical-scores.read', { admissionId: admReg.id }, clinicalScoreBundleSchema)
     expect(ipScores.scores.find(s => s.id === 'grace-acs')?.status).toBe('complete')
     expect(ipScores.scores.find(s => s.id === 'timi-ua-nstemi')?.status).toBe('complete')
+    await adoptCoronaryPack(admReg.id)
     const ipTopics = await grantOp('inpatient-doctor', 'inpatient.guideline-topics.read', { admissionId: admReg.id, topicId: 'acute-chest-pain-acs' }, guidelineTopicBundleSchema)
     expect(ipTopics.items[0]!.topic.id).toBe('acute-chest-pain-acs')
 
@@ -1335,6 +1361,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
 
     // Read `cin-perioperative-hydration` via `inpatient.order-set-drafts.read` and issue 0.9% NaCl hydration order
     const admBeforeHydration = (await grantOp('inpatient-doctor', 'inpatient.admission.read', { admissionId: stay4.admissionId }, inpatientDetailSchema)).admission
+    await adoptCoronaryPack(stay4.admissionId)
     const hydrationBundle = await grantOp(
       'inpatient-doctor',
       'inpatient.order-set-drafts.read',

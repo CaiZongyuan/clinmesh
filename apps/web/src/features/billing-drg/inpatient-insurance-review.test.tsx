@@ -166,7 +166,9 @@ it('恢复原核定时的确定拒绝只提示在原病例，手动切换后不�
   }))
   mount()
   const user = userEvent.setup(), rejected = '诊疗、费用或目录已变化，请刷新依据并重新审阅后提交。'
-  await user.click(await screen.findByRole('button', { name: '恢复原住院操作' }))
+  const recoverButton = await screen.findByRole('button', { name: '恢复原住院操作' })
+  expect(recoverButton.getAttribute('data-agent-confirm')).toBe('恢复原住院操作')
+  await user.click(recoverButton)
   await screen.findByText(rejected)
   expect(screen.getByRole('region', { name: '当前住院患者' }).textContent).toContain(original.patientName)
   expect(calls).toEqual([`/api/his/v1/inpatient/admissions/${original.id}/drg/payer-review`])

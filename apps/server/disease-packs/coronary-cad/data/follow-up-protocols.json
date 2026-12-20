@@ -1,0 +1,377 @@
+{
+  "followUpProtocols": [
+    {
+      "abnormalityRules": [
+        {
+          "conceptCode": "R07",
+          "id": "cad-fu-recurrent-chest-pain",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-chest-pain",
+              "t14-chest-pain",
+              "t30-chest-pain"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "present",
+          "rationaleZh": "随访期间出现持续胸痛或静息性胸闷提示急性缺血风险，须立即红旗预警并给予急诊指引",
+          "severity": "urgent-red-flag"
+        },
+        {
+          "conceptCode": "cad-major-bleeding-red-flag",
+          "id": "cad-fu-major-bleeding",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-major-bleeding",
+              "t14-major-bleeding",
+              "t30-major-bleeding"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "present",
+          "rationaleZh": "双联抗血小板期间出现黑便、呕血或明显活动性出血属紧急征象，须立即红旗预警并给予急诊指引",
+          "severity": "urgent-red-flag"
+        },
+        {
+          "conceptCode": "cad-minor-bleeding-symptom",
+          "id": "cad-fu-minor-bleeding",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-minor-bleeding",
+              "t14-minor-bleeding",
+              "t30-minor-bleeding"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "present",
+          "rationaleZh": "出现刷牙轻微牙龈出血、偶发鼻衄或皮肤小片瘀青等轻微出血，进入当日人工档评估并视情加约门诊复诊",
+          "severity": "same-day-manual"
+        },
+        {
+          "conceptCode": "antiplatelet-discontinuation-intent",
+          "id": "cad-fu-antiplatelet-discontinuation-inquiry",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-dapt-discontinuation-intent",
+              "t14-dapt-discontinuation-intent",
+              "t30-dapt-discontinuation-intent"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "discontinuation-inquiry",
+          "rationaleZh": "患者虽尚未自行停药但询问能否提前停用或减量抗血小板药物，须入当日人工档由临床人员及时沟通并加约复诊",
+          "severity": "same-day-manual"
+        },
+        {
+          "conceptCode": "antiplatelet",
+          "id": "cad-fu-antiplatelet-non-adherent",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-dapt-adherence",
+              "t14-dapt-adherence",
+              "t30-dapt-adherence"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "non-adherent",
+          "rationaleZh": "抗血小板已发生漏服或自行停药增加支架内血栓风险，须当日人工随访干预",
+          "severity": "same-day-manual"
+        },
+        {
+          "conceptCode": "statin",
+          "id": "cad-fu-statin-non-adherent",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-statin-adherence",
+              "t30-statin-adherence"
+            ],
+            "kind": "collection-items"
+          },
+          "operator": "non-adherent",
+          "rationaleZh": "调脂药物漏服纳入常规随访复核并评估耐受性",
+          "severity": "routine"
+        }
+      ],
+      "applicableStageIds": [
+        "discharge",
+        "follow-up"
+      ],
+      "candidateTimepoints": [
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "R07",
+              "id": "t7-chest-pain",
+              "kind": "symptom-question",
+              "labelZh": "有无持续胸痛、静息胸闷或活动受限",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-major-bleeding-red-flag",
+              "id": "t7-major-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无黑便、呕血或明显活动性出血等紧急征象",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-minor-bleeding-symptom",
+              "id": "t7-minor-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无刷牙牙龈轻微渗血或皮肤小片瘀青等轻微出血",
+              "required": true
+            },
+            {
+              "conceptCode": "antiplatelet",
+              "id": "t7-dapt-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "双联抗血小板药物按时服药依从性（是否漏服或停服）",
+              "required": true
+            },
+            {
+              "conceptCode": "antiplatelet-discontinuation-intent",
+              "id": "t7-dapt-discontinuation-intent",
+              "kind": "medication-adherence",
+              "labelZh": "是否询问能否停用或减量抗血小板药物（停药意图）",
+              "required": true
+            },
+            {
+              "conceptCode": "statin",
+              "id": "t7-statin-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "他汀类调脂药物按时服药依从性",
+              "required": true
+            }
+          ],
+          "id": "t-plus-7",
+          "labelZh": "计划生效后第 7 天（T+7）",
+          "offsetDays": 7,
+          "windowAfterDays": 2,
+          "windowBeforeDays": 1
+        },
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "R07",
+              "id": "t14-chest-pain",
+              "kind": "symptom-question",
+              "labelZh": "有无持续胸痛、静息胸闷或呼吸困难",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-major-bleeding-red-flag",
+              "id": "t14-major-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无黑便、呕血、血尿或大量活动性出血等紧急征象",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-minor-bleeding-symptom",
+              "id": "t14-minor-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无轻微牙龈出血、鼻衄或皮肤瘀青等轻微出血",
+              "required": true
+            },
+            {
+              "conceptCode": "8480-6",
+              "id": "t14-systolic-bp",
+              "kind": "measurement",
+              "labelZh": "居家静息收缩压",
+              "required": true,
+              "unit": "mmHg"
+            },
+            {
+              "conceptCode": "8462-4",
+              "id": "t14-diastolic-bp",
+              "kind": "measurement",
+              "labelZh": "居家静息舒张压",
+              "required": true,
+              "unit": "mmHg"
+            },
+            {
+              "conceptCode": "antiplatelet",
+              "id": "t14-dapt-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "双联抗血小板按时服药核对（是否已漏服或停药）",
+              "required": true
+            },
+            {
+              "conceptCode": "antiplatelet-discontinuation-intent",
+              "id": "t14-dapt-discontinuation-intent",
+              "kind": "medication-adherence",
+              "labelZh": "是否询问能否停用抗血小板药物（尚未停药的停药意图）",
+              "required": true
+            }
+          ],
+          "id": "t-plus-14",
+          "labelZh": "计划生效后第 14 天（T+14）",
+          "offsetDays": 14,
+          "windowAfterDays": 3,
+          "windowBeforeDays": 2
+        },
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "R07",
+              "id": "t30-chest-pain",
+              "kind": "symptom-question",
+              "labelZh": "有无再发持续胸痛或劳力性胸闷",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-major-bleeding-red-flag",
+              "id": "t30-major-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无黑便、呕血等严重出血征象",
+              "required": true
+            },
+            {
+              "conceptCode": "cad-minor-bleeding-symptom",
+              "id": "t30-minor-bleeding",
+              "kind": "symptom-question",
+              "labelZh": "有无轻微牙龈出血或瘀青等轻微出血",
+              "required": true
+            },
+            {
+              "conceptCode": "13457-7",
+              "id": "t30-ldl-c",
+              "kind": "measurement",
+              "labelZh": "复查低密度脂蛋白胆固醇（LDL-C）",
+              "required": true,
+              "unit": "mmol/L"
+            },
+            {
+              "conceptCode": "2160-0",
+              "id": "t30-serum-creatinine",
+              "kind": "measurement",
+              "labelZh": "复查血清肌酐",
+              "required": true,
+              "unit": "umol/L"
+            },
+            {
+              "conceptCode": "8480-6",
+              "id": "t30-systolic-bp",
+              "kind": "measurement",
+              "labelZh": "诊室或居家收缩压",
+              "required": true,
+              "unit": "mmHg"
+            },
+            {
+              "conceptCode": "antiplatelet",
+              "id": "t30-dapt-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "双联抗血小板疗程与依从性复核",
+              "required": true
+            },
+            {
+              "conceptCode": "antiplatelet-discontinuation-intent",
+              "id": "t30-dapt-discontinuation-intent",
+              "kind": "medication-adherence",
+              "labelZh": "是否存在询问提前停药的意图",
+              "required": true
+            },
+            {
+              "conceptCode": "statin",
+              "id": "t30-statin-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "调脂药物耐受性与依从性复核",
+              "required": true
+            }
+          ],
+          "id": "t-plus-30",
+          "labelZh": "计划生效后第 30 天（T+30）",
+          "offsetDays": 30,
+          "windowAfterDays": 7,
+          "windowBeforeDays": 3
+        }
+      ],
+      "derivedInputs": [],
+      "educationNodes": [
+        {
+          "id": "edu-dapt-bleeding-warning",
+          "summaryZh": "强调遵医嘱规范服用双联抗血小板药物、切勿因轻微出血自行停药，并区分轻微出血（联系随访复诊）与黑便/呕血/持续胸痛（立即急诊就医）的处置路径。",
+          "timepointIds": [
+            "t-plus-7",
+            "t-plus-14"
+          ],
+          "titleZh": "抗血小板规范用药与出血/胸痛分级警示宣教",
+          "topicCode": "cad-dapt-and-secondary-prevention"
+        },
+        {
+          "id": "edu-lipid-and-lifestyle",
+          "summaryZh": "说明复查血脂（LDL-C）和肾功能的时间安排、戒烟及血压监测记录方法。",
+          "timepointIds": [
+            "t-plus-14",
+            "t-plus-30"
+          ],
+          "titleZh": "血脂达标复查与生活方式管理宣教",
+          "topicCode": "cad-dapt-and-secondary-prevention"
+        }
+      ],
+      "escalationThresholds": [
+        {
+          "consecutiveCount": 1,
+          "descriptionZh": "任一次采集命中紧急红旗（黑便、呕血或持续胸痛）立即触发急诊应急指引与人工告警。",
+          "id": "cad-esc-urgent-red-flag",
+          "targetAction": "immediate-emergency-referral",
+          "triggerSeverity": "urgent-red-flag"
+        },
+        {
+          "consecutiveCount": 1,
+          "descriptionZh": "出现轻微出血、询问能否停药（停药意图）或抗血小板漏服时，当日进入人工复核档由责任医生/随访护士沟通评估。",
+          "id": "cad-esc-same-day-manual",
+          "targetAction": "same-day-clinician-review",
+          "triggerSeverity": "same-day-manual"
+        },
+        {
+          "consecutiveCount": 1,
+          "descriptionZh": "当日人工级异常（如轻微出血伴停药意图）复核后按需加约门诊面对面复诊。",
+          "id": "cad-esc-same-day-in-person-followup",
+          "targetAction": "in-person-visit-upgrade",
+          "triggerSeverity": "same-day-manual"
+        },
+        {
+          "consecutiveCount": 2,
+          "descriptionZh": "30 天内连续 2 次常规级依从性异常升级为面对面门诊复诊评估。",
+          "id": "cad-esc-routine-repeat",
+          "targetAction": "in-person-visit-upgrade",
+          "triggerSeverity": "routine",
+          "withinDays": 30
+        }
+      ],
+      "exitConditions": [
+        {
+          "descriptionZh": "完成 T+7、T+14、T+30 既定随访时点且医生确认病情稳定后转入常规慢病随访。",
+          "id": "cad-exit-completed-schedule",
+          "kind": "completed-schedule"
+        },
+        {
+          "descriptionZh": "患者因临床排除冠心病路径或转出外院管理经医生确认后退出本随访方案。",
+          "id": "cad-exit-transfer-or-ruled-out",
+          "kind": "transfer-of-care"
+        }
+      ],
+      "id": "cad-secondary-prevention-followup",
+      "mandatoryInPersonTimepointIds": [
+        "t-plus-30"
+      ],
+      "referralConditions": [
+        {
+          "descriptionZh": "随访期间再发持续静息性胸痛、黑便、呕血或明显活动性出血时紧急转诊急诊科或心内科。",
+          "id": "cad-ref-emergency-cardiology",
+          "targetDepartmentCode": "CARD",
+          "targetSpecialty": "cardiology",
+          "urgency": "emergency"
+        },
+        {
+          "descriptionZh": "轻微出血伴停药意图或 30 天复查 LDL-C 未达标需调整双抗/联合降脂方案时转心内科专科门诊加约复诊。",
+          "id": "cad-ref-cardiology-outpatient",
+          "targetDepartmentCode": "CARD",
+          "targetSpecialty": "cardiology",
+          "urgency": "routine"
+        }
+      ],
+      "titleZh": "冠心病出院与门诊二级预防 30 天随访方案",
+      "version": "1.0.0"
+    }
+  ]
+}

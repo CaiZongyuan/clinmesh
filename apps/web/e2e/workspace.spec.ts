@@ -1,6 +1,7 @@
 import { sessionContextSchema } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures.ts'
+import { pageRoleHeader } from './request-role.ts'
 import { addSecondaryInpatientWard } from '../../server/tests/fixtures/inpatient-secondary-ward.ts'
 
 async function signIn(page: Page, origin: string, email: string, password: string, path = '/') {
@@ -39,9 +40,13 @@ test('an administrator switches the server-bound role and restores it after relo
   await page.getByRole('menuitemradio', { name: '挂号员', exact: true }).click()
   await expect(page).toHaveURL(`${browserApp.origin}/registration`)
   await expect(page.getByRole('heading', { name: '门诊挂号', exact: true })).toBeVisible()
-  const response = await page.request.get(`${browserApp.origin}/api/auth/context`)
+  const pageHeaders = await pageRoleHeader(page, browserApp.origin)
+  const response = await page.request.get(`${browserApp.origin}/api/auth/context`, { headers: pageHeaders })
   expect(response.status()).toBe(200)
   expect(sessionContextSchema.parse(await response.json()).actor.roleCode).toBe('registrar')
+  const defaultResponse = await page.request.get(`${browserApp.origin}/api/auth/context`)
+  expect(defaultResponse.status()).toBe(200)
+  expect(sessionContextSchema.parse(await defaultResponse.json()).actor.roleCode).toBe('administrator')
   await page.reload()
   await expect(page.getByRole('heading', { name: '门诊挂号', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '用户菜单' }).click()
@@ -74,7 +79,11 @@ test('新环境每个住院岗位只显示一次且不要求选择病区', async
   await expect(page.getByRole('menuitemradio', { name: '病区护士', exact: true })).toHaveCount(1)
   await page.getByRole('menuitemradio', { name: '住院医生', exact: true }).click()
   await expect(page).toHaveURL(`${browserApp.origin}/inpatient`)
-  const context = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
+  const context = sessionContextSchema.parse(
+    await (await page.request.get(`${browserApp.origin}/api/auth/context`, {
+      headers: await pageRoleHeader(page, browserApp.origin),
+    })).json(),
+  )
   expect(context.availableRoles.filter(role => role.code === 'inpatient-doctor')).toHaveLength(1)
   expect(context.availableRoles.filter(role => role.code === 'ward-nurse')).toHaveLength(1)
   expect(context.actor.locationId).toBe('ward-general')
@@ -89,7 +98,11 @@ test('旧病区职责保留在会话中，住院工作台不提供病区切换',
   await page.getByRole('menuitemradio', { name: '住院医生', exact: true }).click()
   await expect(page).toHaveURL(`${browserApp.origin}/inpatient`)
   await expect(page.getByRole('combobox', { name: '工作病区' })).toHaveCount(0)
-  const context = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
+  const context = sessionContextSchema.parse(
+    await (await page.request.get(`${browserApp.origin}/api/auth/context`, {
+      headers: await pageRoleHeader(page, browserApp.origin),
+    })).json(),
+  )
   expect(context.actor).toMatchObject({ roleCode: 'inpatient-doctor', locationId: 'ward-general' })
   await page.reload()
   await expect(page.getByRole('combobox', { name: '工作病区' })).toHaveCount(0)

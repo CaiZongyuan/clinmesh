@@ -21,7 +21,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
     }
   })
 
-  it('flushes HTTP 200 supervised restart response, stops HTTP listener, closes runtime cleanly, and exits with code 75', async () => {
+  it.each([false, true])('flushes HTTP 200 supervised restart response, stops HTTP listener, closes runtime cleanly, and exits with code 75 (active stream: %s)', async activeStream => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m6a-supervised-'))
     directories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -126,7 +126,16 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       enabled: true,
       pendingRestart: false,
     })
-    expect(billingModule?.requiredBy).toEqual(expect.arrayContaining(['inpatient', 'outpatient']))
+    expect(billingModule?.requiredBy).toEqual(expect.arrayContaining(['drg-cn', 'inpatient']))
+
+    const stream = activeStream ? await fetch(`${baseUrl}/api/his/v1/workspace/events`, {
+      headers: { cookie, 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
+    }) : undefined
+    const reader = stream?.body?.getReader()
+    if (activeStream) {
+      expect(stream?.status).toBe(200)
+      expect(new TextDecoder().decode((await reader?.read())?.value)).toContain('"type":"ready"')
+    }
 
     // Trigger supervised restart over real HTTP and confirm response completes BEFORE exit(75)
     const restartResp = await fetch(`${baseUrl}/api/assembly/v1/restart`, {
@@ -134,6 +143,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       headers: {
         cookie,
         origin: 'http://127.0.0.1',
+        'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
       },
     })
     expect(restartResp.status).toBe(200)
@@ -145,6 +155,8 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
 
     await exited
 
+    if (activeStream) expect((await reader?.read())?.done).toBe(true)
+    expect(server.listening).toBe(false)
     expect(exitCode).toBe(SUPERVISED_RESTART_EXIT_CODE)
     expect(controller.isRestarting()).toBe(true)
     expect(events).toEqual([
@@ -250,6 +262,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
           'content-type': 'application/json',
           cookie: adminCookie1,
           origin: 'http://localhost',
+          'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
         },
         body: JSON.stringify({
           enabledModules: [...boot1ActiveModules, 'lakehouse'],
@@ -270,7 +283,8 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
           id: 'lakehouse',
           layer: 4,
           tier: 'optional',
-          dependsOn: ['data-governance'],
+          worlds: ['sandbox', 'live'],
+          requires: ['data-governance'],
           register() {
             throw new Error('DuckDB native binding missing on host')
           },
@@ -421,7 +435,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       // 1. Disabling `billing` while dependents remain enabled returns 409 MODULE_TOGGLE_OFF_BLOCKED with dependentChains
       const billingBlocked = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
-        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
         body: JSON.stringify({
           enabledModules: profile.activeModules.filter(id => id !== 'billing'),
         }),
@@ -437,7 +451,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       // 2. Disabling leaf domain module `agent-runtime` (even alongside its optional dependent `voice`) is rejected with 400 RUNTIME_MODULE_REQUIRED
       const domainBlocked = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
-        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
         body: JSON.stringify({
           enabledModules: profile.activeModules.filter(id => id !== 'voice' && id !== 'agent-runtime'),
         }),
@@ -457,7 +471,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       // 2b. Enabling optional module `agent-mirage` succeeds (`implementedInModuleHost: true`), persists, and boots lazily on restart
       const mirageToggleOn = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
-        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
         body: JSON.stringify({
           enabledModules: [...profile.activeModules, 'agent-mirage'],
         }),
@@ -471,7 +485,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       // 3. Disabling optional `voice` while keeping `agent-mirage` enabled succeeds cleanly and leaves zero split-brain on restart
       const optionalToggle = await runtime.app.request('/api/assembly/v1/profile', {
         method: 'PUT',
-        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost' },
+        headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
         body: JSON.stringify({
           enabledModules: [...profile.activeModules.filter(id => id !== 'voice'), 'agent-mirage'],
         }),

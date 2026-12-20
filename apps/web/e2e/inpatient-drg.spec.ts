@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 test('真实住院医生入口显示 DRG 缺配置并保留临床医嘱入口', async ({ page, browserApp }) => {
   const { origin, password } = browserApp
@@ -10,8 +11,8 @@ test('真实住院医生入口显示 DRG 缺配置并保留临床医嘱入口', 
     expect((await page.request.post(`${origin}/api/auth/sign-in/email`, { headers: { origin },
       data: { email: `${role}@demo.clinmesh.local`, password } })).status()).toBe(200)
   }
-  const post = (path: string, input: unknown, expectedVersions?: object) => page.request.post(origin + path, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
+  const post = async (path: string, input: unknown, expectedVersions?: object) => page.request.post(origin + path, {
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
   })
   await login('registrar')
   const patient = createPatientResponseSchema.parse(await (await post('/api/his/v1/patients', {

@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { dirname, posix, relative, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type UserConfig } from 'vite'
 
 const VIRTUAL_CHART_UMD_ID = 'virtual:clinmesh-chart-umd-raw'
 const RESOLVED_VIRTUAL_CHART_UMD_ID = `\0${VIRTUAL_CHART_UMD_ID}`
@@ -141,10 +141,108 @@ function widgetRuntimeDevCorsPlugin(): Plugin {
   }
 }
 
+// Some browsers cache failed module fetches by URL for the lifetime of the page.
+// Keep the static import for Vite preload analysis. Only a later call after failure
+// may use a new URL, always derived from the same Rollup output file.
+function retryFailedImports(): Plugin {
+  return {
+    name: 'clinmesh-retry-failed-imports',
+    apply: 'build',
+    renderDynamicImport({ format, chunk, targetChunk }) {
+      if (format !== 'es' || !targetChunk) return null
+      const path = posix.relative(posix.dirname(chunk.fileName), targetChunk.fileName)
+      return { left: `__cmLoadChunk(${JSON.stringify('./' + path)}, () => import(`, right: '))' }
+    },
+    renderChunk(code) {
+      if (!code.includes('__cmLoadChunk(')) return null
+      return {
+        code: `const __cmFailures = new Map()
+function __cmLoadChunk(path, load) {
+  const attempt = __cmFailures.get(path) ?? 0
+  const url = attempt ? path + '?retry=' + attempt : path
+  const pending = attempt ? import(url) : load()
+  return pending.catch(error => {
+    __cmFailures.set(path, attempt + 1)
+    // Only a missing chunk warrants discarding the current page.
+    const href = new URL(url, import.meta.url).href
+    const status = performance.getEntriesByName(href, 'resource').at(-1)?.responseStatus
+    if ((status === 404 || status === 410) && error instanceof Error && Object.isExtensible(error)) {
+      error[Symbol.for('clinmesh.missingChunk')] = true
+    }
+    throw error
+  })
+}
+${code}`,
+        map: null,
+      }
+    },
+  }
+}
+
+function staffModuleManifest(): Plugin {
+  return {
+    name: 'clinmesh-staff-module-manifest',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const modules: Record<string, string[]> = {}
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue
+        modules[chunk.fileName] = Object.entries(chunk.modules)
+          .filter(([, info]) => info.renderedLength > 0)
+          .map(([id]) => id.startsWith('\0') ? id.slice(1) : relative(import.meta.dirname, id).replaceAll('\\', '/'))
+          .filter(id => id.startsWith('src/') || id.startsWith('../../packages/') || id.startsWith('virtual:clinmesh-') || /node_modules\/(chart\.js|openseadragon|dompurify)\//.test(id))
+      }
+      this.emitFile({ type: 'asset', fileName: '.vite/staff-modules.json', source: JSON.stringify(modules) })
+    },
+  }
+}
+
+const contractsRoot = `${resolve(import.meta.dirname, '../../packages/contracts/src').replaceAll('\\', '/')}/`
+const declarationOnlyModules = new Set([
+  '../../packages/ui/src/components/message-scroller.tsx',
+  'src/features/pharmacy/index.ts',
+  'src/features/assistant/agent-sessions-api.ts',
+  'src/features/assistant/artifact-export.ts',
+  'src/features/assistant/tool-display-labels.ts',
+  'src/features/assistant/work-process-block.tsx',
+  'src/features/clinical-proposal/inpatient-changeset.tsx',
+  'src/features/billing-drg/inpatient-surgery-completion-draft.ts',
+  'src/features/data-governance/schemas.ts',
+  'src/features/data-governance/topology.ts',
+  'src/features/data-governance/modules-and-packs-settings-page.tsx',
+  'src/shell/inpatient-write-intent.ts',
+].map(path => resolve(import.meta.dirname, path).replaceAll('\\', '/')))
+
+export const PATIENT_DEV_PROXY_PATH_PATTERN = '^/p(?:/|\\?|$)'
+
+export function resolveDevProxyTarget(env: Record<string, string | undefined> = process.env): string {
+  const explicitOrigin = env.CLINMESH_DEV_API_ORIGIN?.trim()
+  if (explicitOrigin) return explicitOrigin.replace(/\/+$/, '')
+  const port = env.CLINMESH_PORT?.trim() || '51868'
+  return `http://127.0.0.1:${port}`
+}
+
+export function createWebDevProxy(
+  target = resolveDevProxyTarget(),
+): NonNullable<NonNullable<UserConfig['server']>['proxy']> {
+  return {
+    '/api': {
+      target,
+      ws: true,
+    },
+    '/fhir': target,
+    [PATIENT_DEV_PROXY_PATH_PATTERN]: target,
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin()],
+  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), retryFailedImports(), staffModuleManifest()],
   build: {
+    manifest: true,
     rollupOptions: {
+      treeshake: {
+        moduleSideEffects: id => !declarationOnlyModules.has(id) && !id.startsWith(contractsRoot),
+      },
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         widgetRuntime: resolve(import.meta.dirname, 'widget-runtime/index.html'),
@@ -152,12 +250,6 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:51868',
-        ws: true,
-      },
-      '/fhir': 'http://127.0.0.1:51868',
-    },
+    proxy: createWebDevProxy(),
   },
 })

@@ -49,7 +49,7 @@ export async function runDrgAgentJourney(page: Page, app: PciBrowserApp, open: O
   expect(confirmedResponse.status()).toBe(200)
   inpatientMaterialEstimateResponseSchema.parse(await confirmedResponse.json())
   await expect(stepTwo).toContainText('已为本计划预留')
-  const reserved = await s.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reserved = await s.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(reserved.reservations.filter(item => item.status === 'reserved')).toHaveLength(4)
   expect(posts).toBe(1)
   expect(app.modelFeatures).toHaveLength(2)
@@ -102,6 +102,6 @@ export async function runDrgAgentInvalidationJourney(page: Page, app: PciBrowser
   await expect(stepTwo).toContainText('选型已变化，请核对耗材后再次确认。')
   await expect(stepTwo).toContainText('与新测量不符：')
   await expect(stepTwo.getByRole('spinbutton', { name: /预计数量：.*支架/ })).toHaveValue('1')
-  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations.filter(item => item.status === 'reserved')).toHaveLength(4)
+  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations.filter(item => item.status === 'reserved')).toHaveLength(4)
   expect(app.modelFeatures).toHaveLength(2)
 }

@@ -8,6 +8,7 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { createGenUiE2eMockResponder } from '../../server/tests/fixtures/genui-e2e.ts'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 function buildSandboxAttackAndChartHtml(trapOrigin: string): string {
   return `
@@ -134,6 +135,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
   const exportTempDir = await mkdtemp(join(tmpdir(), 'clinmesh-offline-export-e2e-'))
 
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['collaboration-canvas'],
     syntheaProvider: new StubSyntheaProvider(),
     mockTokensPerSecond: 100_000,
     chatCompletionsProvider: {
@@ -170,7 +172,6 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
         mockMode: true,
         provider: 'openai-compatible',
         baseUrl: '',
-        apiKey: '',
         showLiveThinking: true,
         assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
         patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
@@ -344,7 +345,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     const restoreRes = await page.request.post(
       `${server.origin}/api/artifacts/${timelineArtifactId}/versions/${v1Id}/restore`,
       {
-        headers: { origin: server.origin },
+        headers: { origin: server.origin, ...(await currentRoleHeader(page, server.origin)) },
         data: { expectedVersionId: v1Id },
       },
     )
@@ -381,20 +382,18 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(page.getByText('病例时间轴与复盘纪要')).toBeVisible()
     await expect(page.getByText('DRG 付费原理可视化学习笔记')).toBeVisible()
 
-    // 7. Sign in as administrator (global reflection & Open Artifact settings require administrator role),
-    //    then navigate to /settings/developer/reflections -> inspect calm defaults & update duration setting!
+    // 7. Sign in as administrator (Open Artifact settings require administrator role),
+    //    and verify the dev-reflection page is stripped from the production web bundle
+    //    (wait for the real fallback page heading before asserting absence).
     const signInAdminRes = await page.request.post(`${server.origin}/api/auth/sign-in/email`, {
       headers: { origin: server.origin },
       data: { email: 'admin@demo.clinmesh.local', password: server.password },
     })
     expect(signInAdminRes.ok()).toBe(true)
+    await page.evaluate(() => { window.name = '' })
     await page.goto(`${server.origin}/settings/developer/reflections`)
-    await expect(page.getByTestId('dev-reflections-settings-page')).toBeVisible({ timeout: 10_000 })
-    const durationInput = page.getByTestId('dev-reflection-max-duration-input')
-    await expect(durationInput).toHaveValue('120')
-    await durationInput.fill('180')
-    await page.getByTestId('dev-reflection-save-settings-btn').click()
-    await expect(page.getByText(/反思策略参数已保存/)).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('dev-reflections-settings-page')).toHaveCount(0)
 
     // 8. Navigate to /settings/developer/canvas -> default OFF, save enabled toggle
     await page.goto(`${server.origin}/settings/developer/canvas`)

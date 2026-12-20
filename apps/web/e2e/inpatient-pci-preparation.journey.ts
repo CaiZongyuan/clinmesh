@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { expect, type Page } from '@playwright/test'
 import { inpatientDetailSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientPharmacySchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -18,6 +19,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const s = app.fixture
   await loginPciBrowser(page, app, 'admin')
   await page.goto(`${app.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const preparation = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await preparation.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
   await expect(preparation).toContainText('目录已准备')
@@ -26,7 +28,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const source = pciCaseSourceResponseSchema.parse(await (await sourceResponse).json()).data
   expect(source.case).toMatchObject({ status: 'brief-ready', activeBriefRevision: 1 })
   await expect(page.getByRole('tab', { name: '患者库', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('tab', { name: '演示准备', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await expect(preparation).toContainText('患者档案已就绪，可办理入院')
   await page.getByRole('tab', { name: '患者库', exact: true }).click()
   await expect(page.getByText('当前使用', { exact: true })).toBeVisible()
@@ -40,6 +42,8 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   await page.getByRole('option', { name: /合成冠脉病例甲/ }).click()
   await page.getByRole('button', { name: '办理住院', exact: true }).click()
   await expect(page.getByRole('heading', { name: '合成冠脉病例甲', exact: true })).toBeVisible()
+  // 待登记时已显示患者姓名，登记摘要只在写入完成后出现。
+  await expect(page.getByRole('region', { name: '登记摘要', exact: true })).toBeVisible()
   const admissions = await s.read('registrar', '/api/his/v1/inpatient/admissions', inpatientListSchema)
   expect(admissions.items).toHaveLength(1)
   const admission = admissions.items[0]!
@@ -69,11 +73,10 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   expect(laboratories).toHaveLength(9)
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await page.getByRole('button', { name: '开立住院检查', exact: true }).click()
-  await composer.getByRole('group', { name: '检验分类', exact: true }).getByRole('button', { name: '术前常规单项', exact: true }).click()
+  await expect(composer.getByRole('group', { name: '检验分类', exact: true })).toHaveCount(0)
+  await expect(composer.getByRole('button', { name: /^选择/ })).toHaveCount(9)
   await composer.getByRole('button', { name: '加入本类可开项目（9）', exact: true }).click()
-  await composer.getByRole('button', { name: '开立所选检验（9）', exact: true }).click()
-  await expect(composer.getByText('已成功开立 9 项', { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
+  await finishInpatientDraftSelection(page, 9)
   await expect(composer).toHaveCount(0)
   await open('ward-nurse', admission.patientName)
   await stage(page, '检查检验')
@@ -106,6 +109,10 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   }
   page.on('response', receiveAcknowledgement)
   await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
+  // 九份报告串行提交，逐笔等待回执后再核对最终展示。
+  for (const index of laboratories.keys()) {
+    await expect.poll(() => acknowledgements[index], `第 ${index + 1} 份报告已阅回执`).toBe(200)
+  }
   await expect(reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('本次办理已结束 · 成功 9/9')
   page.off('response', receiveAcknowledgement)
   expect(acknowledgements).toEqual(Array.from({ length: 9 }, () => 200))
@@ -195,7 +202,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   }
   await page.getByRole('button', { name: '确认手术耗材', exact: true }).click()
   await expect(stepTwo).toContainText('已为本计划预留')
-  const reservations = (await s.read('inpatient-doctor', `${path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations
+  const reservations = (await s.read('inpatient-doctor', `${path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations
   const pciReservations = reservations.filter(item => item.requestId === planned.id)
   expect(pciReservations).toHaveLength(4)
   expect(reservations.filter(item => item.requestId !== planned.id)).toEqual([expect.objectContaining({
@@ -221,6 +228,8 @@ export async function executePciMedicationThroughPages(page: Page, app: PciBrows
   const admission = (await s.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
   const catalog = await s.read('inpatient-doctor', '/api/his/v1/inpatient/clinical-catalog', inpatientFullCatalogSchema)
   const ordersBefore = (await s.read('inpatient-doctor', `${stay.path}/clinical`, inpatientFullClinicalSchema)).orders.map(item => item.id)
+  const linkedSurgery = surgeryExecutionId ? (await s.read('inpatient-doctor', `${stay.path}/surgeries`, inpatientSurgerySchema)).executions.find(item => item.id === surgeryExecutionId) : undefined
+  if (surgeryExecutionId) expect(linkedSurgery).toBeDefined()
   const acknowledgeCompleted = (label: string) => acknowledgeInpatientCompletion(page, `${label} · ${admission.patientName}`)
   await open('inpatient-doctor', admission.patientName)
   await stage(page, '诊断医嘱')
@@ -236,12 +245,15 @@ export async function executePciMedicationThroughPages(page: Page, app: PciBrows
     }
     if (surgeryExecutionId) {
       await page.getByLabel('术后医嘱关联手术', { exact: true }).click()
-      await page.getByRole('option', { name: /36.0700 ·/ }).click()
+      await page.getByRole('option', { name: linkedSurgery!.actualProcedure.coding.display, exact: true }).click()
     }
-    await page.getByRole('button', { name: '开立所选医嘱（1）', exact: true }).click()
-    await expect(page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByText(`${medication.display} · 待护士校对`, { exact: true }).last()).toBeVisible()
-    await page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
-    await expect(page.locator('article').filter({ hasText: medication.display }).filter({ hasText: '待校对' })).toBeVisible()
+    await finishInpatientDraftSelection(page, 1)
+    await expect(page.locator('article').filter({ hasText: medication.display }).filter({ hasText: '已开立' })).toBeVisible()
+  }
+  if (surgeryExecutionId) {
+    const added = (await s.read('inpatient-doctor', `${stay.path}/clinical`, inpatientFullClinicalSchema)).orders.filter(item => !ordersBefore.includes(item.id))
+    expect(added).toHaveLength(suffixes.length)
+    expect(added.every(item => item.surgeryExecutionId === surgeryExecutionId)).toBe(true)
   }
   await open('ward-nurse', admission.patientName)
   await stage(page, '诊断医嘱')

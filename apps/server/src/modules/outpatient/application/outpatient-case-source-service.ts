@@ -60,12 +60,11 @@ export class OutpatientCaseSourceService {
     input: { source: 'local-completed' | 'visible-source'; entryId: string },
   ): boolean {
     if (context.practitionerRoleId === undefined) return false
-    const current = this.#context.cases.findResponsibleCasePatient(
-      context,
-      currentCaseId,
-      context.practitionerRoleId,
-    )
+    const current = this.#context.cases.findCaseInScenarioRun(context, currentCaseId)
     if (current === undefined) return false
+    if (!this.#context.evaluateCaseAccess(context, currentCaseId, current.patient_id).canRead) {
+      return false
+    }
     if (input.source === 'visible-source') {
       const sourceCaseId = this.outpatientCaseSource(context, currentCaseId, current.patient_id)?.case_id
       return sourceCaseId !== undefined
@@ -76,13 +75,11 @@ export class OutpatientCaseSourceService {
         .listInpatientHistoryItems(context, current.patient_id)
         .some(item => item.entryId === input.entryId)
     }
-    const historyCase = this.#context.cases.findResponsibleCaseByIdAndPatient(
-      context,
-      input.entryId,
-      current.patient_id,
-      context.practitionerRoleId,
-    )
-    if (historyCase === undefined) return false
+    const historyCase = this.#context.cases.findCaseById(context, input.entryId)
+    if (historyCase === undefined || historyCase.patient_id !== current.patient_id) return false
+    if (!this.#context.evaluateCaseAccess(context, historyCase.case_id, historyCase.patient_id).canRead) {
+      return false
+    }
     const encounter = this.#context.fhir.readBatch(context, 'Encounter', [historyCase.encounter_id]).get(historyCase.encounter_id)
     if (encounter === undefined) return false
     const parsed = encounterCompletionResourceSchema.safeParse(encounter)

@@ -123,6 +123,7 @@ export function defaultSyntheticLaboratoryPriceFen(coding: {
 const servicePrices: Readonly<Record<string, { category: InvestigationCategory; priceFen: number; unit: string }>> = {
   'examination-ecg-12-lead': { category: 'examination', priceFen: 3000, unit: '次检查' },
   'examination-tte': { category: 'examination', priceFen: 18000, unit: '次检查' },
+  'examination-thyroid-neck-ultrasound': { category: 'examination', priceFen: 18000, unit: '次检查' },
   'imaging-chest-radiograph': { category: 'imaging', priceFen: 8000, unit: '次检查' },
   'imaging-chest-ct-plain': { category: 'imaging', priceFen: 30000, unit: '次检查' },
   'pathology-breast-slide-consultation': { category: 'pathology', priceFen: 20000, unit: '次会诊' },

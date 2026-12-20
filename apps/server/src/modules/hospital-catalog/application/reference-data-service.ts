@@ -92,16 +92,22 @@ function builtinReferenceData(): ReferenceDataReleaseList {
 
 export class ReferenceDataService {
   readonly #activeReleaseId: string | undefined
+  readonly #inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined
   readonly #reader: ReferenceDataReader | undefined
+  readonly #historicalReader: Pick<ReferenceDataReader, 'conceptById'> | undefined
   readonly #auditInventoryRead: ((context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void) | undefined
 
   constructor(
     reader?: ReferenceDataReader,
     activeReleaseId?: string,
     auditInventoryRead?: (context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void,
+    inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined = reader,
+    historicalReader?: Pick<ReferenceDataReader, 'conceptById'>,
   ) {
     this.#activeReleaseId = activeReleaseId
+    this.#inventoryReader = inventoryReader
     this.#reader = reader
+    this.#historicalReader = historicalReader
     this.#auditInventoryRead = auditInventoryRead
   }
 
@@ -113,7 +119,7 @@ export class ReferenceDataService {
       }
       const query = offlineReferenceInventoryQuerySchema.parse(input)
       result = offlineReferenceInventoryListSchema.parse(
-        this.#reader?.offlineInventories?.(query) ?? { items: [], ...query, total: 0 },
+        this.#inventoryReader?.offlineInventories?.(query) ?? { items: [], ...query, total: 0 },
       )
     } catch (error) {
       this.#auditInventoryRead?.(context, 'failed', [])
@@ -147,13 +153,17 @@ export class ReferenceDataService {
 
   searchDiagnoses(
     context: ActorContext,
-    input: { page: number; pageSize: number; query?: string },
+    input: { page: number; pageSize: number; query?: string | undefined; conceptId?: string | undefined },
   ) {
     this.#assertDiagnosisReader(context)
     const release = this.#catalogRelease()
+    if (input.conceptId !== undefined) {
+      const concept = this.diagnosisById(context, input.conceptId)
+      return referenceDiagnosisCatalogSearchSchema.parse({ items: concept === undefined ? [] : [concept], total: concept === undefined ? 0 : 1, page: 1, pageSize: input.pageSize, releaseId: release.releaseId })
+    }
     const result = this.#reader?.searchConcepts === undefined
       ? { items: [], total: 0 }
-      : this.#reader.searchConcepts(release.releaseId, 'diagnosis', input)
+      : this.#reader.searchConcepts(release.releaseId, 'diagnosis', { page: input.page, pageSize: input.pageSize, ...(input.query === undefined ? {} : { query: input.query }) })
     return referenceDiagnosisCatalogSearchSchema.parse({
       ...result,
       page: input.page,
@@ -231,10 +241,14 @@ export class ReferenceDataService {
 
   searchMedications(
     context: ActorContext,
-    input: { page: number; pageSize: number; query?: string },
+    input: { page: number; pageSize: number; query?: string; productId?: string },
   ) {
     this.#assertCatalogReader(context)
     const release = this.#catalogRelease()
+    if (input.productId !== undefined) {
+      const product = this.medicationById(context, input.productId)
+      return referenceMedicationCatalogSearchSchema.parse({ items: product === undefined ? [] : [product], total: product === undefined ? 0 : 1, page: 1, pageSize: input.pageSize, releaseId: release.releaseId })
+    }
     const result = this.#reader?.searchMedicationProducts === undefined
       ? this.#searchBuiltinMedications(input)
       : this.#reader.searchMedicationProducts(release.releaseId, input)
@@ -257,6 +271,27 @@ export class ReferenceDataService {
   /** 病案审核按确认时冻结的 Release 核验，不随当前启用目录切换。 */
   diagnosisInRelease(releaseId: string, conceptId: string): ReferenceConcept | undefined {
     return this.#reader?.conceptById?.(releaseId, 'diagnosis', conceptId)
+      ?? this.#historicalReader?.conceptById?.(releaseId, 'diagnosis', conceptId)
+  }
+
+  /** 判断编码是否属于当前启用参考发行版中的有效诊断概念（不依赖固定编码前缀）。 */
+  hasActiveDiagnosisCode(code: string): boolean {
+    if (this.#reader === undefined) return false
+    let release: ReferenceDataReleaseSummary
+    try {
+      release = this.#catalogRelease()
+    } catch {
+      return false
+    }
+    const direct = this.#reader.conceptById?.(release.releaseId, 'diagnosis', code)
+    if (direct?.status === 'active') return true
+    if (this.#reader.searchConcepts === undefined) return false
+    const searched = this.#reader.searchConcepts(release.releaseId, 'diagnosis', {
+      page: 1,
+      pageSize: 50,
+      query: code,
+    })
+    return searched.items.some(item => item.status === 'active' && (item.code === code || item.id === code))
   }
 
   laboratoryById(context: ActorContext, conceptId: string): ReferenceConcept | undefined {

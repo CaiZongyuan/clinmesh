@@ -1,3 +1,5 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
+import { actorKindSchema } from '@clinmesh/contracts/his'
 import {
   inpatientDrgExplainInputSchema,
   inpatientDrgExplanationGenerationSchema,
@@ -31,14 +33,27 @@ const contextSchema = z.object({
   epoch: z.string(),
   scenarioRunId: z.string(),
   actorId: z.string(),
+  actorKind: actorKindSchema.optional(),
   practitionerId: z.string(),
   practitionerRoleId: z.string(),
   roleCode: z.literal('inpatient-doctor'),
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
+  agentGrantPurpose: z.enum(['assist', 'evaluation']).optional(),
+  autoProposalId: z.string().optional(),
+  delegatingActorId: z.string().nullable().optional(),
+  delegatedSessionId: z.string().nullable().optional(),
 }).strict()
-  .transform(({ agentGrantId, ...context }) => ({ ...context, ...(agentGrantId === undefined ? {} : { agentGrantId }) }))
+  .transform(({ actorKind, agentGrantId, agentGrantPurpose, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
+    ...context,
+    ...(actorKind === undefined ? {} : { actorKind }),
+    ...(agentGrantId === undefined ? {} : { agentGrantId }),
+    ...(agentGrantPurpose === undefined ? {} : { agentGrantPurpose }),
+    ...(autoProposalId === undefined ? {} : { autoProposalId }),
+    ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+    ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
+  }))
 
 const executionInputSchema = z.object({
   recordChecks: inpatientDrgRecordChecksSchema.omit({ simulation: true, frozenGrouping: true }),
@@ -309,7 +324,7 @@ export class InpatientDrgExplanation {
       const generated = await options.provider.completeJson({
         model,
         schemaName: 'inpatient_drg_recommendation',
-        jsonSchema: z.toJSONSchema(inpatientDrgExplanationGenerationSchema),
+        jsonSchema: strictOutputSchema(inpatientDrgExplanationGenerationSchema),
         systemPrompt: '只解释 recordChecks 中的确定性分组记录核对，逐项保留 issues.key 并完整引用其 evidence。实际操作、首页主操作、计划推演各有原依据，差异须回原记录核实；不直接判错或代选主操作。分组与金额缺参分别说明，不推断未提供的诊断、病组目标或患者事实，不改变诊断、报告已阅、费用、首页或分组。无差异时 observations 为空。同时用 costExplanation 解释 recordChecks.costs 与 usage 中本台已用、剩余及超计划费用，只引用确定性金额（整数分或元），不反推临床选择、不显示阈值距离；没有可解释费用时为 null。',
         userPayload: input,
         usageContext: { ...usageContext, stage: `${stage}-generation` },
@@ -326,7 +341,7 @@ export class InpatientDrgExplanation {
       const verified = await options.provider.completeJson({
         model,
         schemaName: 'inpatient_drg_verification',
-        jsonSchema: z.toJSONSchema(inpatientDrgExplanationVerificationSchema),
+        jsonSchema: strictOutputSchema(inpatientDrgExplanationVerificationSchema),
         systemPrompt: '独立核验 proposed.observations 的每一项是否受 recordChecks 的同 key 问题及原来源支持。不得增加事实、代判主操作或把模型说明视为业务更正。逐项返回原 key、supported 和理由，资料未知不能视为支持。同时独立核验 proposed.costExplanation 的金额、单位及解释只来自同一 costs/usage，返回 costExplanationSupported；无费用文字时为 null。',
         userPayload: { ...input, proposed: result },
         usageContext: { ...usageContext, stage: `${stage}-verification` },

@@ -1,11 +1,12 @@
+import { openReport, resolveReportDraft, viewReport } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   apiErrorSchema,
+  billingCaseSchema,
   cancelLaboratoryRequestRequestSchema,
   completeHospitalServiceResponseSchema,
   correctLaboratoryReportResponseSchema,
@@ -17,6 +18,7 @@ import {
   orderHospitalServiceResponseSchema,
   laboratoryRequestActionResponseSchema,
   laboratoryRequestDraftResponseSchema,
+  laboratoryServiceSnapshotSchema,
   scenarioCommandResponseSchema,
   serviceCatalogSearchSchema,
   sessionContextSchema,
@@ -32,6 +34,11 @@ import { z } from 'zod'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { WorkspaceContextError } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
+import {
+  persona as consultationPersona,
+  startConsultationCase,
+  StubSyntheaProvider as ConsultationStubSyntheaProvider,
+} from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   signIn,
@@ -259,7 +266,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expect(apiErrorSchema.parse(await unauthorizedDeleteResponse.json())).toMatchObject({
       error: {
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The outpatient case belongs to another doctor',
+        message: '当前执业岗位无权修改该病例或住院记录',
       },
     })
     const staleFhirDeleteResponse = await runtime.app.request(
@@ -968,6 +975,15 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       status: 'cancelled',
       statusReason: { concept: { coding: [{ code: 'no-longer-needed' }] } },
     })
+
+    expect(await dispatchAfterQualityChecks(runtime)).toMatchObject({ kind: 'laboratory.report-request', status: 'completed' })
+    const progress = async () => {
+      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=active', { headers: { cookie: doctorCookie } })
+      return doctorQueueSchema.parse(await response.json()).items.find(item => item.caseId === started.caseId)?.investigationProgress
+    }
+    expect(await progress()).toBe('reports-ready')
+    await saveAndIssue('lab-crp', active.draftVersion)
+    expect(await progress()).toBe('partial-reports')
   })
 
   it('rejects laboratory cancellation from another role held by the responsible practitioner', async () => {
@@ -1185,7 +1201,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     })
   })
 
-  it('persists an idempotent doctor acknowledgement without changing the signed report', async () => {
+  it('重复打开同一版本只记录一份查看，不改变签发报告', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-laboratory-acknowledgement-http-'))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -1208,63 +1224,16 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       runtime,
       password,
     )
-    const body = {
-      expectedVersions: {
-        [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-      },
-      input: { expectedRequestVersion: request.version },
-    }
-    const acknowledge = () => runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report?.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify(body),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-
-    const response = await acknowledge()
-    expect(response.status).toBe(200)
-    const first = acknowledgeLaboratoryReportResponseSchema.parse(await response.json())
-    expect(first.data).toMatchObject({
-      diagnosticReportId: request.report.diagnosticReportId,
-      requestId: request.id,
-      requestVersion: request.version + 1,
-      status: 'acknowledged',
-    })
-    expect(first.effects).toEqual([{
-      kind: 'created',
-      reference: `ReportAcknowledgement/${first.data.acknowledgementId}`,
-      versionId: '1',
-    }])
-
-    const duplicate = await acknowledge()
-    expect(duplicate.status).toBe(200)
-    const replay = acknowledgeLaboratoryReportResponseSchema.parse(await duplicate.json())
-    expect(replay.data).toEqual(first.data)
-    expect(replay.effects).toEqual([])
+    await openReport(runtime, doctorCookie, started.encounterId, request.report)
+    await openReport(runtime, doctorCookie, started.encounterId, request.report)
 
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.caseId}`,
       { headers: { cookie: doctorCookie } },
     )
-    expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
-      laboratoryRequests: {
-        requests: [expect.objectContaining({
-          id: request.id,
-          report: expect.objectContaining({
-            acknowledgement: expect.objectContaining({
-              acknowledgedAt: first.data.acknowledgedAt,
-              id: first.data.acknowledgementId,
-            }),
-            diagnosticReportId: request.report.diagnosticReportId,
-            status: 'final',
-          }),
-          status: 'acknowledged',
-          version: request.version + 1,
-        })],
-      },
-    })
+    const opened = doctorCaseDetailSchema.parse(await detailResponse.json())
+    expect(opened.sameVisitReportViews).toEqual([{ reportId: request.report.diagnosticReportId, version: request.report.diagnosticReportVersion }])
+    expect(opened.laboratoryRequests?.requests).toEqual([request])
     const reportResponse = await runtime.app.request(
       `/fhir/R5/DiagnosticReport/${request.report.diagnosticReportId}`,
       { headers: { cookie: doctorCookie } },
@@ -1298,44 +1267,13 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       runtime,
       password,
     )
-    // 放射操作同样不能作用于检验申请。
-    const imagingAcknowledgeResponse = await runtime.app.request(
-      `/api/his/v1/imaging-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-    expect(imagingAcknowledgeResponse.status).toBe(409)
-    expect(await imagingAcknowledgeResponse.json()).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT' },
-    })
-
     // 以真实开立的申请构造另一类型的已出报告申请，确保 FHIR 资源与状态都真实存在。
     runtime.database.driver.prepare(`
       UPDATE laboratory_request SET request_kind = 'imaging', reference_json = NULL
       WHERE request_id = ?
     `).run(request.id)
 
-    const acknowledgeResponse = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
+    const acknowledgeResponse = await viewReport(runtime, doctorCookie, started.encounterId, request.report)
     expect(acknowledgeResponse.status).toBe(409)
     expect(await acknowledgeResponse.json()).toMatchObject({
       error: { code: 'WORKFLOW_CONFLICT' },
@@ -1379,7 +1317,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       syntheaProvider: new StubSyntheaProvider(),
     })
     runtimes.push(runtime)
-    const { doctorCookie, request } = await createIndependentReportedLaboratoryRequest(
+    const { doctorCookie, request, started } = await createIndependentReportedLaboratoryRequest(
       runtime,
       password,
     )
@@ -1394,23 +1332,10 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       '1',
     )
 
-    const response = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '2',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-
+    const response = await viewReport(runtime, doctorCookie, started.encounterId, request.report)
     expect(response.status).toBe(409)
     expect(apiErrorSchema.parse(await response.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT' },
+      error: { code: 'EXPECTED_VERSION_CONFLICT' },
     })
   })
 
@@ -1433,47 +1358,31 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       syntheaProvider: new StubSyntheaProvider(),
     })
     runtimes.push(runtime)
-    const { doctorCookie, request } = await createIndependentReportedLaboratoryRequest(
+    const { doctorCookie, request, started } = await createIndependentReportedLaboratoryRequest(
       runtime,
       password,
     )
-    runtime.fhir.create(
-      { epoch: 'epoch-1', workspaceId: 'workspace-demo' },
-      {
-        resourceType: 'Practitioner',
-        id: 'practitioner-other-outpatient-doctor',
-        active: true,
-        name: [{ text: '合成第二门诊医生' }],
-      },
-    )
+    // W4-2：已阅权限改由访问裁决端口按当前生效主诊裁决，不再写死比对原开立医生；
+    // 当原主诊已交班进入只读态（不再具备写权限）时，返回 403 ROLE_NOT_ALLOWED。
     runtime.database.driver.prepare(`
-      UPDATE practitioner_role_binding
-      SET practitioner_id = 'practitioner-other-outpatient-doctor'
+      UPDATE care_team_assignment
+      SET status = 'handed-off-readonly',
+          ended_at = '2026-08-24T09:10:00+08:00',
+          readonly_until = '2026-08-27T09:10:00.000Z'
       WHERE workspace_id = 'workspace-demo'
+        AND epoch = 'epoch-1'
         AND practitioner_role_id = 'practitioner-role-outpatient-doctor'
+        AND status = 'active'
     `).run()
 
-    const response = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-
+    const response = await viewReport(runtime, doctorCookie, started.encounterId, request.report)
     expect(response.status).toBe(403)
     expect(apiErrorSchema.parse(await response.json())).toMatchObject({
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
   })
 
-  it('creates a new immutable report chain while preserving the acknowledged report', async () => {
+  it('DR-08 修订报告保留上版复核，新版待查看', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-laboratory-report-correction-http-'))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -1496,23 +1405,12 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       runtime,
       password,
     )
-    const acknowledgementResponse = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-    expect(acknowledgementResponse.status).toBe(200)
-    const acknowledgement = acknowledgeLaboratoryReportResponseSchema.parse(
-      await acknowledgementResponse.json(),
-    )
+    await openReport(runtime, doctorCookie, started.encounterId, request.report)
+    await resolveReportDraft(runtime, doctorCookie, started.caseId, 'sign')
+    const signed = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.caseId}`, { headers: { cookie: doctorCookie } },
+    )).json()).laboratoryRequests!.requests.find(item => item.id === request.id)!
+    expect(signed.status).toBe('acknowledged')
     const correctedWhiteCellValue = 9.4
     const correctionBody = {
       expectedVersions: {
@@ -1520,7 +1418,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       },
       input: {
         conclusion: '复核后白细胞计数位于参考范围内。',
-        expectedRequestVersion: acknowledgement.data.requestVersion,
+        expectedRequestVersion: signed.version,
         reason: '复核仪器原始数据后更正白细胞计数。',
         results: request.report.results.map(result => ({
           code: result.code,
@@ -1582,7 +1480,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     const correction = correctLaboratoryReportResponseSchema.parse(await correctionResponse.json())
     expect(correction.data).toMatchObject({
       previousDiagnosticReportId: request.report.diagnosticReportId,
-      requestVersion: acknowledgement.data.requestVersion + 1,
+      requestVersion: signed.version + 1,
       status: 'reported',
     })
     expect(correction.data.diagnosticReportId).not.toBe(request.report.diagnosticReportId)
@@ -1594,25 +1492,11 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     )
     expectCommandAuditOutcomes(runtime, 'laboratory-report.correct', ['failed', 'success'])
 
-    const repeatedAcknowledgementResponse = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1',
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-        headers: commandHeaders(doctorCookie),
-        method: 'POST',
-      },
-    )
-    expect(repeatedAcknowledgementResponse.status).toBe(200)
-    expect(acknowledgeLaboratoryReportResponseSchema.parse(
-      await repeatedAcknowledgementResponse.json(),
-    ).data).toMatchObject({
-      acknowledgementId: acknowledgement.data.acknowledgementId,
-      requestVersion: acknowledgement.data.requestVersion,
+    // W4-2：被新报告取代的旧报告（即使旧版本曾已阅）不能再被已阅，返回 409 WORKFLOW_CONFLICT。
+    const supersededAcknowledgementResponse = await viewReport(runtime, doctorCookie, started.encounterId, request.report)
+    expect(supersededAcknowledgementResponse.status).toBe(409)
+    expect(apiErrorSchema.parse(await supersededAcknowledgementResponse.json())).toMatchObject({
+      error: { code: 'WORKFLOW_CONFLICT' },
     })
 
     const detailResponse = await runtime.app.request(
@@ -1623,19 +1507,25 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     const correctedRequest = detail.laboratoryRequests?.requests.find(item => item.id === request.id)
     expect(correctedRequest).toMatchObject({
       previousReports: [{
-        acknowledgement: { id: acknowledgement.data.acknowledgementId },
+        acknowledgement: { id: signed.report!.acknowledgement!.id },
         diagnosticReportId: request.report.diagnosticReportId,
         revisionNumber: 1,
+        status: 'final',
       }],
       report: {
         diagnosticReportId: correction.data.diagnosticReportId,
         revisionNumber: 2,
         revisionOfDiagnosticReportId: request.report.diagnosticReportId,
         revisionReason: '复核仪器原始数据后更正白细胞计数。',
+        status: 'corrected',
       },
       status: 'reported',
     })
     expect(correctedRequest?.report?.acknowledgement).toBeUndefined()
+    const preview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${started.encounterId}/completion`, { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(preview.reports).toMatchObject([{ reportId: correctedRequest!.report!.diagnosticReportId, revision: 2, status: '待查看' }])
     expect(correctedRequest?.report?.results.find(result => result.code === '6690-2')).toMatchObject({
       value: correctedWhiteCellValue,
     })
@@ -2468,6 +2358,240 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       if (queueItem === undefined) await new Promise(resolve => setTimeout(resolve, 20))
     }
     expect(queueItem).toMatchObject({ caseId: testCase.caseId, status: 'awaiting-revisit' })
+  })
+
+  it('dispatches and reports hemoglobin from consultation fixture truth without duplicate charges (#983)', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-hemoglobin-fixture-http-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      chatCompletionsProvider: {
+        completeJson: async input => ({
+          content: JSON.stringify(consultationPersona),
+          model: input.model,
+        }),
+      },
+      patientPersonaModel: 'fake-persona-model',
+      syntheaProvider: new ConsultationStubSyntheaProvider(),
+    })
+    runtimes.push(runtime)
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const actor = sessionContextSchema.parse(await (await runtime.app.request(
+      '/api/auth/context',
+      { headers: { cookie: adminCookie } },
+    )).json()).actor
+    const hemoglobinConcept = {
+      code: '0100401A',
+      display: '血红蛋白测定',
+      id: 'wst-886:2026:0100401A',
+      sourceLocator: 'synthetic:test:0100401A',
+      system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026',
+      version: '2026',
+    }
+    const hemoglobinService = laboratoryServiceSnapshotSchema.parse({
+      allowedIndicationCodes: ['clinical-assessment'],
+      componentServiceIds: [],
+      doctorOrderable: true,
+      executingDepartmentId: 'department-laboratory',
+      id: 'synthetic-outpatient-hemoglobin',
+      localCode: '0100401A',
+      nameZh: '血红蛋白测定',
+      outpatientBilling: {
+        currency: 'CNY',
+        effectiveOn: '2026-08-24',
+        id: 'synthetic-outpatient-hemoglobin-price',
+        priceFen: 800,
+        source: 'synthetic-hemoglobin-fixture',
+        unit: '项目',
+        version: 1,
+      },
+      priceFen: 800,
+      referenceConcept: hemoglobinConcept,
+      referenceReleaseId: 'synthetic-hemoglobin-release',
+      reportDefinition: {
+        conclusionTemplate: '血红蛋白测定结果已完成。',
+        results: [{
+          alternateCodings: [{ code: '718-7', system: 'http://loinc.org', version: '2.83' }],
+          referenceConcept: hemoglobinConcept,
+          referenceRange: { high: 150, low: 115, text: '115-150 g/L' },
+          unit: { code: 'g/L', display: 'g/L', system: 'http://unitsofmeasure.org' },
+          valueType: 'quantity',
+        }],
+      },
+      serviceKind: 'laboratory',
+      specimen: { code: 'whole-blood', display: '全血' },
+      tatMinutes: 20,
+      version: 1,
+    })
+    runtime.database.driver.prepare(`
+      INSERT INTO hospital_service_catalog
+        (workspace_id, epoch, service_id, code, name_zh, name_en, version, active, config_json)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+    `).run(
+      actor.workspaceId,
+      actor.epoch,
+      hemoglobinService.id,
+      hemoglobinService.localCode,
+      hemoglobinService.nameZh,
+      hemoglobinService.nameZh,
+      JSON.stringify({ availableScopes: ['outpatient'], laboratoryService: hemoglobinService }),
+    )
+
+    const visit = await startConsultationCase(runtime, password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctorCookie, visit.outpatientCaseId)
+    const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }
+
+    const draftResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions,
+          input: {
+            catalogItemId: hemoglobinService.id,
+            expectedDraftVersion: 0,
+            indicationCode: 'clinical-assessment',
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(draftResponse.status, await draftResponse.clone().text()).toBe(200)
+    const draft = laboratoryRequestDraftResponseSchema.parse(await draftResponse.json()).data
+
+    const issueResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions,
+          input: { expectedDraftVersion: draft.draftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(issueResponse.status, await issueResponse.clone().text()).toBe(200)
+    const issued = issueLaboratoryRequestResponseSchema.parse(await issueResponse.json()).data
+
+    const queueItem = async (view = 'active') => {
+      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=' + view + '&pageSize=1', {
+        headers: { cookie: doctorCookie },
+      })
+      return doctorQueueSchema.parse(await response.json()).items.find(item => item.caseId === visit.outpatientCaseId)
+    }
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'awaiting-payment' })
+    expect((await queueItem('testing'))?.caseId).toBe(visit.outpatientCaseId)
+    expect(await queueItem('reports-ready')).toBeUndefined()
+    const payment = await payIndependentLaboratoryRequest(
+      runtime,
+      password,
+      visit.outpatientCaseId,
+      issued.request,
+    )
+    expect(payment.outcome).toBe('success')
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'in-progress' })
+
+    for (const kind of [
+      'laboratory.accept-request',
+      'laboratory.start-request',
+      'laboratory.report-request',
+    ]) {
+      expect(await dispatchAfterQualityChecks(runtime)).toMatchObject({ kind, status: 'completed' })
+    }
+    expect(await dispatchAfterQualityChecks(runtime)).toBeUndefined()
+
+    const detailResponse = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(detailResponse.status).toBe(200)
+    const request = doctorCaseDetailSchema.parse(await detailResponse.json())
+      .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
+
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'reports-ready' })
+    expect((await queueItem('reports-ready'))?.caseId).toBe(visit.outpatientCaseId)
+    expect(await queueItem('testing')).toBeUndefined()
+    expect(request?.status, request?.generationError?.code).toBe('reported')
+    expect(request?.generationError).toBeUndefined()
+    expect(request?.report?.results).toEqual([expect.objectContaining({
+      code: '0100401A',
+      interpretation: 'normal',
+      unit: { code: 'g/L', display: 'g/L', system: 'http://unitsofmeasure.org' },
+      value: 135,
+    })])
+
+    const observationId = request?.report?.results[0]?.observationId
+    expect(observationId).toBeTruthy()
+    const observationResponse = await runtime.app.request(
+      `/fhir/R5/Observation/${observationId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(observationResponse.status).toBe(200)
+    expect(fhirResourceSchema.parse(await observationResponse.json())).toMatchObject({
+      status: 'final',
+      valueQuantity: {
+        code: 'g/L',
+        system: 'http://unitsofmeasure.org',
+        unit: 'g/L',
+        value: 135,
+      },
+    })
+
+    const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password)
+    const billingResponse = await runtime.app.request(
+      `/api/his/v1/billing/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: cashierCookie } },
+    )
+    expect(billingResponse.status).toBe(200)
+    const billing = billingCaseSchema.parse(await billingResponse.json())
+    const matchingCharges = billing.charges.filter(charge => charge.requestId === issued.request.id)
+    expect(matchingCharges).toHaveLength(1)
+    expect(matchingCharges[0]).toMatchObject({
+      amountFen: 800,
+      paidFen: 800,
+      remainingFen: 0,
+      status: 'paid',
+    })
+
+    const chargeItemBundle = fhirBundleSchema.parse(await (await runtime.app.request(
+      `/fhir/R5/ChargeItem?encounter=Encounter/${visit.encounterId}&_total=accurate`,
+      { headers: { cookie: cashierCookie } },
+    )).json())
+    expect(chargeItemBundle.total).toBe(billing.charges.length)
+    const labChargeItems = (chargeItemBundle.entry ?? []).filter(entry => (
+      entry.resource?.id === matchingCharges[0]?.chargeItemId
+    ))
+    expect(labChargeItems).toHaveLength(1)
+
+    const paymentTransactions = billing.payments.filter(item => item.chargeItemId === matchingCharges[0]?.chargeItemId)
+    expect(paymentTransactions).toHaveLength(1)
+    expect(paymentTransactions[0]).toMatchObject({
+      amountFen: 800,
+      outcome: 'success',
+    })
+
+    const outboxRows = runtime.database.driver.prepare(`
+      SELECT kind, status, attempt
+      FROM outbox_event
+      WHERE workspace_id = ? AND epoch = ?
+        AND kind IN ('laboratory.accept-request', 'laboratory.start-request', 'laboratory.report-request')
+        AND json_extract(payload_json, '$.requestId') = ?
+      ORDER BY kind
+    `).all(actor.workspaceId, actor.epoch, issued.request.id)
+    expect(outboxRows).toEqual([
+      { attempt: 1, kind: 'laboratory.accept-request', status: 'completed' },
+      { attempt: 1, kind: 'laboratory.report-request', status: 'completed' },
+      { attempt: 1, kind: 'laboratory.start-request', status: 'completed' },
+    ])
   })
 
 })

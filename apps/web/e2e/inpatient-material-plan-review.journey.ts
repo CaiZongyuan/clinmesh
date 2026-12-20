@@ -73,7 +73,7 @@ export async function runMaterialPlanReviewJourney(page: Page, app: PciBrowserAp
   const done = page.getByRole('region', { name: '最终耗材', exact: true })
   await expect(done).toContainText(stay.procedure.coding.code)
   await expect(done).toContainText(stay.procedure.coding.display)
-  const reservations = (await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations
+  const reservations = (await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations
   expect(reservations.find(item => item.materialId === 'hospital-material-pci-guiding-catheter')?.status).toBe('released')
   expect(reservations.find(item => item.materialId === 'hospital-material-pci-guidewire')?.consumedQuantity).toBe(1)
 

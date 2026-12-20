@@ -11,6 +11,8 @@ import {
 import { offlineReferenceLockSchema } from '@clinmesh/contracts/reference-data'
 import type { CatalogAssetRecord, DataCatalogStore } from './catalog.ts'
 
+export const REFERENCE_DATA_PACKAGE_ID = 'clinmesh-cn-health'
+
 export type WorkspaceAssetClass =
   | 'operational-his'
   | 'reference-data'
@@ -377,7 +379,7 @@ export function discoverWorkspaceAssets(
       expectedRuntimePath: join(runtimeDataDir, 'clinmesh-reference.sqlite'),
       manifest: {
         schemaVersion: 'clinmesh.asset.v1',
-        id: 'clinmesh-cn-health',
+        id: REFERENCE_DATA_PACKAGE_ID,
         version: refLock.compositeRelease.releaseId,
         category: 'reference',
         packKind: 'reference-package',
@@ -730,7 +732,7 @@ export function discoverWorkspaceAssets(
         ...(renheSourcePath !== undefined ? { sha256: sha256NormalizedFile(renheSourcePath) } : {}),
       },
       ...(referenceReleaseVersion !== undefined
-        ? { dependencies: [{ id: 'clinmesh-cn-health', version: referenceReleaseVersion }] }
+        ? { dependencies: [{ id: REFERENCE_DATA_PACKAGE_ID, version: referenceReleaseVersion }] }
         : {}),
       clinicalMetadata: {
         country: 'CN',
@@ -751,7 +753,7 @@ export function discoverWorkspaceAssets(
   const authoredDependencies: { readonly id: string; readonly version: string }[] = [
     { id: 'cn-renhe-general', version: renheVersion },
     ...(referenceReleaseVersion !== undefined
-      ? [{ id: 'clinmesh-cn-health', version: referenceReleaseVersion }]
+      ? [{ id: REFERENCE_DATA_PACKAGE_ID, version: referenceReleaseVersion }]
       : []),
   ]
 

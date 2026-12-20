@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../src/kernel/index.ts'
+import { CommandExecutor, WallBusinessClock, type ActorContext } from '../src/kernel/index.ts'
 import { BillingRepository, RefundLedger } from '../src/modules/billing/index.ts'
-import { createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createBillingSimulatorAdapter } from './fixtures/billing-test-adapters.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
@@ -23,7 +23,9 @@ it('非空住院资金迁移适配旧退款，原入金、冻结账、归档JSON
     const scope = {workspaceId:'synthetic-upgrade',epoch:'epoch-1',scenarioRunId:'synthetic-run'}
     new WorkspaceRepository(database).install({...scope,scenarioId:'synthetic-inpatient-upgrade',workspaceName:'合成资金迁移医院'})
     const context: ActorContext = {...scope,actorId:'synthetic-cashier',roleCode:'cashier'}
-    const commands = new CommandExecutor(database,new FhirRepository(database)), dataSchema = z.object({admissionId:z.string()})
+    // 升级前的旧库没有 0191 的墙钟锚点，构造历史命令时使用墙钟记录审计时间。
+    const commands = new CommandExecutor(database, new FhirRepository(database), { businessClock: new WallBusinessClock() })
+    const dataSchema = z.object({admissionId:z.string()})
     const config = {context,operation:'synthetic.legacy.settle',input:{admissionId:'legacy'},idempotencyKey:'synthetic-legacy-key',expectedVersions:{},dataSchema}
     const oldJson = JSON.stringify({immutable:'合成历史快照',transactions:[{id:'legacy-refund',amountFen:-6000}]})
     const original = commands.execute(config,()=> {

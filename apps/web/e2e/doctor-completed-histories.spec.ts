@@ -19,7 +19,7 @@ test('shows family and allergy history from signed originals and revisions in th
       bundleId: 'history-bundle-revised', compositionId: 'history-revised', compositionVersion: '1',
       content: { ...originalContent, familyHistory: '', allergyHistory: '过敏药物待进一步核实。' },
       documentId: 'history-document-revised', provenanceId: 'history-provenance-revised',
-      revisionNumber: 2, revisionOfCompositionId: 'history-original', revisionReason: '核实病史并清空未确认的家族史。',
+      correctionSupported: true, revisionNumber: 2, revisionOfCompositionId: 'history-original', revisionReason: '核实病史并清空未确认的家族史。',
       signedAt: '2026-10-14T08:45:00+08:00',
     }],
     laboratoryRequests: [], timeline: [],
@@ -46,6 +46,7 @@ test('shows family and allergy history from signed originals and revisions in th
   await expect(flow.getByText('接诊 · 已完成', { exact: true })).toBeVisible()
   await expect(flow.getByText(/已完成/)).toHaveCount(1)
   await expect(flow.locator('[aria-current="step"]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '诊疗回顾', exact: true })).toHaveCount(1)
   const original = region.locator('[data-composition-id="history-original"]')
   const revised = region.locator('[data-composition-id="history-revised"]')
   await expect(original.getByText('家族史', { exact: true })).toBeVisible()
@@ -58,6 +59,40 @@ test('shows family and allergy history from signed originals and revisions in th
   await expect(revised.getByText('过敏药物待进一步核实。', { exact: true })).toBeVisible()
   await expect(revised.getByText(originalContent.familyHistory, { exact: true })).toHaveCount(0)
   await expect(revised.getByText(originalContent.allergyHistory, { exact: true })).toHaveCount(0)
+  for (const [width, height] of [[1440, 900], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height })
+    await expect(region.getByRole('navigation', { name: '病例目录' })).toBeVisible()
+    expect(await region.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await region.getByRole('navigation', { name: '病例目录' }).getByRole('button', { name: '病历', exact: true }).click()
+    await expect(revised).toBeInViewport()
+  }
+  await expect(region.getByRole('button', { name: '打印病历', exact: true })).toHaveCount(1)
+  await expect(region.getByRole('button', { name: '更正病历' })).toHaveCount(0)
+  await region.getByText('后续操作', { exact: true }).click()
+  await expect(region.getByRole('button', { name: '更正病历' })).toBeVisible()
+  await region.getByText('后续操作', { exact: true }).click()
+  await original.getByRole('button', { name: '选择此版' }).click()
+  await expect(original.getByRole('button', { name: '打印病历' })).toBeVisible()
+  await revised.getByRole('button', { name: '选择此版' }).click()
+  const paper = revised.getByRole('article')
+  const scale = revised.getByRole('combobox', { name: '病历缩放比例' })
+  for (const percent of [70, 80, 90, 100, 110, 125, 150]) {
+    await scale.click()
+    await page.getByRole('option', { name: percent + '%', exact: true }).click()
+    await expect.poll(() => paper.evaluate(node => Number(getComputedStyle(node).zoom))).toBe(percent / 100)
+  }
+  await page.emulateMedia({ media: 'print' })
+  await page.evaluate(() => {
+    window.print = () => { document.documentElement.dataset.printed = document.body.innerText }
+  })
+  await revised.getByRole('button', { name: '打印病历', exact: true }).click()
+  const printed = await page.evaluate(() => document.documentElement.dataset.printed)
+  expect(printed).toContain(originalContent.chiefComplaint)
+  expect(printed).toContain('过敏药物待进一步核实。')
+  for (const excluded of [originalContent.allergyHistory, '病例目录', '打印病历', '完诊列表', '150%', '核实病史并清空未确认的家族史。']) {
+    expect(printed).not.toContain(excluded)
+  }
+  await page.emulateMedia({ media: 'screen' })
   await page.getByRole('button', { name: '检索病例', exact: true }).click()
   await expect(header.getByText(detail.patient.name, { exact: true })).toHaveCount(0)
   await expect(flow.getByText(/已完成/)).toHaveCount(0)

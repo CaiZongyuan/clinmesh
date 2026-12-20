@@ -134,7 +134,7 @@ export function getRiskTierMeta(tier: BenchmarkToolRiskTier): {
         label: 'sandbox · QuickJS 编排',
         badgeVariant: 'info',
         boundaryNote:
-          'QuickJS CodemodeSandbox 仅允许并行编排只读/草稿工具；高危操作由 callers:["model"] 物理隔离。',
+          '可选只读代码执行（默认关闭）：工作区开启后仅允许并行编排只读 query 查询；草稿、预检与高危写入均物理隔离为 callers:["model"]。',
       }
     case 'ui-bridge':
       return {

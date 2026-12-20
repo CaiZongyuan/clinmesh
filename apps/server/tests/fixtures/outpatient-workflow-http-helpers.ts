@@ -1,5 +1,7 @@
+import { openReport, resolveReportDraft } from './visit-reports.ts'
 import { useSyntheticLaboratoryCatalog } from './consultation.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './outpatient-order-gate.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +10,6 @@ import {
   fhirResourceSchema,
 } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   billingCaseSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
@@ -29,6 +30,7 @@ import {
   paymentResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  registrationCatalogSchema,
   registrationResponseSchema,
   revisitDraftResponseSchema,
   triageResponseSchema,
@@ -95,15 +97,18 @@ export async function signIn(runtime: TestRuntime, email: string, password: stri
     method: 'POST',
   })
   if (!response.ok) throw new Error(`Test sign-in failed for ${email}`)
-  return response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  await rememberCookiePractitionerRole(runtime, cookie)
+  return cookie
 }
 
-export function commandHeaders(cookie: string, idempotencyKey = randomUUID()) {
+export function commandHeaders(cookie: string, idempotencyKey = randomUUID(), practitionerRoleId?: string) {
   return {
     'content-type': 'application/json',
     cookie,
     'idempotency-key': idempotencyKey,
     origin: 'http://localhost',
+    ...practitionerRoleHeader(cookie, practitionerRoleId),
   }
 }
 
@@ -249,11 +254,11 @@ export class StubSyntheaProvider implements ScenarioGenerationProvider {
           id: `iw${sequence}`,
           interpretation: [{ coding: [{ code: 'H', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: '10*9/L', value: 9.5 }, low: { unit: '10*9/L', value: 3.5 }, text: '3.5-9.5 x10^9/L' }],
+          referenceRange: [{ high: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 9.5 }, low: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 3.5 }, text: '3.5-9.5 x10^9/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 11.2 },
+          valueQuantity: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 11.2 },
         },
       }, {
         fullUrl: 'urn:uuid:index-hgb',
@@ -264,11 +269,11 @@ export class StubSyntheaProvider implements ScenarioGenerationProvider {
           id: `ih${sequence}`,
           interpretation: [{ coding: [{ code: 'N', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: 'g/L', value: 150 }, low: { unit: 'g/L', value: 115 }, text: '115-150 g/L' }],
+          referenceRange: [{ high: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 150 }, low: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 115 }, text: '115-150 g/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: 'g/L', value: 135 },
+          valueQuantity: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 135 },
         },
       }, {
         fullUrl: 'urn:uuid:index-plt',
@@ -279,11 +284,11 @@ export class StubSyntheaProvider implements ScenarioGenerationProvider {
           id: `ip${sequence}`,
           interpretation: [{ coding: [{ code: 'N', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: '10*9/L', value: 350 }, low: { unit: '10*9/L', value: 125 }, text: '125-350 x10^9/L' }],
+          referenceRange: [{ high: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 350 }, low: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 125 }, text: '125-350 x10^9/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 210 },
+          valueQuantity: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 210 },
         },
       }, {
         fullUrl: 'urn:uuid:index-crp',
@@ -294,11 +299,11 @@ export class StubSyntheaProvider implements ScenarioGenerationProvider {
           id: `ir${sequence}`,
           interpretation: [{ coding: [{ code: 'H', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: 'mg/L', value: 8 }, low: { unit: 'mg/L', value: 0 }, text: '0-8 mg/L' }],
+          referenceRange: [{ high: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 8 }, low: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 0 }, text: '0-8 mg/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 18.6 },
+          valueQuantity: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 18.6 },
         },
       }],
       resourceType: 'Bundle',
@@ -354,7 +359,8 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
     },
   })
   const generated = await runtime.scenarioData.processNextGenerationJob()
-  const syntheticCaseId = generated?.caseIds[0]
+  if (generated?.caseIds.length !== 1) throw new Error('Expected one synthetic patient')
+  const [syntheticCaseId] = generated.caseIds
   if (syntheticCaseId === undefined) throw new Error('Synthetic Case was not generated')
   await runtime.patientPersona.enqueue({
     caseId: syntheticCaseId,
@@ -374,15 +380,20 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
   )
   expect(caseResponse.status).toBe(200)
   const syntheticCase = await caseResponse.json() as { activeBriefRevision: number; revision: number }
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (!generalDepartment || !generalLocation) {
+    throw new Error('Expected department-general-medicine and location-outpatient in registration catalog')
+  }
   const startResponse = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(syntheticCaseId)}/actions/start-outpatient-visit`, {
       body: JSON.stringify({
         activeBriefRevision: syntheticCase.activeBriefRevision,
-        departmentId: catalog.departments[0]!.id,
+        departmentId: generalDepartment.id,
         expectedCaseRevision: syntheticCase.revision,
-        locationId: catalog.locations[0]!.id,
+        locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
-        visitTypeId: catalog.visitTypes[0]!.id,
+        visitTypeId: 'visit-general',
       }),
       headers: commandHeaders(registrarCookie),
       method: 'POST',
@@ -837,20 +848,8 @@ export async function createCompletionReadyConsultation(
         await detailResponse.json(),
       ).laboratoryRequests?.requests.find(candidate => candidate.id === issued.request.id)
       if (request?.report === undefined) throw new Error('Completion test report was not created')
-      const acknowledgeResponse = await runtime.app.request(
-        `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-        {
-          body: JSON.stringify({
-            expectedVersions: {
-              [`DiagnosticReport/${request.report.diagnosticReportId}`]: request.report.diagnosticReportVersion,
-            },
-            input: { expectedRequestVersion: request.version },
-          }),
-          headers: commandHeaders(doctorCookie),
-          method: 'POST',
-        },
-      )
-      acknowledgeLaboratoryReportResponseSchema.parse(await acknowledgeResponse.json())
+      await openReport(runtime, doctorCookie, started.encounterId, request.report)
+      await resolveReportDraft(runtime, doctorCookie, started.caseId, 'discard')
     }
   }
   if (options.pendingLaboratoryDraft === true) {
@@ -998,14 +997,14 @@ export async function createIssuedIndependentPrescription(runtime: TestRuntime, 
   return { doctorCookie, draft, encounterVersion, issued, started }
 }
 
-export async function createRegisteredCase(runtime: TestRuntime, password: string) {
+export async function createRegisteredCase(runtime: TestRuntime, password: string, gender: 'male' | 'female' = 'male') {
   const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
   const patientResponse = await runtime.app.request('/api/his/v1/patients', {
     body: JSON.stringify({
       expectedVersions: {},
       input: {
         birthDate: '1990-05-10',
-        gender: 'male',
+        gender,
         identifier: `CM-SYN-${randomUUID()}`,
         name: '合成患者周明',
       },
@@ -1014,6 +1013,11 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
     method: 'POST',
   })
   const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
+  const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', {
+    headers: { cookie: registrarCookie },
+  })
+  expect(catalogResponse.status).toBe(200)
+  const { virtualDate } = registrationCatalogSchema.parse(await catalogResponse.json())
   const registrationResponse = await runtime.app.request('/api/his/v1/registrations/actions/register', {
     body: JSON.stringify({
       expectedVersions: { [`Patient/${patient.id}`]: patient.versionId },
@@ -1021,7 +1025,7 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
         departmentId: 'department-general-medicine',
         locationId: 'location-outpatient',
         patientId: patient.id,
-        visitDate: '2026-08-24',
+        visitDate: virtualDate,
         visitTypeId: 'visit-general',
       },
     }),
@@ -1032,8 +1036,8 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
   return { patient, registrarCookie, registration }
 }
 
-export async function createTriagedCase(runtime: TestRuntime, password: string) {
-  const registered = await createRegisteredCase(runtime, password)
+export async function createTriagedCase(runtime: TestRuntime, password: string, gender: 'male' | 'female' = 'male') {
+  const registered = await createRegisteredCase(runtime, password, gender)
   const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password)
   const triageResponse = await runtime.app.request(
     `/api/his/v1/encounters/${registered.registration.encounterId}/actions/record-triage`,
@@ -1402,7 +1406,7 @@ export const completionBlockerCases: Array<{
   },
   {
     expectedCodes: ['required-reports-acknowledged'],
-    expectedStatusTexts: ['待确认必要报告已阅'],
+    expectedStatusTexts: ['待查看必要报告'],
     name: 'a required report is unacknowledged',
     options: { laboratory: 'reported' },
   },

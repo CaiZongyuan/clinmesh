@@ -16,6 +16,11 @@ import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { postoperativeDispositionNote } from './inpatient-surgery-notes.ts'
 import { apiGet } from '../../shell/api-client.ts'
+import {
+  isModuleDisabledError,
+  pollUnlessModuleDisabled,
+  useModuleEnabled,
+} from '../../shell/module-availability.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { formatFen, formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -29,8 +34,10 @@ type Props = { admission: InpatientAdmission; session: SessionContext; locale: W
   write: ReturnType<typeof useInpatientWriteIntent>; active?: boolean; compact?: boolean; showPrimaryAction?: boolean; requestId?: string | undefined; onOpenRecord?: ((target: DrgRecordTarget) => void) | undefined }
 
 /** 折叠保留处置稿；患者或行动上下文变化必须换编辑器实例。 */
-export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element {
+export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element | null {
+  const drgEnabled = useModuleEnabled('drg-cn', props.session)
   const [open, setOpen] = useState(false), [visited, setVisited] = useState(false)
+  if (!drgEnabled) return null
   const actor = props.session.actor
   const editorKey = JSON.stringify([props.session.user.id, actor.actorId, actor.workspaceId, actor.epoch, actor.scenarioRunId,
     actor.practitionerRoleId, actor.roleCode, actor.organizationId, actor.locationId, actor.practitionerId, props.admission.id])
@@ -43,24 +50,26 @@ export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element {
   </details>
 }
 
-export function InpatientDrgReviewPanel({ admission, session, locale, write, active = true, compact = false, showPrimaryAction = false, onOpenRecord, requestId }: Props): React.JSX.Element {
+export function InpatientDrgReviewPanel({ admission, session, locale, write, active = true, compact = false, showPrimaryAction = false, onOpenRecord, requestId }: Props): React.JSX.Element | null {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const drgEnabled = useModuleEnabled('drg-cn', session)
   const financial = session.actor.roleCode === 'cashier', [notes, setNotes] = useState<Record<string, string>>({}), [handoff, setHandoff] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false), [sourceId, setSourceId] = useState<string | null>(null), [editingTodo, setEditingTodo] = useState<string | null>(null)
   useLayoutEffect(() => { if (!active) { setHistoryOpen(false); setSourceId(null); setEditingTodo(null) } }, [active])
-  const review = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-review'], enabled: active,
+  const reviewActive = active && drgEnabled
+  const review = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-review'], enabled: reviewActive,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/review`, inpatientDrgReviewSchema, signal),
-    refetchInterval: active ? 3_000 : false, refetchIntervalInBackground: false, retry: false })
+    refetchInterval: pollUnlessModuleDisabled(reviewActive, 3_000), refetchIntervalInBackground: false, retry: false })
   const raw = review.error === null ? review.data : undefined
   const data = raw && requestId ? { ...raw, todos: raw.todos.filter(item => item.requestId === requestId), resolvedTodos: raw.resolvedTodos.filter(item => item.requestId === requestId),
     comparisons: raw.comparisons.filter(item => item.requestId === requestId), planBases: raw.planBases.filter(item => item.requestId === requestId) } : raw
   const openTodos = data?.todos.filter(todo => todo.status === 'pending' || todo.status === 'in-progress') ?? []
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id]
   const doctor = session.actor.roleCode === 'inpatient-doctor'
-  const surgeries = useQuery({ queryKey: [...scope, 'surgeries'], enabled: active && doctor, retry: false,
+  const surgeries = useQuery({ queryKey: [...scope, 'surgeries'], enabled: reviewActive && doctor, retry: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
-  const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], enabled: active && doctor, retry: false,
-    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+  const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], enabled: reviewActive && doctor, retry: false,
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const noteFor = (todo: z.infer<typeof inpatientDrgReviewTodoSchema>, disposition: 'confirm' | 'follow-up' = 'confirm') => notes[todo.id]
     ?? (doctor && todo.status === 'in-progress' ? todo.reason : null)
     ?? (doctor ? postoperativeDispositionNote(todo, surgeries.data?.executions ?? [], reservations.data?.reservations ?? [], locale, disposition) : '')
@@ -68,7 +77,10 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
   const ownerKey = JSON.stringify([session.user.id, session.actor, admission.id, requestId]), currentOwner = useRef(ownerKey), mounted = useRef(true)
   currentOwner.current = active ? ownerKey : ''
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const readonly = !active || admission.recordStatus === 'archived'
+  const readonly = !active
+    || admission.recordStatus === 'archived'
+    || admission.careTeamAccess?.handoffReadonly === true
+    || admission.careTeamAccess?.canWrite === false
   const roleName = (role: string) => ({ 'inpatient-doctor': t('住院医生', 'Inpatient doctor'), cashier: t('收费员', 'Cashier'), 'medical-records': t('病案人员', 'Medical records') })[role] ?? role
   const statusName = (status: string) => ({ pending: t('待核实', 'Pending'), 'in-progress': t('处理中', 'In progress'), resolved: t('已按记录解决', 'Resolved by facts'), dismissed: t('人工无需处理', 'Dismissed with reason') })[status] ?? status
   const blockedReason = (code: string | null) => ({ MODEL_DISABLED: t('AI功能已停用。', 'AI processing is disabled.'), MODEL_REQUEST_LIMIT: t('本次分析的请求额度不足。', 'The request allowance is insufficient.'), MODEL_TOKEN_LIMIT: t('本次分析的用量额度不足。', 'The usage allowance is insufficient.'), MODEL_CNY_LIMIT: t('本次分析的费用额度不足。', 'The cost allowance is insufficient.'), MODEL_METERING_UNAVAILABLE: t('暂时无法确认本次分析的用量，请联系管理员。', 'Usage cannot be confirmed. Contact an administrator.'), MODEL_RETRY_DISABLED: t('当前不允许自动重试。', 'Automatic retries are disabled.'), MODEL_LEDGER_UNAVAILABLE: t('分析用量暂时无法读取。', 'Analysis usage is temporarily unavailable.') })[code ?? ''] ?? t('分析暂不可用，请联系管理员。', 'Analysis is unavailable. Contact an administrator.')
@@ -105,6 +117,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
   }
   const compactClinical = compact && doctor
   const ownTodos = openTodos.filter(todo => todo.ownerRole === session.actor.roleCode)
+  if (!drgEnabled || isModuleDisabledError(review.error)) return null
   const canConfirmAll = doctor && !readonly && ownTodos.length > 0
   const modelStatus = data?.model ? data.model.current ? t('术后分析可查看', 'Postoperative analysis available')
     : data.model.status === 'unknown' ? t('AI请求结果未知，保留待核查，不自动重发。', 'AI outcome unknown; awaiting investigation without automatic resubmission.')
@@ -130,7 +143,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       </div><DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{t('关闭', 'Close')}</DialogClose></DialogFooter>
     </DialogContent>
   </Dialog> : null
-  const confirmAllButton = canConfirmAll ? <Button type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
+  const confirmAllButton = canConfirmAll ? <Button data-agent-responsibility="" type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
   const pendingLabel = ownTodos.length > 0 ? t(`${ownTodos.length} 项待你确认`, `${ownTodos.length} to confirm`)
     : openTodos.length > 0 ? t(`${openTodos.length} 项待处理`, `${openTodos.length} pending`)
       : data?.missing.length ? t('核查不完整', 'Review incomplete') : data?.todos.length ? t('已全部确认', 'All confirmed') : t('无待核查差异', 'No review findings')
@@ -173,7 +186,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
           : compactClinical && confirmed ? t('已确认', 'Confirmed') : statusName(todo.status)
         const note = noteFor(todo)
         const entries = compactClinical && todo.materialId ? surgeries.data?.executions.find(execution => execution.id === todo.executionId)?.materialHistory.filter(use => use.item.id === todo.materialId) ?? [] : []
-        const recheck = actionable ? <Button type="button" variant="outline" size="sm" disabled={batching || write.blocked || !note.trim() || data.status === 'frozen'} onClick={() => { setSourceId(null); void act(todo.id, 'recheck') }}>{t('复查最新业务记录', 'Recheck business facts')}</Button> : null
+        const recheck = actionable ? <Button agentResponsibility type="button" variant="outline" size="sm" disabled={batching || write.blocked || !note.trim() || data.status === 'frozen'} onClick={() => { setSourceId(null); void act(todo.id, 'recheck') }}>{t('复查最新业务记录', 'Recheck business facts')}</Button> : null
         const source = compact ? <Dialog open={sourceId === todo.id} onOpenChange={open => setSourceId(open ? todo.id : null)}><DialogTrigger render={<Button type="button" variant="link" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} />}>{compactClinical ? t('看术中登记', 'View intraoperative entries') : t('查看来源与原记录', 'View sources and original records')}</DialogTrigger>
           <DialogContent className="sm:max-w-[720px]"><DialogHeader><DialogTitle>{todo.display}</DialogTitle><DialogDescription>{t('核查来源与恢复入口', 'Review sources and recovery actions')}</DialogDescription></DialogHeader><div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4"><InpatientDrgIssueDetails issue={todo} locale={locale} financial={financial} onOpenRecord={onOpenRecord ? target => { setSourceId(null); onOpenRecord(target) } : undefined} />
             {entries.length > 0 ? <section aria-label={t('本项术中登记', 'Intraoperative entries for this material')}><h5 className="mb-2 font-medium">{t('术中登记', 'Intraoperative entries')}</h5><ul className="flex flex-col divide-y">{entries.map(use => <li key={use.id} className="flex flex-col gap-1 py-2 text-sm"><p className="flex flex-wrap gap-x-3"><time dateTime={use.recordedAt}>{formatShanghaiMinute(use.recordedAt).slice(5)}</time><span>{use.quantity} {use.item.chargeDefinition.unit}</span><span className="text-muted-foreground">v{use.item.version}</span></p><p className="whitespace-pre-wrap break-words">{use.note}</p>{use.correction ? <p className="text-muted-foreground">{t('已更正：', 'Corrected: ')}{use.correction.note}</p> : null}</li>)}</ul></section> : null}
@@ -194,8 +207,8 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
             {compactClinical ? source : null}
             {compactClinical && actionable ? <Button type="button" size="sm" variant="ghost" className="px-2 text-xs" aria-label={`${t('修改处理说明', 'Edit disposition note')} ${todo.display}`} aria-expanded={editingTodo === todo.id} onClick={() => setEditingTodo(editingTodo === todo.id ? null : todo.id)}>{t('修改说明', 'Edit note')}</Button> : null}
             {actionable ? <>
-              <Button type="button" variant="ghost" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'in-progress') }}>{doctor ? t('需要跟进', 'Follow up') : t('标记处理中', 'Start processing')}</Button>
-              <Button type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
+              <Button agentResponsibility type="button" variant="ghost" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'in-progress') }}>{doctor ? t('需要跟进', 'Follow up') : t('标记处理中', 'Start processing')}</Button>
+              <Button data-agent-responsibility="" type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
               {!compact ? recheck : null}
             </> : null}
           </div> : null}
@@ -208,7 +221,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       {data.handedOver ? <p>{t('本轮已交接：', 'Handoff completed: ')}{data.handedOver.note}</p> : !readonly && data.status === 'frozen' && ['inpatient-doctor', 'medical-records'].includes(session.actor.roleCode) ? <>
         <Field><FieldLabel htmlFor={`drg-handoff-${admission.id}`}>{t('本轮交接说明', 'Handoff note')}</FieldLabel><Input id={`drg-handoff-${admission.id}`} value={handoff} onChange={event => setHandoff(event.target.value)} maxLength={2000} /></Field>
         <p>{t('交接保留未解决待办的负责岗位，不自动解决问题，也不恢复临床分析。', 'Handoff retains responsibility for unresolved tasks and does not restart analysis.')}</p>
-        <Button disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
+        <Button data-agent-responsibility="" disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
       </> : null}
     </> : null}
   </section>

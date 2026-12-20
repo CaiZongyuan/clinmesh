@@ -1,5 +1,6 @@
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
 import {
+  agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   clinicalEntitiesResponseSchema,
@@ -18,6 +19,7 @@ import {
 } from '@clinmesh/contracts/artifacts'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import {
+  PRACTITIONER_ROLE_HEADER,
   clinicalCatalogSchema,
   doctorCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -65,6 +67,7 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const payloads = [
       sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context')),
       agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities')),
+      agentExecutionPolicyResponseSchema.parse(await fetchJson(runtime, '/api/agents/execution-policy')),
       llmProviderStatusResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/status')),
       llmProviderCatalogResponseSchema.parse(await fetchJson(runtime, '/api/agents/providers/catalog')),
       listAgentSessionsResponseSchema.parse(await fetchJson(runtime, '/api/agents/sessions')),
@@ -92,6 +95,44 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const serialized = JSON.stringify(payloads)
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(rule.pattern.test(serialized), `Forbidden pattern matched: ${rule.label}`).toBe(false)
+    }
+
+    const capabilities = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+    expect(capabilities.codeExecutionEnabled).toBe(false)
+    expect(capabilities.events.flatMap(ev => ev.tools)).not.toContain('codemode')
+
+    const nonAdminPatch = await runtime.handleFetch('/api/agents/execution-policy', {
+      method: 'PATCH',
+      body: JSON.stringify({ codeExecutionEnabled: true }),
+    })
+    expect(nonAdminPatch?.status).toBe(403)
+
+    // Switch to administrator role to test strict Zod validation & policy toggle
+    const session = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    const adminRole = session.availableRoles.find(role => role.code === 'administrator')
+    if (adminRole !== undefined) {
+      await fetchJson(runtime, '/api/auth/role', {
+        method: 'POST',
+        body: JSON.stringify({ practitionerRoleId: adminRole.id }),
+      })
+      const invalidExtraField = await runtime.handleFetch('/api/agents/execution-policy', {
+        method: 'PATCH',
+        body: JSON.stringify({ codeExecutionEnabled: true, unexpected: 'x' }),
+      })
+      expect(invalidExtraField?.status).toBe(400)
+
+      const enabledPolicy = agentExecutionPolicyResponseSchema.parse(await fetchJson(
+        runtime,
+        '/api/agents/execution-policy',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ codeExecutionEnabled: true }),
+        },
+      ))
+      expect(enabledPolicy.policy.codeExecutionEnabled).toBe(true)
+
+      const enabledCaps = agentCapabilitiesManifestSchema.parse(await fetchJson(runtime, '/api/agents/capabilities'))
+      expect(enabledCaps.codeExecutionEnabled).toBe(true)
     }
   })
 
@@ -240,5 +281,26 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     for (const bad of rejected) {
       expect(sanitizeSandboxRoute(bad), `Expected fallback to /chat for ${String(bad)}`).toBe('/chat')
     }
+  })
+
+  it('uses the request-level practitioner role header when creating a new agent session', async () => {
+    runtime = createDemoApiRuntime({ stepDelayMs: 5 })
+    const initialSession = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    const triageRole = initialSession.availableRoles.find(role => role.code === 'triage-nurse')
+    expect(triageRole).toBeDefined()
+    expect(initialSession.actor.roleCode).toBe('outpatient-doctor')
+
+    const created = agentSessionDetailSchema.parse(await fetchJson(runtime, '/api/agents/sessions', {
+      method: 'POST',
+      headers: {
+        [PRACTITIONER_ROLE_HEADER]: triageRole!.id,
+      },
+      body: JSON.stringify({ title: '请求级分诊护士会话' }),
+    }))
+    expect(created.session.scope.roleCode).toBe('triage-nurse')
+
+    // 未携带角色头的默认会话仍保持原岗位
+    const afterSession = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    expect(afterSession.actor.roleCode).toBe('outpatient-doctor')
   })
 })

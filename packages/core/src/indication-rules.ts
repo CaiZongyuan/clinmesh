@@ -57,6 +57,29 @@ export interface OrderIndicationEvaluationResult {
   status: OrderIndicationStatus
 }
 
+type IndicationRule = NonNullable<DiseasePack['indicationRules']>[number]
+const compiledRulePatterns = new WeakMap<IndicationRule, { source: string; pattern: RegExp }>()
+
+function rulePattern(rule: IndicationRule): RegExp {
+  const cached = compiledRulePatterns.get(rule)
+  if (cached?.source === rule.itemCodePattern) return cached.pattern
+  const pattern = new RegExp(rule.itemCodePattern)
+  compiledRulePatterns.set(rule, { source: rule.itemCodePattern, pattern })
+  return pattern
+}
+
+export function hasPotentialOrderIndicationRules(input: {
+  readonly candidateCodes?: readonly string[] | undefined
+  readonly itemCode: string
+  readonly orderKind: OrderIndicationOrderKind
+  readonly packs: readonly DiseasePack[]
+}): boolean {
+  const codes = [input.itemCode, ...(input.candidateCodes ?? [])].filter(Boolean)
+  return input.packs.some(pack => (pack.indicationRules ?? []).some(rule => (
+    rule.orderKind === input.orderKind && codes.some(code => rulePattern(rule).test(code))
+  )))
+}
+
 interface NormalizedPackInput {
   active: boolean
   pack: DiseasePack
@@ -80,7 +103,7 @@ function normalizePackInput(
   if ('pack' in raw && raw.pack !== undefined && 'effectiveAllowedTools' in raw) {
     const effective = raw as EffectiveDiseasePack
     return {
-      active: effective.pack.manifest.status !== 'retired',
+      active: (effective.effectiveStatus ?? effective.pack.manifest.status) !== 'retired',
       pack: effective.pack,
       vocabulary: fallbackVocabulary ?? resolveEffectiveConceptVocabulary({
         ...(effective.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: effective.hospitalOverlay.conceptVocabulary }),
@@ -102,7 +125,7 @@ function normalizePackInput(
     ? wrapper.active
     : wrapper.entry !== undefined
       ? wrapper.entry.activationStatus === 'active' && wrapper.entry.exited !== true && wrapper.entry.activationReason !== 'pack-exited'
-      : pack.manifest.status !== 'retired'
+      : (effective?.effectiveStatus ?? pack.manifest.status) !== 'retired'
   const vocabulary = wrapper.vocabulary ?? fallbackVocabulary ?? resolveEffectiveConceptVocabulary({
     ...(effective?.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: effective.hospitalOverlay.conceptVocabulary }),
     ...(pack.conceptVocabulary === undefined ? {} : { packLayer: pack.conceptVocabulary }),
@@ -173,7 +196,7 @@ function findMatchingCompletedFacts(
   return facts.filter(fact => {
     if (!fact.eligibleForScoringAndRedLine) return false
     if (fact.provenance.recordType === 'ServiceRequest') return false
-    if (fact.presence === 'not-asked') return false
+    if ((fact.presence === 'not-asked' || fact.presence === 'unknown')) return false
     const factCodes = collectApprovedAliases([fact.itemCode.code], vocabulary, asOfDate)
     return [...factCodes].some(code => acceptedCodes.has(code))
   })
@@ -230,7 +253,7 @@ export function evaluateOrderIndicationRules(
 
     for (const rule of rules) {
       if (rule.orderKind !== input.orderKind) continue
-      const pattern = new RegExp(rule.itemCodePattern)
+      const pattern = rulePattern(rule)
       if (!itemCodesToMatch.some(code => pattern.test(code))) continue
 
       matchedRuleIds.push(rule.id)

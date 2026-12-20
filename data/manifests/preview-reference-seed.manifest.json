@@ -1,0 +1,18 @@
+{
+  "createdAt": "2026-12-10T00:00:00.000Z",
+  "releaseId": "clinmesh-preview-reference-seed-v1",
+  "schemaVersion": "1",
+  "sources": [
+    {
+      "acquisitionMethod": "bundled-fixture",
+      "artifactFormat": "clinmesh-reference-v1",
+      "artifactPath": "preview-reference-seed.json",
+      "checksum": "699a2b16fd3b50ce9a583d6e056dde6ac558c84e489dd8470879c08354c1d30e",
+      "licenseId": "LicenseRef-ClinMesh-Project-Authored",
+      "retrievedAt": "2026-12-10T00:00:00.000Z",
+      "sourceId": "clinmesh-preview-reference-seed",
+      "sourceUrl": "https://github.com/CaiZongyuan/clinmesh/issues/799",
+      "upstreamVersion": "clinmesh-preview-reference-seed-v1"
+    }
+  ]
+}

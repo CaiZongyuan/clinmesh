@@ -1,0 +1,84 @@
+{
+  "preVisitQuestions": [
+    {
+      "conceptCode": "family-history-premature-cad",
+      "id": "fh-previsit-family-early-cvd",
+      "promptZh": "您的父母、亲兄弟姐妹或子女中，是否有人在较年轻时（男性 55 岁前或女性 65 岁前）发生过心脏血管事件或胆固醇明显偏高？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "有上述家族情况",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "没有上述家族情况",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "laboratory",
+          "conceptCodes": ["13457-7", "2000404A"]
+        },
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["Z82.4", "E78.01"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "fh-tendon-xanthoma",
+      "id": "fh-previsit-skin-eye-signs",
+      "promptZh": "您平时是否注意过跟腱、肘部或手背皮下有无痛性黄色隆起结节，或黑眼球边缘出现灰白色环？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "有上述表现",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "没有上述表现",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "laboratory",
+          "conceptCodes": ["13457-7", "2000404A"]
+        },
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["Z82.4", "E78.01"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { fetchLockedArtifact } from './infrastructure/reference-data/source-connectivity.ts'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm } from 'node:fs/promises'
@@ -16,6 +17,7 @@ import { applyGuidelineReleaseOverlay, defaultGuidelineReleaseOverlay,
   type GuidelineReleaseOverlay } from './infrastructure/guidelines/guideline-release-overlay.ts'
 
 export interface GuidelinePrepareOptions {
+  allowOffline?: boolean
   databasePath: string
   lockPath?: string
   installDirectory?: string
@@ -103,8 +105,8 @@ function publish(options: GuidelinePrepareOptions, snapshot: Snapshot, source: '
     items }
 }
 
-async function download(artifact: GuidelineReleaseLock['artifact'], outputPath: string) {
-  const response = await fetch(artifact.url, { signal: AbortSignal.timeout(10 * 60_000) })
+async function download(artifact: GuidelineReleaseLock['artifact'], outputPath: string, allowOffline: boolean) {
+  const response = await fetchLockedArtifact(artifact.url, allowOffline)
   if (!response.ok || response.body === null) {
     await response.body?.cancel()
     throw new Error(`Guideline download failed: HTTP ${response.status}`)
@@ -164,7 +166,7 @@ export async function runGuidelinePrepare(options: GuidelinePrepareOptions) {
     const archivePath = join(staging, 'guidelines.tar.gz')
     const extractedRoot = join(staging, 'files')
     options.onProgress?.(`下载固定指南资料包 ${lock.releaseId} (${(lock.artifact.sizeBytes / 1_000_000).toFixed(1)} MB)`)
-    await download(lock.artifact, archivePath)
+    await download(lock.artifact, archivePath, options.allowOffline === true)
     await mkdir(extractedRoot)
     const paths = new Set<string>()
     let bytes = 0

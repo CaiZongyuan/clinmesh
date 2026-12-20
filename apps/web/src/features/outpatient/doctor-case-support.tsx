@@ -1,4 +1,4 @@
-import { type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import { type ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import {
@@ -20,12 +20,11 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { CircleAlertIcon } from 'lucide-react'
 import { type ReactNode } from 'react'
 import { z } from 'zod'
-import {
-  type CompletedCaseCorrectionTarget
-} from './doctor-completed-cases.tsx'
+import type { CompletedCaseCorrectionTarget } from './doctor-completed-cases.tsx'
 import { type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export interface DoctorWorkspaceProps {
+  demoPresetNoiseReduction?: boolean | undefined
   locale: WorkspaceLocale
   session: SessionContext
 }
@@ -158,7 +157,7 @@ export function isAwaitingResult(request: { status: LaboratoryRequest['status'] 
 }
 
 export function usesStructuredClinicalDocument(detail: DoctorCaseDetail | undefined): boolean {
-  return detail !== undefined && (detail.consultation !== undefined || detail.consultationRecording !== undefined
+  return detail !== undefined && (detail.consultation !== undefined
     || detail.clinicalDocument?.draft !== undefined || (detail.clinicalDocument?.signed.length ?? 0) > 0)
 }
 
@@ -191,6 +190,20 @@ export interface MedicationDraftLine {
 
 export function ErrorAlert({ message, title }: { message: string; title: string }): React.JSX.Element {
   return <Alert variant="destructive"><CircleAlertIcon aria-hidden="true" /><AlertTitle>{title}</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>
+}
+
+/**
+ * 门诊页签提交态容器：在 `<fieldset>` 内固定包裹单一稳定 `<div>`，
+ * 避免 Chromium Blink 在 `<fieldset>` 直接子列表变化（如懒加载 `<details>` 挂载）
+ * 与内部 `@container/order-workspace`（`container-type: inline-size`）同帧更新时
+ * 丢失容器子项布局并折叠为 `0×0`。
+ */
+export function SubmittingFieldset({ children, disabled }: { children: ReactNode; disabled: boolean }): React.JSX.Element {
+  return (
+    <fieldset className="min-w-0 border-0 p-0" disabled={disabled}>
+      <div className="min-w-0">{children}</div>
+    </fieldset>
+  )
 }
 
 export function doctorRecord(value: unknown): Record<string, unknown> {

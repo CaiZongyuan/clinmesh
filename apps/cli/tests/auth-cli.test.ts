@@ -152,6 +152,7 @@ describe('clinmesh auth', () => {
           id: 'user-doctor',
           name: '合成门诊医生',
         },
+        worldMode: 'sandbox',
       }
       const fetch = vi.fn().mockResolvedValue(Response.json(context))
       const stdout = captureStream()
@@ -214,6 +215,7 @@ describe('clinmesh auth', () => {
           id: 'user-admin',
           name: '合成管理员',
         },
+        worldMode: 'sandbox',
       }
       const fetch = vi.fn().mockResolvedValue(Response.json(context))
       const stdout = captureStream()
@@ -299,7 +301,10 @@ describe('clinmesh auth', () => {
         grantId: '22222222-2222-4222-8222-222222222222',
         operationIds: ['doctor.queue.list'],
         policyVersion: 1,
+        purpose: 'assist',
       },
+      purpose: 'assist',
+      worldMode: 'sandbox',
     }
     const stdout = captureStream()
     const stderr = captureStream()

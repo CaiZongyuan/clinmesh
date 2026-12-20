@@ -1,9 +1,18 @@
-import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { planListOutput } from '@clinmesh/contracts/care-plan'
+import { workItemListOutput, workItemReadOutput } from '@clinmesh/contracts/care-work-item'
+import {
+  editClinicalChangesetResponseSchema,
+  readClinicalChangesetResponseSchema,
+  previewClinicalChangesetSignResponseSchema,
+  signClinicalChangesetResponseSchema,
+} from '@clinmesh/contracts/clinical-proposal'
+import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema, doctorQueueSchema, patientSearchSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import {
   referenceDiagnosisCatalogSearchSchema,
   referenceLaboratoryCatalogSearchSchema,
@@ -11,7 +20,18 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../kernel/index.ts'
+import {
+  CommandExecutor,
+  FHIR_ACCESS_PREDICATE_PORT,
+  FhirRepository,
+  TELEMETRY_ATTRIBUTES,
+  type ActorContext,
+  type ClinMeshTelemetryOptions,
+} from '../kernel/index.ts'
+import { AGENT_RUNTIME_PORT } from '../modules/agent-runtime/index.ts'
+import { ACCESS_JUDGMENT_PORT } from '../modules/identity/index.ts'
+import { OutpatientCaseRepository } from '../modules/outpatient/index.ts'
+import type { CustomMockResponder } from '../infrastructure/agents/byok-provider-resolver.ts'
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
@@ -31,6 +51,7 @@ import {
   summarizeDurations,
   type PerformanceWorkloadResult,
 } from './performance-contract.ts'
+import { readDatabaseAllocatedBytes as databaseBytes } from './sqlite-database-size.ts'
 import {
   readActionTraceMetrics,
   SqlitePerformanceProbe,
@@ -39,18 +60,6 @@ import {
 
 const performancePassword = 'Synthetic-performance-password-2026!'
 const performanceOrigin = 'http://localhost'
-
-async function databaseBytes(databasePath: string): Promise<number> {
-  let total = 0
-  for (const path of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
-    try {
-      total += (await stat(path)).size
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-  }
-  return total
-}
 
 function workloadResult(input: {
   actors?: number
@@ -61,6 +70,7 @@ function workloadResult(input: {
   errorCount?: number
   iterations: number
   latenciesMs: number[]
+  llmCallCount?: number
   name: string
   path: PerformanceWorkloadResult['path']
   probe: SqlitePerformanceSnapshot
@@ -79,6 +89,7 @@ function workloadResult(input: {
     errorCount: input.errorCount ?? 0,
     iterations: input.iterations,
     latencyMs: summarizeDurations(input.latenciesMs),
+    ...(input.llmCallCount === undefined ? {} : { llmCallCount: input.llmCallCount }),
     name: input.name,
     path: input.path,
     queryCount: input.probe.queryCount,
@@ -148,11 +159,11 @@ class TrajectorySyntheaProvider implements ScenarioGenerationProvider {
           id: 'iwtest',
           interpretation: [{ coding: [{ code: 'H', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: '10*9/L', value: 9.5 }, low: { unit: '10*9/L', value: 3.5 }, text: '3.5-9.5 x10^9/L' }],
+          referenceRange: [{ high: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 9.5 }, low: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 3.5 }, text: '3.5-9.5 x10^9/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 11.2 },
+          valueQuantity: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 11.2 },
         },
       }, {
         fullUrl: 'urn:uuid:index-hgb',
@@ -163,11 +174,11 @@ class TrajectorySyntheaProvider implements ScenarioGenerationProvider {
           id: 'ihtest',
           interpretation: [{ coding: [{ code: 'N', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: 'g/L', value: 150 }, low: { unit: 'g/L', value: 115 }, text: '115-150 g/L' }],
+          referenceRange: [{ high: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 150 }, low: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 115 }, text: '115-150 g/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: 'g/L', value: 135 },
+          valueQuantity: { code: 'g/L', system: 'http://unitsofmeasure.org', unit: 'g/L', value: 135 },
         },
       }, {
         fullUrl: 'urn:uuid:index-plt',
@@ -178,11 +189,11 @@ class TrajectorySyntheaProvider implements ScenarioGenerationProvider {
           id: 'iptest',
           interpretation: [{ coding: [{ code: 'N', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: '10*9/L', value: 350 }, low: { unit: '10*9/L', value: 125 }, text: '125-350 x10^9/L' }],
+          referenceRange: [{ high: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 350 }, low: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 125 }, text: '125-350 x10^9/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 210 },
+          valueQuantity: { code: '10*9/L', system: 'http://unitsofmeasure.org', unit: '10*9/L', value: 210 },
         },
       }, {
         fullUrl: 'urn:uuid:index-crp',
@@ -193,11 +204,11 @@ class TrajectorySyntheaProvider implements ScenarioGenerationProvider {
           id: 'irtest',
           interpretation: [{ coding: [{ code: 'H', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
-          referenceRange: [{ high: { unit: 'mg/L', value: 8 }, low: { unit: 'mg/L', value: 0 }, text: '0-8 mg/L' }],
+          referenceRange: [{ high: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 8 }, low: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 0 }, text: '0-8 mg/L' }],
           resourceType: 'Observation',
           status: 'final',
           subject: { reference: 'urn:uuid:patient' },
-          valueQuantity: { system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 18.6 },
+          valueQuantity: { code: 'mg/L', system: 'http://unitsofmeasure.org', unit: 'mg/L', value: 18.6 },
         },
       }],
       resourceType: 'Bundle',
@@ -244,9 +255,11 @@ async function createRuntime(
     activeReferenceReleaseId?: string
     chatCompletionsProvider?: JsonChatCompletionsProvider
     investigationModel?: string
+    mockResponder?: CustomMockResponder
     patientPersonaModel?: string
     referenceDatabasePath?: string
     syntheaProvider?: ScenarioGenerationProvider
+    telemetry?: ClinMeshTelemetryOptions
   } = {},
 ) {
   return createClinMeshRuntime({
@@ -305,6 +318,7 @@ async function runCatalogSearch(directory: string): Promise<PerformanceWorkloadR
       { headers: { cookie } },
     )
     if (unbounded.status !== 400) throw new Error('Catalog performance workload accepted an unbounded page')
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -349,7 +363,7 @@ async function runCatalogSearch(directory: string): Promise<PerformanceWorkloadR
       path: 'http',
       probe: snapshot,
       queryPlan,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -442,6 +456,7 @@ async function runReferenceCatalogSearch(directory: string): Promise<Performance
       query: '性能药品',
       schema: referenceMedicationCatalogSearchSchema,
     }] as const
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(fixture.databasePath)
     const latenciesMs: number[] = []
@@ -497,7 +512,7 @@ async function runReferenceCatalogSearch(directory: string): Promise<Performance
       path: 'http',
       probe: probe.snapshot(),
       queryPlan,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -529,6 +544,7 @@ async function runCommandWorkload(
       INSERT INTO performance_command_fixture (command_id, row_index, value)
       VALUES (?, ?, ?)
     `)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -575,7 +591,7 @@ async function runCommandWorkload(
       name: `command-${kind}-application`,
       path: 'application',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -600,6 +616,7 @@ async function runTraceControl(directory: string): Promise<PerformanceWorkloadRe
       VALUES (?, ?, ?)
     `)
     const iterations = 8
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -629,7 +646,7 @@ async function runTraceControl(directory: string): Promise<PerformanceWorkloadRe
       name: 'trace-control-sqlite',
       path: 'sqlite',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -641,9 +658,8 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
   const databasePath = join(directory, 'scenario-lifecycle.sqlite')
   const runtime = await createRuntime(databasePath, probe)
   try {
-    // 两端都清空 WAL，避免把初始化数据的延迟 checkpoint 计入场景增长。
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const latenciesMs: number[] = []
     let context = administratorContext()
@@ -673,7 +689,6 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
     }
     const elapsedMs = performance.now() - startedAt
     const snapshot = probe.snapshot()
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     return workloadResult({
       afterBytes: await databaseBytes(databasePath),
       beforeBytes,
@@ -684,7 +699,7 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
       name: 'scenario-install-reset-application',
       path: 'application',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -773,6 +788,637 @@ async function runReferenceImport(directory: string): Promise<PerformanceWorkloa
   }
 }
 
+async function runPatientCaseDetailOpenHotPath(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const spanExporter = new InMemorySpanExporter()
+  const databasePath = join(directory, 'patient-case-detail-open.sqlite')
+  let providerCalls = 0
+  let mockResponderCalls = 0
+
+  const countingProvider: JsonChatCompletionsProvider = {
+    async completeJson(input: JsonChatCompletionInput) {
+      providerCalls += 1
+      return { content: '{}', model: input.model }
+    },
+  }
+  const countingMockResponder: CustomMockResponder = () => {
+    mockResponderCalls += 1
+    throw new Error('Hot-path patient detail open must never invoke LLM mock responder')
+  }
+
+  const runtime = await createRuntime(databasePath, probe, {
+    chatCompletionsProvider: countingProvider,
+    investigationModel: 'performance-zero-llm-guard',
+    mockResponder: countingMockResponder,
+    patientPersonaModel: 'performance-zero-llm-guard',
+    telemetry: {
+      spanExporters: [spanExporter],
+      useSimpleSpanProcessor: true,
+    },
+  })
+  try {
+    const registrarCookie = await signInAdministrator(runtime, 'registrar@demo.clinmesh.local')
+    const triageCookie = await signInAdministrator(runtime, 'triage@demo.clinmesh.local')
+    const doctorCookie = await signInAdministrator(runtime, 'doctor@demo.clinmesh.local')
+    const registrarContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: registrarCookie }),
+    )).actor
+    const triageContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: triageCookie }),
+    )).actor
+    const catalog = runtime.workflow.registrationCatalog(registrarContext)
+
+    const patient = runtime.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: 'performance-hotpath-create-patient',
+      patient: {
+        birthDate: '1972-04-12',
+        gender: 'male',
+        identifier: 'PERF-HOTPATH-001',
+        name: '热路径预算患者',
+      },
+    }).data.patient
+    const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const location = catalog.locations.find(item => item.id === 'location-outpatient')
+    if (department === undefined || location === undefined) {
+      throw new Error('Performance hot-path requires department-general-medicine and location-outpatient')
+    }
+    const registered = runtime.workflow.register({
+      context: registrarContext,
+      expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
+      idempotencyKey: 'performance-hotpath-register',
+      registration: {
+        departmentId: department.id,
+        locationId: location.id,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId: catalog.visitTypes[0]!.id,
+      },
+    }).data
+    const triaged = runtime.workflow.recordTriage({
+      context: triageContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      },
+      idempotencyKey: 'performance-hotpath-triage',
+      triage: {
+        acuityCode: 'level-3',
+        bloodPressure: { diastolicMmHg: 86, systolicMmHg: 142 },
+        chiefComplaint: '反复头晕伴心悸三天',
+        oxygenSaturationPct: 98,
+        pulseBpm: 80,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+      },
+    }).data
+    const doctorContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: doctorCookie }),
+    )).actor
+    runtime.outpatient.startFirstVisit({
+      context: doctorContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: triaged.encounterVersion,
+        [`Task/${triaged.doctorTaskId}`]: '1',
+      },
+      idempotencyKey: 'performance-hotpath-start-visit',
+    })
+
+    const countModelUsageAttempts = (): number => {
+      const row = runtime.database.driver.prepare(
+        'SELECT COUNT(*) AS count FROM model_usage_attempt',
+      ).get() as { count: number }
+      return row.count
+    }
+
+    const doctorQueueResponse = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&view=active', {
+      headers: { cookie: doctorCookie },
+    })
+    if (!doctorQueueResponse.ok) {
+      throw new Error(`Performance hot-path doctor queue fetch failed: ${doctorQueueResponse.status}`)
+    }
+    const doctorQueue = doctorQueueSchema.parse(await doctorQueueResponse.json())
+    const matchedCase = doctorQueue.items.find(item => item.encounterId === registered.encounterId)
+    if (matchedCase === undefined) {
+      throw new Error('Performance hot-path triaged outpatient case not found in doctor queue')
+    }
+    const encodedCaseId = encodeURIComponent(matchedCase.caseId)
+    const encodedPatientId = encodeURIComponent(patient.id)
+    const doctorCommandHeaders = {
+      cookie: doctorCookie,
+      origin: performanceOrigin,
+      'content-type': 'application/json',
+      ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
+    }
+    const candidatePlansResponse = await runtime.app.request(
+      `/api/his/v1/longitudinal/care-plans?patientId=${encodedPatientId}&subjectKind=outpatient&subjectId=${encodedCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    if (!candidatePlansResponse.ok) {
+      throw new Error(`Performance hot-path care-plan candidates fetch failed: ${candidatePlansResponse.status}`)
+    }
+    const candidatePlans = planListOutput.parse(await candidatePlansResponse.json())
+    const candidate = candidatePlans.candidates?.[0]
+    if (!candidate) {
+      throw new Error('Performance hot-path requires at least one follow-up plan candidate')
+    }
+    const adoptResponse = await runtime.app.request(
+      `/api/his/v1/patients/${encodedPatientId}/disease-pack-bindings/adopt`,
+      {
+        method: 'POST',
+        headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: matchedCase.caseId,
+            packId: candidate.packId,
+            packVersion: candidate.packVersion,
+            expectedRevision: candidate.bindingRevision,
+            reason: '性能热路径随访工作项预置',
+          },
+        }),
+      },
+    )
+    if (!adoptResponse.ok) {
+      throw new Error(`Performance hot-path disease-pack adopt failed: ${adoptResponse.status} ${await adoptResponse.text()}`)
+    }
+    const planDraftValue = {
+      patientId: patient.id,
+      actions: [{
+        kind: 'activate' as const,
+        packId: candidate.packId,
+        packVersion: candidate.packVersion,
+        bindingRevision: candidate.bindingRevision + 1,
+        decisionId: candidate.decisionId ?? `followup.${candidate.packId}.${candidate.protocol.id}`,
+        protocol: candidate.protocol,
+        goals: ['性能热路径随访目标'],
+        reason: '性能热路径随访工作项预置',
+      }],
+    }
+    const editPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: 0,
+          edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: planDraftValue }] }],
+        },
+      }),
+    })
+    if (!editPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan edit failed: ${editPlanResponse.status} ${await editPlanResponse.text()}`)
+    }
+    const editedPlan = editClinicalChangesetResponseSchema.parse(await editPlanResponse.json()).data.changeset
+    const planGroupId = editedPlan.groups.find(group => group.groupKind === 'longitudinal-action' && group.status === 'draft')?.groupId
+    if (!planGroupId) {
+      throw new Error('Performance hot-path care-plan draft group missing')
+    }
+    const previewPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: editedPlan.rev,
+          selectedGroupIds: [planGroupId],
+        },
+      }),
+    })
+    if (!previewPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan preview failed: ${previewPlanResponse.status} ${await previewPlanResponse.text()}`)
+    }
+    const previewPlan = previewClinicalChangesetSignResponseSchema.parse(await previewPlanResponse.json())
+    const signPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: editedPlan.rev,
+          selectedGroupIds: [planGroupId],
+          previewDigest: previewPlan.payloadDigest,
+          expectedVersions: previewPlan.expectedVersions,
+        },
+      }),
+    })
+    if (!signPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan sign failed: ${signPlanResponse.status} ${await signPlanResponse.text()}`)
+    }
+    signClinicalChangesetResponseSchema.parse(await signPlanResponse.json())
+    const clockCtx = {
+      workspaceId: doctorContext.workspaceId,
+      epoch: doctorContext.epoch,
+      scenarioRunId: doctorContext.scenarioRunId,
+    }
+    const minOffsetDays = Math.min(...candidate.protocol.candidateTimepoints.map(tp => tp.offsetDays))
+    const advanceToIso = new Date(
+      Date.parse(runtime.workflow.businessClock.now(clockCtx)) + (minOffsetDays + 1) * 86_400_000,
+    ).toISOString()
+    runtime.workflow.businessClock.advanceTo(clockCtx, advanceToIso)
+    await runtime.workflow.businessClock.waitForDueWork(clockCtx)
+    const seededWorkItemsResponse = await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${encodedPatientId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    if (!seededWorkItemsResponse.ok) {
+      throw new Error(`Performance hot-path seeded work-items fetch failed: ${seededWorkItemsResponse.status}`)
+    }
+    const seededWorkItems = workItemListOutput.parse(await seededWorkItemsResponse.json()).workItems
+    const seededWorkItemId = seededWorkItems[0]?.workItemId
+    if (!seededWorkItemId) {
+      throw new Error('Performance hot-path requires at least one generated follow-up work item')
+    }
+    const encodedWorkItemId = encodeURIComponent(seededWorkItemId)
+
+    const hotPathEndpoints = [
+      `/api/his/v1/doctor/cases/${encodedCaseId}`,
+      `/api/his/v1/outpatient/cases/${encodedCaseId}/clinical-fact-ledger`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/clinical-scores`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/clinical-prompts`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/guideline-topics`,
+      `/api/his/v1/outpatient/cases/${encodedCaseId}/disease-packs`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/history?source=local-completed`,
+      `/api/his/v1/longitudinal/work-items?patientId=${encodedPatientId}`,
+      `/api/his/v1/longitudinal/work-items/${encodedWorkItemId}`,
+    ] as const
+
+    const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+    await ambientTrigger?.waitForIdle(doctorContext, matchedCase.caseId)
+
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    const beforeModelUsageAttempts = countModelUsageAttempts()
+    const beforeBytes = await databaseBytes(databasePath)
+    probe.reset()
+    spanExporter.reset()
+    providerCalls = 0
+    mockResponderCalls = 0
+    const latenciesMs: number[] = []
+    const iterations = 5
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const sampleStartedAt = performance.now()
+      for (let endpointIndex = 0; endpointIndex < hotPathEndpoints.length; endpointIndex += 1) {
+        const response = await runtime.app.request(hotPathEndpoints[endpointIndex]!, {
+          headers: { cookie: doctorCookie },
+        })
+        if (!response.ok) {
+          errorCount += 1
+          continue
+        }
+        const payload: unknown = await response.json()
+        if (endpointIndex === 0) {
+          doctorCaseDetailSchema.parse(payload)
+        } else if (endpointIndex === 7) {
+          const list = workItemListOutput.parse(payload)
+          if (list.workItems.length === 0) errorCount += 1
+        } else if (endpointIndex === 8) {
+          workItemReadOutput.parse(payload)
+        }
+      }
+      latenciesMs.push(performance.now() - sampleStartedAt)
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterModelUsageAttempts = countModelUsageAttempts()
+    const afterTrace = readActionTraceMetrics(runtime.database)
+    await runtime.telemetry.forceFlush()
+    const genAiSpanCount = spanExporter.getFinishedSpans().filter(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.genAiOperationName] !== undefined
+    )).length
+    const llmCallCount = providerCalls
+      + mockResponderCalls
+      + Math.max(0, afterModelUsageAttempts - beforeModelUsageAttempts)
+      + genAiSpanCount
+
+    return workloadResult({
+      afterBytes: await databaseBytes(databasePath),
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      llmCallCount,
+      name: 'patient-case-detail-open-http',
+      path: 'http',
+      probe: snapshot,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
+async function seedOutpatientAccessCases(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+): Promise<{
+  readonly departmentId: string
+  readonly doctorContext: ActorContext
+  readonly doctorCookie: string
+  readonly searchQuery: string
+}> {
+  const registrarCookie = await signInAdministrator(runtime, 'registrar@demo.clinmesh.local')
+  const triageCookie = await signInAdministrator(runtime, 'triage@demo.clinmesh.local')
+  const doctorCookie = await signInAdministrator(runtime, 'doctor@demo.clinmesh.local')
+  const registrarContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: registrarCookie }),
+  )).actor
+  const triageContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: triageCookie }),
+  )).actor
+  const doctorContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: doctorCookie }),
+  )).actor
+  const catalog = runtime.workflow.registrationCatalog(registrarContext)
+  const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const location = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (department === undefined || location === undefined) {
+    throw new Error('Performance access seed requires department-general-medicine and location-outpatient')
+  }
+  const departmentId = department.id
+  const locationId = location.id
+  const visitTypeId = catalog.visitTypes[0]!.id
+  const searchQuery = '性能访问检索患者'
+  const startedEncounterIds: string[] = []
+
+  for (let index = 0; index < 8; index += 1) {
+    const patient = runtime.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: `perf-access-create-patient-${index}`,
+      patient: {
+        birthDate: '1986-04-12',
+        gender: index % 2 === 0 ? 'male' : 'female',
+        identifier: `PERF-ACCESS-${String(index + 1).padStart(3, '0')}`,
+        name: `${searchQuery}${String(index + 1).padStart(2, '0')}`,
+      },
+    }).data.patient
+    const registered = runtime.workflow.register({
+      context: registrarContext,
+      expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
+      idempotencyKey: `perf-access-register-${index}`,
+      registration: {
+        departmentId,
+        locationId,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId,
+      },
+    }).data
+    const triaged = runtime.workflow.recordTriage({
+      context: triageContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      },
+      idempotencyKey: `perf-access-triage-${index}`,
+      triage: {
+        acuityCode: 'level-3',
+        bloodPressure: { diastolicMmHg: 80, systolicMmHg: 124 },
+        chiefComplaint: '规律随访评估',
+        oxygenSaturationPct: 98,
+        pulseBpm: 76,
+        respirationBpm: 18,
+        temperatureC: 36.5,
+      },
+    }).data
+    if (index < 4) {
+      runtime.outpatient.startFirstVisit({
+        context: doctorContext,
+        encounterId: registered.encounterId,
+        expectedVersions: {
+          [`Encounter/${registered.encounterId}`]: triaged.encounterVersion,
+          [`Task/${triaged.doctorTaskId}`]: '1',
+        },
+        idempotencyKey: `perf-access-start-${index}`,
+      })
+      startedEncounterIds.push(registered.encounterId)
+    }
+  }
+  const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+  if (ambientTrigger !== undefined && startedEncounterIds.length > 0) {
+    const queueResponse = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&view=active', {
+      headers: { cookie: doctorCookie },
+    })
+    if (queueResponse.ok) {
+      const queue = doctorQueueSchema.parse(await queueResponse.json())
+      for (const item of queue.items) {
+        if (startedEncounterIds.includes(item.encounterId)) {
+          await ambientTrigger.waitForIdle(doctorContext, item.caseId)
+        }
+      }
+    }
+  }
+  return { departmentId, doctorContext, doctorCookie, searchQuery }
+}
+
+async function runOutpatientQueueAccessWorkload(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const databasePath = join(directory, 'outpatient-queue-access.sqlite')
+  const runtime = await createRuntime(databasePath, probe)
+  try {
+    const { departmentId, doctorContext, doctorCookie } = await seedOutpatientAccessCases(runtime)
+    const accessJudgment = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
+    const caseRepo = new OutpatientCaseRepository(runtime.database)
+    const queuePredicate = accessJudgment.buildOutpatientQueueAccessPredicate(
+      doctorContext,
+      {
+        workspaceIdExpr: 'outpatient_case.workspace_id',
+        epochExpr: 'outpatient_case.epoch',
+        caseIdExpr: 'outpatient_case.case_id',
+        patientIdExpr: 'outpatient_case.patient_id',
+        statusExpr: 'outpatient_case.status',
+      },
+    )
+    const departmentDoctorContext = {
+      ...doctorContext,
+      organizationId: departmentId,
+    }
+    const departmentQueuePredicate = accessJudgment.buildOutpatientQueueAccessPredicate(
+      departmentDoctorContext,
+      {
+        workspaceIdExpr: 'outpatient_case.workspace_id',
+        epochExpr: 'outpatient_case.epoch',
+        caseIdExpr: 'outpatient_case.case_id',
+        patientIdExpr: 'outpatient_case.patient_id',
+        statusExpr: 'outpatient_case.status',
+      },
+    )
+
+    const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    probe.reset()
+    const latenciesMs: number[] = []
+    const iterations = 12
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const view = index % 2 === 0 ? 'active' : 'waiting'
+      const sampleStartedAt = performance.now()
+      const response = await runtime.app.request(`/api/his/v1/doctor/queue?page=1&pageSize=20&view=${view}`, {
+        headers: { cookie: doctorCookie },
+      })
+      latenciesMs.push(performance.now() - sampleStartedAt)
+      if (!response.ok) {
+        errorCount += 1
+        continue
+      }
+      doctorQueueSchema.parse(await response.json())
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterTrace = readActionTraceMetrics(runtime.database)
+
+    const queryPlan = [
+      caseRepo.explainDoctorQueuePagePlan(doctorContext, {
+        statuses: ['first-visit', 'awaiting-lab-payment', 'awaiting-lis', 'awaiting-revisit', 'revisit-draft', 'awaiting-medication-payment', 'awaiting-dispense'],
+        accessPredicate: queuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+      caseRepo.explainDoctorQueuePagePlan(doctorContext, {
+        statuses: ['awaiting-doctor'],
+        accessPredicate: queuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+      caseRepo.explainDoctorQueuePagePlan(departmentDoctorContext, {
+        statuses: ['awaiting-doctor'],
+        accessPredicate: departmentQueuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+    ]
+
+    return workloadResult({
+      afterBytes: await databaseBytes(databasePath),
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      name: 'outpatient-queue-access-http',
+      path: 'http',
+      probe: snapshot,
+      queryPlan,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
+async function runPatientSearchAccessWorkload(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const databasePath = join(directory, 'patient-search-access.sqlite')
+  const runtime = await createRuntime(databasePath, probe)
+  try {
+    const { departmentId, doctorContext, doctorCookie, searchQuery } = await seedOutpatientAccessCases(runtime)
+    const fhirAccess = runtime.moduleHost.ports.resolve(FHIR_ACCESS_PREDICATE_PORT)
+    const fhirRepo = new FhirRepository(runtime.database)
+
+    const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    probe.reset()
+    const latenciesMs: number[] = []
+    const iterations = 12
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const sampleStartedAt = performance.now()
+      const response = await runtime.app.request(
+        `/api/his/v1/patients?query=${encodeURIComponent(searchQuery)}&page=1&pageSize=20`,
+        { headers: { cookie: doctorCookie } },
+      )
+      latenciesMs.push(performance.now() - sampleStartedAt)
+      if (!response.ok) {
+        errorCount += 1
+        continue
+      }
+      patientSearchSchema.parse(await response.json())
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterBytes = databaseBytes(databasePath)
+    const afterTrace = readActionTraceMetrics(runtime.database)
+
+    const departmentDoctorContext: ActorContext = {
+      ...doctorContext,
+      organizationId: departmentId,
+    }
+    const inpatientDoctorCookie = await signInAdministrator(runtime, 'inpatient-doctor@demo.clinmesh.local')
+    const inpatientDoctorContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: inpatientDoctorCookie }),
+    )).actor
+
+    const queryPlan = [
+      fhirRepo.explainSearchPatientsMatchingPlan(doctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: doctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+      fhirRepo.explainSearchPatientsMatchingPlan(departmentDoctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: departmentDoctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+      fhirRepo.explainSearchPatientsMatchingPlan(inpatientDoctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: inpatientDoctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+    ]
+
+    return workloadResult({
+      afterBytes,
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      name: 'patient-search-access-http',
+      path: 'http',
+      probe: snapshot,
+      queryPlan,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
 export async function runCiPerformanceProfile() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-performance-ci-'))
   const startedAt = new Date()
@@ -781,6 +1427,9 @@ export async function runCiPerformanceProfile() {
     workloads.push(await runReferenceImport(directory))
     workloads.push(await runCatalogSearch(directory))
     workloads.push(await runReferenceCatalogSearch(directory))
+    workloads.push(await runOutpatientQueueAccessWorkload(directory))
+    workloads.push(await runPatientSearchAccessWorkload(directory))
+    workloads.push(await runPatientCaseDetailOpenHotPath(directory))
     workloads.push(await runCommandWorkload(directory, 'ordinary'))
     workloads.push(await runTraceControl(directory))
     workloads.push(await runCommandWorkload(directory, 'heavy'))
@@ -789,7 +1438,7 @@ export async function runCiPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'ci',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads,
     })
@@ -933,6 +1582,9 @@ export async function runTrajectoryPerformanceProfile() {
           cookie: registrarCookie,
           'idempotency-key': 'performance-trajectory-start',
           origin: performanceOrigin,
+          ...(registrarContext.practitionerRoleId === undefined
+            ? {}
+            : { [PRACTITIONER_ROLE_HEADER]: registrarContext.practitionerRoleId }),
         },
         method: 'POST',
       },
@@ -1063,16 +1715,8 @@ export async function runTrajectoryPerformanceProfile() {
     ))
     if (reported?.report === undefined) throw new Error('Performance trajectory report is missing')
     const report = reported.report
-    await measure(() => runtime.workflow.acknowledgeLaboratoryReport({
-      context: doctorContext,
-      diagnosticReportId: report.diagnosticReportId,
-      expectedRequestVersion: reported.version,
-      expectedVersions: {
-        [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion,
-      },
-      idempotencyKey: 'performance-trajectory-lab-acknowledge',
-      requestId: reported.id,
-    }))
+    await measure(() => runtime.workflow.viewReport(doctorContext, started.encounterId,
+      { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }, 'performance-trajectory-lab-view'))
     const prescriptionDraft = (await measure(() => runtime.workflow.savePrescriptionDraft({
       context: doctorContext,
       encounterId: started.encounterId,
@@ -1095,6 +1739,27 @@ export async function runTrajectoryPerformanceProfile() {
       expectedVersions: { [encounterReference]: diagnosis.encounterVersion },
       idempotencyKey: 'performance-trajectory-prescription-issue',
     }))
+    // 轨迹中由医生手写修订，先放弃同一病历的自动整理草稿。
+    const changesetPath = '/api/his/v1/clinical-changesets'
+    const subjectId = started.outpatientCaseId
+    const draft = await runtime.app.request(`${changesetPath}?subjectKind=outpatient&subjectId=${subjectId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    const { changeset } = readClinicalChangesetResponseSchema.parse(await draft.json())
+    const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+    if (changeset && note) {
+      const discarded = await runtime.app.request(`${changesetPath}/actions/edit`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, 'content-type': 'application/json', origin: performanceOrigin,
+          ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
+          'idempotency-key': 'performance-trajectory-discard-summary' },
+        body: JSON.stringify({ input: {
+          subjectKind: 'outpatient', subjectId, expectedRev: changeset.rev,
+          edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+        } }),
+      })
+      editClinicalChangesetResponseSchema.parse(await discarded.json())
+    }
     await measure(() => runtime.workflow.reviseClinicalDocument({
       compositionId: initialSigned.compositionId,
       context: doctorContext,
@@ -1110,6 +1775,7 @@ export async function runTrajectoryPerformanceProfile() {
           assessment: '多次血压升高，诊断为高血压。',
           auxiliaryExamination: '血常规已报告并确认。',
           disposition: '门诊启动氨氯地平治疗。',
+          followUp: '两周后携家庭血压记录复诊，复查血压和外周水肿。',
         },
       },
     }))
@@ -1143,7 +1809,7 @@ export async function runTrajectoryPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'trajectory',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads: [workload],
     })
@@ -1420,7 +2086,7 @@ export async function runSaturationPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'saturation',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads,
     })
@@ -1460,7 +2126,7 @@ export async function runFullImportPerformanceProfile(manifestPath: string) {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'full-import',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads: [workload],
     })

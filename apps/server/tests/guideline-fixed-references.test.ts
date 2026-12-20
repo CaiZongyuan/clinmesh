@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, expect, it, vi } from 'vitest'
+import { DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import {
   collectActivePackGuidelineTopicIds,
@@ -123,6 +124,8 @@ it('固定引用按患者人群过滤成人与儿科来源，不匹配时标记 
   expect(new Set([adultRead.revision, pediatricRead.revision, allOnlyRead.revision, unfilteredRead.revision]).size).toBe(4)
 })
 
+const defaultPackRegistry = new DiseasePackRegistry()
+
 function buildSyntheticTopicCorpusDocuments(options: {
   corruptTopicFragment?: boolean
   exceedByteBudget?: boolean
@@ -135,7 +138,7 @@ function buildSyntheticTopicCorpusDocuments(options: {
     title: string
     version: string
   }>()
-  for (const def of listGuidelineTopicDefinitions()) {
+  for (const def of listGuidelineTopicDefinitions(defaultPackRegistry)) {
     for (const ref of def.references) {
       let entry = bySource.get(ref.sourceId)
       if (!entry) {
@@ -198,16 +201,16 @@ it('六个注册 Guideline Topic 均通过精确 SHA-256、物理页码、软连
   const s = setup()
   s.writer.importDocuments(buildSyntheticTopicCorpusDocuments({ useUnicodeNonBreakingHyphen: true }))
 
-  for (const def of listGuidelineTopicDefinitions()) {
+  for (const def of listGuidelineTopicDefinitions(defaultPackRegistry)) {
     const topicId = def.id
-    const read = readGuidelineTopicSource(topicId, s.reader, { population: 'adult' })
+    const read = readGuidelineTopicSource(topicId, s.reader, { population: 'adult', registry: defaultPackRegistry })
     expect(read.sourceStatus, topicId).toBe('available')
     expect(read.degradedReason, topicId).toBeNull()
     expect(read.missing, topicId).toEqual([])
     expect(read.guidelines.length, topicId).toBe(def.references.length)
     expect(read.guidelines.map(g => Number(/^PDF 物理第 (\d+) 页/.exec(g.locator)?.[1]))).toEqual(def.references.map(r => r.page))
 
-    const pediatric = readGuidelineTopicSource(topicId, s.reader, { population: 'pediatric' })
+    const pediatric = readGuidelineTopicSource(topicId, s.reader, { population: 'pediatric', registry: defaultPackRegistry })
     expect(pediatric.sourceStatus, `${topicId}:pediatric`).toBe('unavailable')
     expect(pediatric.guidelines, `${topicId}:pediatric`).toEqual([])
     expect(pediatric.degradedReason, `${topicId}:pediatric`).toContain('适用人群与当前患者不匹配')
@@ -215,8 +218,8 @@ it('六个注册 Guideline Topic 均通过精确 SHA-256、物理页码、软连
 
   const sTruncated = setup()
   sTruncated.writer.importDocuments(buildSyntheticTopicCorpusDocuments({ corruptTopicFragment: true }))
-  for (const { id: topicId } of listGuidelineTopicDefinitions()) {
-    const degraded = readGuidelineTopicSource(topicId, sTruncated.reader, { population: 'adult' })
+  for (const { id: topicId } of listGuidelineTopicDefinitions(defaultPackRegistry)) {
+    const degraded = readGuidelineTopicSource(topicId, sTruncated.reader, { population: 'adult', registry: defaultPackRegistry })
     expect(degraded.sourceStatus, topicId).toBe('unavailable')
     expect(degraded.guidelines, topicId).toEqual([])
     expect(degraded.degradedReason).toContain('未完整保留本专题所需条款与限定语')
@@ -224,7 +227,7 @@ it('六个注册 Guideline Topic 均通过精确 SHA-256、物理页码、软连
 
   const sOverBudget = setup()
   sOverBudget.writer.importDocuments(buildSyntheticTopicCorpusDocuments({ exceedByteBudget: true }))
-  const overBudget = readGuidelineTopicSource('contrast-kidney-hydration', sOverBudget.reader, { population: 'adult' })
+  const overBudget = readGuidelineTopicSource('contrast-kidney-hydration', sOverBudget.reader, { population: 'adult', registry: defaultPackRegistry })
   expect(overBudget.sourceStatus).toBe('unavailable')
   expect(overBudget.guidelines).toEqual([])
   expect(overBudget.degradedReason).toContain('超出证据预算')
@@ -251,23 +254,23 @@ it('六个注册 Guideline Topic 均通过精确 SHA-256、物理页码、软连
   ])
 
   // Verify topic fingerprint incorporates generationRule and conclusionKinds so semantic changes invalidate prior advice
-  const acsDef = getGuidelineTopicDefinition('acute-chest-pain-acs')
+  const acsDef = getGuidelineTopicDefinition('acute-chest-pain-acs', defaultPackRegistry)
   const { fingerprint: baseFp, ...acsSpec } = acsDef
   expect(computeGuidelineTopicFingerprint(acsSpec)).toBe(baseFp)
   // Topic applicability now comes strictly from active declarative pack stages (never free-text keyword scanning)
-  expect(collectActivePackGuidelineTopicIds(undefined)).toEqual([])
-  expect(collectActivePackGuidelineTopicIds({ allowedPackTopicIds: [], entries: [] })).toEqual([])
+  expect(collectActivePackGuidelineTopicIds(undefined, defaultPackRegistry)).toEqual([])
+  expect(collectActivePackGuidelineTopicIds({ allowedPackTopicIds: [], entries: [] }, defaultPackRegistry)).toEqual([])
   expect(
     collectActivePackGuidelineTopicIds({
       allowedPackTopicIds: ['acute-chest-pain-acs', 't2dm-renal-medication', 'non-existent-topic'],
       entries: [],
-    }),
+    }, defaultPackRegistry),
   ).toEqual(['acute-chest-pain-acs', 't2dm-renal-medication'])
   expect(
     collectActivePackGuidelineTopicIds({
       allowedPackTopicIds: [],
       entries: [{ activationStatus: 'active', currentStageId: null, packId: 't2dm-renal-care' }],
-    }),
+    }, defaultPackRegistry),
   ).toEqual(['t2dm-renal-medication'])
   expect(computeGuidelineTopicFingerprint({ ...acsSpec, generationRule: `${acsSpec.generationRule}（附加条款）` })).not.toBe(baseFp)
   expect(

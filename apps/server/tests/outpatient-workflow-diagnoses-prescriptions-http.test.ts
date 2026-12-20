@@ -214,6 +214,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'diagnosis-influenza',
               note: '结合发热与甲型流感抗原结果。',
               role: 'primary',
+              verificationStatus: 'unconfirmed',
             }, {
               catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
               role: 'secondary',
@@ -247,6 +248,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             catalogItemId: 'diagnosis-influenza',
             note: '结合发热与甲型流感抗原结果。',
             role: 'primary',
+            verificationStatus: 'unconfirmed',
           }, {
             catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
             role: 'secondary',
@@ -1540,7 +1542,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(apiErrorSchema.parse(await unauthorizedResponse.json())).toMatchObject({
       error: {
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The outpatient case belongs to another doctor',
+        message: '当前执业岗位无权修改该病例或住院记录',
       },
     })
 
@@ -1983,7 +1985,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(apiErrorSchema.parse(await unauthorizedDeleteResponse.json())).toMatchObject({
       error: {
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The outpatient case belongs to another doctor',
+        message: '当前执业岗位无权修改该病例或住院记录',
       },
     })
     const staleFhirDeleteResponse = await runtime.app.request(endpoint, {

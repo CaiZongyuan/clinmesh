@@ -2,7 +2,6 @@ import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/co
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import {
-  acknowledgePathologyReportResponseSchema,
   casePathologyServiceCatalogSchema,
   correctPathologyReportResponseSchema,
   issuePathologyRequestResponseSchema,
@@ -12,6 +11,7 @@ import {
   pathologyRequestSchema,
   pathologyRequestStateSchema,
   pathologyServiceSnapshotSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type PathologyServiceSnapshot,
 } from '@clinmesh/contracts/his'
@@ -24,6 +24,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   ExpectedVersionConflictError,
+  commandRequestHash,
   provenanceAgents,
   type ActorContext,
   type CommandEffect,
@@ -46,16 +47,14 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type PathologyResult,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { pathologyRequestPolicy, pathologyServiceBaseline }
 export type { PathologyResult }
@@ -80,6 +79,7 @@ const reportSystemResponseSchema = z.object({
 /** 病理适配器使用的门诊工作流能力：病例定位、责任校验与当前 Virtual Time。 */
 export interface PathologyRequestHost {
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   caseByEncounter(context: ActorContext, encounterId: string): { case_id: string; patient_id: string; status: string }
   enforceOrderIndication?(input: {
@@ -97,7 +97,6 @@ export interface PathologyRequestHost {
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
   hasConsultation(context: ActorContext, caseId: string): boolean
-  reportPublished(transaction: CommandTransaction, context: ActorContext, caseId: string, reportReference: string): void
   virtualTime(context: ActorContext): string
 }
 
@@ -118,18 +117,17 @@ export class PathologyRequestService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: PathologyRequestHost
   readonly #repository: DiagnosticsRepository
   readonly #requests: ClinicalRequestKernel
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
 
   constructor(input: {
     billing: BillingInvestigationPort
     catalog: HospitalCatalogRepository
     commands: CommandExecutor
     contextPort: DiagnosticsContextPort
-    events: DiagnosticsEventPublisher
     fhir: FhirRepository
     host: PathologyRequestHost
     repository: DiagnosticsRepository
@@ -139,7 +137,6 @@ export class PathologyRequestService {
     this.#catalog = input.catalog
     this.#commands = input.commands
     this.#contextPort = input.contextPort
-    this.#events = input.events
     this.#fhir = input.fhir
     this.#host = input.host
     this.#repository = input.repository
@@ -191,7 +188,7 @@ export class PathologyRequestService {
   }
 
   /**
-   * 阅片读取的授权：当前 Workspace/Epoch 内已发布且未取消的病理检查，执行者是门诊医生并且是该病例的责任医生。
+   * 阅片读取的授权：当前 Workspace/Epoch 内已发布且未取消的病理检查，执行者是门诊医生具备病例读取权或对应报告复核授权。
    * 岗位不符时抛出权限错误；不是病理检查时返回 undefined，交给其他影像来源判断；责任不符时抛出权限错误。
    */
   studyAccess(context: ActorContext, studyId: string) {
@@ -199,7 +196,10 @@ export class PathologyRequestService {
     this.#assertRole(context, ['outpatient-doctor'])
     const study = this.#repository.findPublishedPathologyStudy(context, studyId)
     if (study === undefined) return undefined
-    this.#host.assertCaseResponsibility(context, study.case_id)
+    this.#requests.assertStudyReadable(context, pathologyRequestPolicy, () => {
+      if (this.#host.assertCaseReadable) this.#host.assertCaseReadable(context, study.case_id)
+      else this.#host.assertCaseResponsibility(context, study.case_id)
+    }, () => this.#requiredRequest(context, study.request_id))
     return {
       assetId: study.asset_id,
       assetOutput: JSON.parse(study.asset_output_json) as unknown,
@@ -230,7 +230,42 @@ export class PathologyRequestService {
     return typeof this.#repository.findPathologyDraftState(context, caseId)?.draft_service_id === 'string'
   }
 
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): {
+    readonly kind: 'pathology'
+    readonly serviceId: string
+    readonly purpose: string
+    readonly sourceProcedureReference: string
+  } | undefined {
+    const row = this.#repository.findPathologyDraftState(context, caseId)
+    if (
+      row === undefined
+      || row.draft_service_id === null
+      || row.draft_purpose === null
+      || row.draft_source_procedure_json === null
+    ) {
+      return undefined
+    }
+    const sourceProcedure = JSON.parse(row.draft_source_procedure_json) as { reference?: unknown }
+    if (typeof sourceProcedure.reference !== 'string' || sourceProcedure.reference.length === 0) {
+      return undefined
+    }
+    return {
+      kind: 'pathology',
+      serviceId: row.draft_service_id,
+      purpose: row.draft_purpose,
+      sourceProcedureReference: sourceProcedure.reference,
+    }
+  }
+
   saveDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -255,10 +290,16 @@ export class PathologyRequestService {
         sourceProcedureReference: input.sourceProcedureReference,
       },
       operation: 'pathology-request.save-draft',
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applySaveDraft(transaction, input))
   }
 
   applySaveDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -271,6 +312,15 @@ export class PathologyRequestService {
     sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'pathology',
+        operationId: 'encounter.pathology-request.draft.set',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const service = this.#activeService(input.context, input.serviceId)
     const sourceProcedure = this.#selectableProcedure(input.sourceProcedures, service, input.sourceProcedureReference)
@@ -299,6 +349,7 @@ export class PathologyRequestService {
   }
 
   deleteDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -312,10 +363,16 @@ export class PathologyRequestService {
       idempotencyKey: input.idempotencyKey,
       input: { encounterId: input.encounterId, expectedDraftVersion: input.expectedDraftVersion },
       operation: 'pathology-request.delete-draft',
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applyDeleteDraft(transaction, input))
   }
 
   applyDeleteDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -323,6 +380,15 @@ export class PathologyRequestService {
     idempotencyKey: string
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'pathology',
+        operationId: 'encounter.pathology-request.draft.delete',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findPathologyDraftState(input.context, outpatientCase.case_id)
     if (current?.version !== input.expectedDraftVersion || current.draft_service_id === null) {
@@ -360,8 +426,7 @@ export class PathologyRequestService {
     /** 该病例可见来源病史中各项会诊当前可送检的手术；只在命令真正执行时使用。 */
     sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: issuePathologyRequestResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -372,9 +437,12 @@ export class PathologyRequestService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'pathology-request.issue',
-    }, transaction => this.applyIssue(transaction, input, pendingEvents))
-    this.#events.flush(pendingEvents)
-    return response
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+        this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
+    }, transaction => this.applyIssue(transaction, input))
   }
 
   applyIssue(
@@ -391,7 +459,6 @@ export class PathologyRequestService {
       /** 该病例可见来源病史中各项会诊当前可送检的手术；只在命令真正执行时使用。 */
       sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
@@ -531,22 +598,6 @@ export class PathologyRequestService {
       ),
       now,
     })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'pathology',
-        scope: 'outpatient',
-        serviceRequestId: serviceRequest.id!,
-        executionTaskId: task.id!,
-        catalogItemId: service.id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -566,16 +617,12 @@ export class PathologyRequestService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     try {
-      const response = this.#commands.execute({
+      return this.#commands.execute({
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
           const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
-          if (
-            request === undefined
-            || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-          ) {
+          if (request === undefined) {
             throw createDiagnosticsWorkflowError(
               this.#contextPort,
               'WORKFLOW_CONFLICT',
@@ -583,6 +630,13 @@ export class PathologyRequestService {
             )
           }
           this.#host.assertCaseResponsibility(input.context, request.case_id)
+          if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+            throw createDiagnosticsWorkflowError(
+              this.#contextPort,
+              'WORKFLOW_CONFLICT',
+              'The pathology request was not found',
+            )
+          }
         },
         context: input.context,
         dataSchema: pathologyRequestActionResponseSchema.shape.data,
@@ -610,15 +664,12 @@ export class PathologyRequestService {
             now: this.#host.virtualTime(input.context),
             reasonCode: input.reasonCode,
           },
-          pendingEvents,
         )
         return {
           data: { request: this.#projectedRequest(input.context, request.request_id) },
           effects: [...[cancelled.serviceRequest, cancelled.task].map(resourceEffect), ...cancelled.chargeEffects],
         }
       })
-      this.#events.flush(pendingEvents)
-      return response
     } catch (error) {
       if (!(error instanceof ExpectedVersionConflictError)) throw error
       throw this.#requests.relatedVersionConflict(
@@ -630,8 +681,7 @@ export class PathologyRequestService {
   }
 
   accept(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -647,19 +697,15 @@ export class PathologyRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return accepted.status === 'cancelled'
         ? { data: { requestId: request.request_id, status: 'cancelled' as const }, effects: [] }
         : { data: { requestId: request.request_id, status: 'accepted' as const }, effects: [resourceEffect(accepted.task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   start(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -678,18 +724,14 @@ export class PathologyRequestService {
           enqueueReport: true,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return { data: { requestId: request.request_id, status: 'in-progress' as const }, effects: [resourceEffect(task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 在同一事务发布标本、本院检查记录、报告、Provenance 与申请完成效果。 */
   report(input: { context: ActorContext; eventId: string; requestId: string; result: PathologyResult }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: reportSystemResponseSchema,
       expectedVersions: {},
@@ -729,8 +771,10 @@ export class PathologyRequestService {
           'The formal pathology request is not in progress',
         )
       }
-      const now = this.#host.virtualTime(input.context)
       const service = pathologyServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, service.name, 4320,
+      ) ?? this.#host.virtualTime(input.context)
       const sourceProcedure = pathologySourceProcedureSchema.parse(JSON.parse(request.source_procedure_json))
       // 标本是患者带来的既往手术切片：采集时间取所选来源手术的时间，接收时间是本院收片时间。
       // 来源手术没有本院 Procedure，不写 collection.procedure；R5 的容器须引用 Device，玻片数量写在说明中。
@@ -807,7 +851,6 @@ export class PathologyRequestService {
           serviceRequest,
           task,
         },
-        pendingEvents,
       )
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -827,8 +870,6 @@ export class PathologyRequestService {
         effects: [specimen, ...projections, report, provenance, completed.serviceRequest, completed.task].map(resourceEffect),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   fail(input: {
@@ -837,8 +878,7 @@ export class PathologyRequestService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -857,15 +897,12 @@ export class PathologyRequestService {
           error: input.error,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: { requestId: request.request_id, status: 'generation-failed' as const },
         effects: failedTask === undefined ? [] : [resourceEffect(failedTask)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retry(input: {
@@ -875,8 +912,14 @@ export class PathologyRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
+      authorize: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#host.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: pathologyRequestActionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -894,87 +937,46 @@ export class PathologyRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return {
         data: { request: this.#projectedRequest(input.context, request.request_id) },
         effects: [resourceEffect(task)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
-  acknowledge(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-    /** 本次会诊的切片当前是否可读；只约束新的确认，已有确认按原回执返回。 */
-    studyAvailable: boolean
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
-      context: input.context,
-      dataSchema: acknowledgePathologyReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      pathologyRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        validateExisting: input.validateExisting === true,
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+          // 切片丢失或损坏时保留报告，但不开放新的确认。
+          if (!input.studyAvailable) {
+            throw createDiagnosticsWorkflowError(
+              this.#contextPort,
+              'IMAGING_STUDY_UNAVAILABLE',
+              'The slide is not available for viewing; the report cannot be acknowledged',
+            )
+          }
+        },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
+        now: this.#host.virtualTime(input.context),
       },
-      operation: 'pathology-report.acknowledge',
-    }, (transaction) => {
-      this.#assertRole(input.context, ['outpatient-doctor'])
-      this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
-      const request = this.#requiredRequest(input.context, input.requestId)
-      const acknowledgement = this.#requests.acknowledge(
-        pathologyRequestPolicy,
-        transaction,
-        input.context,
-        request,
-        {
-          assertReportContent: () => {
-            this.#reportContent(input.context, input.diagnosticReportId)
-            // 切片丢失或损坏时保留报告，但不开放新的确认。
-            if (!input.studyAvailable) {
-              throw createDiagnosticsWorkflowError(
-                this.#contextPort,
-                'IMAGING_STUDY_UNAVAILABLE',
-                'The slide is not available for viewing; the report cannot be acknowledged',
-              )
-            }
-          },
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          now: this.#host.virtualTime(input.context),
-        },
-        pendingEvents,
-      )
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
-    this.#events.flush(pendingEvents)
-    return response
+    )
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */
@@ -993,21 +995,40 @@ export class PathologyRequestService {
      */
     resolution: { result: PathologyResult } | { error: unknown }
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['pathology-system']),
+    const commandInput = {
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      reportRevision: input.reportRevision,
+      requestId: input.requestId,
+    }
+    return this.#commands.execute({
+      authorize: () => {
+        this.#assertRole(input.context, ['administrator'])
+        this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+          kind: 'report-correction',
+          requestKind: 'pathology',
+          requestId: input.requestId,
+          diagnosticReportId: input.diagnosticReportId,
+        })
+      },
       context: input.context,
       dataSchema: correctPathologyReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        reason: input.reason,
-        reportRevision: input.reportRevision,
-        requestId: input.requestId,
-      },
+      input: commandInput,
+      ...(input.context.roleCode === 'administrator'
+        ? {
+            legacyRequestHashes: [commandRequestHash({
+              context: { ...input.context, roleCode: 'pathology-system' },
+              expectedVersions: input.expectedVersions,
+              input: commandInput,
+              operation: 'pathology-report.correct',
+            })],
+          }
+        : {}),
       operation: 'pathology-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error
       const { result } = input.resolution
@@ -1044,6 +1065,18 @@ export class PathologyRequestService {
           conflict(request.status),
         )
       }
+      const sourceReportResource = transaction.fhir.read(
+        input.context,
+        'DiagnosticReport',
+        input.diagnosticReportId,
+      )
+      if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'Only a signed pathology report can be corrected',
+        )
+      }
       const current = this.#reportContent(input.context, input.diagnosticReportId)
       const assetId = this.#repository.findPathologyStudyAssetId(input.context, current.study_id)
       // 更正不能更换切片，也不能重发同一份内容。
@@ -1062,6 +1095,7 @@ export class PathologyRequestService {
         serviceCode: service.code,
         serviceName: service.name,
         specimenId: current.specimen_id,
+        status: 'corrected',
         studyId: current.study_id,
       })
       const provenance = transaction.fhir.createImmutable(input.context, {
@@ -1085,8 +1119,18 @@ export class PathologyRequestService {
           reason: input.reason,
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
-        pendingEvents,
       )
+      const closureEffects: CommandEffect[] = []
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        recordClosureEffect: effect => { closureEffects.push(effect) },
+        kind: 'pathology',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference: `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`,
+        reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId: report.id!,
@@ -1096,31 +1140,9 @@ export class PathologyRequestService {
           requestVersion: request.version + 1,
           status: 'reported' as const,
         },
-        effects: [report, provenance].map(resourceEffect),
+        effects: [...[report, provenance].map(resourceEffect), ...closureEffects],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
-  }
-
-  publishedReportText(context: ActorContext, caseId: string, diagnosticReportId: string) {
-    const content = this.#reportContent(context, diagnosticReportId)
-    if (content.case_id !== caseId) {
-      throw createDiagnosticsWorkflowError(
-        this.#contextPort,
-        'WORKFLOW_CONFLICT',
-        'The pathology report does not belong to the recording case',
-      )
-    }
-    return {
-      text: [
-        `镜下所见：\n${content.microscopy}`,
-        `病理诊断：\n${content.diagnosis}`,
-        `免疫组化：\n${content.immunohistochemistry}`,
-        `备注：\n${content.note}`,
-      ].join('\n'),
-      reportContentHash: content.report_content_sha256,
-    }
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {
@@ -1143,13 +1165,14 @@ export class PathologyRequestService {
       serviceCode: string
       serviceName: string
       specimenId: string
+      status?: 'final' | 'corrected' | undefined
       studyId: string
     },
   ): FhirResource {
     const report = transaction.fhir.create(context, {
       resourceType: 'DiagnosticReport',
       id: uuidv7(),
-      status: 'final',
+      status: input.status ?? 'final',
       category: [{
         coding: [{ code: 'SP', display: 'Surgical Pathology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }],
       }],
@@ -1179,12 +1202,12 @@ export class PathologyRequestService {
       slideCount: input.result.slideCount,
       issuedAt: input.now,
     })
-    this.#host.reportPublished(
-      transaction,
+    transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+      kind: 'pathology',
       context,
-      request.case_id,
-      `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
-    )
+      caseId: request.case_id,
+      reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+    })
     return report
   }
 
@@ -1292,8 +1315,9 @@ export class PathologyRequestService {
     const reports = request.diagnostic_report_id === null
       ? []
       : this.#reportVersions(context, request, request.diagnostic_report_id)
+    const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
     return pathologyRequestSchema.parse({
-      billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+      ...(billing === undefined ? {} : { billing }),
       authoredAt: serviceRequest.authoredOn,
       ...(request.generation_error_code === null || request.generation_error_message === null
         ? {}
@@ -1314,6 +1338,10 @@ export class PathologyRequestService {
   }
 
   /** 从当前报告沿修订关系回溯到首份报告，按签发顺序返回。 */
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, this.#requiredRequest(context, requestId), reportId).at(-1)
+  }
+
   #reportVersions(context: ActorContext, request: PathologyRequestRow, diagnosticReportId: string) {
     const requestId = request.request_id
     const sourceProcedure = pathologySourceProcedureSchema.parse(JSON.parse(request.source_procedure_json))
@@ -1341,7 +1369,7 @@ export class PathologyRequestService {
     return chain.reverse().map((entry, index) => {
       const content = this.#reportContent(context, entry.diagnosticReportId)
       const resource = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(resource.meta!.versionId))
       return pathologyReportSchema.parse({
         ...(acknowledgement === undefined
           ? {}
@@ -1373,7 +1401,7 @@ export class PathologyRequestService {
           specimenId: content.specimen_id,
           stain: 'HE',
         },
-        status: 'final',
+        status: signedDiagnosticReportStatusSchema.parse(resource.status),
         studyId: content.study_id,
       })
     })

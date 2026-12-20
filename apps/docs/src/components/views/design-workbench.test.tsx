@@ -178,7 +178,7 @@ describe('DesignWorkbench', () => {
     // Toggle EncounterCompletionChecklist to all 7 complete and then empty draft
     await user.click(screen.getByRole('button', { name: '全部七项通过（可完诊）' }))
     expect(screen.queryByText(/高敏肌钙蛋白 I 报告已签发/)).toBeNull()
-    expect(screen.getByText(/7\s*\/\s*7/)).toBeTruthy()
+    expect(screen.getAllByLabelText('已完成')).toHaveLength(7)
 
     await user.click(screen.getByRole('button', { name: '初诊草稿态（多项未完）' }))
     expect(screen.getByText(/尚无已签署门诊病历/)).toBeTruthy()
@@ -218,7 +218,7 @@ describe('DesignWorkbench', () => {
     await user.click(screen.getByRole('button', { name: 'EncounterCompletionChecklist' }))
     expect(screen.getByText(/高敏肌钙蛋白 I 报告已签发/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '全部七项通过（可完诊）' }))
-    expect(screen.getByText(/7\s*\/\s*7/)).toBeTruthy()
+    expect(screen.getAllByLabelText('已完成')).toHaveLength(7)
 
     // Switch to Button and mutate variant prop; live JSX snippet updates
     await user.click(screen.getByRole('button', { name: 'Button' }))

@@ -9,6 +9,7 @@ import {
   inpatientRecordSnapshotSchema,
   inpatientRecordSubmitInputSchema,
 } from '@clinmesh/contracts/inpatient-record'
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ActorContext } from '../../../kernel/index.ts'
@@ -19,7 +20,6 @@ import {
   assertRecordRevisionExpected,
   assertRecordSnapshotCoreComplete,
 } from '../domain/inpatient-rules.ts'
-import { INPATIENT_RECORD_ARCHIVED_EVENT } from '../ports.ts'
 import type { InpatientDischargeService } from './inpatient-discharge.ts'
 import type { InpatientSurgeryService } from './inpatient-surgery.ts'
 import type { InpatientTransfersService } from './inpatient-transfers.ts'
@@ -80,7 +80,7 @@ export class InpatientRecordsService {
   }
 
   #collect(context: ActorContext, admissionId: string, mainProcedureExecutionId: string | null) {
-    const { row: admission } = this.#unit.admissionBinding(context, admissionId)
+    const { row: admission } = this.#unit.readAdmissionBinding(context, admissionId)
     const patient = this.#unit.fhir.read(context, 'Patient', admission.patient_id)
     const birthWeight = this.#unit.readBirthWeight(context, admission.patient_id)
     const identity = z.object({
@@ -282,7 +282,10 @@ export class InpatientRecordsService {
       operation: 'inpatient.record.submit',
       expectedVersions: {},
       dataSchema: inpatientRecordSchema,
-      authorize: () => this.#unit.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['inpatient-doctor'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       const admission = this.#unit.admissionBinding(context, input.admissionId)
       this.#unit.assertNotArchived(context, input.admissionId)
@@ -341,27 +344,35 @@ export class InpatientRecordsService {
     })
   }
 
-  #validate(snapshot: z.infer<typeof inpatientRecordSnapshotSchema>): void {
+  #validate(context: ActorContext, snapshot: z.infer<typeof inpatientRecordSnapshotSchema>): void {
     assertRecordSnapshotCoreComplete(snapshot)
+    const asOfDate = shanghaiBusinessDate(this.#unit.virtualTime(context))
     for (const entry of snapshot.clinical.diagnosis.entries) {
       const coding = entry.coding
       const reference = coding.releaseId === undefined
         ? undefined
         : this.#unit.referenceData.diagnosisInRelease(coding.releaseId, coding.id)
-      if (
-        !reference
-        || coding.version !== '2022'
-        || !coding.id.startsWith('nhsa-diagnosis:nhc-icd10-clinical@2022.r4:')
-        || !coding.sourceLocator.startsWith('cn-health:nhc-icd10-clinical@2022.r4:diagnosis:')
-        || ['id', 'system', 'version', 'code', 'display', 'sourceLocator'].some(
-          key => Reflect.get(reference, key) !== Reflect.get(coding, key),
+      const matchedReference = reference !== undefined
+        && reference.status === 'active'
+        && ['id', 'system', 'version', 'code', 'display', 'sourceLocator'].every(
+          key => Reflect.get(reference, key) === Reflect.get(coding, key),
         )
-      ) {
-        throw new InpatientError(
-          'INPATIENT_RECORD_CODING_UNSUPPORTED',
-          '诊断须通过正式诊断入口确认有完整来源的固定临床版编码；院内备用编码不能通过审核',
-        )
+      if (matchedReference) {
+        continue
       }
+      const matchedApprovedExactMapping = this.#unit.conceptMappings?.hasApprovedExactDiagnosisMapping(context, {
+        asOfDate,
+        sourceCode: coding.code,
+        sourceSystem: coding.system,
+        subject: { kind: 'inpatient', id: snapshot.stay.admissionId },
+      }) ?? false
+      if (matchedApprovedExactMapping) {
+        continue
+      }
+      throw new InpatientError(
+        'INPATIENT_RECORD_CODING_UNSUPPORTED',
+        '诊断须来自有效参考发行版，或经已批准的精确（exact）术语映射落到诊断域标准概念；未映射、非精确、待审或已驳回编码不能通过审核',
+      )
     }
   }
 
@@ -386,7 +397,7 @@ export class InpatientRecordsService {
         throw new InpatientError('INPATIENT_RECORD_INCOMPLETE', '患者尚未离院，不能审核病案首页')
       }
       if (input.outcome === 'approved') {
-        this.#validate(current.revision.snapshot)
+        this.#validate(context, current.revision.snapshot)
       }
       const id = uuidv7()
       this.#unit.recordRepo.insertReview(context, {
@@ -414,17 +425,7 @@ export class InpatientRecordsService {
 
   archive(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientRecordArchiveInputSchema.parse(raw)
-    let archivedEventPayload: {
-      admissionId: string
-      archiveId: string
-      revision: number
-      reviewId: string
-      sourcesHash: string
-      archivedAt: string
-      hasFrozenDrg: boolean
-    } | undefined
-
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -443,7 +444,7 @@ export class InpatientRecordsService {
       if (admission.status !== 'cleared' || admission.financialStatus !== 'settled') {
         throw new InpatientError('INPATIENT_RECORD_DISCHARGE_REQUIRED', '结算并清床后才可归档')
       }
-      this.#validate(current.revision.snapshot)
+      this.#validate(context, current.revision.snapshot)
       this.#surgery.assertNoPending(context, input.admissionId)
       this.#unit.diagnostics.assertNoPendingInpatientInvestigations(context, input.admissionId)
       this.#transfers.assertNoPending(context, input.admissionId)
@@ -488,24 +489,10 @@ export class InpatientRecordsService {
         drgResultJson,
       })
       this.#unit.admissionRepo.updateAdmissionRecordStatus(context, input.admissionId, 'archived')
-      archivedEventPayload = {
-        admissionId: input.admissionId,
-        archiveId: id,
-        revision: input.expectedRevision,
-        reviewId: review.id,
-        sourcesHash: input.expectedSourcesHash,
-        archivedAt,
-        hasFrozenDrg: drgResultJson !== null,
-      }
       return {
         data: this.#read(context, input.admissionId),
         effects: [{ kind: 'created' as const, reference: `InpatientRecordArchive/${id}`, versionId: '1' }],
       }
     })
-
-    if (archivedEventPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_RECORD_ARCHIVED_EVENT, archivedEventPayload, context)
-    }
-    return response
   }
 }

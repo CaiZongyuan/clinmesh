@@ -65,9 +65,9 @@ export function PciPreparation({ locale, session, onSourcePrepared }: {
     <h3 className="font-semibold">{zh ? 'PCI 演示准备' : 'PCI prep'}</h3>
     <p className="text-sm text-muted-foreground">{zh ? '准备目录与病例后患者档案自动就绪，重复准备保留已有修订与就诊绑定。' : 'Prepare catalog and cases; repeats keep revisions and bindings.'}</p>
     <div className="flex flex-wrap gap-2">
-      <Button disabled={write.blocked} onClick={() => prepare('inpatient.pci-data.prepare')} type="button" variant="outline">{zh ? '准备 PCI 目录' : 'Prepare catalog'}</Button>
-      <Button disabled={write.blocked} onClick={() => prepare('admin.pci-case.prepare')} type="button" variant="outline">{zh ? '准备固定 PCI 病例' : 'Prepare PCI case'}</Button>
-      <Button disabled={write.blocked} onClick={() => prepare('admin.authored-case-pack.prepare')} type="button" variant="outline">{zh ? `准备专病病例包（${packCount} 例）` : `Prepare pack (${packCount})`}</Button>
+      <Button agentResponsibility disabled={write.blocked} onClick={() => prepare('inpatient.pci-data.prepare')} type="button" variant="outline">{zh ? '准备 PCI 目录' : 'Prepare catalog'}</Button>
+      <Button agentResponsibility disabled={write.blocked} onClick={() => prepare('admin.pci-case.prepare')} type="button" variant="outline">{zh ? '准备固定 PCI 病例' : 'Prepare PCI case'}</Button>
+      <Button agentResponsibility disabled={write.blocked} onClick={() => prepare('admin.authored-case-pack.prepare')} type="button" variant="outline">{zh ? `准备专病病例包（${packCount} 例）` : `Prepare pack (${packCount})`}</Button>
       <Button disabled={catalog.isFetching || pack.isFetching} onClick={() => { void catalog.refetch(); void pack.refetch() }} type="button" variant="ghost">{zh ? '刷新准备状态' : 'Refresh'}</Button>
     </div>
     {write.mutation.isPending ? <p role="status" className="text-sm">{zh ? '正在准备，请稍候…' : 'Preparing…'}</p> : null}
@@ -93,7 +93,7 @@ export function PciPreparation({ locale, session, onSourcePrepared }: {
         </li>)}
       </ul>
     </div> : null}
-    {pendingPreparation && !write.mutation.isPending ? <Alert role="region" aria-label={zh ? '待确认准备操作' : 'Pending'}><AlertDescription><p>{zh ? '原操作结果待确认，请先恢复，再继续准备。' : 'Recover original operation first.'}</p><Button onClick={() => write.mutation.mutate(undefined)} type="button" variant="outline">{zh ? '恢复原准备操作' : 'Recover'}</Button></AlertDescription></Alert> : null}
+    {pendingPreparation && !write.mutation.isPending ? <Alert role="region" aria-label={zh ? '待确认准备操作' : 'Pending'}><AlertDescription><p>{zh ? '原操作结果待确认，请先恢复，再继续准备。' : 'Recover original operation first.'}</p><Button agentResponsibility onClick={() => write.mutation.mutate(undefined)} type="button" variant="outline">{zh ? '恢复原准备操作' : 'Recover'}</Button></AlertDescription></Alert> : null}
     {error ? <Alert variant="destructive"><AlertTitle>{zh ? '准备失败' : 'Failed'}</AlertTitle><AlertDescription>{getWorkspaceErrorMessage(error, msg)} {zh ? '若数据世代或版本已变化，请刷新后重试。' : 'Refresh and retry.'}</AlertDescription></Alert> : null}
   </section>
 }

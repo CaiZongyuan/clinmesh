@@ -35,7 +35,7 @@ export function usePrescriptionDraft(scope: string, initialItems: PrescriptionDr
 
 const composerSchema = z.object({
   catalogItemId: z.string().min(1), referenceProduct: storedReferenceProductSchema.optional(),
-  fields: fieldsSchema, editingId: z.string().min(1).optional(),
+  quantityEdited: z.boolean().optional(), fields: fieldsSchema, editingId: z.string().min(1).optional(),
 }).strict()
 export type MedicationComposerDraft = z.infer<typeof composerSchema>
 const composerStateSchema = z.object({ version: z.literal(2), adding: composerSchema.nullable(), editors: z.record(z.string(), composerSchema) }).strict()
@@ -68,8 +68,12 @@ export function hasPendingPrescriptionEdits(scope: string, fallbackItems: Prescr
     return rawComposer !== null && prescriptionEditorsChanged(items, composerStorageSchema(items).parse(JSON.parse(rawComposer)).editors)
   } catch { return true }
 }
-export function usePrescriptionComposerDraft(scope: string, items: PrescriptionDraftLine[], editingId?: string) {
-  const stored = useStoredInvestigationValue(`${investigationDraftPrefix}prescription-composer:v1:${scope}`, composerStorageSchema(items), emptyComposer())
+export function usePrescriptionComposerDraft(scope: string | undefined, items: PrescriptionDraftLine[], editingId?: string) {
+  const stored = useStoredInvestigationValue(
+    scope === undefined ? undefined : `${investigationDraftPrefix}prescription-composer:v1:${scope}`,
+    composerStorageSchema(items),
+    emptyComposer(),
+  )
   return { failed: stored.failed, editors: stored.value.editors, value: editingId === undefined ? stored.value.adding : stored.value.editors[editingId] ?? null,
     save: (update: (previous: MedicationComposerDraft | null) => MedicationComposerDraft | null) => stored.save(previous => {
       if (editingId === undefined) return { ...previous, adding: update(previous.adding) }
@@ -85,6 +89,8 @@ export function usePrescriptionComposerDraft(scope: string, items: PrescriptionD
     clear: () => stored.save(emptyComposer),
   }
 }
+
+export { draftSchema as legacyPrescriptionDraftSchema, composerSchema as legacyMedicationComposerSchema, composerStateSchema as legacyPrescriptionComposerStateSchema }
 
 export function clearPrescriptionPrivateDraftForHydration(scope: string) {
   ensureInvestigationDraftsCleared()

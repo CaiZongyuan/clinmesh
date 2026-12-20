@@ -45,7 +45,7 @@ export function DoctorQueueRail({
         >
           <span className="flex flex-col items-center gap-1">
             <StethoscopeIcon aria-hidden="true" className="size-4" />
-            <Badge className="px-1.5 tabular-nums" variant="secondary">{total}</Badge>
+            {total === 0 ? null : <Badge className="px-1.5 tabular-nums" variant="secondary">{total}</Badge>}
           </span>
         </Button>
         {open ? (

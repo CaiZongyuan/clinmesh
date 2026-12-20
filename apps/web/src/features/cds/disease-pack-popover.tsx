@@ -1,23 +1,29 @@
+import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { RadioGroup, RadioGroupItem } from '@clinmesh/ui/components/radio-group'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { ChevronDownIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DiseasePackTarget } from '../../shell/api-client.ts'
 import { useClinicalPrompts, useDiseasePacks, useToggleDiseasePack } from './disease-pack-queries.ts'
+import { PatientPackManagement } from './patient-pack-management.tsx'
+import { useActiveDemoProfile } from '../../shell/module-availability.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
-type Phase = 'active' | 'disabled' | 'exited' | 'inactive' | 'inapplicable' | 'recognition'
+const PackChoices = lazyWorkspace(() => import('./pack-choices.tsx'))
+type Phase = 'active' | 'disabled' | 'exited' | 'inactive' | 'inapplicable' | 'recognition' | 'suggested'
 type PopoverPlacement = { left: number; maxHeight: number; top: number; width: number }
 
 function packPhase(entry: DiseasePackRuntimeEntry): Phase {
   if (entry.exited === true || entry.activationReason === 'pack-exited') return 'exited'
   if (entry.manualOverride === 'disabled') return 'disabled'
   if (entry.activationStatus === 'inapplicable') return 'inapplicable'
+  if (entry.bindingStatus === 'suggested' && (entry.bindingSource === 'trigger-suggestion' || entry.matchedTriggerIds.length > 0)) return 'suggested'
   if (entry.activationStatus === 'active') return entry.packType === 'recognition' ? 'recognition' : 'active'
   return 'inactive'
 }
@@ -32,6 +38,34 @@ function missingByLabel(tasks: readonly DiseasePackTaskReadinessResult[], tier: 
 /** 优先显示后端给出的可读事实摘要（`factSummaryZh`），没有时退回规则描述。 */
 export function conditionText(condition: DiseasePackMatchedCondition): string {
   return condition.factSummaryZh ?? condition.descriptionZh
+}
+
+function Comparison({ card, locale, packTitle }: { card: ClinicalPromptCard; locale: WorkspaceLocale; packTitle: string }) {
+  const comparison = card.longitudinalComparison
+  if (!comparison?.operatorResult) return null
+  const evidence = comparison.operatorResult
+  const result = evidence.result
+  const zh = locale === 'zh-CN'
+  return <div className="flex flex-col gap-1" data-pack-comparison="">
+    <span className="font-medium">{comparison.labelZh}</span>
+    <p>{`${result.baseline.value} → ${result.latest.value} ${result.unit}`}</p>
+    <p>{`${zh ? result.delta <= 0 ? '下降' : '上升' : result.delta <= 0 ? 'Decrease' : 'Increase'} ${Math.abs(result.delta)} ${result.unit}`}</p>
+    <p className="text-muted-foreground"><time dateTime={result.baseline.measuredAt}>{result.baseline.measuredAt}</time>{' → '}<time dateTime={result.latest.measuredAt}>{result.latest.measuredAt}</time></p>
+    <details className="min-w-0 break-words text-muted-foreground">
+      <summary className="cursor-pointer">{zh ? '来源' : 'Sources'}</summary>
+      <p>{packTitle}</p>
+      {([['baseline', zh ? '基线' : 'Baseline'], ['latest', zh ? '复查' : 'Follow-up']] as const).map(([key, label]) => {
+        const measurement = result[key]
+        const ref = evidence.basedOnFactVersions.find(item => item.factId === measurement.factId)
+        const source = ref?.recordType === 'Observation' ? zh ? '检验结果' : 'lab result'
+          : ref?.recordType === 'DiagnosticReport' ? zh ? '检验报告' : 'lab report' : zh ? '临床记录' : 'clinical record'
+        return <div key={key}>
+          <p>{`${label}${zh ? '' : ' '}${source}${ref === undefined ? '' : ` · ${zh ? '版本' : 'version'} ${ref.recordVersion}`}`}</p>
+          <time dateTime={measurement.measuredAt}>{measurement.measuredAt}</time>
+        </div>
+      })}
+    </details>
+  </div>
 }
 
 const diffLabels: Record<string, string> = { added: '新增', 'retired-hidden': '退役', updated: '更新' }
@@ -161,7 +195,12 @@ function useAnchoredPopover() {
  * 弹层与“完诊清单”同类：外点与 Esc 关闭，不用 portal（ShadowRoot 内也成立）。
  * 关闭人与时间不在本弹层显示（后端不暴露）。
  */
-export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revision, scope, target }: {
+export function DiseasePackPopover(props: React.ComponentProps<typeof SubjectPackPopover>) {
+  return <SubjectPackPopover key={JSON.stringify([props.scope, props.target, props.patientId, props.canWrite, props.asOf])} {...props} />
+}
+
+function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, patientId, revision, scope, target }: {
+  patientId?: string | undefined
   /** 回看病例时的就诊时间：知识版本按它读取，并提供“用最新知识重看”。 */
   asOf?: string | undefined
   canWrite: boolean
@@ -171,6 +210,9 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   scope: unknown
   target: DiseasePackTarget
 }): React.JSX.Element | null {
+  const canWrite = writable && asOf === undefined
+  const activeDemoProfile = useActiveDemoProfile()
+  const longitudinalEnrollmentDisabled = isDemoProfileCapabilityDisabled(activeDemoProfile, 'longitudinal-enrollment-and-multi-pack')
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => zh ? cn : en
   const { buttonRef, dialogRef, open, rootRef, style, syncPosition, toggle: toggleOpen } = useAnchoredPopover()
@@ -182,8 +224,8 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   const [relook, setRelook] = useState(false)
   const packs = useDiseasePacks(target, scope, { revision })
   const baseQuery = { timing: 'encounter-open' as const, ...(asOf === undefined ? {} : { asOf }) }
-  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open })
-  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined })
+  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open, revision })
+  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined, revision })
   const toggle = useToggleDiseasePack(target, scope)
   const { isPending: togglePending, reset: resetToggle } = toggle
   const wasOpenRef = useRef(false)
@@ -238,7 +280,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
     <Button aria-expanded={open} aria-haspopup="dialog" className={cn(chipClassName, outOfScope ? 'border-warning/50 bg-warning/10 text-warning' : null)}
       onClick={toggleOpen} ref={buttonRef} size="sm" type="button" variant="outline">
       <StethoscopeIcon aria-hidden="true" data-icon="inline-start" />
-      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包 ', 'Disease packs ')}<strong>{activeCount}</strong></>}
+      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包', 'Disease packs')}{target.kind !== 'outpatient' || activeCount > 0 ? <> <strong>{activeCount}</strong></> : null}</>}
       <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', open ? 'rotate-180' : null)} />
     </Button>
     {!open ? null : <div aria-label={t('专病包', 'Disease packs')} ref={dialogRef} role="dialog"
@@ -260,16 +302,18 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <strong className="text-sm">{entry.titleZh}</strong>
             <div className="flex shrink-0 items-center gap-1">
               {entry.manualOverride === 'enabled' ? <Badge variant="secondary">{t('手动', 'Manual')}</Badge> : null}
+              {entry.bindingStatus === 'adopted' && entry.manualOverride === null ? <Badge variant="secondary">{t('自动采用', 'Automatic')}</Badge> : null}
               <Badge variant={phase === 'inapplicable' ? 'warning' : phase === 'active' ? 'success' : 'outline'}>
-                {{ active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
+                {{ suggested: t('建议采用', 'Suggested'), active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
               </Badge>
             </div>
           </div>
           {phase === 'exited' ? <p>{entry.exitReasonZh ?? t('排查已完成。', 'Screening completed.')}</p> : null}
           {phase === 'disabled' ? <p className="text-muted-foreground">{t('已关闭，本次就诊不再提示。', 'Closed; no more prompts for this visit.')}</p> : null}
-          {(phase === 'disabled' || (live && entry.manualOverride === 'enabled')) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
-          {live && entry.matchedTriggers.length > 0 ? <>
-            <span className="text-muted-foreground">{t('为什么启用', 'Why enabled')}</span>
+          {entry.reviewReason ? <p role="status">{entry.reviewReason === 'hospital-revoked' ? t('医院已撤销入组来源，请复查。', 'Hospital enrollment was revoked. Review required.') : t('专病管理依据已变化，请复查。', 'The basis for care has changed. Review required.')}</p> : null}
+          {(phase === 'disabled' || live) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
+          {(live || phase === 'suggested') && entry.matchedTriggers.length > 0 ? <>
+            <span className="text-muted-foreground">{phase === 'suggested' ? t('建议依据', 'Basis') : t('为什么启用', 'Why enabled')}</span>
             <ul className="list-disc pl-4">{entry.matchedTriggers.map(trigger => <li key={trigger.id}>{conditionText(trigger)}</li>)}</ul>
           </> : null}
           {phase === 'inapplicable' ? <p className="text-warning">
@@ -280,12 +324,16 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <span className="text-muted-foreground">{t(cn, en)}</span>
             <ul className="list-disc pl-4">{items.map(([name, titles]) => <li key={name}>{t(`${name}（${titles.join('、')}要用）`, `${name} (needed for ${titles.join(', ')})`)}</li>)}</ul>
           </div>) : null}
+          {phase === 'active' || phase === 'recognition' ? (relook ? latest.data : baseline.data)?.cards
+            .filter(card => card.packId === entry.packId && card.category === 'longitudinal-comparison' && !card.stale && card.status === 'active')
+            .map(card => <Comparison card={card} key={card.cardId} locale={locale} packTitle={zh ? entry.titleZh : entry.titleEn} />) : null}
           {live && version !== undefined ? <p><span className="text-muted-foreground">{t('知识库 ', 'Knowledge ')}</span>{`${versionLabel} ${version}`}</p> : null}
           {packDiffs.length > 0 ? <ul className="list-disc pl-4">
             {packDiffs.filter(diff => diff.diffStatus !== 'unchanged').map(diff => <li key={diff.cardId}>{`${diffLabels[diff.diffStatus] ?? diff.diffStatus}：${diff.summary}`}</li>)}
             <li className="list-none text-muted-foreground">{t(`其余 ${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} 条未变`, `${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} unchanged`)}</li>
           </ul> : null}
           {!canWrite ? null : closing === entry.packId ? <div className="flex flex-col gap-1.5">
+            {longitudinalEnrollmentDisabled ? null : <span className="text-muted-foreground">{t('本次停用不改变长期入组。', 'Disabling for this visit keeps long-term enrollment unchanged.')}</span>}
             <Textarea aria-label={t('关闭说明（选填）', 'Closing note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setCloseNote(event.currentTarget.value)}
               placeholder={t('关闭说明（选填，记入审计）', 'Closing note (optional, audited)')} value={closeNote} />
             <div className="flex justify-end gap-1.5">
@@ -298,23 +346,21 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <Button data-agent-confirm={t(`重新启用专病包：${entry.titleZh}`, `Re-enable disease pack: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('重新启用', 'Re-enable')}</Button>
           </div> : entry.manualOverride === 'enabled' ? <div className="flex items-center justify-end gap-1.5">
             <Button data-agent-confirm={t(`恢复专病包自动评估：${entry.titleZh}`, `Restore auto evaluation: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'auto', '', () => undefined)} size="sm" type="button" variant="outline">{t('恢复自动', 'Restore auto')}</Button>
-            {entry.matchedTriggers.length > 0 ? <Button disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{t('关闭', 'Close')}</Button> : null}
+            <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div> : <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{t('关闭后本次就诊不再提示', 'Closing stops prompts for this visit')}</span>
-            <Button disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{t('关闭', 'Close')}</Button>
+            {phase === 'suggested' ? <Button data-agent-confirm={t(`本次采用：${entry.titleZh}`, `Adopt: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('本次采用', 'Adopt for visit')}</Button>
+              : <span className="text-muted-foreground">{entry.version}</span>}
+            <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div>}
         </section>
       })}
+      {!longitudinalEnrollmentDisabled && canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement caseId={target.caseId} patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
       {asOf === undefined ? null : <div className="flex items-center justify-end">
         <Button onClick={() => setRelook(!relook)} size="sm" type="button" variant="ghost">{relook ? t('回到当时', 'Back to the visit') : t('用最新知识重看', 'Re-read with latest knowledge')}</Button>
       </div>}
-      {!canWrite || candidates.length === 0 ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
+      {!canWrite || candidates.length === 0 || (longitudinalEnrollmentDisabled && activeCount > 0) ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
         <legend className="text-muted-foreground">{t('手动启用（条件没命中、但你判断需要时）', 'Enable manually')}</legend>
-        <RadioGroup className="flex flex-col gap-1.5" name="disease-pack-add" onValueChange={value => setAddPick(value)} value={addPick ?? ''}>
-          {candidates.map(([entry]) => <label className="flex items-center gap-1.5" key={entry.packId}>
-            <RadioGroupItem aria-label={entry.titleZh} value={entry.packId} />{entry.titleZh}
-          </label>)}
-        </RadioGroup>
+        <PackChoices entries={candidates.map(([entry]) => entry)} onChange={setAddPick} value={addPick ?? ''} />
         <Textarea aria-label={t('启用说明（选填）', 'Enable note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setAddNote(event.currentTarget.value)}
           placeholder={t('启用说明（选填，记入审计）', 'Enable note (optional, audited)')} value={addNote} />
         <div className="flex justify-end gap-1.5">

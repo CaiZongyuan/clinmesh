@@ -296,9 +296,11 @@ export function NestedDetailPanel({
       <div className="rounded-lg border border-info/30 bg-info/5 p-3">
         <div className="font-semibold text-foreground">QuickJS 沙箱物理隔离检查</div>
         <p className="mt-1 leading-relaxed text-muted-foreground">
-          此调用在 QuickJS 沙箱内批量执行，仅允许只读查询与草稿准备；高危写入（
+          此调用在 QuickJS 沙箱内批量执行，仅允许编排只读查询（
+          <code className="font-mono">mode: &quot;query&quot;</code>
+          ）；草稿、预检与高危写入（
           <code className="font-mono">callers: [&quot;model&quot;]</code>
-          ）无法从沙箱内调用，防止脚本越权提交正式医嘱或签署病历。
+          ）无法从沙箱内调用，防止脚本越权修改草稿或提交正式医嘱。
         </p>
       </div>
 

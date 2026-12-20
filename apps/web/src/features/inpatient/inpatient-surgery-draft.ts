@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { OriginalContinuationUnreadable, registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { inpatientSurgeryCompleteInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
-const prefix = 'clinmesh.surgery-draft:v1:'
+const prefix = workspaceDraftPrefixes.surgery
 const changedEvent = 'clinmesh.surgery-draft.changed'
 const discard = createDraftDiscard(prefix, () => notify('*'))
 const scopeSchema = z.object({ accountId: z.string().min(1), actor: sessionContextSchema.shape.actor.strict(),

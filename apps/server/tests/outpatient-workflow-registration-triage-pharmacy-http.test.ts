@@ -113,11 +113,33 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     })
     expect(catalogResponse.status).toBe(200)
     expect(registrationCatalogSchema.parse(await catalogResponse.json())).toMatchObject({
-      departments: [{ id: 'department-general-medicine' }],
-      locations: [{ id: 'location-outpatient' }],
+      departments: [
+        { id: 'department-cardiology' },
+        { id: 'department-general-medicine' },
+      ],
+      locations: [
+        { id: 'location-outpatient' },
+        { id: 'location-outpatient-cardiology-302' },
+      ],
       visitTypes: [{ id: 'visit-general', priceFen: 2000 }],
       virtualDate: '2026-08-24',
     })
+
+    // 即使 302 诊室的 last_updated 晚于通用门诊诊疗区，挂号目录诊室顺序也保持按 id 确定性排序
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const cardioLocation = runtime.fhir.read(scope, 'Location', 'location-outpatient-cardiology-302')
+    runtime.database.driver.prepare(`
+      UPDATE fhir_resource
+      SET last_updated = '2099-01-01T00:00:00.000Z'
+      WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Location' AND resource_id = ?
+    `).run(scope.workspaceId, scope.epoch, cardioLocation.id)
+    const reorderedCatalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })
+    expect(reorderedCatalogResponse.status).toBe(200)
+    expect(
+      registrationCatalogSchema.parse(await reorderedCatalogResponse.json()).locations.map(item => item.id),
+    ).toEqual(['location-outpatient', 'location-outpatient-cardiology-302'])
 
     const candidatePatientResponse = await runtime.app.request(
       '/api/his/v1/patients?query=MZ20260826001&pageSize=20',
@@ -442,6 +464,35 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       headers: { cookie: doctorCookie },
     })
     expect(fhirBundleSchema.parse(await observationSearch.json())).toMatchObject({ total: 1 })
+
+    // 业务时钟推进至次日后，分诊护士的已分诊队列不再包含昨日已分诊病例
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const currentRun = await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+      headers: { cookie: adminCookie },
+    })).json() as { scenarioRunId: string; virtualTime: string }
+    const advanceRes = await runtime.app.request(
+      `/api/sim/v1/scenario-runs/${currentRun.scenarioRunId}/actions/advance-time`,
+      {
+        method: 'POST',
+        headers: commandHeaders(adminCookie),
+        body: JSON.stringify({
+          input: {
+            expectedVirtualTime: currentRun.virtualTime,
+            targetVirtualTime: '2026-08-25T08:30:00+08:00',
+          },
+        }),
+      },
+    )
+    expect(advanceRes.status).toBe(200)
+    const nextDayCompletedQueue = await runtime.app.request(
+      '/api/his/v1/triage/queue?status=completed&pageSize=20',
+      { headers: { cookie: triageCookie } },
+    )
+    expect(nextDayCompletedQueue.status).toBe(200)
+    expect(triageQueueSchema.parse(await nextDayCompletedQueue.json())).toMatchObject({
+      items: [],
+      total: 0,
+    })
   })
 
   it('starts the first visit, saves a CAS draft, and issues one laboratory request with one charge', async () => {
@@ -516,7 +567,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       ]),
       prescriptionConclusionSupported: true,
     })
-    expect(clinicalCatalog.medications).toHaveLength(22)
+    expect(clinicalCatalog.medications).toHaveLength(23)
 
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${testCase.caseId}`,

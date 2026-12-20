@@ -3,12 +3,14 @@ import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { defaultGuidelineDatabasePath, readServerConfig, readServerEnvironment } from './config.ts'
+import { defaultGuidelineDatabasePath, readServerStartupConfig } from './config.ts'
 import { runDatabaseCli } from './database-cli.ts'
 import { runReferenceDatabaseCli } from './reference-database-cli.ts'
-import type { DrgReferenceSyncOptions } from './drg-reference-sync.ts'
+import type { DrgReferenceSyncOptions, DrgReferenceSyncResult } from './drg-reference-sync.ts'
 import type { GuidelinePrepareOptions } from './guideline-prepare.ts'
 import { referenceDatabaseIsReady } from './reference-readiness.ts'
+import { ReferenceSourceUnreachable } from './infrastructure/reference-data/source-connectivity.ts'
+import { isServerDevelopmentMode } from './kernel/deployment-policy.ts'
 
 const referenceLockReleaseSchema = z.object({
   compositeRelease: z.object({ releaseId: z.string().min(1) }),
@@ -114,6 +116,7 @@ export async function prepareDevelopmentDrgRules(input: {
 }
 
 export async function prepareDevelopmentEnvironment(input: {
+  allowOffline?: boolean
   busyTimeoutMs?: number
   databasePath: string
   migrationsOnly?: boolean
@@ -133,33 +136,47 @@ export async function prepareDevelopmentEnvironment(input: {
   const repositoryRoot = resolve(input.repositoryRoot ?? join(import.meta.dirname, '../../..'))
   const result = await prepareDevelopmentDatabases(input)
   if (input.migrationsOnly === true) return { ...result, drgRules: null }
-  const guidelineTask = (async () => {
+  const guidelineTask = reportSource(input, '指南资料', async onProgress => {
     const { runGuidelinePrepare } = await import('./guideline-prepare.ts')
     await runGuidelinePrepare({
       ...input.guidelineReference,
+      allowOffline: input.allowOffline === true,
       databasePath: resolve(input.guidelineDatabasePath ?? defaultGuidelineDatabasePath),
-      ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
+      onProgress,
     })
-  })()
+  })
   const referenceAndDrgTask = input.referenceDatabasePath === undefined
-    ? Promise.resolve(null)
+    ? (async () => {
+        input.onProgress?.('未配置参考目录数据库，已跳过参考目录同步。')
+        input.onProgress?.('DRG 资料同步需要独立参考目录数据库，已跳过。')
+        return null
+      })()
     : (async () => {
         const databasePath = resolve(input.referenceDatabasePath!)
-        const drgSync = !referenceDatabaseIsReady(databasePath, repositoryRoot, input.referenceReleaseId)
-          ? (await (await import('./reference-sync.ts')).runReferenceSync({
-              checkOnly: false,
-              databasePath,
-              lockPath: join(repositoryRoot, 'data/manifests/reference-data.lock.json'),
-              repositoryRoot,
-              ...(input.drgReference === undefined ? {} : { drgReference: input.drgReference }),
-              ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
-            })).drg
-          : await (await import('./drg-reference-sync.ts')).runDrgReferenceSync({
-              ...input.drgReference,
-              databasePath,
-              repositoryRoot,
-              ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
-            })
+        let drgSync: DrgReferenceSyncResult | undefined
+        if (!referenceDatabaseIsReady(databasePath, repositoryRoot, input.referenceReleaseId)) {
+          const reference = await import('./reference-sync.ts')
+          const sync = input.allowOffline === true ? reference.runDevelopmentReferenceSync : reference.runReferenceSync
+          drgSync = (await reportSource<{ drg: DrgReferenceSyncResult | undefined }>(input, '参考目录数据库', onProgress => sync({
+            checkOnly: false,
+            databasePath,
+            lockPath: join(repositoryRoot, 'data/manifests/reference-data.lock.json'),
+            repositoryRoot,
+            ...(input.drgReference === undefined ? {} : { drgReference: input.drgReference }),
+            onProgress,
+          })))?.drg
+        } else {
+          input.onProgress?.('参考目录数据库已就绪。')
+        }
+        if (drgSync === undefined) {
+          const { runDrgReferenceSync } = await import('./drg-reference-sync.ts')
+          drgSync = await reportSource(input, 'DRG 参考资料', onProgress => runDrgReferenceSync({
+            ...input.drgReference, databasePath, repositoryRoot, onProgress, allowOffline: input.allowOffline === true,
+          }))
+        } else {
+          input.onProgress?.('DRG 参考资料已就绪。')
+        }
+        if (drgSync === undefined) return null
         return prepareDevelopmentDrgRules({
           inputRoot: drgSync.inputRoot,
           repositoryRoot,
@@ -180,11 +197,35 @@ export async function prepareDevelopmentEnvironment(input: {
   return { ...result, drgRules: drgOutcome.value }
 }
 
+async function reportSource<T>(
+  input: { allowOffline?: boolean; onProgress?: (line: string) => void },
+  label: string,
+  prepare: (onProgress: (line: string) => void) => Promise<T>,
+): Promise<T | undefined> {
+  const progress: string[] = []
+  try {
+    const result = await prepare(line => {
+      if (input.allowOffline === true) progress.push(line)
+      else input.onProgress?.(line)
+    })
+    for (const line of progress) input.onProgress?.(line)
+    input.onProgress?.(`${label}已就绪。`)
+    return result
+  } catch (error) {
+    if (input.allowOffline === true && error instanceof ReferenceSourceUnreachable) {
+      input.onProgress?.(`未找到可用本地${label}，且无法连接资料源，已跳过。`)
+      return undefined
+    }
+    for (const line of progress) input.onProgress?.(line)
+    throw error
+  }
+}
+
 const entrypoint = process.argv[1]
 if (entrypoint !== undefined && resolve(entrypoint) === fileURLToPath(import.meta.url)) {
-  const environment = readServerEnvironment(process.env)
-  const config = readServerConfig(environment)
+  const { config, environment } = readServerStartupConfig(process.env)
   const result = await prepareDevelopmentEnvironment({
+    allowOffline: isServerDevelopmentMode(environment.NODE_ENV),
     busyTimeoutMs: Number(environment.CLINMESH_BUSY_TIMEOUT_MS ?? '5000'),
     databasePath: config.databasePath,
     migrationsOnly: process.argv.includes('--migrations-only'),

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
@@ -22,17 +22,22 @@ import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
   diseasePackKnowledgeEvaluationSchema,
 } from '@clinmesh/contracts/knowledge-claims'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { capabilityMatrixResponseSchema } from '@clinmesh/contracts/runtime-assembly'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
-import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH } from '../src/runtime-asset-paths.ts'
+import { guidelineAnchorFingerprintManifestSchema, resolveServerPackageAsset } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
+  adoptVisitPack,
   createPciPaymentDrgFixture,
   parsePciResponse,
   preparePciPaymentDrgFixture,
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
+import { installAndEnableFixturePack, writeFixtureDiseasePack } from './fixtures/disease-pack-install.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
@@ -83,15 +88,7 @@ function pciDocuments(): GuidelineDocument[] {
 }
 
 function buildSignedPack(unsigned: Record<string, unknown> & { manifest: Record<string, unknown> }) {
-  const parsed = validateAndParseDiseasePack(unsigned)
-  const fingerprint = computeDiseasePackFingerprint(parsed as unknown as { manifest: Record<string, unknown> })
-  return {
-    ...unsigned,
-    manifest: {
-      ...unsigned.manifest,
-      fingerprint,
-    },
-  }
+  return validateAndParseDiseasePack(unsigned)
 }
 
 describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
@@ -120,23 +117,22 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       prepared.options.guidelineDatabasePath = guidelineDbPath
     }
 
-    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-    prepared.options.diseasePackVerifyFingerprint = true
+    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR,
+      ...await Promise.all((options.extraPacks ?? []).map(pack => writeFixtureDiseasePack(prepared.directory, pack)))]
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',
       reviewerId: 'reviewer-syn-cardio-01',
       specialty: 'cardiology',
     }]
-    if (options.extraPacks !== undefined) {
-      prepared.options.diseasePacks = options.extraPacks
-    }
     if (options.hospitalOverlays !== undefined) {
       prepared.options.hospitalOverlays = options.hospitalOverlays
     }
 
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    const admin = await fixture.login('admin')
+    for (const directory of prepared.options.diseasePackDirs) await installAndEnableFixturePack(fixture.runtime, admin, directory)
     return { fixture, writer }
   }
 
@@ -148,6 +144,90 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     `).get() as { epoch: string } | undefined
     return row?.epoch ?? 'epoch-1'
   }
+
+  it('reports and uses official anchor fingerprints only while the original corpus is absent', async () => {
+    const results = []
+    for (const withCorpus of [false, true]) {
+      const prepared = await preparePciPaymentDrgFixture()
+      cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+      prepared.options.isDevelopmentMode = true
+      if (withCorpus) {
+        prepared.options.guidelineDatabasePath = join(prepared.directory, 'guidelines.sqlite')
+        const corpus = new GuidelineCorpus({ databasePath: prepared.options.guidelineDatabasePath })
+        corpus.close()
+      }
+      const fixture = await createPciPaymentDrgFixture(prepared)
+      cleanups.push(() => fixture.runtime.close())
+      const capabilities = await fixture.read('admin', '/api/assembly/v1/capabilities', capabilityMatrixResponseSchema)
+      const stay = await fixture.preparePciAdmission([])
+      await adoptVisitPack(fixture, stay.path, 'coronary-cad')
+      const knowledge = await fixture.read(
+        'inpatient-doctor',
+        `${stay.path}/disease-packs/coronary-cad/knowledge`,
+        diseasePackKnowledgeEvaluationSchema,
+      )
+      results.push({
+        capabilities,
+        anchorValid: knowledge.claims.find(claim => claim.id === 'coronary-claim-acs-ecg-10min')?.anchorValid,
+      })
+      await fixture.runtime.close()
+    }
+    expect(results).toEqual([
+      { capabilities: expect.objectContaining({ referenceDataLevel: 'full', guidelineVerificationLevel: 'anchor-fingerprint' }), anchorValid: true },
+      { capabilities: expect.objectContaining({ referenceDataLevel: 'full', guidelineVerificationLevel: 'full-text' }), anchorValid: false },
+    ])
+  })
+
+  it.each([false, true])('checks the official claim before displaying a clinical prompt card (tampered=%s)', async (tampered) => {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    prepared.options.isDevelopmentMode = true
+    const claimId = 'coronary-claim-contrast-egfr-limit'
+    if (tampered) {
+      const manifest = guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(await readFile(
+        resolveServerPackageAsset(GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH), 'utf8',
+      )))
+      const fingerprint = manifest.anchors.find(item => item.sourceId === 'coronary-20-2021')
+      expect(fingerprint).toBeDefined()
+      fingerprint!.quoteSha256 = '0'.repeat(64)
+      prepared.options.guidelineAnchorFingerprintManifestPath = join(prepared.directory, 'fingerprints.json')
+      await writeFile(prepared.options.guidelineAnchorFingerprintManifestPath, JSON.stringify(manifest))
+    }
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+    const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
+    const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(bundle.cards.some(card => card.packId === 'coronary-cad')).toBe(true)
+    expect(bundle.cards.some(card => card.source.claimId === claimId)).toBe(!tampered)
+  })
+
+  it('disables the corresponding official claim when only its checked-in quote hash changes', async () => {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    prepared.options.isDevelopmentMode = true
+    const manifest = guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(await readFile(
+      resolveServerPackageAsset(GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH), 'utf8',
+    )))
+    const anchor = manifest.anchors.find(item => item.sourceId === 'coronary-24-2021')
+    expect(anchor).toBeDefined()
+    anchor!.quoteSha256 = '0'.repeat(64)
+    prepared.options.guidelineAnchorFingerprintManifestPath = join(prepared.directory, 'fingerprints.json')
+    await writeFile(prepared.options.guidelineAnchorFingerprintManifestPath, JSON.stringify(manifest))
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+    const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
+    const knowledge = await fixture.read(
+      'inpatient-doctor',
+      `${stay.path}/disease-packs/coronary-cad/knowledge`,
+      diseasePackKnowledgeEvaluationSchema,
+    )
+    const affected = knowledge.claims.find(claim => claim.anchor.sourceId === anchor!.sourceId && claim.anchor.page === anchor!.page)
+    expect(affected).toMatchObject({ active: false, anchorValid: false })
+    expect(affected?.deactivationReasons).toContain('anchor:anchor-fingerprint-mismatch')
+    expect(knowledge.claims.some(claim => claim.anchor.sourceId !== anchor!.sourceId && claim.active && claim.anchorValid)).toBe(true)
+  })
 
   it('exposes 3-layer concept vocabulary catalog with eligibility rules, synonym query expansion & role gate', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
@@ -233,12 +313,18 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       },
       manifest: {
         dependencies: [],
-        fingerprint: '0'.repeat(64),
+        formatVersion: 2,
         id: 'hs-troponin-pack',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.0.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['triage'],
+        terminologyDependencies: [],
         titleEn: 'High-sensitivity Troponin Recognition Pack',
         titleZh: '高敏肌钙蛋白识别专病包',
         version: '1.0.0',
@@ -504,12 +590,18 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       ],
       manifest: {
         dependencies: [],
-        fingerprint: '0'.repeat(64),
+        formatVersion: 2,
         id: 'anchor-iso-pack',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.0.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['triage'],
+        terminologyDependencies: [],
         titleEn: 'Anchor Isolation Pack',
         titleZh: '锚点隔离验证包',
         version: '1.0.0',
@@ -530,6 +622,8 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
 
     const { fixture, writer } = await setupRuntime({ extraPacks: [brokenTopicAndClaimPack], withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
+    await adoptVisitPack(fixture, stay.path, 'anchor-iso-pack')
 
     // Record a prior historical CAD condition visible since 2026-05-15 so asOf=2026-06-15 has eligible diagnosis facts
     fixture.runtime.fhir.create({ epoch: currentEpoch(fixture), workspaceId: 'workspace-demo' }, {
@@ -743,6 +837,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       ),
     )
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${caseItem.caseId}`, 'synthetic-test-syndrome')
     // Role isolation: pharmacist cannot read outpatient knowledge
     const outPharmForbidden = await fixture.request(
       'pharmacist',
@@ -773,6 +868,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('resolves guideline population at query.asOf for historical knowledge reads and virtualNow for latest recheck', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     const scope = { epoch: scenario.epoch, workspaceId: scenario.workspaceId } as const
 
@@ -807,6 +903,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('deduplicates guideline readReferences per request in KnowledgeSemanticService and honors in-memory proxy retractions on the next request', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
 
     const originalReadReferences = GuidelineCorpus.prototype.readReferences

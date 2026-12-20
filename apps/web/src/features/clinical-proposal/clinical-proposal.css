@@ -1,0 +1,24 @@
+/* 中栏原位草稿定位轻闪反馈（严格使用语义 Token，减弱动效偏好下自动退化为静态高亮） */
+@keyframes cm-proposal-locate-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 75%, transparent);
+    background-color: color-mix(in oklab, var(--info) 16%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+
+[data-proposal-locate-flash="true"] {
+  border-radius: var(--radius-md);
+  animation: cm-proposal-locate-flash 1.5s var(--cm-ease-standard, ease-out) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-proposal-locate-flash="true"] {
+    animation: none;
+    outline: 2px solid color-mix(in oklab, var(--info) 70%, transparent);
+    outline-offset: 2px;
+  }
+}

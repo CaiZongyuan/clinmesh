@@ -48,6 +48,8 @@ import {
   ListFilterIcon,
   PencilIcon,
   SearchIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   TriangleAlertIcon,
   UserPlusIcon,
@@ -81,6 +83,7 @@ import { PathologyCoveragePanel, PatientPathologyPreparation } from './pathology
 import { PatientCaseTruth } from './patient-case-truth.tsx'
 
 import { ScenarioResetControl } from './scenario-reset-control.tsx'
+import { GoldenCaseEntry } from './golden-case-entry.tsx'
 import { VirtualTimeControl } from './virtual-time-control.tsx'
 import { WorkspaceCard, WorkspaceCardLayout, WorkspaceHeaderPatient, WorkspaceQueueCard, WorkspaceTabs, useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
 
@@ -422,7 +425,7 @@ function PatientPersonaPanel({ locale, profileId, syntheticCase, session, contin
                 <h5 className="text-sm font-semibold">{locale === 'zh-CN' ? `第 ${revision.revision} 版` : `Revision ${revision.revision}`}</h5>
                 {revisions.data.activeRevision === revision.revision
                   ? <Badge variant="success">{locale === 'zh-CN' ? '当前使用' : 'Active'}</Badge>
-                  : <Button disabled={selection.blocked} onClick={() => select.mutate({ kind: 'select', briefRevision: revision.revision, expectedCaseRevision: syntheticCase.revision })} size="sm" variant="outline">{locale === 'zh-CN' ? '设为当前' : 'Select'}</Button>}
+                  : <Button agentResponsibility disabled={selection.blocked} onClick={() => select.mutate({ kind: 'select', briefRevision: revision.revision, expectedCaseRevision: syntheticCase.revision })} size="sm" variant="outline">{locale === 'zh-CN' ? '设为当前' : 'Select'}</Button>}
                 <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? (revision.model === 'synthetic' ? '合成模型' : revision.model === 'clinmesh-authored-template' ? '固定演示模板' : revision.model) : revision.model}</span>
               </div>
               <dl className="mt-3 grid gap-3 text-sm">
@@ -464,7 +467,7 @@ function PatientPersonaPanel({ locale, profileId, syntheticCase, session, contin
         <Alert className="mt-3" variant="destructive"><CircleAlertIcon /><AlertTitle>{messages.briefFailed}</AlertTitle><AlertDescription>{runtimeErrorMessage(select.error, locale)} {locale === 'zh-CN' ? '病例版本可能已变化，请刷新档案后重新选择。' : 'Refresh the persona list and case revision before selecting again.'}<Button onClick={() => void refreshPersona()} type="button" variant="outline">{locale === 'zh-CN' ? '刷新档案' : 'Refresh personas'}</Button></AlertDescription></Alert>
       )}
       {selection.storageFailure ? <Alert variant="destructive"><AlertTitle>{locale === 'zh-CN' ? '无法读取档案恢复信息' : 'Persona recovery unavailable'}</AlertTitle></Alert> : null}
-      {selection.pending !== null && !select.isPending ? <Alert><AlertDescription><p>{locale === 'zh-CN' ? '原选择操作结果待确认，已保留病例与档案版本。' : 'The original selection is unconfirmed; its case and persona revisions are retained.'}</p><Button onClick={() => select.mutate(undefined)} type="button" variant="outline">{locale === 'zh-CN' ? '恢复原档案选择' : 'Recover persona selection'}</Button></AlertDescription></Alert> : null}
+      {selection.pending !== null && !select.isPending ? <Alert><AlertDescription><p>{locale === 'zh-CN' ? '原选择操作结果待确认，已保留病例与档案版本。' : 'The original selection is unconfirmed; its case and persona revisions are retained.'}</p><Button agentResponsibility onClick={() => select.mutate(undefined)} type="button" variant="outline">{locale === 'zh-CN' ? '恢复原档案选择' : 'Recover persona selection'}</Button></AlertDescription></Alert> : null}
       <StartCaseVisitSheet
         locale={locale}
         onOpenChange={setVisitOpen}
@@ -579,7 +582,7 @@ function EditProfileSheet({ error, locale, onOpenChange, onSave, open, pending, 
   const messages = copy[locale]
   const [identity, setIdentity] = useState(profile.identity)
   const update = (next: Partial<SyntheticPatientIdentity>) => setIdentity(current => ({ ...current, ...next }))
-  return <Sheet onOpenChange={onOpenChange} open={open}><SheetContent className="w-full sm:max-w-lg" side="right"><SheetHeader><SheetTitle>{messages.editProfile}</SheetTitle><SheetDescription>{profile.identity.displayName}</SheetDescription></SheetHeader><FieldGroup className="overflow-y-auto px-4"><Field><FieldLabel htmlFor="profile-name">{messages.name}</FieldLabel><Input id="profile-name" onChange={event => update({ displayName: event.target.value })} value={identity.displayName} /></Field><Field><FieldLabel htmlFor="profile-mrn">{messages.mrn}</FieldLabel><Input id="profile-mrn" onChange={event => update({ mrn: event.target.value })} value={identity.mrn} /></Field><Field><FieldLabel htmlFor="profile-national-id">{messages.nationalId}</FieldLabel><Input id="profile-national-id" onChange={event => update({ nationalId: event.target.value })} value={identity.nationalId} /></Field><Field><FieldLabel htmlFor="profile-phone">{messages.phone}</FieldLabel><Input id="profile-phone" onChange={event => update({ phone: event.target.value })} value={identity.phone} /></Field><Field><FieldLabel htmlFor="profile-email">{messages.email}</FieldLabel><Input id="profile-email" onChange={event => update({ email: event.target.value })} type="email" value={identity.email} /></Field><Field><FieldLabel htmlFor="profile-address">{messages.address}</FieldLabel><Input id="profile-address" onChange={event => update({ address: event.target.value })} value={identity.address} /></Field><Field><FieldLabel htmlFor="profile-insurance">{messages.insurance}</FieldLabel><Input id="profile-insurance" onChange={event => update({ insuranceDisplay: event.target.value })} value={identity.insuranceDisplay} /></Field></FieldGroup>{error === null ? null : <Alert variant="destructive"><CircleAlertIcon /><AlertTitle>{messages.saveFailed}</AlertTitle><AlertDescription>{runtimeErrorMessage(error, locale)}</AlertDescription></Alert>}<SheetFooter><Button disabled={pending} onClick={() => onSave(identity)}><SparklesIcon data-icon="inline-start" />{messages.save}</Button></SheetFooter></SheetContent></Sheet>
+  return <Sheet onOpenChange={onOpenChange} open={open}><SheetContent className="w-full sm:max-w-lg" side="right"><SheetHeader><SheetTitle>{messages.editProfile}</SheetTitle><SheetDescription>{profile.identity.displayName}</SheetDescription></SheetHeader><FieldGroup className="overflow-y-auto px-4"><Field><FieldLabel htmlFor="profile-name">{messages.name}</FieldLabel><Input id="profile-name" onChange={event => update({ displayName: event.target.value })} value={identity.displayName} /></Field><Field><FieldLabel htmlFor="profile-mrn">{messages.mrn}</FieldLabel><Input id="profile-mrn" onChange={event => update({ mrn: event.target.value })} value={identity.mrn} /></Field><Field><FieldLabel htmlFor="profile-national-id">{messages.nationalId}</FieldLabel><Input id="profile-national-id" onChange={event => update({ nationalId: event.target.value })} value={identity.nationalId} /></Field><Field><FieldLabel htmlFor="profile-phone">{messages.phone}</FieldLabel><Input id="profile-phone" onChange={event => update({ phone: event.target.value })} value={identity.phone} /></Field><Field><FieldLabel htmlFor="profile-email">{messages.email}</FieldLabel><Input id="profile-email" onChange={event => update({ email: event.target.value })} type="email" value={identity.email} /></Field><Field><FieldLabel htmlFor="profile-address">{messages.address}</FieldLabel><Input id="profile-address" onChange={event => update({ address: event.target.value })} value={identity.address} /></Field><Field><FieldLabel htmlFor="profile-insurance">{messages.insurance}</FieldLabel><Input id="profile-insurance" onChange={event => update({ insuranceDisplay: event.target.value })} value={identity.insuranceDisplay} /></Field></FieldGroup>{error === null ? null : <Alert variant="destructive"><CircleAlertIcon /><AlertTitle>{messages.saveFailed}</AlertTitle><AlertDescription>{runtimeErrorMessage(error, locale)}</AlertDescription></Alert>}<SheetFooter><Button agentResponsibility disabled={pending} onClick={() => onSave(identity)}><SparklesIcon data-icon="inline-start" />{messages.save}</Button></SheetFooter></SheetContent></Sheet>
 }
 
 export function SyntheticPatientLibrary(props: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element {
@@ -597,7 +600,7 @@ function readyVisitTarget(profile: SyntheticPatientProfileDetail) {
 function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element {
   const messages = copy[locale]
   const view = useWorkspaceCardView('scenario-data-sections')
-  const section = view.tab === 'library' ? 'library' : 'preparation'
+  const section = view.tab === 'library' ? 'library' : view.tab === 'environment' ? 'environment' : 'preparation'
   const queryClient = useQueryClient()
   const scope = patientLibraryScope(session)
   const [page, setPage] = useState(1)
@@ -606,7 +609,16 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
   const [selectedProfileId, setSelectedProfileId] = useState<string>()
   const [editOpen, setEditOpen] = useState(false)
   const profiles = useQuery({ queryFn: ({ signal }) => getSyntheticPatientProfiles(signal, page, submittedSearch), queryKey: [...profileListKey, scope, page, submittedSearch] })
-  const scenario = useQuery({ queryFn: ({ signal }) => getCurrentScenario(signal), queryKey: [...currentScenarioKey, scope] })
+  const scenario = useQuery({ refetchInterval: section !== 'library' ? 15_000 : false, queryFn: ({ signal }) => getCurrentScenario(signal), queryKey: [...currentScenarioKey, scope] })
+  const activity = scenario.data?.handoffs ?? []
+  const activeRuns = activity.filter(item => item.stage !== 'finished' && item.stage !== 'ended')
+  const abnormalRuns = activity.filter(item => ['unknown', 'declined', 'blocked'].includes(item.stage))
+  const runLabels = {
+    registration: ['挂号台', 'Registration'], triage: ['分诊台', 'Triage'], doctor: ['医生站', 'Clinic'],
+    payment: ['收费台', 'Cashier'], unknown: ['待核单', 'Reconcile'], declined: ['拒付', 'Declined'],
+    diagnostics: ['医技执行', 'Diagnostics'], blocked: ['待接管', 'Needs attention'],
+    finished: ['已完诊', 'Completed'], ended: ['已结束演练', 'Ended'],
+  }
   const referenceDate = scenario.data?.virtualTime.slice(0, 10) ?? profiles.data?.items[0]?.createdAt.slice(0, 10) ?? '1970-01-01'
   const effectiveProfileId = selectedProfileId ?? profiles.data?.items[0]?.profileId
   if (selectedProfileId === undefined && effectiveProfileId !== undefined) setSelectedProfileId(effectiveProfileId)
@@ -711,15 +723,72 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
     <WorkspaceHeaderPatient>{section === 'library' ? profile.data?.identity.displayName : null}</WorkspaceHeaderPatient>
     <WorkspaceTabs id="scenario-data-sections" locale={locale} value={section} onValueChange={view.setTab} items={[
       { value: 'preparation', label: locale === 'zh-CN' ? '演示准备' : 'Demo preparation' },
+      { value: 'environment', label: locale === 'zh-CN' ? '数据与环境管理' : 'Data & environment' },
       { value: 'library', label: locale === 'zh-CN' ? '患者库' : 'Patient library' },
     ]}>
+      {/* 管理员首页降噪：仅保留黄金案例卡片、当前运行与异常状态、以及二级管理与系统设置入口 */}
       <TabsContent className={cn('min-h-0 flex-1 overflow-auto', section !== 'preparation' && 'hidden')} keepMounted value="preparation">
         <div className="flex flex-col gap-3">
-          <VirtualTimeControl locale={locale} session={session} />
-          <WorkspaceCard title={locale === 'zh-CN' ? '演示准备' : 'Demo preparation'} description={locale === 'zh-CN' ? '准备固定编排演示病例或重置当前模拟进度。' : 'Prepare curated authored demo cases or reset the current simulation run.'}
-            actions={<div className="flex flex-wrap gap-2"><ScenarioResetControl disabled={scenario.data === undefined} error={reset.error} locale={locale} onReset={clear => reset.mutateAsync(clear)} pending={reset.isPending} /></div>}>
-            <p className="text-sm text-muted-foreground">{locale === 'zh-CN' ? '准备好患者后，到患者库查看档案、来源历史并开始就诊。' : 'After preparing patients, open Patient library to review personas and source history or start a visit.'}</p>
+          <GoldenCaseEntry locale={locale} session={session} />
+          <WorkspaceCard
+            title={locale === 'zh-CN' ? '运行状态与系统管理' : 'Run status & management'}
+            actions={(
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" type="button" variant="outline" onClick={() => view.setTab('environment')}>
+                  <SlidersHorizontalIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '数据与环境管理' : 'Data & environment'}</span>
+                </Button>
+                <Button size="sm" variant="outline" render={<a href="/settings" />}>
+                  <SettingsIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '系统管理' : 'System settings'}</span>
+                </Button>
+              </div>
+            )}
+          >
+            <div className="flex flex-wrap items-center gap-2.5 text-sm">
+              <Badge variant="outline">{locale === 'zh-CN' ? `轮次 ${session.actor.epoch}` : `Epoch ${session.actor.epoch}`}</Badge>
+              <Badge variant={activeRuns.length > 0 ? 'info' : 'secondary'}>
+                {locale === 'zh-CN' ? `进行中演练 ${activeRuns.reduce((sum, item) => sum + item.count, 0)}` : `Active runs ${activeRuns.reduce((sum, item) => sum + item.count, 0)}`}
+              </Badge>
+              {abnormalRuns.length > 0 ? (
+                <Badge variant="warning">
+                  {locale === 'zh-CN' ? `异常待办 ${abnormalRuns.reduce((sum, item) => sum + item.count, 0)}` : `Attention ${abnormalRuns.reduce((sum, item) => sum + item.count, 0)}`}
+                </Badge>
+              ) : null}
+              {activity.map(({ stage, count }) => (
+                <Badge key={stage} variant={['unknown', 'declined', 'blocked'].includes(stage) ? 'warning' : 'secondary'}>
+                  {runLabels[stage][locale === 'zh-CN' ? 0 : 1]} · {count}
+                </Badge>
+              ))}
+              {activity.length === 0 ? (
+                <span className="text-xs text-muted-foreground">
+                  {locale === 'zh-CN' ? '当前无进行中的演练，可在上方选择黄金案例开始体验。' : 'No active exercises. Choose a golden case above to start.'}
+                </span>
+              ) : null}
+            </div>
           </WorkspaceCard>
+        </div>
+      </TabsContent>
+
+      {/* 二级页「数据与环境管理」：承载轮次重置、虚拟时钟、PCI/影像/病理准备 */}
+      <TabsContent className={cn('min-h-0 flex-1 overflow-auto', section !== 'environment' && 'hidden')} keepMounted value="environment">
+        <div className="flex flex-col gap-3">
+          <WorkspaceCard title={locale === 'zh-CN' ? '仿真管理' : 'Simulation'} actions={
+            <ScenarioResetControl disabled={!scenario.data || activeRuns.length > 0 || scenario.isError}
+              error={reset.error} locale={locale} onReset={clear => reset.mutateAsync(clear)} pending={reset.isPending} />
+          }>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-muted-foreground">{session.actor.epoch}</span>
+              {activity.map(({ stage, count }) => <Badge key={stage}
+                variant={['unknown', 'declined', 'blocked'].includes(stage) ? 'warning' : 'secondary'}>
+                {runLabels[stage][locale === 'zh-CN' ? 0 : 1]} · {count}
+              </Badge>)}
+              {activeRuns.length > 0 && <span className="text-xs text-muted-foreground">
+                {locale === 'zh-CN' ? '仍有未结束的门诊演练，请先处理原任务。' : 'Finish outstanding encounters before resetting.'}
+              </span>}
+            </div>
+          </WorkspaceCard>
+          <VirtualTimeControl locale={locale} session={session} />
           <WorkspaceCard><PciPreparation locale={locale} session={session} onSourcePrepared={async profileId => {
             setSelectedProfileId(profileId); setPage(1); setSearch(''); setSubmittedSearch(''); view.setTab('library')
             await queryClient.invalidateQueries({ queryKey: profileListKey })
@@ -733,7 +802,7 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
         <WorkspaceCard title={locale === 'zh-CN' ? '患者详情' : 'Patient details'}>
           {pendingVisit === undefined ? null : <Alert><AlertTitle>{locale === 'zh-CN' ? '原门诊开始结果待确认' : 'Original outpatient start needs recovery'}</AlertTitle><AlertDescription className="flex flex-col gap-2"><p>{pendingVisit.continuation.current.name}</p><div className="flex flex-wrap gap-2">
             <Button disabled={originalVisit.mutation.isPending} onClick={() => { setPage(pendingVisit.continuation.page); setSearch(pendingVisit.continuation.search); setSubmittedSearch(pendingVisit.continuation.search); setSelectedProfileId(pendingVisit.continuation.current.profileId) }} variant="outline">{locale === 'zh-CN' ? `返回原患者：${pendingVisit.continuation.current.name}` : `Return to ${pendingVisit.continuation.current.name}`}</Button>
-            <Button disabled={originalVisit.mutation.isPending || originalVisit.storageFailure !== null} onClick={() => originalVisit.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '查询原门诊开始结果' : 'Recover original outpatient start'}</Button>
+            <Button agentResponsibility disabled={originalVisit.mutation.isPending || originalVisit.storageFailure !== null} onClick={() => originalVisit.mutation.mutate(undefined)} variant="outline">{locale === 'zh-CN' ? '查询原门诊开始结果' : 'Recover original outpatient start'}</Button>
           </div></AlertDescription></Alert>}
           {pendingVisit ? <ContinuationDraftRecovery write={originalVisit} locale={locale} /> : null}
           <ReviewDraftFailure key={visit.state.key} failure={visit.state.failure === 'save' ? 'write' : visit.state.failure} locked={originalVisit.blocked || nextVisit.isPending} retry={visit.retry} discardUnread={visit.discardUnread} zh={locale === 'zh-CN'} />
@@ -741,7 +810,7 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
           {failedVisit === undefined ? null : <Alert variant="destructive"><AlertTitle>{locale === 'zh-CN' ? `原门诊办理未完成：${failedVisit.name}` : `Original outpatient start unresolved: ${failedVisit.name}`}</AlertTitle><AlertDescription>{runtimeErrorMessage(originalVisit.mutation.error, locale)}</AlertDescription></Alert>}
           {completedVisit === null ? null : <section aria-label={locale === 'zh-CN' ? '连续开始门诊' : 'Continue outpatient starts'} className="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
             <h3 className="font-semibold">{locale === 'zh-CN' ? '当前患者门诊已开始' : 'The current outpatient visit has started'}</h3><p>{completedVisit.continuation.current.name}</p>
-            {!completedVisit.continuation.queueReady ? <p>{locale === 'zh-CN' ? '本页患者资格尚未核对完成，请刷新本页队列。' : 'This page is not fully checked. Refresh this page.'}</p> : completedVisit.continuation.next === null ? <p role="status">{locale === 'zh-CN' ? completedVisit.continuation.hasMore ? '本页没有下一位可开始的患者' : '当前队列已完成' : completedVisit.continuation.hasMore ? 'No more eligible patients on this page' : 'The current queue is complete'}</p> : <Button className="h-auto w-fit min-w-0 max-w-full wrap-anywhere whitespace-normal" disabled={nextVisit.isPending || originalVisit.blocked || visit.state.error !== null} onClick={() => nextVisit.mutate(completedVisit.continuation)}>{locale === 'zh-CN' ? `下一位：${completedVisit.continuation.next.name}` : `Next patient: ${completedVisit.continuation.next.name}`}</Button>}
+            {!completedVisit.continuation.queueReady ? <p>{locale === 'zh-CN' ? '本页患者资格尚未核对完成，请刷新本页队列。' : 'This page is not fully checked. Refresh this page.'}</p> : completedVisit.continuation.next === null ? <p role="status">{locale === 'zh-CN' ? completedVisit.continuation.hasMore ? '本页没有下一位可开始的患者' : '当前队列已完成' : completedVisit.continuation.hasMore ? 'No more eligible patients on this page' : 'The current queue is complete'}</p> : <Button agentResponsibility className="h-auto w-fit min-w-0 max-w-full wrap-anywhere whitespace-normal" disabled={nextVisit.isPending || originalVisit.blocked || visit.state.error !== null} onClick={() => nextVisit.mutate(completedVisit.continuation)}>{locale === 'zh-CN' ? `下一位：${completedVisit.continuation.next.name}` : `Next patient: ${completedVisit.continuation.next.name}`}</Button>}
             {nextVisit.error === null || nextVisit.variables?.current.profileId !== effectiveProfileId ? null : <p role="alert">{nextVisit.error instanceof ApiClientError && nextVisit.error.code === 'PATIENT_LIBRARY_NEXT_INELIGIBLE'
               ? locale === 'zh-CN' ? '下一位患者已不符合开始条件，请刷新本页队列。' : 'The named next patient is no longer eligible. Refresh this page.'
               : locale === 'zh-CN' ? '下一位患者资料未能完成核对，请重试；当前患者保持不变。' : 'The named next patient could not be verified. Retry; the current patient is unchanged.'}</p>}

@@ -62,7 +62,9 @@ it('合并原款快捷入口先审阅同一整笔原款，确认后才查询', a
     expect(recoveries).toEqual([])
     await user.click(shortcut.getByRole('button', { name: '查询原合并收款' }))
     const reopened = within(history).getByRole('region', { name: getWorkspaceMessages('zh-CN').recoverPayment })
-    await user.click(within(reopened).getByRole('button', { name: '查询原合并收款' }))
+    const recoverMultiConfirm = within(reopened).getByRole('button', { name: '查询原合并收款' })
+    expect(recoverMultiConfirm.getAttribute('data-agent-confirm')).toBe('查询原合并收款')
+    await user.click(recoverMultiConfirm)
     await waitFor(() => expect(recoveries).toEqual([{
       path: '/api/his/v1/payments/original-payment/actions/recover-multi-charge',
       body: { expectedVersions: { 'ChargeItem/lab': '2', 'ChargeItem/imaging': '2' }, input: { expectedPaymentVersion: 1 } },
@@ -182,7 +184,9 @@ it.each([
     } else {
       render(view())
       if (otherSelected) await screen.findAllByText('合成另一患者')
-      await user.click(await screen.findByRole('button', { name: '查询原合并收款操作' }))
+      const recoverPendingBtn = await screen.findByRole('button', { name: '查询原合并收款操作' })
+      expect(recoverPendingBtn.getAttribute('data-agent-confirm')).toBe('查询原合并收款操作')
+      await user.click(recoverPendingBtn)
     }
     if (receipt === 'read-failure' || receipt === 'corrupt-draft') {
       expect(sends).toHaveLength(1)

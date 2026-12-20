@@ -1,10 +1,28 @@
+import {
+  agentActionApproveResponseSchema,
+  agentActionListResponseSchema,
+  agentActionRejectResponseSchema,
+  agentWriteApprovalReadResponseSchema,
+  agentWriteApprovalUpdateResponseSchema,
+  type AgentActionApproveInput,
+  type AgentActionApproveResponse,
+  type AgentActionListQuery,
+  type AgentActionListResponse,
+  type AgentActionRejectInput,
+  type AgentActionRejectResponse,
+  type AgentWriteApprovalReadResponse,
+  type AgentWriteApprovalUpdateInput,
+  type AgentWriteApprovalUpdateResponse,
+} from '@clinmesh/contracts/agent-actions'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import {
   assemblyProfileUpdateResultSchema,
   assemblyProfileViewSchema,
   assemblyRestartResultSchema,
   catalogAssetsResponseSchema,
   catalogSyncResponseSchema,
+  deploymentPolicyResponseSchema,
   healthResponseSchema,
   installedPackRecordSchema,
   packListViewSchema,
@@ -17,11 +35,13 @@ import {
   remotePushResponseSchema,
   remotesListResponseSchema,
   remoteTestResultSchema,
+  updateDeploymentPolicyResponseSchema,
   type AssemblyProfileUpdateResult,
   type AssemblyProfileView,
   type AssemblyRestartResult,
   type CatalogAssetRecord,
   type ClinMeshModuleId,
+  type DeploymentPolicyResponse,
   type DiscoveredPackRecord,
   type InstalledPackRecord,
   type PackKind,
@@ -31,11 +51,17 @@ import {
   type RemotePushResponse,
   type RemoteTestResult,
   type RemoteUpsertInput,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from './schemas.ts'
 
 export const dataGovernanceQueryKeys = {
   all: ['data-governance'] as const,
   assemblyProfile: ['data-governance', 'assembly-profile'] as const,
+  deploymentPolicy: ['data-governance', 'deployment-policy'] as const,
+  agentWriteApproval: ['data-governance', 'agent-write-approval'] as const,
+  agentActionProposals: (scope: string) => ['data-governance', 'agent-action-proposals', scope] as const,
+  capabilities: runtimeCapabilityQueryKeys.capabilities,
   packs: (scope?: string) => ['data-governance', 'packs', scope ?? 'all'] as const,
   catalogAssets: ['data-governance', 'catalog-assets'] as const,
   remotes: ['data-governance', 'remotes'] as const,
@@ -44,6 +70,92 @@ export const dataGovernanceQueryKeys = {
 
 export function getAssemblyProfile(signal?: AbortSignal): Promise<AssemblyProfileView> {
   return apiGet('/api/assembly/v1/profile', assemblyProfileViewSchema, signal)
+}
+
+export function getDeploymentPolicy(signal?: AbortSignal): Promise<DeploymentPolicyResponse> {
+  return apiGet('/api/his/v1/admin/deployment-policy', deploymentPolicyResponseSchema, signal)
+}
+
+export function updateDeploymentPolicy(
+  input: UpdateDeploymentPolicyRequest,
+  idempotencyKey: string,
+): Promise<UpdateDeploymentPolicyResponse> {
+  return apiMutation(
+    '/api/his/v1/admin/deployment-policy',
+    updateDeploymentPolicyResponseSchema,
+    input,
+    {
+      method: 'PUT',
+      idempotencyKey,
+    },
+  )
+}
+
+export function getAgentWriteApproval(signal?: AbortSignal): Promise<AgentWriteApprovalReadResponse> {
+  return apiGet('/api/his/v1/admin/agent-write-approval', agentWriteApprovalReadResponseSchema, signal)
+}
+
+export function updateAgentWriteApproval(
+  input: AgentWriteApprovalUpdateInput,
+  idempotencyKey: string,
+): Promise<AgentWriteApprovalUpdateResponse> {
+  return apiMutation(
+    '/api/his/v1/admin/agent-write-approval',
+    agentWriteApprovalUpdateResponseSchema,
+    input,
+    {
+      method: 'PUT',
+      idempotencyKey,
+    },
+  )
+}
+
+export function listAgentActionProposals(
+  query: Partial<AgentActionListQuery> = {},
+  signal?: AbortSignal,
+): Promise<AgentActionListResponse> {
+  const params = new URLSearchParams()
+  if (query.status !== undefined) params.set('status', query.status)
+  if (query.operationId !== undefined) params.set('operationId', query.operationId)
+  if (query.subjectKind !== undefined) params.set('subjectKind', query.subjectKind)
+  if (query.subjectId !== undefined) params.set('subjectId', query.subjectId)
+  if (query.patientId !== undefined) params.set('patientId', query.patientId)
+  if (query.approvalMode !== undefined) params.set('approvalMode', query.approvalMode)
+  if (query.nonPatientOnly === true) params.set('nonPatientOnly', 'true')
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  if (query.offset !== undefined) params.set('offset', String(query.offset))
+  const suffix = params.size > 0 ? `?${params.toString()}` : ''
+  return apiGet(`/api/his/v1/agent-actions/proposals${suffix}`, agentActionListResponseSchema, signal)
+}
+
+export function approveAgentActionProposals(
+  input: AgentActionApproveInput,
+  idempotencyKey: string,
+): Promise<AgentActionApproveResponse> {
+  return apiMutation(
+    '/api/his/v1/agent-actions/proposals/actions/approve',
+    agentActionApproveResponseSchema,
+    { input },
+    {
+      method: 'POST',
+      idempotencyKey,
+    },
+  )
+}
+
+export function rejectAgentActionProposal(
+  input: AgentActionRejectInput,
+  idempotencyKey: string,
+): Promise<AgentActionRejectResponse> {
+  return apiMutation(
+    `/api/his/v1/agent-actions/proposals/${encodeURIComponent(input.proposalId)}/actions/reject`,
+    agentActionRejectResponseSchema,
+    { input: input.decisionNote === undefined ? {} : { decisionNote: input.decisionNote } },
+    {
+      method: 'POST',
+      idempotencyKey,
+    },
+  )
 }
 
 export function updateAssemblyProfile(input: {

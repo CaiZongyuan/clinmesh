@@ -8,6 +8,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 /** Synthetic providers only; clinical, payment and pharmacy prerequisites use public HTTP. */
 export async function startPharmacyCardServer(page: Page, webRoot: string) {
@@ -37,7 +38,7 @@ export async function startPharmacyCardServer(page: Page, webRoot: string) {
     const path = `/api/his/v1/encounters/${started.encounterId}`
     const command = async (target: string, input: object, expectedVersions: Record<string, string> = { [encounter]: encounterVersion }, method = 'POST') => {
       const response = await page.request.fetch(`${server.origin}${target}`, { method,
-        headers: { origin: server.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions, input } })
+        headers: { origin: server.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, server.origin)) }, data: { expectedVersions, input } })
       expect(response.status(), target).toBe(200)
       return response.json()
     }

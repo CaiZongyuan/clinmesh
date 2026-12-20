@@ -18,6 +18,7 @@ import {
   createWorkerTemplateCache,
   finalizeSqliteTemplate,
 } from './test-runtime.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 
 type Runtime = Awaited<ReturnType<typeof createTestClinMeshRuntime>>
 
@@ -63,6 +64,7 @@ const ensureDrgReviewDataTemplate = createWorkerTemplateCache(
 export function requestDrgReview(runtime: Runtime, cookie: string, path: string, input?: unknown, key: string = randomUUID()) {
   return runtime.app.request(path, { method: input === undefined ? 'GET' : 'POST', headers: {
     cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key,
+    ...practitionerRoleHeader(cookie),
   }, ...(input === undefined ? {} : { body: JSON.stringify({ input }) }) })
 }
 
@@ -97,11 +99,14 @@ export async function setupDrgReview(cleanups: Array<() => Promise<void>>) {
       headers: { 'content-type': 'application/json', origin: 'http://localhost' },
       body: JSON.stringify({ email: `${name}@demo.clinmesh.local`, password }) })
     expect(response.status).toBe(200)
-    return response.headers.get('set-cookie')!.split(';', 1)[0]!
+    const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+    await rememberCookiePractitionerRole(runtime, cookie)
+    return cookie
   }
   const registrar = await login('registrar'), doctor = await login('inpatient-doctor'), nurse = await login('ward-nurse'), cashier = await login('cashier')
   const created = await runtime.app.request('/api/his/v1/patients', { method: 'POST', headers: {
     cookie: registrar, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(),
+    ...practitionerRoleHeader(registrar),
   }, body: JSON.stringify({ expectedVersions: {}, input: {
     name: '合成推演审阅患者', gender: 'male', birthDate: '1960-03-04', identifier: `SYN-${randomUUID()}`,
   } }) })

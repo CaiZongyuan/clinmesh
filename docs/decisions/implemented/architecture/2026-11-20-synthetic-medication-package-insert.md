@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-在共享药事合同上新增可选只读 `packageInsert`（`medicationPackageInsertSchema`），仅随院内药品目录读取接口（`catalog.clinical.read`、`inpatient.catalog.search`、`inpatient.clinical.catalog`）返回，包含通用名、规格剂型、适应证摘要、常规用法用量、禁忌证、注意事项、常见不良反应及固定教学声明「合成教学参考，非真实上市产品法定说明书」。Hospital Baseline 的 22 种常备药与 PCI 前置准备安装的碘海醇注射液统一由受控合成定义生成，数值和临床边界严格对齐[声明式药事规则](2026-11-13-shared-medication-safety.md)、事中临床质控两级门禁与专病医嘱组套筛选阈值，不宣称特定商业商品名或国药准字。
+在共享药事合同上新增可选只读 `packageInsert`（`medicationPackageInsertSchema`），仅随院内药品目录读取接口（`catalog.clinical.read`、`inpatient.catalog.search`、`inpatient.clinical.catalog`）返回，包含通用名、规格剂型、适应证摘要、常规用法用量、禁忌证、注意事项、常见不良反应及固定教学声明「合成教学参考，非真实上市产品法定说明书」。Hospital Baseline 的常备药与 PCI 前置准备安装的碘海醇注射液统一由受控合成定义生成，数值和临床边界严格对齐[声明式药事规则](2026-11-13-shared-medication-safety.md)、事中临床质控两级门禁与专病医嘱组套筛选阈值，不宣称特定商业商品名或国药准字。
 
 存量活动 Epoch 在 `seedInpatientEnvironment` 与 `inpatient.pci-data.prepare` 中仅对缺失 `packageInsert` 的已登记药品就地补写 `config_json`，单纯补写摘要时不递增 `outpatient_catalog.version`，保持既有草稿与医嘱的 `catalogVersion` 乐观锁有效。自定义院内药品与国家参考目录外延药品允许无 `packageInsert`，不计入住院目录 `missingFields`，页面统一呈现「暂无院内说明书摘要」空态且不阻断开立。`packageInsert` 不写入处方快照、计费记录、FHIR 资源、病案归档来源，也在门诊处方建议目录装配时显式剥离，避免参考文案勘误触发建议指纹失效或占用模型上下文预算。
 
@@ -23,4 +23,4 @@ Status: implemented
 
 ## Consequences
 
-22 种常备药与碘海醇注射液在门诊和住院开方链路具备与仿真审方、事中质控、医嘱组套一致的只读参考摘要，后续新增常备药只需在同一合成表中声明并通过规则对齐单测校验。存量环境升级与 PCI 准备重放保持零版本漂移，新 Epoch 安装保持原有 SQL 语句预算。只读摘要始终带有明确合成教学免责声明，不替代真实临床审方或法定药品说明书。
+常备药与碘海醇注射液在门诊和住院开方链路具备与仿真审方、事中质控、医嘱组套一致的只读参考摘要，后续新增常备药只需在同一合成表中声明并通过规则对齐单测校验。存量环境升级与 PCI 准备重放保持零版本漂移，新 Epoch 安装保持原有 SQL 语句预算。只读摘要始终带有明确合成教学免责声明，不替代真实临床审方或法定药品说明书。

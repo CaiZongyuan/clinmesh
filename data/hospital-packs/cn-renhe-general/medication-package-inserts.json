@@ -181,6 +181,15 @@
       "precautions": "开立前须核查近期血肌酐与 eGFR；老年或联用袢利尿剂者起始注意评估血容量与低血压，大型手术或急性重病禁食期需评估暂停以防血糖正常型糖尿病酮症酸中毒，注意会阴清洁预防泌尿生殖道感染。",
       "adverseReactions": "常见生殖器真菌感染、尿路感染、多尿、轻度血容量减少相关头晕或低血压；罕见血糖正常型酮症酸中毒。"
     },
+    "linagliptin": {
+      "genericName": "利格列汀片",
+      "specificationAndForm": "片剂 · 5 mg · 7片/盒",
+      "indicationsSummary": "配合饮食和运动改善成人 2 型糖尿病患者的血糖控制（ICD-10：E11）。",
+      "dosageAndAdministration": "口服，每次 5 mg，每日一次（QD），可与食物同服或空腹服用。肾功能不全无需调整剂量。",
+      "contraindications": "对利格列汀或本品成分有严重超敏反应史者禁用。",
+      "precautions": "与胰岛素或磺脲类合用时低血糖风险增加。疑似胰腺炎或发生严重超敏反应时应停药并评估。",
+      "adverseReactions": "可见鼻咽炎。严重不良反应包括胰腺炎、严重超敏反应和大疱性类天疱疮。"
+    },
     "oseltamivir": {
       "genericName": "磷酸奥司他韦胶囊",
       "specificationAndForm": "胶囊剂 · 75 mg · 10粒/盒",

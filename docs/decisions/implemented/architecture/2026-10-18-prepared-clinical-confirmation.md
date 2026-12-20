@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+本记录的门诊推荐批量确认路径由[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)取代；原子性、开单门禁与未知结果恢复的理由继续适用，当前接口以架构合同为准。
+
 通过统一的页面确认入口 `POST recommendations/:kind/actions/confirm`（`doctor.recommendations.confirm`）连接人工／自动混合选择、资料防过期核验与按领域区分的事务边界，详细合同见[门诊业务流程](../../../architecture/outpatient-workflows.md)、[检验、检查与报告](../../../architecture/examinations-and-reports.md)与[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)：
 
 1. **混合选择防过期重验与纯人工零模型独立性**：确认请求显式绑定当前 Encounter 版本、目标草稿版本及每行来源（`agent` 或 `manual`）；只要包含任一 `agent` 项目，服务端即在单个 `BEGIN IMMEDIATE` Command 事务内重读负责医生、病例临床资料、权威目录与建议状态，精确核对建议代次、完整资料指纹与已核验项目身份（人工编辑过的 Agent 条目继续保留原建议证明，禁止借微调绕过时效校验）。纯 `manual` 选择不读取推荐状态、不检索指南也不依赖外部模型可用性，但仍完整执行岗位责任、真实目录解析、唯一主诊断、声明式药事安全及双层临床质控校验。

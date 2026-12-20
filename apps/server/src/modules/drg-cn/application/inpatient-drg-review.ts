@@ -751,9 +751,10 @@ export class InpatientDrgReview {
       dataSchema: inpatientDrgReviewSchema,
       authorize: () => {
         this.deps.inpatientContext.assertReadRole(context, ['inpatient-doctor', 'medical-records', 'cashier'])
-        this.deps.inpatientContext.readAdmissionBinding(context, input.admissionId)
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       },
     }, () => {
+      this.deps.inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       this.refreshPending(context.workspaceId, context.epoch)
       const state = this.#state(context, input.admissionId)
       const row = this.#todos(context, input.admissionId).find((item) => item.todo_id === input.todoId)
@@ -830,9 +831,10 @@ export class InpatientDrgReview {
       dataSchema: inpatientDrgReviewSchema,
       authorize: () => {
         this.deps.inpatientContext.assertReadRole(context, ['inpatient-doctor', 'medical-records'])
-        this.deps.inpatientContext.readAdmissionBinding(context, input.admissionId)
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       },
     }, () => {
+      this.deps.inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       this.refreshPending(context.workspaceId, context.epoch)
       const task = this.deps.repository.findFollowupByAdmission(context.workspaceId, context.epoch, input.admissionId)
       if (!task) throw new DrgCnError('INPATIENT_DRG_FOLLOWUP_NOT_FOUND', '未找到住院跟进任务', 404)

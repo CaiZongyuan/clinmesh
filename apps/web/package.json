@@ -14,7 +14,7 @@
     "./outpatient-completion-checklist": "./src/features/outpatient/completion-checklist.tsx",
     "./outpatient-order-gate": "./src/features/outpatient/outpatient-order-gate.tsx",
     "./outpatient-patient-summary": "./src/features/outpatient/patient-summary.tsx",
-    "./workspace-i18n": "./src/shell/workspace-i18n.ts"
+    "./workspace-i18n": "./src/shell/workspace-catalogs.ts"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 51888 --strictPort",
@@ -26,10 +26,10 @@
   "dependencies": {
     "@clinmesh/contracts": "workspace:*",
     "@clinmesh/core": "workspace:*",
+    "@clinmesh/openui": "workspace:*",
     "@clinmesh/ui": "workspace:*",
     "@dicebear/core": "9.4.2",
     "@dicebear/lorelei": "9.4.2",
-    "@open-artifact/harness-kit": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@ui-sdk/core": "catalog:",
@@ -47,6 +47,9 @@
     "react-dom": "catalog:",
     "zod": "catalog:",
     "zustand": "catalog:"
+  },
+  "optionalDependencies": {
+    "@open-artifact/harness-kit": "catalog:"
   },
   "devDependencies": {
     "@tailwindcss/vite": "catalog:",

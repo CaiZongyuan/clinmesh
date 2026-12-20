@@ -12,7 +12,6 @@ import { z } from 'zod'
 import type { ActorContext, CommandEffect } from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
 import type { InpatientTransferRow } from '../infra/inpatient-admission-repository.ts'
-import { INPATIENT_TRANSFER_COMPLETED_EVENT } from '../ports.ts'
 import type { InpatientSurgeryService } from './inpatient-surgery.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
 
@@ -69,8 +68,8 @@ export class InpatientTransfersService {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#unit.assertRole(context, ['inpatient-doctor', 'ward-nurse'])
-    this.#unit.admissionBinding(context, admissionId)
+    this.#unit.assertReadRole(context, ['inpatient-doctor', 'ward-nurse'])
+    this.#unit.readAdmissionBinding(context, admissionId)
     const rows = this.#unit.admissionRepo.listTransfersForAdmission(context, admissionId)
     return inpatientTransfersSchema.parse({
       admissionId,
@@ -179,22 +178,13 @@ export class InpatientTransfersService {
 
   action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'handover' | 'receive' | 'cancel') {
     const input = (action === 'receive' ? inpatientTransferReceiveInputSchema : inpatientTransferActionInputSchema).parse(raw)
-    let completedTransferPayload: {
-      transferId: string
-      admissionId: string
-      sourceWardId: string
-      targetWardId: string
-      targetOrganizationId: string
-      bedId: string
-      receivedAt: string
-    } | undefined
 
     const authorize = () => {
       this.#unit.assertRole(context, action === 'cancel' ? ['inpatient-doctor'] : ['ward-nurse'])
       const transfer = this.#row(context, input.admissionId, input.transferId)
       if (action === 'receive') {
         if (transfer.target_organization_id !== context.organizationId || transfer.target_ward_id !== context.locationId) {
-          throw new InpatientError('INPATIENT_SCOPE_FORBIDDEN', '仅目标病区护士可以接收转科', 403)
+          throw new InpatientError('ROLE_NOT_ALLOWED', '仅目标病区护士可以接收转科', 403)
         }
         if (transfer.status === 'completed') this.#unit.admissionBinding(context, input.admissionId)
       } else {
@@ -252,6 +242,16 @@ export class InpatientTransfersService {
           input.encounterVersion,
           now,
         )
+        this.#unit.careTeamWrite?.recordInpatientWardTransfer(context, {
+          admissionId: input.admissionId,
+          patientId: admission.patient_id,
+          previousOrganizationId: row.source_organization_id,
+          previousWardId: row.source_ward_id,
+          targetOrganizationId: row.target_organization_id,
+          targetWardId: row.target_ward_id,
+          transferId: row.transfer_id,
+          transferredAt: now,
+        })
         effects.push({ kind: 'updated', reference: `Encounter/${input.admissionId}`, versionId: encounter.meta!.versionId! })
       }
       const next = action === 'handover' ? 'handed-over' : action === 'receive' ? 'completed' : 'cancelled'
@@ -273,23 +273,8 @@ export class InpatientTransfersService {
         String(row.version),
       )
       effects.push({ kind: 'updated', reference: `Task/${row.transfer_id}`, versionId: updated.meta!.versionId! })
-      if (action === 'receive' && receivedBedId !== null) {
-        completedTransferPayload = {
-          transferId: row.transfer_id,
-          admissionId: input.admissionId,
-          sourceWardId: row.source_ward_id,
-          targetWardId: row.target_ward_id,
-          targetOrganizationId: row.target_organization_id,
-          bedId: receivedBedId,
-          receivedAt: now,
-        }
-      }
       return { data: this.read(context, input.admissionId), effects }
     })
-
-    if (completedTransferPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_TRANSFER_COMPLETED_EVENT, completedTransferPayload, context)
-    }
     return response
   }
 }

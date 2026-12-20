@@ -1,3 +1,4 @@
+import { diagnosisSetGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   confirmDiagnosisResponseSchema,
   diagnosisDraftResponseSchema,
@@ -17,12 +18,10 @@ import {
   encounterDiagnosisConditionReference,
   legacyDiagnosisReferenceFromComposition,
   storedDiagnosisDraftContentSchema,
+  structuredClinicalDocumentFromComposition,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  type OutpatientDiagnosisConfirmedPayload,
-} from '../ports.ts'
+import type { OutpatientChangesetExecutionResult } from '../ports.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -32,11 +31,39 @@ import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts
 export class OutpatientDiagnosisService {
   readonly #context: OutpatientWorkflowContext
 
+  #assertEvidence(context: ActorContext, visit: { case_id: string; patient_id: string }, entries: DiagnosisDraftEntry[]) {
+    const references = entries.flatMap(entry => entry.evidence ?? [])
+    if (!references.length) return
+    const reports = this.#context.hasDiagnostics && references.some(ref => ref.kind === 'report')
+      ? this.#context.diagnostics.visitReports(context, visit.case_id) : []
+    const facts = references.some(ref => ref.kind === 'external')
+      ? this.#context.factLedger?.buildInternalLedger(context, {
+          kind: 'outpatient', id: visit.case_id, patientId: visit.patient_id,
+        }, { asOf: this.#context.virtualTime(context) }).facts : []
+    for (const ref of references) {
+      if (ref.kind === 'external' && facts?.some(fact =>
+        fact.factId === ref.factId && fact.institutionScope === 'external' && fact.clinicianVerification.verified
+        && fact.provenance.reportedFact?.subjectId === visit.case_id
+        && fact.provenance.recordId === 'DocumentReference/' + ref.documentId
+        && fact.provenance.recordVersion === String(ref.version))) continue
+      if (ref.kind === 'report' && reports.some(report =>
+        report.reportId === ref.reportId && report.version === ref.version)) continue
+      if (ref.kind === 'section') {
+        const source = this.#context.documents.findSignedDocumentRevisionSourceByComposition(context, ref.compositionId)
+        if (source?.case_id === visit.case_id && structuredClinicalDocumentFromComposition(
+          this.#context.fhir.read(context, 'Composition', ref.compositionId),
+        )?.[ref.field]?.trim()) continue
+      }
+      throw new WorkflowError('WORKFLOW_CONFLICT', '诊断依据不可用，请重新核对。')
+    }
+  }
+
   constructor(context: OutpatientWorkflowContext) {
     this.#context = context
   }
 
   saveDiagnosisDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     entries: DiagnosisDraftEntry[]
@@ -45,6 +72,11 @@ export class OutpatientDiagnosisService {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof diagnosisDraftResponseSchema.shape.data>> {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: diagnosisDraftResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -59,6 +91,7 @@ export class OutpatientDiagnosisService {
   }
 
   applySaveDiagnosisDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     entries: DiagnosisDraftEntry[]
@@ -68,6 +101,14 @@ export class OutpatientDiagnosisService {
   }) {
     this.#context.assertRole(input.context, ['outpatient-doctor'])
     const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+    this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+    this.#context.assertLegacyDraftWritable(
+      input.context,
+      outpatientCase.case_id,
+      'diagnosis-set',
+      'encounter.diagnosis.draft.set',
+      input.bypassChangesetOwnershipGuard,
+    )
     const encounter = this.#context.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for diagnosis editing')
@@ -76,6 +117,7 @@ export class OutpatientDiagnosisService {
     if (new Set(input.entries.map(entry => entry.catalogItemId)).size !== input.entries.length) {
       throw new WorkflowError('CATALOG_CONFLICT', 'The diagnosis draft contains a duplicate catalog item')
     }
+    this.#assertEvidence(input.context, outpatientCase, input.entries)
     const resolvedEntries = input.entries.map(entry => (
       this.#context.resolvedDiagnosisSelection(input.context, entry)
     ))
@@ -121,13 +163,18 @@ export class OutpatientDiagnosisService {
 
   confirmDiagnosis(input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmDiagnosisResponseSchema.shape.data>> {
-    let eventPayload: OutpatientDiagnosisConfirmedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: confirmDiagnosisResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -139,17 +186,13 @@ export class OutpatientDiagnosisService {
       operation: 'encounter.confirm-diagnosis',
     }, transaction => {
       const result = this.applyConfirmDiagnosis(transaction, input)
-      eventPayload = result.eventPayload
       return { data: result.data, effects: result.effects }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   applyConfirmDiagnosis(transaction: CommandTransaction, input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
@@ -160,6 +203,7 @@ export class OutpatientDiagnosisService {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'A Practitioner Role is required to confirm diagnosis')
     }
     const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+    this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
     const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for diagnosis confirmation')
@@ -175,16 +219,24 @@ export class OutpatientDiagnosisService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The diagnosis draft version has changed')
     }
     const draft = storedDiagnosisDraftContentSchema.parse(JSON.parse(state.draft_json))
-    if (draft.entries.filter(entry => entry.role === 'primary').length !== 1) {
+    if (draft.entries.filter(entry => entry.role === 'primary').length !== 1
+      || draft.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'refuted')) {
       throw new WorkflowError('DIAGNOSIS_PRIMARY_REQUIRED', 'Exactly one primary diagnosis is required')
     }
+    this.#assertEvidence(input.context, outpatientCase, draft.entries)
+    // The original ordinary-visit confirmation meant a definitive diagnosis.
+    // Never infer it from an assistant draft, a specialist visit or a mixed-status set.
+    const legacyConfirmation = !this.#context.requiresSameVisitReview(input.context, outpatientCase.case_id)
+      && !input.draftingAgentActorIds?.length
+      && draft.entries.every(entry => entry.verificationStatus === undefined)
     const resolvedEntries = draft.entries.map(entry => {
       const coding = entry.referenceConcept
         ?? this.#context.resolvedDiagnosisSelection(input.context, entry).referenceConcept
       if (coding === undefined) {
         throw new WorkflowError('CATALOG_CONFLICT', 'The diagnosis coding snapshot is unavailable')
       }
-      return { ...entry, coding }
+      const verificationStatus = entry.verificationStatus ?? (legacyConfirmation ? 'confirmed' : 'provisional')
+      return { ...entry, coding, verificationStatus }
     })
     const previousConfirmation = this.#context.confirmedDiagnoses(input.context, outpatientCase.case_id)
     const revisionNumber = (previousConfirmation?.revisionNumber ?? 0) + 1
@@ -215,13 +267,13 @@ export class OutpatientDiagnosisService {
         }],
         clinicalStatus: {
           coding: [{
-            code: 'active',
+            code: entry.verificationStatus === 'refuted' ? 'inactive' : 'active',
             system: 'http://terminology.hl7.org/CodeSystem/condition-clinical',
           }],
         },
         verificationStatus: {
           coding: [{
-            code: 'confirmed',
+            code: entry.verificationStatus,
             system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status',
           }],
         },
@@ -280,7 +332,9 @@ export class OutpatientDiagnosisService {
           ? 'Encounter diagnosis confirmation'
           : 'Encounter diagnosis revision',
       },
-      agent: provenanceAgents(input.context, 'Diagnosis confirmer'),
+      agent: provenanceAgents(input.context, 'Diagnosis confirmer', {
+        draftingAgentActorIds: input.draftingAgentActorIds,
+      }),
     })
     const confirmationId = uuidv7()
     this.#context.diagnoses.insertConfirmation(input.context, {
@@ -299,7 +353,7 @@ export class OutpatientDiagnosisService {
         ordinal: index + 1,
         conditionId: condition.id,
         catalogItemId: entry.catalogItemId,
-        codingSnapshotJson: JSON.stringify(entry.coding),
+        codingSnapshotJson: JSON.stringify({ ...entry.coding, evidence: entry.evidence, verificationStatus: entry.verificationStatus }),
         role: entry.role,
       })
     })
@@ -313,6 +367,7 @@ export class OutpatientDiagnosisService {
     if (!changed) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The diagnosis draft version has changed')
     }
+    const packEffects = this.#context.packSelection?.factsChanged(input.context, { kind: 'outpatient', id: outpatientCase.case_id, patientId: outpatientCase.patient_id }) ?? []
     const confirmation: DiagnosisConfirmation = {
       confirmedAt,
       entries: confirmedEntries.map(({ condition, entry }) => ({
@@ -323,6 +378,8 @@ export class OutpatientDiagnosisService {
         display: entry.coding.display,
         ...(entry.note === undefined ? {} : { note: entry.note }),
         role: entry.role,
+        evidence: entry.evidence,
+        verificationStatus: entry.verificationStatus,
         system: entry.coding.system,
       })),
       id: confirmationId,
@@ -330,15 +387,14 @@ export class OutpatientDiagnosisService {
       revisionNumber,
       ...(previousConfirmation === undefined ? {} : { supersedesConfirmationId: previousConfirmation.id }),
     }
-    const primary = confirmation.entries.find(entry => entry.role === 'primary')!
-    const eventPayload: OutpatientDiagnosisConfirmedPayload = {
-      caseId: outpatientCase.case_id,
-      encounterId: input.encounterId,
-      confirmationId,
-      revisionNumber,
-      primaryDiagnosisCode: primary.code,
-      entryCount: confirmation.entries.length,
-    }
+    transaction.onCommit(() => {
+      this.#context.emitClinicalEvent({
+        kind: 'diagnosis-revised',
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        encounterId: input.encounterId,
+      })
+    })
     return {
       data: {
         confirmation,
@@ -347,6 +403,7 @@ export class OutpatientDiagnosisService {
         encounterVersion: updatedEncounter.meta?.versionId ?? '2',
       },
       effects: [
+        ...packEffects,
         ...supersededConditions.map(condition => ({
           kind: 'updated' as const,
           reference: `Condition/${condition.id}`,
@@ -378,7 +435,70 @@ export class OutpatientDiagnosisService {
           versionId: String(diagnosisVersion),
         },
       ],
-      eventPayload,
+    }
+  }
+
+  executeChangesetDiagnosisSetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): OutpatientChangesetExecutionResult {
+    const outpatientCase = this.#context.cases.findCaseById(input.context, input.caseId)
+    if (outpatientCase === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    }
+    const encounterRef = `Encounter/${outpatientCase.encounter_id}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = diagnosisSetGroupPayloadSchema.parse(input.payload)
+    if (parsed.items.length === 0) {
+      throw new WorkflowError('DIAGNOSIS_PRIMARY_REQUIRED', '诊断组缺少可确认的诊断条目')
+    }
+    const entries: DiagnosisDraftEntry[] = parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      role: item.role,
+      evidence: item.evidence,
+      verificationStatus: item.verificationStatus,
+      ...(item.note === undefined ? {} : { note: item.note }),
+    }))
+    const currentDraftVersion = this.#context.diagnoses.findDiagnosisState(
+      input.context,
+      outpatientCase.case_id,
+    )?.version ?? 0
+    const draftResult = this.saveDiagnosisDraft({
+      bypassChangesetOwnershipGuard: true,
+      context: input.context,
+      encounterId: outpatientCase.encounter_id,
+      entries,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:draft`,
+    })
+    const confirmResult = this.confirmDiagnosis({
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds,
+      encounterId: outpatientCase.encounter_id,
+      expectedDraftVersion: draftResult.data.draftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    return {
+      catalogOperationId: 'encounter.diagnosis.confirm',
+      commandOperation: 'encounter.confirm-diagnosis',
+      data: {
+        ...(confirmResult.data as Record<string, unknown>),
+        provenanceId: confirmResult.data.confirmation.provenanceId,
+      },
+      effects: [...draftResult.effects, ...confirmResult.effects],
+      warnings: [...draftResult.warnings, ...confirmResult.warnings],
+      updatedVersions: {
+        [encounterRef]: confirmResult.data.encounterVersion,
+      },
     }
   }
 
@@ -408,6 +528,7 @@ export class OutpatientDiagnosisService {
           display: coding.display,
           ...(note === undefined ? {} : { note }),
           role: 'primary' as const,
+          verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,
         }],
         id: `legacy-${row.document_id}`,

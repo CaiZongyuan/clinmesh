@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@clinmesh/contracts": "workspace:*",
-    "@clinmesh/data-foundation": "workspace:*",
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
     "@struktoai/mirage-core": "0.1.0-alpha.4",

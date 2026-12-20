@@ -1,6 +1,7 @@
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 // 医生三栏就地切换患者时，上一患者的未提交诊断草稿不得带入下一患者（Codex P1）。
 test('医生就地切换患者后不保留前一患者的诊断草稿', async ({ page, browserApp }) => {
@@ -13,15 +14,16 @@ test('医生就地切换患者后不保留前一患者的诊断草稿', async ({
   await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
   const names = [`合成草稿甲${randomUUID().slice(0, 6)}`, `合成草稿乙${randomUUID().slice(0, 6)}`]
   const session = await (await page.request.get(`${origin}/api/auth/context`)).json()
+  const roleHeader = await currentRoleHeader(page, origin, session.actor.practitionerRoleId)
   for (const [index, name] of names.entries()) {
     const created = await page.request.post(`${origin}/api/his/v1/patients`, {
-      headers: { origin, 'idempotency-key': randomUUID() },
+      headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader },
       data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1981-03-03', identifier: `SYN-${randomUUID()}` } },
     })
     expect(created.status()).toBe(200)
     const patient = (await created.json()).data.patient
     const registered = await page.request.post(`${origin}/api/his/v1/inpatient/admissions`, {
-      headers: { origin, 'idempotency-key': randomUUID() },
+      headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader },
       data: { input: { expectedEpoch: session.actor.epoch, patientId: patient.id, patientVersion: patient.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000 } },
     })
     expect(registered.status(), await registered.text()).toBe(200)

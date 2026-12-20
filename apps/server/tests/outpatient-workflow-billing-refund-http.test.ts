@@ -523,7 +523,7 @@ describe('outpatient workflow HTTP contract: billing and refunds', () => {
     })
     const client = agentClientSchema.parse(await (await control('/api/agent/v1/clients', { name: '合成门诊退款验收Agent' })).json())
     const grant = agentCapabilityGrantSchema.parse(await (await control('/api/agent/v1/grants', {
-      agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', ttlSeconds: 3600,
+      agentClientId: client.agentClientId, practitionerRoleId: 'practitioner-role-cashier', purpose: 'evaluation', ttlSeconds: 3600,
       operationIds: ['refund.recover'],
     })).json())
     const prescription = pharmacyQueueSchema.parse(await (await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', {
@@ -882,7 +882,15 @@ describe('outpatient workflow HTTP contract: billing and refunds', () => {
     const preview = paymentPreviewResponseSchema.parse(await response.json()).data
     expect(preview.expiresAt).toBe('2026-10-21T00:05:00.000Z')
     const path = `/api/his/v1/payments/${preview.previewId}/actions/confirm`
-    const actor = await runtime.identity.resolveRequestActor(new Headers({ cookie }), 'POST', path)
+    const cashierSession = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const actor = await runtime.identity.resolveRequestActor(
+      new Headers({
+        cookie,
+        'x-clinmesh-practitioner-role': cashierSession.actor.practitionerRoleId!,
+      }),
+      'POST',
+      path,
+    )
     expect(() => runtime.workflow.confirmPayment({
       commitToken: preview.commitToken, context: { ...actor, locationId: 'another-location' },
       expectedVersions, idempotencyKey: randomUUID(), previewId: preview.previewId,

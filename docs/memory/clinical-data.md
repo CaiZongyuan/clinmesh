@@ -17,6 +17,6 @@
 
 ## 模型任务、Synthea 与影像病理素材
 
-- **模型质量门、取消贯通与实模排障**：确定性临床一致性校验须放入 Provider `validate` 回调（在写入成功检查点缓存之前拦截，同时应对 OpenRouter 部分模型缺字段的降级判定），而语义核对的“否定结论”属于合法输出，不得当成格式错误诱导模型重试改口；任务失效取消信号须贯通底层请求与格式修复并共享原始总预算截止时间；包装真实 `DshModelProvider` 时保留 `supportsRequestControl`/`supportsUsageAccounting` 身份（或继承该类），避免重复预占额度；显式失败重试须递增恢复步骤键以区分已耗尽的旧尝试。排查 `outbox_event.status=completed` 但病历未更新时，同步检查 `consultation_recording_job` 与失败 Command 回执。
+- **模型质量门、取消贯通与实模排障**：确定性临床一致性校验须放入 Provider `validate` 回调（在写入成功检查点缓存之前拦截，同时应对 OpenRouter 部分模型缺字段的降级判定），而语义核对的“否定结论”属于合法输出，不得当成格式错误诱导模型重试改口；任务失效取消信号须贯通底层请求与格式修复并共享原始总预算截止时间；包装真实 `DshModelProvider` 时保留 `supportsRequestControl`/`supportsUsageAccounting` 身份（或继承该类），避免重复预占额度；显式失败重试须递增恢复步骤键以区分已耗尽的旧尝试。
 - **Synthea 病例与检验真值**：合成检验报告生成要求来源 `Observation.valueQuantity` 携带可换算的 UCUM `system` 与 `code`（仅写展示 `unit` 会报 `INVESTIGATION_TRUTH_INCOMPATIBLE`）；直接 `POST /api/his/v1/patients` 建档无合成来源，测试住院检验须从合成病例就诊链入院。Synthea 导出的急性病常带晚于就诊的 `abatementDateTime`，时间裁剪一律以 `Index Encounter` 为界；`-k` keep 模块内部重试不重抽人口年龄，低患病率定向生成须在外层换 seed 并收窄年龄段，GMF 条件须先写 `is not nil` 再写值比较（防 `NullPointerException`）。`PERSONA_DIAGNOSIS_LEAK` 豁免已知病史时保留分句边界。
 - **影像与病理下载及复核签名**：`imaging:sync` 与 `pathology:sync`（TCIA / IDC `idc-open-data`）走代理时必须设 `NODE_USE_ENV_PROXY=1`，跨重启缓存在 `.data/` 下管理；素材 `ready` 但全报 `REVIEW_STALE` 时检查 `prompts/*.md` 是否被转成 CRLF 破坏原始字节签名；`jpeg-js` 解码 RGB 码流显式传 `colorTransform`，OpenJPEG 传入空 `print`/`printErr` 抑制逐瓦片刷屏；真实影像与切片验证只读文字快照与 canvas/通道聚合统计，绝不读取像素或含片截图。

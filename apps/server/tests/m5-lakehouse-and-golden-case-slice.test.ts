@@ -27,8 +27,10 @@ import {
   CANONICAL_MODULE_CATALOG,
   DEFAULT_ENABLED_MODULE_IDS,
 } from '../src/modules/data-governance/index.ts'
+import { DEFAULT_DEMO_PASSWORD } from '../src/modules/identity/ports.ts'
 import { LAKEHOUSE_PORT } from '../src/modules/lakehouse/ports.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
+import { createMigratedTestDatabase } from './fixtures/test-runtime.ts'
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 
@@ -233,7 +235,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
-      databasePath: join(dir, 'hospital.sqlite'),
+      databasePath: await createMigratedTestDatabase(join(dir, 'hospital.sqlite')),
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
@@ -268,17 +270,18 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
 
     // ── PHASE A: Producer Runtime with optional `lakehouse` enabled ────────────
     const dirA = await mkdtemp(join(tmpdir(), 'clinmesh-m5-producer-'))
-    const passwordA = `Test-${randomUUID()}-Aa1!`
+    // 使用沙箱预置账号哈希，避免生产端和消费端启动时逐个重新计算 scrypt。
+    const passwordA = DEFAULT_DEMO_PASSWORD
     const producer = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
-      databasePath: join(dirA, 'hospital.sqlite'),
+      databasePath: await createMigratedTestDatabase(join(dirA, 'hospital.sqlite')),
       dataGovernance: {
         allowedLocalRemoteRoots: [sharedRemoteRoot],
       },
       demoPassword: passwordA,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -478,16 +481,17 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
 
     // ── PHASE B: Brand-new empty `.data/` Consumer Runtime (Mini HIS without lakehouse!) ──
     const dirB = await mkdtemp(join(tmpdir(), 'clinmesh-m5-consumer-'))
-    const passwordB = `Test-${randomUUID()}-Aa1!`
+    const passwordB = DEFAULT_DEMO_PASSWORD
     const consumer = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
-      databasePath: join(dirB, 'hospital.sqlite'),
+      databasePath: await createMigratedTestDatabase(join(dirB, 'hospital.sqlite')),
       dataGovernance: {
         allowedLocalRemoteRoots: [sharedRemoteRoot],
       },
       demoPassword: passwordB,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -845,7 +849,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dirA, 'hospital.sqlite'),
       demoPassword: passwordA,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -1247,7 +1251,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
           syncOnBoot: true,
         },
         demoPassword: `Test-${randomUUID()}-Aa1!`,
-        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
         migrationMode: 'apply',
         trustedOrigins: ['http://localhost'],
       }),
@@ -1274,7 +1278,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
         runtimeDataDir: join(dir, 'runtime-data'),
       },
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })

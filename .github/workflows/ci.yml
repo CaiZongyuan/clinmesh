@@ -18,10 +18,13 @@ jobs:
     outputs:
       selection: ${{ steps.plan.outputs.selection }}
       checks: ${{ steps.plan.outputs.checks }}
+      boot_matrix: ${{ steps.plan.outputs.boot_matrix }}
       unit_server: ${{ steps.plan.outputs.unit_server }}
       unit: ${{ steps.plan.outputs.unit }}
       browser: ${{ steps.plan.outputs.browser }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      offline_smoke: ${{ steps.plan.outputs.offline_smoke }}
+      release_artifacts: ${{ steps.plan.outputs.release_artifacts }}
       unit_server_shards: ${{ steps.plan.outputs.unit_server_shards }}
       unit_shards: ${{ steps.plan.outputs.unit_shards }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
@@ -55,6 +58,40 @@ jobs:
       - uses: ./.github/actions/ci-stage
         with:
           stage: checks
+      - name: 无插件宿主类型检查
+        run: bash scripts/ci/typecheck-without-plugins.sh
+
+  boot-matrix:
+    needs: plan
+    if: needs.plan.outputs.boot_matrix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/ci-stage
+        with:
+          stage: boot-matrix
+
+  acceptance-cases:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/ci-setup
+      - name: 校验冻结用例哈希（SYS-04）与确定性用例覆盖（SYS-06）
+        run: pnpm verify:acceptance-cases
 
   unit-server:
     name: unit-server ${{ matrix.shard }}
@@ -108,7 +145,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.browser_shards) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
     steps:
@@ -130,8 +167,9 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
+      PLAYWRIGHT_WORKERS: 1
       CI_PLAN: ${{ needs.plan.outputs.selection }}
     steps:
       - uses: actions/checkout@v4
@@ -144,9 +182,61 @@ jobs:
           stage: e2e
           shard: ${{ matrix.shard }}
 
+  offline-smoke:
+    needs: plan
+    if: needs.plan.outputs.offline_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+      CI: 'true'
+      pnpm_config_enable_global_virtual_store: 'false'
+      pnpm_config_verify_deps_before_run: error
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - name: 隔离网络并验证裸环境门诊闭环
+        run: |
+          sudo unshare --net -- bash -c '
+            set -e
+            ip link set lo up
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i \
+              PATH="$3" HOME="$4" CI="$5" PNPM_HOME="$6" \
+              pnpm_config_enable_global_virtual_store="$7" pnpm_config_verify_deps_before_run=error \
+              bash scripts/ci/offline-outpatient-smoke.sh
+          ' bash "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$CI" "$PNPM_HOME" "$pnpm_config_enable_global_virtual_store"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-smoke-server-log
+          path: .data/offline-smoke/server.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  release-artifacts:
+    needs: plan
+    if: needs.plan.outputs.release_artifacts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - name: 构建服务端生产制品
+        run: pnpm exec turbo run build --filter=@clinmesh/server
+      - name: 验证隔离专病包考场与隔离语音适配器
+        run: pnpm verify:release-artifacts
+
   verify:
     if: always()
-    needs: [plan, checks, unit-server, unit, browser, e2e]
+    needs: [plan, checks, boot-matrix, acceptance-cases, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}

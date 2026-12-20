@@ -8,6 +8,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type {
   ActorContext,
+  AgentActionProposalSubjectLifecyclePort,
   CommandExecutor,
   FhirRepository,
   RepositoryContext,
@@ -15,8 +16,10 @@ import type {
 import type { BillingPort } from '../../billing/ports.ts'
 import type { CdsPort } from '../../cds/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
+import type { AccessJudgmentPort, CareTeamWritePort } from '../../identity/ports.ts'
 import {
   readMaterialSnapshot,
+  type ConceptMappingPort,
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../../hospital-catalog/index.ts'
@@ -45,7 +48,6 @@ import type {
   InpatientDrgBridgePort,
   InpatientExternalContextPort,
 } from '../ports.ts'
-import type { InpatientEventPublisher } from './inpatient-events.ts'
 
 const cachedSurgeryCatalogSchema = inpatientSurgeryCatalogSchema.pick({
   procedures: true,
@@ -53,20 +55,23 @@ const cachedSurgeryCatalogSchema = inpatientSurgeryCatalogSchema.pick({
 })
 
 export interface InpatientUnitContextDeps {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
+  readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly admissionRepo: InpatientAdmissionRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
   readonly commands: CommandExecutor
   readonly catalogRepository: HospitalCatalogRepository
+  readonly conceptMappings?: Pick<ConceptMappingPort, 'hasApprovedExactDiagnosisMapping'> | undefined
   readonly referenceData: Pick<ReferenceDataService, 'diagnosisInRelease'>
   readonly billing: BillingPort
+  readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly cds: CdsPort
   readonly diagnostics: DiagnosticsPort
   readonly pharmacy: PharmacyPort
   readonly outpatient: OutpatientPort
   readonly external: InpatientExternalContextPort
-  readonly events: InpatientEventPublisher
   readonly estimateContextStatus: (
     context: ActorContext,
     operations: readonly string[],
@@ -82,20 +87,28 @@ export interface InpatientUnitContextDeps {
  * NEVER imports any sibling inpatient feature service (guarantees a 100% acyclic internal DAG).
  */
 export class InpatientUnitContext {
+  packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
+
+  reviewFacts(context: ActorContext, id: string) {
+    return this.packSelection?.factsChanged(context, { kind: 'inpatient', id, patientId: this.admissionBinding(context, id).patientId }) ?? []
+  }
   readonly admissionRepo: InpatientAdmissionRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
   readonly commands: CommandExecutor
   readonly catalogRepository: HospitalCatalogRepository
+  readonly conceptMappings: Pick<ConceptMappingPort, 'hasApprovedExactDiagnosisMapping'> | undefined
   readonly referenceData: Pick<ReferenceDataService, 'diagnosisInRelease'>
   readonly billing: BillingPort
+  #accessJudgment: AccessJudgmentPort | undefined
+  #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
+  #careTeamWrite: CareTeamWritePort | undefined
   readonly cds: CdsPort
   readonly diagnostics: DiagnosticsPort
   readonly pharmacy: PharmacyPort
   readonly outpatient: OutpatientPort
   readonly external: InpatientExternalContextPort
-  readonly events: InpatientEventPublisher
   readonly estimateContextStatus: InpatientUnitContextDeps['estimateContextStatus']
   readonly catalogSearch: InpatientUnitContextDeps['catalogSearch']
   #drgBridge: InpatientDrgBridgePort | undefined
@@ -112,16 +125,43 @@ export class InpatientUnitContext {
     this.fhir = deps.fhir
     this.commands = deps.commands
     this.catalogRepository = deps.catalogRepository
+    this.conceptMappings = deps.conceptMappings
     this.referenceData = deps.referenceData
     this.billing = deps.billing
+    this.#accessJudgment = deps.accessJudgment
+    this.#agentActionProposalLifecycle = deps.agentActionProposalLifecycle
+    this.#careTeamWrite = deps.careTeamWrite
     this.cds = deps.cds
     this.diagnostics = deps.diagnostics
     this.pharmacy = deps.pharmacy
     this.outpatient = deps.outpatient
     this.external = deps.external
-    this.events = deps.events
     this.estimateContextStatus = deps.estimateContextStatus
     this.catalogSearch = deps.catalogSearch
+  }
+
+  get accessJudgment(): AccessJudgmentPort | undefined {
+    return this.#accessJudgment
+  }
+
+  attachAccessJudgment(port: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = port
+  }
+
+  get agentActionProposalLifecycle(): AgentActionProposalSubjectLifecyclePort | undefined {
+    return this.#agentActionProposalLifecycle
+  }
+
+  attachAgentActionProposalLifecycle(port: AgentActionProposalSubjectLifecyclePort | undefined): void {
+    this.#agentActionProposalLifecycle = port
+  }
+
+  get careTeamWrite(): CareTeamWritePort | undefined {
+    return this.#careTeamWrite
+  }
+
+  attachCareTeamWrite(port: CareTeamWritePort | undefined): void {
+    this.#careTeamWrite = port
   }
 
   get drgBridge(): InpatientDrgBridgePort | undefined {
@@ -150,12 +190,32 @@ export class InpatientUnitContext {
     assertRecordNotArchived(this.admissionRepo.findAdmissionRecordStatus(context, admissionId))
   }
 
-  admissionScope(context: ActorContext, admissionId: string): InpatientAdmissionBinding {
+  admissionScope(
+    context: ActorContext,
+    admissionId: string,
+    mode: 'read' | 'write' = 'write',
+  ): InpatientAdmissionBinding {
     const row = this.admissionRepo.findAdmission(context, admissionId)
     if (row === undefined) {
       throw new InpatientError('INPATIENT_NOT_FOUND', '未找到本次住院', 404)
     }
-    assertInpatientWardScope(context.roleCode, context.organizationId, context.locationId, row)
+    if (this.#accessJudgment !== undefined) {
+      if (mode === 'read') {
+        this.#accessJudgment.assertSubjectRead(context, {
+          subjectKind: 'inpatient',
+          subjectId: admissionId,
+          patientId: row.patient_id,
+        })
+      } else {
+        this.#accessJudgment.assertSubjectWrite(context, {
+          subjectKind: 'inpatient',
+          subjectId: admissionId,
+          patientId: row.patient_id,
+        })
+      }
+    } else {
+      assertInpatientWardScope(context.roleCode, context.organizationId, context.locationId, row)
+    }
     return {
       id: row.admission_id,
       patientId: row.patient_id,
@@ -166,14 +226,22 @@ export class InpatientUnitContext {
     }
   }
 
-  admissionBinding(context: ActorContext, admissionId: string): InpatientAdmissionBinding {
-    this.assertRole(context, [...INPATIENT_READERS, 'pharmacist'])
-    return this.admissionScope(context, admissionId)
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): InpatientAdmissionBinding {
+    if (options?.allowCompletedContext === true) {
+      this.assertReadRole(context, [...INPATIENT_READERS, 'pharmacist'])
+    } else {
+      this.assertRole(context, [...INPATIENT_READERS, 'pharmacist'])
+    }
+    return this.admissionScope(context, admissionId, 'write')
   }
 
   readAdmissionBinding(context: ActorContext, admissionId: string): InpatientAdmissionBinding {
     this.assertReadRole(context, [...INPATIENT_READERS, 'pharmacist'])
-    return this.admissionScope(context, admissionId)
+    return this.admissionScope(context, admissionId, 'read')
   }
 
   assertAdmitted(context: ActorContext, admissionId: string): InpatientAdmissionBinding {
@@ -247,7 +315,7 @@ export class InpatientUnitContext {
         readonly ordinal: number
       }>
     },
-  ): void {
+  ) {
     this.admissionRepo.insertDiagnosisConfirmation(context, {
       admissionId: input.admissionId,
       revision: input.revision,
@@ -255,14 +323,28 @@ export class InpatientUnitContext {
       actorId: context.actorId,
       entries: input.entries,
     })
+    return this.reviewFacts(context, input.admissionId)
   }
 
   detailUnchecked(
     context: ActorContext,
     admissionId: string,
     outstandingFen?: number | null,
+    options?: { readonly skipAccessCheck?: boolean },
   ): z.infer<typeof inpatientDetailSchema> {
-    const { row } = this.admissionScope(context, admissionId)
+    const row = options?.skipAccessCheck === true
+      ? this.admissionRepo.findAdmission(context, admissionId)
+      : this.admissionScope(context, admissionId, 'read').row
+    if (row === undefined) {
+      throw new InpatientError('INPATIENT_NOT_FOUND', '未找到本次住院', 404)
+    }
+    const access = options?.skipAccessCheck === true
+      ? undefined
+      : this.#accessJudgment?.evaluateSubjectAccess(context, {
+          subjectKind: 'inpatient',
+          subjectId: admissionId,
+          patientId: row.patient_id,
+        })
     const patient = this.fhir.read(context, 'Patient', row.patient_id)
     const names = z.array(z.object({ text: z.string().optional() })).optional().parse(patient.name)
     const patientGender = z.enum(['female', 'male', 'other', 'unknown']).optional().safeParse(patient.gender).data
@@ -314,6 +396,15 @@ export class InpatientUnitContext {
         chargesFen,
         ...(outstandingFen === undefined ? {} : { outstandingFen }),
         versionId: this.fhir.read(context, 'Encounter', admissionId).meta!.versionId,
+        ...(access === undefined
+          ? {}
+          : {
+              careTeamAccess: {
+                canWrite: access.canWrite,
+                handoffReadonly: access.handoffReadonly,
+                ...(access.readonlyUntil === undefined ? {} : { readonlyUntil: access.readonlyUntil }),
+              },
+            }),
       },
     })
   }

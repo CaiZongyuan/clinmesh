@@ -1,6 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   caseLaboratoryCatalogSearchSchema,
   correctLaboratoryReportResponseSchema,
   issueLaboratoryRequestResponseSchema,
@@ -12,6 +11,7 @@ import {
   laboratoryResultMeasurementSchema,
   laboratoryServiceSnapshotSchema,
   outpatientInvestigationPriceSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type LaboratoryRequestCatalogItemId,
 } from '@clinmesh/contracts/his'
@@ -22,6 +22,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   ExpectedVersionConflictError,
+  commandRequestHash,
   provenanceAgents,
   type ActorContext,
   type CommandEffect,
@@ -53,9 +54,11 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type DiagnosticsOutpatientHostPort,
 } from '../ports.ts'
 import {
@@ -63,11 +66,7 @@ import {
   inpatientRequestOwnerFromPort,
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { completedCaseInterpretation, laboratoryServiceCodings }
 
@@ -142,7 +141,7 @@ const laboratoryDiagnosticReportContentSchema = z.object({
   issued: z.iso.datetime({ offset: true }),
   result: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
   specimen: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).loose()
 
 const laboratoryObservationContentSchema = z.object({
@@ -205,7 +204,7 @@ const completedCaseDiagnosticReportSchema = z.object({
   resourceType: z.literal('DiagnosticReport'),
   result: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
   specimen: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).loose()
 
 const completedCaseObservationSchema = z.object({
@@ -269,13 +268,6 @@ export interface OutpatientLaboratoryHost {
     patientId: string
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
-  reportPublished(
-    transaction: CommandTransaction,
-    context: ActorContext,
-    caseId: string,
-    reportReference: string,
-    reportName: string,
-  ): void
 }
 
 export interface OutpatientLaboratoryServiceOptions {
@@ -283,12 +275,13 @@ export interface OutpatientLaboratoryServiceOptions {
   readonly catalog: HospitalCatalogRepository
   readonly commands: CommandExecutor
   readonly contextPort: DiagnosticsContextPort
-  readonly events: DiagnosticsEventPublisher
   readonly fhir: FhirRepository
   readonly host: OutpatientLaboratoryHost
   readonly outpatientHost: DiagnosticsOutpatientHostPort
   readonly repository: DiagnosticsRepository
   readonly requests: ClinicalRequestKernel
+  readonly isLocalPaymentRequired?: (() => boolean) | undefined
+  readonly assertLegacyOutpatientDirectPass?: (() => void) | undefined
 }
 
 export class OutpatientLaboratoryService {
@@ -296,24 +289,27 @@ export class OutpatientLaboratoryService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: OutpatientLaboratoryHost
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
   readonly #repository: DiagnosticsRepository
   readonly #requests: ClinicalRequestKernel
+  readonly #isLocalPaymentRequired: () => boolean
+  readonly #assertLegacyOutpatientDirectPass: () => void
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
 
   constructor(options: OutpatientLaboratoryServiceOptions) {
     this.#billing = options.billing
     this.#catalog = options.catalog
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#host = options.host
     this.#outpatientHost = options.outpatientHost
     this.#repository = options.repository
     this.#requests = options.requests
+    this.#isLocalPaymentRequired = options.isLocalPaymentRequired ?? (() => true)
+    this.#assertLegacyOutpatientDirectPass = options.assertLegacyOutpatientDirectPass ?? (() => undefined)
   }
 
   catalogItems(
@@ -322,6 +318,11 @@ export class OutpatientLaboratoryService {
   ) {
     return rows.map(row => {
       const config = laboratoryCatalogConfigSchema.parse(JSON.parse(row.config_json) as unknown)
+      const outpatientBilling = this.#billing.priceForPublishedLaboratory({
+        id: row.item_id,
+        version: row.version,
+        priceFen: row.price_fen,
+      })
       return {
         id: row.item_id,
         nameEn: row.name_en,
@@ -329,11 +330,7 @@ export class OutpatientLaboratoryService {
         priceFen: row.price_fen,
         version: row.version,
         ...config,
-        outpatientBilling: this.#billing.priceForPublishedLaboratory({
-          id: row.item_id,
-          version: row.version,
-          priceFen: row.price_fen,
-        }),
+        ...(outpatientBilling === undefined ? {} : { outpatientBilling }),
       }
     })
   }
@@ -414,6 +411,7 @@ export class OutpatientLaboratoryService {
     input: { page: number; pageSize: number; query?: string },
   ) {
     this.#outpatientHost.requireDoctorCase(context, caseId)
+    this.#outpatientHost.assertCaseReadable?.(context, caseId)
     const { total, rows } = this.#catalog.searchDoctorOrderableLaboratoryServices(
       context.workspaceId,
       context.epoch,
@@ -428,6 +426,7 @@ export class OutpatientLaboratoryService {
   }
 
   saveLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -451,11 +450,16 @@ export class OutpatientLaboratoryService {
         indicationCode: input.indicationCode,
       },
       operation: 'laboratory-request.save-draft',
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
     }, transaction => this.applySaveLaboratoryRequestDraft(transaction, input))
   }
 
   applySaveLaboratoryRequestDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -469,6 +473,15 @@ export class OutpatientLaboratoryService {
       input.encounterId,
       'edit-draft',
     )
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        operationId: 'encounter.laboratory-request.draft.set',
+      })
+    }
     this.#outpatientHost.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const selection = this.#resolvedLaboratorySelection(input.context, input.catalogItemId)
     const { config: catalogConfig, laboratoryService, referenceConcept } = selection
@@ -552,7 +565,27 @@ export class OutpatientLaboratoryService {
     }
   }
 
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): { readonly kind: 'laboratory'; readonly catalogItemId: string; readonly indicationCode: string } | undefined {
+    const row = this.#repository.findLaboratoryDraftState(context, caseId)
+    if (row === undefined || row.draft_catalog_item_id === null || row.draft_indication_code === null) {
+      return undefined
+    }
+    return {
+      kind: 'laboratory',
+      catalogItemId: row.draft_catalog_item_id,
+      indicationCode: row.draft_indication_code,
+    }
+  }
+
   deleteLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -588,6 +621,7 @@ export class OutpatientLaboratoryService {
   }
 
   applyDeleteLaboratoryRequestDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -599,6 +633,15 @@ export class OutpatientLaboratoryService {
       input.encounterId,
       'edit-draft',
     )
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        operationId: 'encounter.laboratory-request.draft.delete',
+      })
+    }
     this.#outpatientHost.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findLaboratoryDraftState(input.context, outpatientCase.case_id)
     if (current === undefined) {
@@ -676,8 +719,7 @@ export class OutpatientLaboratoryService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: issueLaboratoryRequestResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -688,10 +730,12 @@ export class OutpatientLaboratoryService {
         expectedDraftVersion: input.expectedDraftVersion,
       },
       operation: 'laboratory-request.issue',
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['outpatient-doctor']),
-    }, transaction => this.applyIssueLaboratoryRequest(transaction, input, pendingEvents))
-    this.#events.flush(pendingEvents)
-    return response
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
+    }, transaction => this.applyIssueLaboratoryRequest(transaction, input))
   }
 
   applyIssueLaboratoryRequest(
@@ -705,7 +749,6 @@ export class OutpatientLaboratoryService {
       idempotencyKey: string
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#laboratoryRequestCaseForAction(
       input.context,
@@ -755,7 +798,7 @@ export class OutpatientLaboratoryService {
         })
       : this.#billing.priceForLaboratory(laboratoryService)
     const isInpatient = inpatientRequestOwnerFromPort(this.#contextPort, input.context, outpatientCase.case_id) !== undefined
-    if (!isInpatient) {
+    if (!isInpatient && this.#isLocalPaymentRequired()) {
       const currentPrice = outpatientInvestigationPriceSchema.nullable().parse(price ?? null)
       const draftPrice = state.draft_price_json === null
         ? undefined
@@ -915,22 +958,6 @@ export class OutpatientLaboratoryService {
             laboratoryCoverage,
           ),
         })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'laboratory',
-        scope: isInpatient ? 'inpatient' : 'outpatient',
-        serviceRequestId,
-        executionTaskId: taskId,
-        catalogItemId: state.draft_catalog_item_id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -938,7 +965,7 @@ export class OutpatientLaboratoryService {
         request: {
           catalogItemId: state.draft_catalog_item_id,
           id: requestId,
-          ...(charge === undefined ? {} : { billing: charge.billing }),
+          ...(charge?.billing === undefined ? {} : { billing: charge.billing }),
           indicationCode: state.draft_indication_code,
           previousReports: [],
           ...(laboratoryService === undefined ? {} : { laboratoryService }),
@@ -972,15 +999,11 @@ export class OutpatientLaboratoryService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     const execute = () => this.#commands.execute({
       authorize: () => {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (
-          request === undefined
-          || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-        ) {
+        if (request === undefined) {
           throw createDiagnosticsWorkflowError(
             this.#contextPort,
             'WORKFLOW_CONFLICT',
@@ -988,6 +1011,13 @@ export class OutpatientLaboratoryService {
           )
         }
         this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+        if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The laboratory request was not found',
+          )
+        }
       },
       context: input.context,
       dataSchema: laboratoryRequestActionResponseSchema.shape.data,
@@ -1022,8 +1052,8 @@ export class OutpatientLaboratoryService {
           now: this.#contextPort.virtualTime(input.context),
           reasonCode: input.reasonCode,
         },
-        pendingEvents,
       )
+      const cancelledBilling = this.#billing.readOutpatientInvestigation(input.context, request.request_id)
       return {
         data: {
           request: {
@@ -1034,7 +1064,7 @@ export class OutpatientLaboratoryService {
             serviceRequestId: request.service_request_id,
             serviceRequestVersion: updatedServiceRequest.meta?.versionId ?? '2',
             status: 'cancelled' as const,
-            billing: this.#billing.readOutpatientInvestigation(input.context, request.request_id),
+            ...(cancelledBilling === undefined ? {} : { billing: cancelledBilling }),
             taskId: request.execution_task_id,
             taskVersion: updatedTask.meta?.versionId ?? '2',
             version,
@@ -1052,9 +1082,7 @@ export class OutpatientLaboratoryService {
     })
 
     try {
-      const response = execute()
-      this.#events.flush(pendingEvents)
-      return response
+      return execute()
     } catch (error) {
       if (error instanceof ExpectedVersionConflictError) {
         const current = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
@@ -1080,8 +1108,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1104,7 +1131,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         this.#contextPort.virtualTime(input.context),
-        pendingEvents,
       )
       if (accepted.status === 'cancelled') {
         return {
@@ -1121,8 +1147,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   startLaboratoryRequest(input: {
@@ -1130,8 +1154,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1157,7 +1180,6 @@ export class OutpatientLaboratoryService {
           enqueueReport: this.#supportsLaboratoryReports(input.context, request.case_id),
           now: this.#contextPort.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: { requestId: request.request_id, status: 'in-progress' as const },
@@ -1168,8 +1190,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   reportLaboratoryRequest(input: {
@@ -1188,8 +1208,7 @@ export class OutpatientLaboratoryService {
       source: 'adult-reference-baseline' | 'investigation-agent' | 'mixed' | 'synthea-exact' | 'case-truth-exact'
     }
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryReportSystemResponseSchema,
       expectedVersions: {},
@@ -1267,7 +1286,9 @@ export class OutpatientLaboratoryService {
       const specimenId = `sp-${request.service_request_id}`
       const diagnosticReportId = `dr-${request.service_request_id}`
       const provenanceId = `prov-${request.service_request_id}`
-      const now = this.#contextPort.virtualTime(input.context)
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, laboratoryService?.nameZh ?? '检验', laboratoryService?.tatMinutes ?? 60,
+      ) ?? this.#contextPort.virtualTime(input.context)
       const specimen = transaction.fhir.create(input.context, {
         resourceType: 'Specimen',
         id: specimenId,
@@ -1463,15 +1484,14 @@ export class OutpatientLaboratoryService {
           serviceRequest,
           task,
         },
-        pendingEvents,
       )
-      this.#host.reportPublished(
-        transaction,
-        input.context,
-        request.case_id,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: request.case_id,
+        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
         reportName,
-      )
+      })
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
         id: provenanceId,
@@ -1536,8 +1556,6 @@ export class OutpatientLaboratoryService {
         })).concat(chargeEffects),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   failLaboratoryResultGeneration(input: {
@@ -1546,8 +1564,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1570,7 +1587,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         { error: input.error, now: this.#contextPort.virtualTime(input.context) },
-        pendingEvents,
       )
       if (failedTask === undefined) {
         return {
@@ -1587,8 +1603,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retryLaboratoryResultGeneration(input: {
@@ -1598,8 +1612,14 @@ export class OutpatientLaboratoryService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+        if (request !== undefined) {
+          this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+        }
+      },
       context: input.context,
       dataSchema: laboratoryRequestActionResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1642,7 +1662,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         this.#contextPort.virtualTime(input.context),
-        pendingEvents,
       )
       const projected = this.laboratoryRequests(input.context, request.case_id)
         .find(item => item.id === request.request_id)
@@ -1662,86 +1681,39 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
-  acknowledgeLaboratoryReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<{
-    acknowledgementId: string
-    acknowledgedAt: string
-    acknowledgedBy: string
-    diagnosticReportId: string
-    requestId: string
-    requestVersion: number
-    status: 'acknowledged'
-  }> {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
-      context: input.context,
-      dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>
+  }) {
+    this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+    this.#outpatientHost.assertExpectedVersions(
+      input.expectedVersions,
+      [`DiagnosticReport/${input.diagnosticReportId}`],
+    )
+    const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+    if (request === undefined) {
+      throw createDiagnosticsWorkflowError(
+        this.#contextPort,
+        'WORKFLOW_CONFLICT',
+        'The laboratory request was not found',
+      )
+    }
+    return this.#requests.acknowledge(
+      laboratoryRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
+        now: this.#contextPort.virtualTime(input.context),
       },
-      operation: 'laboratory-report.acknowledge',
-    }, (transaction) => {
-      this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-      this.#outpatientHost.assertExpectedVersions(
-        input.expectedVersions,
-        [`DiagnosticReport/${input.diagnosticReportId}`],
-      )
-      const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-      if (request === undefined) {
-        throw createDiagnosticsWorkflowError(
-          this.#contextPort,
-          'WORKFLOW_CONFLICT',
-          'The laboratory request was not found',
-        )
-      }
-      const acknowledgement = this.#requests.acknowledge(
-        laboratoryRequestPolicy,
-        transaction,
-        input.context,
-        request,
-        {
-          assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          now: this.#contextPort.virtualTime(input.context),
-        },
-        pendingEvents,
-      )
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
-    this.#events.flush(pendingEvents)
-    return response
+    )
   }
 
   correctLaboratoryReport(input: {
@@ -1762,21 +1734,39 @@ export class OutpatientLaboratoryService {
     requestVersion: number
     status: 'reported'
   }> {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['lis-system']),
+    const commandInput = {
+      conclusion: input.conclusion,
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      requestId: input.requestId,
+      results: input.results,
+    }
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['administrator'])
+        this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+          kind: 'report-correction',
+          requestKind: 'laboratory',
+          requestId: input.requestId,
+          diagnosticReportId: input.diagnosticReportId,
+        })
+      },
       context: input.context,
       dataSchema: correctLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
-      input: {
-        conclusion: input.conclusion,
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        reason: input.reason,
-        requestId: input.requestId,
-        results: input.results,
-      },
+      input: commandInput,
+      ...(input.context.roleCode === 'administrator'
+        ? {
+            legacyRequestHashes: [commandRequestHash({
+              context: { ...input.context, roleCode: 'lis-system' },
+              expectedVersions: input.expectedVersions,
+              input: commandInput,
+              operation: 'laboratory-report.correct',
+            })],
+          }
+        : {}),
       mapExpectedVersionConflict: error => this.#outpatientHost.expectedVersionWorkflowError(error, {
         code: 'LABORATORY_REQUEST_VERSION_CONFLICT',
         currentStatus: this.#laboratoryReportConflictStatus(
@@ -1789,6 +1779,7 @@ export class OutpatientLaboratoryService {
         resource: `DiagnosticReport/${input.diagnosticReportId}`,
       }),
       operation: 'laboratory-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       this.#outpatientHost.assertExpectedVersions(
         input.expectedVersions,
@@ -1848,7 +1839,7 @@ export class OutpatientLaboratoryService {
         'DiagnosticReport',
         input.diagnosticReportId,
       )
-      if (sourceReportResource.status !== 'final') {
+      if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
         throw createDiagnosticsWorkflowError(
           this.#contextPort,
           'WORKFLOW_CONFLICT',
@@ -1939,12 +1930,13 @@ export class OutpatientLaboratoryService {
         const content = Object.fromEntries(
           Object.entries(source.resource).filter(([key]) => key !== 'id' && key !== 'meta' && key !== 'extension'),
         )
+        const valueChanged = source.content.valueQuantity.value !== value
         return transaction.fhir.create(input.context, {
           ...content,
           ...(nextExtensions.length === 0 ? {} : { extension: nextExtensions }),
           resourceType: 'Observation',
           id: uuidv7(),
-          status: 'final',
+          status: valueChanged ? 'corrected' : 'final',
           effectiveDateTime: now,
           issued: now,
           valueQuantity: {
@@ -1967,7 +1959,7 @@ export class OutpatientLaboratoryService {
         ...reportContent,
         resourceType: 'DiagnosticReport',
         id: diagnosticReportId,
-        status: 'final',
+        status: 'corrected',
         effectiveDateTime: now,
         issued: now,
         conclusion: input.conclusion,
@@ -1975,13 +1967,15 @@ export class OutpatientLaboratoryService {
           reference: `Observation/${observation.id}`,
         })),
       })
-      this.#host.reportPublished(
-        transaction,
-        input.context,
-        request.case_id,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
-        input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
-      )
+      const reportReference = `DiagnosticReport/${diagnosticReportId}/_history/${report.meta?.versionId ?? '1'}`
+      const previousReportReference = `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: request.case_id,
+        reportReference,
+        reportName: input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
+      })
       const provenanceId = uuidv7()
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -2016,8 +2010,18 @@ export class OutpatientLaboratoryService {
           reason: input.reason,
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
-        pendingEvents,
       )
+      const closureEffects: CommandEffect[] = []
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        recordClosureEffect: effect => { closureEffects.push(effect) },
+        kind: 'laboratory',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference,
+        reportReference,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId,
@@ -2027,19 +2031,13 @@ export class OutpatientLaboratoryService {
           requestVersion: request.version + 1,
           status: 'reported' as const,
         },
-        effects: [
-          ...observations,
-          report,
-          provenance,
-        ].map(resource => ({
+        effects: [...[...observations, report, provenance].map(resource => ({
           kind: 'created' as const,
           reference: `${resource.resourceType}/${resource.id}`,
           versionId: resource.meta?.versionId ?? '1',
-        })),
+        })), ...closureEffects],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   issueLaboratoryOrder(input: {
@@ -2051,14 +2049,19 @@ export class OutpatientLaboratoryService {
     idempotencyKey: string
     indicationCode: string
   }): CommandResponse<{
-    chargeItemId: string
+    chargeItemId?: string | undefined
     encounterId: string
     encounterVersion: string
     serviceRequestId: string
-    status: 'awaiting-lab-payment'
+    status: 'awaiting-lab-payment' | 'awaiting-lis'
     totalFen: number
   }> {
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: laboratoryOrderResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -2070,6 +2073,7 @@ export class OutpatientLaboratoryService {
         indicationCode: input.indicationCode,
       },
       operation: 'encounter.issue-laboratory-order',
+      sourceModule: 'diagnostics',
     }, transaction => {
       this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
       const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
@@ -2111,8 +2115,6 @@ export class OutpatientLaboratoryService {
           'The laboratory request is contraindicated',
         )
       }
-      const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
-      const task = transaction.fhir.read(input.context, 'Task', outpatientCase.doctor_task_id)
       const serviceRequestId = uuidv7()
       const chargeItemId = uuidv7()
       const chargeId = uuidv7()
@@ -2134,74 +2136,89 @@ export class OutpatientLaboratoryService {
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
         reason: [{ concept: { coding: [{ code: input.indicationCode }] } }],
       })
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        code: { text: catalog.name_zh },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: 1 },
-        unitPriceComponent: { amount: { currency: 'CNY', value: catalog.price_fen / 100 } },
-      })
-      const updatedEncounter = transaction.fhir.update(input.context, {
-        ...encounter,
-        status: 'in-progress',
-        extension: [
-          ...(Array.isArray(encounter.extension) ? encounter.extension : []),
+      const requiresLocalPayment = this.#isLocalPaymentRequired()
+      if (!requiresLocalPayment) {
+        this.#assertLegacyOutpatientDirectPass()
+      }
+      const nextPhase = requiresLocalPayment ? 'awaiting-lab-payment' as const : 'awaiting-lis' as const
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            code: { text: catalog.name_zh },
+            subject: { reference: `Patient/${outpatientCase.patient_id}` },
+            encounter: { reference: `Encounter/${input.encounterId}` },
+            account: [{ reference: `Account/${outpatientCase.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: 1 },
+            unitPriceComponent: { amount: { currency: 'CNY', value: catalog.price_fen / 100 } },
+          }, { sourceModule: 'billing' })
+        : undefined
+      let completedTask: FhirResource
+      let updatedEncounter: FhirResource
+      if (requiresLocalPayment) {
+        this.#billing.recordLegacyOutpatientLaboratoryCharge(input.context, {
+          chargeId,
+          caseId: outpatientCase.case_id,
+          accountId: outpatientCase.account_id,
+          chargeItemId,
+          sourceReference: `ServiceRequest/${serviceRequestId}`,
+          descriptionZh: catalog.name_zh,
+          descriptionEn: catalog.name_en,
+          unitPriceFen: catalog.price_fen,
+          totalFen: catalog.price_fen,
+          createdAt: now,
+          coverageJson: freezeCatalogCoverageJson(
+            `synthetic-op-laboratory:ServiceRequest/${serviceRequestId}`,
+            `item-v${catalog.version}`,
+            readConfigInsuranceCoverage(catalog.config_json),
+          ),
+        })
+        ;({ completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
+          input.context,
           {
-            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
-            valueCode: 'awaiting-lab-payment',
+            caseId: outpatientCase.case_id,
+            doctorTaskId: outpatientCase.doctor_task_id,
+            encounterId: input.encounterId,
+            now,
+            serviceRequestId,
           },
-        ],
-      }, encounter.meta?.versionId ?? '1')
-      const completedTask = transaction.fhir.update(input.context, {
-        ...task,
-        status: 'completed',
-        executionPeriod: {
-          ...((typeof task.executionPeriod === 'object' && task.executionPeriod !== null)
-            ? task.executionPeriod as Record<string, unknown>
-            : {}),
-          end: now,
-        },
-      }, task.meta?.versionId ?? '1')
-      this.#billing.recordLegacyOutpatientLaboratoryCharge(input.context, {
-        chargeId,
-        caseId: outpatientCase.case_id,
-        accountId: outpatientCase.account_id,
-        chargeItemId,
-        sourceReference: `ServiceRequest/${serviceRequestId}`,
-        descriptionZh: catalog.name_zh,
-        descriptionEn: catalog.name_en,
-        unitPriceFen: catalog.price_fen,
-        totalFen: catalog.price_fen,
-        createdAt: now,
-        coverageJson: freezeCatalogCoverageJson(
-          `synthetic-op-laboratory:ServiceRequest/${serviceRequestId}`,
-          `item-v${catalog.version}`,
-          readConfigInsuranceCoverage(catalog.config_json),
-        ),
-      })
-      this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
-        input.context,
-        outpatientCase.case_id,
-        serviceRequestId,
-        now,
-      )
+        ))
+      } else {
+        const transitionInput = {
+          caseId: outpatientCase.case_id,
+          doctorTaskId: outpatientCase.doctor_task_id,
+          encounterId: input.encounterId,
+          now,
+          serviceRequestId,
+        }
+        ;({ completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLis !== undefined
+          ? this.#outpatientHost.markOutpatientCaseAwaitingLis(input.context, transitionInput)
+          : this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(input.context, transitionInput))
+        transaction.enqueue({
+          dedupKey: `lis:${serviceRequestId}`,
+          kind: 'lis.process-order',
+          payload: {
+            caseId: outpatientCase.case_id,
+            encounterId: input.encounterId,
+            patientId: outpatientCase.patient_id,
+            serviceRequestId,
+          },
+        })
+      }
       return {
         data: {
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           encounterId: input.encounterId,
           encounterVersion: updatedEncounter.meta?.versionId ?? '4',
           serviceRequestId,
-          status: 'awaiting-lab-payment' as const,
-          totalFen: catalog.price_fen,
+          status: nextPhase,
+          totalFen: requiresLocalPayment ? catalog.price_fen : 0,
         },
         effects: [
           { kind: 'created' as const, resource: serviceRequest },
-          { kind: 'created' as const, resource: chargeItem },
+          ...(chargeItem === undefined ? [] : [{ kind: 'created' as const, resource: chargeItem }]),
           { kind: 'updated' as const, resource: updatedEncounter },
           { kind: 'updated' as const, resource: completedTask },
         ].map(effect => ({
@@ -2234,6 +2251,7 @@ export class OutpatientLaboratoryService {
       idempotencyKey: input.eventId,
       input: input.payload,
       operation: 'lis.process-order',
+      sourceModule: 'diagnostics',
     }, transaction => {
       this.#outpatientHost.assertRole(input.context, ['lis-system'])
       const outpatientCase = this.#outpatientHost.readOutpatientCaseForLegacyLis(
@@ -2351,46 +2369,23 @@ export class OutpatientLaboratoryService {
         ...serviceRequest,
         status: 'completed',
       }, serviceRequest.meta?.versionId ?? '1')
-      const encounter = transaction.fhir.read(input.context, 'Encounter', input.payload.encounterId)
-      const updatedEncounter = transaction.fhir.update(input.context, {
-        ...encounter,
-        status: 'in-progress',
-        extension: [
-          ...(Array.isArray(encounter.extension) ? encounter.extension : []),
-          {
-            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
-            valueCode: 'awaiting-revisit',
-          },
-        ],
-      }, encounter.meta?.versionId ?? '1')
-      const revisitTask = transaction.fhir.create(input.context, {
-        resourceType: 'Task',
-        id: revisitTaskId,
-        status: 'requested',
-        intent: 'order',
-        code: { text: 'Outpatient revisit after final laboratory report' },
-        for: { reference: `Patient/${input.payload.patientId}` },
-        focus: { reference: `Encounter/${input.payload.encounterId}` },
-        owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
-        authoredOn: now,
-        input: [{
-          type: { text: 'Diagnostic report' },
-          valueReference: { reference: `DiagnosticReport/${diagnosticReportId}` },
-        }],
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        kind: 'laboratory',
+        context: input.context,
+        caseId: input.payload.caseId,
+        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
+        reportName: '呼吸道病原体检验报告',
       })
-      this.#host.reportPublished(
-        transaction,
+      const { revisitTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingRevisit(
         input.context,
-        input.payload.caseId,
-        `DiagnosticReport/${diagnosticReportId}/_history/1`,
-        '呼吸道病原体检验报告',
-      )
-      this.#outpatientHost.markOutpatientCaseAwaitingRevisit(
-        input.context,
-        input.payload.caseId,
-        diagnosticReportId,
-        revisitTaskId,
-        now,
+        {
+          caseId: input.payload.caseId,
+          diagnosticReportId,
+          encounterId: input.payload.encounterId,
+          now,
+          patientId: input.payload.patientId,
+          revisitTaskId,
+        },
       )
       const created = [specimen, influenzaObservation, bloodObservation, report, revisitTask]
       const updated = [completedRequest, updatedEncounter]
@@ -2417,7 +2412,15 @@ export class OutpatientLaboratoryService {
   }
 
   inpatientLaboratoryRequests(context: ActorContext, admissionId: string) {
-    if (assertInpatientRequestScopeFromPort(this.#contextPort, context, admissionId) === undefined) {
+    if (
+      assertInpatientRequestScopeFromPort(
+        this.#contextPort,
+        context,
+        admissionId,
+        ['inpatient-doctor', 'ward-nurse'],
+        'read',
+      ) === undefined
+    ) {
       throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '未找到本次住院')
     }
     return this.laboratoryRequests(context, admissionId)
@@ -2435,10 +2438,11 @@ export class OutpatientLaboratoryService {
             request.diagnostic_report_id,
             request.service_request_id,
           )
+      const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
       return {
         catalogItemId: request.catalog_item_id,
         authoredAt: serviceRequest.authoredOn,
-        billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+        ...(billing === undefined ? {} : { billing }),
         id: request.request_id,
         indicationCode: request.indication_code,
         ...(request.generation_error_code === null || request.generation_error_message === null
@@ -2473,7 +2477,7 @@ export class OutpatientLaboratoryService {
   completedCaseLaboratoryRequests(context: ActorContext, caseId: string) {
     const independentRequests = this.laboratoryRequests(context, caseId)
     if (independentRequests.length > 0) {
-      return independentRequests.map(request => ({
+      return independentRequests.map(({ generationError: _generationError, ...request }) => ({
         ...request,
         correctionSupported: true,
       }))
@@ -2704,6 +2708,10 @@ export class OutpatientLaboratoryService {
     return undefined
   }
 
+  readReviewReport(context: ActorContext, requestId: string, reportId: string, serviceRequestId: string) {
+    return this.#laboratoryReportVersions(context, requestId, reportId, serviceRequestId).at(-1)
+  }
+
   #laboratoryReportVersions(
     context: ActorContext,
     requestId: string,
@@ -2778,7 +2786,7 @@ export class OutpatientLaboratoryService {
       )
     }
     const specimenId = specimenReference.slice('Specimen/'.length)
-    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId)
+    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId, Number(reportResource.meta!.versionId))
     if (acknowledgement !== undefined && acknowledgement.request_id !== requestId) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,

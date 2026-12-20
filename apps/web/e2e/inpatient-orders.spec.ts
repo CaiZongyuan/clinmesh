@@ -1,6 +1,8 @@
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { inpatientFullClinicalSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
@@ -17,9 +19,11 @@ test('住院有序诊断、医嘱执行与冲正在版本冲突及丢回执后�
   }
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar', true)
-  const request = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const request = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
+  })
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成住院用药患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { expectedVersions: {}, input: { name: '合成住院用药患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })).json()).data.patient
   const session = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await request('/api/his/v1/inpatient/admissions', { expectedEpoch: session.actor.epoch,
@@ -103,26 +107,40 @@ test('住院有序诊断、医嘱执行与冲正在版本冲突及丢回执后�
   // 验证住院多给药途径药品（0.9%氯化钠注射液）默认静脉滴注（ivgtt）并可切换为静脉注射（iv）
   await orderDialog.getByLabel('医嘱项目', { exact: true }).fill('0.9%氯化钠注射液')
   await orderDialog.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: /0\.9%氯化钠注射液/ }).click()
-  const salineDraft = orderDialog.getByRole('region', { name: '待开：0.9%氯化钠注射液', exact: true })
+  const salineDraft = orderDialog.getByRole('region', { name: '待签批：0.9%氯化钠注射液', exact: true })
   const salineRoute = salineDraft.getByRole('combobox', { name: '给药途径', exact: true })
   await expect(salineRoute).toContainText('静脉滴注（ivgtt）')
   await salineRoute.click()
   await page.getByRole('option', { name: '静脉注射（iv）', exact: true }).click()
   await expect(salineRoute).toContainText('静脉注射（iv）')
-  await salineDraft.getByRole('button', { name: '移除项目', exact: true }).click()
+  await salineDraft.getByRole('button', { name: '丢弃草稿', exact: true }).click()
   await page.getByLabel('医嘱项目', { exact: true }).fill('盐酸二甲双胍片')
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: /盐酸二甲双胍片/ }).click()
   await page.getByRole('group', { name: '医嘱时效', exact: true }).getByRole('button', { name: '临时', exact: true }).click()
-  await page.getByRole('button', { name: '开立所选医嘱（1）', exact: true }).click()
-  const qualityRegion = orderDialog.getByRole('region', { name: '临床质控警示', exact: true })
-  await expect(qualityRegion).toContainText('RENAL_CREATININE_MISSING')
-  await qualityRegion.getByLabel('受控越权原因', { exact: true }).click()
-  await page.getByRole('option', { name: '已核对外院或床旁近期检查结果', exact: true }).click()
-  await qualityRegion.getByLabel('医学说明（至少 4 字）', { exact: true }).fill('合成住院已核对外院血肌酐正常')
-  await qualityRegion.getByRole('button', { name: '登记说明并重新提交', exact: true }).click()
-  await expect(orderDialog.getByText('已成功开立 1 项', { exact: true })).toBeVisible()
-  await page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.locator('article').filter({ hasText: '盐酸二甲双胍片' }).filter({ hasText: '待校对' }).filter({ hasText: '口服（po）' })).toBeVisible()
+  await orderDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  const initial = await reviewInpatientChangeset(page, 1)
+  await initial.summary.getByLabel('临床放行说明', { exact: true }).fill('刷新前人工评估')
+  await expect(initial.confirm).toBeEnabled()
+  const groupId = await initial.summary.locator('[data-preview-group-id]').getAttribute('data-preview-group-id')
+  expect(groupId).toBeTruthy()
+  await page.reload()
+  await page.getByRole('button', { name: /合成住院用药患者/ }).click()
+  const restored = page.getByRole('list', { name: '最近预演问题' }).locator(`[data-preview-group-id="${groupId}"]`)
+  await expect(restored).toContainText('盐酸二甲双胍片')
+  await expect(restored).toContainText('肌酐')
+  await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('临床放行说明', { exact: true })).toHaveCount(0)
+  const { summary: qualityRegion, confirm } = await reviewInpatientChangeset(page, 1)
+  await expect(qualityRegion.getByLabel('临床放行说明', { exact: true })).toHaveValue('')
+  await expect(qualityRegion.getByText('需确认提示', { exact: true })).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await qualityRegion.getByRole('combobox', { name: '临床放行原因', exact: true }).click()
+  await page.getByRole('option', { name: '已核实院外检查结果', exact: true }).click()
+  await qualityRegion.getByRole('textbox', { name: '临床放行说明', exact: true }).fill('合成住院已核对外院血肌酐正常')
+  const signing = page.waitForRequest(request => request.url().endsWith('/api/his/v1/clinical-changesets/actions/sign'))
+  await confirm.click()
+  expect((await signing).postDataJSON().input.groupOverrides[0].override.acknowledgedAlerts).toContain('RENAL_CREATININE_MISSING')
+  await expect(page.locator('article').filter({ hasText: '盐酸二甲双胍片' }).filter({ hasText: '已开立' }).filter({ hasText: '口服（po）' })).toBeVisible()
   const originalViewport = page.viewportSize()!
   await page.setViewportSize({ width: originalViewport.width, height: 550 })
   const banner = page.getByRole('region', { name: '当前住院患者', exact: true })
@@ -225,11 +243,11 @@ test('诊断提交成功但回读失败后，新编辑不会被旧成功状态�
     headers: { origin }, data: { email: `${actor}@demo.clinmesh.local`, password: browserApp.password },
   })).status()).toBe(200)
   const post = async (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input },
   })
   await login('registrar')
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${origin}/api/his/v1/patients`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成诊断回读故障患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { expectedVersions: {}, input: { name: '合成诊断回读故障患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })).json()).data.patient
   const session = sessionContextSchema.parse(await (await page.request.get(`${origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await post('/api/his/v1/inpatient/admissions', {

@@ -29,14 +29,22 @@ export class AuthoredCasePackService {
     readonly personas: PatientPersonaRepository,
     readonly pack: CompiledAuthoredCasePack = compiledCardiorenalAuthoredCasePack,
     readonly options: {
+      selected?: ((syntheticCase: import('@clinmesh/contracts/scenario').SyntheticCaseInstance) => void) | undefined
+      allowDoctorSelection?: boolean
       prepareOperation?: string
       readAuditOperation?: string
+      prepareCatalog?: ((actor: ActorContext) => CommandEffect[]) | undefined
     } = {},
   ) {}
 
+  #allowed(context: ActorContext) {
+    return context.roleCode === 'administrator'
+      || (this.options.allowDoctorSelection === true && context.roleCode === 'outpatient-doctor' && context.actorKind !== 'agent')
+  }
+
   read(context: ActorContext) {
     const readAuditOperation = this.options.readAuditOperation ?? 'admin.authored-case-pack.read'
-    if (context.roleCode !== 'administrator') {
+    if (!this.#allowed(context)) {
       try {
         this.commands.auditRead(context, readAuditOperation, {}, 'failed')
       } catch {
@@ -83,7 +91,7 @@ export class AuthoredCasePackService {
   ) {
     return this.commands.execute({
       authorize: () => {
-        if (context.roleCode !== 'administrator') {
+        if (!this.#allowed(context)) {
           throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '只有管理员可以准备专病病例包', 403)
         }
         if (input.expectedEpoch !== context.epoch) {
@@ -103,7 +111,7 @@ export class AuthoredCasePackService {
       operation: this.options.prepareOperation ?? 'synthetic-case.authored-pack.prepare',
     }, () => {
       const now = new Date().toISOString()
-      const effects: CommandEffect[] = []
+      const effects = this.options.prepareCatalog?.(context) ?? []
       const entries = this.pack.cases.map((compiledCase) => {
         const fixedProfile = buildAuthoredCaseProfile({
           compiledCase,
@@ -207,6 +215,7 @@ export class AuthoredCasePackService {
             versionId: String(syntheticCase.revision),
           })
         }
+        this.options.selected?.(syntheticCase)
         return {
           case: syntheticCase,
           draftId: compiledCase.definition.id,

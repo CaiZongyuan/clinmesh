@@ -38,13 +38,16 @@ import {
   completionPreview,
   pagination,
   prerequisiteSatisfiedOutpatientSlice,
+  createMockChangesetGroup,
+  createMockChangesetRouter,
   documentQualityFetch,
   stubEmptyDoctorWorkspace,
   stubLaboratoryReportPolling,
-  stubRecordingWorkspace,
+  stubDoctorDocumentWorkspace,
   openRoleConsultationWindow,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
+  waitForRoleWorkspace,
 } from './role-workspaces.fixture.ts'
 
 describe('role workspaces: doctor dialogue, investigations, and billing', { timeout: 15_000 }, () => {
@@ -144,10 +147,19 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     const banner = await screen.findByRole('region', { name: '当前患者' })
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
     if (!hasTriage) expect(within(banner).getByText('主诉：未记录', { exact: true })).toBeTruthy()
+    const sections = within(screen.getByRole('tablist', { name: '工作分区' }))
+    const recordTab = sections.getByRole('tab', { name: '病历记录' })
+    expect(recordTab.querySelector('svg')).toBeNull()
+    expect(recordTab.getAttribute('aria-selected')).toBe('true')
+    for (const name of ['诊断', '检验检查', '处方']) {
+      expect(sections.getByRole('tab', { name, hidden: true }).querySelector('svg')).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: '暂停整理' })).toBeTruthy()
     const consultationRegion = await openRoleConsultationWindow(user)
     expect(within(consultationRegion).getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     const composer = within(consultationRegion).getByRole('group', { name: '向患者提问' })
@@ -163,7 +175,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     await openRoleWorkspaceTab(user, '病历记录')
-    const record = await screen.findByRole('region', { name: '结构化病历' })
+    const record = await screen.findByRole('region', { name: '门诊病历' })
     expect(record).toBeTruthy()
     if (!hasTriage) {
       expect((within(record).getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('')
@@ -305,7 +317,6 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
             ...(failed && !recovered ? { replyAttempt: { doctorTurnId: doctorTurn.id, status: 'failed',
               startedAt: '2026-09-16T09:00:00.000Z', deadlineAt: '2026-09-16T09:00:30.000Z', errorCode: 'AI_AUTH_FAILED' } } : {}),
           },
-          consultationRecording: { hasSavedDraft: true, version: 1, status: 'idle', additions: [] },
           encounter: { id: 'encounter-direct', status: 'in-progress', versionId: '1' },
           patient,
           presentation: virtualPatientPresentation,
@@ -339,7 +350,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await openRoleConsultationWindow(user)
     await user.type(await screen.findByRole('textbox', { name: '向患者提问' }), question.text)
     await user.click(screen.getByRole('button', { name: '向患者提问' }))
-    expect(await screen.findByText('患者回答失败。重试将使用当前 ClinMesh 模型设置。')).toBeTruthy()
+    expect(await screen.findByText('患者暂未回复，请重试。')).toBeTruthy()
     expect(await screen.findByText(/模型认证或访问被拒绝/)).toBeTruthy()
     expect(screen.queryByText('private-provider-credential')).toBeNull()
     await user.click(await screen.findByRole('button', { name: '重试患者回答' }))
@@ -356,7 +367,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await screen.findAllByText('当前没有在诊病例')
     await userEvent.setup().click(await screen.findByRole('tab', { name: '待诊' }))
     expect(await screen.findAllByText('当前无待诊病例')).toBeTruthy()
-    expect(screen.getByText('已完成的交接会从当前队列移除。')).toBeTruthy()
+    expect(screen.queryByText('已完成的交接会从当前队列移除。')).toBeNull()
     expect(screen.queryByRole('tab', { name: /候选患者/ })).toBeNull()
     expect(document.body.textContent).not.toMatch(forbiddenChineseClinicalUiTerms)
   })
@@ -421,11 +432,12 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '检验检查')
-    await user.click(screen.getByRole('tab', { name: '放射检查 1' }))
-    expect(await within(screen.getByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 已开具` })).toBeTruthy()
+    await user.click(screen.getByRole('tab', { name: '放射检查' }))
+    expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
-    expect(await screen.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 已报告` })).toBeTruthy()
+    const imagingDetail = within(screen.getByRole('region', { name: '放射申请详情' }))
+    expect(await imagingDetail.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 待查看` })).toBeTruthy()
   }, 15_000)
 
   it('uses clinical operator language for the English doctor empty state', async () => {
@@ -440,7 +452,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await screen.findAllByText('No cases in care')
     await userEvent.setup().click(await screen.findByRole('tab', { name: 'Waiting' }))
     expect(await screen.findAllByText('No cases awaiting consultation')).toBeTruthy()
-    expect(screen.getByText('Completed handoffs leave the active queue.')).toBeTruthy()
+    expect(screen.queryByText('Completed handoffs leave the active queue.')).toBeNull()
     expect(screen.queryByRole('tab', { name: /Candidate patients/ })).toBeNull()
     expect(screen.getByRole('main').textContent).not.toMatch(forbiddenEnglishClinicalUiTerms)
   })
@@ -487,8 +499,57 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }
     let issued = false
     let releaseIssue: (() => void) | undefined
+    const initialGroup = createMockChangesetGroup({
+      groupKind: 'investigation-batch',
+      investigationKind: category,
+      payload: {
+        items: [category === 'imaging'
+          ? { rowId: 'img-late-1', serviceId: imagingService.id, indication: '咳嗽两周' }
+          : { rowId: 'path-late-1', serviceId: pathologyService.id, purpose: '外院手术切片复核', sourceProcedureReference: sourceProcedure.sourceReference }],
+      },
+    })
+    const changesets = createMockChangesetRouter({
+      patientIdBySubject: { [queueItem.caseId]: queueItem.patient.id },
+      initialBySubject: { 'case-late-investigation': [initialGroup] },
+      onSign: (input, selectedGroups, current) => {
+        expect(selectedGroups).toHaveLength(1)
+        expect(selectedGroups[0]?.groupKind).toBe('investigation-batch')
+        expect(selectedGroups[0]?.investigationKind).toBe(category)
+        return new Promise<Response>((resolve) => {
+          releaseIssue = () => {
+            issued = true
+            const remaining = current.groups.filter(g => !input.selectedGroupIds.includes(g.groupId))
+            const next = { ...current, rev: current.rev + 1, groups: remaining }
+            changesets.setChangeset(input.subjectId, next)
+            resolve(Response.json(commandResponse({
+              runId: 'run-late-1',
+              outcome: 'committed',
+              changeset: next,
+              groups: [{
+                groupId: initialGroup.groupId,
+                groupKind: 'investigation-batch',
+                investigationKind: category,
+                orderAction: null,
+                stepNo: 2,
+                status: 'committed',
+                executionBinding: 'internal-command',
+                catalogOperationId: `mock.${category}`,
+                commandOperation: `mock.${category}`,
+                executionIdempotencyKey: 'idem-late-1',
+                frozenPayloadSha256: 'a'.repeat(64),
+                receipt: { recordIds: [newRequest.id] },
+                error: null,
+              }],
+            })))
+          }
+        })
+      },
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(input), 'http://localhost').pathname
+      const url = new URL(String(input), 'http://localhost')
+      const path = url.pathname
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (path === '/api/auth/context') return Response.json(doctorSession)
       if (path.endsWith('/catalogs/clinical')) return Response.json({ laboratory: [], medications: [], prescriptionConclusionSupported: true })
       if (path.endsWith('/doctor/queue')) return Response.json({ items: [queueItem], ...pagination(1) })
@@ -498,12 +559,10 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         laboratoryRequests: { draftVersion: 0, reportingSupported: true, requests: [] },
         imagingRequests: {
           draftVersion: issued && category === 'imaging' ? 2 : 1,
-          ...(issued && category === 'imaging' ? {} : { draft: { indication: '咳嗽两周', service: imagingService } }),
           requests: category === 'imaging' ? [initialImagingRequest, ...(issued ? [newRequest] : [])] : [],
         },
         pathologyRequests: {
           draftVersion: issued && category === 'pathology' ? 2 : 1,
-          ...(issued && category === 'pathology' ? {} : { draft: { purpose: '外院手术切片复核', service: pathologyService, sourceProcedure } }),
           requests: category === 'pathology' ? [initialPathologyRequest, ...(issued ? [newRequest] : [])] : [],
         },
       })
@@ -511,22 +570,6 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
       if (path.endsWith('/imaging-services')) return Response.json({ items: [{ available: true, service: imagingService }] })
       if (path.endsWith('/pathology-services')) return Response.json({ items: [{ available: true, service: pathologyService, sourceProcedures: [sourceProcedure] }] })
       if (path.endsWith('/completion')) return Response.json(completionPreview(queueItem.encounterId))
-      if (path.endsWith(`/recommendations/${category}/actions/confirm`)) {
-        expect(init?.method).toBe('POST')
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { [`Encounter/${queueItem.encounterId}`]: '1' }, input: { expectedDraftVersion: 1, resolveExistingDraft: true, selections: [category === 'imaging'
-            ? { source: 'manual', kind: category, serviceId: imagingService.id, indication: '咳嗽两周',
-              reviewedService: { id: imagingService.id, version: 1, outpatientBilling: syntheticOutpatientPrice } }
-            : { source: 'manual', kind: category, serviceId: pathologyService.id, sourceProcedureReference: sourceProcedure.sourceReference, purpose: '外院手术切片复核',
-              reviewedService: { id: pathologyService.id, version: 1, outpatientBilling: syntheticOutpatientPrice } }] },
-        })
-        return new Promise<Response>(resolve => {
-          releaseIssue = () => {
-            issued = true
-            resolve(Response.json(commandResponse({ kind: category, draftVersion: 2, encounterVersion: '1', recordIds: [newRequest.id] })))
-          }
-        })
-      }
       throw new Error(`Unexpected request: ${path}`)
     }))
     const user = userEvent.setup()
@@ -536,11 +579,12 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const otherCategory = category === 'imaging' ? '病理会诊' : '放射检查'
     const otherField = category === 'imaging' ? '会诊目的' : '检查指征'
     await user.click(screen.getByRole('tab', { name: `${originalCategory} 1` }))
-    await user.click(screen.getByRole('button', { name: /^开具选中项目/ }))
+    await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     await waitFor(() => expect(releaseIssue).toBeDefined())
     expect(screen.queryByRole('dialog')).toBeNull()
-    await user.click(screen.getByRole('tab', { name: `${otherCategory} 0` }))
-    // 另一分类中尚未加入的表单不受原开立迟到结果影响。
+    await user.click(screen.getByRole('tab', { name: otherCategory }))
+    // 另一分类中尚未加入的表单不受原签批迟到结果影响。
     await user.click(screen.getByRole('button', { name: category === 'imaging'
       ? '添加病理会诊'
       : '添加放射检查' }))
@@ -550,20 +594,22 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.clear(input)
     await user.type(input, '另一分类尚未保存的申请信息')
     await act(async () => { releaseIssue?.() })
-    await waitFor(() => expect(screen.getAllByRole('tab', { hidden: true }).find(tab => tab.textContent?.startsWith(originalCategory))?.textContent).toMatch(/2$/))
-    // 迟到开具只刷新原分类，另一分类弹窗内未保存的输入保持不动。
+    await waitFor(() => expect(screen.getAllByRole('tab', { hidden: true }).find(tab => tab.textContent?.startsWith(originalCategory))?.textContent).toBe(originalCategory))
+    // 迟到签批只刷新原分类，另一分类弹窗内未保存的输入保持不动。
     expect((otherComposer.getByRole('textbox', { name: otherField }) as HTMLTextAreaElement).value).toBe('另一分类尚未保存的申请信息')
-    expect(screen.getByRole('tab', { name: `${otherCategory} 0`, hidden: true }).getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByRole('region', { name: category === 'imaging' ? '开具病理会诊' : '开具放射申请', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: otherCategory, hidden: true }).getAttribute('aria-selected')).toBe('true')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(await screen.findByRole('tab', { name: `${originalCategory} 2` }))
+    await user.click(await screen.findByRole('tab', { name: originalCategory }))
     const list = screen.getByRole('region', { name: '申请列表' })
     const serviceName = category === 'imaging' ? imagingService.name : pathologyService.name
-    const issuedStatus = category === 'imaging' ? '已开具' : '已开立'
-    const prepared = screen.getByRole('region', { name: category === 'imaging' ? '待开具放射检查' : '待开具病理会诊' })
-    expect(within(prepared).queryByRole('checkbox', { name: `选择${serviceName}` })).toBeNull()
-    expect(within(list).getByRole('button', { name: `${serviceName} ${issuedStatus}` }).getAttribute('aria-pressed')).toBe('true')
+    const issuedStatus = '待执行'
+    const prepared = screen.getByRole('region', { name: category === 'imaging' ? '待签批放射检查' : '待签批病理会诊' })
+    expect(within(prepared).queryByText(serviceName)).toBeNull()
+    const issuedButton = within(list).getByRole('button', { name: `${serviceName} ${issuedStatus}` })
+    expect(issuedButton).toBeTruthy()
+    await user.click(issuedButton)
+    expect(issuedButton.getAttribute('aria-pressed')).toBe('true')
     expect(within(list).getByRole('button', { name: `${serviceName} 已取消` }).getAttribute('aria-pressed')).toBe('false')
   })
 
@@ -605,10 +651,10 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
     await openRoleWorkspaceTab(user, '检验检查')
     const categories = screen.getByRole('tablist', { name: '检查分类' })
-    expect(within(categories).getByRole('tab', { name: '检验 0' }).getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByRole('tabpanel', { name: '检验 0' })).toBeTruthy()
+    expect(within(categories).getByRole('tab', { name: '检验' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('tabpanel', { name: '检验' })).toBeTruthy()
     // 弹窗合同：检验目录在「添加检验」弹窗内检索，页面主列不再常驻目录。
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    await user.click(await screen.findByRole('button', { name: '添加检验' }))
     const laboratoryComposer = within(await screen.findByRole('dialog'))
     expect(await laboratoryComposer.findByLabelText('搜索检验目录')).toBeTruthy()
     if (failFirstRead) {
@@ -625,21 +671,21 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.queryByText('尚未选择检验项目')).toBeNull()
     expect(screen.queryByRole('region', { name: '申请列表' })).toBeNull()
     expect(screen.queryByText(/暂无已开具申请/)).toBeNull()
-    await user.click(within(categories).getByRole('tab', { name: '放射检查 0' }))
+    await user.click(within(categories).getByRole('tab', { name: '放射检查' }))
     expect(screen.queryByRole('textbox', { name: '搜索检验目录' })).toBeNull()
     // 弹窗合同：放射目录在「添加放射检查」弹窗内检索。
     await user.click(screen.getByRole('button', { name: '添加放射检查' }))
     expect(await screen.findByLabelText('搜索放射目录')).toBeTruthy()
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(within(categories).getByRole('tab', { name: '病理会诊 0' }))
+    await user.click(within(categories).getByRole('tab', { name: '病理会诊' }))
     expect(screen.queryByRole('textbox', { name: '搜索放射目录' })).toBeNull()
     // 弹窗合同：病理目录在「添加病理会诊」弹窗内检索。
     await user.click(screen.getByRole('button', { name: '添加病理会诊' }))
     expect(await screen.findByLabelText('搜索病理目录')).toBeTruthy()
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(within(categories).getByRole('tab', { name: '检验 0' }))
+    await user.click(within(categories).getByRole('tab', { name: '检验' }))
     expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
   }, 15_000)
 
@@ -657,53 +703,82 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         }], ...pagination(1),
       }
 
-  it('saves the manual indication from a Reference-only laboratory directory instead of restoring the persisted indication', async () => {
-    stubRecordingWorkspace('pause')
+  it('saves the manual indication from a Reference-only laboratory directory into the single-track changeset', async () => {
+    stubDoctorDocumentWorkspace()
     const originalFetch = globalThis.fetch
     const service = { ...laboratoryTestCatalog.items[0]!, allowedIndicationCodes: ['fever', 'clinical-evaluation'] }
-    let indicationCode = 'fever'
-    let draftVersion = 1
-    const saves: unknown[] = []
+    const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-doc': 'patient-doc' },
+      initialBySubject: {
+        'case-doc': [
+          createMockChangesetGroup({
+            groupKind: 'investigation-batch',
+            investigationKind: 'laboratory',
+            payload: { items: [{ rowId: 'lab-cbc-1', catalogItemId: service.id, indicationCode: 'fever' }] },
+          }),
+        ],
+      },
+    })
+    const legacyDraftSaves: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(request), 'http://localhost').pathname
+      const url = new URL(String(request), 'http://localhost')
+      const path = url.pathname
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (path.endsWith('/reference-catalogs/laboratory')) return Response.json({ items: [service], ...pagination(1) })
-      if (path === '/api/his/v1/encounters/encounter-recording/laboratory-request/draft') {
-        const body = JSON.parse(String(init?.body))
-        expect(init?.method).toBe('PUT')
-        saves.push(body)
-        indicationCode = body.input.indicationCode
-        draftVersion += 1
-        return Response.json(commandResponse({ caseId: 'case-recording', draftVersion }))
+      if (path === '/api/his/v1/encounters/encounter-doc/laboratory-request/draft') {
+        legacyDraftSaves.push(JSON.parse(String(init?.body)))
+        return Response.json(commandResponse({ caseId: 'case-doc', draftVersion: 2 }))
       }
       const response = await originalFetch(request, init)
-      if (path !== '/api/his/v1/doctor/cases/case-recording') return response
-      return Response.json({ ...await response.json(), laboratoryRequests: { draftVersion, reportingSupported: true, requests: [],
-        draft: { catalogItemId: service.id, indicationCode, laboratoryService: service } } })
+      if (path !== '/api/his/v1/doctor/cases/case-doc') return response
+      return Response.json({ ...await response.json(), laboratoryRequests: { draftVersion: 1, reportingSupported: true, requests: [] } })
     }))
     const user = userEvent.setup()
     render(<QueryClientProvider client={createWebQueryClient()}><DoctorWorkspace locale="zh-CN" session={doctorSession} /></QueryClientProvider>)
     await openRoleWorkspaceTab(user, '检验检查')
-    const panel = screen.getByRole('region', { name: '待开具检验' })
-    expect(within(panel).getByText('发热')).toBeTruthy()
-    await user.click(within(panel).getByRole('button', { name: '调整' }))
-    const edit = screen.getByRole('dialog', { name: '调整项目' })
-    await user.click(within(edit).getByRole('combobox', { name: '检查目的' }))
+    const panel = await screen.findByRole('region', { name: '待签批检验项目' })
+    expect(within(panel).getByText(/发热/)).toBeTruthy()
+    await user.click(await within(panel).findByRole('button', { name: `移除 ${service.nameZh}` }))
+    await waitFor(() => expect(within(panel).queryByText(/发热/)).toBeNull())
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.click(await dialog.findByRole('button', { name: /^选择 血常规/ }))
+    await user.click(dialog.getByRole('combobox', { name: '检验适应证' }))
     await user.click(await screen.findByRole('option', { name: '临床评估' }))
-    await user.click(within(edit).getByRole('button', { name: '保留本次调整' }))
-    expect(saves).toEqual([])
-    expect(within(panel).getByText('临床评估')).toBeTruthy()
-    // 弹窗合同：适应证展示在草稿卡片上，页面不再提供适应证下拉。
-    expect(within(panel).getByText('临床评估')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(legacyDraftSaves).toEqual([])
+    expect(within(panel).getByText(/临床评估/)).toBeTruthy()
+    const labGroup = changesets.getChangeset('case-doc')?.groups.find(g => g.groupKind === 'investigation-batch')
+    expect(labGroup?.payload.items).toEqual([
+      expect.objectContaining({ catalogItemId: service.id, indicationCode: 'clinical-evaluation' }),
+    ])
   })
 
   async function renderLaboratoryRequestCorrections() {
     window.history.replaceState(null, '', '/consultation')
     const effects = { cancellations: 0, draftDeletions: 0 }
-    let draft: { catalogItemId: string; indicationCode: string } | undefined = {
-      catalogItemId: 'lab-cbc',
-      indicationCode: 'fever',
-    }
-    let draftVersion = 1
+    const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-virtual-1': 'patient-virtual-1', 'case-virtual-2': 'patient-virtual-2' },
+      initialBySubject: {
+        'case-virtual-1': [
+          createMockChangesetGroup({
+            groupKind: 'investigation-batch',
+            investigationKind: 'laboratory',
+            payload: { items: [{ rowId: 'lab-draft-1', catalogItemId: 'lab-cbc', indicationCode: 'fever' }] },
+          }),
+        ],
+      },
+      onEdit: (input) => {
+        if (input.edits.some(edit => edit.groupKind === 'investigation-batch' && edit.action === 'discard-group')) {
+          effects.draftDeletions += 1
+        }
+        return undefined
+      },
+    })
+    const draftVersion = 1
     const request = (
       status: 'accepted' | 'acknowledged' | 'cancelled' | 'generation-failed' | 'in-progress' | 'issued' | 'reported',
       index: number,
@@ -824,6 +899,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         message: 'The requested investigation cannot be generated by the structured Investigation Agent',
       },
     }
+    const views: { reportId: string; version: string }[] = []
     let requests: LaboratoryRequest[] = [
       request('issued', 1),
       request('accepted', 2),
@@ -854,6 +930,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -912,8 +990,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
           caseId: 'case-virtual-1',
           consultation: { turns: [], version: 1 },
           encounter: { id: 'encounter-virtual-1', status: 'in-progress', versionId: '1' },
+          sameVisitReportViews: views,
           laboratoryRequests: {
-            ...(draft === undefined ? {} : { draft }),
             draftVersion,
             reportingSupported: true,
             requests,
@@ -985,36 +1063,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
           { kind: 'updated', reference: 'ServiceRequest/service-request-1', versionId: '2' },
         ] })
       }
-      if (url.pathname === '/api/his/v1/laboratory-requests/laboratory-request-4/reports/diagnostic-report-cbc-1/actions/acknowledge') {
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'DiagnosticReport/diagnostic-report-cbc-1': '1' },
-          input: { expectedRequestVersion: 2 },
-        })
-        const current = requests.find(request => request.id === 'laboratory-request-4')
-        if (current?.report === undefined) throw new Error('Reported laboratory request was not found')
-        const acknowledged = {
-          ...current,
-          report: {
-            ...current.report,
-            acknowledgement: {
-              acknowledgedAt: '2026-08-24T09:06:00+08:00',
-              acknowledgedBy: 'practitioner-outpatient-doctor',
-              id: 'acknowledgement-cbc-1',
-            },
-          },
-          status: 'acknowledged' as const,
-          version: 3,
-        }
-        requests = requests.map(request => request.id === acknowledged.id ? acknowledged : request)
-        return Response.json(commandResponse({
-          acknowledgementId: acknowledged.report.acknowledgement.id,
-          acknowledgedAt: acknowledged.report.acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledged.report.acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledged.report.diagnosticReportId,
-          requestId: acknowledged.id,
-          requestVersion: acknowledged.version,
-          status: acknowledged.status,
-        }))
+      if (url.pathname === '/api/his/v1/encounters/encounter-virtual-1/reports/actions/view') {
+        const view = { reportId: 'diagnostic-report-cbc-1', version: '1' }
+        expect(JSON.parse(String(init?.body))).toEqual({ input: view })
+        views.push(view)
+        return Response.json(commandResponse(view))
       }
       if (url.pathname === '/api/his/v1/laboratory-requests/laboratory-request-7/actions/retry-generation') {
         expect(JSON.parse(String(init?.body))).toEqual({
@@ -1035,18 +1088,6 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         ] })
       }
       if (url.pathname.endsWith('/reference-catalogs/laboratory')) return Response.json(laboratoryTestCatalog)
-      if (url.pathname === '/api/his/v1/encounters/encounter-virtual-2/laboratory-request/draft') return Response.json(commandResponse({ caseId: 'case-virtual-2', draftVersion: 3 }))
-      if (url.pathname === '/api/his/v1/encounters/encounter-virtual-1/laboratory-request/draft') {
-        effects.draftDeletions += 1
-        expect(init?.method).toBe('DELETE')
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'Encounter/encounter-virtual-1': '1' },
-          input: { expectedDraftVersion: 1 },
-        })
-        draft = undefined
-        draftVersion = 2
-        return Response.json(commandResponse({ caseId: 'case-virtual-1', draftVersion }))
-      }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
     const user = userEvent.setup()
@@ -1064,12 +1105,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
   it('shows laboratory request statuses and retries only supported result generation', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
     const list = screen.getByRole('region', { name: '申请列表' })
-    for (const label of ['已开具', '已受理', '执行中', '已报告', '已取消']) {
-      expect(within(list).getByRole('button', { name: new RegExp(` ${label}$`) })).toBeTruthy()
+    for (const [label, count] of [['待执行', 2], ['检查中', 1], ['待查看', 1], ['已复核', 1], ['已取消', 1], ['未出结果', 2]] as const) {
+      expect(within(list).getAllByRole('button', { name: new RegExp(` ${label}$`) })).toHaveLength(count)
     }
-    expect(within(list).getByText('医生已阅')).toBeTruthy()
-    expect(within(list).getAllByText('结果生成失败')).toHaveLength(2)
-    await select(/C 反应蛋白 结果生成失败/)
+    expect(within(list).queryAllByRole('checkbox')).toHaveLength(0)
+    await select(/C 反应蛋白 未出结果/)
     const pending = screen.getByRole('region', { name: /^未完成 / })
     expect(within(pending).getByText('该病例缺少此检验的合成结果底账，无法生成结果。')).toBeTruthy()
     // 页面行与阅读窗口一致，按申请的检验服务快照命名；本夹具没有快照，显示目录项标识。
@@ -1083,33 +1123,34 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('等待检验结果')).toBeTruthy()
   })
 
-  it('acknowledges a laboratory report and preserves superseded report history', async () => {
+  it('打开检验报告后仅记查看，保留历史版本', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
-    await select(/血常规 已报告/)
-    expect(screen.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
+    await select(/血常规 待查看/)
+    const bloodCount = within(screen.getByRole('region', { name: '血常规' }))
+    expect(bloodCount.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
     const wbcRow = screen.getByRole('row', { name: /白细胞计数/ })
     expect(within(wbcRow).getByRole('cell', { name: '11.2' })).toBeTruthy()
     expect(within(wbcRow).getByRole('cell', { name: '10^9/L' })).toBeTruthy()
     expect(screen.getByRole('cell', { name: '3.5-9.5 x10^9/L' })).toBeTruthy()
     expect(screen.getByText('偏高')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
-    expect(screen.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /^连续阅读报告/ }))
-    const reader = screen.getByRole('dialog', { name: '报告阅读与已阅确认' })
-    await user.click(within(reader).getByRole('button', { name: /^待阅$/ }))
-    await user.click(within(reader).getByRole('button', { name: '打开报告：lab-cbc' }))
-    await user.click(within(reader).getByRole('checkbox', { name: '选择已阅：lab-cbc' }))
-    await user.click(within(reader).getByRole('button', { name: '核对选中报告' }))
-    await user.click(screen.getByRole('button', { name: '确认选中报告已阅' }))
-    await waitFor(() => expect(within(reader).getByRole('region', { name: '报告已阅逐项结果' }).textContent).toContain('成功 1/1'))
+    expect(bloodCount.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
+    expect(screen.getByText('复核后 C 反应蛋白正常。').closest('section')).toBe(
+      screen.getByRole('heading', { name: '本院报告' }).closest('section'),
+    )
+    await user.click(screen.getByRole('button', { name: '阅读：lab-cbc' }))
+    const reader = await screen.findByRole('dialog', { name: /本次报告/ })
+    expect(within(reader).queryByRole('checkbox')).toBeNull()
+    await waitFor(() => expect(within(reader).getByRole('button', { name: '打开报告：lab-cbc' }).textContent).toContain('已查看待复核'))
     await user.keyboard('{Escape}')
-    await select(/C 反应蛋白 医生已阅/)
+    await select(/C 反应蛋白 已复核/)
     expect(screen.getByText('第 2 版（当前）')).toBeTruthy()
-    expect(screen.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
+    const crp = within(screen.getByRole('region', { name: 'C 反应蛋白' }))
+    expect(crp.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
     expect(screen.queryByRole('cell', { name: /12 mg\/L/ })).toBeNull()
     await user.click(screen.getByText('历史版本'))
     expect(screen.getByText('第 1 版（已替代）')).toBeTruthy()
-    expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+    expect(crp.getByText('C 反应蛋白升高。')).toBeTruthy()
   })
 
   it('recovers a laboratory cancellation conflict after switching patients', async () => {
@@ -1127,7 +1168,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(effects.cancellations).toBe(1)
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
     await openRoleWorkspaceTab(user, '检验检查')
-    expect(await screen.findByRole('tab', { name: '检验 0' })).toBeTruthy()
+    expect(await screen.findByRole('tab', { name: '检验' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: '取消申请结果' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^取消申请：/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者林晓' }))
@@ -1138,17 +1179,17 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.click(within(retryCancelDialog).getByRole('button', { name: '确认取消申请' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '取消申请结果' }).textContent).toContain('lab-crp：办理成功'))
     expect(effects.cancellations).toBe(2)
-    expect(within(screen.getByRole('region', { name: '申请列表' })).queryByRole('button', { name: / 已开具$/ })).toBeNull()
+    const list = screen.getByRole('region', { name: '申请列表' })
+    expect(within(list).queryByRole('button', { name: /C 反应蛋白 待执行$/ })).toBeNull()
+    expect(within(list).getByRole('button', { name: 'C 反应蛋白 已取消' })).toBeTruthy()
+    expect(within(list).getAllByRole('button', { name: / 待执行$/ }).map(button => button.textContent)).toEqual(['血常规待执行'])
   }, 15_000)
-  it('deletes a laboratory draft after confirmation and clears its notice for another patient', async () => {
+  it('discards a pending laboratory changeset group and keeps another patient state clean', async () => {
     const { effects, user } = await renderLaboratoryRequestCorrections()
-    await user.click(await screen.findByRole('button', { name: '清空待开清单' }))
-    const deleteDialog = await screen.findByRole('alertdialog', { name: '丢弃全部手动待开检验？' })
-    expect(effects.draftDeletions).toBe(0)
-    await user.click(within(deleteDialog).getByRole('button', { name: '确认清空' }))
+    const pending = await screen.findByRole('region', { name: '待签批检验项目' })
+    await user.click(within(pending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(effects.draftDeletions).toBe(1))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    await waitFor(() => expect(screen.queryByText('草稿已自动保存')).toBeNull())
+    expect(await screen.findByText('暂无待签批检验项目')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
     await openRoleWorkspaceTab(user, '检验检查')
     expect(await screen.findByRole('button', { name: '添加检验' })).toBeTruthy()
@@ -1164,7 +1205,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await screen.findByText('等待检验结果')).toBeTruthy()
     polling.makeReportReady()
     await waitFor(() => {
-      expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: 'C 反应蛋白' })).getByText('C 反应蛋白升高。')).toBeTruthy()
     }, { timeout: 3_000 })
     const referenceRangeCell = screen.getByRole('cell', { name: '0-8 mg/L' })
     expect(referenceRangeCell.textContent).toBe('0-8 mg/L')
@@ -1342,7 +1383,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(draftSaves).toBe(1)
 
     await openRoleWorkspaceTab(user, '检验检查')
-    await user.click(screen.getByRole('button', { name: '签发检验申请' }))
+    await user.click(await screen.findByRole('button', { name: '签发检验申请' }))
     expect(await screen.findByText('检验申请已签发')).toBeTruthy()
     expect(screen.getByText(/¥68\.00/)).toBeTruthy()
   })
@@ -1451,6 +1492,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     await user.click(await screen.findByRole('tab', { name: '待缴' }))
     await user.click(screen.getByRole('combobox', { name: '费用类别' }))
@@ -1557,6 +1599,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     await waitFor(() => expect(window.location.pathname).toBe('/billing'))
     await user.click(await screen.findByRole('combobox', { name: '费用类别' }))

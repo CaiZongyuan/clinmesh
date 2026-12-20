@@ -6,6 +6,7 @@ import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 type Props = { admissionId: string; session: SessionContext; open: boolean; locale: WorkspaceLocale; value: string;
@@ -21,7 +22,7 @@ export function SurgeryRequestReason({ admissionId, session, open, locale, value
   const [assistant, setAssistant] = useState(false)
   const state = useQuery({ queryKey: key, enabled: open && session.actor.roleCode === 'inpatient-doctor' && !disabled, retry: false,
     queryFn: ({ signal }) => apiGet(path, inpatientSurgeryRequestReasonSchema, signal),
-    refetchInterval: query => open && ['queued', 'running'].includes(query.state.data?.status ?? '') ? 1_000 : false,
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && open && ['queued', 'running'].includes(query.state.data?.status ?? '') ? 1_000 : false,
     refetchIntervalInBackground: false })
   const request = useMutation({ mutationFn: () => apiMutation(path, inpatientSurgeryRequestReasonResponseSchema, { input: {} }, { idempotencyKey: crypto.randomUUID() }),
     retry: false, onSuccess: response => { client.setQueryData(key, response.data) } })

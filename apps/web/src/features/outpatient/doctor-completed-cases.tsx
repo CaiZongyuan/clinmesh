@@ -1,3 +1,6 @@
+import { clinicalConclusion } from './report-conclusion.ts'
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
+import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import {
   type ClinicalCatalog,
@@ -26,7 +29,9 @@ import {
   RotateCcwIcon,
   SearchIcon,
 } from 'lucide-react'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { DownstreamReturnPanel, readClinicalChangeset } from '../clinical-proposal/index.ts'
+import { useModuleEnabled } from '../../shell/module-availability.ts'
 import { DiseasePackPopover } from '../cds/index.ts'
 import {
   getClinicalCatalog,
@@ -34,8 +39,8 @@ import {
   getDoctorCompletedCases,
   type DoctorCompletedCaseFilters,
 } from '../../shell/api-client.ts'
-import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
-import { ExaminationReportText } from '../diagnostics/index.ts'
+import { resolveMedicationDisplayMeta } from './medication-display.ts'
+import { ExaminationReportText, investigationStatusLabels } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
 import { PathologyRequestList } from './pathology-page.tsx'
 import { DoctorWorkspaceLayout } from './responsive-layout.tsx'
@@ -48,8 +53,11 @@ import {
 } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
+import { completedDownstreamKey } from './workspace-events.ts'
+import { ClosureActions } from './closure-actions.tsx'
 
 interface DoctorCompletedCaseLibraryProps {
+  onActiveCaseChange?: (caseId: string | undefined) => void
   navigation: ReactNode
   locale: WorkspaceLocale
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
@@ -71,7 +79,6 @@ interface FilterFormState {
 type CompletedPrescription = NonNullable<
   NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
 >
-type LaboratoryRequestStatus = DoctorCompletedCaseDetail['laboratoryRequests'][number]['status']
 type CompletedLaboratoryReport = NonNullable<
   DoctorCompletedCaseDetail['laboratoryRequests'][number]['report']
 >
@@ -92,6 +99,7 @@ const timelineMessageKeys = {
   'encounter-completed': 'timeline_encounterCompleted',
   'examination-report-acknowledged': 'timeline_examinationReportAcknowledged',
   'examination-report-issued': 'timeline_examinationReportIssued',
+  'examination-report-revised': 'timeline_examinationReportRevised',
   'examination-request-cancelled': 'timeline_examinationRequestCancelled',
   'examination-request-draft-deleted': 'timeline_examinationRequestDraftDeleted',
   'examination-request-issued': 'timeline_examinationRequestIssued',
@@ -114,24 +122,16 @@ const timelineMessageKeys = {
   'laboratory-request-cancelled': 'timeline_laboratoryRequestCancelled',
   'laboratory-request-issued': 'timeline_laboratoryRequestIssued',
   'no-medication-confirmed': 'timeline_noMedicationConfirmed',
+  'no-medication-withdrawn': 'timeline_noMedicationWithdrawn',
   'prescription-draft-deleted': 'timeline_prescriptionDraftDeleted',
   'prescription-issued': 'timeline_prescriptionIssued',
   'prescription-withdrawn': 'timeline_prescriptionWithdrawn',
 } satisfies Record<DoctorCompletedCaseTimelineEvent['kind'], WorkspaceMessageKey>
 
-const laboratoryStatusMessageKeys = {
-  accepted: 'laboratoryRequestStatus_accepted',
-  acknowledged: 'laboratoryRequestStatus_acknowledged',
-  cancelled: 'laboratoryRequestStatus_cancelled',
-  'generation-failed': 'laboratoryRequestStatus_generationFailed',
-  'in-progress': 'laboratoryRequestStatus_inProgress',
-  issued: 'laboratoryRequestStatus_issued',
-  reported: 'laboratoryRequestStatus_reported',
-} satisfies Record<LaboratoryRequestStatus, WorkspaceMessageKey>
-
 const prescriptionStatusMessageKeys = {
   dispensed: 'prescriptionStatus_dispensed',
   paid: 'prescriptionStatus_paid',
+  returned: 'prescriptionStatus_returned',
   signed: 'prescriptionStatus_signed',
   withdrawn: 'prescriptionStatus_withdrawn',
 } satisfies Record<CompletedPrescription['status'], WorkspaceMessageKey>
@@ -165,6 +165,7 @@ function formatDateTime(value: string, locale: WorkspaceLocale): string {
 }
 
 export function DoctorCompletedCaseLibrary({
+  onActiveCaseChange,
   navigation,
   locale,
   onOpenCorrection,
@@ -176,6 +177,7 @@ export function DoctorCompletedCaseLibrary({
   const [filters, setFilters] = useState<DoctorCompletedCaseFilters>({})
   const [page, setPage] = useState(1)
   const [selectedCaseId, setSelectedCaseId] = useState<string>()
+  useEffect(() => onActiveCaseChange?.(selectedCaseId), [onActiveCaseChange, selectedCaseId])
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
     queryKey: ['clinical-catalog', ...scope],
@@ -268,8 +270,7 @@ export function DoctorCompletedCaseLibrary({
                       </span>
                       <span className="truncate text-xs text-muted-foreground">{item.primaryDiagnosis?.display ?? '-'}</span>
                       <span className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{item.patient.identifier}</span>
-                        <span>{formatDateTime(item.completedAt, locale)}</span>
+                        <span>{messages.completedAt} {formatDateTime(item.completedAt, locale)}</span>
                       </span>
                     </Button>
                   </li>
@@ -393,6 +394,7 @@ export function DoctorCompletedCaseLibrary({
             onImagingChanged={() => detail.refetch()}
             onOpenCorrection={onOpenCorrection}
             scope={scope}
+            session={session}
           />
         )}
       </section>
@@ -414,7 +416,7 @@ function CompletedCaseError({ error, fallbackTitle, messages }: {
   )
 }
 
-function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection, scope }: {
+function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, onImagingChanged, onOpenCorrection, scope, session }: {
   canCorrectReports: boolean
   catalog?: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
@@ -422,9 +424,23 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   onImagingChanged: () => Promise<unknown>
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
   scope: unknown
+  session: SessionContext
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
+  const proposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const downstream = useQuery({ queryKey: completedDownstreamKey(session.user.id, session.actor, detail.caseId), enabled: proposalEnabled,
+    queryFn: ({ signal }) => readClinicalChangeset('outpatient', detail.caseId, signal), retry: false })
   const imagingView = useImagingViewState(detail.caseId)
+  const root = useRef<HTMLDivElement>(null)
+  const zh = locale === 'zh-CN'
+  const sections = [
+    ['diagnosis', messages.diagnosis], ['medication', messages.medicationConclusion],
+    ['record', zh ? '病历' : 'Record'], ['reports', messages.laboratoryAndExamination],
+    ['consultation', zh ? '问诊' : 'Consultation'], ['timeline', zh ? '时间线' : 'Timeline'],
+  ] as const
+  const [selectedVersion, setSelectedVersion] = useState<string>()
+  const versions = detail.clinicalDocuments.toSorted((a, b) => b.revisionNumber - a.revisionNumber)
+  const printVersion = versions.find(doc => doc.compositionId === selectedVersion) ?? versions[0]
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(
     document => document.correctionSupported,
   )
@@ -435,21 +451,32 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   const hasWithdrawablePrescription = detail.medicationConclusion?.prescription
     ?.withdrawalSupported === true
   return (
-    <div className="flex min-w-0 flex-col gap-5">
-      <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+    <div ref={root} className="@container flex min-w-0 flex-col gap-5">
+      <nav aria-label={zh ? '病例目录' : 'Case sections'} className="sticky top-0 z-10 flex flex-wrap gap-1 border-b bg-card py-1 shadow-xs">
+        {sections.map(([anchor, label]) => <Button key={anchor} size="xs" variant="ghost" type="button" onClick={() => {
+          root.current?.querySelector(`[data-case-anchor="${anchor}"]`)?.scrollIntoView({ block: 'start' })
+        }}>{label}</Button>)}
+      </nav>
+      <DownstreamReturnPanel groups={downstream.data?.changeset?.groups ?? []} locale={locale} readOnly />
+      <dl className="grid gap-x-6 gap-y-3 text-sm @sm:grid-cols-2 @2xl:grid-cols-3">
         <Fact label={messages.patient} value={detail.patient.name} />
-        <Fact label={messages.syntheticIdentifier} value={detail.patient.identifier} />
         <Fact label={messages.birthDate} value={detail.patient.birthDate ?? '—'} />
         <Fact label={messages.completedAt} value={formatDateTime(detail.completedAt, locale)} />
         <Fact label={messages.status} value={messages.encounterCompleted} />
       </dl>
 
-      <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
+        <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
+        <ClosureActions completedCaseId={detail.caseId} session={session} locale={locale} patientId={detail.patient.id} encounterId={detail.encounter.id}
+          requests={[...detail.laboratoryRequests, ...detail.examinationRequests, ...detail.imagingRequests, ...detail.pathologyRequests]} />
         <DiseasePackPopover asOf={detail.completedAt} canWrite={false} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal"
           locale={locale} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
       </div>
 
-      <div className="flex flex-wrap justify-end gap-2">
+      {(hasCorrectableClinicalDocument || (hasCorrectableLaboratoryReport && canCorrectReports) || hasWithdrawablePrescription) &&
+        <details className="ml-auto" key={detail.caseId}>
+          <summary className="cursor-pointer text-sm text-muted-foreground">{zh ? '后续操作' : 'Follow-up actions'}</summary>
+          <div className="mt-2 flex flex-wrap justify-end gap-2">
         {hasCorrectableClinicalDocument ? (
           <Button
             onClick={() => onOpenCorrection(detail.caseId, 'clinical-document')}
@@ -483,36 +510,53 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
             {messages.withdrawPrescription}
           </Button>
         ) : null}
-      </div>
+          </div>
+        </details>}
 
       <Separator />
 
-      <CompletedCaseSection heading={messages.consultationRecord}>
-        {detail.consultation === undefined || detail.consultation.turns.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{messages.noConsultationHistory}</p>
+      <CompletedCaseSection anchor="diagnosis" heading={messages.diagnosisRecord}>
+        {detail.diagnosis === undefined ? (
+          <p className="text-sm text-muted-foreground">{messages.noDiagnosisConfirmation}</p>
         ) : (
-          <ol className="flex flex-col gap-4">
-            {detail.consultation.turns.map(record => (
-              <li className="min-w-0 border-l-2 border-primary/30 pl-4" key={record.id}>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-sm font-medium">{record.speaker === 'doctor' ? messages.doctorQuestion : detail.patient.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {formatDateTime(record.recordedAt, locale)}
-                  </span>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap break-words text-sm">{record.messageText}</p>
-              </li>
-            ))}
-          </ol>
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="min-w-0 overflow-x-auto">
+              <Table className="min-w-[36rem]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{messages.diagnosisRole}</TableHead>
+                    <TableHead>{messages.diagnosisDisplay}</TableHead>
+                    <TableHead>{messages.diagnosisNote}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {detail.diagnosis.entries.map(entry => (
+                    <TableRow key={entry.conditionId}>
+                      <TableCell>{entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</TableCell>
+                      <TableCell className="whitespace-normal break-words">{entry.display}</TableCell>
+                      <TableCell className="whitespace-normal break-words">{entry.note ?? '—'}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {messages.diagnosisConfirmedAt} {formatDateTime(detail.diagnosis.confirmedAt, locale)}
+            </span>
+          </div>
         )}
       </CompletedCaseSection>
 
-      <CompletedCaseSection heading={messages.structuredClinicalDocument}>
+      <CompletedCaseSection anchor="medication" heading={messages.medicationConclusion}>
+        <MedicationConclusion catalog={catalog} detail={detail} locale={locale} />
+      </CompletedCaseSection>
+
+      <CompletedCaseSection anchor="record" heading={messages.structuredClinicalDocument}>
         {detail.clinicalDocuments.length === 0 ? (
           <p className="text-sm text-muted-foreground">{messages.noSignedClinicalDocuments}</p>
         ) : (
           <ol className="flex flex-col gap-5">
-            {detail.clinicalDocuments.map(document => (
+            {versions.map(document => (
               <li className="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-b-0 last:pb-0" data-composition-id={document.compositionId} key={document.compositionId}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="secondary">
@@ -528,128 +572,130 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                     {document.revisionReason}
                   </p>
                 )}
-                <ClinicalDocumentFacts content={document.content} messages={messages} />
+                {versions.length > 1 && <div className="flex justify-end">
+                  <Button type="button" size="xs" variant="ghost" aria-pressed={printVersion === document}
+                    onClick={() => setSelectedVersion(document.compositionId)}>
+                    {printVersion === document ? (zh ? '已选打印版次' : 'Selected version') : (zh ? '选择此版' : 'Select version')}
+                  </Button>
+                </div>}
+                <ClinicalDocumentPaper locale={locale} printable={printVersion === document}>
+                  <div className="mb-3 hidden flex-wrap justify-between gap-2 border-b pb-2 font-medium print:flex">
+                    <span>{detail.patient.name} · {messages.structuredClinicalDocument}</span>
+                    <span>{zh ? `第 ${document.revisionNumber} 版` : `v${document.revisionNumber}`} · {formatDateTime(document.signedAt, locale)}</span>
+                  </div>
+                  <ClinicalDocumentFacts content={document.content} messages={messages} />
+                </ClinicalDocumentPaper>
               </li>
             ))}
           </ol>
         )}
       </CompletedCaseSection>
 
-      {detail.imagingRequests.length === 0 ? null : (
-        <CompletedCaseSection heading={locale === 'zh-CN' ? '放射检查' : 'Imaging'}>
-          <ImagingRequestList
-            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, view: imagingView }}
-            locale={locale}
-            readOnly
-            requests={detail.imagingRequests}
-          />
-        </CompletedCaseSection>
-      )}
-
-      {detail.examinationRequests.length === 0 ? null : (
-        <CompletedCaseSection heading={locale === 'zh-CN' ? '功能检查' : 'Functional examination'}>
-          <ol className="flex flex-col gap-4">
-            {detail.examinationRequests.map(request => (
-              <li className="flex min-w-0 flex-col gap-2 rounded-lg border p-3" key={request.id}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium">{request.service.name}</span>
-                  <Badge variant="outline">
-                    {({
-                      issued: locale === 'zh-CN' ? '待收费/执行' : 'Issued',
-                      accepted: locale === 'zh-CN' ? '已受理' : 'Accepted',
-                      'in-progress': locale === 'zh-CN' ? '检查中' : 'In progress',
-                      reported: locale === 'zh-CN' ? '待阅' : 'Unread',
-                      acknowledged: locale === 'zh-CN' ? '已阅' : 'Acknowledged',
-                      cancelled: locale === 'zh-CN' ? '已取消' : 'Cancelled',
-                      'generation-failed': locale === 'zh-CN' ? '未取得结果' : 'No result',
-                    })[request.status]}
-                  </Badge>
-                </div>
-                <p className="text-xs text-muted-foreground">{request.indication}</p>
-                {request.report === undefined ? null : <ExaminationReportText locale={locale} report={request.report} />}
-              </li>
-            ))}
-          </ol>
-        </CompletedCaseSection>
-      )}
-
-      {detail.pathologyRequests.length === 0 ? null : (
-        <CompletedCaseSection heading={locale === 'zh-CN' ? '病理会诊' : 'Pathology consultation'}>
-          <PathologyRequestList
-            actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, view: imagingView }}
-            locale={locale}
-            readOnly
-            requests={detail.pathologyRequests}
-          />
-        </CompletedCaseSection>
-      )}
-
-      <CompletedCaseSection heading={messages.laboratoryOrder}>
-        {detail.laboratoryRequests.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{messages.noLaboratoryRequests}</p>
-        ) : (
-          <ol className="flex flex-col gap-5">
-            {detail.laboratoryRequests.map(request => (
-              <li className="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-b-0 last:pb-0" key={request.id}>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium">
-                    {catalog?.laboratory.find(item => item.id === request.catalogItemId)?.[
-                      locale === 'zh-CN' ? 'nameZh' : 'nameEn'
-                    ] ?? request.catalogDisplay ?? request.catalogItemId ?? '—'}
-                  </span>
-                  <Badge variant="outline">{messages[laboratoryStatusMessageKeys[request.status]]}</Badge>
-                </div>
-                {request.previousReports.map(report => (
-                  <LaboratoryReportView current={false} key={report.diagnosticReportId} locale={locale} report={report} />
-                ))}
-                {request.report === undefined ? null : (
-                  <LaboratoryReportView current locale={locale} report={request.report} />
-                )}
-              </li>
-            ))}
-          </ol>
+      <div data-case-anchor="reports" className="flex min-w-0 scroll-mt-24 flex-col gap-5">
+        {detail.imagingRequests.length === 0 ? null : (
+          <CompletedCaseSection heading={locale === 'zh-CN' ? '放射检查' : 'Imaging'}>
+            <ImagingRequestList
+              actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, session, view: imagingView }}
+              locale={locale}
+              readOnly
+              requests={detail.imagingRequests}
+            />
+          </CompletedCaseSection>
         )}
-      </CompletedCaseSection>
 
-      <CompletedCaseSection heading={messages.diagnosisRecord}>
-        {detail.diagnosis === undefined ? (
-          <p className="text-sm text-muted-foreground">{messages.noDiagnosisConfirmation}</p>
-        ) : (
-          <div className="flex min-w-0 flex-col gap-3">
-            <div className="min-w-0 overflow-x-auto">
-              <Table className="min-w-[36rem]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{messages.diagnosisRole}</TableHead>
-                    <TableHead>{messages.diagnosisCode}</TableHead>
-                    <TableHead>{messages.diagnosisDisplay}</TableHead>
-                    <TableHead>{messages.diagnosisNote}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {detail.diagnosis.entries.map(entry => (
-                    <TableRow key={entry.conditionId}>
-                      <TableCell>{entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</TableCell>
-                      <TableCell className="font-mono text-xs">{entry.code}</TableCell>
-                      <TableCell className="whitespace-normal break-words">{entry.display}</TableCell>
-                      <TableCell className="whitespace-normal break-words">{entry.note ?? '—'}</TableCell>
-                    </TableRow>
+        {detail.examinationRequests.length === 0 ? null : (
+          <CompletedCaseSection heading={locale === 'zh-CN' ? '功能检查' : 'Functional examination'}>
+            <ol className="flex flex-col gap-4">
+              {detail.examinationRequests.map(request => (
+                <li className="flex min-w-0 flex-col gap-2 rounded-lg border p-3" key={request.id}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">{request.service.name}</span>
+                    <Badge variant="outline">
+                      {investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{request.indication}</p>
+                  {request.report === undefined ? null : <ExaminationReportText outpatient locale={locale} report={request.report} />}
+                  {request.previousReports.length === 0 ? null : (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-xs text-muted-foreground">
+                        {locale === 'zh-CN'
+                          ? `历史报告 · ${request.previousReports.length}`
+                          : `Earlier reports · ${request.previousReports.length}`}
+                      </summary>
+                      <div className="mt-2 flex flex-col gap-3 border-t pt-2">
+                        {request.previousReports.map(previous => (
+                          <ExaminationReportText outpatient key={previous.diagnosticReportId} locale={locale} report={previous} />
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </CompletedCaseSection>
+        )}
+
+        {detail.pathologyRequests.length === 0 ? null : (
+          <CompletedCaseSection heading={locale === 'zh-CN' ? '病理会诊' : 'Pathology consultation'}>
+            <PathologyRequestList
+              actions={{ canCorrect: canCorrectReports, onChanged: onImagingChanged, session, view: imagingView }}
+              locale={locale}
+              readOnly
+              requests={detail.pathologyRequests}
+            />
+          </CompletedCaseSection>
+        )}
+
+        <CompletedCaseSection heading={messages.laboratoryOrder}>
+          {detail.laboratoryRequests.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{messages.noLaboratoryRequests}</p>
+          ) : (
+            <ol className="flex flex-col gap-5">
+              {detail.laboratoryRequests.map(request => (
+                <li className="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-b-0 last:pb-0" key={request.id}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">
+                      {catalog?.laboratory.find(item => item.id === request.catalogItemId)?.[
+                        locale === 'zh-CN' ? 'nameZh' : 'nameEn'
+                      ] ?? request.catalogDisplay ?? request.catalogItemId ?? '—'}
+                    </span>
+                    <Badge variant="outline">{investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]}</Badge>
+                  </div>
+                  {request.previousReports.map(report => (
+                    <LaboratoryReportView current={false} key={report.diagnosticReportId} locale={locale} report={report} />
                   ))}
-                </TableBody>
-              </Table>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              {messages.diagnosisConfirmedAt} {formatDateTime(detail.diagnosis.confirmedAt, locale)}
-            </span>
-          </div>
+                  {request.report === undefined ? null : (
+                    <LaboratoryReportView current locale={locale} report={request.report} />
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </CompletedCaseSection>
+      </div>
+
+      <CompletedCaseSection anchor="consultation" heading={messages.consultationRecord}>
+        {detail.consultation === undefined || detail.consultation.turns.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{messages.noConsultationHistory}</p>
+        ) : (
+          <ol className="flex flex-col gap-4">
+            {detail.consultation.turns.map(record => (
+              <li className="min-w-0 border-l-2 border-primary/30 pl-4" key={record.id}>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-sm font-medium">{record.speaker === 'doctor' ? messages.doctorQuestion : detail.patient.name}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {zh ? '记录 ' : 'Recorded '}{formatDateTime(record.recordedAt, locale)}
+                  </span>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap break-words text-sm">{record.messageText}</p>
+              </li>
+            ))}
+          </ol>
         )}
       </CompletedCaseSection>
 
-      <CompletedCaseSection heading={messages.medicationConclusion}>
-        <MedicationConclusion catalog={catalog} detail={detail} locale={locale} />
-      </CompletedCaseSection>
-
-      <section aria-label={messages.completedCaseTimeline} className="flex min-w-0 flex-col gap-4">
+      <section data-case-anchor="timeline" aria-label={messages.completedCaseTimeline} className="flex min-w-0 scroll-mt-24 flex-col gap-4">
         <div className="flex items-center gap-2">
           <Clock3Icon aria-hidden="true" className="size-4 text-muted-foreground" />
           <h3 className="text-sm font-semibold">{messages.completedCaseTimeline}</h3>
@@ -674,12 +720,13 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   )
 }
 
-function CompletedCaseSection({ children, heading }: {
+function CompletedCaseSection({ anchor, children, heading }: {
+  anchor?: string
   children: React.ReactNode
   heading: string
 }): React.JSX.Element {
   return (
-    <section className="flex min-w-0 flex-col gap-4 border-b pb-5">
+    <section data-case-anchor={anchor} className="flex min-w-0 scroll-mt-24 flex-col gap-4 border-b pb-5">
       <h3 className="text-sm font-semibold">{heading}</h3>
       {children}
     </section>
@@ -713,8 +760,8 @@ function ClinicalDocumentFacts({ content, messages }: {
       [messages.historyOfPresentIllness, content.historyOfPresentIllness],
       [messages.familyHistory, content.familyHistory],
       [messages.allergyHistory, content.allergyHistory],
-      [messages.menstrualHistory, content.menstrualHistory],
-      [messages.obstetricHistory, content.obstetricHistory],
+      [messages.menstrualHistory, content.menstrualHistory || undefined],
+      [messages.obstetricHistory, content.obstetricHistory || undefined],
       [messages.physicalExamination, content.physicalExamination],
       [messages.assessment, content.assessment],
       [messages.disposition, content.disposition],
@@ -764,7 +811,7 @@ function LaboratoryReportView({ current, locale, report }: {
       )}
       <p className="whitespace-pre-wrap break-words text-sm">
         <span className="font-medium">{messages.laboratoryReportConclusion}: </span>
-        {report.conclusion}
+        {clinicalConclusion(report.conclusion)}
       </p>
       <div className="min-w-0 overflow-x-auto">
         <Table className="min-w-[34rem]">
@@ -818,9 +865,14 @@ function MedicationConclusion({ catalog, detail, locale }: {
   }
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {conclusion.prescription === undefined ? null : (
-        <PrescriptionHistory catalog={catalog} locale={locale} prescription={conclusion.prescription} />
-      )}
+      {(conclusion.prescriptionHistory ?? (conclusion.prescription ? [conclusion.prescription] : [])).map(item => (
+        <PrescriptionHistory key={item.id} catalog={catalog} locale={locale} prescription={item} />
+      ))}
+      {conclusion.noMedicationHistory?.map(item => item.withdrawal && (
+        <p key={item.id} className="text-sm text-muted-foreground">
+          {messages.timeline_noMedicationConfirmed} · {formatDateTime(item.authoredAt, locale)} · {messages.timeline_noMedicationWithdrawn} · {formatDateTime(item.withdrawal.withdrawnAt, locale)}
+        </p>
+      ))}
       {conclusion.noMedication === undefined ? null : (
         <div className="flex flex-wrap items-center gap-2 border-t pt-4 text-sm">
           <Badge variant="secondary">{messages.noMedicationConfirmed}</Badge>

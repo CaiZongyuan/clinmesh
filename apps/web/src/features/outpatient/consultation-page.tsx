@@ -1,4 +1,5 @@
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicianParticipationInput } from '@clinmesh/contracts/patient-channel-issue'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Bubble, BubbleContent } from '@clinmesh/ui/components/bubble'
 import { Button } from '@clinmesh/ui/components/button'
@@ -17,17 +18,22 @@ import {
 } from '@clinmesh/ui/components/message-scroller'
 import { CircleAlertIcon, MessagesSquareIcon, RefreshCwIcon, SendIcon, SettingsIcon, SquareIcon, Volume2Icon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { ConsultationVoiceBar } from '../voice/index.ts'
-import { useSpeechPlayback } from '../voice/index.ts'
-import { useVoiceConfig } from '../voice/index.ts'
-import { useVoiceSettings } from '../voice/index.ts'
+import { ConsultationVoiceBar, type UseSpeechPlaybackResult } from '../voice/index.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
-import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import type { useConsultationInput } from './use-consultation-input.ts'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
+
+export type Participate = (
+  mode: ClinicianParticipationInput['mode'],
+  version: number,
+  answer: ClinicianParticipationInput['answer'],
+) => Promise<void>
 
 export interface ConsultationPageAction {
+  participate?: Participate
   error: Error | null
   onAsk: (message: string) => void
   onRetry: () => void
@@ -67,105 +73,43 @@ function ConsultationScrollToBottomController({
 
 export function ConsultationPage({
   action,
-  caseId = 'consultation-case',
   compact = false,
   consultation,
-  draft,
+  input,
   locale,
   messages,
-  onDraftChange,
   patientBirthDate,
   patientGender,
   patientName,
   readOnly,
+  suppressVoice = false,
+  speech,
 }: {
   action: ConsultationPageAction
-  caseId?: string
   compact?: boolean | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
-  draft?: string | undefined
+  input: ReturnType<typeof useConsultationInput>
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
-  onDraftChange?: ((next: string) => void) | undefined
   patientBirthDate?: string | undefined
   patientGender?: string | undefined
   patientName: string
   readOnly: boolean
+  suppressVoice?: boolean
+  speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
-  const [uncontrolledMessage, setUncontrolledMessage] = useState('')
-  const [followBottomNonce, setFollowBottomNonce] = useState(0)
-  const message = draft ?? uncontrolledMessage
-  const setMessage = (updater: string | ((prev: string) => string)) => {
-    const next = typeof updater === 'function' ? updater(message) : updater
-    if (onDraftChange !== undefined) onDraftChange(next)
-    else setUncontrolledMessage(next)
-  }
-  const voiceSettings = useVoiceSettings()
-  const { config: voiceConfig } = useVoiceConfig()
-  const speech = useSpeechPlayback({
-    ttsProvider: voiceConfig.ttsProvider,
-    locale,
-    resetKey: caseId,
-  })
-
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && replyStatus === 'executing'
+  const {
+    capture, config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled,
+    draft: message, setDraft: setMessage, followBottomNonce, followBottom, submitDoctorQuestion,
+    lastTextTurn, unanswered, replyStatus, replyExecuting,
+  } = input
+  const now = useClinicalNow()
   const optimisticMessage = action.pending && action.pendingMessage !== undefined
-    && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
+    && !(unanswered && lastTextTurn?.messageText === action.pendingMessage)
     ? action.pendingMessage : undefined
 
-  // Track turns already present at mount so historical turns are never auto-played.
-  const knownTurnIdsRef = useRef<Set<string> | null>(null)
-  const knownCaseIdRef = useRef<string>(caseId)
-  const speakRef = useRef(speech.speak)
-  useEffect(() => { speakRef.current = speech.speak }, [speech.speak])
-
-  useEffect(() => {
-    if (knownCaseIdRef.current !== caseId || knownTurnIdsRef.current === null) {
-      knownCaseIdRef.current = caseId
-      knownTurnIdsRef.current = new Set(consultation.turns.map(turn => turn.id))
-      return
-    }
-    const known = knownTurnIdsRef.current
-    const newlyArrivedPatientTurns = consultation.turns.filter(
-      turn => !known.has(turn.id) && turn.speaker === 'patient' && turn.kind === 'text',
-    )
-    for (const turn of consultation.turns) {
-      known.add(turn.id)
-    }
-    const latestNew = newlyArrivedPatientTurns.at(-1)
-    if (latestNew !== undefined && voiceSettings.autoSpeakPatient && !readOnly) {
-      void speakRef.current(latestNew.id, latestNew.messageText, {
-        patientGender,
-        patientBirthDate,
-        silentOnUnsupported: true,
-      })
-    }
-  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
-
-  const submitDoctorQuestion = (rawText: string) => {
-    const cleaned = rawText.trim()
-    if (cleaned.length === 0 || action.pending || unanswered) return false
-    speech.interrupt()
-    action.onAsk(cleaned)
-    setFollowBottomNonce(current => current + 1)
-    return true
-  }
-
-  const handleVoiceTranscript = (transcript: string) => {
-    const cleaned = transcript.trim()
-    if (cleaned.length === 0) return
-    if (!submitDoctorQuestion(cleaned)) {
-      // Preserve spoken words in composer draft if a reply is currently in flight.
-      setMessage(prev => (prev.trim().length > 0 ? `${prev.trim()} ${cleaned}` : cleaned))
-    }
-  }
-
   return (
-    <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
+    <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-1' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
         <ConsultationScrollToBottomController followBottomNonce={followBottomNonce} />
         <MessageScroller data-agent-consultation="" className="min-h-0 flex-1">
@@ -187,15 +131,16 @@ export function ConsultationPage({
                     <Message align={turn.speaker === 'doctor' ? 'end' : 'start'}>
                       <MessageContent>
                         <MessageHeader className="flex flex-wrap items-center gap-2">
-                          <span>{turn.speaker === 'doctor' ? messages.doctorQuestion : patientName}</span>
-                          <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale)}</time>
-                          {turn.speaker === 'patient' && turn.kind === 'text' ? (
+                          <span>{turn.speaker === 'doctor' ? (turn.assistantGrantId ? (locale === 'zh-CN' ? '助手代问' : 'Assistant') : messages.doctorQuestion) : patientName}{turn.source === 'patient-in-person' ? ' · 面对面' : turn.source === 'patient-channel' ? ' · 独立设备' : turn.source === 'patient-agent' ? ' · AI' : ''}</span>
+                          <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale, now)}</time>
+                          {!voiceModuleDisabled && turn.speaker === 'patient' && turn.kind === 'text' ? (
                             <Button
                               aria-label={isThisTurnSpeaking
                                 ? (locale === 'zh-CN' ? `停止朗读第 ${index + 1} 条患者回复` : `Stop reading patient reply #${index + 1}`)
                                 : (locale === 'zh-CN' ? `朗读第 ${index + 1} 条患者回复` : `Read patient reply #${index + 1}`)}
                               className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
                               data-testid={`patient-turn-speak-${turn.id}`}
+                              disabled={voicePolicyDisabled}
                               onClick={() => {
                                 void speech.toggleSpeak(turn.id, turn.messageText, {
                                   patientGender,
@@ -236,7 +181,7 @@ export function ConsultationPage({
                   </MessageContent></Message>
                 </MessageScrollerItem>
               )}
-              {action.pending || replyExecuting ? (
+              {!consultation.awaitingHuman && (action.pending || replyExecuting) ? (
                 <MessageScrollerItem messageId="patient-typing">
                   <Message><MessageContent><Bubble data-agent-consultation-pending="" variant="muted"><BubbleContent>
                     <span role="status">{locale === 'zh-CN' ? '患者正在输入…' : 'The patient is typing…'}</span>
@@ -250,20 +195,20 @@ export function ConsultationPage({
       </MessageScrollerProvider>
       {readOnly ? null : (
         <div className="flex shrink-0 flex-col gap-2">
-          <ConsultationVoiceBar
-            caseId={caseId}
-            compact={compact}
-            disabled={false}
-            isSpeaking={speech.isSpeaking}
-            locale={locale}
-            onFinalTranscript={handleVoiceTranscript}
-            onInterruptSpeech={speech.interrupt}
-            onSpeechStart={speech.interrupt}
-            speechError={speech.error}
-            sttProvider={voiceConfig.sttProvider}
-            ttsProvider={voiceConfig.ttsProvider}
-          />
-          <form
+          {voiceModuleDisabled || suppressVoice ? null : (
+            <ConsultationVoiceBar
+              capture={capture}
+              compact={compact}
+              disabled={voicePolicyDisabled}
+              isSpeaking={speech.isSpeaking}
+              locale={locale}
+              onInterruptSpeech={speech.interrupt}
+              speechError={speech.error}
+              sttProvider={voiceConfig.sttProvider}
+              ttsProvider={voiceConfig.ttsProvider}
+            />
+          )}
+          {!(unanswered && consultation.awaitingHuman) && <form
             className="shrink-0"
             onSubmit={event => {
               event.preventDefault()
@@ -300,9 +245,9 @@ export function ConsultationPage({
                     {unanswered && !action.pending ? (
                       <InputGroupButton
                         className="ml-auto"
-                        disabled={replyStatus === 'blocked'}
+                        disabled={consultation.awaitingHuman || replyStatus === 'blocked'}
                         onClick={() => {
-                          setFollowBottomNonce(current => current + 1)
+                          followBottom()
                           action.onRetry()
                         }}
                         size="sm"
@@ -310,7 +255,7 @@ export function ConsultationPage({
                         variant="outline"
                       >
                         <RefreshCwIcon aria-hidden="true" data-icon="inline-start" />
-                        {replyStatus === 'blocked' ? (locale === 'zh-CN' ? '等待模型控制恢复' : 'Waiting for model controls') : replyExecuting
+                        {replyStatus === 'blocked' ? (locale === 'zh-CN' ? '等待恢复' : 'Waiting for recovery') : replyExecuting
                           ? (locale === 'zh-CN' ? '等待当前回答' : 'Wait for current reply')
                           : (locale === 'zh-CN' ? '重试患者回答' : 'Retry patient reply')}
                       </InputGroupButton>
@@ -338,11 +283,11 @@ export function ConsultationPage({
                 {unanswered && !action.pending ? (
                   <p className="text-muted-foreground text-sm">
                     {replyStatus === 'blocked'
-                      ? (locale === 'zh-CN' ? '医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。' : 'The doctor question is saved. The reply resumes if model controls recover before its deadline.') : replyExecuting
+                      ? (locale === 'zh-CN' ? '问题已保存，等待恢复回答。' : 'The question is saved. Waiting for the reply to resume.') : replyExecuting
                       ? (locale === 'zh-CN' ? '患者回答仍在生成，等待将复用本次回答。' : 'The patient is still answering. Waiting reuses this reply.')
                       : replyStatus === 'failed'
-                        ? (locale === 'zh-CN' ? '患者回答失败。重试将使用当前 ClinMesh 模型设置。' : 'The patient reply failed. Retry uses the current ClinMesh model settings.')
-                        : (locale === 'zh-CN' ? '上次回答结果未知，未自动补答。明确重试将使用当前 ClinMesh 模型设置。' : 'The previous reply outcome is unknown. No reply was started automatically. An explicit retry uses the current ClinMesh model settings.')}
+                        ? (locale === 'zh-CN' ? '患者暂未回复，请重试。' : 'The patient has not replied. Please retry.')
+                        : (locale === 'zh-CN' ? '上次回复未完成，请重试。' : 'The previous reply did not complete. Please retry.')}
                   </p>
                 ) : null}
               </Field>
@@ -357,14 +302,14 @@ export function ConsultationPage({
                     ) ? (
                       <Button render={<Link to="/settings/models" />} size="sm" variant="outline">
                         <SettingsIcon aria-hidden="true" data-icon="inline-start" />
-                        {locale === 'zh-CN' ? '前往模型与服务商设置' : 'Open Models & Provider settings'}
+                        {locale === 'zh-CN' ? '检查服务设置' : 'Review service settings'}
                       </Button>
                     ) : null}
                   </AlertDescription>
                 </Alert>
               )}
             </FieldGroup>
-          </form>
+          </form>}
         </div>
       )}
     </section>

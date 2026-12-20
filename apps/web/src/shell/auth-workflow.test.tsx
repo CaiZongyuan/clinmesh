@@ -6,6 +6,7 @@ import { withSource } from '@clinmesh/ui/lib/ui-sdk-bridge'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFloatingConsultationStore } from '../features/outpatient/floating-consultation-store.ts'
 import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
 import { WebApp } from './web-app.tsx'
 
@@ -201,19 +202,21 @@ describe('trusted Web session workflow', () => {
   })
 
   it('switches to a granted Practitioner Role and clears the previous role workspace', async () => {
-    let session = administratorSession
     let scenarioRequests = 0
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input), 'http://localhost').pathname
+      const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+      if (path === '/api/auth/role') {
+        throw new Error('Browser role switching must not call POST /api/auth/role')
+      }
       if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
       if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
-      if (path === '/api/auth/context') return Response.json(session)
-      if (path === '/api/auth/role') {
-        const request = JSON.parse(String(init?.body)) as { practitionerRoleId: string }
-        session = request.practitionerRoleId === 'practitioner-role-registrar'
-          ? administratorAsRegistrarSession
-          : administratorSession
-        return Response.json(session)
+      if (path === '/api/auth/context') {
+        return Response.json(
+          requestedRoleId === 'practitioner-role-registrar'
+            ? administratorAsRegistrarSession
+            : administratorSession,
+        )
       }
       if (path === '/api/sim/v1/scenario-runs/current') {
         scenarioRequests += 1
@@ -231,9 +234,11 @@ describe('trusted Web session workflow', () => {
         })
       }
       if (path === '/api/his/v1/catalogs/registration') {
+        expect(requestedRoleId).toBe('practitioner-role-registrar')
         return Response.json({ departments: [], locations: [], virtualDate: '2026-08-24', visitTypes: [] })
       }
       if (path === '/api/his/v1/registrations') {
+        expect(requestedRoleId).toBe('practitioner-role-registrar')
         return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
       }
       throw new Error(`Unexpected request: ${path}`)
@@ -300,18 +305,24 @@ describe('trusted Web session workflow', () => {
   })
 
   it('shows a permission state when a stale role grant is rejected', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input), 'http://localhost').pathname
+      const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+      if (path === '/api/auth/role') {
+        throw new Error('Browser role switching must not call POST /api/auth/role')
+      }
       if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
       if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
-      if (path === '/api/auth/context') return Response.json(administratorSession)
-      if (path === '/api/auth/role') {
-        return Response.json({
-          error: {
-            code: 'ROLE_NOT_ALLOWED',
-            message: 'The selected Practitioner Role is no longer available',
-          },
-        }, { status: 403 })
+      if (path === '/api/auth/context') {
+        if (requestedRoleId === 'practitioner-role-registrar') {
+          return Response.json({
+            error: {
+              code: 'ROLE_NOT_ALLOWED',
+              message: 'The selected Practitioner Role is no longer available',
+            },
+          }, { status: 403 })
+        }
+        return Response.json(administratorSession)
       }
       if (path === '/api/sim/v1/scenario-runs/current') {
         return Response.json({
@@ -564,6 +575,8 @@ describe('trusted Web session workflow', () => {
       </>,
     )
 
+    // 管理员首页已降噪，通过首页「数据与环境管理」入口进入二级页使用虚拟时钟与重置数据
+    await user.click(await screen.findByRole('button', { name: '数据与环境管理' }))
     const timeInput = await screen.findByLabelText<HTMLInputElement>('推进到（北京时间）')
     const probeInput = screen.getByLabelText<HTMLInputElement>('持久化探测字段')
     withSource('keyboard', () => {
@@ -573,6 +586,8 @@ describe('trusted Web session workflow', () => {
       fireEvent.change(probeInput, { target: { value: '心电图我看了，没有问题' } })
     })
     expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('持久化探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '重置前未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
 
     await user.click(await screen.findByRole('button', { name: '重置数据' }))
     await user.click(await screen.findByRole('button', { name: '确认重置' }))
@@ -580,16 +595,13 @@ describe('trusted Web session workflow', () => {
     await waitFor(() => expect(activeEpoch).toBe('epoch-2'))
     await waitFor(() => expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([]))
     expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
   })
 
   it('resets UI-SDK bridge human edits on role switch and sign-out', async () => {
     window.history.replaceState(null, '', '/scenario-data')
-    let activeRole: 'administrator' | 'registrar' = 'administrator'
     let authenticated = true
-
-    const currentSession = () => (
-      activeRole === 'administrator' ? administratorSession : administratorAsRegistrarSession
-    )
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
@@ -601,11 +613,13 @@ describe('trusted Web session workflow', () => {
             error: { code: 'AUTHENTICATION_REQUIRED', message: 'Sign in required' },
           }, { status: 401 })
         }
-        return Response.json(currentSession())
+        const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+        return Response.json(requestedRoleId === 'practitioner-role-registrar'
+          ? administratorAsRegistrarSession
+          : administratorSession)
       }
       if (path === '/api/auth/role' && method === 'POST') {
-        activeRole = 'registrar'
-        return Response.json(currentSession())
+        throw new Error('Browser role switching must not call POST /api/auth/role')
       }
       if (path === '/api/auth/sign-out' && method === 'POST') {
         authenticated = false
@@ -659,23 +673,31 @@ describe('trusted Web session workflow', () => {
       fireEvent.change(probeInput, { target: { value: '上一角色残留输入' } })
     })
     expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('角色登出探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '上一角色未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
 
     await user.click(screen.getByRole('button', { name: '用户菜单' }))
     await user.click(await screen.findByRole('menuitemradio', { name: '挂号员' }))
     expect(await screen.findByRole('heading', { name: '门诊挂号' })).toBeTruthy()
     expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([])
     expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
 
     withSource('keyboard', () => {
       fireEvent.input(probeInput, { target: { value: '登出前残留输入' } })
       fireEvent.change(probeInput, { target: { value: '登出前残留输入' } })
     })
     expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('角色登出探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '登出前未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
 
     await user.click(screen.getByRole('button', { name: '用户菜单' }))
     await user.click(await screen.findByRole('menuitem', { name: '退出登录' }))
     expect(await screen.findByRole('heading', { name: '登录科灵脉智' })).toBeTruthy()
     expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([])
     expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
   })
 })

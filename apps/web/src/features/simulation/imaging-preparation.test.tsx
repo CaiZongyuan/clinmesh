@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { ImagingCoveragePanel, PatientImagingPreparation } from './imaging-preparation.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -57,7 +58,13 @@ function commandResponse(data: unknown) {
 
 function renderWithQueries(element: React.JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}>{element}</QueryClientProvider>)
+  return render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        {element}
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
 }
 
 describe('administrator imaging preparation panels', () => {
@@ -177,7 +184,7 @@ describe('administrator imaging preparation panels', () => {
     expect(await within(mass).findByText('双肺未见明确结节。')).toBeTruthy()
     expect(within(mass).getByText(/自动一致性检查通过 · 尚未发布/)).toBeTruthy()
     expect(within(mass).getByText(/pnpm imaging:review --asset synthetic-mass-ct/)).toBeTruthy()
-    expect(within(mass).getByText(/影像暂不可用/)).toBeTruthy()
+    expect(await within(mass).findByText(/影像暂不可用/)).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '准备下一批病例' }))
     expect(await screen.findByText(/本批准备 1 例，还有 3 例待准备/)).toBeTruthy()

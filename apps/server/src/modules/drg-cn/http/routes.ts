@@ -6,9 +6,6 @@ import {
 } from '@clinmesh/contracts/inpatient-drg-review'
 import {
   inpatientDrgSimulationInputSchema,
-  inpatientMaterialReservationBatchInputSchema,
-  inpatientMaterialReservationCreateInputSchema,
-  inpatientMaterialReservationReleaseInputSchema,
 } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
@@ -195,66 +192,6 @@ export function createDrgCnRouter(deps: DrgCnRouterDeps): Hono {
         input: inpatientDrgSimulationInputSchema.optional(),
       }).strict().parse(await context.req.json().catch(() => ({})))
       return context.json(drgCn.readSimulation(await actor(context), context.req.param('admissionId'), body.input))
-    } catch (error) {
-      return drgCnErrorResponse(context, error)
-    }
-  })
-
-  router.get('/api/his/v1/inpatient/admissions/:admissionId/drg/reservations', async (context) => {
-    try {
-      return context.json(drgCn.readReservations(await actor(context), context.req.param('admissionId')))
-    } catch (error) {
-      return drgCnErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/inpatient/admissions/:admissionId/drg/reservations', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({
-        input: inpatientMaterialReservationCreateInputSchema.omit({ admissionId: true }),
-      }).strict().parse(await context.req.json())
-      return context.json(drgCn.createReservation(
-        await actor(context),
-        { ...body.input, admissionId: context.req.param('admissionId') },
-        requestIdempotencyKey(context),
-      ))
-    } catch (error) {
-      return drgCnErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/inpatient/admissions/:admissionId/drg/reservations/replace-batch', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({
-        input: inpatientMaterialReservationBatchInputSchema.omit({ admissionId: true }),
-      }).strict().parse(await context.req.json())
-      return context.json(drgCn.batchReservations(
-        await actor(context),
-        { ...body.input, admissionId: context.req.param('admissionId') },
-        requestIdempotencyKey(context),
-      ))
-    } catch (error) {
-      return drgCnErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/inpatient/admissions/:admissionId/drg/reservations/:reservationId/release', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({
-        input: inpatientMaterialReservationReleaseInputSchema.omit({ admissionId: true, reservationId: true }),
-      }).strict().parse(await context.req.json())
-      return context.json(drgCn.releaseReservation(
-        await actor(context),
-        {
-          ...body.input,
-          admissionId: context.req.param('admissionId'),
-          reservationId: context.req.param('reservationId'),
-        },
-        requestIdempotencyKey(context),
-      ))
     } catch (error) {
       return drgCnErrorResponse(context, error)
     }

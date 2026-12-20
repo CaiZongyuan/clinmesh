@@ -1,8 +1,17 @@
+import {
+  inpatientVitalSignsValuesSchema,
+  type InpatientVitalSignsRecord,
+} from '@clinmesh/contracts/clinical-scores'
 import { inpatientReferralSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeEventsSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientTransferSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { z } from 'zod'
-import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  ClinicalRequestContextRepository,
+  type ClinMeshDatabase,
+  type RepositoryContext,
+  type SqlPredicate,
+} from '../../../kernel/index.ts'
 import {
   inpatientAdmissionRowSchema,
   type InpatientAdmissionRow,
@@ -85,6 +94,14 @@ export class InpatientAdmissionRepository {
 
   // ── Admissions & Record Number ──────────────────────────────────────────────
 
+  listOpenPackVisits(context: Scope, patientId?: string) {
+    return z.array(z.object({ id: z.string(), patientId: z.string() })).parse(this.#database.driver.prepare(`
+      SELECT admission_id AS id, patient_id AS patientId FROM inpatient_admission
+      WHERE workspace_id=? AND epoch=? AND status IN ('registered','admitted','discharge-pending')
+        AND record_status!='archived' AND (? IS NULL OR patient_id=?)
+    `).all(context.workspaceId, context.epoch, patientId ?? null, patientId ?? null))
+  }
+
   findAdmission(context: Scope, admissionId: string): InpatientAdmissionRow | undefined {
     return inpatientAdmissionRowSchema.optional().parse(
       this.#database.driver.prepare(
@@ -139,22 +156,58 @@ export class InpatientAdmissionRepository {
     )
   }
 
+  listAdmissionIdsForPatient(context: Scope, patientId: string): string[] {
+    return z.array(z.object({ admission_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT admission_id FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+        ORDER BY julianday(registered_at), admission_id
+      `).all(context.workspaceId, context.epoch, patientId),
+    ).map(row => row.admission_id)
+  }
+
   listAdmissionIds(
     context: Scope,
-    scope?: { readonly organizationId: string; readonly wardId: string },
+    scope?: {
+      readonly organizationId?: string | undefined
+      readonly wardId?: string | undefined
+      readonly accessPredicate?: SqlPredicate | undefined
+    },
   ): string[] {
+    if (scope?.accessPredicate !== undefined) {
+      return z.array(z.object({ admission_id: z.string() })).parse(
+        this.#database.driver.prepare(`
+          SELECT admission_id FROM inpatient_admission
+          WHERE workspace_id = ? AND epoch = ?
+            AND (${scope.accessPredicate.sql})
+          ORDER BY julianday(registered_at), admission_id
+        `).all(context.workspaceId, context.epoch, ...scope.accessPredicate.params),
+      ).map(row => row.admission_id)
+    }
+    const hasWardFilter = scope?.organizationId !== undefined && scope?.wardId !== undefined
     return z.array(z.object({ admission_id: z.string() })).parse(
       this.#database.driver.prepare(`
         SELECT admission_id FROM inpatient_admission
         WHERE workspace_id = ? AND epoch = ?
-        ${scope === undefined ? '' : 'AND organization_id = ? AND ward_id = ?'}
+        ${hasWardFilter ? 'AND organization_id = ? AND ward_id = ?' : ''}
         ORDER BY julianday(registered_at), admission_id
       `).all(
         context.workspaceId,
         context.epoch,
-        ...(scope === undefined ? [] : [scope.organizationId, scope.wardId]),
+        ...(hasWardFilter ? [scope.organizationId!, scope.wardId!] : []),
       ),
     ).map(row => row.admission_id)
+  }
+
+  explainListAdmissionIdsPlan(context: Scope, accessPredicate: SqlPredicate): string[] {
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT admission_id FROM inpatient_admission
+      WHERE workspace_id = ? AND epoch = ?
+        AND (${accessPredicate.sql})
+      ORDER BY julianday(registered_at), admission_id
+    `).all(context.workspaceId, context.epoch, ...accessPredicate.params) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
   }
 
   countPatientAdmissionsUpTo(
@@ -360,12 +413,42 @@ export class InpatientAdmissionRepository {
 
   // ── Referrals ───────────────────────────────────────────────────────────────
 
-  listReferrals(context: Scope): InpatientReferralRow[] {
+  listReferrals(context: Scope, accessPredicate?: SqlPredicate): InpatientReferralRow[] {
+    if (accessPredicate !== undefined) {
+      return z.array(referralRowSchema).parse(
+        this.#database.driver.prepare(`
+          SELECT * FROM inpatient_referral
+          WHERE workspace_id = ? AND epoch = ?
+            AND (${accessPredicate.sql})
+          ORDER BY julianday(issued_at), referral_id
+        `).all(context.workspaceId, context.epoch, ...accessPredicate.params),
+      )
+    }
     return z.array(referralRowSchema).parse(
       this.#database.driver.prepare(
         'SELECT * FROM inpatient_referral WHERE workspace_id = ? AND epoch = ? ORDER BY julianday(issued_at), referral_id',
       ).all(context.workspaceId, context.epoch),
     )
+  }
+
+  explainListReferralsPlan(context: Scope, accessPredicate: SqlPredicate): string[] {
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT * FROM inpatient_referral
+      WHERE workspace_id = ? AND epoch = ?
+        AND (${accessPredicate.sql})
+      ORDER BY julianday(issued_at), referral_id
+    `).all(context.workspaceId, context.epoch, ...accessPredicate.params) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
+  }
+
+  findOutpatientSubjectByEncounter(
+    context: Scope,
+    encounterId: string,
+  ): { readonly caseId: string; readonly patientId: string } | undefined {
+    const record = new ClinicalRequestContextRepository(this.#database).findByEncounterId(context, encounterId)
+    if (record === undefined || record.outpatient_case_id === null) return undefined
+    return { caseId: record.outpatient_case_id, patientId: record.patient_id }
   }
 
   findReferral(context: Scope, referralId: string): InpatientReferralRow | undefined {
@@ -745,5 +828,183 @@ export class InpatientAdmissionRepository {
         WHERE workspace_id = ? AND epoch = ?
       `).all(context.workspaceId, context.epoch),
     ).map(row => row.admission_id)
+  }
+
+  listPatientInpatientDischarges(
+    context: Scope,
+    patientId: string,
+  ): Array<{ admission_id: string; event_id: string }> {
+    return z.array(z.object({
+      admission_id: z.string(),
+      event_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT de.event_id, de.admission_id
+        FROM inpatient_discharge_event de
+        JOIN inpatient_admission ia
+          ON ia.workspace_id = de.workspace_id
+         AND ia.epoch = de.epoch
+         AND ia.admission_id = de.admission_id
+        WHERE de.workspace_id = ? AND de.epoch = ? AND ia.patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  hasAdmissionForPatient(context: Scope, patientId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM inpatient_admission
+      WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, patientId) !== undefined
+  }
+
+  listAdmissionsByIdsOrdered(context: Scope, admissionIds: readonly string[]): string[] {
+    if (admissionIds.length === 0) return []
+    const placeholders = admissionIds.map(() => '?').join(', ')
+    return z.array(z.object({ admission_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT admission_id FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ? AND admission_id IN (${placeholders})
+        ORDER BY julianday(registered_at), admission_id
+      `).all(context.workspaceId, context.epoch, ...admissionIds),
+    ).map(row => row.admission_id)
+  }
+
+  listActiveAdmittedUnarchivedAdmissionIds(context: Scope): ReadonlySet<string> {
+    const rows = z.array(z.object({ admission_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT admission_id FROM inpatient_admission
+        WHERE workspace_id = ? AND epoch = ? AND status = 'admitted' AND record_status <> 'archived'
+      `).all(context.workspaceId, context.epoch),
+    )
+    return new Set(rows.map(row => row.admission_id))
+  }
+
+  readVitalSigns(
+    context: Scope,
+    admissionId: string,
+    direction: 'ASC' | 'DESC',
+    requiredField?: 'weightKg' | 'heightCm',
+  ): InpatientVitalSignsRecord | undefined {
+    const fieldClause = requiredField === 'weightKg'
+      ? "AND json_extract(vital_json, '$.weightKg') IS NOT NULL"
+      : requiredField === 'heightCm'
+        ? "AND json_extract(vital_json, '$.heightCm') IS NOT NULL"
+        : ''
+    const row = z.object({
+      observation_id: z.string().min(1),
+      observation_version: z.string().min(1),
+      provenance_id: z.string().min(1),
+      recorded_at: z.string().min(1),
+      recorded_by: z.string().min(1),
+      revision: z.number().int().positive(),
+      vital_json: z.string().min(1),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT revision, vital_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
+        FROM inpatient_vital_signs
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+          ${fieldClause}
+        ORDER BY revision ${direction}
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, admissionId),
+    )
+    if (row === undefined) return undefined
+    const parsed = inpatientVitalSignsValuesSchema.parse(JSON.parse(row.vital_json))
+    return {
+      bloodPressure: parsed.bloodPressure,
+      ...(parsed.heightCm === undefined ? {} : { heightCm: parsed.heightCm }),
+      observationId: row.observation_id,
+      observationVersion: row.observation_version,
+      oxygenSaturationPct: parsed.oxygenSaturationPct,
+      provenanceId: row.provenance_id,
+      pulseBpm: parsed.pulseBpm,
+      recordedAt: row.recorded_at,
+      recordedBy: row.recorded_by,
+      respirationBpm: parsed.respirationBpm,
+      revision: row.revision,
+      temperatureC: parsed.temperatureC,
+      ...(parsed.weightKg === undefined ? {} : { weightKg: parsed.weightKg }),
+    }
+  }
+
+  listPatientInpatientVitalRevisions(
+    context: Scope,
+    patientId: string,
+  ): Array<{ admission_id: string; revision: number; observation_id: string }> {
+    return z.array(z.object({
+      admission_id: z.string(),
+      revision: z.number().int().positive(),
+      observation_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT v.admission_id, v.revision, v.observation_id
+        FROM inpatient_vital_signs AS v
+        JOIN inpatient_admission AS a
+          ON a.workspace_id = v.workspace_id
+         AND a.epoch = v.epoch
+         AND a.admission_id = v.admission_id
+        WHERE v.workspace_id = ? AND v.epoch = ? AND a.patient_id = ?
+        ORDER BY v.admission_id ASC, v.revision ASC
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  listEffectiveInpatientDischarges(
+    context: Scope,
+    patientId: string,
+    asOf: string,
+  ): Array<{ event_id: string; virtual_time: string }> {
+    return z.array(z.object({
+      event_id: z.string(),
+      virtual_time: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT de.event_id, de.virtual_time
+        FROM inpatient_discharge_event de
+        JOIN inpatient_admission ia
+          ON ia.workspace_id = de.workspace_id AND ia.epoch = de.epoch AND ia.admission_id = de.admission_id
+        WHERE de.workspace_id = ? AND de.epoch = ? AND ia.patient_id = ?
+          AND de.kind IN ('issue', 'depart')
+          AND julianday(de.virtual_time) <= julianday(?)
+          AND NOT EXISTS (
+            SELECT 1 FROM inpatient_discharge_event r
+            WHERE r.workspace_id = de.workspace_id AND r.epoch = de.epoch
+              AND r.kind = 'recall' AND r.reverses_event_id = de.event_id
+              AND julianday(r.virtual_time) <= julianday(?)
+          )
+        ORDER BY julianday(de.virtual_time) ASC, de.event_id ASC
+      `).all(context.workspaceId, context.epoch, patientId, asOf, asOf),
+    )
+  }
+
+  listCompletedSurgeryAdmissions(
+    workspaceId?: string,
+    epoch?: string,
+  ): Array<{ readonly workspaceId: string; readonly epoch: string; readonly admissionId: string }> {
+    return z.array(z.object({
+      workspaceId: z.string(),
+      epoch: z.string(),
+      admission_id: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT a.workspace_id workspaceId, a.epoch, a.admission_id
+        FROM inpatient_admission a
+        WHERE a.record_status <> 'archived'
+          AND EXISTS (
+            SELECT 1 FROM inpatient_surgery_execution e
+            WHERE e.workspace_id = a.workspace_id
+              AND e.epoch = a.epoch
+              AND e.admission_id = a.admission_id
+              AND e.status = 'completed'
+          )
+          ${workspaceId === undefined ? '' : 'AND a.workspace_id = ? AND a.epoch = ?'}
+      `).all(...(workspaceId === undefined ? [] : [workspaceId, epoch ?? ''])),
+    ).map(row => ({
+      workspaceId: row.workspaceId,
+      epoch: row.epoch,
+      admissionId: row.admission_id,
+    }))
   }
 }

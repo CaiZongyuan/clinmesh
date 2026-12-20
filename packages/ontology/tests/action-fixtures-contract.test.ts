@@ -72,7 +72,19 @@ describe('ActionPlayground synthetic fixtures contract regression', () => {
         (f) =>
           f.scenarioKind === 'authorization-rejection' &&
           f.expectedOutcome.httpStatus === 403 &&
+          f.expectedOutcome.errorCode === 'ROLE_NOT_ALLOWED' &&
           f.actorContext.responsibilityMatch === false,
+      ),
+    ).toBe(true)
+    expect(
+      fixtures.some(
+        (f) =>
+          f.id === 'FIX-CASE-DETAIL-AWAITING-DOCTOR-READ' &&
+          f.operationId === 'doctor.case.get' &&
+          f.scenarioKind === 'happy-path' &&
+          f.expectedOutcome.httpStatus === 200 &&
+          f.actorContext.roleCode === 'outpatient-doctor' &&
+          f.relatedRuleIds.includes('RULE-DOCTOR-RESPONSIBILITY-BINDING'),
       ),
     ).toBe(true)
 

@@ -1,3 +1,4 @@
+import type { DoctorQueueItem } from '@clinmesh/contracts/his'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
 export function doctorCaseStatusLabel(
@@ -13,9 +14,13 @@ export function doctorCaseStatusLabel(
 }
 
 export function doctorQueueStatusLabel(
-  status: string,
+  { status, investigationProgress }: DoctorQueueItem,
   messages: ReturnType<typeof getWorkspaceMessages>,
 ): string {
+  if (investigationProgress === 'awaiting-payment') return messages.doctorQueuePayment
+  if (investigationProgress === 'in-progress') return messages.doctorQueueTesting
+  if (investigationProgress === 'partial-reports') return messages.doctorQueuePartial
+  if (investigationProgress === 'reports-ready') return messages.doctorQueueReady
   if (status === 'first-visit') return messages.status_firstVisitShort
   return doctorCaseStatusLabel(status, messages)
 }

@@ -18,11 +18,11 @@ export async function runMaterialEstimateJourney(page: Page, app: EstimateBrowse
   await expect(panel).toContainText('¥100.00')
   await expect(panel).toContainText('独立合成双根造影方案')
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
-  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
 
   const estimate = (await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates[0]!
   for (let index = 0; index < 31; index++) {
-    const created = await app.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, {
+    const created = await app.fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, {
       encounterVersion: stay.encounterVersion, requestId: estimate.requestId,
       materialId: 'hospital-material-catheter', catalogVersion: 1, quantity: 1, reason: '合成历史逐项预留，整批审阅替换',
     })
@@ -36,7 +36,7 @@ export async function runMaterialEstimateJourney(page: Page, app: EstimateBrowse
   await panel.getByLabel('耗材清单说明', { exact: true }).fill('重新预计后继续保留原材料并人工复核')
   await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '确认手术耗材', exact: true }).click()
   await expect(panel).toContainText('已为本计划预留 导管 2 · 预计 ¥100.00')
-  const reserved = await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reserved = await app.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(reserved.reservations.filter(item => item.status === 'released')).toHaveLength(31)
   expect(reserved.reservations.filter(item => item.status === 'reserved')).toMatchObject([{ requestId: estimate.requestId,
     materialId: 'hospital-material-catheter', quantity: 2, priceFen: 5000, unit: '根', status: 'reserved' }])

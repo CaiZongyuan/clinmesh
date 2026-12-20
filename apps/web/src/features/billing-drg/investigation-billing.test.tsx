@@ -22,8 +22,10 @@ describe('outpatient investigation price', () => {
     expect(screen.queryByText('original-charge')).toBeNull()
     expect(screen.getByText('¥10.00')).toBeTruthy()
     expect(screen.getByText('待缴金额').parentElement?.textContent).toContain('¥0.00')
-    expect(screen.getByText('合成门诊价目')).toBeTruthy()
-    expect(screen.getByText(/2026-10-26-v1/)).toBeTruthy()
+    expect(screen.queryByText('合成门诊价目')).toBeNull()
+    expect(screen.queryByText(/2026-10-26-v1/)).toBeNull()
+    expect(screen.getByText('价目详情')).toBeTruthy()
+    expect(screen.getByText(/第 1 版 · 生效日期 2026-08-24/)).toBeTruthy()
   })
 
   it('preserves the financial release fact while showing a new outstanding balance', () => {

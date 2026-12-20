@@ -2,10 +2,14 @@ import {
   confirmNoMedicationRequestSchema,
   deletePrescriptionDraftRequestSchema,
   issuePrescriptionRequestSchema,
+  returnPrescriptionRequestSchema,
   savePrescriptionDraftRequestSchema,
+  withdrawNoMedicationRequestSchema,
   withdrawPrescriptionRequestSchema,
 } from '@clinmesh/contracts/his'
 import {
+  inpatientDispenseReturnInputSchema,
+  inpatientOrderReturnInputSchema,
   inpatientDispenseInputSchema,
   inpatientExecutionActionInputSchema,
   inpatientOrderActionInputSchema,
@@ -207,6 +211,22 @@ export function createPharmacyRouter(deps: PharmacyRouterDeps): Hono {
     }
   })
 
+  router.post('/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = withdrawNoMedicationRequestSchema.parse(await context.req.json())
+      return context.json(pharmacy.withdrawNoMedication({
+        context: await actor(context),
+        encounterId: context.req.param('encounterId'),
+        ...body.input,
+        expectedVersions: body.expectedVersions,
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return pharmacyErrorResponse(context, error)
+    }
+  })
+
   router.get('/api/his/v1/pharmacy/queue', async (context) => {
     try {
       const query = z.object({
@@ -217,6 +237,19 @@ export function createPharmacyRouter(deps: PharmacyRouterDeps): Hono {
       return context.json(pharmacy.pharmacyQueue({
         ...query,
         context: await actor(context),
+      }))
+    } catch (error) {
+      return pharmacyErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/prescriptions/:prescriptionId/actions/return', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = returnPrescriptionRequestSchema.parse(await context.req.json())
+      return context.json(pharmacy.returnPrescription({
+        context: await actor(context), prescriptionId: context.req.param('prescriptionId'),
+        ...body.input, expectedVersions: body.expectedVersions, idempotencyKey: requestIdempotencyKey(context),
       }))
     } catch (error) {
       return pharmacyErrorResponse(context, error)
@@ -372,6 +405,28 @@ export function createPharmacyRouter(deps: PharmacyRouterDeps): Hono {
         { ...body.input, admissionId: context.req.param('admissionId') },
         requestIdempotencyKey(context),
       ))
+    } catch (error) {
+      return pharmacyErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/orders/return', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: inpatientOrderReturnInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
+      return context.json(pharmacy.returnInpatientOrder(await actor(context),
+        { ...body.input, admissionId: context.req.param('admissionId') }, requestIdempotencyKey(context), 'return'))
+    } catch (error) {
+      return pharmacyErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/executions/return', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: inpatientDispenseReturnInputSchema.omit({ admissionId: true }) }).strict().parse(await context.req.json())
+      return context.json(pharmacy.returnInpatientOrder(await actor(context),
+        { ...body.input, admissionId: context.req.param('admissionId') }, requestIdempotencyKey(context), 'dispense-return'))
     } catch (error) {
       return pharmacyErrorResponse(context, error)
     }

@@ -1,6 +1,7 @@
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import { describe, expect, it } from 'vitest'
+import { evaluateClinicalFactLedger } from './clinical-fact-ledger.ts'
 import {
   ConceptVocabularyError,
   PUBLIC_CONCEPT_VOCABULARY,
@@ -68,6 +69,7 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
       expiredCount: 0,
       externalUnverifiedCount: 0,
       notAskedCount: 0,
+      unknownCount: 0,
       supersededCount: 0,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -82,6 +84,12 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
 }
 
 describe('concept-vocabulary core engine', () => {
+  it.each(['not-asked', 'unknown'] as const)('%s 不参与概念规则或红线输入解析', presence => {
+    const ledger = makeLedger([makeFact({ factId: 'unknown-creat', category: 'laboratory', itemCode: { code: '2160-0', system: 'http://loinc.org', display: '肌酐' }, presence, value: { rawText: '答不清', normalizedValue: null } })])
+    for (const mode of ['hint', 'scoring-or-redline'] as const) {
+      expect(resolveLedgerFactsForConcept({ ledger, mode, targetConceptCode: '2160-0', vocabulary: PUBLIC_CONCEPT_VOCABULARY }).facts).toEqual([])
+    }
+  })
   it('provides public 3-layer hierarchy, pharmacology classes, ancestors & descendants', () => {
     expect(getConceptAncestors('nstemi', PUBLIC_CONCEPT_VOCABULARY)).toEqual([
       'myocardial-infarction',
@@ -614,12 +622,18 @@ describe('concept-vocabulary core engine', () => {
       },
       manifest: {
         dependencies: [],
-        fingerprint: 'a'.repeat(64),
+        formatVersion: 2,
         id: 'bad-vocab-pack',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic-medicine',
         status: 'active',
         supportedTasks: ['triage'],
+        terminologyDependencies: [],
         titleEn: 'Bad Vocab Pack',
         titleZh: '非法词表包',
         version: '1.0.0',
@@ -637,5 +651,239 @@ describe('concept-vocabulary core engine', () => {
         id: 't1',
       }],
     })).toThrow(ConceptVocabularyError)
+  })
+
+  it('recognizes rejected mappings and evaluates historical as-of-date eligibility via approvedAt and deprecatedAt', () => {
+    const rejected = evaluateConceptMappingEligibility({
+      effectiveDate: '2026-06-01',
+      id: 'map-rejected',
+      relation: 'exact',
+      reviewStatus: 'rejected',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'HOSP-REJ-01',
+      sourceDisplay: '已驳回本地编码',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }, { asOfDate: '2026-08-24' })
+    expect(rejected).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_REJECTED',
+      reviewStatus: 'rejected',
+      usableForHint: false,
+    })
+
+    const historicalMapping = {
+      approvedAt: '2026-06-05T02:00:00Z',
+      deprecatedAt: '2026-08-10T02:00:00Z',
+      effectiveDate: '2026-06-01',
+      id: 'map-hist-v1',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'HOSP-HIST-01',
+      sourceDisplay: '历史版本肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+
+    // Before effectiveDate -> MAPPING_NOT_EFFECTIVE
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-05-31' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      usableForHint: false,
+    })
+    // Between effectiveDate and approvedAt -> MAPPING_NOT_APPROVED
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-06-03' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    // Within [approvedAt, deprecatedAt) -> ELIGIBLE_EXACT
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-06-05' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-08-09' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // On or after deprecatedAt -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-08-10' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+    // Omitting asOfDate evaluates current state -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(historicalMapping)).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+
+    // Currently approved mapping with approvedAt later than asOfDate is not yet approved historically
+    const newlyApproved = {
+      approvedAt: '2026-08-20T01:00:00Z',
+      effectiveDate: '2026-08-01',
+      id: 'map-new-v2',
+      relation: 'exact' as const,
+      reviewStatus: 'approved' as const,
+      reviewerId: 'rev-admin-2',
+      sourceCode: 'HOSP-HIST-01',
+      sourceDisplay: '新版肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '2.0.0',
+    }
+    expect(evaluateConceptMappingEligibility(newlyApproved, { asOfDate: '2026-08-15' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    expect(evaluateConceptMappingEligibility(newlyApproved, { asOfDate: '2026-08-20' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+
+    // Static mapping without approvedAt/deprecatedAt preserves static effectiveDate behavior
+    const staticDeprecated = {
+      effectiveDate: '2026-06-01',
+      id: 'map-static-dep',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-static',
+      sourceCode: 'HOSP-STATIC-01',
+      sourceDisplay: '静态废弃映射',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+    expect(evaluateConceptMappingEligibility(staticDeprecated, { asOfDate: '2026-07-01' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+  })
+
+  it('enforces exact ISO timestamp granularity for approvedAt and deprecatedAt while keeping calendar-date semantics for effectiveDate', () => {
+    const sameDayMapping = {
+      approvedAt: '2026-08-24T11:00:00+08:00',
+      deprecatedAt: '2026-08-24T16:00:00+08:00',
+      effectiveDate: '2026-08-24',
+      id: 'map-same-day-ts',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-admin-ts',
+      sourceCode: 'HOSP-TS-CR',
+      sourceDisplay: '同日审批与作废肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+
+    // Previous business day -> effectiveDate not reached
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-23T23:59:59+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      usableForHint: false,
+    })
+    // Same day at 09:00, BEFORE 11:00 approval -> MAPPING_NOT_APPROVED (must not leak earlier on same day!)
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T09:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    // At exact 11:00 approval and 11:30 -> ELIGIBLE_EXACT
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T11:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T11:30:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // Before 16:00 deprecation -> still historically active
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T15:59:59+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // At and after 16:00 deprecation -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T16:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+
+    // Same-day currently-approved mapping (no deprecatedAt) checked via resolveLedgerFactsForConcept
+    const activeSameDay = {
+      approvedAt: '2026-08-24T11:00:00+08:00',
+      effectiveDate: '2026-08-24',
+      id: 'map-same-day-active',
+      relation: 'exact' as const,
+      reviewStatus: 'approved' as const,
+      reviewerId: 'rev-admin-ts',
+      sourceCode: 'HOSP-TS-CR-ACTIVE',
+      sourceDisplay: '同日批准肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+    const vocab = resolveEffectiveConceptVocabulary({
+      hospitalLayer: {
+        mappings: [activeSameDay],
+        nodes: [],
+        version: 'hosp-ts-1.0.0',
+      },
+    })
+    const makeLedgerAt = (evaluatedAsOf: string) => evaluateClinicalFactLedger({
+      patientId: 'pat-ts',
+      subjectKind: 'outpatient',
+      subjectId: 'case-ts',
+      evaluatedAsOf,
+      candidates: [{
+        factId: 'fact:hosp:Observation:obs-ts-cr:1',
+        category: 'laboratory',
+        itemCode: { code: 'HOSP-TS-CR-ACTIVE', system: 'urn:hosp:local', display: '同日批准肌酐' },
+        value: { rawText: '95 umol/L', normalizedValue: { value: 95, unit: 'umol/L' } },
+        method: null,
+        specimenOrSite: null,
+        orderedAt: '2026-08-24T08:00:00+08:00',
+        effectiveAt: '2026-08-24T08:30:00+08:00',
+        reportedAt: '2026-08-24T08:45:00+08:00',
+        provenance: { recordType: 'Observation', recordId: 'obs-ts-cr', recordVersion: '1', sourceSystemId: 'hosp-lis' },
+        institutionScope: 'local',
+        recordStatus: 'final',
+        presence: 'present',
+        supersedesFactId: null,
+        verificationStatus: 'not-applicable',
+        ingestedAt: '2026-08-24T08:50:00+08:00',
+        mappingVersion: '1.0.0',
+      }],
+    })
+
+    const beforeApprovalRes = resolveLedgerFactsForConcept({
+      ledger: makeLedgerAt('2026-08-24T09:00:00+08:00'),
+      mode: 'scoring-or-redline',
+      targetConceptCode: '2160-0',
+      vocabulary: vocab,
+    })
+    expect(beforeApprovalRes.facts).toHaveLength(0)
+    expect(beforeApprovalRes.excludedMatches[0]?.eligibility.reasonCode).toBe('MAPPING_NOT_APPROVED')
+
+    const afterApprovalRes = resolveLedgerFactsForConcept({
+      ledger: makeLedgerAt('2026-08-24T11:30:00+08:00'),
+      mode: 'scoring-or-redline',
+      targetConceptCode: '2160-0',
+      vocabulary: vocab,
+    })
+    expect(afterApprovalRes.facts).toHaveLength(1)
+    expect(afterApprovalRes.matchedConceptCodes).toEqual(['2160-0'])
   })
 })

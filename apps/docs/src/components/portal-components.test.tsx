@@ -144,7 +144,7 @@ afterEach(() => {
 })
 
 describe('ObjectExplorer', () => {
-  it('renders all 14 outpatient business objects, filters by keyword, and switches to Encounter with full details', async () => {
+  it('renders all 19 outpatient business objects, filters by keyword, and switches to Encounter with full details', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/ontology/']}>
@@ -152,13 +152,16 @@ describe('ObjectExplorer', () => {
       </MemoryRouter>,
     )
 
-    expect(outpatientProjection.businessObjects).toHaveLength(14)
-    expect(screen.getByText(/命中 14 \/ 14/)).toBeTruthy()
+    expect(outpatientProjection.businessObjects).toHaveLength(19)
+    expect(outpatientProjection.businessObjects.map(obj => obj.id)).toContain('AGG-DIAGNOSTIC-CLOSURE')
+    expect(outpatientProjection.businessObjects.map(obj => obj.id)).toContain('AGG-EXTERNAL-DOCUMENT')
+    expect(outpatientProjection.businessObjects.map(obj => obj.id)).toContain('AGG-CARE-WORK-ITEM')
+    expect(screen.getByText(/命中 19 \/ 19/)).toBeTruthy()
 
     // Search filter narrows the directory cleanly
     const searchInput = screen.getByLabelText('搜索业务对象')
     await user.type(searchInput, 'AGG-ENCOUNTER')
-    expect(screen.getByText(/命中 1 \/ 14/)).toBeTruthy()
+    expect(screen.getByText(/命中 1 \/ 19/)).toBeTruthy()
 
     // Switch to Encounter from the accessible directory
     const encounterBtn = screen.getByRole('button', { name: /Encounter.*AGG-ENCOUNTER/ })
@@ -176,9 +179,9 @@ describe('ObjectExplorer', () => {
     const sourceLink = within(detailRegion).getByRole('link', { name: /单一门诊 Encounter 与七项完诊门禁/ })
     expect(sourceLink.getAttribute('href')).toContain(TEST_META.repositoryRef)
 
-    // Toggle full 14-object graph view
-    await user.click(screen.getByRole('button', { name: '全部 14 对象全景图' }))
-    expect(screen.getByTestId('mock-react-flow').getAttribute('data-node-count')).toBe('14')
+    // Toggle full 18-object graph view
+    await user.click(screen.getByRole('button', { name: '全部 19 对象全景图' }))
+    expect(screen.getByTestId('mock-react-flow').getAttribute('data-node-count')).toBe('19')
   })
 
   it('honors ?object=Encounter URL deep link inside MemoryRouter', () => {
@@ -200,7 +203,7 @@ describe('ObjectExplorer', () => {
 })
 
 describe('ActionPlayground', () => {
-  it('renders all 8 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
+  it('renders all 15 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/ontology/actions']}>
@@ -208,9 +211,9 @@ describe('ActionPlayground', () => {
       </MemoryRouter>,
     )
 
-    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(8)
+    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(15)
     expect(screen.getByText('合同验证样例 · 静态确定性演示（不连接后端、不执行真实写入）')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '全部（8）' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '全部（15）' })).toBeTruthy()
 
     // 1. Happy-path execution & reset
     await user.click(screen.getByRole('button', { name: /现场挂号成功/ }))
@@ -239,7 +242,7 @@ describe('ActionPlayground', () => {
     await user.click(screen.getByRole('button', { name: '运行推演' }))
 
     expect(screen.getAllByText('FORBIDDEN').length).toBeGreaterThan(0)
-    expect(screen.getByText('ROLE_NOT_ALLOWED')).toBeTruthy()
+    expect(screen.getAllByText('ROLE_NOT_ALLOWED').length).toBeGreaterThan(0)
     expect(screen.getByText('Before / After 状态变化对照表')).toBeTruthy()
   })
 

@@ -1,4 +1,5 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { inpatientFullClinicalResponseSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientOrderSchema, type InpatientOrder } from '@clinmesh/contracts/inpatient-clinical'
@@ -8,7 +9,7 @@ import { createDraftDiscard, hasUnknownDraftAttempt } from '../../shell/draft-di
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 
 // 沿用新医嘱校对的缓存键，action 在完整 scope 中隔离三个原医嘱动作。
-const prefix = 'clinmesh.verification-batch:v1:'
+const prefix = workspaceDraftPrefixes.verification
 const changedEvent = 'clinmesh.verification-batch.changed'
 const discard = createDraftDiscard(prefix, () => notify('*'), (key, raw) => {
   const record = recordSchema.parse(JSON.parse(raw))
@@ -62,6 +63,18 @@ function readRecord(key: string, scope: Scope): BatchRecord | null {
   assertBinding(record)
   return record
 }
+export function legacyStopDraftKey(session: SessionContext, admission: Pick<InpatientAdmission, 'id' | 'patientId'>) {
+  return storageKey(inpatientOrderBatchScope(session, admission.patientId, admission.id, 'request-stop'))
+}
+
+export function readLegacyStopDraft(session: SessionContext, admission: InpatientAdmission) {
+  const scope = inpatientOrderBatchScope(session, admission.patientId, admission.id, 'request-stop')
+  const key = legacyStopDraftKey(session, admission), record = readRecord(key, scope)
+  return { key, hasUnresolvedAttempt: record?.items.some(item => item.status === 'unknown') === true,
+    rows: record?.rows.map(row => ({ id: row.id, display: row.order.display, orderId: row.order.id, expectedOrderVersion: row.order.version, reason: row.reasonOverride ?? record.commonReason })) ?? [],
+    attempts: record?.items.flatMap(item => item.status === 'unknown' && item.command.operation === 'inpatient.order.request-stop' ? [{ command: item.command, idempotencyKey: item.idempotencyKey, display: item.row.order.display }] : []) ?? [] }
+}
+
 export function inpatientOrderBatchScope(session: SessionContext, patientId: string, admissionId: string, action: Scope['action'] = 'verify'): Scope {
   return scopeSchema.parse({ accountId: session.user.id, actor: session.actor, patientId, admissionId, action })
 }

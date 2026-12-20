@@ -9,12 +9,16 @@ import { z } from 'zod'
 import {
   CommandExecutor,
   OutboxRepository,
+  VirtualBusinessClock,
   WorkspaceRepository,
+  createEpochClockStateStore,
   type ActorContext,
+  type BusinessClock,
+  type BusinessClockStateStore,
   type ClinMeshDatabase,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
+  type EpochClockState,
   type FhirRepository,
 } from '../../../kernel/index.ts'
 import {
@@ -26,8 +30,8 @@ import {
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
 import { syntheticAccounts } from '../../identity/ports.ts'
-import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
-import { PharmacyRepository } from '../../pharmacy/index.ts'
+import { inpatientEducationServiceId, seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
+import type { PharmacySeedInventoryLotInput } from '../../pharmacy/ports.ts'
 import { ScenarioError } from '../domain/errors.ts'
 import {
   investigationLoincCoding,
@@ -35,13 +39,9 @@ import {
 } from '../domain/reference-coding-package.ts'
 import {
   ScenarioRepository,
-  type ScenarioEpochStateWithDefinitionRow,
+  type ScenarioDefinitionRecord,
 } from '../infra/scenario-repository.ts'
-import {
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  type ScenarioState,
-} from '../ports.ts'
+import type { ScenarioState } from '../ports.ts'
 
 export { ScenarioError, type ScenarioState }
 
@@ -108,7 +108,9 @@ function installedServiceConfigJson(
   service: HospitalBaseline['catalog']['services'][number],
 ) {
   return JSON.stringify({
-    availableScopes: service.availableScopes,
+    ...(service.id === inpatientEducationServiceId
+      ? { availableScopes: ['outpatient', 'inpatient'], inpatientBillingTrigger: 'execution' }
+      : { availableScopes: service.availableScopes }),
     billingUnit: service.billingUnit,
     category: service.category,
     chargeDefinition: service.chargeDefinition,
@@ -187,7 +189,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'candidate-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
   density: {
     clinicalReview: null,
@@ -209,7 +210,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'density-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
 } as const
 
@@ -276,7 +276,6 @@ interface ScenarioBlueprint {
   seed: number
   simulatorRules: ReadonlyArray<{ code: string; outcome: string; simulator: string }>
   version: string
-  virtualTime: string
 }
 
 function blueprintHash(blueprint: ScenarioBlueprint): string {
@@ -290,13 +289,20 @@ export interface ReplaySyntheticCasesInput {
 }
 
 export interface ScenarioServiceOptions {
+  businessClock?: BusinessClock
+  clockState?: BusinessClockStateStore
   hospitalCatalog?: HospitalCatalogPort
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
-  pharmacyRepository?: PharmacyRepository
   referenceReleaseId?: string
+  hasPendingHandoffTasks?: (actor: ActorContext) => boolean
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
+  seedEpochInventoryLots?: (
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ) => void
   workspaceRepository?: WorkspaceRepository
 }
 
@@ -317,6 +323,8 @@ type HospitalBaselineSource =
 
 export class ScenarioService {
   readonly #baselineSource: HospitalBaselineSource
+  readonly #businessClock: BusinessClock
+  readonly #clockState: BusinessClockStateStore
   readonly #commands: CommandExecutor
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
@@ -325,13 +333,15 @@ export class ScenarioService {
   readonly #medicationProducts: readonly ReferenceMedicationProduct[]
   readonly #medicalServices: readonly ReferenceMedicalService[]
   readonly #outboxRepo: OutboxRepository
-  readonly #pharmacyRepo: PharmacyRepository
+  readonly #seedEpochInventoryLots:
+    | ((workspaceId: string, epoch: string, lots: readonly PharmacySeedInventoryLotInput[]) => void)
+    | undefined
   readonly #scenarioRepo: ScenarioRepository
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
   readonly #referenceReleaseId: string | undefined
+  readonly #hasPendingHandoffTasks: ScenarioServiceOptions['hasPendingHandoffTasks']
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
-  #eventBus: DomainEventBus | undefined
 
   constructor(
     database: ClinMeshDatabase,
@@ -345,6 +355,12 @@ export class ScenarioService {
     this.#commands = commands
     this.#database = database
     this.#fhir = fhir
+    const defaultClock = options.businessClock ?? commands.businessClock
+    this.#businessClock = defaultClock
+    this.#clockState = options.clockState
+      ?? (defaultClock instanceof VirtualBusinessClock
+        ? defaultClock.state
+        : createEpochClockStateStore(database))
     this.#medicationProducts = medicationProducts
     this.#medicalServices = medicalServices
     this.#valueSetEntries = valueSetEntries
@@ -354,7 +370,7 @@ export class ScenarioService {
     this.#workspaceRepo = options.workspaceRepository ?? new WorkspaceRepository(database)
     this.#outboxRepo = options.outboxRepository ?? new OutboxRepository(database)
     this.#hospitalCatalogRepo = options.hospitalCatalogRepository ?? new HospitalCatalogRepository(database)
-    this.#pharmacyRepo = options.pharmacyRepository ?? new PharmacyRepository(database)
+    this.#seedEpochInventoryLots = options.seedEpochInventoryLots
     this.#baselineSource = options.hospitalCatalog !== undefined
       ? { mode: 'catalog', catalog: options.hospitalCatalog }
       : {
@@ -367,15 +383,8 @@ export class ScenarioService {
             { investigationLoincCoding, resolveUcumUnit },
           ),
         }
+    this.#hasPendingHandoffTasks = options.hasPendingHandoffTasks
     this.#replaySyntheticCases = options.replaySyntheticCases
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#eventBus = eventBus
-  }
-
-  detachEventBus(): void {
-    this.#eventBus = undefined
   }
 
   #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
@@ -406,7 +415,7 @@ export class ScenarioService {
   }): void {
     this.#installDefinitions()
     const activeEpoch = this.#workspaceRepo.getWorkspaceState(input.workspaceId)?.activeEpoch ?? null
-    const existingEpoch = activeEpoch !== null && this.#scenarioRepo.hasEpochState(input.workspaceId, activeEpoch)
+    const existingEpoch = activeEpoch !== null && this.#clockState.hasEpochState(input.workspaceId, activeEpoch)
       ? activeEpoch
       : undefined
     if (existingEpoch !== undefined) {
@@ -464,11 +473,11 @@ export class ScenarioService {
   }
 
   virtualTime(context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>): string {
-    const value = this.#scenarioRepo.findVirtualTime(
-      context.workspaceId,
-      context.epoch,
-      context.scenarioRunId,
-    )
+    const value = this.#businessClock.tryNow({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: context.scenarioRunId,
+    })
     if (value === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
@@ -484,15 +493,22 @@ export class ScenarioService {
     if (runStatus === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    const row = this.#scenarioRepo.findEpochStateWithDefinition(
-      context.workspaceId,
-      context.epoch,
-      context.scenarioRunId,
-    )
-    if (row === undefined) {
+    const epochState = this.#clockState.readEpochState({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: context.scenarioRunId,
+    })
+    if (epochState === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    return this.#mapState(row, runStatus)
+    const definition = this.#scenarioRepo.findDefinition(epochState.scenarioId)
+    if (definition === undefined) {
+      throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
+    }
+    const state = this.#mapState(epochState, definition, runStatus, context)
+    if (context.roleCode !== 'administrator') return state
+    const handoffs = this.#scenarioRepo.handoffs(context.workspaceId, context.epoch, context.scenarioRunId)
+    return handoffs.length ? { ...state, handoffs } : state
   }
 
   reset(input: {
@@ -501,7 +517,6 @@ export class ScenarioService {
     idempotencyKey: string
     scenarioRunId: string
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -525,6 +540,10 @@ export class ScenarioService {
         throw new ScenarioError('SCENARIO_GENERATION_RUNNING', '患者或梗概正在生成，请等待完成后再清空患者库。')
       }
       const currentState = this.current(input.context)
+      if (currentState.handoffs?.some(item => item.stage !== 'finished' && item.stage !== 'ended')
+        || this.#hasPendingHandoffTasks?.(input.context)) {
+        throw new ScenarioError('SCENARIO_RUN_CONFLICT', '本工作区仍有门诊演练或未办结的交接，请先处理原任务。')
+      }
       const blueprint = knownScenarioBlueprints.find(
         candidate => candidate.scenarioId === currentState.scenarioId,
       ) ?? installableScenarioBlueprints.candidate
@@ -543,7 +562,6 @@ export class ScenarioService {
           transaction,
         })
       }
-      emitted = true
       return transition
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -552,19 +570,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_EPOCH_RESET_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        clearPatientLibrary: input.clearPatientLibrary === true,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 
@@ -573,7 +578,6 @@ export class ScenarioService {
     idempotencyKey: string
     kind: keyof typeof installableScenarioBlueprints
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -587,7 +591,6 @@ export class ScenarioService {
       if (input.context.roleCode !== 'administrator') {
         throw new ScenarioError('ROLE_NOT_ALLOWED', 'Only an administrator can install a Scenario')
       }
-      emitted = true
       return this.#transitionEpoch(input.context, installableScenarioBlueprints[input.kind])
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -596,19 +599,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_INSTALLED_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        kind: input.kind,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 
@@ -652,7 +642,7 @@ export class ScenarioService {
       scenarioRunId,
       seed: blueprint.seed,
       status: 'active',
-      virtualTime: blueprint.virtualTime,
+      virtualTime: this.#businessClock.now({ workspaceId: context.workspaceId, epoch, scenarioRunId }),
       workspaceId: context.workspaceId,
     }
     return {
@@ -676,22 +666,24 @@ export class ScenarioService {
   }
 
   #mapState(
-    row: ScenarioEpochStateWithDefinitionRow,
+    epochState: EpochClockState,
+    definition: ScenarioDefinitionRecord,
     status: ScenarioState['status'],
+    context: ActorContext,
   ): ScenarioState {
     return {
-      clinicalReview: row.clinical_review_json === null
+      clinicalReview: definition.clinicalReviewJson === null
         ? null
-        : clinicalReviewSchema.parse(JSON.parse(row.clinical_review_json)),
-      epoch: row.epoch,
-      initialStateHash: row.initial_state_hash,
-      kind: row.kind,
-      scenarioId: row.scenario_id,
-      scenarioRunId: row.scenario_run_id,
-      seed: row.seed,
+        : clinicalReviewSchema.parse(JSON.parse(definition.clinicalReviewJson)),
+      epoch: epochState.epoch,
+      initialStateHash: epochState.initialStateHash,
+      kind: definition.kind,
+      scenarioId: epochState.scenarioId,
+      scenarioRunId: epochState.scenarioRunId,
+      seed: epochState.deterministicSeed,
       status,
-      virtualTime: row.virtual_time,
-      workspaceId: row.workspace_id,
+      virtualTime: this.#businessClock.now(context),
+      workspaceId: epochState.workspaceId,
     }
   }
 
@@ -702,14 +694,17 @@ export class ScenarioService {
     workspaceId: string
   }): void {
     const { blueprint } = input
-    this.#scenarioRepo.seedEpochScenarioRows({
+    this.#clockState.seedEpochState({
       workspaceId: input.workspaceId,
       epoch: input.epoch,
       scenarioRunId: input.scenarioRunId,
       scenarioId: blueprint.scenarioId,
-      seed: blueprint.seed,
-      virtualTime: blueprint.virtualTime,
+      deterministicSeed: blueprint.seed,
       initialStateHash: blueprintHash(blueprint),
+    })
+    this.#scenarioRepo.seedEpochScenarioRows({
+      workspaceId: input.workspaceId,
+      epoch: input.epoch,
       hiddenFacts: blueprint.hiddenFacts,
       revealPolicies: blueprint.revealPolicies,
       simulatorRules: blueprint.simulatorRules,
@@ -846,7 +841,7 @@ export class ScenarioService {
             .map(lot => ({ ...lot, lotNumber: lot.lotId }))
         : []),
     ]
-    this.#pharmacyRepo.seedEpochInventoryLots(input.workspaceId, input.epoch, inventory)
+    this.#seedEpochInventoryLots?.(input.workspaceId, input.epoch, inventory)
 
     // Derive inventory lot projections directly in memory (avoids cross-owner SQL join and preserves perf:ci budget).
     const inventoryLots: SeededInventoryLotView[] = inventory
@@ -896,19 +891,9 @@ export class ScenarioService {
     inventoryLots: readonly SeededInventoryLotView[],
   ): void {
     const context = { epoch: input.epoch, workspaceId: input.workspaceId }
-    this.#fhir.create(context, {
-      resourceType: 'Organization',
-      id: 'organization-clinmesh',
-      active: true,
-      identifier: [{
-        system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-organization',
-        value: 'CM-SYN-HOSPITAL-001',
-      }],
-      name: '安康市临床仿真医院',
-      alias: ['Ankang Clinical Simulation Hospital'],
-    })
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
+      ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'] as const,
       ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
       ...syntheticAccounts
         .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
@@ -918,15 +903,26 @@ export class ScenarioService {
           `${account.roleCode} workspace`,
         ] as const),
     ]
-    for (const [id, nameZh, nameEn] of locations) {
-      this.#fhir.create(context, {
+    this.#fhir.createBatch(context, [
+      {
+        resourceType: 'Organization',
+        id: 'organization-clinmesh',
+        active: true,
+        identifier: [{
+          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-organization',
+          value: 'CM-SYN-HOSPITAL-001',
+        }],
+        name: '安康市临床仿真医院',
+        alias: ['Ankang Clinical Simulation Hospital'],
+      },
+      ...locations.map(([id, nameZh, nameEn]) => ({
         resourceType: 'Location',
         id,
         status: 'active',
         name: nameZh,
         alias: [nameEn],
         managingOrganization: { reference: 'Organization/organization-clinmesh' },
-        ...(id === 'location-outpatient'
+        ...(id === 'location-outpatient' || id === 'location-outpatient-cardiology-302'
           ? {
               type: [{
                 coding: [{
@@ -936,30 +932,31 @@ export class ScenarioService {
               }],
             }
           : {}),
-      })
-    }
-    for (const account of syntheticAccounts) {
-      this.#fhir.create(context, {
-        resourceType: 'Practitioner',
-        id: account.practitionerId,
-        active: true,
-        identifier: [{
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-practitioner',
-          value: `CM-SYN-${account.roleCode.toUpperCase()}`,
-        }],
-        name: [{ text: account.name }],
-      })
-      if (['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)) continue
-      this.#fhir.create(context, {
-        resourceType: 'PractitionerRole',
-        id: `practitioner-role-${account.roleCode}`,
-        active: true,
-        practitioner: { reference: `Practitioner/${account.practitionerId}` },
-        organization: { reference: 'Organization/organization-clinmesh' },
-        code: [{ text: account.roleCode }],
-        location: [{ reference: `Location/location-${account.roleCode}` }],
-      })
-    }
+      })),
+      ...syntheticAccounts.flatMap(account => [
+        {
+          resourceType: 'Practitioner',
+          id: account.practitionerId,
+          active: true,
+          identifier: [{
+            system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-practitioner',
+            value: `CM-SYN-${account.roleCode.toUpperCase()}`,
+          }],
+          name: [{ text: account.name }],
+        },
+        ...(['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
+          ? []
+          : [{
+              resourceType: 'PractitionerRole',
+              id: `practitioner-role-${account.roleCode}`,
+              active: true,
+              practitioner: { reference: `Practitioner/${account.practitionerId}` },
+              organization: { reference: 'Organization/organization-clinmesh' },
+              code: [{ text: account.roleCode }],
+              location: [{ reference: `Location/location-${account.roleCode}` }],
+            }]),
+      ]),
+    ])
     const medications = input.blueprint.medicationRulesVersion === 'prescription-conclusion-v1'
       ? hospitalBaseline.catalog.medications.map(medication => ({
           code: medication.code,
@@ -1035,7 +1032,7 @@ export class ScenarioService {
           location: { reference: `Location/${lot.locationId}` },
         },
         productReference: { reference: `Medication/${lot.medicationId}` },
-      })
+      }, { sourceModule: 'pharmacy' })
     }
     if (input.blueprint.kind !== 'density') return
     for (let index = 1; index <= 120; index += 1) {

@@ -5,6 +5,7 @@ import type { PreparationDraft } from './doctor-preparation-state.tsx'
 /** 专病包提示卡在「待开具检验」「待确认诊断」建议清单里的一行。纯数据，不含界面元素。 */
 export interface PackSuggestionRow {
   /** 不可勾选的原因（功能检查项目、目录无对应项目等）。 */
+  referral?: boolean
   blockedReasonZh?: string | undefined
   /** 不采纳目标；`ruleOutItemId` 只在逐项不采纳排雷项时给出。 */
   dismiss?: PackDismissTarget | undefined
@@ -27,10 +28,12 @@ export interface PackSuggestionRow {
 }
 
 export interface ExternalUnverifiedFact {
+  date?: string | undefined
   factId: string
   itemCode: string | undefined
   itemCodes: readonly string[]
   recordType: string
+  sourceReference?: string | undefined
   recordVersion: string
   summary: string
 }
@@ -43,14 +46,14 @@ type OrderableSuggestion = {
 }
 
 /** 后端给出的可开立引用（目录项、带价复核快照、允许的适应症）→ 勾选值；没有引用时给不可勾选原因。 */
-function orderable(item: OrderableSuggestion): Pick<PackSuggestionRow, 'blockedReasonZh' | 'value'> {
+function orderable(item: OrderableSuggestion): Pick<PackSuggestionRow, 'blockedReasonZh' | 'value' | 'referral'> {
   if (item.catalogItemKind === 'laboratory' && item.catalogItemId) {
     if (!item.reviewedService) return { blockedReasonZh: '医院目录中没有可开立的对应项目' }
-    const allowed = item.allowedIndicationCodes ?? []
-    const indicationCode = allowed.length === 0 || allowed.includes('clinical-evaluation') ? 'clinical-evaluation' : allowed[0]!
+    const indicationCode = item.allowedIndicationCodes?.[0]
+    if (!indicationCode) return { blockedReasonZh: '目录未提供可用指征' }
     return { value: { catalogItemId: item.catalogItemId, indicationCode, kind: 'laboratory', reviewedService: item.reviewedService, source: 'manual' } }
   }
-  return { blockedReasonZh: item.catalogUnavailableReasonZh ?? (item.catalogItemKind === 'examination' ? examinationReasonZh : '医院目录中没有对应项目') }
+  return { referral: item.catalogItemKind !== 'examination' && !item.catalogItemId, blockedReasonZh: item.catalogUnavailableReasonZh ?? (item.catalogItemKind === 'examination' ? examinationReasonZh : '医院目录中没有对应项目') }
 }
 
 function ruleOutRow(card: ClinicalPromptCard, item: ClinicalPromptRuleOutItem): PackSuggestionRow {
@@ -90,10 +93,10 @@ export function packSuggestionRows(kind: PackSuggestionRow['kind'], cards: reado
 export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): ExternalUnverifiedFact[] {
   const facts = new Map<string, ExternalUnverifiedFact>()
   for (const card of cards) {
-    const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact')
+    const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact' || item.actionKind === 'verify-reported-fact')
     const ref = card.basedOnFactVersions[0]
     if (suggestion === undefined || ref === undefined || facts.has(ref.factId)) continue
-    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, recordVersion: ref.recordVersion, summary: card.summary })
+    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}), recordVersion: ref.recordVersion, summary: card.summary })
   }
   return [...facts.values()]
 }

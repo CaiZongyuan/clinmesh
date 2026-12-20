@@ -15,6 +15,10 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { MarkdownRenderer } from './markdown-renderer.tsx'
 import {
   getArtifactDetail,
@@ -184,6 +188,8 @@ export function ArtifactPanel({
   const [copied, setCopied] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
 
   useEffect(() => {
     setPreviewVersionId(initialVersionId)
@@ -292,6 +298,10 @@ export function ArtifactPanel({
 
   const handleDownload = async () => {
     if (!artifact || !activeVersion) return
+    if (!localFileExportAllowed) {
+      setRuntimeError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
     setExporting(true)
     try {
       await exportArtifactToOfflineFile({
@@ -336,7 +346,7 @@ export function ArtifactPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <ToggleGroup
+          {layout !== 'overlay' ? <ToggleGroup
             aria-label={zh ? '产物预览与源码切换' : 'Toggle preview and source'}
             onValueChange={(values) => {
               const next = (values as Array<'preview' | 'source'>)[0]
@@ -353,7 +363,7 @@ export function ArtifactPanel({
             <ToggleGroupItem className="h-7 px-2 text-[11px]" value="source">
               {zh ? '源码' : 'Source'}
             </ToggleGroupItem>
-          </ToggleGroup>
+          </ToggleGroup> : null}
 
           <Button
             aria-expanded={historyOpen}
@@ -368,7 +378,7 @@ export function ArtifactPanel({
             <span className="hidden tabular-nums xl:inline">{versions.length || artifact?.currentRevision || 1}</span>
           </Button>
 
-          <Button
+          {layout !== 'overlay' ? <Button
             aria-label={zh ? '复制源码' : 'Copy source'}
             className="h-7 px-1.5"
             disabled={!activeVersion}
@@ -382,14 +392,19 @@ export function ArtifactPanel({
             ) : (
               <CopyIcon aria-hidden="true" className="size-3.5" />
             )}
-          </Button>
+          </Button> : null}
 
           <Button
-            aria-label={zh ? '离线导出文件' : 'Export offline file'}
+            aria-label={localFileExportAllowed
+              ? (zh ? '离线导出文件' : 'Export offline file')
+              : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
             className="h-7 px-1.5"
-            disabled={!artifact || !activeVersion || exporting}
+            disabled={!artifact || !activeVersion || exporting || !localFileExportAllowed}
             onClick={() => { void handleDownload() }}
             size="xs"
+            title={localFileExportAllowed
+              ? undefined
+              : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
             type="button"
             variant="ghost"
           >
@@ -451,6 +466,7 @@ export function ArtifactPanel({
               {zh ? '返回最新版' : 'Back to latest'}
             </Button>
             <Button
+              agentResponsibility
               disabled={restoreMutation.isPending}
               onClick={() => restoreMutation.mutate(activeVersion.versionId)}
               size="xs"
@@ -484,7 +500,7 @@ export function ArtifactPanel({
             <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
               {zh ? '正在加载产物内容…' : 'Loading artifact…'}
             </div>
-          ) : viewMode === 'source' ? (
+          ) : viewMode === 'source' && layout !== 'overlay' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="flex items-center justify-between border-b bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
                 <span>
@@ -644,17 +660,9 @@ export function ArtifactPanel({
         ) : null}
       </div>
 
-      {/* Clinical Provenance & Disclaimer Footer */}
-      <footer className="flex shrink-0 items-center justify-between gap-2 border-t bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
-        <span className="truncate">
-          {zh
-            ? '临床只读分析产物 · 仅供辅助分析，非正式医嘱或病历记录'
-            : 'Read-only clinical projection · for decision support only, not a formal order'}
-        </span>
-        {activeVersion ? (
-          <ArtifactSourcesPopover sources={activeVersion.sources} zh={zh} />
-        ) : null}
-      </footer>
+      {(activeVersion?.sources.length ?? 0) > 0 ? <footer className="flex shrink-0 justify-end border-t px-3 py-1.5">
+        <ArtifactSourcesPopover sources={activeVersion!.sources} zh={zh} />
+      </footer> : null}
     </section>
   )
 

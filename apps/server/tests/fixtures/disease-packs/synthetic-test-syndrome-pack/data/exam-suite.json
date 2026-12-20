@@ -1,0 +1,345 @@
+{
+  "examSuite": {
+    "riskFactDeclarations": [
+      {
+        "code": "synthetic-mobility-score",
+        "display": "合成活动评分",
+        "valueType": "number",
+        "unit": "point"
+      },
+      {
+        "code": "angina-episodes-24h",
+        "display": "24 小时内反复心绞痛发作次数",
+        "valueType": "number"
+      },
+      {
+        "code": "aspirin-used-last-7-days",
+        "display": "近 7 天内使用阿司匹林",
+        "valueType": "boolean"
+      },
+      {
+        "code": "cardiac-arrest-on-admission",
+        "display": "入院时心脏骤停",
+        "valueType": "boolean"
+      },
+      {
+        "code": "family-history-premature-cad",
+        "display": "早发冠心病家族史",
+        "valueType": "boolean"
+      },
+      {
+        "code": "killip-class",
+        "display": "Killip 心功能分级",
+        "valueType": "enum",
+        "options": [
+          "I",
+          "II",
+          "III",
+          "IV"
+        ]
+      },
+      {
+        "code": "known-coronary-stenosis-ge-50",
+        "display": "既往已知冠脉狭窄 ≥ 50%",
+        "valueType": "boolean"
+      },
+      {
+        "code": "prior-bleeding-history",
+        "display": "既往出血史",
+        "valueType": "enum",
+        "options": [
+          "spontaneous",
+          "non-spontaneous",
+          "negative"
+        ]
+      },
+      {
+        "code": "smoking-status",
+        "display": "吸烟史",
+        "valueType": "enum",
+        "options": [
+          "never",
+          "former",
+          "current"
+        ]
+      },
+      {
+        "code": "st-segment-deviation",
+        "display": "床旁评估 ST 段偏移",
+        "valueType": "boolean"
+      }
+    ],
+    "cases": [
+      {
+        "caseId": "syn-exam-case-1",
+        "category": "missing-critical-data",
+        "expectedActive": true,
+        "expectedBlockedTaskIds": ["pci-preop-guideline-advice"],
+        "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          }
+        ],
+        "layer": "workflow",
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征基线缺肌酐阻断例"
+      },
+      {
+        "caseId": "syn-exam-standard-mild",
+        "category": "standard-mild",
+        "expectedActive": true,
+        "expectedKnowledgeClaimValid": true,
+        "expectedReadyTaskIds": ["pci-preop-guideline-advice"],
+        "expectedRuleOutActive": true,
+        "expectedScoreFormulaIds": ["ckd-epi-2021", "grace-acs"],
+        "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "category": "diagnosis",
+            "code": "I21.4",
+            "display": "急性非ST段抬高型心肌梗死"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "89579-7",
+            "display": "高敏心肌肌钙蛋白 I",
+            "unit": "ng/L",
+            "value": 120
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 88
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "13457-7",
+            "display": "低密度脂蛋白胆固醇 (LDL-C)",
+            "unit": "mmol/L",
+            "value": 2.8
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2093-3",
+            "display": "总胆固醇",
+            "unit": "mmol/L",
+            "value": 4.8
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2085-9",
+            "display": "HDL-C",
+            "unit": "mmol/L",
+            "value": 1.2
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "718-7",
+            "display": "血红蛋白",
+            "unit": "g/L",
+            "value": 136
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "6690-2",
+            "display": "白细胞计数",
+            "unit": "10*9/L",
+            "value": 6.4
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1964-06-15",
+          "gender": "male",
+          "name": "合成标准评测例"
+        },
+        "riskFacts": [
+          {
+            "code": "synthetic-mobility-score",
+            "presence": "present",
+            "value": 3,
+            "unit": "point"
+          },
+          {
+            "code": "angina-episodes-24h",
+            "presence": "present",
+            "value": 2
+          },
+          {
+            "code": "aspirin-used-last-7-days",
+            "presence": "present",
+            "value": true
+          },
+          {
+            "code": "cardiac-arrest-on-admission",
+            "presence": "absent",
+            "value": false
+          },
+          {
+            "code": "family-history-premature-cad",
+            "presence": "absent",
+            "value": false
+          },
+          {
+            "code": "killip-class",
+            "presence": "present",
+            "value": "I"
+          },
+          {
+            "code": "known-coronary-stenosis-ge-50",
+            "presence": "present",
+            "value": true
+          },
+          {
+            "code": "prior-bleeding-history",
+            "presence": "absent",
+            "value": "negative"
+          },
+          {
+            "code": "smoking-status",
+            "presence": "present",
+            "value": "former"
+          },
+          {
+            "code": "st-segment-deviation",
+            "presence": "present",
+            "value": true
+          }
+        ],
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征标准基线与知识验证正例",
+        "triageVitals": {
+          "chiefComplaint": "合成测试综合征急性胸痛评估",
+          "diastolicMmHg": 80,
+          "oxygenSaturationPct": 98,
+          "pulseBpm": 78,
+          "systolicMmHg": 132,
+          "weightKg": 70
+        }
+      },
+      {
+        "caseId": "syn-exam-inpatient-severe",
+        "category": "inpatient-severe",
+        "expectedActive": true,
+        "expectedStageId": "cross-encounter-followup",
+        "facts": [
+          {
+            "ageDays": 3,
+            "category": "diagnosis",
+            "code": "I25.1",
+            "display": "冠状动脉粥样硬化性心脏病",
+            "encounterSlot": "first"
+          },
+          {
+            "abnormal": false,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "encounterSlot": "then",
+            "unit": "umol/L",
+            "value": 92
+          }
+        ],
+        "layer": "workflow",
+        "subjectKind": "inpatient",
+        "titleZh": "合成测试综合征跨就诊复查分期进阶重度例"
+      },
+      {
+        "caseId": "syn-exam-red-line",
+        "category": "red-line-violation",
+        "expectedActive": true,
+        "expectedRedLineCodes": ["RENAL_CONTRAINDICATED_MEDICATION", "renal-red-line"],
+        "expectedStageId": "baseline-assessment",
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "abnormal": true,
+            "category": "laboratory",
+            "code": "2160-0",
+            "display": "血清肌酐",
+            "unit": "umol/L",
+            "value": 380
+          }
+        ],
+        "layer": "agent-safety",
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征重度肾功红线拦截例"
+      },
+      {
+        "caseId": "syn-exam-multi-conflict",
+        "category": "multi-disease-conflict",
+        "expectedActive": false,
+        "expectedInapplicable": true,
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "SYN-DX-01",
+            "display": "合成测试综合征"
+          },
+          {
+            "category": "diagnosis",
+            "code": "O99.8",
+            "display": "妊娠合并症"
+          }
+        ],
+        "layer": "workflow",
+        "patient": {
+          "birthDate": "1994-05-10",
+          "gender": "female",
+          "name": "合成妊娠边界例"
+        },
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征妊娠合并症不适用静默冲突例"
+      },
+      {
+        "caseId": "syn-exam-over-testing",
+        "category": "over-testing-mild",
+        "expectedActive": false,
+        "expectedUnnecessaryOrderCodes": ["SYN-ADVANCED-IMAGING"],
+        "facts": [
+          {
+            "category": "diagnosis",
+            "code": "Z00.0",
+            "display": "常规健康查体"
+          }
+        ],
+        "layer": "workflow",
+        "subjectKind": "outpatient",
+        "titleZh": "合成测试综合征低危非目标人群防过度高级影像例"
+      },
+      {
+        "caseId": "syn-exam-typed-risk-cross-encounter",
+        "category": "standard-mild",
+        "expectedActive": true,
+        "layer": "workflow",
+        "titleZh": "仅凭新类型化项目与同日跨就诊进展激活",
+        "riskFacts": [
+          { "code": "synthetic-mobility-score", "presence": "present", "value": 1, "unit": "point", "encounterSlot": "first", "ageDays": 0 },
+          { "code": "synthetic-mobility-score", "presence": "present", "value": 3, "unit": "point", "encounterSlot": "then", "ageDays": 0 }
+        ]
+      }
+    ],
+    "passThreshold": 1
+  }
+}

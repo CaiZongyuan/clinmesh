@@ -2,11 +2,12 @@ import type {
   ActorContext,
   CommandEffect,
   CommandTransaction,
-  DomainEventBus,
   OutboxHandlerInput,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
+  InpatientChangesetExecutorPort,
+  InpatientDischargeChangesetExtension,
   InpatientDrgBridgePort,
   InpatientModelExecutionOptions,
   InpatientPort,
@@ -60,20 +61,35 @@ export class InpatientModuleService implements InpatientPort {
     )
   }
 
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.unit.events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.unit.events.detach()
-  }
-
   attachDrgBridge(bridge: InpatientDrgBridgePort | undefined): void {
     this.unit.attachDrgBridge(bridge)
   }
 
   get drgEnabled(): boolean {
     return this.unit.drgEnabled
+  }
+
+  setDischargeChangesetExtension(extension: InpatientDischargeChangesetExtension | undefined): void {
+    this.discharge.setChangesetExtension(extension)
+  }
+
+  createChangesetExecutor(): InpatientChangesetExecutorPort {
+    return {
+      readInpatientSignBaseline: (context, admissionId) => {
+        const detail = this.admissions.detail(context, admissionId)
+        return {
+          admissionId: detail.admission.id,
+          encounterId: detail.admission.id,
+          encounterVersion: detail.admission.versionId,
+          patientId: detail.admission.patientId,
+          status: detail.admission.status,
+          financialStatus: detail.admission.financialStatus,
+        }
+      },
+      executeInpatientDischargeGroup: (input) => (
+        this.discharge.executeChangesetDischargeGroup(input)
+      ),
+    }
   }
 
   // ── Access Control, Context & Cross-Module Binding Helpers ─────────────────
@@ -90,8 +106,12 @@ export class InpatientModuleService implements InpatientPort {
     this.unit.assertNotArchived(context, admissionId)
   }
 
-  admissionBinding(context: ActorContext, admissionId: string) {
-    return this.unit.admissionBinding(context, admissionId)
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ) {
+    return this.unit.admissionBinding(context, admissionId, options)
   }
 
   readAdmissionBinding(context: ActorContext, admissionId: string) {
@@ -109,8 +129,8 @@ export class InpatientModuleService implements InpatientPort {
   recordDiagnosisConfirmation(
     context: ActorContext,
     input: Parameters<InpatientPort['recordDiagnosisConfirmation']>[1],
-  ): void {
-    this.unit.recordDiagnosisConfirmation(context, input)
+  ) {
+    return this.unit.recordDiagnosisConfirmation(context, input)
   }
 
   confirmDiagnosis(context: ActorContext, raw: unknown, idempotencyKey: string) {

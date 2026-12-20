@@ -10,7 +10,7 @@ import {
   toggleDiseasePack,
   type DiseasePackTarget,
 } from '../../shell/api-client.ts'
-import { doctorClinicalScoresKey } from './clinical-scores-panel.tsx'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 
 /** `revision` 由调用方给出：门诊传入随等待报告轮询变化的病例修订，报告到达时换 key 重取；本模块不新增轮询。 */
 export interface DiseasePackReadOptions {
@@ -36,8 +36,17 @@ export const diseasePackKeys = {
   ): boolean => queryKey[0] === DISEASE_PACK_ROOT_KEY && queryKey[2] === kind && (id === undefined || queryKey[3] === id),
   packs: (scope: unknown, target: DiseasePackTarget, revision?: string) =>
     [...diseasePackKeys.subject(scope, target), 'packs', revision ?? null] as const,
-  prompts: (scope: unknown, target: DiseasePackTarget, query: ClinicalPromptReadQuery, revision?: string) =>
-    [...diseasePackKeys.subject(scope, target), PROMPTS_SEGMENT, Object.entries(query).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)), revision ?? null] as const,
+  prompts: (scope: unknown, target: DiseasePackTarget, query: ClinicalPromptReadQuery, revision?: string) => [
+    ...diseasePackKeys.subject(scope, target),
+    PROMPTS_SEGMENT,
+    Object.entries(query)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, key === 'actionContext' && query.actionContext !== undefined
+        ? [query.actionContext.actionId, query.actionContext.contextKey]
+        : value] as const)
+      .sort(([left], [right]) => left.localeCompare(right)),
+    revision ?? null,
+  ] as const,
   promptsIncludeDismissed: (queryKey: readonly unknown[]): boolean => {
     const params = queryKey[4] === PROMPTS_SEGMENT && Array.isArray(queryKey[PROMPTS_PARAMS_INDEX])
       ? queryKey[PROMPTS_PARAMS_INDEX] as ReadonlyArray<readonly [string, unknown]>
@@ -66,8 +75,9 @@ export function useDiseasePacks(target: DiseasePackTarget, scope: unknown, optio
 }
 
 export function useClinicalPrompts(target: DiseasePackTarget, scope: unknown, query: ClinicalPromptReadQuery, options: DiseasePackReadOptions = {}) {
-  return useQuery({
+  return useQuery<ClinicalPromptBundle>({
     enabled: options.enabled ?? true,
+    refetchInterval: current => current.state.data?.adviceRun?.status === 'running' ? 1000 : false,
     queryFn: ({ signal }) => getClinicalPrompts(target, query, signal),
     queryKey: diseasePackKeys.prompts(scope, target, query, options.revision),
     placeholderData: keepOnRevisionChange(diseasePackKeys.prompts(scope, target, query, options.revision)),
@@ -119,17 +129,20 @@ export function useRefetchDiseasePacksOnChange(target: DiseasePackTarget, scope:
 export function useToggleDiseasePack(target: DiseasePackTarget, scope: unknown) {
   const client = useQueryClient()
   return useMutation({
+    mutationKey: [...diseasePackKeys.subject(scope, target), 'toggle'],
     mutationFn: ({ packId, ...body }: DiseasePackToggleBody & { packId: string }) =>
       toggleDiseasePack(target, packId, body, newIdempotencyKey()),
     onSuccess: response => {
       const entry = response.data
+      void client.cancelQueries({ queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] })
       client.setQueriesData<DiseasePackRuntimeBundle>(
         { queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] },
         current => current === undefined
           ? current
           : {
               ...current,
-              packs: current.packs.map(item => item.packId === entry.packId ? entry : item),
+              packs: current.packs.map(item => item.packId === entry.packId
+                && (!item.bindingStatus || entry.manualOverrideVersion >= item.manualOverrideVersion) ? entry : item),
             },
       )
       // 不返回失效 Promise：按钮与表单在 toggle 返回后立即解阻收起，慢查询在后台非阻塞重拉。

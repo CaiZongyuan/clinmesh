@@ -1,9 +1,7 @@
+import type { LaboratoryReport, ImagingReport, PathologyReport, ExaminationReport } from '@clinmesh/contracts/his'
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type {
-  acknowledgeExaminationReportResponseSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   ApiConflict,
   caseExaminationServiceCatalogSchema,
   caseImagingServiceCatalogSchema,
@@ -11,6 +9,7 @@ import type {
   casePathologyServiceCatalogSchema,
   ClinicalCatalog,
   completedCaseLaboratoryRequestSchema,
+  correctExaminationReportResponseSchema,
   correctImagingReportResponseSchema,
   correctLaboratoryReportResponseSchema,
   correctPathologyReportResponseSchema,
@@ -58,18 +57,20 @@ import type { referenceConceptSnapshotSchema } from '@clinmesh/contracts/referen
 import type { InvestigationResultContent } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
 import {
+  createInTransactionHookToken,
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type ExpectedVersionConflictError,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
+import type { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
+import type { AdminTaskScope } from '../identity/ports.ts'
 import type {
   ClinicalRequestKind,
   ClinicalRequestPolicy,
@@ -122,7 +123,7 @@ export class ImagingStudyReadError extends Error {
   }
 }
 
-// ── Typed Domain Events ─────────────────────────────────────────────────────
+// ── Clinical Request Schemas ────────────────────────────────────────────────
 
 export const clinicalRequestKindSchema = z.enum(['laboratory', 'imaging', 'pathology', 'examination'])
 export const clinicalRequestStatusSchema = z.enum([
@@ -135,84 +136,70 @@ export const clinicalRequestStatusSchema = z.enum([
   'cancelled',
 ])
 
-export const diagnosticsRequestCreatedPayloadSchema = z.object({
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  scope: z.enum(['outpatient', 'inpatient']),
-  serviceRequestId: z.string().min(1),
-  executionTaskId: z.string().min(1),
-  catalogItemId: z.string().min(1),
-  authoredBy: z.string().min(1),
-}).strict()
+// ── In-Transaction Hooks ────────────────────────────────────────────────────
 
-export const diagnosticsRequestStatusChangedPayloadSchema = z.object({
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  fromStatus: clinicalRequestStatusSchema,
-  toStatus: clinicalRequestStatusSchema,
-  version: z.number().int().positive(),
-  diagnosticReportId: z.string().min(1).optional(),
-  reason: z.string().min(1).optional(),
-}).strict()
+export const DIAGNOSTICS_REQUEST_CANCELLED_HOOK = createInTransactionHookToken<{
+  context: ActorContext
+  serviceRequestId: string
+}>('diagnostics.request.cancelled', { publisherModuleId: 'diagnostics', description: '院内检查退单' })
 
-export const diagnosticsReportAcknowledgedPayloadSchema = z.object({
-  acknowledgementId: z.string().min(1),
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  diagnosticReportId: z.string().min(1),
-  acknowledgedBy: z.string().min(1),
-  acknowledgedAt: z.iso.datetime({ offset: true }),
-  requestVersion: z.number().int().positive(),
-}).strict()
+export const DIAGNOSTICS_REPORT_VIEWED_HOOK = createInTransactionHookToken<{
+  recordAudit: (record: () => void) => void
+  context: ActorContext
+  caseId: string
+}>('diagnostics.report.viewed', { publisherModuleId: 'diagnostics', description: '责任医生首次主动查看报告全文' })
 
-export const diagnosticsAngiographyRecordedPayloadSchema = z.object({
-  reportId: z.string().min(1),
-  admissionId: z.string().min(1),
-  procedureId: z.string().min(1),
-  status: z.enum(['processing', 'final', 'partial', 'unavailable']),
-  version: z.number().int().positive(),
-  issuedAt: z.iso.datetime({ offset: true }).nullable(),
-}).strict()
+export interface DiagnosticsReportPublishedHookPayload {
+  readonly kind: ClinicalRequestKind
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly reportReference: string
+  readonly reportName?: string
+}
 
-export type DiagnosticsRequestCreatedPayload = z.infer<typeof diagnosticsRequestCreatedPayloadSchema>
-export type DiagnosticsRequestStatusChangedPayload = z.infer<typeof diagnosticsRequestStatusChangedPayloadSchema>
-export type DiagnosticsReportAcknowledgedPayload = z.infer<typeof diagnosticsReportAcknowledgedPayloadSchema>
-export type DiagnosticsAngiographyRecordedPayload = z.infer<typeof diagnosticsAngiographyRecordedPayloadSchema>
-
-export const DIAGNOSTICS_REQUEST_CREATED_EVENT = defineDomainEvent(
-  'diagnostics.request.created',
-  diagnosticsRequestCreatedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
+export const DIAGNOSTICS_REPORT_PUBLISHED_HOOK = createInTransactionHookToken<DiagnosticsReportPublishedHookPayload>(
+  'diagnostics.report.published',
+  {
+    publisherModuleId: 'diagnostics',
+    description: '医技检查/检验/放射/病理报告在命令事务内发布完成时同步触发的同事务钩子',
+  },
 )
 
-export const DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT = defineDomainEvent(
-  'diagnostics.request.status_changed',
-  diagnosticsRequestStatusChangedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
+export interface DiagnosticsReportCorrectedHookPayload {
+  readonly recordClosureEffect?: (effect: CommandEffect) => void
+  readonly kind: ClinicalRequestKind
+  readonly requestId: string
+  readonly caseId: string
+  readonly context: ActorContext
+  readonly previousReportReference: string
+  readonly reportReference: string
+  readonly status: 'corrected'
+}
+
+export const DIAGNOSTICS_REPORT_CORRECTED_HOOK = createInTransactionHookToken<DiagnosticsReportCorrectedHookPayload>(
+  'diagnostics.report.corrected',
+  {
+    publisherModuleId: 'diagnostics',
+    description: '医技检查/检验/放射/病理报告在命令事务内更正签发时同步触发的同事务钩子',
+  },
 )
 
-export const DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT = defineDomainEvent(
-  'diagnostics.report.acknowledged',
-  diagnosticsReportAcknowledgedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
+export interface DiagnosticsReportReviewAuthorizationInput {
+  readonly context: ActorContext
+  readonly requestKind: ClinicalRequestKind
+  readonly requestId: string
+  readonly caseId: string
+  readonly diagnosticReportId: string
+  readonly serviceRequestId: string
+}
 
-export const DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT = defineDomainEvent(
-  'diagnostics.angiography.recorded',
-  diagnosticsAngiographyRecordedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
-
-export const DIAGNOSTICS_DOMAIN_EVENTS = [
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
-  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-] as const
+/**
+ * 报告复核授权扩展点（由 diagnostics 定义，高层模块在 link 阶段注入，默认空操作）：
+ * 返回 true 时对某申请额外放行复核已阅（如闭环责任人与接手的备班医生）。
+ */
+export type DiagnosticsReportReviewAuthorizer = (
+  input: DiagnosticsReportReviewAuthorizationInput,
+) => boolean
 
 // ── Shared Kernel / Result / Study Reader Contracts ─────────────────────────
 
@@ -248,7 +235,7 @@ export interface ReportAcknowledgement {
 }
 
 export interface ExaminationResult {
-  snapshotId: string
+  snapshotId?: string | undefined
   content: InvestigationResultContent
 }
 
@@ -306,7 +293,13 @@ export interface DiagnosticsInpatientAdmissionOwner {
   readonly source_case_id: string | null
 }
 
+export interface SimulationReportClock {
+  complete(actor: ActorContext, caseId: string, service: string, minutes: number): string | undefined
+  history(actor: ActorContext, caseId: string): Array<{ occurredAt: string; minutes: number; title: string }>
+}
+
 export interface DiagnosticsContextPort {
+  reportClock?: SimulationReportClock | undefined
   virtualTime(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>): string
   listActiveWorkspaceEpochs(): Array<{ readonly workspaceId: string; readonly epoch: string }>
   readInpatientAdmissionOwner(
@@ -314,6 +307,21 @@ export interface DiagnosticsContextPort {
     caseId: string,
   ): DiagnosticsInpatientAdmissionOwner | undefined
   assertInpatientRecordWritable(context: ActorContext, caseId: string): void
+  assertInpatientSubjectAccess?(
+    context: ActorContext,
+    admissionId: string,
+    mode: 'read' | 'write',
+  ): void
+  assertAdminTaskAllowed?(context: ActorContext, task: AdminTaskScope): void
+  canWriteSubject?(
+    context: ActorContext,
+    input: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): boolean
+  requiresSameVisitReview?(context: ActorContext, caseId: string): boolean
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
   hasMaterializedSyntheticCase(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -374,8 +382,10 @@ export interface DiagnosticsLegacyCompletedLabRefs {
 }
 
 export interface DiagnosticsOutpatientHostPort {
+  requiresSameVisitReview?(context: ActorContext, caseId: string): boolean
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertDoctorCaseAccessible?(context: ActorContext, caseId: string): void
   requireDoctorCase(context: ActorContext, caseId: string): void
@@ -383,13 +393,6 @@ export interface DiagnosticsOutpatientHostPort {
   hasConsultation(context: ActorContext, caseId: string): boolean
   patientAllergyCodes(context: ActorContext, patientId: string): ReadonlySet<string>
   catalogItem(context: ActorContext, itemId: string, kind: 'laboratory'): DiagnosticsCatalogRow
-  reportPublished(
-    transaction: CommandTransaction,
-    context: ActorContext,
-    caseId: string,
-    reportReference: string,
-    reportName?: string,
-  ): void
   expectedVersionWorkflowError(
     error: ExpectedVersionConflictError,
     details: {
@@ -403,18 +406,49 @@ export interface DiagnosticsOutpatientHostPort {
   readFirstVisitDraftVersion(context: ActorContext, caseId: string): number | undefined
   markOutpatientCaseAwaitingLabPayment(
     context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly doctorTaskId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly serviceRequestId: string
+    },
+  ): {
+    readonly completedTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
+  markOutpatientCaseAwaitingLis?(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly doctorTaskId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly serviceRequestId: string
+    },
+  ): {
+    readonly completedTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
+  findOutpatientCaseResponsibleRoleId?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
-    serviceRequestId: string,
-    now: string,
-  ): void
+  ): string | undefined
   readOutpatientCaseForLegacyLis(context: ActorContext, caseId: string): DiagnosticsLegacyLisCaseRow | undefined
   markOutpatientCaseAwaitingRevisit(
     context: ActorContext,
-    caseId: string,
-    diagnosticReportId: string,
-    revisitTaskId: string,
-    now: string,
-  ): void
+    input: {
+      readonly caseId: string
+      readonly diagnosticReportId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly patientId: string
+      readonly revisitTaskId: string
+    },
+  ): {
+    readonly revisitTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
   readLegacyCompletedCaseLaboratoryRefs(
     context: ActorContext,
     caseId: string,
@@ -474,13 +508,78 @@ export interface DiagnosticsExternalResolversPort {
   ): Promise<{ result: PathologyResult } | { error: unknown }>
 }
 
+// ── Legacy Draft Ownership Guard Extension Point ───────────────────────────
+
+export interface DiagnosticsLegacyDraftOwnershipGuard {
+  assertLegacyDraftWritable(input: {
+    readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+    readonly caseId: string
+    readonly groupKind: 'investigation-batch'
+    readonly investigationKind: ClinicalRequestKind
+    readonly operationId: string
+  }): void
+}
+
+export type DiagnosticsUncommittedInvestigationDraft =
+  | {
+      readonly kind: 'laboratory'
+      readonly catalogItemId: string
+      readonly indicationCode: string
+    }
+  | {
+      readonly kind: 'examination' | 'imaging'
+      readonly serviceId: string
+      readonly indication: string
+    }
+  | {
+      readonly kind: 'pathology'
+      readonly serviceId: string
+      readonly purpose: string
+      readonly sourceProcedureReference: string
+    }
+
 // ── Public DiagnosticsPort ──────────────────────────────────────────────────
 
 export interface DiagnosticsPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
+  attachReportClock?(clock: SimulationReportClock | undefined): void
+  timeAdvances?(context: ActorContext, caseId: string): ReturnType<SimulationReportClock['history']>
+  visitReports(context: ActorContext, caseId: string): NonNullable<import('@clinmesh/contracts/his').EncounterCompletionPreview['reports']>
+  pendingSameVisitReview(context: ActorContext, caseId: string): import('@clinmesh/contracts/clinical-proposal').PendingReportReview[] | undefined
+  prepareSameVisitReview(context: ActorContext, caseId: string, reports: import('@clinmesh/contracts/clinical-proposal').PendingReportReview[]):
+    Promise<(key: string) => readonly CommandEffect[]>
+  sameVisitReportViews(context: ActorContext, caseId: string): Array<{ reportId: string; version: string }>
+  viewReport(context: ActorContext, encounterId: string, input: { reportId: string; version: string }, idempotencyKey: string):
+    CommandResponse<{ reportId: string; version: string }>
+  setLegacyDraftOwnershipGuard?(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void
+  registerReportReviewAuthorizer?(authorizer: DiagnosticsReportReviewAuthorizer): () => void
+  readUncommittedInvestigationDraft?(
+    context: ActorContext,
+    caseId: string,
+    kind: ClinicalRequestKind,
+  ): DiagnosticsUncommittedInvestigationDraft | undefined
+  // Asset readiness & baseline service seeding helpers
+  imagingReadyExamCodes?(): Promise<ReadonlySet<ImagingExamCode>>
+  ensureBaselineServices?(): void
 
   // Shared clinical request kernel helpers
+  supersededReportId(context: ActorContext, reportId: string): string | undefined
+  readReviewReport(context: ActorContext, reportId: string, version: number):
+    LaboratoryReport | ImagingReport | PathologyReport | ExaminationReport | undefined
+  prepareReportAcknowledgement(context: ActorContext, reportId: string, version: number):
+    Promise<((transaction: CommandTransaction) => CommandEffect[]) | undefined>
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
+  pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
+  queueRequests(context: ActorContext, caseIds: readonly string[]): {
+    caseId: string
+    requestId: string
+    status: ClinicalRequestStatus
+  }[]
+  listCaseRequestSummaries?(context: ActorContext, caseId: string): {
+    readonly requestId: string
+    readonly kind: ClinicalRequestKind
+    readonly title: string
+    readonly status: ClinicalRequestStatus
+  }[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(
@@ -520,6 +619,7 @@ export interface DiagnosticsPort {
   applySaveLaboratoryRequestDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       catalogItemId: LaboratoryRequestCatalogItemId
       context: ActorContext
       encounterId: string
@@ -532,6 +632,7 @@ export interface DiagnosticsPort {
   applyDeleteLaboratoryRequestDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -561,6 +662,7 @@ export interface DiagnosticsPort {
     input: { page: number; pageSize: number; query?: string },
   ): z.infer<typeof caseLaboratoryCatalogSearchSchema>
   saveLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -570,6 +672,7 @@ export interface DiagnosticsPort {
     indicationCode: string
   }): CommandResponse<z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>>
   deleteLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -599,14 +702,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof laboratoryRequestActionResponseSchema.shape.data>>
-  acknowledgeLaboratoryReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<z.infer<typeof acknowledgeLaboratoryReportResponseSchema.shape.data>>
   correctLaboratoryReport(input: {
     conclusion: string
     context: ActorContext
@@ -632,6 +727,7 @@ export interface DiagnosticsPort {
   examinationServiceCatalog(context: ActorContext): z.infer<typeof caseExaminationServiceCatalogSchema>
   examinationState(context: ActorContext, caseId: string): z.infer<typeof examinationRequestStateSchema>
   saveExaminationDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -641,6 +737,7 @@ export interface DiagnosticsPort {
     serviceId: string
   }): CommandResponse<z.infer<typeof examinationRequestDraftResponseSchema.shape.data>>
   deleteExaminationDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -670,14 +767,17 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof examinationRequestActionResponseSchema.shape.data>>
-  acknowledgeExaminationReport(input: {
+  correctExaminationReport(input: {
+    conclusion: string
     context: ActorContext
     diagnosticReportId: string
     expectedRequestVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
+    reason: string
     requestId: string
-  }): CommandResponse<z.infer<typeof acknowledgeExaminationReportResponseSchema.shape.data>>
+    results: InvestigationResultContent['results']
+  }): CommandResponse<z.infer<typeof correctExaminationReportResponseSchema.shape.data>>
 
   // Imaging requests & study reader
   imagingServiceCatalog(context: ActorContext): Promise<z.infer<typeof caseImagingServiceCatalogSchema>>
@@ -689,6 +789,7 @@ export interface DiagnosticsPort {
   applySaveImagingDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -701,6 +802,7 @@ export interface DiagnosticsPort {
   applyDeleteImagingDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -726,6 +828,7 @@ export interface DiagnosticsPort {
     effects: CommandEffect[]
   }
   saveImagingDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -735,6 +838,7 @@ export interface DiagnosticsPort {
     serviceId: string
   }): CommandResponse<z.infer<typeof imagingRequestDraftResponseSchema.shape.data>>
   deleteImagingDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -764,14 +868,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof imagingRequestActionResponseSchema.shape.data>>
-  acknowledgeImagingReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): Promise<CommandResponse<z.infer<typeof acknowledgeImagingReportResponseSchema.shape.data>>>
   correctImagingReport(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -812,6 +908,7 @@ export interface DiagnosticsPort {
   applySavePathologyDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -826,6 +923,7 @@ export interface DiagnosticsPort {
   applyDeletePathologyDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -851,6 +949,7 @@ export interface DiagnosticsPort {
     effects: CommandEffect[]
   }
   savePathologyDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -861,6 +960,7 @@ export interface DiagnosticsPort {
     sourceProcedureReference: string
   }): Promise<CommandResponse<z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>>>
   deletePathologyDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -890,14 +990,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof pathologyRequestActionResponseSchema.shape.data>>
-  acknowledgePathologyReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): Promise<CommandResponse<z.infer<typeof acknowledgePathologyReportResponseSchema.shape.data>>>
   correctPathologyReport(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -1062,3 +1154,243 @@ export const DIAGNOSTICS_PORT = createPortToken<DiagnosticsPort>('diagnostics.se
   owner: 'diagnostics',
   description: 'Shared ClinicalRequestKernel, laboratory, functional examination, imaging, pathology, inpatient investigations, and coronary angiography',
 })
+
+// ── Consumer-Defined Peer & Reverse Ports ───────────────────────────────────
+
+export interface DiagnosticsOutpatientPeerPort extends DiagnosticsOutpatientHostPort {
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+}
+
+export interface DiagnosticsInpatientPeerPort extends DiagnosticsInpatientHostPort {
+  readInpatientAdmissionOwner(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): DiagnosticsInpatientAdmissionOwner | undefined
+  assertInpatientRecordWritable(context: ActorContext, caseId: string): void
+}
+
+export interface LaboratorySimulationResultSnapshot {
+  readonly content: InvestigationResultContent
+  readonly inputHash: string
+  readonly provenance?: {
+    readonly datasetReleaseId: string
+    readonly generationPolicyVersion: string
+    readonly referenceReleaseId: string
+  }
+  readonly snapshotId: string
+  readonly source: 'adult-reference-baseline' | 'investigation-agent' | 'mixed' | 'synthea-exact' | 'case-truth-exact'
+}
+
+export type DiagnosticLaboratorySimulationOutcome =
+  | { readonly kind: 'resolved'; readonly resultSnapshot?: LaboratorySimulationResultSnapshot }
+  | { readonly kind: 'deferred'; readonly result: OutboxHandlerResult; readonly markAmbiguousFailed?: boolean }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticExaminationSimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: ExaminationResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticImagingSimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: ImagingResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticPathologySimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: PathologyResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+/**
+ * Consumer-defined sandbox simulation resolver port owned by `diagnostics` and
+ * provided by `case-simulation` in `sandbox` mode only (never imported statically
+ * from `case-simulation`).
+ */
+export interface DiagnosticSimulationResolverPort {
+  imagingStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  imagingResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: ImagingResult } | { error: unknown }>
+  pathologyOffering(
+    context: ActorContext,
+    target: { outpatientCaseId: string } | { encounterId: string },
+  ): Promise<{
+    readyExamCodes: ReadonlySet<PathologyExamCode>
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+  }>
+  pathologyStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  pathologyResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: PathologyResult } | { error: unknown }>
+  hasMaterializedSyntheticCase(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): boolean
+  readScenarioHiddenFact(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    factCode: string,
+  ): string | undefined
+  readSyntheticCaseTruthForSimulator(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): { readonly hiddenResources?: ReadonlyArray<{ readonly resource: unknown }> } | undefined
+  generationCapabilityForCase?: (
+    workspaceId: string,
+    epoch: string,
+    outpatientCaseId: string,
+    concept: z.infer<typeof referenceConceptSnapshotSchema>,
+  ) => InvestigationGenerationCapability
+  resolveLaboratoryRequest?(input: {
+    readonly event: OutboxHandlerInput
+    readonly generationAttempt?: number
+    readonly isCurrent: () => boolean
+    readonly requestId: string
+    readonly signal: AbortSignal
+  }): Promise<DiagnosticLaboratorySimulationOutcome>
+  resolveExaminationRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): DiagnosticExaminationSimulationOutcome
+  resolveImagingRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): Promise<DiagnosticImagingSimulationOutcome>
+  resolvePathologyRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): Promise<DiagnosticPathologySimulationOutcome>
+}
+
+export interface DiagnosticsScopeLookupPort {
+  findRequestScopeByServiceRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    serviceRequestId: string,
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined
+  findRequestScopeByRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    requestId: string,
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null; readonly executionTaskId: string } | undefined
+}
+
+export interface DiagnosticsAssetLibrariesPort {
+  readonly imagingLibrary: ImagingAssetLibrary
+  readonly pathologyLibrary: PathologyAssetLibrary
+}
+
+export const DIAGNOSTICS_OUTPATIENT_PEER_PORT = createPortToken<DiagnosticsOutpatientPeerPort>(
+  'diagnostics.outpatient-peer',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined outpatient host & order prerequisite port implemented by outpatient',
+  },
+)
+
+export const DIAGNOSTICS_INPATIENT_PEER_PORT = createPortToken<DiagnosticsInpatientPeerPort>(
+  'diagnostics.inpatient-peer',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined inpatient host & admission owner port implemented by inpatient',
+  },
+)
+
+export const DIAGNOSTIC_SIMULATION_RESOLVER_PORT = createPortToken<DiagnosticSimulationResolverPort>(
+  'diagnostics.simulation-resolver',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined sandbox simulation resolver port implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const DIAGNOSTICS_SCOPE_LOOKUP_PORT = createPortToken<DiagnosticsScopeLookupPort>(
+  'diagnostics.scope-lookup',
+  {
+    owner: 'diagnostics',
+    description: 'Read-only diagnostics request scope lookups for agent-runtime patient scope guard',
+  },
+)
+
+export const DIAGNOSTICS_ASSET_LIBRARIES_PORT = createPortToken<DiagnosticsAssetLibrariesPort>(
+  'diagnostics.asset-libraries',
+  {
+    owner: 'diagnostics',
+    description: 'Shared ImagingAssetLibrary and PathologyAssetLibrary handles owned by diagnostics',
+  },
+)
+
+export interface DiagnosticsPreparedBatchContext {
+  readonly imagingReadyExamCodes?: ReadonlySet<ImagingExamCode> | undefined
+  readonly pathologyOffering?: {
+    readonly readyExamCodes: ReadonlySet<PathologyExamCode>
+    readonly sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+  } | undefined
+}
+
+export interface DiagnosticsChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface DiagnosticsChangesetExecutorPort {
+  prepareOutpatientInvestigationBatch(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly investigationKind: ClinicalRequestKind
+    },
+  ): Promise<DiagnosticsPreparedBatchContext>
+  executeOutpatientInvestigationBatch(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly investigationKind: ClinicalRequestKind
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+    readonly onBeforeItemIssue?: ((index: number, item: unknown) => void) | undefined
+  }): DiagnosticsChangesetExecutionResult
+  prepareInpatientInvestigation(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly investigationKind: 'laboratory' | 'examination' | 'imaging' | null
+    },
+  ): Promise<DiagnosticsPreparedBatchContext>
+  executeInpatientInvestigationGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): DiagnosticsChangesetExecutionResult
+}
+
+export const DIAGNOSTICS_CHANGESET_EXECUTOR_PORT = createPortToken<DiagnosticsChangesetExecutorPort>(
+  'diagnostics.changeset-executor',
+  {
+    owner: 'diagnostics',
+    description: 'Internal changeset group executor for outpatient investigation-batch and inpatient investigation-issue groups',
+  },
+)

@@ -537,6 +537,7 @@ export function SurgicalConsentSignDialog({
             </Button>
             <Button
               type="submit"
+              data-agent-confirm={t('确认手术知情同意书已签', 'Confirm signed consent')}
               aria-busy={isPending || undefined}
               data-busy={isPending || undefined}
               data-unavailable={(!isPending && submitDisabled) || undefined}

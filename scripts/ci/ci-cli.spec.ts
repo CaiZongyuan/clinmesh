@@ -106,6 +106,10 @@ if (process.env.CI_TEST_FAIL_ON && args.includes(process.env.CI_TEST_FAIL_ON)) p
 `)
   chmodSync(binary, 0o755)
   if (process.platform === 'win32') fixture.write('bin/pnpm.cmd', `@"${process.execPath}" "${binary}" %*\r\n`)
+  for (const command of ['sudo', 'curl']) {
+    fixture.write(`bin/${command}`, '#!/usr/bin/env node\nprocess.stdin.resume()\n')
+    chmodSync(join(fixture.directory, 'bin', command), 0o755)
+  }
   const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
   return { ...fixture, env: { ...fixture.env,
     [pathKey]: `${dirname(binary)}${delimiter}${process.env[pathKey] ?? ''}`,
@@ -114,8 +118,8 @@ if (process.env.CI_TEST_FAIL_ON && args.includes(process.env.CI_TEST_FAIL_ON)) p
       ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [] }
 }
 
-const fullPlan = { mode: 'full', tests: [], docs: true, reason: 'synthetic full verification' }
-const testsPlan = { mode: 'tests', tests: [serverTest, browserTest, e2eTest], docs: false, reason: 'synthetic existing tests' }
+const fullPlan = { mode: 'full', tests: [], docs: true, docsPortal: true, reason: 'synthetic full verification' }
+const testsPlan = { mode: 'tests', tests: [serverTest, browserTest, e2eTest], docs: false, docsPortal: false, reason: 'synthetic existing tests' }
 
 describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
   it('prints the documentation plan and matching required-stage outputs', async () => {
@@ -129,7 +133,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     }))
     expect(JSON.parse(outputs.selection!)).toEqual(plan)
     expect(outputs).toMatchObject({
-      checks: 'true', unit_server: 'false', unit: 'false', browser: 'false', e2e: 'false',
+      checks: 'true', boot_matrix: 'true', unit_server: 'false', unit: 'false', browser: 'false', e2e: 'false',
       unit_server_shards: '["1/1"]', unit_shards: '["1/1"]', browser_shards: '["1/1"]', e2e_shards: '["1/1"]',
     })
   })
@@ -142,11 +146,11 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 
     expect(readPlan(await run(fixture.directory, ['plan'], fixture.env))).toMatchObject({ mode: 'full', tests: [], docs: true })
     const outputs = readFileSync(fixture.outputPath, 'utf8')
-    for (const stage of ['checks', 'unit_server', 'unit', 'browser', 'e2e']) expect(outputs).toContain(`${stage}=true\n`)
+    for (const stage of ['checks', 'boot_matrix', 'unit_server', 'unit', 'browser', 'e2e']) expect(outputs).toContain(`${stage}=true\n`)
     expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
-    expect(outputs).toContain('unit_shards=["1/2","2/2"]\n')
+    expect(outputs).toContain('unit_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('browser_shards=["1/2","2/2"]\n')
-    expect(outputs).toContain('e2e_shards=["1/7","2/7","3/7","4/7","5/7","6/7","7/7"]\n')
+    expect(outputs).toContain('e2e_shards=["1/13","2/13","3/13","4/13","5/13","6/13","7/13","8/13","9/13","10/13","11/13","12/13","13/13"]\n')
   })
 
   it('selects all test changes across the PR rather than only its last commit', async () => {
@@ -165,17 +169,45 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env))
     expect(plan).toMatchObject({
       mode: 'backend-packages',
-      packages: ['@clinmesh/data-foundation', '@clinmesh/agent-mirage'],
+      packages: ['@clinmesh/data-foundation'],
       docs: true,
+      docsPortal: false,
     })
     const outputs = readFileSync(fixture.outputPath, 'utf8')
     expect(outputs).toContain('checks=true\n')
+    expect(outputs).toContain('boot_matrix=true\n')
     expect(outputs).toContain('unit_server=true\n')
     expect(outputs).toContain('unit=true\n')
     expect(outputs).toContain('browser=false\n')
     expect(outputs).toContain('e2e=true\n')
     expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('e2e_shards=["1/1"]\n')
+  })
+
+  it('plans docsPortal: false for pure business PRs and docsPortal: true when touching docs portal dependency paths', async () => {
+    const serverOnly = pullRequest([
+      { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' },
+    ], { 'apps/server/src/runtime.ts': 'export const runtime = 1\n' })
+    expect(readPlan(await run(serverOnly.directory, ['plan'], serverOnly.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: false })
+
+    const inpatientOnly = pullRequest([
+      { 'apps/web/src/features/inpatient/ward-board.tsx': 'export const board = 2\n' },
+    ], { 'apps/web/src/features/inpatient/ward-board.tsx': 'export const board = 1\n' })
+    expect(readPlan(await run(inpatientOnly.directory, ['plan'], inpatientOnly.env)))
+      .toMatchObject({ mode: 'frontend', tests: [], docs: true, docsPortal: false })
+
+    const contractsOps = pullRequest([
+      { 'packages/contracts/src/his-operations.ts': 'export const ops = 2\n' },
+    ], { 'packages/contracts/src/his-operations.ts': 'export const ops = 1\n' })
+    expect(readPlan(await run(contractsOps.directory, ['plan'], contractsOps.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: true })
+
+    const docsPortalSource = pullRequest([
+      { 'apps/docs/src/components/landing-page.tsx': 'export const landing = 2\n' },
+    ], { 'apps/docs/src/components/landing-page.tsx': 'export const landing = 1\n' })
+    expect(readPlan(await run(docsPortalSource.directory, ['plan'], docsPortalSource.env)))
+      .toMatchObject({ mode: 'full', tests: [], docs: true, docsPortal: true })
   })
 
   it('can plan from the same depth-two checkout used by Actions', async () => {
@@ -210,8 +242,17 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 
   it('keeps main push full even when the candidate diff contains only documentation', async () => {
     const fixture = pullRequest([{ 'README.md': '# Changed documentation\n' }])
-    expect(readPlan(await run(fixture.directory, ['plan'], { ...fixture.env, GITHUB_EVENT_NAME: 'push' })))
-      .toMatchObject({ mode: 'full', tests: [], docs: true })
+    const pushOutput = join(fixture.directory, 'push-plan-output.txt')
+    expect(readPlan(await run(fixture.directory, ['plan'], {
+      ...fixture.env, GITHUB_EVENT_NAME: 'push', GITHUB_OUTPUT: pushOutput,
+    }))).toMatchObject({ mode: 'full', tests: [], docs: true })
+    expect(readFileSync(pushOutput, 'utf8')).toContain('release_artifacts=true\n')
+
+    const docsOutput = join(fixture.directory, 'docs-plan-output.txt')
+    expect(readPlan(await run(fixture.directory, ['plan'], {
+      ...fixture.env, GITHUB_OUTPUT: docsOutput,
+    }))).toMatchObject({ mode: 'docs' })
+    expect(readFileSync(docsOutput, 'utf8')).toContain('release_artifacts=false\n')
   })
 
   it('falls back to full when the PR event cannot be read', async () => {
@@ -252,16 +293,40 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
+      'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
-      browser: { result: 'skipped' }, e2e: { result: 'skipped' } }
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' } }
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify(results),
     }, script)).code).toBe(0)
+    expect((await run(fixture.directory, ['verify'], {
+      ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify({ ...results, 'boot-matrix': { result: 'skipped' } }),
+    }, script)).code).not.toBe(0)
+    expect((await run(fixture.directory, ['verify'], {
+      ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify({ ...results, 'acceptance-cases': { result: 'skipped' } }),
+    }, script)).code).not.toBe(0)
     expect(existsSync(join(fixture.directory, 'node_modules'))).toBe(false)
   })
 })
 
 describe('CI command execution boundary', () => {
+  it.each(['false', 'true'])('installs Playwright without a CI plan with cache hit %s', async cacheHit => {
+    const fixture = commands()
+    const cacheDirectory = join(fixture.directory, 'ms-playwright')
+    mkdirSync(join(cacheDirectory, 'chromium-1234'), { recursive: true })
+    const result = await run(fixture.directory, ['install-playwright'], {
+      ...fixture.env, CI_PLAYWRIGHT_CACHE_HIT: cacheHit, PLAYWRIGHT_BROWSERS_PATH: cacheDirectory,
+    })
+    expect(result.code).toBe(0)
+    expect(fixture.calls().map(call => call.args)).toEqual([
+      cacheHit === 'true'
+        ? ['exec', 'playwright', 'install-deps', 'chromium']
+        : ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    ])
+  })
+
   it('does not run obsolete DSH style preparation for execution runners', async () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['prepare'], {
@@ -273,14 +338,14 @@ describe('CI command execution boundary', () => {
   it('does not prepare UI artifacts for a documentation-only runner', async () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['prepare'], {
-      ...fixture.env, CI_PLAN: JSON.stringify({ mode: 'docs', tests: [], docs: true, reason: 'documentation' }),
+      ...fixture.env, CI_PLAN: JSON.stringify({ mode: 'docs', tests: [], docs: true, docsPortal: true, reason: 'documentation' }),
     })).code).toBe(0)
     expect(fixture.calls()).toEqual([])
   })
 
   it('keeps a documentation-only stage limited to documentation checks', async () => {
     const fixture = commands()
-    const plan = { mode: 'docs', tests: [], docs: true, reason: 'synthetic documentation only' }
+    const plan = { mode: 'docs', tests: [], docs: true, docsPortal: true, reason: 'synthetic documentation only' }
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(plan) })).code).toBe(0)
     const scripts = fixture.calls().map(call => call.args[0])
     expect(scripts.length).toBeGreaterThan(0)
@@ -301,22 +366,94 @@ describe('CI command execution boundary', () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
   })
 
+  it('skips docs/ontology builds and docs unit tests via CLI when docsPortal is false', async () => {
+    const businessFullPlan = { ...fullPlan, docsPortal: false }
+    const checksFixture = commands()
+    expect((await run(checksFixture.directory, ['run', 'checks'], {
+      ...checksFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
+    })).code).toBe(0)
+    expect(checksFixture.calls().map(call => call.args)).toEqual([
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'],
+      ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology'],
+      ['verify:prod-artifacts'],
+    ])
+
+    const unitFixture = commands()
+    expect((await run(unitFixture.directory, ['run', 'unit', '1/4'], {
+      ...unitFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
+    })).code).toBe(0)
+    expect(unitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--filter=!@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:core', '--maxWorkers=1', '--shard=1/4'],
+    ])
+
+    const frontendBusinessPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: false, reason: 'synthetic inpatient frontend' }
+    const frontendUnitFixture = commands()
+    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '1/4'], {
+      ...frontendUnitFixture.env, CI_PLAN: JSON.stringify(frontendBusinessPlan),
+    })).code).toBe(0)
+    expect(frontendUnitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=1/4'],
+    ])
+
+    const frontendDocsPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: true, reason: 'synthetic ui frontend' }
+    const frontendDocsShard1 = commands()
+    expect((await run(frontendDocsShard1.directory, ['run', 'unit', '1/4'], {
+      ...frontendDocsShard1.env, CI_PLAN: JSON.stringify(frontendDocsPlan),
+    })).code).toBe(0)
+    expect(frontendDocsShard1.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:docs', '--maxWorkers=1'],
+    ])
+
+    const backendDocsPlan = {
+      mode: 'backend-packages',
+      tests: [],
+      packages: ['@clinmesh/agent-mirage'],
+      docs: true,
+      docsPortal: true,
+      reason: 'synthetic agent-mirage with docs',
+    }
+    const backendDocsUnitFixture = commands()
+    expect((await run(backendDocsUnitFixture.directory, ['run', 'unit'], {
+      ...backendDocsUnitFixture.env, CI_PLAN: JSON.stringify(backendDocsPlan),
+    })).code).toBe(0)
+    expect(backendDocsUnitFixture.calls().map(call => call.args)).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/docs'],
+      ['test:scripts:docs'],
+    ])
+  })
+
+  it('rejects a CI plan missing docsPortal or disabling docsPortal in docs mode', async () => {
+    const fixture = commands()
+    const missingField = { mode: 'full', tests: [], docs: true, reason: 'legacy plan without docsPortal' }
+    const invalidDocsMode = { mode: 'docs', tests: [], docs: true, docsPortal: false, reason: 'invalid docs plan' }
+    for (const plan of [missingField, invalidDocsMode]) {
+      const result = await run(fixture.directory, ['run', 'checks'], {
+        ...fixture.env, CI_PLAN: JSON.stringify(plan),
+      })
+      expect(result.code).not.toBe(0)
+      expect(fixture.calls()).toEqual([])
+    }
+  })
+
   it.each([
+    { stage: 'boot-matrix', shard: '1/1', expected: [['test:boot-matrix']] },
     { stage: 'unit-server', shard: '3/4', expected: [['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=3/4']] },
-    { stage: 'unit', shard: '2/2', expected: [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=2/2'], ['test:scripts', '--shard=2/2']] },
+    { stage: 'unit', shard: '2/4', expected: [['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=2/4'], ['test:scripts', '--maxWorkers=1', '--shard=2/4']] },
     { stage: 'browser', shard: '1/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=1/2']] },
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=2/2']] },
-    { stage: 'e2e', shard: '1/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
-    { stage: 'e2e', shard: '6/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e']] },
-    { stage: 'e2e', shard: '7/7', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    { stage: 'e2e', shard: '1/13', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '12/13', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+      ['test:e2e', '--shard=12/12', '--grep-invert=@dedicated-e2e']] },
+    { stage: 'e2e', shard: '13/13', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:e2e', '--grep=@dedicated-e2e']] },
   ])('runs complete $stage shard $shard on its own runner', async ({ stage, shard, expected }) => {
     const fixture = commands()
@@ -343,8 +480,8 @@ describe('CI command execution boundary', () => {
   })
 
   it.each([
-    { shard: '1/7', flag: '--grep-invert=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e']] },
-    { shard: '7/7', flag: '--grep=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--grep=@dedicated-e2e']] },
+    { shard: '1/13', flag: '--grep-invert=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e']] },
+    { shard: '13/13', flag: '--grep=@dedicated-e2e', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:e2e', '--grep=@dedicated-e2e']] },
   ])('fails the e2e $shard shard when phase $flag fails', async ({ shard, flag, expected }) => {
     const fixture = commands()
     const result = await run(fixture.directory, ['run', 'e2e', shard], {
@@ -360,7 +497,7 @@ describe('CI command execution boundary', () => {
     { name: 'a shard beyond the count', args: ['run', 'unit', '3/2'] },
     { name: 'a malformed shard', args: ['run', 'browser', '1/2;touch injected.txt'] },
     { name: 'an unsharded full end-to-end suite', args: ['run', 'e2e', '1/1'] },
-    { name: 'a shard beyond the e2e count', args: ['run', 'e2e', '8/7'] },
+    { name: 'a shard beyond the e2e count', args: ['run', 'e2e', '14/13'] },
   ])('rejects $name before starting any pnpm process', async ({ args }) => {
     const fixture = commands()
     const result = await run(fixture.directory, args, { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })
@@ -434,8 +571,11 @@ describe('CI result aggregation through the CLI', () => {
   const unitServerPlan = { ...testsPlan, tests: [serverTest] }
   const passing = {
     plan: { result: 'success' }, checks: { result: 'success' },
+    'boot-matrix': { result: 'success' },
+    'acceptance-cases': { result: 'success' },
     'unit-server': { result: 'success' }, unit: { result: 'skipped' },
     browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
   }
 
   it.each(['skipped', 'success'])('accepts an explicitly unneeded group with result %s when required groups passed', async status => {
@@ -466,7 +606,7 @@ describe('CI result aggregation through the CLI', () => {
 
 describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
   const sourceChange = { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }
-  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/7']] as const
+  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/4'], ['browser', '1/2'], ['e2e', '1/13']] as const
 
   function reusable(commits: Array<Record<string, string>>, baseline: Record<string, string> = {}) {
     const fixture = withPnpm(pullRequest(commits, {
@@ -532,9 +672,24 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     expect(afterTailwindInServer.browser).not.toBe(before.browser)
   })
 
-  it('reruns only documentation checks after an ordinary documentation edit', async () => {
+  it('reruns checks and unit while reusing unit-server, browser, and e2e when a pure business PR adds a documentation change', async () => {
     const before = await keys(reusable([sourceChange]))
     const after = await keys(reusable([sourceChange, {
+      'docs/guide.md': '# 指南\n\n补充一段普通说明。\n', 'docs/new-note.md': '# 新说明\n\n仅有中文正文。\n',
+    }]))
+    expect(after.checks).not.toBe(before.checks)
+    expect(after.unit).not.toBe(before.unit)
+    expect({
+      'unit-server': after['unit-server'], browser: after.browser, e2e: after.e2e,
+    }).toEqual({
+      'unit-server': before['unit-server'], browser: before.browser, e2e: before.e2e,
+    })
+  })
+
+  it('reruns only documentation checks after a subsequent ordinary documentation edit when docsPortal is already active', async () => {
+    const initialDocsChange = { 'docs/guide.md': '# 指南\n\n第一版说明。\n' }
+    const before = await keys(reusable([sourceChange, initialDocsChange]))
+    const after = await keys(reusable([sourceChange, initialDocsChange, {
       'docs/guide.md': '# 指南\n\n补充一段普通说明。\n', 'docs/new-note.md': '# 新说明\n\n仅有中文正文。\n',
     }]))
     expect(after.checks).not.toBe(before.checks)
@@ -696,5 +851,47 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     const push = { ...fixture.env, GITHUB_EVENT_NAME: 'push' }
     expect((await run(fixture.directory, ['run', 'checks'], await plannedEnv(fixture, push))).code).toBe(0)
     expect(existsSync(join(fixture.records, 'record.json'))).toBe(false)
+  })
+
+  it('always runs boot-matrix for docs-only PRs and never reuses or saves a success record even on identical candidate fingerprints', async () => {
+    const docsFixture = reusable([{ 'docs/guide.md': '# 指南\n\n纯文档变更。\n' }])
+    const docsEnv = { ...await plannedEnv(docsFixture), GITHUB_OUTPUT: join(docsFixture.records, '..', 'docs-boot.txt') }
+    expect(JSON.parse(docsEnv.CI_PLAN)).toMatchObject({ mode: 'docs' })
+    expect(await key(docsFixture, 'boot-matrix', undefined, docsFixture.env, docsEnv)).toBe('')
+
+    const docsRun = await run(docsFixture.directory, ['run', 'boot-matrix'], docsEnv)
+    expect(docsRun.code, docsRun.stderr).toBe(0)
+    expect(docsFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
+    expect(output(docsEnv.GITHUB_OUTPUT, 'saved')).toBeUndefined()
+    expect(existsSync(join(docsFixture.records, 'record.json'))).toBe(false)
+
+    // Even when a PR has identical candidate content and another stage hits a cached success record,
+    // boot-matrix still executes pnpm test:boot-matrix and ignores any pre-existing record.json.
+    const prFixture = reusable([sourceChange])
+    const prEnv = { ...await plannedEnv(prFixture), GITHUB_OUTPUT: join(prFixture.records, '..', 'pr-boot.txt') }
+    expect(await key(prFixture, 'boot-matrix', undefined, prFixture.env, prEnv)).toBe('')
+    expect(await key(prFixture, 'unit-server', '1/4', prFixture.env, prEnv)).toMatch(/^ci-success-v2-pr1-/)
+
+    mkdirSync(prFixture.records, { recursive: true })
+    writeFileSync(join(prFixture.records, 'record.json'), JSON.stringify({
+      version: 2,
+      fingerprint: 'a'.repeat(64),
+      stage: 'boot-matrix',
+      shard: '1/1',
+      run: 'https://github.example/synthetic/clinmesh/actions/runs/99/attempts/1',
+    }))
+
+    const firstBoot = await run(prFixture.directory, ['run', 'boot-matrix'], prEnv)
+    expect(firstBoot.code, firstBoot.stderr).toBe(0)
+    expect(firstBoot.stdout).toContain('启动矩阵每次合入必跑，不复用成功记录')
+    expect(prFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
+    expect(output(prEnv.GITHUB_OUTPUT, 'saved')).toBeUndefined()
+
+    rmSync(prEnv.CI_TEST_COMMAND_LOG)
+    const secondBoot = await run(prFixture.directory, ['run', 'boot-matrix'], { ...prEnv, GITHUB_RUN_ID: '102' })
+    expect(secondBoot.code, secondBoot.stderr).toBe(0)
+    expect(secondBoot.stdout).toContain('执行（启动矩阵每次合入必跑，不复用成功记录）')
+    expect(secondBoot.stdout).not.toContain('复用，来源')
+    expect(prFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
   })
 })

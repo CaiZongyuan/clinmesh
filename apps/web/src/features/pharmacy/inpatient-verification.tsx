@@ -1,3 +1,4 @@
+import { ReturnReasonAction } from './return-reason-action.tsx'
 import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
@@ -82,7 +83,10 @@ export function InpatientVerification({ admission, session, locale, orders, load
       <Button variant="ghost" disabled={shownPage + 1 >= pageCount} onClick={() => setPage(shownPage + 1)}>{t('下一页', 'Next')}</Button>
     </div>
     {visible.map(order => <InpatientItemRow key={order.id} title={order.display} metadata={details(order)} badge={<Badge variant="outline">{t('待校对', 'Awaiting verification')}</Badge>}
-      actions={<Checkbox aria-label={t(`选择校对：${order.display}`, `Select verification: ${order.display}`)} checked={batch.rows.some(row => row.id === order.id && row.selected)} disabled={disabled} onCheckedChange={checked => select([order], checked)} />} />)}
+      actions={<><ReturnReasonAction locale={locale} label={t('退回医生', 'Return to doctor')} disabled={disabled || write.blocked || batch.busy} onConfirm={async reason => {
+        await write.mutation.mutateAsync({ operation: 'inpatient.order.return', input: { admissionId: admission.id, orderId: order.id, expectedOrderVersion: order.version, reason }, isCurrent: guard })
+        await refresh()
+      }} /><Checkbox aria-label={t(`选择校对：${order.display}`, `Select verification: ${order.display}`)} checked={batch.rows.some(row => row.id === order.id && row.selected)} disabled={disabled} onCheckedChange={checked => select([order], checked)} /></>} />)}
     {!loading && !visible.length ? <p className="text-sm text-muted-foreground">{pending.length ? t('没有匹配的新医嘱。', 'No matching new orders.') : t('暂无待校对的新医嘱。', 'No new orders to verify.')}</p> : null}
     {batch.rows.length || batch.failed ? <section aria-label={t('待校对清单', 'Verification draft list')} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">{t(`待校对清单 (${batch.rows.length}/20) · 已选 ${selected.length}`, `Drafts (${batch.rows.length}/20) · ${selected.length} selected`)}</h4><Button variant="ghost" disabled={batch.busy || unknown} onClick={() => setDiscard(true)}>{t('清空待校对清单', 'Discard verification drafts')}</Button></div>
@@ -97,7 +101,7 @@ export function InpatientVerification({ admission, session, locale, orders, load
     {batch.items.length ? <section aria-label={t('逐项校对结果', 'Verification results')} className="space-y-2 text-sm">
       <h4 className="font-semibold">{t(`逐项校对结果 · 成功 ${successCount}/${batch.items.length}`, `Verification results · ${successCount}/${batch.items.length} succeeded`)}</h4>
       {batch.items.map(item => <p key={item.idempotencyKey} className="break-words">{item.row.order.display} · {item.status === 'success' ? t('已校对，按原计划交接', 'Verified; handed off as planned') : item.status === 'failed' ? t(`校对失败：${getBatchFailureMessage(item.error, locale)}；输入保留，请重新核对。`, `Verification failed: ${getBatchFailureMessage(item.error, locale)}; input retained. Review again.`) : item.status === 'unknown' ? t('结果待核实', 'Outcome unconfirmed') : t('尚未发送，需重新核对后办理', 'Not sent; review again before proceeding')}</p>)}
-      {unknown ? <Alert><AlertDescription><p>{t('一条校对结果待核实，已停止后续项目。恢复只核查原尝试；其余项目仍需重新核对。', 'One result is unconfirmed. Further items are paused. Recover the original attempt, then review remaining orders again.')}</p><Button variant="outline" disabled={batch.busy || checking || write.mutation.isPending || !active} onClick={() => { void batch.recover(guard) }}>{t('恢复原校对结果', 'Recover original verification')}</Button></AlertDescription></Alert> : null}
+      {unknown ? <Alert><AlertDescription><p>{t('一条校对结果待核实，已停止后续项目。恢复只核查原尝试；其余项目仍需重新核对。', 'One result is unconfirmed. Further items are paused. Recover the original attempt, then review remaining orders again.')}</p><Button variant="outline" data-agent-confirm={t('恢复原校对结果', 'Recover original verification')} disabled={batch.busy || checking || write.mutation.isPending || !active} onClick={() => { void batch.recover(guard) }}>{t('恢复原校对结果', 'Recover original verification')}</Button></AlertDescription></Alert> : null}
     </section> : null}
     {pending.length || batch.rows.length || batch.items.length || batch.failed ? <InpatientPrimaryAction stage="orders" priority={pending.length || batch.rows.length || unknown ? 20 : -10}><WorkspaceActionBar tone={disabled || !selected.length || problems.length ? pending.length || batch.rows.length || batch.failed ? 'blocked' : 'complete' : 'normal'}
       summary={batch.failed ? t('待校对清单暂不可用', 'Verification drafts unavailable') : pending.length || batch.rows.length ? t(`已选 ${selected.length} 条新医嘱待核对`, `${selected.length} new orders selected`) : t('本次医嘱校对已完成', 'Order verification complete')}
@@ -114,7 +118,7 @@ export function InpatientVerification({ admission, session, locale, orders, load
     </DialogContent></Dialog>
     <Dialog open={discard} onOpenChange={setDiscard}><DialogContent>
       <DialogHeader><DialogTitle>{t('丢弃待校对清单？', 'Discard verification drafts?')}</DialogTitle><DialogDescription>{t('将移除本次住院尚未提交的校对选择。已保存的医嘱及校对记录保留。', 'Remove unsubmitted verification selections for this admission. Saved orders and verifications remain.')}</DialogDescription></DialogHeader>
-      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留清单', 'Keep drafts')}</DialogClose><Button disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃待校对清单', 'Discard drafts')}</Button></DialogFooter>
+      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留清单', 'Keep drafts')}</DialogClose><Button data-agent-responsibility="" disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃待校对清单', 'Discard drafts')}</Button></DialogFooter>
     </DialogContent></Dialog>
   </section>
 }

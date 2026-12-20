@@ -252,9 +252,35 @@ describe('Agent-ready UI SDK contracts', () => {
     await waitFor(() => expect(onReset).toHaveBeenCalledWith(true))
   })
 
-  it('lets an agent read and update clinical risk selects inside OutpatientClinicalScoresDisclosure', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  it('lets an agent read and update clinical risk selects inside OutpatientClinicalScoresDisclosure while gating save behind data-agent-confirm', async () => {
+    let riskPutCount = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method === 'PUT' && url.pathname === '/api/his/v1/encounters/enc-1/risk-assessment') {
+        riskPutCount += 1
+        return Response.json(commandResponse({
+          encounterVersion: '3',
+          riskAssessment: {
+            effectiveStSegmentDeviation: null,
+            observationId: 'obs-agent-1',
+            observationVersion: '1',
+            provenanceId: 'prov-agent-1',
+            recordedAt: '2026-10-25T10:05:00+08:00',
+            recordedBy: 'actor-outpatient-doctor',
+            revision: 1,
+            values: {
+              anginaEpisodes24h: null,
+              aspirinUsedLast7Days: null,
+              cardiacArrestOnAdmission: null,
+              killipClass: 'II',
+              priorBleedingHistory: null,
+              smokingStatus: null,
+              stSegmentDeviation: null,
+            },
+          },
+        }))
+      }
       if (url.pathname === '/api/his/v1/doctor/cases/case-1/clinical-scores') {
         return Response.json({
           encounterId: 'enc-1',
@@ -336,9 +362,23 @@ describe('Agent-ready UI SDK contracts', () => {
     })
     expect(selectResult.ok, selectResult.error?.message).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Killip 分级' }).textContent).toContain('Killip II')
+
+    const deniedSave = await agent.act({
+      steps: [{ action: 'press', ref: '保存风险评估' }],
+    })
+    expect(deniedSave.ok).toBe(false)
+    expect(confirmPrompts).toContain('保存风险评估')
+    expect(riskPutCount).toBe(0)
+
+    allowConfirm = true
+    const approvedSave = await agent.act({
+      steps: [{ action: 'press', ref: '保存风险评估' }],
+    })
+    expect(approvedSave.ok, approvedSave.error?.message).toBe(true)
+    await waitFor(() => expect(riskPutCount).toBe(1))
   })
 
-  it('operates TriageWorkspace controls via agent.act and blocks/permits completeTriage via data-agent-confirm', async () => {
+  it('operates TriageWorkspace controls via agent.act and blocks/permits completeTriage via data-agent-confirm', { timeout: 15_000 }, async () => {
     const messages = getWorkspaceMessages('zh-CN')
     let triagePostCount = 0
     let lastTriageBody: Record<string, unknown> | undefined
@@ -387,6 +427,17 @@ describe('Agent-ready UI SDK contracts', () => {
     )
 
     await screen.findByLabelText(messages.chiefComplaint)
+    expect(screen.queryByText('默认值不是测量结果')).toBeNull()
+    for (const label of [
+      messages.temperatureC,
+      messages.pulseBpm,
+      messages.respirationBpm,
+      messages.systolicMmHg,
+      messages.diastolicMmHg,
+      messages.oxygenSaturationPct,
+    ]) {
+      expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe('')
+    }
     const entries = expectEveryComponentNamed()
     const acuityEntry = entries.find((entry) => entry.label === messages.acuity)
     expect(acuityEntry).toBeDefined()
@@ -396,11 +447,11 @@ describe('Agent-ready UI SDK contracts', () => {
         { action: 'toggle', ref: '三级 · 急症' },
         { action: 'setValue', args: ['发热伴咽痛两天'], ref: messages.chiefComplaint },
         { action: 'setValue', args: ['38.2'], ref: messages.temperatureC },
-        { action: 'setValue', args: ['92'], ref: messages.pulseBpm },
-        { action: 'setValue', args: ['18'], ref: messages.respirationBpm },
-        { action: 'setValue', args: ['118'], ref: messages.systolicMmHg },
-        { action: 'setValue', args: ['78'], ref: messages.diastolicMmHg },
-        { action: 'setValue', args: ['98'], ref: messages.oxygenSaturationPct },
+        { action: 'setValue', args: ['88'], ref: messages.pulseBpm },
+        { action: 'setValue', args: ['20'], ref: messages.respirationBpm },
+        { action: 'setValue', args: ['126'], ref: messages.systolicMmHg },
+        { action: 'setValue', args: ['82'], ref: messages.diastolicMmHg },
+        { action: 'setValue', args: ['97'], ref: messages.oxygenSaturationPct },
       ],
     })
     expect(fillResult.ok, fillResult.error?.message).toBe(true)
@@ -421,7 +472,11 @@ describe('Agent-ready UI SDK contracts', () => {
     await waitFor(() => expect(triagePostCount).toBe(1))
     expect(lastTriageBody?.input).toMatchObject({
       acuityCode: 'level-3',
+      bloodPressure: { diastolicMmHg: 82, systolicMmHg: 126 },
       chiefComplaint: '发热伴咽痛两天',
+      oxygenSaturationPct: 97,
+      pulseBpm: 88,
+      respirationBpm: 20,
       temperatureC: 38.2,
     })
   })

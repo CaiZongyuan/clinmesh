@@ -14,6 +14,7 @@ import { ScenarioService } from '../src/modules/case-simulation/index.ts'
 import { PciCaseSource } from '../src/modules/case-simulation/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
+import { PharmacyRepository } from '../src/modules/pharmacy/index.ts'
 import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 import { SyntheticPatientProfileRepository } from '../src/infrastructure/sqlite/synthetic-patient-profile-repository.ts'
 import { PatientPersonaRepository } from '../src/infrastructure/sqlite/patient-persona-repository.ts'
@@ -22,7 +23,7 @@ import { OutboxRepository } from '../src/infrastructure/sqlite/outbox-repository
 import { allocateRegistrationNumber } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { runGuidelinePrepare } from '../src/guideline-prepare.ts'
 import { createGuidelineReleaseFixture } from './fixtures/guideline-release.ts'
-import { prepareLegacyPaymentCutover } from './fixtures/payment-cutover.ts'
+import { legacyPaymentClock, prepareLegacyPaymentCutover } from './fixtures/payment-cutover.ts'
 import { preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
 const directories: string[] = []
@@ -81,7 +82,9 @@ describe('explicit synthetic payment cutover', () => {
   it('requires explicit acknowledgement, backs up old facts and atomically opens an empty generation with the original configuration', async () => {
     const { db, path, directory } = await oldDatabase()
     const before = canonicalStateHash(db)
-    const authority = db.driver.prepare('SELECT * FROM registration_number_authority').all()
+    const authority = z.array(z.record(z.string(), z.unknown())).parse(
+      db.driver.prepare('SELECT * FROM registration_number_authority').all(),
+    ).map(row => ({ ...row, recovery_generation: null }))
     db.close()
     const backup = join(directory, 'before.sqlite')
     await expect(runDatabaseCli(['payment-cutover', '--database', path, '--backup', backup], {})).rejects.toThrow('discard-synthetic-runtime')
@@ -98,6 +101,7 @@ describe('explicit synthetic payment cutover', () => {
     expect(count(current, 'charge_record')).toBe(0)
     expect(count(current, 'outpatient_case')).toBe(0)
     expect(current.driver.prepare('SELECT * FROM registration_number_authority').all()).toEqual(authority)
+    expect(count(current, 'registration_authority_takeover_log')).toBe(0)
     expect(current.driver.prepare("SELECT state FROM workspace_epoch WHERE epoch='epoch-1'").get()).toEqual({ state: 'closed' })
     expect(current.driver.prepare('SELECT active_epoch FROM workspace').get()).toEqual({ active_epoch: 'epoch-2' })
     expect(current.driver.prepare("SELECT code,name_zh,config_json FROM outpatient_catalog WHERE epoch='epoch-2'").all())
@@ -167,7 +171,7 @@ describe('explicit synthetic payment cutover', () => {
     const { source, legacy } = await prepareLegacyPaymentCutover(prepared)
     const db = openClinMeshDatabase({ databasePath: prepared.options.databasePath, busyTimeoutMs: 5000 })
     databases.push(db)
-    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir)
+    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir, legacyPaymentClock(db))
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', actorId: 'synthetic-cutover-administrator', roleCode: 'administrator' }
     const usage = new ModelUsageService(db, commands)
     const attemptId = usage.begin({ context: { workspaceId: context.workspaceId, epoch: context.epoch, actorId: context.actorId,
@@ -209,14 +213,47 @@ describe('explicit synthetic payment cutover', () => {
       expect.objectContaining({ table: 'synthetic_patient_profile', count: 1, contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) }),
       expect.objectContaining({ table: 'investigation_result_snapshot', count: 1 }),
     ]) } })
+    const rowList = z.array(z.record(z.string(), z.unknown()))
     for (const [table, original] of originals) {
       const current = db.driver.prepare(`SELECT * FROM ${table}${table === 'audit_head' ? " WHERE epoch='epoch-1'" : ''} ORDER BY rowid`).all()
-      expect(current, table).toEqual(original)
+      expect(current, table).toEqual(
+        table === 'registration_number_authority'
+          ? rowList.parse(original).map(row => ({ ...row, recovery_generation: null }))
+          : table === 'audit_log'
+          ? rowList.parse(original).map(row => ({
+              ...row,
+              agent_grant_id: null,
+              delegated_session_id: null,
+              delegating_actor_id: null,
+            }))
+          : table === 'model_usage_control'
+            ? rowList.parse(original).map((row) => {
+                const scopeId = z.string().parse(row.scope_id)
+                const isDeployment = scopeId === 'deployment'
+                return {
+                  ...row,
+                  scope_kind: isDeployment ? 'deployment' : 'workspace',
+                  workspace_id: isDeployment ? null : scopeId.slice('workspace:'.length),
+                  feature: null,
+                  priority: null,
+                  concurrency_limit: null,
+                  background_share_percent: 50,
+                }
+              })
+            : original,
+      )
     }
     const readyCase = db.driver.prepare('SELECT * FROM synthetic_case_instance WHERE case_id=?').get(source.case.caseId) as Record<string, unknown>
     expect(readyCase).toEqual({ ...originalCase, status: 'brief-ready', revision: Number(originalCase.revision) + 1, updated_at: expect.any(String) })
     expect(snapshotRepository.getById(context.workspaceId, snapshot.snapshotId)).toEqual(snapshot)
-    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation LIKE 'model-usage.%'").all()).toEqual(originalPolicyReceipt)
+    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation LIKE 'model-usage.%'").all()).toEqual(
+      rowList.parse(originalPolicyReceipt).map(row => ({
+        ...row,
+        agent_grant_id: null,
+        delegated_session_id: null,
+        delegating_actor_id: null,
+      })),
+    )
     expect(usage.updateRetention({ ...context, epoch: 'epoch-2', scenarioRunId: 'scenario-run-2' }, { days: null, expectedVersion: 1 }, 'retain-metering-policy')).toEqual(retention)
     const state = canonicalStateHash(db)
     expect(() => outbox.complete(claim, 'completed', { maxAttempts: 3, maxRetryDelayMs: 1000, now: new Date(), retryDelayMs: 10 })).toThrow('lease is no longer owned')
@@ -237,10 +274,14 @@ describe('explicit synthetic payment cutover', () => {
     const { source } = await prepareLegacyPaymentCutover(prepared)
     const db = openClinMeshDatabase({ databasePath: prepared.options.databasePath, busyTimeoutMs: 5000 })
     databases.push(db)
-    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir)
+    const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir, legacyPaymentClock(db))
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', actorId: 'synthetic-cutover-administrator', roleCode: 'administrator' }
     const scenarios = new ScenarioService(db, fhir, commands, syntheticNhsaMedicationProductSnapshot,
-      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot)
+      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        clockState: legacyPaymentClock(db).clockState,
+        seedEpochInventoryLots: (workspaceId, epoch, lots) =>
+          new PharmacyRepository(db).seedEpochInventoryLots(workspaceId, epoch, lots),
+      })
     const install = scenarios.install({ context, kind: 'candidate', idempotencyKey: 'preserved-scenario-install' })
     const receipts = db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()
     expect(receipts).toHaveLength(2)
@@ -254,6 +295,13 @@ describe('explicit synthetic payment cutover', () => {
     const pci = new PciCaseSource(commands, new SyntheticPatientProfileRepository(db), cases, new PatientPersonaRepository(db, cases))
     expect(pci.prepare(current, { expectedEpoch: context.epoch }, 'synthetic-legacy-source').data).toEqual(source)
     expect(canonicalStateHash(db)).toBe(before)
-    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()).toEqual(receipts)
+    expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()).toEqual(
+      z.array(z.record(z.string(), z.unknown())).parse(receipts).map(row => ({
+        ...row,
+        agent_grant_id: null,
+        delegated_session_id: null,
+        delegating_actor_id: null,
+      })),
+    )
   }, 90000)
 })

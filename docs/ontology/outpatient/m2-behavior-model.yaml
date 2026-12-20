@@ -146,6 +146,39 @@ behaviors:
     uiEventRefs:
       - EV-DOC-SEARCH-COMPLETED-CASES
 
+  - id: BEH-QRY-CARE-TEAM-LIST
+    name: 查询门诊与住院照护团队分配记录
+    alias: 照护团队记录查询
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: QUERY
+    triggerType: USER_ACTION
+    description: 按业务主体类型（subjectKind）与主体标识（subjectId）只读查询 identity 域 care_team_assignment 投影（含科室/病区单元池、当前主诊及 72 小时交班只读记录）。
+    inputParameters:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 照护主体标识
+        type: String
+        required: true
+      - name: status
+        label: 分配状态筛选
+        type: String
+        required: false
+    outputParameters:
+      - name: assignments
+        label: 照护团队分配列表
+        type: Array
+        required: true
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-DOCTOR-CARE-TEAM-LIST
+    queryReportRef: RPT-CARE-TEAM-ASSIGNMENTS
+    uiEventRefs:
+      - EV-DOC-LOAD-CARE-TEAM
+
   - id: BEH-QRY-BILLING-QUEUE
     name: 查询门诊收费工作队列
     alias: 收费队列查询
@@ -181,7 +214,7 @@ behaviors:
     ownerEntity: AGG-DISPENSE
     behaviorType: QUERY
     triggerType: USER_ACTION
-    description: 按调剂状态分页列出已完诊、未撤回且费用已结清的本院药房待审方/待发药处方。
+    description: 按调剂状态分页列出已完诊、未撤回、未退回且费用已结清的本院药房待审方/待发药处方。
     inputParameters:
       - name: status
         label: 调剂状态
@@ -266,6 +299,72 @@ behaviors:
       - PERM-REG-START-VISIT
     uiEventRefs:
       - EV-REG-START-VISIT
+
+  - id: BEH-OUTPATIENT-DIRECT-INTAKE
+    name: 发起门诊直入接诊
+    alias: 门诊直入接诊
+    ownerEntity: AGG-REGISTRATION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 授权门诊医生或入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 intakeSource）、Encounter、Account、初始任务、动态绑定目标责任执业角色的医生任务、内核 clinical_request_context 与初始问诊记录，直接进入 awaiting-doctor 或 first-visit 状态且绝不跨模块写收费表。
+    inputParameters:
+      - name: patientId
+        label: 患者主索引标识
+        type: String
+        required: true
+      - name: departmentId
+        label: 接诊科室标识
+        type: String
+        required: true
+      - name: locationId
+        label: 接诊诊室标识
+        type: String
+        required: true
+      - name: intakeSource
+        label: 直入接诊来源
+        type: String
+        required: false
+      - name: initialStatus
+        label: 初始接诊阶段
+        type: String
+        required: false
+      - name: targetPractitionerRoleId
+        label: 目标责任执业角色
+        type: String
+        required: false
+    outputParameters:
+      - name: caseId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: registrationId
+        label: 免挂号费挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: responsiblePractitionerRoleId
+        label: 已绑定责任执业角色
+        type: String
+        required: true
+    preconditions:
+      - name: noActiveCaseForPatient
+        expression: patient.hasActiveOutpatientCase == false
+        violationMessage: 患者已存在未完结的在诊门诊病例。
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"checked-in"'
+    invokedRules:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    producedEvents:
+      - EVT-DIRECT-INTAKE-CREATED
+    requiredPermissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
+    uiEventRefs:
+      - EV-DOC-DIRECT-INTAKE
 
   - id: BEH-TRIAGE-RECORD
     name: 录入分诊体征并交接医生队列
@@ -546,7 +645,7 @@ behaviors:
     ownerEntity: AGG-INVESTIGATION-REQUEST
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 先核验现代门诊首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）与主诊断已确认（DIAGNOSIS_UNCONFIRMED），再冻结服务版本、采血管容器与 prepaid-v1 唯一原费用。
+    description: 先核验现代门诊首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）与主诊断已确认（DIAGNOSIS_UNCONFIRMED），再按生效收费门禁策略处理：全院 required 冻结 prepaid-v1 唯一原费用；收费启用且 external/waived 写无收费项放行记录并直接入队受理；收费关闭时经 payment-gate-policy 端口直接放行且不写收费表。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -573,6 +672,7 @@ behaviors:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
       - RULE-DOC-SIGNED-ORDER-GATE
       - RULE-DIAG-CONFIRMED-ORDER-GATE
+      - RULE-PAYMENT-GATE-POLICY
     producedEvents:
       - EVT-INV-ISSUED
     requiredPermissions:
@@ -615,24 +715,20 @@ behaviors:
       - EV-DOC-CANCEL-LAB
 
   - id: BEH-LAB-REPORT-ACK
-    name: 确认已阅最新检验报告
-    alias: 确认检验报告已阅
+    name: 完诊签署时复核检验报告
+    alias: 签署复核当前报告
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 原开单责任医生对 final 状态且处于 reported 的检验报告写入独立 Report Acknowledgement，不改写 DiagnosticReport 正文或版本。
+    description: 当前责任医生在完诊时一并复核已查看的最新报告。签署复核保留原报告版本，报告修订后须重新查看。
     inputParameters:
-      - name: requestId
-        label: 检验申请标识
-        type: String
-        required: true
-      - name: diagnosticReportId
-        label: 诊断报告标识
+      - name: encounterId
+        label: 就诊标识
         type: String
         required: true
     outputParameters:
       - name: acknowledgementId
-        label: 已阅记录标识
+        label: 复核记录标识
         type: String
         required: true
     stateChanges:
@@ -640,7 +736,7 @@ behaviors:
         changeType: TRANSITION
         expression: '"acknowledged"'
     invokedRules:
-      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-REPORT-ACK-AUTHORIZATION
     producedEvents:
       - EVT-REPORT-ACKNOWLEDGED
     requiredPermissions:
@@ -648,13 +744,157 @@ behaviors:
     uiEventRefs:
       - EV-DOC-ACK-LAB-REPORT
 
+  - id: BEH-UPLOAD-EXTERNAL-DOCUMENT
+    name: 诊前上传外院资料或补件
+    alias: 外院资料上传
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 患者渠道仅代办当前挂号的上传。只有服务端已核对的复诊会话可查看本人资料状态并按原件版本补交完整报告。
+    requiredPermissions: [PERM-CHANNEL-UPLOAD]
+
+  - id: BEH-QRY-EXTERNAL-DOCUMENTS
+    name: 查询本次挂号的外院资料
+    alias: 外院资料列表
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: QUERY
+    description: 责任医生查看待核对资料的来源、版本与可用状态。打开原件时再次核验责任、患者、挂号和确切版本。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+    queryReportRef: RPT-EXTERNAL-DOCUMENTS
+
+  - id: BEH-REVIEW-EXTERNAL-DOCUMENT
+    name: 核验外院原件指标
+    alias: 外院指标采信
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 责任医生本人核对确切版本的原件与页码，逐项采信、更正或忽略。登记和核验在同一事务内完成。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-REVIEW]
+    uiEventRefs: [EV-DOC-REVIEW-EXTERNAL-DOCUMENT]
+
+  - id: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    name: 忽略归档无关外院资料
+    alias: 外院资料归档
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 当前责任医生本人按资料标识和确切版本忽略归档，保留历史与审计，不生成本院报告或观察。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+
+  - id: BEH-QRY-CARE-PLAN-LIST
+    name: 查询照护计划列表
+    alias: 照护计划列表
+    ownerEntity: AGG-CARE-PLAN
+    behaviorType: QUERY
+    queryReportRef: RPT-CARE-PLAN-LIST
+    uiEventRefs: [EV-DOC-CARE-PLAN-LIST]
+    description: 按患者列出当前岗位有权访问的计划。责任医生指定来源主体时可同时读取有效随访方案。
+    requiredPermissions: [PERM-CARE-PLAN-READ]
+
+  - id: BEH-QRY-CARE-PLAN-READ
+    name: 读取照护计划详情
+    alias: 照护计划详情
+    ownerEntity: AGG-CARE-PLAN
+    behaviorType: QUERY
+    queryReportRef: RPT-CARE-PLAN-READ
+    uiEventRefs: [EV-DOC-CARE-PLAN-READ]
+    description: 以计划主体核验当前岗位责任，读取签批方案、个体目标及责任分配。
+    requiredPermissions: [PERM-CARE-PLAN-READ]
+
+  - id: BEH-QRY-WORK-ITEM-LIST
+    name: 查询随访工作项列表
+    alias: 随访工作项列表
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-LIST, EV-CARE-OPS-LOAD-QUEUE]
+    description: 按照护团队访问裁决列出当前岗位有权访问的随访工作项摘要（时点、状态、分档与到期时间）。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-QRY-WORK-ITEM-READ
+    name: 读取随访工作项详情
+    alias: 随访工作项详情
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-READ
+    uiEventRefs: [EV-DOC-WORK-ITEM-READ]
+    description: 读取单个随访工作项的确定性结构化随访卡、交付计时、联系记录与回复分档。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    name: 查询随访外发与原始问答记录
+    alias: 随访外发与原始问答记录
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-OUTREACH-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-OUTREACH-LIST]
+    description: 按随访工作项读取人工联系交付证据、外发状态与患者原始问答记录，绝不返回明文入口令牌或 Cookie。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-WORK-ITEM-CLAIM
+    name: 人类本人认领随访工作项
+    alias: 认领随访工作项
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-CLAIM]
+    description: 随访护士本人认领随访工作项并同步写入 followup-claim 照护团队记录，建立个人责任写权限。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-RECORD-CONTACT
+    name: 人类本人登记人工联系与入口交付
+    alias: 登记人工联系交付
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-RECORD-CONTACT]
+    description: 登记未接通、已通知未交付、入口已交付或电话核实摘要；仅首次实际交付写入交付时间与回复截止且重放不续期。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-ESCALATE
+    name: 人类本人将随访工作项升级给责任医生
+    alias: 升级给责任医生
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-ESCALATE]
+    description: 随访护士将需医生处理的异常或风险事项升级给照护计划责任医生并置为待认领升级。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-RESOLVE
+    name: 人类本人处置结案随访工作项
+    alias: 随访处置结案
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-RESOLVE]
+    description: 人工结案随访工作项并更新当日已处理量；面对面随访禁自动完成。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-CLOSURE-EDIT
+    name: 编辑检查结果闭环随访动作组
+    alias: 编辑闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 责任医生按闭环和待签批变更的原修订编辑唯一动作组，保存完整有序动作并使先前预演失效。助手仅可提议。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
+  - id: BEH-CLOSURE-PREVIEW
+    name: 预演检查结果闭环随访动作组
+    alias: 预演闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 校验本人逐版核对、待回项目快照、告知与责任处置顺序，绑定当前医生、岗位和完整动作组，不向患者放行。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
+  - id: BEH-CLOSURE-APPLY
+    name: 签批检查结果闭环随访动作组
+    alias: 签批闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 签批医生本人按预演顺序原子执行逐版放行、告知、处置、追回或结束。所有有效放行的告知与责任均须处理，追回未结或仍有待回申请时禁止结束。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
   - id: BEH-LAB-REPORT-CORRECT
     name: 管理员受控更正检验报告
     alias: 检验报告更正修订
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 具备 administrator 能力的会话经受信入口绑定 lis-system 上下文签发全新 logical ID 报告及 Provenance revision，并将申请回退至 reported 要求重新已阅。
+    description: 具备 administrator 能力的会话经受信入口以管理员本人及 administrator 角色直接签发全新 logical ID 的 corrected 报告及 Provenance revision（按管理员本人留痕审计与命令回执）；仅更正当前最新已签报告并支持连续更正，修订链与申请指针写入后同事务通知报告已更正，将申请回退至 reported 要求重新已阅。
     inputParameters:
       - name: requestId
         label: 检验申请标识
@@ -796,13 +1036,68 @@ behaviors:
     uiEventRefs:
       - EV-DOC-WITHDRAW-RX
 
+  - id: BEH-CARE-TEAM-TRANSFER
+    name: 转交门诊主诊照护团队与责任归属
+    alias: 门诊病例转交
+    ownerEntity: AGG-ENCOUNTER
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 仅限当前人类门诊主诊医生在同一事务内将门诊病例转交至同科室单元池或医院本级门诊医生：原主诊转为 handed-off-readonly 并设置业务时钟 +72h UTC Z 只读截止时间，新主诊写入 active outpatient-attending，并经逆向端口原子更新 outpatient_case_responsibility。
+    inputParameters:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: expectedAssignmentId
+        label: 预期生效主诊记录标识
+        type: String
+        required: true
+      - name: targetPractitionerRoleId
+        label: 目标门诊医生执业岗位
+        type: String
+        required: true
+      - name: reason
+        label: 转交原因
+        type: String
+        required: false
+    outputParameters:
+      - name: previousAssignment
+        label: 原主诊交班只读记录
+        type: Object
+        required: true
+      - name: activeAssignment
+        label: 新生效主诊记录
+        type: Object
+        required: true
+    preconditions:
+      - name: activeOutpatientAttendingMatchesActor
+        expression: actor.kind == "human" && actor.roleCode == "outpatient-doctor" && activeAssignment.assignmentId == expectedAssignmentId && activeAssignment.practitionerRoleId == actor.practitionerRoleId
+        violationMessage: 仅当前人类门诊主诊医生可针对最新生效主诊记录发起转交。
+    stateChanges:
+      - targetField: responsiblePractitionerRoleId
+        changeType: SET
+        expression: targetPractitionerRoleId
+    invokedRules:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-CARE-TEAM-TRANSFER-SCOPE
+    producedEvents:
+      - EVT-CARE-TEAM-TRANSFERRED
+    requiredPermissions:
+      - PERM-DOCTOR-CARE-TEAM-TRANSFER
+    uiEventRefs:
+      - EV-DOC-TRANSFER-CARE-TEAM
+
   - id: BEH-ENCOUNTER-COMPLETE
     name: 确认门诊临床完诊
     alias: 门诊完诊
     ownerEntity: AGG-ENCOUNTER
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 在 BEGIN IMMEDIATE 事务内忽略历史预览，重算七项完诊门禁与急性胸痛临床质控，通过后仅将 Encounter.status 置为 completed，不自动改动收费、发药或 Scenario Run。
+    description: 在 BEGIN IMMEDIATE 事务内忽略历史预览，经用药结论端口与报告闭环扩展点重算七项完诊门禁及急性胸痛临床质控；通过后将 Encounter.status 置为 completed，并在免本地缴费且含待发本院处方时由门诊推进病例至 awaiting-dispense。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -1031,13 +1326,49 @@ behaviors:
       - EV-BILL-CONFIRM-REFUND
 
   # ─── 药房审方发药命令动作 ────────────────────────────────────────────────────
+  - id: BEH-RX-RETURN
+    name: 药师审方退回门诊处方
+    alias: 处方退回医生
+    ownerEntity: AGG-PRESCRIPTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 药师本人凭处方预期版本与必填理由退回尚未审方发药的有效处方；原处方、签批组及支付历史保留，不隐式退款。未处理退回阻止完诊，医生另建新组重签或放弃原退回。
+    inputParameters:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: expectedPrescriptionVersion
+        label: 处方预期版本
+        type: Integer
+        required: true
+      - name: reason
+        label: 退回理由
+        type: String
+        required: true
+    outputParameters:
+      - name: status
+        label: 退回后状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"returned"'
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-PHARMACIST-RETURN
+    uiEventRefs:
+      - EV-PHARM-RETURN-RX
+
   - id: BEH-RX-REVIEW
-    name: 药师审核已缴费本院处方
+    name: 药师审核门诊本院处方
     alias: 处方药房审核
     ownerEntity: AGG-DISPENSE
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 校验 Encounter 已完诊、处方未撤回且费用已收齐后完成药房审方并记录审方药师岗位。
+    description: 校验 Encounter 已完诊、处方未撤回且满足生效收费门禁策略（全院 required 须已缴费；external/waived 或关闭收费模块可直接受理已签处方）后完成药房审方并记录审方药师岗位。
     inputParameters:
       - name: prescriptionId
         label: 处方标识

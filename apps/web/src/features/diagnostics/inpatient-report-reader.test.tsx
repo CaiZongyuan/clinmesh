@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { examinationFixture } from '../outpatient/examination.test-support.ts'
 import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -13,6 +14,7 @@ import { InpatientReportReader } from './inpatient-report-reader.tsx'
 import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 import { hideUnknownDraftAtLogout } from '../../shell/inpatient-draft-test-support.ts'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 
 vi.setConfig({ testTimeout: 15_000 })
 const session: SessionContext = { actor: { actorId: 'actor-doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1',
@@ -88,8 +90,24 @@ function Harness({ boundSession = session, stay = admission, locale = 'zh-CN' as
 }
 function mount(boundSession = session, stay = admission, locale: 'zh-CN' | 'en-US' = 'zh-CN') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  const view = render(<QueryClientProvider client={client}><Harness boundSession={boundSession} stay={stay} locale={locale} /></QueryClientProvider>)
-  return { ...view, client, change: (nextSession = boundSession, nextStay = stay, nextLocale = locale) => view.rerender(<QueryClientProvider client={client}><Harness boundSession={nextSession} stay={nextStay} locale={nextLocale} /></QueryClientProvider>) }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        <Harness boundSession={boundSession} stay={stay} locale={locale} />
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
+  return {
+    ...view,
+    client,
+    change: (nextSession = boundSession, nextStay = stay, nextLocale = locale) => view.rerender(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          <Harness boundSession={nextSession} stay={nextStay} locale={nextLocale} />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+  }
 }
 async function readAndSelect(user: ReturnType<typeof userEvent.setup>, indices = [1, 2, 3]) {
   for (const n of indices) { await user.click(screen.getByRole('button', { name: `打开报告：合成检验${n}` })); await user.click(screen.getByRole('checkbox', { name: `选择已阅：合成检验${n}` })) }
@@ -147,7 +165,9 @@ it('第二项提交后丢响应停止第三项，重挂载仅恢复原回执，�
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复原已阅' }).hasAttribute('disabled')).toBe(false))
   original.unmount(); mount()
   await user.click(await screen.findByRole('button', { name: '连续阅读住院报告' }))
-  await user.click(screen.getByRole('button', { name: '恢复原已阅' }))
+  const recoverAckBtn = screen.getByRole('button', { name: '恢复原已阅' })
+  expect(recoverAckBtn.getAttribute('data-agent-confirm')).toBe('恢复原已阅')
+  await user.click(recoverAckBtn)
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原已阅' })).toBeNull())
   expect(api.lookups).toEqual([api.posts[1]!.key])
   expect(api.posts).toHaveLength(2)

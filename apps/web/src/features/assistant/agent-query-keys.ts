@@ -128,8 +128,13 @@ export const agentQueryKeys = {
       caseId ?? AGENT_SESSION_SCOPE_NONE,
     ] as const,
 
+  capabilitiesRoot: () => ['agent-capabilities'] as const,
+
   capabilities: (roleCode?: string | null) =>
     ['agent-capabilities', roleCode ?? '__current__'] as const,
+
+  executionPolicy: (workspaceId?: string | null) =>
+    ['agent-execution-policy', workspaceId ?? '__current__'] as const,
 
   clinicianMemories: (scope?: AgentMemoryScope) =>
     [
@@ -140,9 +145,6 @@ export const agentQueryKeys = {
 
   llmProviderStatus: () => ['llm-provider-status'] as const,
   llmProviderCatalog: () => ['llm-provider-catalog'] as const,
-  devReflectionsRoot: () => ['dev-reflections'] as const,
-  devReflections: (statusFilter: 'all' | 'pending' | 'saved' | 'dismissed') =>
-    ['dev-reflections', statusFilter] as const,
 } as const
 
 /**

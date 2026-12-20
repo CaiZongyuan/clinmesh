@@ -1,6 +1,7 @@
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import ts from 'typescript'
 import { fhirCapabilityRegistry } from '@clinmesh/contracts/fhir'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 
@@ -108,6 +109,47 @@ const NODE_BUILTIN_IMPORT_RE = new RegExp(
 )
 const PLATFORM_OR_ENV_RE = new RegExp(`(?:${PLATFORM_IMPORT_RE.source}|${ENV_ACCESS_RE.source})`)
 const CORE_NODE_BUILTIN_EXEMPTIONS = new Set(['packages/ontology/src/node.ts'])
+const DOM_GLOBAL_IDENTIFIERS = new Set(['window', 'document', 'localStorage'])
+
+function hasForbiddenDomOrEnvReference(text: string): boolean {
+  // 仅当源码含候选标识符时才分词，注释、字符串与成员访问仍交给下方扫描器判定。
+  if (!text.includes('process') && ![...DOM_GLOBAL_IDENTIFIERS].some(name => text.includes(name))) return false
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.JSX, text)
+  const tokens: Array<{ kind: ts.SyntaxKind; text: string }> = []
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    tokens.push({ kind, text: kind === ts.SyntaxKind.Identifier ? scanner.getTokenText() : '' })
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (token.kind !== ts.SyntaxKind.Identifier) continue
+    const prev = i > 0 ? tokens[i - 1] : undefined
+    const prevPrev = i > 1 ? tokens[i - 2] : undefined
+    const next = i + 1 < tokens.length ? tokens[i + 1] : undefined
+    const nextNext = i + 2 < tokens.length ? tokens[i + 2] : undefined
+    const isMemberAccess = prev?.kind === ts.SyntaxKind.DotToken || prev?.kind === ts.SyntaxKind.QuestionDotToken
+    const isGlobalThisQualified = isMemberAccess && prevPrev?.kind === ts.SyntaxKind.Identifier && prevPrev.text === 'globalThis'
+    if (DOM_GLOBAL_IDENTIFIERS.has(token.text) && (!isMemberAccess || isGlobalThisQualified)) {
+      if (
+        next?.kind === ts.SyntaxKind.DotToken
+        || next?.kind === ts.SyntaxKind.QuestionDotToken
+        || next?.kind === ts.SyntaxKind.OpenBracketToken
+        || next?.kind === ts.SyntaxKind.OpenParenToken
+      ) {
+        return true
+      }
+    }
+    if (
+      token.text === 'process'
+      && (!isMemberAccess || isGlobalThisQualified)
+      && (next?.kind === ts.SyntaxKind.DotToken || next?.kind === ts.SyntaxKind.QuestionDotToken)
+      && nextNext?.kind === ts.SyntaxKind.Identifier
+      && nextNext.text === 'env'
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 const toPosix = (p: string): string => p.split(sep).join('/')
 const isCodeFile = (name: string): boolean => /\.(ts|tsx|mts|css|sql)$/.test(name) && !name.endsWith('.d.ts')
@@ -182,7 +224,7 @@ function computeBoundaryRules(
 
   const scanScope = (spec: {
     id: string; title: string; shortRule: string; scopeLabel: string; description: string
-    governedModules: readonly string[]; forbidden: RegExp; glob?: string; ruleSource?: string
+    governedModules: readonly string[]; forbidden: RegExp; checkDomAndEnv?: boolean; glob?: string; ruleSource?: string
     sourcePaths?: readonly string[]; pkgDep?: { pkgId: string; allowed: readonly string[] }
     extraChecks?: readonly { readonly glob: string; readonly forbidden: RegExp; readonly exclude?: (rel: string) => boolean }[]
   }): ArchitectureBoundaryRule => {
@@ -190,7 +232,10 @@ function computeBoundaryRules(
       globSync(spec.glob ?? spec.scopeLabel, { cwd: rootDir }).map(toPosix).filter(p => !p.includes('/node_modules/') && !p.includes('/dist/')),
     )
     const violationSet = new Set(
-      matched.filter(rel => spec.forbidden.test(readFileSync(resolve(rootDir, rel), 'utf8'))),
+      matched.filter(rel => {
+        const text = readFileSync(resolve(rootDir, rel), 'utf8')
+        return spec.forbidden.test(text) || (spec.checkDomAndEnv === true && hasForbiddenDomOrEnvReference(text))
+      }),
     )
     for (const extra of spec.extraChecks ?? []) {
       const extraMatched = sortStr(
@@ -245,14 +290,16 @@ function computeBoundaryRules(
     scanScope({
       id: 'rule-contracts-pure', title: 'contracts 零平台与零上游包依赖',
       shortRule: 'contracts → ∅（无 React / DOM / env / 上游包）', scopeLabel: 'packages/contracts/**/*.{ts,tsx}',
-      forbidden: /(?:from\s+['"](?:react|react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
+      forbidden: /from\s+['"](?:react|react-dom|react-native|electron)/,
+      checkDomAndEnv: true,
       pkgDep: { pkgId: 'packages/contracts', allowed: [] }, governedModules: ['packages/contracts'],
       description: '跨 wire/runtime 的 Zod schema 与 Operation Catalog 是全仓最底层稳定内核，禁止依赖任何工作区包、React 或平台全局对象。',
     }),
     scanScope({
       id: 'rule-core-direction', title: 'core 仅单向依赖 contracts',
       shortRule: 'core → contracts（禁止 DOM / localStorage / env）', scopeLabel: 'packages/core/**/*.{ts,tsx}',
-      forbidden: /(?:from\s+['"](?:react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
+      forbidden: /from\s+['"](?:react-dom|react-native|electron)/,
+      checkDomAndEnv: true,
       pkgDep: { pkgId: 'packages/core', allowed: ['packages/contracts'] }, governedModules: ['packages/core', 'packages/contracts'],
       description: '无平台领域纯函数只允许依赖 contracts 与无平台工具库，保障临床评分、质控与药事规则前后端同构执行。',
     }),
@@ -304,11 +351,17 @@ function computeBoundaryRules(
 }
 
 export function extractArchitectureProjection(rootDir: string): ArchitectureLayeredProjection {
+  const serverModulesDir = resolve(rootDir, 'apps/server/src/modules')
+  const serverModuleCount = existsSync(serverModulesDir)
+    ? readdirSync(serverModulesDir, { withFileTypes: true }).filter(
+        entry => entry.isDirectory() && existsSync(resolve(serverModulesDir, entry.name, 'module.ts')),
+      ).length
+    : 17
   const pkgMeta: Record<string, { layer: ArchitectureModuleNode['layer']; layerId: ArchitectureLayerId; summary: string; docRoute: string }> = {
     'apps/web': { layer: 'client', layerId: 'L1', summary: '独立 HIS Web 工作台（React 19 + Tailwind 4 + @ui-sdk/react）：共享 shell + 11 个按域对齐的 features/* + 内置 pi-durable 临床助手、语音与模块/数据包设置', docRoute: '/architecture/frontend-architecture' },
     'apps/cli': { layer: 'client', layerId: 'L1', summary: '面向任务 Agent 与运维的 schema 驱动 CLI（含 HIS/FHIR 与 data 资产/Pack/远端分发命令），基于单岗位短期 Capability Grant 执行受控操作', docRoute: '/agent/capabilities' },
     'apps/docs': { layer: 'client', layerId: 'L1', summary: 'Rspress 静态交互式文档门户，从权威文档、本体与真实组件确定性投影构建', docRoute: '/architecture/decisions/interactive-docs-ontology-portal' },
-    'apps/server': { layer: 'server', layerId: 'L4', summary: 'Hono 单进程模块化单体服务端：薄 kernel（CommandExecutor/UnitOfWork/ModuleHost/EventBus）+ L1–L4 共 16 个规范与可选模块 + 100% SQLite 表所有权门禁', docRoute: '/architecture/system' },
+    'apps/server': { layer: 'server', layerId: 'L4', summary: `Hono 单进程模块化单体服务端：薄 kernel（CommandExecutor/UnitOfWork/ModuleHost/EventBus）+ L1–L4 共 ${serverModuleCount} 个规范与可选模块 + 100% SQLite 表所有权门禁`, docRoute: '/architecture/system' },
     'packages/contracts': { layer: 'shared', layerId: 'L3', summary: `权威 Zod Schema、${hisOperationCatalog.length} 项 HIS Operation Catalog、数据治理契约、FHIR/业务 DTO 与共享风险分级定义`, docRoute: '/architecture/fhir-and-commands' },
     'packages/core': { layer: 'shared', layerId: 'L3', summary: '无平台领域纯函数（临床评分、专病组套预筛、用药安全、DRG/医保纯规则与文书差异计算）', docRoute: '/architecture/clinical-decision-support' },
     'packages/ui': { layer: 'shared', layerId: 'L3', summary: '基于 @ui-sdk/react 与 Tailwind 4 语义 Token 的高密度临床 UI 原语与外观主题引擎', docRoute: '/ui/design' },

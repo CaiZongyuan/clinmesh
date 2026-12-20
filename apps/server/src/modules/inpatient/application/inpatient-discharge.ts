@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { inpatientDischargeGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import {
   inpatientDepartInputSchema,
   inpatientDischargeEventsSchema,
@@ -11,10 +13,17 @@ import {
 } from '@clinmesh/contracts/inpatient-discharge'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect } from '../../../kernel/index.ts'
+import {
+  provenanceAgents,
+  type ActorContext,
+  type CommandEffect,
+} from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
 import { dischargeActionTransition } from '../domain/inpatient-rules.ts'
-import { INPATIENT_DISCHARGE_SETTLED_EVENT } from '../ports.ts'
+import type {
+  InpatientChangesetExecutionResult,
+  InpatientDischargeChangesetExtension,
+} from '../ports.ts'
 import type { InpatientSurgeryService } from './inpatient-surgery.ts'
 import type { InpatientTransfersService } from './inpatient-transfers.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
@@ -23,6 +32,7 @@ export class InpatientDischargeService {
   readonly #unit: InpatientUnitContext
   readonly #surgery: InpatientSurgeryService
   readonly #transfers: InpatientTransfersService
+  #changesetExtension: InpatientDischargeChangesetExtension | undefined
 
   constructor(
     unit: InpatientUnitContext,
@@ -34,9 +44,13 @@ export class InpatientDischargeService {
     this.#transfers = transfers
   }
 
+  setChangesetExtension(extension: InpatientDischargeChangesetExtension | undefined): void {
+    this.#changesetExtension = extension
+  }
+
   read(context: ActorContext, admissionId: string) {
-    this.#unit.assertRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
-    this.#unit.admissionBinding(context, admissionId)
+    this.#unit.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
+    this.#unit.readAdmissionBinding(context, admissionId)
     return inpatientDischargeEventsSchema.parse({ admissionId, events: this.events(context, admissionId) })
   }
 
@@ -48,7 +62,13 @@ export class InpatientDischargeService {
     return this.#unit.activeDeparture(context, admissionId)
   }
 
-  action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'issue' | 'depart' | 'recall' | 'clear') {
+  action(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    action: 'issue' | 'depart' | 'recall' | 'clear',
+    options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+  ) {
     const issueInput = action === 'issue' ? inpatientDischargeIssueInputSchema.parse(raw) : undefined
     const input = action === 'depart'
       ? inpatientDepartInputSchema.parse(raw)
@@ -60,8 +80,12 @@ export class InpatientDischargeService {
       operation: `inpatient.discharge.${action}`,
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDischargeResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['depart', 'clear'].includes(action) ? ['ward-nurse'] : ['inpatient-doctor']),
-    }, () => {
+      authorize: () => {
+        this.#unit.assertRole(context, ['depart', 'clear'].includes(action) ? ['ward-nurse'] : ['inpatient-doctor'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
+    }, transaction => {
+      this.#unit.admissionBinding(context, input.admissionId)
       const admission = this.#unit.detail(context, input.admissionId).admission
       this.#unit.assertNotArchived(context, input.admissionId)
       const { fromStatus, toStatus, requiredFinancialStatus } = dischargeActionTransition(action)
@@ -106,6 +130,13 @@ export class InpatientDischargeService {
       }
       if (action === 'clear') {
         this.#unit.admissionRepo.endActiveOccupancy(context, input.admissionId, now)
+      }
+      if (action === 'depart' || action === 'clear') {
+        this.#unit.agentActionProposalLifecycle?.expirePendingProposalsForSubject(context, {
+          subjectKind: 'inpatient',
+          subjectId: input.admissionId,
+          expiredAt: now,
+        })
       }
       this.#unit.admissionRepo.insertDischargeEvent(context, {
         eventId: id,
@@ -158,16 +189,108 @@ export class InpatientDischargeService {
             ? [...locations, { location: { reference: `Location/${admission.bedId}` }, status: 'active', period: { start: now } }]
             : locations,
       }, input.encounterVersion)
+      const effects: CommandEffect[] = [
+        { kind: 'updated' as const, reference: `Encounter/${input.admissionId}`, versionId: encounter.meta!.versionId! },
+        { kind: 'created' as const, reference: `InpatientDischargeEvent/${id}`, versionId: '1' },
+        ...quality.effects,
+      ]
+      const warnings: string[] = []
+      if (action === 'issue') {
+        const unsignedOrderDraftCount = this.#changesetExtension?.countUnsignedOrderDrafts(
+          context,
+          input.admissionId,
+        ) ?? 0
+        if (unsignedOrderDraftCount > 0) {
+          warnings.push(
+            `当前住院仍有 ${unsignedOrderDraftCount} 条未签批的住院医嘱草稿，请确认是否继续开立出院医嘱；患者离院时未签批草稿将自动丢弃`,
+          )
+        }
+        if (options?.draftingAgentActorIds !== undefined) {
+          const provenanceId = uuidv7()
+          const provenance = transaction.fhir.createImmutable(context, {
+            resourceType: 'Provenance',
+            id: provenanceId,
+            target: [{ reference: `Encounter/${input.admissionId}` }],
+            recorded: now,
+            activity: { text: 'Inpatient discharge order signing' },
+            agent: provenanceAgents(context, 'Inpatient discharge order signer', {
+              draftingAgentActorIds: options.draftingAgentActorIds,
+            }),
+          })
+          effects.push({
+            kind: 'created' as const,
+            reference: `Provenance/${provenance.id}`,
+            versionId: provenance.meta?.versionId ?? '1',
+          })
+        }
+      }
+      if (action === 'depart') {
+        this.#changesetExtension?.onPatientDeparted(context, {
+          admissionId: input.admissionId,
+          departedAt: now,
+          departureMethod: 'departureMethod' in input && typeof input.departureMethod === 'string'
+            ? input.departureMethod
+            : undefined,
+        })
+      }
       return {
         data: this.#unit.detail(context, input.admissionId),
-        effects: [
-          { kind: 'updated' as const, reference: `Encounter/${input.admissionId}`, versionId: encounter.meta!.versionId! },
-          { kind: 'created' as const, reference: `InpatientDischargeEvent/${id}`, versionId: '1' },
-          ...quality.effects,
-        ],
+        effects,
+        ...(warnings.length === 0 ? {} : { warnings }),
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
+  }
+
+  executeChangesetDischargeGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): InpatientChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.admissionId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw new InpatientError('INPATIENT_STATE_CONFLICT', `期望版本必须包含 ${encounterRef}`)
+    }
+    const parsed = inpatientDischargeGroupPayloadSchema.parse(input.payload)
+    const reason = parsed.reason?.trim()
+    if (reason === undefined || reason.length === 0) {
+      throw new InpatientError('INPATIENT_STATE_CONFLICT', '出院医嘱草稿缺少出院原因（reason）')
+    }
+    const issueResult = this.action(
+      input.context,
+      {
+        admissionId: input.admissionId,
+        encounterVersion,
+        reason,
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+      },
+      input.idempotencyKey,
+      'issue',
+      { draftingAgentActorIds: input.draftingAgentActorIds ?? [] },
+    )
+    const provenanceRef = issueResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'inpatient.discharge.issue',
+      commandOperation: 'inpatient.discharge.issue',
+      data: {
+        admissionId: input.admissionId,
+        admission: issueResult.data.admission,
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+        ...(parsed.followUpPlan === undefined ? {} : { followUpPlan: parsed.followUpPlan }),
+        ...(parsed.dischargeSummary === undefined ? {} : { dischargeSummary: parsed.dischargeSummary }),
+        ...(parsed.medicationsNote === undefined ? {} : { medicationsNote: parsed.medicationsNote }),
+      },
+      effects: issueResult.effects,
+      warnings: issueResult.warnings,
+      updatedVersions: {
+        [encounterRef]: issueResult.data.admission.versionId,
+      },
+    }
   }
 
   #assertNoPending(context: ActorContext, admissionId: string): void {
@@ -276,24 +399,19 @@ export class InpatientDischargeService {
 
   settle(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientSettleInputSchema.parse(raw)
-    let settledPayload: {
-      admissionId: string
-      settlementId: string
-      chargesFen: number
-      depositFen: number
-      balanceFen: number
-      settledAt: string
-    } | undefined
-
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
       operation: 'inpatient.discharge.settle',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientSettlementResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['cashier']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['cashier'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.#unit.admissionBinding(context, input.admissionId)
       const preview = this.snapshot(context, input.admissionId)
       this.#unit.assertNotArchived(context, input.admissionId)
       if (preview.status !== 'departed' || preview.financialStatus !== 'open') {
@@ -342,20 +460,7 @@ export class InpatientDischargeService {
         { kind: 'updated', reference: `Account/${input.admissionId}`, versionId: updatedAccount.meta!.versionId! },
         { kind: 'updated', reference: `Encounter/${input.admissionId}`, versionId: updatedEncounter.meta!.versionId! },
       )
-      settledPayload = {
-        admissionId: input.admissionId,
-        settlementId: id,
-        chargesFen: preview.chargesFen,
-        depositFen: preview.depositFen,
-        balanceFen: preview.balanceFen,
-        settledAt: now,
-      }
       return { data: this.snapshot(context, input.admissionId), effects }
     })
-
-    if (settledPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_DISCHARGE_SETTLED_EVENT, settledPayload, context)
-    }
-    return response
   }
 }

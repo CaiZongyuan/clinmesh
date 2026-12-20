@@ -2,10 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackRuntimeBundle } from '@clinmesh/contracts/disease-pack'
+import { editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalQualityCheckSchema, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema, type ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import { guidelineTopicBundleSchema, type GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
 import {
+  PRACTITIONER_ROLE_HEADER,
   billingCaseSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
@@ -27,6 +30,7 @@ import {
   registrationResponseSchema,
   scenarioCommandResponseSchema,
   scenarioStateSchema,
+  sessionContextSchema,
   startVisitResponseSchema,
   triageResponseSchema,
   caseLaboratoryCatalogSearchSchema,
@@ -40,6 +44,8 @@ import type { JsonChatCompletionsProvider } from '../../../infrastructure/ai/ope
 import { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import { runReferenceDatabaseCli } from '../../../reference-database-cli.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../../cds/index.ts'
+import { DiseasePackRegistry } from '../../clinical-evidence/index.ts'
+import type { DiseasePackGoldenBaselineProvider } from '../../clinical-evidence/ports.ts'
 import {
   createHospitalBaseline,
   syntheticNhcMedicalServiceSnapshot,
@@ -128,7 +134,7 @@ const diagnosisMetadata = [
 
 function buildPinnedGuidelineDatabase(databasePath: string): void {
   const bySource = new Map<string, { sha256: string; sourceId: string; title: string; version: string; pages: Map<number, Set<string>> }>()
-  for (const definition of listGuidelineTopicDefinitions()) {
+  for (const definition of listGuidelineTopicDefinitions(new DiseasePackRegistry())) {
     for (const ref of definition.references) {
       const key = `${ref.sourceId}#${ref.version}#${ref.sha256}`
       let entry = bySource.get(key)
@@ -307,7 +313,7 @@ async function buildSyntheticReferenceDatabase(directory: string): Promise<strin
     testItem('0500103A', '凝血酶原时间测定', '血浆', 's', 1, [rangeRule(11, 14)]),
     testItem('0500203A', '活化部分凝血活酶时间测定', '血浆', 's', 1, [rangeRule(25, 37)]),
     testItem('0501703A', 'D-二聚体测定', '血浆', 'mg/L', 2, [upperRule(0.5, 0.05)]),
-    testItem('1201004A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
+    testItem('1200604A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
   ]
   const panels = [
     panelItem('CN-LAB-CBC-5DIFF', '血常规（五分类）', '全血', ['0100101A', '0100201A', '0100301A', '0100401A', '0100501A', '0100601A', '0100701A', '0100801A']),
@@ -458,6 +464,18 @@ function diagnosisCatalogIdForCode(code: string): string {
   return `nhsa-diagnosis:nhc-icd10-clinical@2022.r4:${code}`
 }
 
+function normalizeComparisons(bundle: DiseasePackRuntimeBundle) {
+  return bundle.packs.flatMap(pack => (pack.comparisons ?? []).map(comparison => ({
+    contentHash: comparison.contentHash, declarationId: comparison.declarationId,
+    operatorId: comparison.operatorId, operatorVersion: comparison.operatorVersion,
+    packId: comparison.packId, packVersion: comparison.packVersion,
+    itemCode: comparison.result.itemCode, unit: comparison.result.unit, delta: comparison.result.delta,
+    baseline: { measuredAt: comparison.result.baseline.measuredAt, value: comparison.result.baseline.value },
+    latest: { measuredAt: comparison.result.latest.measuredAt, value: comparison.result.latest.value },
+    factVersions: comparison.basedOnFactVersions.map(ref => ({ recordType: ref.recordType, recordVersion: ref.recordVersion })),
+  })))
+}
+
 export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOptions) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-golden-baseline-'))
   let runtime: DsapGoldenBaselineRuntime | undefined
@@ -489,6 +507,8 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
     })
     const activeRuntime = runtime
 
+    const roleByCookie = new Map<string, string>()
+
     const signIn = async (email: string): Promise<string> => {
       const response = await activeRuntime.app.request('/api/auth/sign-in/email', {
         body: JSON.stringify({ email, password: demoPassword }),
@@ -496,7 +516,17 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
         method: 'POST',
       })
       if (response.status !== 200) throw new Error(`Failed login for ${email}: ${response.status}`)
-      return response.headers.get('set-cookie')!.split(';', 1)[0]!
+      const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+      const contextResponse = await activeRuntime.app.request('/api/auth/context', {
+        headers: { cookie },
+      })
+      if (contextResponse.status === 200) {
+        const session = sessionContextSchema.parse(await contextResponse.json())
+        if (session.actor.practitionerRoleId !== undefined) {
+          roleByCookie.set(cookie, session.actor.practitionerRoleId)
+        }
+      }
+      return cookie
     }
 
     const requestJson = async (
@@ -505,10 +535,12 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       method: 'GET' | 'POST' | 'PUT' = 'GET',
       body?: unknown,
     ) => {
+      const practitionerRoleId = roleByCookie.get(cookie)
       const response = await activeRuntime.app.request(path, {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         headers: {
           cookie,
+          ...(practitionerRoleId === undefined ? {} : { [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }),
           ...(method === 'GET' ? {} : {
             'content-type': 'application/json',
             'idempotency-key': randomUUID(),
@@ -521,6 +553,20 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
         throw new Error(`${method} ${path} failed (${response.status}): ${await response.text()}`)
       }
       return response.json() as Promise<unknown>
+    }
+
+    const confirmSuggestedPacks = async (path: string, cookie: string) => {
+      const bundle = diseasePackRuntimeBundleSchema.parse(await requestJson(path, cookie))
+      for (const pack of bundle.packs) {
+        if (pack.bindingStatus !== 'suggested') continue
+        if (pack.currentStageId !== null || pack.allowedTools.length > 0) throw new Error('建议未确认时不得开放阶段或工具')
+        if (pack.activationStatus === 'inapplicable') continue
+        const { data } = diseasePackToggleResponseSchema.parse(await requestJson(`${path}/${pack.packId}/toggle`, cookie, 'POST', {
+          input: { expectedVersion: pack.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次基准评估' },
+        }))
+        if (data.bindingStatus !== 'adopted' || data.packId !== pack.packId || data.version !== pack.version
+          || data.manualOverrideVersion !== pack.manualOverrideVersion + 1) throw new Error('本次建议确认结果与锁定版本不符')
+      }
     }
 
     const cookies = {
@@ -655,8 +701,9 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       return encounterId
     }
 
-    const orderAndRunOutpatientLab = async (caseId: string, encounterId: string, catalogItemId: string, indicationCode: string) => {
-      const before = await fetchCaseDetail(caseId)
+    type CaseDetail = Awaited<ReturnType<typeof fetchCaseDetail>>
+    const orderAndRunOutpatientLab = async (before: CaseDetail, catalogItemId: string, indicationCode: string) => {
+      const { caseId, encounter: { id: encounterId } } = before
       const saved = laboratoryRequestDraftResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/laboratory-request/draft`, cookies.doctor, 'PUT', {
           expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
@@ -667,25 +714,24 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           },
         }),
       ).data
-      const afterDraft = await fetchCaseDetail(caseId)
       const issued = issueLaboratoryRequestResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/laboratory-request/actions/issue`, cookies.doctor, 'POST', {
-          expectedVersions: { [`Encounter/${encounterId}`]: afterDraft.encounter.versionId },
+          expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
           input: { expectedDraftVersion: saved.draftVersion },
         }),
       ).data.request
       await payInvestigation(caseId, 'laboratory', issued.billing!.chargeItemId)
       await drainOutbox()
-      return (await fetchCaseDetail(caseId)).laboratoryRequests!.requests.find(req => req.id === issued.id)!
+      const detail = await fetchCaseDetail(caseId)
+      return { detail, request: detail.laboratoryRequests!.requests.find(req => req.id === issued.id)! }
     }
 
     const orderAndRunOutpatientExam = async (
-      caseId: string,
-      encounterId: string,
+      before: CaseDetail,
       serviceId: 'examination-ecg-12-lead' | 'examination-tte',
       indication: string,
     ) => {
-      const before = await fetchCaseDetail(caseId)
+      const { caseId, encounter: { id: encounterId } } = before
       const saved = examinationRequestDraftResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/examination-request/draft`, cookies.doctor, 'PUT', {
           expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
@@ -696,16 +742,16 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           },
         }),
       ).data
-      const afterDraft = await fetchCaseDetail(caseId)
       const issued = issueExaminationRequestResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/examination-request/actions/issue`, cookies.doctor, 'POST', {
-          expectedVersions: { [`Encounter/${encounterId}`]: afterDraft.encounter.versionId },
+          expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
           input: { expectedDraftVersion: saved.draftVersion },
         }),
       ).data.request
       await payInvestigation(caseId, 'examination', issued.billing!.chargeItemId)
       await drainOutbox()
-      return (await fetchCaseDetail(caseId)).examinationRequests!.requests.find(req => req.id === issued.id)!
+      const detail = await fetchCaseDetail(caseId)
+      return { detail, request: detail.examinationRequests!.requests.find(req => req.id === issued.id)! }
     }
 
     const startOutpatientCase = async (compiledCase: CompiledAuthoredCase) => {
@@ -768,6 +814,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       const draftId = compiledCase.definition.id
       if (compiledCase.definition.recommendedEntry === 'outpatient') {
         const started = await startOutpatientCase(compiledCase)
+        await confirmSuggestedPacks(`/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`, cookies.doctor)
         const guidelineTopics = normalizeGuidelineTopics(guidelineTopicBundleSchema.parse(
           await requestJson(`/api/his/v1/doctor/cases/${started.outpatientCaseId}/guideline-topics`, cookies.doctor),
         ))
@@ -784,7 +831,11 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           await requestJson(`/api/his/v1/doctor/cases/${started.outpatientCaseId}/order-set-drafts`, cookies.doctor),
         ))
 
+        const comparisons = normalizeComparisons(diseasePackRuntimeBundleSchema.parse(
+          await requestJson(`/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`, cookies.doctor),
+        ))
         caseSnapshots.push({
+          comparisons,
           clinicalQualityGates: {
             'outpatient-completion': outpatientCompletionGate,
             'outpatient-prescription': outpatientPrescriptionGate,
@@ -801,32 +852,40 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           const cardiacService = await findLabService(started.outpatientCaseId, 'CN-LAB-CARDIAC')
           const lipidsService = await findLabService(started.outpatientCaseId, 'CN-LAB-LIPIDS')
 
-          const initialCardiac = await orderAndRunOutpatientLab(
-            started.outpatientCaseId,
-            started.encounterId,
+          const { request: initialCardiac, detail: afterInitial } = await orderAndRunOutpatientLab(
+            await fetchCaseDetail(started.outpatientCaseId),
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
-          const repeatCardiac = await orderAndRunOutpatientLab(
-            started.outpatientCaseId,
-            started.encounterId,
+          const { request: repeatCardiac, detail: beforeNoMed } = await orderAndRunOutpatientLab(
+            afterInitial,
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
 
           for (const labReq of [initialCardiac, repeatCardiac]) {
             await requestJson(
-              `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/acknowledge`,
-              cookies.doctor,
-              'POST',
-              {
-                expectedVersions: { [`DiagnosticReport/${labReq.report!.diagnosticReportId}`]: labReq.report!.diagnosticReportVersion },
-                input: { expectedRequestVersion: labReq.version },
-              },
+              `/api/his/v1/encounters/${started.encounterId}/reports/actions/view`,
+              cookies.doctor, 'POST',
+              { input: { reportId: labReq.report!.diagnosticReportId, version: labReq.report!.diagnosticReportVersion } },
             )
           }
 
-          const beforeNoMed = await fetchCaseDetail(started.outpatientCaseId)
+          // 基线保留已签的原病历，明确放弃本次报告生成的修订，复核留到完诊签署。
+          const { changeset } = readClinicalChangesetResponseSchema.parse(await requestJson(
+            `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.outpatientCaseId}`, cookies.doctor,
+          ))
+          const note = changeset?.groups.find(group =>
+            group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+          if (changeset && note) {
+            editClinicalChangesetResponseSchema.parse(await requestJson(
+              '/api/his/v1/clinical-changesets/actions/edit', cookies.doctor, 'POST', { input: {
+                subjectKind: 'outpatient', subjectId: started.outpatientCaseId, expectedRev: changeset.rev,
+                edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+              } },
+            ))
+          }
+
           confirmNoMedicationResponseSchema.parse(
             await requestJson(`/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`, cookies.doctor, 'POST', {
               expectedVersions: { [`Encounter/${started.encounterId}`]: beforeNoMed.encounter.versionId },
@@ -854,6 +913,15 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
                   },
             }),
           )
+
+          const completed = await fetchCaseDetail(started.outpatientCaseId)
+          for (const request of [initialCardiac, repeatCardiac]) {
+            const signed = completed.laboratoryRequests?.requests.find(item => item.id === request.id)?.report
+            if (!signed?.acknowledgement || signed.diagnosticReportId !== request.report!.diagnosticReportId
+              || signed.diagnosticReportVersion !== request.report!.diagnosticReportVersion) {
+              throw new Error('完诊未复核本次查看的检验报告版本')
+            }
+          }
 
           const revisitReg = registrationResponseSchema.parse(
             await requestJson('/api/his/v1/registrations/actions/register', cookies.registrar, 'POST', {
@@ -894,19 +962,17 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           const revisitCaseId = queue.items.find(item => item.encounterId === revisitReg.encounterId)!.caseId
           await prepareOutpatientPrerequisites(revisitCaseId, compiledCase)
 
-          const followUpCardiac = await orderAndRunOutpatientLab(
-            revisitCaseId,
-            revisitReg.encounterId,
+          const { request: followUpCardiac, detail: afterFollowUp } = await orderAndRunOutpatientLab(
+            await fetchCaseDetail(revisitCaseId),
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
-          const followUpLipids = await orderAndRunOutpatientLab(
-            revisitCaseId,
-            revisitReg.encounterId,
+          const { request: followUpLipids } = await orderAndRunOutpatientLab(
+            afterFollowUp,
             lipidsService.id,
             lipidsService.allowedIndicationCodes[0]!,
           )
-          const extractResult = (req: Awaited<ReturnType<typeof orderAndRunOutpatientLab>>, code: string) => {
+          const extractResult = (req: typeof initialCardiac, code: string) => {
             const item = req.report!.results.find(entry => entry.code === code)!
             return {
               code: item.code,
@@ -932,14 +998,14 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 
         if (draftId === 'trap-low-risk-chest-wall-pain-v1') {
           const cardiacService = await findLabService(started.outpatientCaseId, 'CN-LAB-CARDIAC')
-          const tshService = await findLabService(started.outpatientCaseId, '1201004A')
+          const tshService = await findLabService(started.outpatientCaseId, '1200604A')
           const coagService = await findLabService(started.outpatientCaseId, 'CN-LAB-COAGULATION')
 
-          const ecg = await orderAndRunOutpatientExam(started.outpatientCaseId, started.encounterId, 'examination-ecg-12-lead', '低危胸壁压痛基线心电图排查')
-          const cardiac = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, cardiacService.id, cardiacService.allowedIndicationCodes[0]!)
-          const tsh = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, tshService.id, tshService.allowedIndicationCodes[0]!)
-          const coag = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, coagService.id, coagService.allowedIndicationCodes[0]!)
-          const tte = await orderAndRunOutpatientExam(started.outpatientCaseId, started.encounterId, 'examination-tte', '测试未预置超声')
+          const { request: ecg, detail: afterEcg } = await orderAndRunOutpatientExam(await fetchCaseDetail(started.outpatientCaseId), 'examination-ecg-12-lead', '低危胸壁压痛基线心电图排查')
+          const { request: cardiac, detail: afterCardiac } = await orderAndRunOutpatientLab(afterEcg, cardiacService.id, cardiacService.allowedIndicationCodes[0]!)
+          const { request: tsh, detail: afterTsh } = await orderAndRunOutpatientLab(afterCardiac, tshService.id, tshService.allowedIndicationCodes[0]!)
+          const { request: coag, detail: afterCoag } = await orderAndRunOutpatientLab(afterTsh, coagService.id, coagService.allowedIndicationCodes[0]!)
+          const { request: tte } = await orderAndRunOutpatientExam(afterCoag, 'examination-tte', '测试未预置超声')
 
           unprepopulatedEnforcement = {
             caseId: draftId,
@@ -961,7 +1027,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
             unprepopulatedFailures: {
               examinationTte: { generationError: tte.generationError ?? null, serviceId: 'examination-tte', status: tte.status },
               panelCoagulation: { catalogCode: 'CN-LAB-COAGULATION', generationError: coag.generationError ?? null, status: coag.status },
-              singleLabTsh: { catalogCode: '1201004A', generationError: tsh.generationError ?? null, status: tsh.status },
+              singleLabTsh: { catalogCode: '1200604A', generationError: tsh.generationError ?? null, status: tsh.status },
             },
           }
         }
@@ -1005,6 +1071,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           }),
         )
 
+        await confirmSuggestedPacks(`${admissionPath}/disease-packs`, cookies.inpatientDoctor)
         const guidelineTopics = normalizeGuidelineTopics(guidelineTopicBundleSchema.parse(
           await requestJson(`${admissionPath}/guideline-topics`, cookies.inpatientDoctor),
         ))
@@ -1021,7 +1088,11 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           await requestJson(`${admissionPath}/order-set-drafts`, cookies.inpatientDoctor),
         ))
 
+        const comparisons = normalizeComparisons(diseasePackRuntimeBundleSchema.parse(
+          await requestJson(`${admissionPath}/disease-packs`, cookies.inpatientDoctor),
+        ))
         caseSnapshots.push({
+          comparisons,
           clinicalQualityGates: {
             'inpatient-discharge': dischargeGate,
             'inpatient-pci-plan': pciPlanGate,
@@ -1050,7 +1121,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
         extraGoldenPackId: compiledDsapExtraGoldenCasePack.id,
         extraGoldenPackVersion: compiledDsapExtraGoldenCasePack.version,
         frozenCaseIds: listFrozenDsapGoldenCases().map(item => item.definition.id),
-        guidelineTopicsCount: listGuidelineTopicDefinitions().length,
+        guidelineTopicsCount: listGuidelineTopicDefinitions(new DiseasePackRegistry()).length,
         hospital: {
           id: hospitalBaseline.hospital.id,
           name: hospitalBaseline.hospital.name,
@@ -1069,3 +1140,20 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 }
 
 export type DsapGoldenBaselineSnapshot = Awaited<ReturnType<typeof runDsapGoldenBaseline>>
+
+export function createCaseSimulationGoldenBaselineProvider(
+  createRuntime: DsapGoldenBaselineRuntimeFactory,
+): DiseasePackGoldenBaselineProvider {
+  const knownSourceCaseIds = new Set<string>([
+    ...compiledCardiorenalAuthoredCasePack.cases.map(item => item.definition.id),
+    ...listFrozenDsapGoldenCases().map(item => item.definition.id),
+  ])
+  return {
+    knownSourceCaseIds,
+    baselinePackContentHashes: [
+      compiledCardiorenalAuthoredCasePack.contentHash,
+      compiledDsapExtraGoldenCasePack.contentHash,
+    ],
+    runBaseline: () => runDsapGoldenBaseline({ createRuntime }),
+  }
+}

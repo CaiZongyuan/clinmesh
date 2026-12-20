@@ -14,6 +14,9 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
     } },
     priorFacts: [], status: 'first-visit', taskId: 'card-task', taskVersion: '1',
   })
+  const next = { ...detail, caseId: 'next-case', patient: { ...detail.patient, id: 'next-patient', name: '下一位患者' },
+    encounter: { ...detail.encounter, id: 'next-encounter' } }
+  await page.route('**/api/his/v1/doctor/cases/next-case', route => route.fulfill({ json: next }))
   let ready = false
   let blocked = false
   let completed = false
@@ -31,7 +34,7 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
     ],
   })
   await page.route('**/api/his/v1/doctor/queue?*', route => route.fulfill({ json: doctorQueueSchema.parse({
-    items: [{ ...detail, encounterId: detail.encounter.id, encounterVersion: '1' }],
+    items: [completed ? next : detail].map(item => ({ ...item, encounterId: item.encounter.id, encounterVersion: '1' })),
     page: 1, pageSize: 20, total: 1, hasNextPage: false,
   }) }))
   await page.route('**/api/his/v1/doctor/cases/card-case', route => {
@@ -55,19 +58,20 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const patient = page.getByRole('region', { name: '当前患者', exact: true })
   const completionBar = page.getByRole('region', { name: '当前操作', exact: true })
-  await expect(completionBar.getByRole('button', { name: '完诊 5/7', exact: true })).toBeVisible()
+  await expect(completionBar.getByRole('button', { name: '完诊核对 5/7', exact: true })).toBeVisible()
   const flow = page.getByRole('list', { name: '办理流程', exact: true })
   await expect(flow.locator('[aria-current="step"]')).toHaveText('接诊')
-  await patient.getByRole('button', { name: '完诊清单 5/7', exact: true }).click()
-  const checklist = patient.getByRole('region', { name: '完诊清单', exact: true })
-  for (const label of ['主诊断确认', '门诊病历签署', '必需报告查阅', '用药结论记录', '待提交草稿处理', '处置方案', '随访安排']) {
+  await expect(patient.getByRole('button', { name: /完诊清单/ })).toHaveCount(0)
+  await completionBar.getByRole('button', { name: '完诊核对 5/7', exact: true }).click()
+  const checklist = page.getByRole('region', { name: '完诊清单', exact: true })
+  for (const label of ['主诊断', '门诊病历', '用药结论', '外院资料', '报告']) {
     await expect(checklist.getByText(label, { exact: true })).toBeVisible()
   }
-  await completionBar.getByRole('button', { name: '完诊 5/7', exact: true }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   const actions = page.getByRole('region', { name: '完诊操作', exact: true })
-  await expect(actions).toContainText('主诊断确认')
-  await expect(actions).toContainText('门诊病历签署')
+  await expect(checklist.getByRole('listitem')).toHaveCount(5)
+  await expect(actions).toContainText('主诊断')
+  await expect(actions).toContainText('门诊病历')
   await actions.getByRole('button', { name: '前往诊断', exact: true }).click()
   await expect(page.getByRole('tab', { name: '诊断', exact: true })).toHaveAttribute('aria-selected', 'true')
   expect(submissions).toBe(0)
@@ -75,22 +79,23 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   ready = true
   blocked = true
   await page.reload()
-  await completionBar.getByRole('button', { name: '完诊 7/7', exact: true }).click()
+  await completionBar.getByRole('button', { name: '完诊核对 7/7', exact: true }).click()
   await expect(actions).toContainText('暂不能完诊')
-  await expect(actions.getByRole('button', { name: '确认完诊', exact: true })).toHaveCount(0)
+  await expect(actions.getByRole('button', { name: '签署并完诊', exact: true })).toHaveCount(0)
   await actions.getByRole('button', { name: '返回核对', exact: true }).click()
-  await expect(completionBar.getByRole('button', { name: '完诊 7/7', exact: true })).toBeFocused()
+  await expect(completionBar.getByRole('button', { name: '完诊核对 7/7', exact: true })).toBeFocused()
   expect(submissions).toBe(0)
   blocked = false
   await page.reload()
-  await completionBar.getByRole('button', { name: '完诊 7/7', exact: true }).click()
+  await completionBar.getByRole('button', { name: '完诊核对 7/7', exact: true }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
-  const confirm = actions.getByRole('button', { name: '确认完诊', exact: true })
-  await expect(confirm).toBeFocused()
-  await expect(actions).toContainText('本次门诊结束')
+  const confirm = actions.getByRole('button', { name: '签署并完诊', exact: true })
+  await expect(confirm).toHaveAttribute('data-agent-confirm', '签署并完诊')
+  await expect(actions).not.toContainText('本次门诊结束')
+  await expect(confirm).toBeEnabled()
   await actions.getByRole('button', { name: '返回', exact: true }).click()
   expect(submissions).toBe(0)
-  await completionBar.getByRole('button', { name: '完诊 7/7', exact: true }).click()
+  await completionBar.getByRole('button', { name: '完诊核对 7/7', exact: true }).click()
   await confirm.click()
   await expect.poll(() => submissions).toBe(1)
   await expect(patient.getByText('已完诊 · 病例只读', { exact: true })).toBeVisible()
@@ -100,6 +105,7 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await expect(flow.getByText('发药', { exact: true })).toBeVisible()
   await expect(actions).toContainText('已完诊')
   await expect(actions).toContainText('完诊列表')
+  await expect(actions.getByRole('status')).toHaveText('已完诊 · 已交给收费处缴费')
   await expect(patient.getByText(/体温 .+℃ · 脉搏 /)).toBeVisible()
   const refreshError = page.getByRole('alert').filter({ hasText: '病例刷新失败' })
   await expect(refreshError).toBeVisible()
@@ -107,9 +113,18 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await refreshError.getByRole('button', { name: '重试', exact: true }).click()
   await expect.poll(() => caseReads).toBeGreaterThan(readsBeforeRetry)
   expect(submissions).toBe(1)
+  await page.getByRole('button', { name: '选择病例 下一位患者' }).click()
+  await expect(patient).toContainText('下一位患者')
+  await expect(page.locator('body')).not.toContainText('已完诊 · 卡片测试患者')
+  await expect(page.locator('body')).not.toContainText('已交给收费处缴费')
+  if (process.env.CLINMESH_T06_SHOTS_DIR) await page.screenshot({ path: process.env.CLINMESH_T06_SHOTS_DIR + '/switch.png' })
 })
 
 test('开始首诊的迟到回执不抢回已切换的待诊患者', async ({ page, browserApp }) => {
+  let subscriptions = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/his/v1/workspace/events') subscriptions++
+  })
   const details = ['甲', '乙'].map((name, index) => doctorCaseDetailSchema.parse({
     registrationNumber: null, allergies: [], caseId: `late-start-${index}`,
     encounter: { id: `late-start-encounter-${index}`, status: 'in-progress', versionId: '1' },
@@ -150,8 +165,11 @@ test('开始首诊的迟到回执不抢回已切换的待诊患者', async ({ pa
     await expect(patient.getByRole('heading', { name: '合成待诊患者甲', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect.poll(() => submissions).toBe(1)
+    const beforeSwitch = subscriptions
+    expect(beforeSwitch).toBeGreaterThan(0)
     await page.getByRole('button', { name: '选择病例 合成待诊患者乙', exact: true }).click()
     await expect(patient.getByRole('heading', { name: '合成待诊患者乙', exact: true })).toBeVisible()
+    expect(subscriptions).toBe(beforeSwitch)
     const refreshed = Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/his/v1/doctor/cases/late-start-0'),
       ...[null, 'waiting'].map(view => page.waitForResponse(async response => {
@@ -571,6 +589,20 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   expect(tabLabels).toEqual(['病历记录', '诊断', '检验检查', '处方'])
   await expect(page.getByRole('tab', { name: '问诊记录', exact: true, includeHidden: true })).toHaveCount(0)
 
+  const expectUnoccluded = async (locator: import('@playwright/test').Locator) => {
+    const box = await locator.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.width).toBeGreaterThan(0)
+    expect(box!.height).toBeGreaterThan(0)
+    const hitSelf = await locator.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return hit !== null && (hit === element || element.contains(hit))
+    })
+    expect(hitSelf).toBe(true)
+    return box!
+  }
+
   // 2. 默认处于 C1 收起胶囊态，居中内嵌在底部操作栏与「完诊」按钮同一行，展示最新患者回复与展开按钮
   const actionBar = page.locator('.clinmesh-card-action')
   const pill = actionBar.locator('[data-consultation-pill]')
@@ -581,12 +613,33 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const actionBarBox = (await actionBar.boundingBox())!
   const pillBox = (await pill.boundingBox())!
   const actionEndBox = (await actionBar.locator('.clinmesh-card-action-end').boundingBox())!
-  const finishBox = (await actionBar.locator('[data-completion-trigger]').boundingBox())!
-  // 胶囊与右侧按钮组严格同行、居中排布，且右侧按钮组不被挤压换行
+  const finishBox = await expectUnoccluded(actionBar.locator('[data-completion-trigger]'))
+  await expectUnoccluded(pill.getByRole('button', { name: '展开问诊记录', exact: true }))
+  // 1280px 下桌面统一右栏默认开启：胶囊与右侧按钮组严格同行、留足最小间距且不遮挡、不换行
   expect(Math.abs((pillBox.y + pillBox.height / 2) - (finishBox.y + finishBox.height / 2))).toBeLessThanOrEqual(8)
-  expect(pillBox.x - actionBarBox.x).toBeGreaterThan(80)
-  expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(actionEndBox.x)
+  expect(pillBox.x - actionBarBox.x).toBeGreaterThanOrEqual(16)
+  expect(pillBox.width).toBeGreaterThanOrEqual(240)
+  expect(actionEndBox.x - (pillBox.x + pillBox.width)).toBeGreaterThanOrEqual(8)
+  expect(actionEndBox.x + actionEndBox.width).toBeLessThanOrEqual(actionBarBox.x + actionBarBox.width + 1)
+  expect(Math.abs((pillBox.x + pillBox.width / 2) - (actionBarBox.x + actionBarBox.width / 2))).toBeLessThanOrEqual(actionEndBox.width / 2 + 24)
   expect(actionEndBox.height).toBeLessThanOrEqual(44)
+
+  // 收起右栏进入宽主栏（>= 48rem 三列网格）：恢复原左侧距 > 80px 与严格居中、最小间距及无遮挡断言
+  await page.getByRole('button', { name: '收起临床助手', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: '展开临床助手', exact: true }).first()).toBeVisible()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const wideActionBarBox = (await actionBar.boundingBox())!
+  const widePillBox = (await pill.boundingBox())!
+  const wideActionEndBox = (await actionBar.locator('.clinmesh-card-action-end').boundingBox())!
+  const wideFinishBox = await expectUnoccluded(actionBar.locator('[data-completion-trigger]'))
+  await expectUnoccluded(pill.getByRole('button', { name: '展开问诊记录', exact: true }))
+  expect(Math.abs((widePillBox.y + widePillBox.height / 2) - (wideFinishBox.y + wideFinishBox.height / 2))).toBeLessThanOrEqual(8)
+  expect(widePillBox.x - wideActionBarBox.x).toBeGreaterThan(80)
+  expect(Math.abs((widePillBox.x + widePillBox.width / 2) - (wideActionBarBox.x + wideActionBarBox.width / 2))).toBeLessThanOrEqual(16)
+  expect(wideActionEndBox.x - (widePillBox.x + widePillBox.width)).toBeGreaterThanOrEqual(8)
+  expect(wideActionEndBox.height).toBeLessThanOrEqual(44)
+  await page.getByRole('button', { name: '展开临床助手', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: '收起临床助手', exact: true }).first()).toBeVisible()
 
   // 3. 点击展开 -> 进入 C2 悬浮展开窗（非模态）
   await pill.getByRole('button', { name: '展开问诊记录', exact: true }).click()
@@ -607,7 +660,7 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   expect(draggedBox.x).toBeGreaterThan(initialBox.x + 80)
   expect(draggedBox.y).toBeLessThan(initialBox.y - 40)
 
-  // 5. 右下角缩放尺寸：先拉大再缩到最小，验证工具栏与副栏始终保持单排不折行且对话区仍有可读高度
+  // 5. 右下角缩放尺寸：先拉大再缩到最小，验证顶栏操作区、语音工具栏与输入区无遮挡、无越界且对话区仍有可读高度
   const resizeBox = (await pip.locator('[data-consultation-pip-resize]').boundingBox())!
   await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2)
   await page.mouse.down()
@@ -625,43 +678,45 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const minPipBox = (await pip.boundingBox())!
   expect(minPipBox.width).toBeLessThanOrEqual(340)
   expect(minPipBox.height).toBeGreaterThanOrEqual(316)
+  // 原 [data-consultation-pip-subbar]（<=34px）在 0c89f4b7 精简中移除并合并至顶栏 [data-consultation-pip-drag]；
+  // 在最小尺寸下验证顶栏紧致高度、操作按钮最小间距且不越界/不遮挡。
+  const minDragHeaderBox = (await pip.locator('[data-consultation-pip-drag]').boundingBox())!
+  expect(minDragHeaderBox.height).toBeLessThanOrEqual(72)
+  const minMaxBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-maximize]'))
+  const minCollapseBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-collapse]'))
+  expect(minCollapseBtnBox.x - (minMaxBtnBox.x + minMaxBtnBox.width)).toBeGreaterThanOrEqual(2)
+  expect(minMaxBtnBox.x).toBeGreaterThanOrEqual(minPipBox.x)
+  expect(minCollapseBtnBox.x + minCollapseBtnBox.width).toBeLessThanOrEqual(minPipBox.x + minPipBox.width + 1)
   const voiceToolbar = pip.getByRole('toolbar', { name: '问诊语音控制', exact: true })
   const voiceToolbarBox = (await voiceToolbar.boundingBox())!
   expect(voiceToolbarBox.height).toBeLessThanOrEqual(42)
+  expect(voiceToolbarBox.x).toBeGreaterThanOrEqual(minPipBox.x)
+  expect(voiceToolbarBox.x + voiceToolbarBox.width).toBeLessThanOrEqual(minPipBox.x + minPipBox.width + 1)
   const voiceButtons = voiceToolbar.getByRole('button')
   const voiceButtonYs = await voiceButtons.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().top)))
   expect(Math.max(...voiceButtonYs) - Math.min(...voiceButtonYs)).toBeLessThanOrEqual(4)
-  const subbarBox = (await pip.locator('[data-consultation-pip-subbar]').boundingBox())!
-  expect(subbarBox.height).toBeLessThanOrEqual(34)
   const scrollerBox = (await pip.locator('[data-agent-consultation]').boundingBox())!
+  expect(scrollerBox.y).toBeGreaterThanOrEqual(minDragHeaderBox.y + minDragHeaderBox.height - 1)
   expect(scrollerBox.height).toBeGreaterThanOrEqual(110)
+  const minConsultInputBox = await expectUnoccluded(pip.getByRole('textbox', { name: '向患者提问', exact: true }))
+  expect(minConsultInputBox.y + minConsultInputBox.height).toBeLessThanOrEqual(minPipBox.y + minPipBox.height + 1)
 
-  // 6. 贴边吸附（右下 -> 中下 -> 左下）
-  await pip.locator('[data-consultation-pip-snap-btn="right-bottom"]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-snap', 'right-bottom')
-  const rightBox = (await pip.boundingBox())!
-  await pip.locator('[data-consultation-pip-snap-btn="left-bottom"]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-snap', 'left-bottom')
-  const leftBox = (await pip.boundingBox())!
-  expect(rightBox.x).toBeGreaterThan(leftBox.x + 150)
-
-  // 7. 精简模式（仅缩小窗口尺寸，仍保留全部对话记录可滚动）与轻透模式
-  await pip.locator('[data-consultation-pip-compact-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'true')
-  const compactBox = (await pip.boundingBox())!
-  expect(compactBox.width).toBeLessThanOrEqual(360)
-  expect(compactBox.height).toBeLessThanOrEqual(352)
-  await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toHaveCount(1)
-  await expect(pip.getByText('走快了会闷，停下来休息两分钟能缓解。', { exact: true })).toBeVisible()
-  await pip.locator('[data-consultation-pip-compact-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'false')
+  // 6. 放大/还原切换（0c89f4b7 精简悬浮窗后移除副栏与贴边/精简/轻透快捷钮，保留顶栏放大还原与收起）
+  await pip.locator('[data-consultation-pip-maximize]').click()
+  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'true')
+  const maximizedBox = (await pip.boundingBox())!
+  expect(maximizedBox.width).toBeGreaterThan(minPipBox.width + 100)
+  expect(maximizedBox.x).toBeGreaterThanOrEqual(0)
+  expect(maximizedBox.y).toBeGreaterThanOrEqual(0)
+  expect(maximizedBox.x + maximizedBox.width).toBeLessThanOrEqual(1280)
+  expect(maximizedBox.y + maximizedBox.height).toBeLessThanOrEqual(860)
   await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toBeVisible()
+  await pip.locator('[data-consultation-pip-maximize]').click()
+  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'false')
+  const restoredBox = (await pip.boundingBox())!
+  expect(restoredBox.width).toBeLessThanOrEqual(minPipBox.width + 4)
 
-  await pip.locator('[data-consultation-pip-peek-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-peek', 'true')
-
-  // 8. 吸附右下角时仍可并行编辑背后病历记录，且问诊未发送草稿在收起/再展开后保留
-  await pip.locator('[data-consultation-pip-snap-btn="right-bottom"]').click()
+  // 7. 悬浮窗展开时仍可并行编辑背后病历记录，且问诊未发送草稿在收起/再展开后保留
   const historyInput = page.getByLabel('现病史', { exact: true })
   await historyInput.fill('患者近3天活动后胸闷，停步休息约2分钟缓解。')
   await expect(historyInput).toHaveValue('患者近3天活动后胸闷，停步休息约2分钟缓解。')
@@ -675,16 +730,54 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   await expect(pip).toBeVisible()
   await expect(pip.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue('是否伴夜间阵发性呼吸困难？')
 
-  // 9. 窄视口（< 640px）自动自适应，不超出屏幕且无横向滚动条
+  // 8. 窄视口（< 640px）自动自适应，验证展开窗与收起态操作区均不超出屏幕、无遮挡且可真实输入
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(pip.locator('[data-consultation-pip-snap-btn="right-bottom"]')).toHaveCount(0)
+  await expect(pip.locator('[data-consultation-pip-resize]')).toHaveCount(0)
   const narrowBox = (await pip.boundingBox())!
   expect(narrowBox.x).toBeGreaterThanOrEqual(0)
+  expect(narrowBox.y).toBeGreaterThanOrEqual(0)
   expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(391)
+  expect(narrowBox.y + narrowBox.height).toBeLessThanOrEqual(845)
   const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(narrowOverflow).toBeLessThanOrEqual(1)
+  const narrowMaxBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-maximize]'))
+  const narrowCollapseBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-collapse]'))
+  expect(narrowCollapseBtnBox.x - (narrowMaxBtnBox.x + narrowMaxBtnBox.width)).toBeGreaterThanOrEqual(2)
+  expect(narrowCollapseBtnBox.x + narrowCollapseBtnBox.width).toBeLessThanOrEqual(narrowBox.x + narrowBox.width + 1)
+  const narrowVoiceBox = (await pip.getByRole('toolbar', { name: '问诊语音控制', exact: true }).boundingBox())!
+  expect(narrowVoiceBox.x).toBeGreaterThanOrEqual(narrowBox.x)
+  expect(narrowVoiceBox.x + narrowVoiceBox.width).toBeLessThanOrEqual(narrowBox.x + narrowBox.width + 1)
+  const narrowInput = pip.getByRole('textbox', { name: '向患者提问', exact: true })
+  const narrowInputBox = await expectUnoccluded(narrowInput)
+  expect(narrowInputBox.y + narrowInputBox.height).toBeLessThanOrEqual(narrowBox.y + narrowBox.height + 1)
+  await narrowInput.fill('窄屏问诊输入验证')
+  await expect(narrowInput).toHaveValue('窄屏问诊输入验证')
 
-  // 10. 在「设置 → 外观」修改悬浮问诊窗默认贴边位置与轻透不透明度，返回工作台验证持久化与实时生效
+  // 窄屏收起悬浮窗并收起移动端抽屉后，验证底部胶囊与完诊触发按钮均在视口内、互不重叠且无遮挡可点击
+  await pip.locator('[data-consultation-pip-collapse]').click()
+  await expect(pill).toBeVisible()
+  await expect(pip).toHaveCount(0)
+  const rightRail = page.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+  if (await rightRail.isVisible()) {
+    await rightRail.getByRole('button', { name: '收起临床助手', exact: true }).click()
+    await expect(rightRail).toBeHidden()
+  }
+  const narrowPillBox = (await pill.boundingBox())!
+  const narrowFinishBox = await expectUnoccluded(actionBar.locator('[data-completion-trigger]'))
+  await expectUnoccluded(pill.getByRole('button', { name: '展开问诊记录', exact: true }))
+  expect(narrowPillBox.x).toBeGreaterThanOrEqual(0)
+  expect(narrowPillBox.x + narrowPillBox.width).toBeLessThanOrEqual(391)
+  expect(narrowFinishBox.x).toBeGreaterThanOrEqual(0)
+  expect(narrowFinishBox.x + narrowFinishBox.width).toBeLessThanOrEqual(391)
+  const horizontalGap = narrowFinishBox.x - (narrowPillBox.x + narrowPillBox.width)
+  const verticalGap = narrowFinishBox.y - (narrowPillBox.y + narrowPillBox.height)
+  expect(Math.max(horizontalGap, verticalGap)).toBeGreaterThanOrEqual(6)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await pill.getByRole('button', { name: '展开问诊记录', exact: true }).click()
+  await expect(pip).toBeVisible()
+  await expect(pip.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue('窄屏问诊输入验证')
+
+  // 9. 在「设置 → 外观」修改悬浮问诊窗默认贴边位置与轻透不透明度，返回工作台验证持久化与实时生效
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.getByRole('button', { name: '设置中心', exact: true }).click()
   await expect(page.getByTestId('consultation-default-snap-toggle')).toBeVisible()
@@ -781,9 +874,12 @@ test('长对话悬浮问诊：手动发送文字与语音消息后自动滚动�
     json: {
       sttProvider: 'web-speech',
       ttsProvider: 'web-speech',
-      bailianConfigured: false,
+      sttAvailable: false,
+      ttsAvailable: false,
+      browserFallbackAllowed: true,
+      ttsOptions: [],
       serverTokenConfigured: false,
-      defaultVoice: 'sambert-zhida-v1',
+      defaultVoice: null,
       sampleRate: 16_000,
       voices: [],
     },

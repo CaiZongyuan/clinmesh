@@ -45,6 +45,23 @@ export class ModelTaskRepository {
     `).get(workspaceId, taskId) !== undefined
   }
 
+  hasPendingStep(workspaceId: string, taskId: string, epoch?: string): boolean {
+    if (epoch !== undefined) {
+      return this.#database.driver.prepare(`
+        SELECT 1 FROM model_task_step
+        WHERE workspace_id = ? AND epoch = ? AND task_id = ?
+          AND status IN ('unknown', 'dispatching')
+        LIMIT 1
+      `).get(workspaceId, epoch, taskId) !== undefined
+    }
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM model_task_step
+      WHERE workspace_id = ? AND task_id = ?
+        AND status IN ('unknown', 'dispatching')
+      LIMIT 1
+    `).get(workspaceId, taskId) !== undefined
+  }
+
   hasRetryDisabledBlockedStep(workspaceId: string, taskId: string): boolean {
     return this.#database.driver.prepare(`
       SELECT 1 FROM model_task_step
@@ -86,6 +103,20 @@ export class ModelTaskRepository {
           blocked_code = NULL
       WHERE workspace_id = ? AND epoch = ? AND task_id = ? AND step_key = ?
     `).run(repairDelta, rateLimitDelta, workspaceId, epoch, taskId, stepKey)
+  }
+
+  releaseSchemaAttempt(
+    workspaceId: string, epoch: string, taskId: string, stepKey: string,
+    kind: 'initial' | 'format-repair' | 'rate-limit-retry',
+  ): void {
+    const result = this.#database.driver.prepare(`
+      UPDATE model_task_step
+      SET request_count = request_count - 1,
+          repair_count = repair_count - ?,
+          rate_limit_count = rate_limit_count - ?
+      WHERE workspace_id = ? AND epoch = ? AND task_id = ? AND step_key = ? AND status = 'dispatching'
+    `).run(kind === 'format-repair' ? 1 : 0, kind === 'rate-limit-retry' ? 1 : 0, workspaceId, epoch, taskId, stepKey)
+    if (result.changes !== 1) throw new Error('模型任务派发状态不一致')
   }
 
   markStepSucceeded(

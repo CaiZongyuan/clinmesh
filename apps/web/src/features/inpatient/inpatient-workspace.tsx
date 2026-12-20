@@ -7,7 +7,7 @@ import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
 import { InpatientInsuranceReview } from '../billing-drg/index.ts'
 import { inpatientTransferCatalogSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { InpatientIncomingTransfers } from './inpatient-transfers.tsx'
-import { scenarioStateSchema, type PatientSummary, type SessionContext } from '@clinmesh/contracts/his'
+import type { PatientSummary, SessionContext } from '@clinmesh/contracts/his'
 import { startSyntheticInpatientCaseResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { inpatientCatalogSchema, inpatientListSchema, inpatientCommandResponseSchema,
   inpatientReferralListSchema, type InpatientAdmission } from '@clinmesh/contracts/inpatient'
@@ -18,7 +18,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet } from '@clin
 import { Input } from '@clinmesh/ui/components/input'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { apiGet, getSyntheticCasesAwaitingRegistration, searchPatients } from '../../shell/api-client.ts'
+import { apiGet, getSyntheticCasesAwaitingRegistration, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { formatFen, formatShanghaiMinute, yuanToFen } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -51,8 +51,8 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const admissions = useQuery({ queryKey: [...key, 'admissions'], queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/admissions', inpatientListSchema, signal) })
   const registrar = session.actor.roleCode === 'registrar'
   const nurse = session.actor.roleCode === 'ward-nurse'
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], enabled: registrar || session.actor.roleCode === 'inpatient-doctor',
-    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, enabled: registrar || session.actor.roleCode === 'inpatient-doctor',
+    queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
   const transferCatalog = useQuery({ queryKey: [...key, 'transfer-catalog'], enabled: nurse || session.actor.roleCode === 'inpatient-doctor',
     queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/transfer-catalog', inpatientTransferCatalogSchema, signal) })
   const allowTransfers = (transferCatalog.data?.wards.length ?? 0) > 1
@@ -101,7 +101,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const receivingWard = catalog.data?.wards.find(ward => ward.id === receivingWardId)
   const refresh = () => {
     void invalidateDiseasePackSubjectQueries(client, { kind: 'inpatient' })
-    return Promise.all([client.invalidateQueries({ queryKey: ['inpatient'] }), client.invalidateQueries({ queryKey: ['scenario', 'virtual-time'] })])
+    return Promise.all([client.invalidateQueries({ queryKey: ['inpatient'] }), client.invalidateQueries({ queryKey: workspaceClockQueryKey })])
   }
   const write = useInpatientWriteIntent(session, async (command, response) => {
     const handedTo = zh ? '已交给病区护士接诊并分床' : 'Handed to the ward nurse to receive and assign a bed'
@@ -146,11 +146,11 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   }
   const attemptedCommand = write.mutation.variables ?? write.mutation.context
   const writeBelongsHere = selectedId === undefined || !attemptedCommand || !('admissionId' in attemptedCommand.input) || attemptedCommand.input.admissionId === selectedId
-  const error = catalog.error ?? transferCatalog.error ?? admissions.error ?? scenario.error ?? patients.error ?? referrals.error ?? write.storageFailure ?? (isHandledInpatientRejection(write.mutation) || !writeBelongsHere ? null : write.mutation.error)
+  const error = catalog.error ?? transferCatalog.error ?? admissions.error ?? clock.error ?? patients.error ?? referrals.error ?? write.storageFailure ?? (isHandledInpatientRejection(write.mutation) || !writeBelongsHere ? null : write.mutation.error)
   const errorLabel = catalog.error ? zh ? '病区目录读取失败：' : 'Ward catalog failed to load: '
     : transferCatalog.error ? zh ? '转科病区读取失败：' : 'Transfer wards failed to load: '
       : admissions.error ? zh ? '住院患者读取失败：' : 'Inpatient queue failed to load: '
-        : scenario.error ? zh ? '住院时间读取失败：' : 'Hospital time failed to load: '
+        : clock.error ? zh ? '住院时间读取失败：' : 'Hospital time failed to load: '
         : patients.error ? zh ? '患者检索失败：' : 'Patient search failed: '
           : referrals.error ? zh ? '住院证读取失败：' : 'Admission referrals failed to load: '
             : zh ? '住院操作未完成：' : 'Inpatient action failed: '
@@ -238,7 +238,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   </>
   // registeredAt 取自场景虚拟时钟，「今日」按虚拟时间的上海日期判断；时钟未读到时列出全部登记。
   const shanghaiDay = (value: string) => new Date(value).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' })
-  const virtualDay = scenario.data ? shanghaiDay(scenario.data.virtualTime) : undefined
+  const virtualDay = clock.data ? shanghaiDay(clock.data.now) : undefined
   const registered = virtualDay ? items.filter(item => shanghaiDay(item.registeredAt) === virtualDay) : items
   const registeredLabel = virtualDay ? zh ? '今日已登记' : 'Registered today' : zh ? '已登记' : 'Registered'
   const queueRows = (rows: InpatientAdmission[]) => <div data-inpatient-queue-items>{rows.map(admission => {
@@ -277,7 +277,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
         return <ToggleGroupItem key={value} value={value!} className="justify-between px-2 text-xs" aria-label={zh ? cn : en} aria-description={zh ? `${count} 份病案` : `${count} records`}><span>{zh ? cn : en}</span> <span aria-hidden="true" className="tabular-nums">{count}</span></ToggleGroupItem>
       })}</ToggleGroup> : null}
       <div className={nurse ? "clinmesh-inpatient-nurse-queue-list" : undefined}>{admissions.isPending ? <Skeleton className="h-24 w-full" /> : nurse ? <InpatientNurseBench admissions={items} selectedId={selectedId} catalog={catalog.data} session={session} locale={locale} onSelect={setSelectedId} allowTransfers={allowTransfers} />
-        : session.actor.roleCode === 'inpatient-doctor' ? <InpatientDoctorPatientList admissions={items} viewedId={selectedId ?? ''} catalog={catalog.data} virtualTime={scenario.data?.virtualTime} locale={locale} onSelect={setSelectedId} />
+        : session.actor.roleCode === 'inpatient-doctor' ? <InpatientDoctorPatientList admissions={items} viewedId={selectedId ?? ''} catalog={catalog.data} virtualTime={clock.data?.now} locale={locale} onSelect={setSelectedId} />
         : session.actor.roleCode === 'cashier' ? <>{[['待结算', 'To settle', items.filter(item => item.status === 'departed' && item.financialStatus === 'open')], ['在院', 'Admitted', items.filter(item => item.status === 'admitted' || item.status === 'discharge-pending')], ['待入科', 'Registered', items.filter(item => item.status === 'registered')], ['已结算', 'Settled', items.filter(item => item.financialStatus === 'settled' || item.status === 'cleared')]].map(([cn, en, rows]) => <InpatientQueueGroup key={String(cn)} title={String(zh ? cn : en)} count={(rows as InpatientAdmission[]).length}>{queueRows(rows as InpatientAdmission[])}</InpatientQueueGroup>)}</>
           : registrar ? <>
             <InpatientQueueGroup title={zh ? '门诊住院证' : 'Outpatient referrals'} count={issuedReferrals.length}>
@@ -309,11 +309,11 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const registrationPatient = route === 'outpatient' ? referral?.patientName : fromCase ? selectedCase?.name : patient?.name
   const registrationBirthDate = route === 'outpatient' ? referral?.patientBirthDate : patient?.birthDate
   const registrationGender = route === 'outpatient' ? referral?.patientGender : patient?.gender
-  const registrationAge = registrationBirthDate && scenario.data ? patientAge(registrationBirthDate, new Date(Date.parse(scenario.data.virtualTime) + 8 * 60 * 60 * 1000)) : undefined
+  const registrationAge = registrationBirthDate && clock.data ? patientAge(registrationBirthDate, new Date(Date.parse(clock.data.now) + 8 * 60 * 60 * 1000)) : undefined
   const registrationIdentity = registrationGender ? `${registrationGender === 'female' ? zh ? '女' : 'Female' : registrationGender === 'male' ? zh ? '男' : 'Male' : zh ? '性别未登记' : 'Gender unavailable'}${registrationAge !== undefined ? ` · ${registrationAge}${zh ? ' 岁' : ' years'}` : ''}` : undefined
   const selectedBirthDate = selected?.patientBirthDate
   const selectedGender = selected?.patientGender
-  const selectedAge = selectedBirthDate && scenario.data ? patientAge(selectedBirthDate, new Date(Date.parse(scenario.data.virtualTime) + 8 * 60 * 60 * 1000)) : undefined
+  const selectedAge = selectedBirthDate && clock.data ? patientAge(selectedBirthDate, new Date(Date.parse(clock.data.now) + 8 * 60 * 60 * 1000)) : undefined
   const selectedIdentity = selectedGender ? `${selectedGender === 'female' ? zh ? '女' : 'Female' : selectedGender === 'male' ? zh ? '男' : 'Male' : zh ? '性别未登记' : 'Gender unavailable'}${selectedAge !== undefined ? ` · ${selectedAge}${zh ? ' 岁' : ' years'}` : ''}` : undefined
   const submitting = write.mutation.isPending && !isInpatientDraftSave(write.pending?.command ?? write.mutation.variables)
     ? zh ? '正在提交' : 'Submitting' : undefined

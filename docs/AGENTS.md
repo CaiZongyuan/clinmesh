@@ -25,7 +25,7 @@
 
 | 路径 | 职责边界 | 公开门户策略 |
 | --- | --- | --- |
-| `docs/guides/` | 面向用户的操作与运行手册：`deployment.md`、`pci-demo.md`、`imaging.md`、`pathology.md`、`agent-capabilities.md`、`disease-pack-authoring.md` | 列入 `Public Manifest` 公开投影 |
+| `docs/guides/` | 面向用户的操作与运行手册：`deployment.md`、`pci-demo.md`、`imaging.md`、`pathology.md`、`agent-capabilities.md`、`disease-pack-authoring.md`、`integration-assessment.md` | 列入 `Public Manifest` 公开投影 |
 | `docs/architecture/` | 细粒度技术与业务合同：系统拓扑、FHIR/Command、Agent 接入、临床六大子域、DRG 分组、`drg-reference-storage.md`、`frontend-architecture.md`、存储事务、仿真病例、安全可靠性 | 列入 `Public Manifest` 公开投影 |
 | `docs/engineering/` | 工程协作规范与模板：[Agent 工程开发](engineering/agent-development.md)、[`agents/`](engineering/agents/issue-tracker.md)（Issue、领域索引与标签适配）与[`templates/`](engineering/templates/README.md)（Agent Note 模板等；PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，Issue 模板归 `.github/ISSUE_TEMPLATE/feature-spec.md`） | 仅白名单页面（如 `agent-development.md`）公开 |
 | `docs/ontology/` | 与实现解耦的 `Ontology Suite`（11 类正交业务模型 YAML）与独立 `Implementation Binding`（首期 `outpatient/`），由 `packages/ontology/` 解析校验 | 按 `Public Manifest` 投影至交互式本体浏览器 |

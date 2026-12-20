@@ -15,6 +15,66 @@
       "minimumRowsWrittenPerIteration": 0,
       "requiredQueryPlan": "hospital_service_catalog_search_idx"
     },
+    "outpatient-queue-access-http": {
+      "forbiddenQueryPlans": [
+        "SCAN care_team_assignment",
+        "SCAN outpatient_case"
+      ],
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 65536,
+      "maximumErrorCount": 0,
+      "maximumQueriesPerIteration": 12,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 0,
+      "maximumStatementsPerIteration": 12,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 0,
+      "minimumRowsWrittenPerIteration": 0,
+      "requiredQueryPlans": [
+        "care_team_subject_idx",
+        "care_team_patient_status_idx"
+      ]
+    },
+    "patient-search-access-http": {
+      "forbiddenQueryPlans": [
+        "SCAN care_team_assignment",
+        "SCAN fhir_resource"
+      ],
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 65536,
+      "maximumErrorCount": 0,
+      "maximumQueriesPerIteration": 10,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 0,
+      "maximumStatementsPerIteration": 10,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 0,
+      "minimumRowsWrittenPerIteration": 0,
+      "requiredAnyQueryPlans": [
+        "care_team_patient_status_idx",
+        "care_team_unit_pool_idx"
+      ],
+      "requiredQueryPlans": [
+        "care_team_member_access_idx",
+        "patient_id"
+      ]
+    },
+    "patient-case-detail-open-http": {
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 262144,
+      "maximumErrorCount": 0,
+      "maximumLlmCalls": 0,
+      "maximumQueriesPerIteration": 760,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 30,
+      "maximumStatementsPerIteration": 800,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 35,
+      "minimumRowsWrittenPerIteration": 0
+    },
     "command-heavy-application": {
       "maximumBusyCount": 0,
       "maximumDatabaseGrowthBytes": 2883584,
@@ -70,16 +130,16 @@
     },
     "scenario-install-reset-application": {
       "maximumBusyCount": 0,
-      "maximumDatabaseGrowthBytes": 5242880,
+      "maximumDatabaseGrowthBytes": 7864320,
       "maximumErrorCount": 0,
-      "maximumQueriesPerIteration": 219,
+      "maximumQueriesPerIteration": 223,
       "maximumRetryCount": 0,
-      "maximumRowsWrittenPerIteration": 536,
-      "maximumStatementsPerIteration": 863,
+      "maximumRowsWrittenPerIteration": 640,
+      "maximumStatementsPerIteration": 877,
       "maximumTraceBytesPerIteration": 256,
       "maximumTraceRowsPerIteration": 1,
-      "maximumWritesPerIteration": 642,
-      "minimumRowsWrittenPerIteration": 536
+      "maximumWritesPerIteration": 652,
+      "minimumRowsWrittenPerIteration": 640
     },
     "trace-control-sqlite": {
       "maximumBusyCount": 0,

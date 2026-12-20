@@ -246,10 +246,49 @@ fixtures:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
     sourceTestRef: apps/server/tests/his-operation-catalog.test.ts
 
+  - id: FIX-CASE-DETAIL-AWAITING-DOCTOR-READ
+    titleZh: 候诊未接诊病例同岗位门诊医生只读打开（200 OK）
+    titleEn: Same-role outpatient doctor reads awaiting-doctor case detail before acceptance
+    descriptionZh: 门诊病例处于 awaiting-doctor 候诊状态且尚未写入 outpatient_case_responsibility 时，同岗位门诊医生（outpatient-doctor）可只读打开病例详情，以支持核对主诉体征并发起首诊接诊；一旦首次接诊绑定主接诊医生，非责任同岗位医生读取将被以 403 ROLE_NOT_ALLOWED 拒绝。
+    behaviorId: BEH-QRY-DOCTOR-QUEUE
+    operationId: doctor.case.get
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 顾明轩（合成候诊接诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 病例 case-op-demo-001 已完成分诊并处于 awaiting-doctor 候诊状态
+      - outpatient_case_responsibility 尚未为 case-op-demo-001 绑定主接诊责任医生
+    request:
+      idempotencyKey: demo-case-awaiting-read-20260915-009
+      input:
+        caseId: case-op-demo-001
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 候诊未接诊阶段允许同岗位门诊医生只读读取病例详情并准备发起首诊接诊，不产生任何状态写入。
+      effects: []
+      sampleResponse:
+        caseId: case-op-demo-001
+        status: awaiting-doctor
+        encounter:
+          id: enc-demo-001
+          status: in-progress
+          versionId: "2"
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+    sourceTestRef: apps/server/tests/outpatient-responsibility-http.test.ts
+
   - id: FIX-COMPLETE-NON-RESPONSIBLE-DOCTOR
-    titleZh: 非主接诊责任医生越权完诊拒绝（403 OUTPATIENT_RESPONSIBILITY_CONFLICT）
+    titleZh: 非主接诊责任医生越权完诊拒绝（403 ROLE_NOT_ALLOWED）
     titleEn: Non-responsible doctor rejected from completing another doctor's encounter
-    descriptionZh: 另一名门诊医生（虽同属 outpatient-doctor 岗位）尝试对已绑定给主接诊医生的病例调用 encounter.complete，被单主接诊医生责任绑定规则拦截。
+    descriptionZh: 另一名门诊医生（虽同属 outpatient-doctor 岗位）尝试对已绑定给主接诊医生的病例调用 encounter.complete，被单主接诊医生责任绑定规则拦截并返回 403 ROLE_NOT_ALLOWED。
     behaviorId: BEH-ENCOUNTER-COMPLETE
     operationId: encounter.complete
     scenarioKind: authorization-rejection
@@ -274,21 +313,21 @@ fixtures:
     expectedOutcome:
       httpStatus: 403
       status: rejected
-      errorCode: OUTPATIENT_RESPONSIBILITY_CONFLICT
+      errorCode: ROLE_NOT_ALLOWED
       outcome: definitely_not_sent
       retryable: false
-      summaryZh: 依据 ABAC 主接诊责任绑定规则拦截非责任医生操作，保护病例临床责任归属唯一性。
+      summaryZh: 依据 ABAC 主接诊责任绑定规则拦截非责任医生操作，返回 403 ROLE_NOT_ALLOWED，保护病例临床责任归属唯一性。
       effects: []
       recoveryGuidanceZh: 请由首次接诊绑定的主接诊医生完成临床提交或完诊操作。
       sampleResponse:
         error:
-          code: OUTPATIENT_RESPONSIBILITY_CONFLICT
+          code: ROLE_NOT_ALLOWED
           outcome: definitely_not_sent
           retryable: false
-          message: 当前就诊已由其他主接诊医生负责，禁止非责任医生接管或提交完诊。
+          message: The outpatient case belongs to another doctor
     relatedRuleIds:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
-    sourceTestRef: apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+    sourceTestRef: apps/server/tests/outpatient-responsibility-http.test.ts
 
   - id: FIX-PAY-CONFIRM-AMBIGUOUS
     titleZh: 门诊收款返回未知结果（阻断重收，进入待恢复态）
@@ -392,3 +431,293 @@ fixtures:
       - RULE-PAY-UNKNOWN-RECOVER-ONLY
       - RULE-INV-PREPAID-RELEASE-GATE
     sourceTestRef: apps/server/tests/shared-payment-collection-http.test.ts
+
+  - id: FIX-DIRECT-INTAKE-SUCCESS
+    titleZh: 门诊医生直入接诊成功（免挂号费 + 动态绑定责任角色）
+    titleEn: Outpatient doctor direct intake succeeds with zero registration fee
+    descriptionZh: 授权门诊医生通过 outpatient.case.direct-intake 在单事务内创建免挂号费挂号记录（intakeSource=direct-intake）、Encounter、Account、初始任务、动态绑定目标责任角色的医生任务、内核 clinical_request_context 与初始问诊记录，零收费表写入。
+    behaviorId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 患者 pat-demo-001 当前无未完结在诊门诊病例
+      - 门诊发号器处于 active 状态
+    request:
+      idempotencyKey: demo-direct-intake-success-20260915-010
+      expectedVersions:
+        Patient/pat-demo-001: "1"
+      input:
+        patientId: pat-demo-001
+        patientVersion: "1"
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        intakeSource: direct-intake
+        initialStatus: awaiting-doctor
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 单事务创建免挂号费挂号记录与待诊病例，动态绑定目标责任医生，不产生任何 ChargeItem 或收费表写入。
+      effects:
+        - kind: created
+          resource: Encounter/enc-direct-001
+          note: 创建门诊就诊并进入 awaiting-doctor
+        - kind: created
+          resource: Task/task-doc-direct-001
+          note: 动态绑定目标责任执业角色
+      sampleResponse:
+        data:
+          caseId: case-direct-001
+          encounterId: enc-direct-001
+          intakeSource: direct-intake
+          patientId: pat-demo-001
+          registrationId: reg-direct-001
+          responsiblePractitionerRoleId: practitioner-role-doc-01
+          status: awaiting-doctor
+        warnings: []
+    relatedRuleIds:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    sourceTestRef: apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - id: FIX-DIRECT-INTAKE-EXTERNAL-SYNC-DENIED
+    titleZh: 人类门诊医生提交 external-sync 直入接诊被拒（403 ROLE_NOT_ALLOWED）
+    titleEn: Human doctor rejected when submitting external-sync direct intake
+    descriptionZh: intakeSource=external-sync 仅允许受控入站数据流系统主体调用；人类门诊医生提交该来源时被权限规则直接拒绝。
+    behaviorId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 当前请求操作者为人类门诊医生，非入站数据流系统主体
+    request:
+      idempotencyKey: demo-direct-intake-ext-denied-20260915-011
+      expectedVersions:
+        Patient/pat-demo-001: "1"
+      input:
+        patientId: pat-demo-001
+        patientVersion: "1"
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        intakeSource: external-sync
+        initialStatus: awaiting-doctor
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: ROLE_NOT_ALLOWED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: external-sync 仅限系统主体调用，人类岗位请求被拒绝并记录失败审计。
+      effects: []
+      recoveryGuidanceZh: 人类门诊医生请使用 direct-intake 或 return-window 来源；外部流同步须由入站系统主体执行。
+      sampleResponse:
+        error:
+          code: ROLE_NOT_ALLOWED
+          outcome: definitely_not_sent
+          retryable: false
+          message: external-sync 外部同步直入接诊仅允许系统主体调用
+    relatedRuleIds:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    sourceTestRef: apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - id: FIX-CARE-TEAM-TRANSFER-SUCCESS
+    titleZh: 门诊主诊病例同科室转交成功（72 小时交班只读 + 责任原子同步）
+    titleEn: Outpatient attending transfer succeeds within department scope
+    descriptionZh: 当前人类门诊主诊医生携带幂等键与最新 expectedAssignmentId 将病例转交至同科室门诊医生；原主诊转为 handed-off-readonly 并设置业务时钟 +72h UTC Z 只读截止时间，新主诊写入 active outpatient-attending 且同步更新 outpatient_case_responsibility。
+    behaviorId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成当前主诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊病例 case-op-demo-001 存在生效中的 outpatient-attending 照护记录 cta-demo-001（归属林景川）
+      - 目标医生顾明轩（practitioner-role-doc-02）为同科室生效中的 outpatient-doctor，且无活跃转交阻塞守卫
+    request:
+      idempotencyKey: demo-care-team-transfer-success-20260915-012
+      input:
+        subjectKind: outpatient
+        subjectId: case-op-demo-001
+        expectedAssignmentId: cta-demo-001
+        targetPractitionerRoleId: practitioner-role-doc-02
+        reason: 门诊交班接力诊疗
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 转交成功：原主诊进入 72 小时 handed-off-readonly 交班只读窗口，新主诊成为唯一 active outpatient-attending 并同步获得病例写入责任。
+      effects:
+        - kind: updated
+          resource: CareTeamAssignment/cta-demo-001
+          note: 原主诊转为 handed-off-readonly 并写入业务时钟 +72h UTC Z readonlyUntil
+        - kind: created
+          resource: CareTeamAssignment/cta-demo-002
+          note: 写入新主诊 active outpatient-attending（sourceKind=manual-transfer）
+      sampleResponse:
+        data:
+          previousAssignment:
+            assignmentId: cta-demo-001
+            status: handed-off-readonly
+            readonlyUntil: "2026-09-18T02:00:00.000Z"
+          activeAssignment:
+            assignmentId: cta-demo-002
+            practitionerRoleId: practitioner-role-doc-02
+            status: active
+            sourceKind: manual-transfer
+            transferredFromPractitionerRoleId: practitioner-role-doc-01
+        warnings: []
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-CARE-TEAM-TRANSFER-SCOPE
+    sourceTestRef: apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - id: FIX-CARE-TEAM-TRANSFER-OUT-OF-SCOPE
+    titleZh: 门诊主诊病例跨科室越界转交被拒（403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE）
+    titleEn: Outpatient attending transfer rejected for out-of-scope target doctor
+    descriptionZh: 当前人类门诊主诊医生尝试将病例转交至非同科室单元池且非医院本级的门诊医生或非门诊医生岗位，服务端拒绝写入并返回 403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE。
+    behaviorId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成当前主诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊病例 case-op-demo-001 归属心内科单元池，目标执业岗位 practitioner-role-other-dept-01 隶属外院/其他科室或非 outpatient-doctor 岗位
+    request:
+      idempotencyKey: demo-care-team-transfer-denied-20260915-013
+      input:
+        subjectKind: outpatient
+        subjectId: case-op-demo-001
+        expectedAssignmentId: cta-demo-001
+        targetPractitionerRoleId: practitioner-role-other-dept-01
+        reason: 尝试跨科室转交
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 目标医生不在同科室单元池或医院本级门诊医生范围内，拒绝转交且保持原主诊与责任表不变。
+      effects: []
+      recoveryGuidanceZh: 请改选同科室单元池或医院本级机构下生效中的门诊医生（outpatient-doctor）重新提交转交。
+      sampleResponse:
+        error:
+          code: CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+          outcome: definitely_not_sent
+          retryable: false
+          message: 转交目标不在同一科室单元池或医院本级门诊医生范围内
+    relatedRuleIds:
+      - RULE-CARE-TEAM-TRANSFER-SCOPE
+    sourceTestRef: apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - id: FIX-ENCOUNTER-COMPLETE-BLOCKED-UNSIGNED-CHANGESET
+    titleZh: 存在已采纳未签批变更阻断门诊完诊（409 ENCOUNTER_COMPLETION_BLOCKED）
+    titleEn: Encounter completion blocked by adopted unsigned changeset content
+    descriptionZh: 门诊病例虽已完成基础七项条件，但待签批变更中仍存在已采纳尚未签批的医生内容，调用 encounter.complete 被完诊门禁拒绝并返回 409 ENCOUNTER_COMPLETION_BLOCKED，列出稳定编码 no-unsigned-adopted-changeset。
+    behaviorId: BEH-ENCOUNTER-COMPLETE
+    operationId: encounter.complete
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成主接诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊基础七项完诊条件已满足
+      - 待签批变更中存在已采纳但尚未签批的临床变更组（no-unsigned-adopted-changeset 未满足）
+    request:
+      idempotencyKey: demo-complete-unsigned-changeset-20260915-014
+      expectedVersions:
+        Encounter/enc-demo-001: "9"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "9"
+    expectedOutcome:
+      httpStatus: 409
+      status: rejected
+      errorCode: ENCOUNTER_COMPLETION_BLOCKED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 完诊门禁检测到已采纳未签批变更内容（no-unsigned-adopted-changeset），拒绝完诊并保持就诊进行中。
+      effects: []
+      recoveryGuidanceZh: 请先签批或丢弃待签批变更中的已采纳草稿组后再执行完诊；仅剩未采纳智能体草稿时完诊将自动丢弃并关闭变更。
+      sampleResponse:
+        error:
+          code: ENCOUNTER_COMPLETION_BLOCKED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 完诊条件未满足：存在已采纳但未签批的变更内容（no-unsigned-adopted-changeset）
+    relatedRuleIds:
+      - RULE-COMPLETION-SEVEN-GATES
+    sourceTestRef: apps/server/tests/w3-6a-changeset-preview-and-sign.test.ts
+
+  - id: FIX-ENCOUNTER-COMPLETE-BLOCKED-UNACKNOWLEDGED-DIRECTIVE
+    titleZh: 存在未确认录入的结构化指令阻断门诊完诊（409 ENCOUNTER_COMPLETION_BLOCKED）
+    titleEn: Encounter completion blocked by unacknowledged structured directive receipt
+    descriptionZh: 关闭药房或检查检验模块且外部写端口未接通的部署中，门诊处方、无需用药或检查组经 structured-directive 执行绑定签批并生成结构化指令回执（clinical_directive_receipt）；在医生本人调用 clinical-changeset.directive.acknowledge 声明已录入医院系统之前，调用 encounter.complete 被完诊门禁拒绝并返回 409 ENCOUNTER_COMPLETION_BLOCKED，列出稳定编码 structured-directives-acknowledged 及未确认录入的指令。
+    behaviorId: BEH-ENCOUNTER-COMPLETE
+    operationId: encounter.complete
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成主接诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊已签批病历与主诊断，且通过 structured-directive 签批生成未确认录入的结构化指令回执（structured-directives-acknowledged 未满足）
+      - 用药结论已由已签批的外部结构化指令满足，无其他未签批已采纳变更草稿
+    request:
+      idempotencyKey: demo-complete-unacked-directive-20260915-015
+      expectedVersions:
+        Encounter/enc-demo-001: "9"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "9"
+    expectedOutcome:
+      httpStatus: 409
+      status: rejected
+      errorCode: ENCOUNTER_COMPLETION_BLOCKED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 完诊门禁检测到未确认录入医院系统的结构化指令回执（structured-directives-acknowledged），拒绝完诊并列出待确认指令。
+      effects: []
+      recoveryGuidanceZh: 请门诊医生本人将结构化临床指令录入医院系统后调用 clinical-changeset.directive.acknowledge 确认录入，再重新执行完诊。
+      sampleResponse:
+        error:
+          code: ENCOUNTER_COMPLETION_BLOCKED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 完诊条件未满足：存在待确认录入医院系统的结构化指令：dir-demo-001(prescription-sheet)（structured-directives-acknowledged）
+    relatedRuleIds:
+      - RULE-COMPLETION-SEVEN-GATES
+    sourceTestRef: apps/server/tests/w3-7-external-write-and-directives.test.ts

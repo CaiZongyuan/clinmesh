@@ -76,7 +76,7 @@ const chargeRecordRowSchema = z.object({
 const investigationBillingRowSchema = z.object({
   request_id: z.string(),
   case_id: z.string(),
-  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1']),
+  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1', 'external-v1', 'waived-v1']),
   charge_item_id: z.string().min(1).nullable(),
   price_json: z.string().min(1).nullable(),
   released_at: z.iso.datetime({ offset: true }).nullable(),
@@ -238,32 +238,58 @@ export class BillingRepository {
   // ── Outpatient payment ledger ───────────────────────────────────────────────
 
   readOutpatientChargeBalance(context: RepositoryContext, chargeItemId: string): { paidFen: number; unresolved: number } {
-    return z.object({ paidFen: z.number().int().nonnegative(), unresolved: z.number().int().nonnegative() }).parse(
-      this.database.driver.prepare(`
-        SELECT COALESCE(SUM(CASE WHEN COALESCE(resolution.outcome, payment.outcome) = 'success'
-          THEN allocation.amount_fen ELSE 0 END), 0) - (
+    const { paidFen, unresolved } = this.readOutpatientChargeBalances(context, [chargeItemId])[0]!
+    return { paidFen, unresolved }
+  }
+
+  readOutpatientChargeBalances(context: RepositoryContext, chargeItemIds: readonly string[]) {
+    return z.array(z.object({
+      chargeItemId: z.string(),
+      paidFen: z.number().int().nonnegative(),
+      unresolved: z.number().int().nonnegative(),
+    })).parse(this.database.driver.prepare(`
+      WITH charges AS (SELECT ? AS workspace_id, ? AS epoch, value AS charge_item_id FROM json_each(?))
+      SELECT charges.charge_item_id AS chargeItemId,
+        SUM(CASE WHEN COALESCE(resolution.outcome, payment.outcome) = 'success'
+          THEN allocation.amount_fen ELSE 0 END) - (
           SELECT COALESCE(SUM(refund.amount_fen), 0) FROM refund_transaction refund
           LEFT JOIN refund_resolution result USING(workspace_id, epoch, refund_id)
-          WHERE refund.workspace_id = ? AND refund.epoch = ? AND refund.basis_id = ?
+          WHERE refund.workspace_id = charges.workspace_id AND refund.epoch = charges.epoch
+            AND refund.basis_id = 'outpatient-charge:' || charges.charge_item_id
             AND COALESCE(result.outcome, refund.outcome) = 'success'
         ) AS paidFen,
-          COALESCE(SUM(CASE WHEN COALESCE(resolution.outcome, payment.outcome) = 'ambiguous'
-          THEN 1 ELSE 0 END), 0) + (
-            SELECT COUNT(*) FROM refund_transaction refund
-            LEFT JOIN refund_resolution result USING(workspace_id, epoch, refund_id)
-            WHERE refund.workspace_id = ? AND refund.epoch = ? AND refund.basis_id = ?
-              AND COALESCE(result.outcome, refund.outcome) = 'ambiguous'
-          ) AS unresolved
-        FROM outpatient_payment_allocation AS allocation
-        JOIN collection_transaction AS payment USING (workspace_id, epoch, payment_id)
-        LEFT JOIN collection_resolution AS resolution USING (workspace_id, epoch, payment_id)
-        WHERE allocation.workspace_id = ? AND allocation.epoch = ? AND allocation.charge_item_id = ?
-      `).get(
-        context.workspaceId, context.epoch, `outpatient-charge:${chargeItemId}`,
-        context.workspaceId, context.epoch, `outpatient-charge:${chargeItemId}`,
-        context.workspaceId, context.epoch, chargeItemId,
-      ),
-    )
+        SUM(CASE WHEN COALESCE(resolution.outcome, payment.outcome) = 'ambiguous'
+          THEN 1 ELSE 0 END) + (
+          SELECT COUNT(*) FROM refund_transaction refund
+          LEFT JOIN refund_resolution result USING(workspace_id, epoch, refund_id)
+          WHERE refund.workspace_id = charges.workspace_id AND refund.epoch = charges.epoch
+            AND refund.basis_id = 'outpatient-charge:' || charges.charge_item_id
+            AND COALESCE(result.outcome, refund.outcome) = 'ambiguous'
+        ) AS unresolved
+      FROM charges
+      LEFT JOIN outpatient_payment_allocation AS allocation USING (workspace_id, epoch, charge_item_id)
+      LEFT JOIN collection_transaction AS payment USING (workspace_id, epoch, payment_id)
+      LEFT JOIN collection_resolution AS resolution USING (workspace_id, epoch, payment_id)
+      GROUP BY charges.charge_item_id
+    `).all(context.workspaceId, context.epoch, JSON.stringify(chargeItemIds)))
+  }
+
+  listInvestigationAmounts(context: RepositoryContext, requestIds: readonly string[]) {
+    return z.array(z.object({
+      caseId: z.string(),
+      requestId: z.string(),
+      chargeItemId: z.string(),
+      amountFen: z.number().int().nonnegative(),
+    })).parse(this.database.driver.prepare(`
+      SELECT b.case_id AS caseId, b.request_id AS requestId, b.charge_item_id AS chargeItemId,
+        c.total_fen - COALESCE(SUM(a.amount_fen), 0) AS amountFen
+      FROM outpatient_investigation_billing b
+      JOIN charge_record c USING (workspace_id, epoch, charge_item_id)
+      LEFT JOIN financial_charge_adjustment a USING (workspace_id, epoch, charge_item_id)
+      WHERE b.workspace_id = ? AND b.epoch = ? AND b.payment_policy = 'prepaid-v1'
+        AND b.request_id IN (SELECT value FROM json_each(?))
+      GROUP BY b.request_id
+    `).all(context.workspaceId, context.epoch, JSON.stringify(requestIds)))
   }
 
   insertOutpatientPaymentAllocation(
@@ -502,14 +528,15 @@ export class BillingRepository {
 
   // ── Insurance events & previews ─────────────────────────────────────────────
 
-  listActiveInsuranceEventJsons(context: RepositoryContext): string[] {
+  listActiveInsuranceEventJsons(context: RepositoryContext, outpatientCaseIds?: readonly string[]): string[] {
     return z.array(z.object({ data_json: z.string() })).parse(
       this.database.driver.prepare(`
         SELECT data_json FROM insurance_event e
         WHERE workspace_id = ? AND epoch = ? AND reverses_id IS NULL
+          ${outpatientCaseIds === undefined ? '' : "AND target_kind = 'outpatient' AND target_id IN (SELECT value FROM json_each(?))"}
           AND NOT EXISTS(SELECT 1 FROM insurance_event r
             WHERE r.workspace_id = e.workspace_id AND r.epoch = e.epoch AND r.reverses_id = e.event_id)
-      `).all(context.workspaceId, context.epoch),
+      `).all(context.workspaceId, context.epoch, ...(outpatientCaseIds === undefined ? [] : [JSON.stringify(outpatientCaseIds)])),
     ).map(row => row.data_json)
   }
 
@@ -821,6 +848,30 @@ export class BillingRepository {
       .run(context.workspaceId, context.epoch, input.requestId, input.caseId, input.chargeItemId, input.priceJson)
   }
 
+  insertReleasedPolicyInvestigationBilling(
+    context: RepositoryContext,
+    input: {
+      requestId: string
+      caseId: string
+      paymentPolicy: 'external-v1' | 'waived-v1'
+      releasedAt: string
+      releaseJson: string
+    },
+  ): void {
+    this.database.driver.prepare(`INSERT INTO outpatient_investigation_billing
+      (workspace_id, epoch, request_id, case_id, payment_policy, charge_item_id, price_json, released_at, release_json)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`)
+      .run(
+        context.workspaceId,
+        context.epoch,
+        input.requestId,
+        input.caseId,
+        input.paymentPolicy,
+        input.releasedAt,
+        input.releaseJson,
+      )
+  }
+
   findInvestigationBilling(context: RepositoryContext, requestId: string): InvestigationBillingStoredRow | undefined {
     return investigationBillingRowSchema.optional().parse(
       this.database.driver.prepare(`
@@ -1038,6 +1089,7 @@ export class BillingRepository {
       refundChargeIds: readonly string[]
       excludedWithdrawnSourceRefs: readonly string[]
       excludedCancelledChargeItemIds: readonly string[]
+      excludedCaseIds: readonly string[]
       page: number
       pageSize: number
     },
@@ -1059,10 +1111,12 @@ export class BillingRepository {
       withdrawnClause = ` AND charge.source_reference NOT IN (${input.excludedWithdrawnSourceRefs.map(() => '?').join(', ')})`
       bindings.push(...input.excludedWithdrawnSourceRefs)
     }
+    bindings.push(JSON.stringify(input.excludedCaseIds))
     const whereSql = `
       WHERE charge.workspace_id = ? AND charge.epoch = ? AND charge.category = ?
         AND ((charge.status IN (${statusPlaceholders})${notCancelledClause})${refundClause})
         ${withdrawnClause}
+        AND charge.case_id NOT IN (SELECT value FROM json_each(?))
     `
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.database.driver.prepare(`SELECT COUNT(*) AS count FROM charge_record AS charge ${whereSql}`).get(...bindings),
@@ -1246,5 +1300,138 @@ export class BillingRepository {
       UPDATE charge_record SET status = ?, version = version + 1
       WHERE workspace_id = ? AND epoch = ? AND charge_id = ?
     `).run(status, context.workspaceId, context.epoch, chargeId)
+  }
+
+  findChargeRecordCaseId(context: RepositoryContext, chargeItemId: string): string | undefined {
+    const row = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM charge_record
+        WHERE workspace_id = ? AND epoch = ? AND charge_item_id = ?
+      `).get(context.workspaceId, context.epoch, chargeItemId),
+    )
+    return row?.case_id
+  }
+
+  findCollectionTransactionScope(
+    context: RepositoryContext,
+    paymentId: string,
+  ): {
+    readonly ownerKind: string
+    readonly ownerId: string
+    readonly patientId: string
+    readonly encounterId: string
+  } | { readonly allocatedCaseId: string } | undefined {
+    const row = z.object({
+      owner_kind: z.string(),
+      owner_id: z.string(),
+      patient_id: z.string(),
+      encounter_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT owner_kind, owner_id, patient_id, encounter_id
+        FROM collection_transaction
+        WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
+      `).get(context.workspaceId, context.epoch, paymentId),
+    )
+    if (row !== undefined) {
+      return {
+        ownerKind: row.owner_kind,
+        ownerId: row.owner_id,
+        patientId: row.patient_id,
+        encounterId: row.encounter_id,
+      }
+    }
+    const alloc = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM outpatient_payment_allocation
+        WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, paymentId),
+    )
+    return alloc === undefined ? undefined : { allocatedCaseId: alloc.case_id }
+  }
+
+  findPaymentPreviewCaseId(context: RepositoryContext, previewId: string): string | undefined {
+    const row = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM payment_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row?.case_id
+  }
+
+  findMultiChargePaymentPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly caseId: string; readonly patientId: string; readonly encounterId: string } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      patient_id: z.string(),
+      encounter_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id, patient_id, encounter_id
+        FROM multi_charge_payment_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row === undefined ? undefined : { caseId: row.case_id, patientId: row.patient_id, encounterId: row.encounter_id }
+  }
+
+  findInsuranceEventScope(
+    context: RepositoryContext,
+    eventId: string,
+  ): { readonly patientId: string; readonly targetKind: string; readonly targetId: string } | undefined {
+    const row = z.object({
+      patient_id: z.string(),
+      target_kind: z.string(),
+      target_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT patient_id, target_kind, target_id
+        FROM insurance_event
+        WHERE workspace_id = ? AND epoch = ? AND event_id = ?
+      `).get(context.workspaceId, context.epoch, eventId),
+    )
+    return row === undefined ? undefined : { patientId: row.patient_id, targetKind: row.target_kind, targetId: row.target_id }
+  }
+
+  findOutpatientRefundPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly paymentId: string; readonly chargeItemId: string } | undefined {
+    const row = z.object({
+      payment_id: z.string(),
+      charge_item_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT payment_id, charge_item_id
+        FROM outpatient_refund_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row === undefined ? undefined : { paymentId: row.payment_id, chargeItemId: row.charge_item_id }
+  }
+
+  findRefundTransactionScope(
+    context: RepositoryContext,
+    refundId: string,
+  ): { readonly ownerKind: string; readonly ownerId: string; readonly sourceKind: string; readonly sourceId: string } | undefined {
+    const row = z.object({
+      owner_kind: z.string(),
+      owner_id: z.string(),
+      source_kind: z.string(),
+      source_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT owner_kind, owner_id, source_kind, source_id
+        FROM refund_transaction
+        WHERE workspace_id = ? AND epoch = ? AND refund_id = ?
+      `).get(context.workspaceId, context.epoch, refundId),
+    )
+    return row === undefined
+      ? undefined
+      : { ownerKind: row.owner_kind, ownerId: row.owner_id, sourceKind: row.source_kind, sourceId: row.source_id }
   }
 }

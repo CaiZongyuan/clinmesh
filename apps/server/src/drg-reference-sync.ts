@@ -1,3 +1,4 @@
+import { fetchLockedArtifact } from './infrastructure/reference-data/source-connectivity.ts'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
@@ -39,6 +40,7 @@ const distributionSchema = z.object({
 }).strict()
 
 export interface DrgReferenceSyncOptions {
+  allowOffline?: boolean
   databasePath: string
   repositoryRoot?: string
   installDirectory?: string
@@ -111,8 +113,8 @@ async function publish(options: DrgReferenceSyncOptions, inventory: OfflineRefer
   }
 }
 
-async function download(artifact: z.infer<typeof distributionSchema>['artifact'], path: string): Promise<void> {
-  const response = await fetch(artifact.url, { signal: AbortSignal.timeout(10 * 60_000) })
+async function download(artifact: z.infer<typeof distributionSchema>['artifact'], path: string, allowOffline: boolean): Promise<void> {
+  const response = await fetchLockedArtifact(artifact.url, allowOffline)
   if (!response.ok || response.body === null) throw new Error(`DRG reference download failed: HTTP ${response.status}`)
   const digest = createHash('sha256')
   let bytes = 0
@@ -182,7 +184,7 @@ export async function runDrgReferenceSync(options: DrgReferenceSyncOptions): Pro
   try {
     const archivePath = join(staging, 'reference.tar.gz')
     options.onProgress?.(`下载固定 DRG 资料包：${lock.inventoryId} (${(distribution.artifact.sizeBytes / 1_000_000).toFixed(1)} MB)`)
-    await download(distribution.artifact, archivePath)
+    await download(distribution.artifact, archivePath, options.allowOffline === true)
     await mkdir(extracted)
     const paths = new Set<string>()
     let bytes = 0

@@ -29,7 +29,7 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
     menstrualHistory: '',
     obstetricHistory: '',
     historyOfPresentIllness: detail.presentation?.summary ?? '',
-    physicalExamination: vitals === undefined ? '' : `T ${vitals.temperatureC} °C，P ${vitals.pulseBpm} 次/分，R ${vitals.respirationBpm} 次/分，BP ${vitals.bloodPressure.systolicMmHg}/${vitals.bloodPressure.diastolicMmHg} mmHg，SpO₂ ${vitals.oxygenSaturationPct}%。`,
+    physicalExamination: vitals === undefined ? '' : `分诊生命体征：T ${vitals.temperatureC} °C，P ${vitals.pulseBpm} 次/分，R ${vitals.respirationBpm} 次/分，BP ${vitals.bloodPressure.systolicMmHg}/${vitals.bloodPressure.diastolicMmHg} mmHg，SpO₂ ${vitals.oxygenSaturationPct}%。`,
     priorMedicalHistory: detail.priorFacts.length === 0
       ? '系统未记录既往病史。'
       : detail.priorFacts.map(fact => fact.display || fact.code).join('；'),
@@ -37,7 +37,7 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
   const persisted = detail.clinicalDocument?.draft
     ?? detail.clinicalDocument?.signed.at(-1)?.content
   if (persisted !== undefined) {
-    const document: ClinicalDocumentContent = {
+    return {
       allergyHistory: persisted.allergyHistory,
       assessment: persisted.assessment,
       auxiliaryExamination: persisted.auxiliaryExamination,
@@ -51,15 +51,6 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
       physicalExamination: persisted.physicalExamination,
       priorMedicalHistory: persisted.priorMedicalHistory,
     }
-    // Automatic writes can precede the first explicit save and leave prefilled fields empty in storage.
-    if (detail.clinicalDocument?.draft !== undefined && detail.consultationRecording?.hasSavedDraft === false) {
-      const automaticFields = new Set<keyof ClinicalDocumentContent>(detail.consultationRecording.additions
-        .filter(addition => addition.status === 'applied').map(addition => addition.field))
-      for (const field of Object.keys(document) as Array<keyof ClinicalDocumentContent>) {
-        if (!automaticFields.has(field) && !document[field]) document[field] = prefill[field] ?? ''
-      }
-    }
-    return document
   }
   return prefill
 }

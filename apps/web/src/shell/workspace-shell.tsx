@@ -1,7 +1,13 @@
+import { SparklesIcon as ClinicalSparkles, MicIcon } from 'lucide-react'
+import { AdviceSlot, AssistantRailContext, type AssistantRailControls } from './advice-slot.tsx'
+import { useMicrophoneStatusStore, voiceDestinationLabel } from '../features/voice/index.ts'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
+import { useQueryClient } from '@tanstack/react-query'
+import type { RoleCode, ScenarioState } from '@clinmesh/contracts/his'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,10 +51,9 @@ import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
-  BellIcon,
   BotIcon,
   ChevronDownIcon,
   FlaskConicalIcon,
@@ -77,13 +82,24 @@ import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
 import { useAppearance } from './appearance-context.tsx'
-import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
-import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import { deferAmbientQuotes, loadClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import { lazyWorkspace } from './lazy-workspace.tsx'
 import { GlobalCommandPalette } from './command-palette.tsx'
+import { InboundSyncStatusBanner } from './inbound-sync-banner.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
+import {
+  isRoleEnabled,
+  isSettingsSearchItemEnabled,
+  isSettingsSectionEnabled,
+  isSpaceEnabled,
+  useModuleAvailabilityStore,
+  useModuleEnabled,
+} from './module-availability.ts'
+import { useIsPluginEnabled, usePluginRegistry } from './plugin-registry.tsx'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
+import { useRightRailWidth } from './use-right-rail-width.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
@@ -96,15 +112,20 @@ import {
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale, type WorkspaceMessageKey } from './workspace-i18n.ts'
 import { useWorkspaceMode, workspaceModeScope } from './workspace-mode.tsx'
 import {
+  getAllowedWorkspaceRoutesForRole,
   isPlatformSpaceSection,
   isSettingsSection,
+  isWorkspaceSectionAllowedForRole,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
+  roleWorkspaceAccess,
   sectionToAppSpace,
   settingsRoutes,
   workspaceRoutes,
   type AppSection,
   type PlatformSpaceSection,
+  type RoleWorkspaceAccess,
   type SettingsSection,
   type WorkspaceSection,
   type WorkspaceTheme,
@@ -112,21 +133,43 @@ import {
 import { WorkspaceSelect } from './workspace-select.tsx'
 
 export {
+  getAllowedWorkspaceRoutesForRole,
   isPlatformSpaceSection,
   isSettingsSection,
+  isWorkspaceSectionAllowedForRole,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
+  roleWorkspaceAccess,
   sectionToAppSpace,
   settingsRoutes,
   workspaceRoutes,
   type AppSection,
   type PlatformSpaceSection,
+  type RoleWorkspaceAccess,
   type SettingsSection,
   type WorkspaceSection,
   type WorkspaceTheme,
 }
 
-const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections', 'openArtifactStudio'])
+const DEVELOPER_SETTINGS_KEYS = new Set<string>(
+  import.meta.env.DEV
+    ? ['uiComponents', 'devReflections', 'openArtifactStudio']
+    : ['openArtifactStudio'],
+)
+
+function resolveSectionLabel(
+  section: AppSection,
+  locale: WorkspaceLocale,
+  messages: ReturnType<typeof getWorkspaceMessages>,
+): string {
+  if (import.meta.env.DEV) {
+    if (section === 'uiComponents') return locale === 'zh-CN' ? 'UI 组件' : 'UI components'
+    if (section === 'devReflections') return locale === 'zh-CN' ? '工具调用反思' : 'Tool reflections'
+  }
+  if (section === 'uiComponents' || section === 'devReflections') return ''
+  return messages[section]
+}
 
 interface WorkspaceShellProps {
   activeSection: AppSection
@@ -139,6 +182,7 @@ interface WorkspaceShellProps {
   onThemeChange: (theme: WorkspaceTheme) => void
   onJumpToSettingsAnchor?: (path: string, anchor?: string) => void
   roleChangePending: boolean
+  identityChangeBlocked?: boolean
   signOutPending: boolean
   theme: WorkspaceTheme
 }
@@ -183,6 +227,7 @@ const roleGroups: Record<SessionContext['actor']['roleCode'], 'outpatient' | 'in
   pharmacist: 'outpatient',
   registrar: 'outpatient',
   'triage-nurse': 'outpatient',
+  'followup-nurse': 'outpatient',
 }
 
 const roleGroupSections = [
@@ -303,6 +348,8 @@ export function AppearanceControls({
 }
 
 function UserMenu({
+  open,
+  onOpenChange,
   settingsMode,
   locale,
   messages,
@@ -310,23 +357,55 @@ function UserMenu({
   onSignOut,
   onThemeChange,
   roleChangePending,
+  identityChangeBlocked = false,
   signOutPending,
   theme,
   session,
 }: Pick<PreferenceControlProps, 'messages' | 'onThemeChange' | 'theme'> & {
+  open: boolean
+  onOpenChange: (open: boolean) => void
   settingsMode: boolean
   locale: WorkspaceLocale
   onRoleChange: (practitionerRoleId: string) => void
   onSignOut: () => void
   roleChangePending: boolean
+  identityChangeBlocked?: boolean
   session: SessionContext
   signOutPending: boolean
 }): React.JSX.Element {
   const { allThemes, activeTheme, resolvedColorMode, setTheme } = useAppearance()
+  const queryClient = useQueryClient()
   const zh = locale === 'zh-CN'
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
+  const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
+  const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const cachedScenarios = queryClient.getQueriesData<ScenarioState>({ queryKey: ['scenario-current'] })
+  const activeHandoffs = cachedScenarios.find(([, data]) => data?.epoch === session.actor.epoch)?.[1]?.handoffs ?? []
+  const roleTodoCount = (code: RoleCode): number => {
+    const stageMap: Partial<Record<RoleCode, ReadonlyArray<string>>> = {
+      registrar: ['registration'],
+      'triage-nurse': ['triage'],
+      'outpatient-doctor': ['doctor', 'diagnostics'],
+      cashier: ['payment', 'unknown', 'declined'],
+      administrator: ['blocked'],
+    }
+    const stages = stageMap[code]
+    if (!stages) return 0
+    return activeHandoffs
+      .filter(entry => stages.includes(entry.stage))
+      .reduce((sum, entry) => sum + entry.count, 0)
+  }
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const people = new Map<string, SessionContext['availableRoles'][number]>()
   for (const role of session.availableRoles) {
+    if (
+      role.id !== session.actor.practitionerRoleId
+      && !isRoleEnabled(role.code, session.enabledModules, runtimeDisabled, session.demoProfile)
+    ) {
+      continue
+    }
     const key = `${role.practitionerId}/${role.code}`
     if (!people.has(key) || role.id === session.actor.practitionerRoleId) people.set(key, role)
   }
@@ -335,7 +414,7 @@ function UserMenu({
     : actingPractitionerLabel(activeRole, messages)
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange} open={open}>
       <DropdownMenuTrigger
         aria-label={messages.userMenu}
         render={(
@@ -355,11 +434,14 @@ function UserMenu({
         <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
         <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-64">
+      <DropdownMenuContent align="end" className="max-h-[82dvh] w-[min(95vw,42rem)] overflow-y-auto p-2" data-role-card-switcher="">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>
-            <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
-            <span className="block font-normal">{session.user.email}</span>
+          <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
+              <span className="block text-xs font-normal text-muted-foreground">{session.user.email}</span>
+            </span>
+            <Badge variant="outline">{zh ? '切换工作台 · 保留原单与草稿' : 'Switch workbench · drafts preserved'}</Badge>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
@@ -375,18 +457,54 @@ function UserMenu({
               <DropdownMenuGroup aria-label={messages[section.messageKey]}>
                 <DropdownMenuLabel>{messages[section.messageKey]}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
+                  className="grid grid-cols-1 gap-2 px-1 pb-1 sm:grid-cols-2 md:grid-cols-3"
                   onValueChange={onRoleChange}
                   value={session.actor.practitionerRoleId}
                 >
-                  {members.map(role => (
-                    <DropdownMenuRadioItem
-                      disabled={roleChangePending}
-                      key={role.id}
-                      value={role.id}
-                    >
-                      {actingPractitionerLabel(role, messages)}
-                    </DropdownMenuRadioItem>
-                  ))}
+                  {members.map(role => {
+                    const isCurrent = role.id === session.actor.practitionerRoleId
+                    const todoCount = roleTodoCount(role.code)
+                    const label = actingPractitionerLabel(role, messages)
+                    const monogram = clinicalDisplayName(role.practitionerName).slice(0, 1) || label.slice(0, 1)
+                    return (
+                      <DropdownMenuRadioItem
+                        aria-label={label}
+                        className="min-h-20 items-start rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:border-info/60 aria-checked:border-info aria-checked:bg-info/10"
+                        disabled={roleChangePending || identityChangeBlocked}
+                        title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
+                        key={role.id}
+                        value={role.id}
+                      >
+                        <span className="flex w-full min-w-0 items-start gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-semibold',
+                              isCurrent ? 'bg-info text-info-foreground' : 'bg-muted text-foreground',
+                            )}
+                          >
+                            {monogram}
+                          </span>
+                          <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                            <span className="line-clamp-1 font-medium text-foreground">{label}</span>
+                            <span className="line-clamp-1 text-xs text-muted-foreground">
+                              {clinicalDisplayName(role.locationName ?? role.locationId)}
+                            </span>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                              {isCurrent ? (
+                                <Badge variant="info" className="px-1.5 py-0 text-[10px]">{zh ? '当前岗位' : 'Current role'}</Badge>
+                              ) : null}
+                              {todoCount > 0 ? (
+                                <Badge variant="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
+                                  {zh ? `待办理 · ${todoCount}` : `Pending · ${todoCount}`}
+                                </Badge>
+                              ) : null}
+                            </span>
+                          </span>
+                        </span>
+                      </DropdownMenuRadioItem>
+                    )
+                  })}
                 </DropdownMenuRadioGroup>
               </DropdownMenuGroup>
             </Fragment>
@@ -394,21 +512,39 @@ function UserMenu({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link to={workspaceRoutes.find(route => route.key === roleSections[session.actor.roleCode])?.path ?? '/'} />}>
-            <LayoutDashboardIcon aria-hidden="true" />{messages[roleSections[session.actor.roleCode]]}
-          </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/chat" />}>
-            <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
-          </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/agents" />}>
-            <BotIcon aria-hidden="true" />{messages.agentsSpace}
-          </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/research" />}>
-            <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
-          </DropdownMenuItem>
+          {session.worldMode === 'live' && session.actor.roleCode === 'administrator' ? (
+            <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
+              <LayoutDashboardIcon aria-hidden="true" />
+              {messages.staffAccounts}
+            </DropdownMenuItem>
+          ) : (
+            getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled, session.demoProfile).map(route => {
+              const Icon = route.icon
+              return (
+                <DropdownMenuItem key={route.key} render={<Link to={route.path} />}>
+                  <Icon aria-hidden="true" />
+                  {messages[route.key]}
+                </DropdownMenuItem>
+              )
+            })
+          )}
+          {chatEnabled ? (
+            <DropdownMenuItem render={<Link to="/chat" />}>
+              <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
+            </DropdownMenuItem>
+          ) : null}
+          {agentsEnabled ? (
+            <DropdownMenuItem render={<Link to="/agents" />}>
+              <BotIcon aria-hidden="true" />{messages.agentsSpace}
+            </DropdownMenuItem>
+          ) : null}
+          {researchEnabled ? (
+            <DropdownMenuItem render={<Link to="/research" />}>
+              <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
-          <NotificationsMenu messages={messages} />
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
@@ -448,29 +584,13 @@ function UserMenu({
           </DropdownMenuSub>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={signOutPending} onClick={onSignOut}>
+        <DropdownMenuItem disabled={signOutPending || identityChangeBlocked} onClick={onSignOut}
+          title={identityChangeBlocked ? (zh ? '原操作恢复完成后可退出登录' : 'Finish recovering the original action before signing out') : undefined}>
           <LogOutIcon aria-hidden="true" />
           {signOutPending ? messages.signingOut : messages.signOut}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-function NotificationsMenu({ messages }: { messages: ReturnType<typeof getWorkspaceMessages> }): React.JSX.Element {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <BellIcon aria-hidden="true" data-icon="inline-start" />
-        {messages.notifications}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{messages.notificationsTitle}</DropdownMenuLabel>
-          <DropdownMenuItem disabled>{messages.noNotifications}</DropdownMenuItem>
-        </DropdownMenuGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 
@@ -498,7 +618,7 @@ function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {
     } catch { setFailed(true) }
   }
   return (
-    <Button
+    <Button data-agent-responsibility=""
       aria-label={label}
       disabled={!available}
       onClick={() => void toggle()}
@@ -516,25 +636,39 @@ function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {
 
 function SettingsSidebarSearch({
   locale,
+  routeKey,
+  session,
   onSelect,
 }: {
   locale: WorkspaceLocale
+  routeKey: string
+  session: SessionContext
   onSelect: (path: string, anchor?: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const pluginRegistry = usePluginRegistry()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  useEffect(() => {
+    setQuery('')
+    setActiveIndex(0)
+  }, [routeKey])
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (q.length === 0) return []
     return SETTINGS_SEARCH_INDEX.filter(item =>
-      item.titleZh.toLowerCase().includes(q)
-      || item.titleEn.toLowerCase().includes(q)
-      || item.sectionZh.toLowerCase().includes(q)
-      || item.sectionEn.toLowerCase().includes(q)
-      || item.keywords.some(k => k.toLowerCase().includes(q)),
+      (item.requiredPlugin === undefined || pluginRegistry.isEnabled(item.requiredPlugin))
+      && isSettingsSearchItemEnabled(item, session.enabledModules, runtimeDisabled)
+      && (
+        item.titleZh.toLowerCase().includes(q)
+        || item.titleEn.toLowerCase().includes(q)
+        || item.sectionZh.toLowerCase().includes(q)
+        || item.sectionEn.toLowerCase().includes(q)
+        || item.keywords.some(k => k.toLowerCase().includes(q))
+      ),
     )
-  }, [query])
+  }, [pluginRegistry, query, runtimeDisabled, session.enabledModules])
 
   const openMatch = (index: number) => {
     const chosen = matches[index]
@@ -653,6 +787,7 @@ function CompactSpaceSheet({
   onOpenChange,
   activeSpace,
   locale,
+  session,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
@@ -660,17 +795,23 @@ function CompactSpaceSheet({
   onOpenChange: (open: boolean) => void
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
+  session: SessionContext
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const items: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const allItems: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
-    { id: 'research', label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon },
+    ...(lakehouseEnabled
+      ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
+      : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
+  const items = allItems.filter(item => isSpaceEnabled(item.id, session.enabledModules, runtimeDisabled))
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent className="w-64 p-0" side="left">
@@ -721,6 +862,172 @@ function CompactSpaceSheet({
   )
 }
 
+function SettingsNavigationSidebar({
+  activeSection,
+  backToAppPath,
+  locale,
+  messages,
+  onNavigate,
+  onOpenCommandPalette,
+  primarySettingsRoutes,
+  routeKey,
+  session,
+  visibleDeveloperSettingsRoutes,
+}: {
+  activeSection: AppSection
+  backToAppPath: string
+  locale: WorkspaceLocale
+  messages: ReturnType<typeof getWorkspaceMessages>
+  onNavigate: (path: string, anchor?: string) => void
+  onOpenCommandPalette: () => void
+  primarySettingsRoutes: readonly (typeof settingsRoutes)[number][]
+  routeKey: string
+  session: SessionContext
+  visibleDeveloperSettingsRoutes: readonly (typeof settingsRoutes)[number][]
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const { isMobile, setOpenMobile } = useSidebar()
+  useEffect(() => {
+    setOpenMobile(false)
+  }, [routeKey, setOpenMobile])
+  const closeMobile = useCallback(() => {
+    if (isMobile) setOpenMobile(false)
+  }, [isMobile, setOpenMobile])
+
+  return (
+    <Sidebar
+      className="absolute"
+      collapsible="icon"
+      mobileDescription={messages.mobileSettingsNavigationDescription}
+      mobileTitle={messages.settingsNavigation}
+      variant="sidebar"
+    >
+      <SidebarHeader className="gap-2 border-b pb-2.5">
+        <Button
+          className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
+          data-cm="settings-back-to-app"
+          onClick={() => {
+            closeMobile()
+            onNavigate(backToAppPath)
+          }}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
+        </Button>
+        <Brand
+          appName={messages.appName}
+          logoAlt={messages.logoAlt}
+          productTagline={messages.productTagline}
+        />
+      </SidebarHeader>
+      <SidebarContent className="pt-2">
+        <SettingsSidebarSearch
+          locale={locale}
+          onSelect={(path, anchor) => {
+            closeMobile()
+            onNavigate(path, anchor)
+          }}
+          routeKey={routeKey}
+          session={session}
+        />
+        <nav aria-label={messages.settingsNavigation}>
+          <SidebarGroup>
+            <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {primarySettingsRoutes.map(item => (
+                  <SidebarMenuItem key={item.key}>
+                    <SidebarMenuButton
+                      aria-current={item.key === activeSection ? 'page' : undefined}
+                      isActive={item.key === activeSection}
+                      onClick={closeMobile}
+                      render={<Link to={item.path} />}
+                      tooltip={resolveSectionLabel(item.key, locale, messages)}
+                    >
+                      <item.icon aria-hidden="true" />
+                      <span>{resolveSectionLabel(item.key, locale, messages)}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+          {visibleDeveloperSettingsRoutes.length > 0 ? (
+            <SidebarGroup>
+              <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {visibleDeveloperSettingsRoutes.map(item => (
+                    <SidebarMenuItem key={item.key}>
+                      <SidebarMenuButton
+                        aria-current={item.key === activeSection ? 'page' : undefined}
+                        isActive={item.key === activeSection}
+                        onClick={closeMobile}
+                        render={<Link to={item.path} />}
+                        tooltip={resolveSectionLabel(item.key, locale, messages)}
+                      >
+                        <item.icon aria-hidden="true" />
+                        <span>{resolveSectionLabel(item.key, locale, messages)}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ) : null}
+        </nav>
+      </SidebarContent>
+      <SidebarFooter className="border-t pt-2">
+        <Button
+          className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
+          onClick={() => {
+            closeMobile()
+            onOpenCommandPalette()
+          }}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <SearchIcon aria-hidden="true" className="size-3.5" />
+            <span>{zh ? '命令面板' : 'Commands'}</span>
+          </span>
+          <Kbd>Ctrl K</Kbd>
+        </Button>
+      </SidebarFooter>
+    </Sidebar>
+  )
+}
+
+const NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1023px)'
+
+function useIsNarrowRightRailViewport(): boolean {
+  const [narrow, setNarrow] = useState<boolean>(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY).matches
+      : false
+  ))
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mediaQuery = window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY)
+    const update = () => setNarrow(mediaQuery.matches)
+    update()
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', update)
+      return () => mediaQuery.removeEventListener('change', update)
+    }
+    return undefined
+  }, [])
+
+  return narrow
+}
+
+const ClinicianAssistantSidebar = lazyWorkspace(loadClinicianAssistantSidebar, 'parent')
+
 export function WorkspaceShell({
   activeSection,
   children,
@@ -731,26 +1038,76 @@ export function WorkspaceShell({
   onThemeChange,
   onJumpToSettingsAnchor,
   roleChangePending,
+  identityChangeBlocked = false,
   session,
   signOutPending,
   theme,
 }: WorkspaceShellProps): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
+  const location = useLocation()
   const navigate = useNavigate()
+  const remoteDistributionEnabled = useIsPluginEnabled('remote-distribution')
+  const collaborationCanvasEnabled = useIsPluginEnabled('collaboration-canvas')
   const llmSettings = useLlmSettings()
-  const { appearance, setRailMode } = useAppearance()
+  const { appearance, setRailMode, stopThemePreview } = useAppearance()
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
+  const isNarrowRightRailViewport = useIsNarrowRightRailViewport()
+  const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
+  const [hasAdviceContent, setHasAdviceContent] = useState(false)
+  const [chatSelected, setChatSelected] = useState(false)
+  const rightRailWidth = useRightRailWidth()
+  const doctorStation = activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor'
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
+
+  useEffect(() => {
+    if (!adviceSlot) {
+      setHasAdviceContent(false)
+      return
+    }
+    const update = () => setHasAdviceContent(adviceSlot.childElementCount > 0)
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(adviceSlot, { childList: true })
+    return () => observer.disconnect()
+  }, [adviceSlot])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const routeKey = `${activeSection}:${location.pathname}${location.searchStr}${location.hash}`
+
+  useEffect(() => {
+    setMobileNavOpen(false)
+    setUserMenuOpen(false)
+    setCommandOpen(false)
+    stopThemePreview()
+  }, [routeKey, stopThemePreview])
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
+  const modelsSettingsEnabled = isSettingsSectionEnabled('modelsProvider', session.enabledModules, runtimeDisabled)
+  const primarySettingsRoutes = useMemo(
+    () => settingsRoutes.filter(item =>
+      !DEVELOPER_SETTINGS_KEYS.has(item.key)
+      && (item.key !== 'artifactRemotes' || remoteDistributionEnabled)
+      && isSettingsSectionEnabled(item.key, session.enabledModules, runtimeDisabled),
+    ),
+    [remoteDistributionEnabled, runtimeDisabled, session.enabledModules],
+  )
+  const visibleDeveloperSettingsRoutes = useMemo(
+    () => settingsRoutes.filter(item =>
+      DEVELOPER_SETTINGS_KEYS.has(item.key)
+      && (item.key !== 'openArtifactStudio' || collaborationCanvasEnabled)
+      && isSettingsSectionEnabled(item.key, session.enabledModules, runtimeDisabled),
+    ),
+    [collaborationCanvasEnabled, runtimeDisabled, session.enabledModules],
+  )
 
   const mode = useWorkspaceMode(workspaceModeScope(session))
   const activeRoleSection = roleSections[session.actor.roleCode]
-  const clinicalHomePath = workspaceRoutes.find(route => route.key === activeRoleSection)?.path ?? '/'
+  const clinicalHomePath = resolveRoleHomePath(session.actor.roleCode, session.worldMode)
   const inpatientTitles: Partial<Record<SessionContext['actor']['roleCode'], string>> = {
     registrar: locale === 'zh-CN' ? '住院登记' : 'Inpatient registration',
     cashier: locale === 'zh-CN' ? '住院收费' : 'Inpatient billing',
@@ -763,11 +1120,34 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
+  const railVisible = assistantOpen ?? (doctorStation && !isNarrowRightRailViewport)
+  const showAdvicePane = doctorStation && railVisible && !chatSelected
+  const showChatPane = clinicalMode && agentRuntimeEnabled && railVisible && (!doctorStation || chatSelected)
+  const railVisuallyOpen = railVisible && (!showAdvicePane || hasAdviceContent)
+  const assistantRailControls = useMemo<AssistantRailControls>(() => ({
+    open: railVisuallyOpen,
+    mode: chatSelected ? 'chat' : 'advice',
+    openRail: (nextMode) => {
+      if (nextMode === 'chat') setChatSelected(true)
+      else if (nextMode === 'advice') setChatSelected(false)
+      setAssistantOpen(true)
+    },
+    closeRail: () => setAssistantOpen(false),
+  }), [chatSelected, railVisuallyOpen])
+  const micDestination = useMicrophoneStatusStore(state => state.activeDestination)
+  const micPausedByWhisper = useMicrophoneStatusStore(state => state.pausedByWhisper)
+  const micResumeClinical = useMicrophoneStatusStore(state => state.onResumeClinical)
+  const clearMicPausedNotice = useMicrophoneStatusStore(state => state.clearPausedNotice)
+  const canQuote = clinicalMode && agentRuntimeEnabled && session.actor.roleCode === 'outpatient-doctor'
+    && !roleChangePending && !signOutPending
+  useEffect(() => {
+    if (canQuote) return deferAmbientQuotes(() => { setChatSelected(true); setAssistantOpen(true) })
+  }, [canQuote, session.user.id, session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId])
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
 
-  const headerTitle = activeSection === activeRoleSection ? workspaceTitle : messages[activeSection]
+  const headerTitle = activeSection === activeRoleSection ? workspaceTitle : resolveSectionLabel(activeSection, locale, messages)
   const backToAppPath = lastNonSettingsPath ?? clinicalHomePath
 
   // Record per-space last URL and recent visits (Multica space-memory pattern)
@@ -782,12 +1162,16 @@ export function WorkspaceShell({
   }, [activeSection, activeSpace, clinicalHomePath, headerTitle, recordVisit])
 
   const handleNavigate = useCallback((path: string, anchor?: string) => {
+    setMobileNavOpen(false)
+    setUserMenuOpen(false)
+    setCommandOpen(false)
+    stopThemePreview()
     if (onJumpToSettingsAnchor) {
       onJumpToSettingsAnchor(path, anchor)
     } else {
       void navigate({ to: path })
     }
-  }, [navigate, onJumpToSettingsAnchor])
+  }, [navigate, onJumpToSettingsAnchor, stopThemePreview])
 
   const handleSelectSpace = useCallback((space: AppSpaceId) => {
     const home =
@@ -851,8 +1235,50 @@ export function WorkspaceShell({
         <WorkspaceHeaderPatientSlot />
         <WorkspaceHeaderFlowSlot />
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {micDestination !== null ? (
+            <Badge
+              className="gap-1"
+              data-voice-destination-pill=""
+              data-voice-destination={micDestination}
+              variant={micDestination === 'assistant-whisper' ? 'warning' : 'info'}
+            >
+              <MicIcon aria-hidden="true" className="size-3" />
+              <span>{voiceDestinationLabel(micDestination, zh)}</span>
+            </Badge>
+          ) : micPausedByWhisper ? (
+            <div
+              className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning"
+              data-voice-whisper-paused-pill=""
+              role="status"
+            >
+              <span>{zh ? '诊间听写已因助手私语暂停' : 'Consultation dictation paused by whisper'}</span>
+              {micResumeClinical ? (
+                <Button
+                  className="h-5 px-1.5 text-xs"
+                  onClick={() => {
+                    clearMicPausedNotice()
+                    micResumeClinical()
+                  }}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  {zh ? '恢复诊间记录' : 'Resume'}
+                </Button>
+              ) : null}
+              <Button
+                className="h-5 px-1 text-xs"
+                onClick={clearMicPausedNotice}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                {zh ? '忽略' : 'Dismiss'}
+              </Button>
+            </div>
+          ) : null}
           <WorkspaceHeaderActionsSlot />
-          {llmSettings.mockMode ? (
+          {llmSettings.mockMode && modelsSettingsEnabled ? (
             <Link
               aria-label={locale === 'zh-CN' ? '当前为 Mock 模式，点击前往模型设置' : 'Mock Mode active, open Models settings'}
               className="inline-flex items-center"
@@ -864,25 +1290,32 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode ? (
+          {clinicalMode && agentRuntimeEnabled ? (
             <Button
-              aria-expanded={assistantOpen}
+              aria-expanded={railVisuallyOpen}
               aria-label={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
+                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
               className="relative"
-              onClick={() => setAssistantOpen(open => !open)}
+              onClick={() => {
+                if (railVisuallyOpen) {
+                  setAssistantOpen(false)
+                } else {
+                  if (!doctorStation || !hasAdviceContent) setChatSelected(true)
+                  setAssistantOpen(true)
+                }
+              }}
               size="icon"
               title={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
+                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
               type="button"
               variant="ghost"
             >
-              {assistantOpen
+              {railVisuallyOpen
                 ? <PanelRightCloseIcon aria-hidden="true" />
                 : <PanelRightOpenIcon aria-hidden="true" />}
-              {!assistantOpen && assistantRunning ? (
+              {!railVisuallyOpen && assistantRunning ? (
                 <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
               ) : null}
             </Button>
@@ -891,10 +1324,13 @@ export function WorkspaceShell({
           <UserMenu
             locale={locale}
             messages={messages}
+            onOpenChange={setUserMenuOpen}
             onRoleChange={onRoleChange}
             onSignOut={onSignOut}
             onThemeChange={onThemeChange}
+            open={userMenuOpen}
             roleChangePending={roleChangePending}
+            identityChangeBlocked={identityChangeBlocked}
             session={session}
             settingsMode={settingsMode}
             signOutPending={signOutPending}
@@ -909,8 +1345,15 @@ export function WorkspaceShell({
         data-clinmesh-workspace-panel=""
         tabIndex={-1}
       >
+        <InboundSyncStatusBanner
+          isAdministrator={session.actor.roleCode === 'administrator'}
+          locale={locale}
+          onOpenModulesSettings={onJumpToSettingsAnchor === undefined
+            ? undefined
+            : () => onJumpToSettingsAnchor('/settings/modules')}
+        />
         {clinicalMode && workingRoles.length > 1 && activeSection !== 'inpatient' ? (
-          <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending}>
+          <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending || identityChangeBlocked}>
             <FieldGroup className="max-w-sm">
               <Field>
                 <FieldLabel htmlFor="workspace-working-location">{messages.workingLocation}</FieldLabel>
@@ -944,8 +1387,16 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => {
+        if (railVisuallyOpen) {
+          setAssistantOpen(false)
+        } else {
+          if (!doctorStation || !hasAdviceContent) setChatSelected(true)
+          setAssistantOpen(true)
+        }
+      } : undefined}
       open={commandOpen}
+      session={session}
     />
   )
 
@@ -957,6 +1408,7 @@ export function WorkspaceShell({
       onOpenCommandPalette={() => setCommandOpen(true)}
       onSelectSpace={handleSelectSpace}
       open={mobileNavOpen}
+      session={session}
     />
   )
 
@@ -971,6 +1423,7 @@ export function WorkspaceShell({
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
               onSelectSpace={handleSelectSpace}
+              session={session}
             />
             <div
               className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
@@ -978,30 +1431,119 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {clinicalMode ? (
-                  <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
-                    <AgentPresenceOverlay locale={locale} />
+                <AssistantRailContext.Provider value={assistantRailControls}>
+                  <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{content}</AdviceSlot.Provider>
+                </AssistantRailContext.Provider>
+              </main>
+              {doctorStation && <aside
+                aria-label={zh ? '诊疗建议侧栏' : 'Clinical advice sidebar'}
+                data-agent-hidden=""
+                data-clinmesh-assistant-sidebar={showChatPane ? '' : undefined}
+                data-clinmesh-right-rail={railVisuallyOpen ? 'open' : 'closed'}
+                style={railVisuallyOpen ? { width: `${rightRailWidth.width}px` } : undefined}
+                className={cn(
+                  'cm-doctor-advice relative flex min-h-0 max-w-full shrink-0 flex-col border-l bg-card max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20',
+                  !railVisuallyOpen && 'hidden',
+                  showAdvicePane && 'has-[>section[data-advice-pane]:empty]:hidden',
+                )}
+              >
+                <div
+                  aria-label={zh ? '调整临床助手侧栏宽度' : 'Resize clinician assistant sidebar'}
+                  aria-orientation="vertical"
+                  aria-valuemax={rightRailWidth.maxWidth}
+                  aria-valuemin={rightRailWidth.minWidth}
+                  aria-valuenow={rightRailWidth.width}
+                  className="cm-assistant-resizer max-lg:hidden"
+                  role="separator"
+                  tabIndex={0}
+                  onPointerDown={event => event.currentTarget.setPointerCapture?.(event.pointerId)}
+                  onPointerMove={rightRailWidth.onPointerMove}
+                  onKeyDown={rightRailWidth.onKeyDown}
+                />
+                <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-3.5">
+                  <div className="flex items-center gap-2">
+                    <ClinicalSparkles aria-hidden="true" className="size-4.5 text-info" />
+                    <span className="text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</span>
+                  </div>
+                  <Button
+                    aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
+                    onClick={() => setAssistantOpen(false)}
+                    size="icon-sm"
+                    title={zh ? '收起右栏（独立工作）' : 'Close right rail'}
+                    type="button"
+                    variant="ghost"
+                  >
+                    <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+                  </Button>
+                </div>
+                {agentRuntimeEnabled && hasAdviceContent && <div className="mx-3 mb-2.5 flex shrink-0 rounded-lg bg-secondary p-0.5" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+                  <Button
+                    className={cn('h-7 flex-1 rounded-md text-[13px]', !chatSelected ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground')}
+                    variant="ghost"
+                    aria-pressed={!chatSelected}
+                    onClick={() => { setChatSelected(false); setAssistantOpen(true) }}
+                  >
+                    {zh ? '诊疗建议' : 'Clinical advice'}
+                  </Button>
+                  <Button
+                    className={cn('relative h-7 flex-1 rounded-md text-[13px]', chatSelected ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground')}
+                    variant="ghost"
+                    aria-pressed={chatSelected}
+                    onClick={() => { setChatSelected(true); setAssistantOpen(true) }}
+                  >
+                    <span>{zh ? '助手对话' : 'Assistant chat'}</span>
+                    {!chatSelected && assistantRunning ? (
+                      <span aria-hidden="true" className="ml-1.5 inline-block size-1.5 rounded-full bg-info" />
+                    ) : null}
+                  </Button>
+                </div>}
+                <section
+                  aria-label={zh ? '诊疗建议' : 'Clinical advice'}
+                  data-advice-pane=""
+                  className={showAdvicePane ? 'min-h-0 flex-1 overflow-y-auto' : 'hidden'}
+                  ref={setAdviceSlot}
+                />
+                {agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
+                  <SectionErrorBoundary
+                    agentHidden
+                    className={showChatPane ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+                    locale={locale}
+                    onDismiss={() => setAssistantOpen(false)}
+                    resetKey={`${showChatPane}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                    sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
+                    testId="assistant-sidebar-error-boundary"
+                    variant={showChatPane ? 'panel' : 'silent'}
+                  >
+                    <ClinicianAssistantSidebar
+                      embedded
+                      locale={locale}
+                      onAdvice={() => { setChatSelected(false); setAssistantOpen(true) }}
+                      onCollapse={() => setAssistantOpen(false)}
+                      onExpand={() => { setChatSelected(true); setAssistantOpen(true) }}
+                      onRunningChange={setAssistantRunning}
+                      open={showChatPane}
+                      session={session}
+                    />
                   </SectionErrorBoundary>
                 ) : null}
-                {content}
-              </main>
-              {clinicalMode ? (
+              </aside>}
+              {!doctorStation && clinicalMode && agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
                 <SectionErrorBoundary
                   agentHidden
-                  className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
+                  className={showChatPane ? 'w-80 shrink-0 border-l bg-card' : undefined}
                   locale={locale}
                   onDismiss={() => setAssistantOpen(false)}
-                  resetKey={`${assistantOpen}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                  resetKey={`${showChatPane}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
                   sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
                   testId="assistant-sidebar-error-boundary"
-                  variant={assistantOpen ? 'panel' : 'silent'}
+                  variant={showChatPane ? 'panel' : 'silent'}
                 >
                   <ClinicianAssistantSidebar
                     locale={locale}
                     onCollapse={() => setAssistantOpen(false)}
-                    onExpand={() => setAssistantOpen(true)}
+                    onExpand={() => { setChatSelected(true); setAssistantOpen(true) }}
                     onRunningChange={setAssistantRunning}
-                    open={assistantOpen}
+                    open={showChatPane}
                     session={session}
                   />
                 </SectionErrorBoundary>
@@ -1025,6 +1567,7 @@ export function WorkspaceShell({
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
             onSelectSpace={handleSelectSpace}
+            session={session}
           />
           <div
             className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
@@ -1038,92 +1581,18 @@ export function WorkspaceShell({
                 '--sidebar-width-icon': '3rem',
               } as React.CSSProperties}
             >
-              <Sidebar
-                className="absolute"
-                collapsible="icon"
-                mobileDescription={messages.mobileSettingsNavigationDescription}
-                mobileTitle={messages.settingsNavigation}
-                variant="sidebar"
-              >
-                <SidebarHeader className="gap-2 border-b pb-2.5">
-                  <Button
-                    className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
-                    data-cm="settings-back-to-app"
-                    onClick={() => handleNavigate(backToAppPath)}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
-                  </Button>
-                  <Brand
-                    appName={messages.appName}
-                    logoAlt={messages.logoAlt}
-                    productTagline={messages.productTagline}
-                  />
-                </SidebarHeader>
-                <SidebarContent className="pt-2">
-                  <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} />
-                  <nav aria-label={messages.settingsNavigation}>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {settingsRoutes.filter(item => DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
-                  </nav>
-                </SidebarContent>
-                <SidebarFooter className="border-t pt-2">
-                  <Button
-                    className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
-                    onClick={() => setCommandOpen(true)}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <SearchIcon aria-hidden="true" className="size-3.5" />
-                      <span>{zh ? '命令面板' : 'Commands'}</span>
-                    </span>
-                    <Kbd>Ctrl K</Kbd>
-                  </Button>
-                </SidebarFooter>
-              </Sidebar>
+              <SettingsNavigationSidebar
+                activeSection={activeSection}
+                backToAppPath={backToAppPath}
+                locale={locale}
+                messages={messages}
+                onNavigate={handleNavigate}
+                onOpenCommandPalette={() => setCommandOpen(true)}
+                primarySettingsRoutes={primarySettingsRoutes}
+                routeKey={routeKey}
+                session={session}
+                visibleDeveloperSettingsRoutes={visibleDeveloperSettingsRoutes}
+              />
               <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
                 {content}
               </SidebarInset>

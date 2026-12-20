@@ -61,11 +61,12 @@ describe('Performance contract', () => {
       environment: { node: process.version, platform: process.platform, sqlite: '3.0.0' },
       finishedAt: '2026-08-28T00:00:01.000Z',
       profile: 'ci',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: '2026-08-28T00:00:00.000Z',
       workloads: [workload],
     }
     expect(performanceResultSchema.parse(result)).toEqual(result)
+    expect(performanceResultSchema.safeParse({ ...result, schemaVersion: '1' }).success).toBe(false)
     expect(performanceResultSchema.safeParse({
       ...result,
       workloads: [{ ...workload, rowsRead: 20 }],
@@ -122,6 +123,69 @@ describe('Performance contract', () => {
       ...workload,
       queryPlan: [...workload.queryPlan, 'SCAN hospital_service_catalog'],
     }], baseline)).toThrow('required query plan')
+  })
+
+  it('enforces multi-fragment requiredQueryPlans and forbiddenQueryPlans structural budgets', () => {
+    const baseline = {
+      schemaVersion: '1',
+      workloads: {
+        'catalog-search-http': {
+          maximumBusyCount: 0,
+          maximumDatabaseGrowthBytes: 8_192,
+          maximumErrorCount: 0,
+          maximumQueriesPerIteration: 2,
+          maximumRetryCount: 0,
+          maximumRowsWrittenPerIteration: 0,
+          maximumStatementsPerIteration: 2,
+          maximumTraceBytesPerIteration: 0,
+          maximumTraceRowsPerIteration: 0,
+          maximumWritesPerIteration: 0,
+          minimumRowsWrittenPerIteration: 0,
+          requiredQueryPlans: ['care_team_patient_status_idx', 'fhir_resource'],
+          forbiddenQueryPlans: ['SCAN care_team_assignment', 'SCAN fhir_resource'],
+        },
+      },
+    } as const
+    expect(() => assertPerformanceBaseline([{
+      ...workload,
+      queryPlan: ['SEARCH fhir_resource USING INDEX fhir_resource_type_deleted_idx\nSEARCH care_team_assignment USING INDEX care_team_patient_status_idx'],
+    }], baseline)).not.toThrow()
+    expect(() => assertPerformanceBaseline([{
+      ...workload,
+      queryPlan: ['SEARCH fhir_resource USING INDEX fhir_resource_type_deleted_idx\nSCAN care_team_assignment'],
+    }], baseline)).toThrow('required query plan fragment: care_team_patient_status_idx')
+    expect(() => assertPerformanceBaseline([{
+      ...workload,
+      queryPlan: ['SCAN fhir_resource\nSEARCH care_team_assignment USING INDEX care_team_patient_status_idx'],
+    }], baseline)).toThrow('forbidden query plan fragment: SCAN fhir_resource')
+  })
+
+  it('enforces the hot-path zero-LLM structural budget when maximumLlmCalls is configured', () => {
+    const baseline = {
+      schemaVersion: '1',
+      workloads: {
+        'catalog-search-http': {
+          maximumBusyCount: 0,
+          maximumDatabaseGrowthBytes: 8_192,
+          maximumErrorCount: 0,
+          maximumLlmCalls: 0,
+          maximumQueriesPerIteration: 2,
+          maximumRetryCount: 0,
+          maximumRowsWrittenPerIteration: 0,
+          maximumStatementsPerIteration: 2,
+          maximumTraceBytesPerIteration: 0,
+          maximumTraceRowsPerIteration: 0,
+          maximumWritesPerIteration: 0,
+          minimumRowsWrittenPerIteration: 0,
+        },
+      },
+    } as const
+
+    expect(() => assertPerformanceBaseline([{ ...workload, llmCallCount: 0 }], baseline)).not.toThrow()
+    expect(() => assertPerformanceBaseline([workload], baseline)).toThrow('did not report its LLM call count')
+    expect(() => assertPerformanceBaseline([{ ...workload, llmCallCount: 1 }], baseline)).toThrow(
+      'catalog-search-http exceeded its LLM-call budget: 1 > 0',
+    )
   })
 
   it('counts every persisted Action Trace text field as UTF-8 bytes', () => {

@@ -133,3 +133,67 @@ export const openArtifactPendingWakeSchema = z.object({
   createdAt: z.string(),
 }).strict()
 export type OpenArtifactPendingWake = z.infer<typeof openArtifactPendingWakeSchema>
+
+export const verifiedOpenArtifactReceiptSchema = z.object({
+  ok: z.literal(true),
+  kind: z.literal('open-artifact'),
+  action: z.string().min(1),
+  artifactId: z.string().min(1),
+  url: z.string().min(1),
+  viewUrl: z.string().nullable().default(null),
+  artifactType: z.string().min(1),
+  title: z.string().min(1),
+})
+export type VerifiedOpenArtifactReceipt = z.infer<typeof verifiedOpenArtifactReceiptSchema>
+
+export function parseVerifiedOpenArtifactReceipt(rawOutput: string): VerifiedOpenArtifactReceipt | null {
+  const marker = '<!--CLINMESH_OA_RECEIPT:'
+  const markerIdx = rawOutput.indexOf(marker)
+  if (markerIdx >= 0) {
+    const endIdx = rawOutput.indexOf('-->', markerIdx + marker.length)
+    if (endIdx > markerIdx) {
+      try {
+        const parsed = verifiedOpenArtifactReceiptSchema.safeParse(
+          JSON.parse(rawOutput.slice(markerIdx + marker.length, endIdx)),
+        )
+        if (parsed.success) return parsed.data
+      } catch {
+        return null
+      }
+    }
+  }
+  try {
+    const parsed = verifiedOpenArtifactReceiptSchema.safeParse(JSON.parse(rawOutput))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export type OpenArtifactWakeDeliverStatus = 'delivered' | 'resumed' | 'queued' | 'drafted' | 'failed'
+export type OpenArtifactWakeAnswer =
+  | OpenArtifactWakeDeliverStatus
+  | { readonly status: OpenArtifactWakeDeliverStatus; readonly session?: string | undefined }
+
+export interface OpenArtifactWakeDeliverParams {
+  readonly session: string | null
+  readonly workspace: string | null
+  readonly text: string
+  readonly artifact?: string | undefined
+  readonly artifactId?: string | undefined
+  readonly source?: {
+    readonly kind?: string | undefined
+    readonly artifactId?: string | undefined
+    readonly url?: string | undefined
+    readonly title?: string | undefined
+    readonly root?: string | undefined
+    readonly viewUrl?: string | null | undefined
+    readonly threads?: readonly unknown[] | undefined
+    readonly requests?: readonly unknown[] | undefined
+    readonly summary?: string | undefined
+    readonly reason?: string | undefined
+    readonly from?: {
+      readonly kind?: string | undefined
+    } | undefined
+  } | undefined
+}

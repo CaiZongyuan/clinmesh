@@ -26,7 +26,7 @@ export function resolveOutpatientOrderPrerequisiteGate(
   }
   const missingSignedRecord = (detail.clinicalDocument?.signed.length ?? 0) === 0
   const missingConfirmedDiagnosis = !detail.diagnosis?.confirmation?.entries.some(
-    entry => entry.role === 'primary',
+    entry => entry.role === 'primary' && entry.verificationStatus !== 'refuted',
   )
   const code: OutpatientOrderPrerequisiteCode | undefined = missingSignedRecord
     ? 'CLINICAL_DOCUMENT_UNSIGNED'
@@ -55,13 +55,17 @@ export function assertOutpatientAgentOrderPrerequisites(detail: DoctorCaseDetail
 export function OutpatientOrderGateGuidance({
   gate,
   locale,
+  requiresDefinitiveDiagnosis = false,
 }: {
+  requiresDefinitiveDiagnosis?: boolean
   gate: OutpatientOrderPrerequisiteGate | undefined
   locale: WorkspaceLocale
 }): React.JSX.Element | null {
-  if (gate === undefined || !gate.blocked) return null
+  if (gate === undefined || (!gate.blocked && !requiresDefinitiveDiagnosis)) return null
   const zh = locale === 'zh-CN'
-  const reasonText = gate.missingSignedRecord && gate.missingConfirmedDiagnosis
+  const reasonText = requiresDefinitiveDiagnosis
+    ? (zh ? '主诊断仍为初步' : 'Primary diagnosis is still provisional')
+    : gate.missingSignedRecord && gate.missingConfirmedDiagnosis
     ? (zh ? '开单前须先签署首版病历并确认主诊断' : 'Sign the initial record and confirm a primary diagnosis before issuing')
     : gate.missingSignedRecord
       ? (zh ? '开单前须先签署首版病历' : 'Sign the initial clinical document before issuing')
@@ -88,7 +92,7 @@ export function OutpatientOrderGateGuidance({
               <ArrowRightIcon aria-hidden="true" data-icon="inline-end" />
             </Button>
           ) : null}
-          {gate.missingConfirmedDiagnosis ? (
+          {gate.missingConfirmedDiagnosis || requiresDefinitiveDiagnosis ? (
             <Button
               className="h-auto max-w-full whitespace-normal py-1"
               onClick={() => { gate.onNavigateSection?.('diagnosis') }}

@@ -11,7 +11,7 @@ import { SourceLink, type PortalBuildMeta } from './source-link.tsx'
 export interface AgentSurfaceStats {
   readonly totalOperations: number
   readonly byRisk: { readonly read: number; readonly write: number; readonly highRiskWrite: number }
-  readonly byMode: { readonly query: number; readonly draft: number; readonly preview: number; readonly command: number }
+  readonly byMode: { readonly query: number; readonly draft: number; readonly preview: number; readonly propose: number; readonly command: number }
   readonly skills: readonly { readonly skill: string; readonly count: number }[]
 }
 

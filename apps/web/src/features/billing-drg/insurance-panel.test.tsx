@@ -194,6 +194,11 @@ it('门诊医保面板展示混合处方甲乙丙品规明细与单项目甲类�
   expect(region.textContent).toContain('先行 ¥3.00')
   expect(region.textContent).toContain('依折麦布片 · 丙类')
   expect(region.textContent).toContain('目录外 ¥5.00')
+  const cancelTrigger = screen.getByRole('button', { name: '撤销原待遇' })
+  expect(cancelTrigger.hasAttribute('data-agent-confirm')).toBe(false)
+  await userEvent.setup().click(cancelTrigger)
+  const submitCancel = await screen.findByRole('button', { name: '提交撤销' })
+  expect(submitCancel.getAttribute('data-agent-confirm')).toBe('提交撤销')
 })
 
 it('住院医保更正面板按品规展示甲乙丙标签与目录外/先行自付', () => {

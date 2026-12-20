@@ -1,8 +1,9 @@
+import { ReturnReasonAction } from './return-reason-action.tsx'
 import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { inpatientFrequencyLabel } from '../../shell/inpatient-labels.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { inpatientPharmacyListSchema, inpatientPharmacySchema } from '@clinmesh/contracts/inpatient-clinical'
-import { scenarioStateSchema, type SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -12,7 +13,7 @@ import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@clinmesh/ui/c
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { apiGet } from '../../shell/api-client.ts'
+import { apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { InpatientDispenseBatch } from './inpatient-dispense-batch.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -78,8 +79,8 @@ export function InpatientPharmacy({ session, locale }: { session: SessionContext
   const data = selected?.data
   const selectedRead = data === undefined ? undefined : details.find(query => query.data?.admission.admissionId === data.admission.admissionId)
   const allergyReady = selectedRead?.isSuccess === true && !selectedRead.isFetching
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
-  const virtualNow = scenario.data !== undefined ? Date.parse(scenario.data.virtualTime) : undefined
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
+  const virtualNow = clock.data !== undefined ? Date.parse(clock.data.now) : undefined
   const queueReady = admissions.isSuccess && details.every(query => query.isSuccess)
   const loading = admissions.isPending || details.some(query => query.isPending)
   const error = admissions.error ?? details.find(query => query.error)?.error ?? write.storageFailure ?? write.mutation.error
@@ -154,6 +155,10 @@ export function InpatientPharmacy({ session, locale }: { session: SessionContext
     {!selected && !loading && !error ? <Empty><EmptyHeader><EmptyTitle>{shown.length > 0 ? t('从队列选择药品', 'Select a medication') : tab === 'dispensed' ? t('本页暂无已发记录', 'No dispensed records on this page') : pageCount > 1 ? t('本页暂无待发药品', 'No medications awaiting dispensing on this page') : t('暂无待发药品', 'No medications awaiting dispensing')}</EmptyTitle><EmptyDescription>{tab === 'dispensed' ? t('已发药品的记录可在这里查阅。', 'View dispensing records here.') : pending.length === 0 ? pageCount > 1 ? t('可翻页查看其他患者；本页已发药品由病区护士按时给药。', 'Browse other patient pages. The ward nurse administers medication already dispensed on this page.') : t('下一步：病区护士按时给药。', 'Next: the ward nurse administers medication at the scheduled time.') : t('核对护士已校对的药嘱、批次及数量后办理发药。', 'Review the verified order, lot and quantity before dispensing.')}</EmptyDescription></EmptyHeader></Empty> : selected ? <InpatientStageCard title={t('住院发药', 'Inpatient dispensing')}
       turn={selected.execution === undefined ? t('等下一次给药执行单生成', 'Waiting for the next medication execution to be scheduled') : (batchContent ? dispensingPending : selected.execution.status === 'pending') ? t('轮到你：核对批次和数量后发药', 'Your turn: check the lot and quantity, then dispense') : t('等病区护士按时给药', 'Waiting for the ward nurse to administer')}
       owners={<p className="text-xs">{t('护士校对', 'Nurse verification')} › <strong>{t('药师发药', 'Pharmacist dispensing')}</strong> › {t('护士给药', 'Nurse administration')}</p>}>
+      {selected.execution?.status === 'pending' && selected.order.state === 'verified' ? <ReturnReasonAction key={entryId(selected)} locale={locale} label={t('发药前退回医生', 'Return before dispensing')}
+        disabled={write.blocked || !allergyReady || selectedRead?.isFetching === true} onConfirm={reason => write.mutation.mutateAsync({ operation: 'inpatient.dispense.return',
+          input: { admissionId: selected.data.admission.admissionId, orderId: selected.order.id, expectedOrderVersion: selected.order.version,
+            executionId: selected.execution!.id, expectedExecutionVersion: selected.execution!.version, reason } })} /> : null}
       {batchContent ?? <div className="[&_.clinmesh-inpatient-item]:border-0 [&_.clinmesh-inpatient-item]:bg-transparent [&_.clinmesh-inpatient-item]:p-0">
         <InpatientItemRow key={entryId(selected)} title={selected.order.display} badge={<div className="flex items-center gap-1.5"><Badge variant="outline">{selected.order.duration === 'long' ? t('长期', 'Long') : t('临时', 'Temporary')}</Badge><Badge variant={selected.execution === undefined || selected.execution.status === 'pending' ? 'warning' : 'success'}>{selected.execution === undefined ? t('待生成执行单', 'Awaiting execution schedule') : selected.execution.status === 'pending' ? t('待发药', 'Awaiting dispensing') : t('已发药', 'Dispensed')}</Badge></div>}
           metadata={<><span>{selected.order.doseText} · {selected.order.doseQuantity}{selected.order.unit} · {inpatientFrequencyLabel(selected.order.frequencyCode, locale, false)} · {formatMedicationRoute(selected.order.routeCode, locale)}</span>{selected.execution ? <span>{formatShanghaiMinute(selected.execution.scheduledFor).slice(5)}</span> : null}</>} complete={selected.execution !== undefined && selected.execution.status !== 'pending'}>

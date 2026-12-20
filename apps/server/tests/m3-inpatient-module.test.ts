@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { globSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -32,17 +32,24 @@ import {
 } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { verifyRepositoryPackageBoundaries } from './fixtures/package-boundaries.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
-  DomainEventBus,
+  InTransactionHookRegistry,
   ModuleGraphError,
   ModuleHost,
   getTablesByOwner,
+  openClinMeshDatabase,
 } from '../src/kernel/index.ts'
 import { createBillingModule, type BillingPort } from '../src/modules/billing/index.ts'
 import { createCdsModule, type CdsPort } from '../src/modules/cds/index.ts'
+import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+  type DiseasePackDeclarationReadPort,
+} from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/index.ts'
 import { createDiagnosticsModule, type DiagnosticsPort } from '../src/modules/diagnostics/index.ts'
 import {
@@ -52,15 +59,8 @@ import {
 } from '../src/modules/hospital-catalog/index.ts'
 import { createIdentityModule, type IdentityPort } from '../src/modules/identity/index.ts'
 import {
-  INPATIENT_ADMISSION_CREATED_EVENT,
-  INPATIENT_DISCHARGE_SETTLED_EVENT,
-  INPATIENT_DOMAIN_EVENTS,
   INPATIENT_PORT,
-  INPATIENT_RECORD_ARCHIVED_EVENT,
-  INPATIENT_SURGERY_COMPLETED_EVENT,
-  INPATIENT_TRANSFER_COMPLETED_EVENT,
   InpatientError,
-  InpatientEventPublisher,
   assertAdmissionBedActionAllowed,
   assertIntraoperativeExplanationHasNoAmounts,
   assertRecordNotArchived,
@@ -72,12 +72,7 @@ import {
   parseArchivedDrgCode,
   parseInpatientBirthWeightObservations,
   resolveActiveDepartureEvent,
-  type InpatientAdmissionCreatedPayload,
-  type InpatientDischargeSettledPayload,
   type InpatientPort,
-  type InpatientRecordArchivedPayload,
-  type InpatientSurgeryCompletedPayload,
-  type InpatientTransferCompletedPayload,
 } from '../src/modules/inpatient/index.ts'
 import { createOutpatientModule, type OutpatientPort } from '../src/modules/outpatient/index.ts'
 import { createPharmacyModule, type PharmacyPort } from '../src/modules/pharmacy/index.ts'
@@ -102,27 +97,10 @@ function createProxyStub<T extends object>(portName: string, overrides: Partial<
   })
 }
 
-function createStubInpatientPort(drgEnabled = false): {
-  readonly port: InpatientPort
-  readonly attachedCount: () => number
-  readonly detachedCount: () => number
-} {
-  let attached = 0
-  let detached = 0
-  const port = createProxyStub<InpatientPort>('InpatientPort', {
+function createStubInpatientPort(drgEnabled = false): InpatientPort {
+  return createProxyStub<InpatientPort>('InpatientPort', {
     drgEnabled,
-    attachEventBus: () => {
-      attached += 1
-    },
-    detachEventBus: () => {
-      detached += 1
-    },
   })
-  return {
-    port,
-    attachedCount: () => attached,
-    detachedCount: () => detached,
-  }
 }
 
 function extractSqlTableIdentifiers(source: string): string[] {
@@ -249,18 +227,29 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       }
     }
 
-    // 5. Composition façade composition/inpatient-service.ts also has zero `new InpatientXxx(this)` cycles
-    const legacyFacade = readFileSync(resolve(SERVER_SRC_DIR, 'composition/inpatient-service.ts'), 'utf8')
-    expect(legacyFacade).not.toMatch(/new\s+Inpatient\w+\(\s*this\s*[,)]/)
+    // 5. Legacy composition/ directory is retired completely (all 17 modules self-assemble via ModuleHost)
+    expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
-    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only /api/his/v1/command-receipts and disabled drg/* guard)
+    // 6. app.ts contains only kernel HIS routes, never clinical or simulation routes.
     const appSource = readFileSync(resolve(SERVER_SRC_DIR, 'app.ts'), 'utf8')
     const appHisRoutes = [...appSource.matchAll(/app\.(?:get|post|put|delete|all)\(\s*['"](\/api\/his\/v1\/[^'"]+)['"]/g)]
       .map(match => match[1]!)
       .sort()
     expect(appHisRoutes).toEqual([
+      '/api/his/v1/agent-actions/proposals',
+      '/api/his/v1/agent-actions/proposals',
+      '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      '/api/his/v1/agent-actions/proposals/actions/approve',
       '/api/his/v1/command-receipts',
-      '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
+      '/api/his/v1/inbound/dead-letters',
+      '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',
+      '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry',
+      '/api/his/v1/inbound/sources',
+      '/api/his/v1/inbound/sources/actions/backfill',
+      '/api/his/v1/operations',
+      '/api/his/v1/workspace/clock',
+      '/api/his/v1/workspace/errors',
+      '/api/his/v1/workspace/events',
     ])
 
     // 7. CANONICAL_MODULE_CATALOG reflects inpatient implementedInModuleHost: true & consistent dependsOn
@@ -274,7 +263,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     })
 
     // 8. Full AST + SQL + Tarjan SCC boundary verification reports zero violations
-    const report = verifyPackageBoundaries(resolve(SERVER_SRC_DIR, '../../..'))
+    const report = verifyRepositoryPackageBoundaries(resolve(SERVER_SRC_DIR, '../../..'))
     expect(report.errors).toEqual([])
   }, 30_000)
 
@@ -341,7 +330,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     ])
   })
 
-  it('enforces ModuleHost dependency rules (7 dependencies), registers INPATIENT_PORT & 5 domain events, and detaches cleanly on shutdown', async () => {
+  it('enforces ModuleHost dependency rules (7 dependencies), registers INPATIENT_PORT, and shuts down cleanly', async () => {
     const identityMod = createIdentityModule({ identity: createProxyStub<IdentityPort>('IdentityPort') })
     const catalogMod = createHospitalCatalogModule({
       hospitalPackService: new HospitalPackService({
@@ -353,37 +342,46 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
         close: () => undefined,
       }),
     })
+    const clinicalEvidenceMod = createClinicalEvidenceModule({
+      clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
+        externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+        diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+        packDeclarations: createProxyStub<DiseasePackDeclarationReadPort>('DiseasePackDeclarationReadPort', {
+          findTriggerCandidates: () => [],
+          getDeclaration: () => undefined,
+          listEnabledDeclarations: () => [],
+        }),
+        attachOutpatientSubjectResolver: () => undefined,
+        attachInpatientSubjectResolver: () => undefined,
+        attachExternalVisibleHistoryReader: () => undefined,
+        attachExamScorer: () => undefined,
+        setInpatientHost: () => undefined,
+        attachBaselineProvider: () => undefined,
+      }),
+    })
     const cdsMod = createCdsModule({
       cds: createProxyStub<CdsPort>('CdsPort', {
         guidelineTopics: createProxyStub<CdsPort['guidelineTopics']>('CdsGuidelineTopicPort'),
       }),
     })
     const diagnosticsMod = createDiagnosticsModule({
-      diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort', {
-        attachEventBus: () => undefined,
-        detachEventBus: () => undefined,
-      }),
+      diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort'),
     })
     const pharmacyMod = createPharmacyModule({
-      pharmacy: createProxyStub<PharmacyPort>('PharmacyPort', {
-        attachEventBus: () => undefined,
-        detachEventBus: () => undefined,
-      }),
+      pharmacy: createProxyStub<PharmacyPort>('PharmacyPort'),
     })
     const outpatientMod = createOutpatientModule({
-      outpatient: createProxyStub<OutpatientPort>('OutpatientPort', {
-        attachEventBus: () => undefined,
-        detachEventBus: () => undefined,
-      }),
+      outpatient: createProxyStub<OutpatientPort>('OutpatientPort'),
     })
     const inpatientStub = createStubInpatientPort(false)
-    const inpatientMod = createInpatientModule({ inpatient: inpatientStub.port })
+    const inpatientMod = createInpatientModule({ inpatient: inpatientStub })
 
     // Omitting any required dependency must fail ModuleHost topological validation
     const deps = [
       { id: 'identity' as const, mod: identityMod },
       { id: 'hospital-catalog' as const, mod: catalogMod },
       { id: 'billing' as const, mod: billingMod },
+      { id: 'clinical-evidence' as const, mod: clinicalEvidenceMod },
       { id: 'cds' as const, mod: cdsMod },
       { id: 'diagnostics' as const, mod: diagnosticsMod },
       { id: 'pharmacy' as const, mod: pharmacyMod },
@@ -397,47 +395,46 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       })).rejects.toThrow(ModuleGraphError)
     }
 
-    // Booting with all 7 required dependencies succeeds
-    const host = await ModuleHost.boot({
-      modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
-    })
+    // Booting with all required dependencies succeeds
+    const hookDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      const host = await ModuleHost.boot({
+        inTransactionHooks: new InTransactionHookRegistry({ database: hookDb }),
+        modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
+        enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
+      })
 
-    expect(host.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'billing',
-      'cds',
-      'diagnostics',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-    ])
-    expect(host.ports.resolve(INPATIENT_PORT)).toBe(inpatientStub.port)
-    expect(inpatientStub.attachedCount()).toBe(1)
-    expect(inpatientStub.detachedCount()).toBe(0)
+      expect([...host.bootedModules].toSorted()).toEqual([
+        'billing',
+        'cds',
+        'clinical-evidence',
+        'diagnostics',
+        'hospital-catalog',
+        'identity',
+        'inpatient',
+        'outpatient',
+        'pharmacy',
+      ])
+      expect(host.bootedModules.indexOf('outpatient')).toBeLessThan(host.bootedModules.indexOf('inpatient'))
+      expect(host.ports.resolve(INPATIENT_PORT)).toBe(inpatientStub)
 
-    const registeredKinds = new Set(host.events.registeredKinds())
-    for (const descriptor of INPATIENT_DOMAIN_EVENTS) {
-      expect(registeredKinds.has(descriptor.kind)).toBe(true)
+      const health = await host.healthCheck()
+      expect(health.ok).toBe(true)
+      expect(health.checks['inpatient']).toMatchObject({
+        ok: true,
+        details: {
+          ownedTableCount: 18,
+          drgEnabled: false,
+        },
+      })
+
+      await host.shutdown()
+    } finally {
+      hookDb.close()
     }
-
-    const health = await host.healthCheck()
-    expect(health.ok).toBe(true)
-    expect(health.checks['inpatient']).toMatchObject({
-      ok: true,
-      details: {
-        ownedTableCount: 18,
-        domainEventCount: 5,
-        drgEnabled: false,
-      },
-    })
-
-    await host.shutdown()
-    expect(inpatientStub.detachedCount()).toBe(1)
   })
 
-  it('executes full end-to-end HTTP inpatient journey via ModuleHost (referral -> admission -> bed -> diagnosis -> transfer -> surgery -> billing charges -> discharge -> settle -> record archive + outpatient history) and emits all 5 domain events', async () => {
+  it('executes full end-to-end HTTP inpatient journey via ModuleHost (referral -> admission -> bed -> diagnosis -> transfer -> surgery -> billing charges -> discharge -> settle -> record archive + outpatient history)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-inpatient-e2e-'))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -457,47 +454,29 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     closeCallbacks.push(() => runtime.close())
 
     // 1. ModuleHost booted inpatient & DataGovernance profile lists it implemented
-    expect(runtime.moduleHost.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'data-governance',
+    expect([...runtime.moduleHost.bootedModules].toSorted()).toEqual([
+      'agent-runtime',
       'billing',
+      'case-simulation',
       'cds',
+      'clinical-evidence',
+      'clinical-proposal',
+      'data-governance',
       'diagnostics',
       'drg-cn',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-      'case-simulation',
-      'agent-runtime',
       'fhir-interop',
+      'hospital-catalog',
+      'identity',
+      'imaging-viewer',
+      'inpatient',
+      'longitudinal-care',
+      'outpatient',
+      'pharmacy',
+      'previsit',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(INPATIENT_PORT)).toBe(runtime.inpatient)
     expect(runtime.inpatient.drgEnabled).toBe(true)
-
-    // Subscribe to all 5 typed inpatient domain events
-    const admissionEvents: InpatientAdmissionCreatedPayload[] = []
-    const transferEvents: InpatientTransferCompletedPayload[] = []
-    const surgeryEvents: InpatientSurgeryCompletedPayload[] = []
-    const settledEvents: InpatientDischargeSettledPayload[] = []
-    const archivedEvents: InpatientRecordArchivedPayload[] = []
-
-    runtime.moduleHost.events.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, (event) => {
-      admissionEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(INPATIENT_TRANSFER_COMPLETED_EVENT, (event) => {
-      transferEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(INPATIENT_SURGERY_COMPLETED_EVENT, (event) => {
-      surgeryEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(INPATIENT_DISCHARGE_SETTLED_EVENT, (event) => {
-      settledEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(INPATIENT_RECORD_ARCHIVED_EVENT, (event) => {
-      archivedEvents.push(event.payload)
-    })
 
     const login = async (name: string) => {
       const resp = await runtime.app.request('/api/auth/sign-in/email', {
@@ -658,13 +637,11 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     const admitResp = await postInput(registrar, '/api/his/v1/inpatient/admissions', registerBody, registerKey)
     expect(admitResp.status).toBe(200)
     const admitted = inpatientCommandResponseSchema.parse(await admitResp.json()).data.admission
-    expect(admissionEvents).toHaveLength(1)
-    expect(admissionEvents[0]?.admissionId).toBe(admitted.id)
 
-    // Replay same idempotency key -> ZERO duplicate event!
+    // Replay same idempotency key returns identical admission
     const replayAdmitResp = await postInput(registrar, '/api/his/v1/inpatient/admissions', registerBody, registerKey)
     expect(replayAdmitResp.status).toBe(200)
-    expect(admissionEvents).toHaveLength(1)
+    expect(inpatientCommandResponseSchema.parse(await replayAdmitResp.json()).data.admission.id).toBe(admitted.id)
 
     const basePath = `/api/his/v1/inpatient/admissions/${admitted.id}`
 
@@ -736,13 +713,6 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       bedId: 'bed-surgery-1',
     })
     expect(receiveTransferResp.status).toBe(200)
-    expect(transferEvents).toHaveLength(1)
-    expect(transferEvents[0]).toMatchObject({
-      admissionId: admitted.id,
-      sourceWardId: 'ward-general',
-      targetWardId: 'ward-surgery',
-      bedId: 'bed-surgery-1',
-    })
 
     currentAdmission = inpatientDetailSchema.parse(await (await getJson(ipDoctor, basePath)).json()).admission
 
@@ -799,13 +769,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     })
     expect(execSurgResp.status).toBe(200)
     const executedSurgery = inpatientSurgeryResponseSchema.parse(await execSurgResp.json()).data.executions[0]!
-    expect(surgeryEvents).toHaveLength(1)
-    expect(surgeryEvents[0]).toMatchObject({
-      admissionId: admitted.id,
-      requestId: surgReq.id,
-      executionId: executedSurgery.id,
-      executionStage: 'primary',
-    })
+    expect(executedSurgery.id).toBeTruthy()
 
     // 8. Verify charges route mounted in modules/billing/http/routes.ts
     const chargesResp = await getJson(cashier, `${basePath}/charges`)
@@ -847,8 +811,6 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     })
     expect(settleResp.status).toBe(200)
     inpatientSettlementResponseSchema.parse(await settleResp.json())
-    expect(settledEvents).toHaveLength(1)
-    expect(settledEvents[0]?.admissionId).toBe(admitted.id)
 
     currentAdmission = inpatientDetailSchema.parse(await (await getJson(nurse, basePath)).json()).admission
     const clearResp = await postInput(nurse, `${basePath}/discharge/clear`, {
@@ -879,12 +841,6 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       expectedSourcesHash: draftRecord.sourcesHash,
     })
     expect(archiveResp.status).toBe(200)
-    expect(archivedEvents).toHaveLength(1)
-    expect(archivedEvents[0]).toMatchObject({
-      admissionId: admitted.id,
-      revision: 1,
-      sourcesHash: draftRecord.sourcesHash,
-    })
 
     // Archived record rejects further mutations with INPATIENT_RECORD_ARCHIVED
     currentAdmission = inpatientDetailSchema.parse(await (await getJson(ipDoctor, basePath)).json()).admission
@@ -946,26 +902,25 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     const runtime = await createClinMeshRuntime(options)
     closeCallbacks.push(() => runtime.close())
 
-    expect(runtime.moduleHost.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'data-governance',
-      'billing',
-      'cds',
-      'diagnostics',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-      'case-simulation',
+    expect([...runtime.moduleHost.bootedModules].toSorted()).toEqual([
       'agent-runtime',
+      'billing',
+      'case-simulation',
+      'cds',
+      'clinical-evidence',
+      'clinical-proposal',
+      'data-governance',
+      'diagnostics',
+      'hospital-catalog',
+      'identity',
+      'inpatient',
+      'longitudinal-care',
+      'outpatient',
+      'pharmacy',
+      'previsit',
     ])
     expect(runtime.drgCn).toBeUndefined()
     expect(runtime.inpatient.drgEnabled).toBe(false)
-
-    const archivedEvents: InpatientRecordArchivedPayload[] = []
-    runtime.moduleHost.events.subscribe(INPATIENT_RECORD_ARCHIVED_EVENT, (event) => {
-      archivedEvents.push(event.payload)
-    })
 
     const login = async (name: string) => {
       const resp = await runtime.app.request('/api/auth/sign-in/email', {
@@ -1104,85 +1059,9 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       expectedSourcesHash: draft.sourcesHash,
     })
     expect(archiveResp.status).toBe(200)
-    expect(archivedEvents).toHaveLength(1)
-    expect(archivedEvents[0]?.hasFrozenDrg).toBe(false)
 
     const archivedDetail = inpatientDetailSchema.parse(await (await getJson(coder, basePath)).json()).admission
     expect(archivedDetail.recordStatus).toBe('archived')
     expect(archivedDetail.archivedDrgCode).toBeNull()
-  })
-
-  it('isolates throwing and rejecting subscribers in InpatientEventPublisher without unhandled rejections or blocking subsequent subscribers', async () => {
-    const eventBus = new DomainEventBus()
-    const publisher = new InpatientEventPublisher()
-    publisher.attach(eventBus)
-
-    const unhandledRejections: unknown[] = []
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledRejections.push(reason)
-    }
-    process.on('unhandledRejection', onUnhandledRejection)
-
-    try {
-      const received: Array<{ payload: InpatientAdmissionCreatedPayload; workspaceId?: string; epoch?: string }> = []
-      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, () => {
-        throw new Error('Sync inpatient subscriber failure')
-      })
-      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, async () => {
-        await Promise.resolve()
-        throw new Error('Async inpatient subscriber failure')
-      })
-      eventBus.subscribe(INPATIENT_ADMISSION_CREATED_EVENT, (event) => {
-        received.push({
-          payload: event.payload,
-          ...(event.workspaceId === undefined ? {} : { workspaceId: event.workspaceId }),
-          ...(event.epoch === undefined ? {} : { epoch: event.epoch }),
-        })
-      })
-
-      const payload1: InpatientAdmissionCreatedPayload = {
-        admissionId: 'adm-iso-1',
-        patientId: 'pat-iso-1',
-        inpatientNumber: 'IP-ISO-001',
-        wardId: 'ward-general',
-        organizationId: 'organization-clinmesh',
-        admissionRoute: 'direct',
-        referralId: null,
-        registeredAt: '2026-08-24T09:00:00+08:00',
-      }
-      const payload2: InpatientAdmissionCreatedPayload = {
-        ...payload1,
-        admissionId: 'adm-iso-2',
-      }
-
-      publisher.publish(INPATIENT_ADMISSION_CREATED_EVENT, payload1, {
-        workspaceId: 'ws-iso',
-        epoch: 'epoch-1',
-      })
-      publisher.publishAll([
-        {
-          event: INPATIENT_ADMISSION_CREATED_EVENT,
-          payload: payload2,
-          meta: { workspaceId: 'ws-iso', epoch: 'epoch-2' },
-        },
-      ])
-      // Also guard against payload validation rejection in fire-and-forget publish
-      publisher.publish(
-        INPATIENT_ADMISSION_CREATED_EVENT,
-        { invalid: true } as unknown as InpatientAdmissionCreatedPayload,
-        { workspaceId: 'ws-iso', epoch: 'epoch-3' },
-      )
-
-      await new Promise(resolveTimer => setTimeout(resolveTimer, 20))
-
-      expect(received).toEqual([
-        { payload: payload1, workspaceId: 'ws-iso', epoch: 'epoch-1' },
-        { payload: payload2, workspaceId: 'ws-iso', epoch: 'epoch-2' },
-      ])
-      expect(unhandledRejections).toEqual([])
-    } finally {
-      process.off('unhandledRejection', onUnhandledRejection)
-      publisher.detach()
-    }
   })
 })

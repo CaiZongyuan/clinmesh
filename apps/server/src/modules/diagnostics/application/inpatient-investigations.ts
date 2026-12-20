@@ -1,4 +1,5 @@
 import type { ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import { examinationExamCodeSchema } from '@clinmesh/contracts/his'
 import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
 import {
   inpatientInvestigationAcknowledgeInputSchema,
@@ -9,8 +10,14 @@ import {
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import { resolveLaboratorySpecimenContainer } from '@clinmesh/core/laboratory-specimen-container'
+import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
+import {
+  provenanceAgents,
+  type ActorContext,
+  type CommandEffect,
+  type CommandExecutor,
+} from '../../../kernel/index.ts'
 import {
   buildFrozenCatalogCoverage,
   readConfigInsuranceCoverage,
@@ -24,6 +31,7 @@ import { classifyInpatientLaboratoryCategory } from '../domain/inpatient-laborat
 import {
   examinationRequestPolicy,
   imagingRequestPolicy,
+  inpatientReadyExamCodes,
   laboratoryRequestPolicy,
 } from '../domain/request-policies.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
@@ -32,20 +40,21 @@ import type {
   DiagnosticsInpatientHostPort,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsInpatientError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsInpatientError } from './diagnostics-events.ts'
 import type { ExaminationRequestService } from './examination-request-service.ts'
 import type { ImagingRequestService } from './imaging-request-service.ts'
 import type { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
+
+const inpatientRequestPolicies = {
+  laboratory: laboratoryRequestPolicy,
+  imaging: imagingRequestPolicy,
+  examination: examinationRequestPolicy,
+}
 
 export interface InpatientInvestigationsOptions {
   readonly catalog: HospitalCatalogRepository
   readonly commands: CommandExecutor
   readonly contextPort: DiagnosticsContextPort
-  readonly events: DiagnosticsEventPublisher
   readonly examination: ExaminationRequestService
   readonly imaging: ImagingRequestService
   readonly inpatientHost: DiagnosticsInpatientHostPort
@@ -59,7 +68,6 @@ export class InpatientInvestigations {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #examination: ExaminationRequestService
   readonly #imaging: ImagingRequestService
   readonly #inpatientHost: DiagnosticsInpatientHostPort
@@ -71,7 +79,6 @@ export class InpatientInvestigations {
     this.#catalog = options.catalog
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#examination = options.examination
     this.#imaging = options.imaging
     this.#inpatientHost = options.inpatientHost
@@ -106,8 +113,8 @@ export class InpatientInvestigations {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#inpatientHost.assertRole(context, ['inpatient-doctor', 'ward-nurse'])
-    this.#inpatientHost.admissionBinding(context, admissionId)
+    this.#inpatientHost.assertReadRole(context, ['inpatient-doctor', 'ward-nurse'])
+    this.#inpatientHost.readAdmissionBinding(context, admissionId)
     return this.readSnapshot(context, admissionId)
   }
 
@@ -141,10 +148,10 @@ export class InpatientInvestigations {
         const raw: unknown = JSON.parse(row.config_json)
         const record = z.record(z.string(), z.unknown()).safeParse(raw)
         const config = record.success ? record.data : {}
-        const examination = z.object({ name: z.string(), examCode: z.enum(['ecg-12-lead', 'tte']) }).safeParse(config.examinationService)
+        const examination = z.object({ name: z.string(), examCode: examinationExamCodeSchema }).safeParse(config.examinationService)
         const imaging = z.object({ name: z.string(), examCode: z.enum(['chest-radiograph', 'chest-ct-plain']) }).safeParse(config.imagingService)
         const billing = inpatientInvestigationBillingSchema.safeParse(config.inpatientInvestigationBilling)
-        if (examination.success && billing.success) {
+        if (examination.success && inpatientReadyExamCodes.has(examination.data.examCode) && billing.success) {
           return [{
             id: row.service_id,
             kind: 'examination' as const,
@@ -208,10 +215,15 @@ export class InpatientInvestigations {
     })
   }
 
-  issue(context: ActorContext, raw: unknown, idempotencyKey: string, ready: ReadonlySet<ImagingExamCode>) {
+  issue(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    ready: ReadonlySet<ImagingExamCode>,
+    options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+  ) {
     const input = inpatientInvestigationIssueInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -271,9 +283,9 @@ export class InpatientInvestigations {
           expectedDraftVersion: saved.data.draftVersion,
           expectedVersions: versions,
           idempotencyKey,
-          readyExamCodes: new Set(['ecg-12-lead', 'tte']),
+          readyExamCodes: inpatientReadyExamCodes,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -297,7 +309,7 @@ export class InpatientInvestigations {
           idempotencyKey,
           readyExamCodes: ready,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -320,7 +332,7 @@ export class InpatientInvestigations {
           expectedVersions: versions,
           idempotencyKey,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -375,20 +387,41 @@ export class InpatientInvestigations {
           surgeryExecutionId: input.surgeryExecutionId,
         })
       }
+      const finalEffects: CommandEffect[] = [...effects]
+      if (options?.draftingAgentActorIds !== undefined) {
+        const serviceRequestTargets = effects
+          .filter(effect => effect.kind === 'created' && effect.reference.startsWith('ServiceRequest/'))
+          .map(effect => ({ reference: effect.reference }))
+        const provenanceId = uuidv7()
+        const provenance = transaction.fhir.createImmutable(context, {
+          resourceType: 'Provenance',
+          id: provenanceId,
+          target: serviceRequestTargets.length > 0
+            ? serviceRequestTargets
+            : [{ reference: `Encounter/${input.admissionId}` }],
+          recorded: this.#contextPort.virtualTime(context),
+          activity: { text: 'Inpatient investigation order signing' },
+          agent: provenanceAgents(context, 'Inpatient investigation order signer', {
+            draftingAgentActorIds: options.draftingAgentActorIds,
+          }),
+        })
+        finalEffects.push({
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        })
+      }
       return {
         data: this.read(context, input.admissionId),
-        effects,
+        effects: finalEffects,
         ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'send' | 'cancel' | 'retry') {
     const input = inpatientInvestigationActionInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -415,11 +448,7 @@ export class InpatientInvestigations {
           '检查申请或执行任务版本已变化',
         )
       }
-      const policy = request.request_kind === 'imaging'
-        ? imagingRequestPolicy
-        : request.request_kind === 'examination'
-          ? examinationRequestPolicy
-          : laboratoryRequestPolicy
+      const policy = inpatientRequestPolicies[request.request_kind]
       const now = this.#contextPort.virtualTime(context)
       let effects: CommandEffect[] = []
       if (action === 'send') {
@@ -464,7 +493,6 @@ export class InpatientInvestigations {
           context,
           request,
           { expectedRequestVersion: input.expectedRequestVersion, now, reasonCode: 'no-longer-needed' },
-          pendingEvents,
         )
         effects = [cancelled.serviceRequest, cancelled.task].map(resource => ({
           kind: 'updated' as const,
@@ -481,19 +509,16 @@ export class InpatientInvestigations {
           )
         }
         this.#requests.assertRetryable(policy, context, request, input.expectedRequestVersion)
-        const updated = this.#requests.retryGeneration(policy, transaction, context, request, now, pendingEvents)
+        const updated = this.#requests.retryGeneration(policy, transaction, context, request, now)
         effects = [{ kind: 'updated', reference: `Task/${updated.id}`, versionId: updated.meta!.versionId! }]
       }
       return { data: this.read(context, input.admissionId), effects }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledge(context: ActorContext, raw: unknown, idempotencyKey: string, studyAvailable: boolean) {
     const input = inpatientInvestigationAcknowledgeInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -502,11 +527,39 @@ export class InpatientInvestigations {
       dataSchema: inpatientInvestigationsSchema,
       authorize: () => {
         this.#inpatientHost.assertRole(context, ['inpatient-doctor'])
-        this.#inpatientHost.admissionBinding(context, input.admissionId)
+        const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+        if (request !== undefined) {
+          const policy = inpatientRequestPolicies[request.request_kind]
+          this.#requests.assertCanAcknowledge(policy, context, request, input.diagnosticReportId)
+        } else {
+          this.#inpatientHost.admissionBinding(context, input.admissionId)
+        }
+      },
+      beforeReplay: () => {
+        this.#inpatientHost.assertRole(context, ['inpatient-doctor'])
+        const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+        if (request === undefined) {
+          throw createDiagnosticsInpatientError(
+            this.#contextPort,
+            'INPATIENT_INVESTIGATION_NOT_FOUND',
+            '未找到本次住院检查',
+            404,
+          )
+        }
+        const policy = inpatientRequestPolicies[request.request_kind]
+        this.#requests.assertCanReplayAcknowledgement(policy, context, request, input.diagnosticReportId)
       },
     }, transaction => {
       this.#inpatientHost.assertNotArchived(context, input.admissionId)
-      const request = this.request(context, input.admissionId, input.requestId)
+      const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+      if (request === undefined) {
+        throw createDiagnosticsInpatientError(
+          this.#contextPort,
+          'INPATIENT_INVESTIGATION_NOT_FOUND',
+          '未找到本次住院检查',
+          404,
+        )
+      }
       const service = transaction.fhir.read(context, 'ServiceRequest', request.service_request_id)
       const task = transaction.fhir.read(context, 'Task', request.execution_task_id)
       if (service.meta!.versionId !== input.serviceRequestVersion || task.meta!.versionId !== input.taskVersion) {
@@ -516,11 +569,7 @@ export class InpatientInvestigations {
           '检查申请或执行任务版本已变化',
         )
       }
-      const policy = request.request_kind === 'imaging'
-        ? imagingRequestPolicy
-        : request.request_kind === 'examination'
-          ? examinationRequestPolicy
-          : laboratoryRequestPolicy
+      const policy = inpatientRequestPolicies[request.request_kind]
       const acknowledgement = this.#requests.acknowledge(
         policy,
         transaction,
@@ -555,7 +604,6 @@ export class InpatientInvestigations {
             }
           },
         },
-        pendingEvents,
       )
       return {
         data: this.read(context, input.admissionId),
@@ -568,7 +616,5 @@ export class InpatientInvestigations {
           : [],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 }

@@ -77,5 +77,7 @@ export {
 export {
   createDrgCnModule,
   drgCnModule,
+  type CreateDrgCnInjectedOptions,
   type CreateDrgCnModuleOptions,
+  type CreateDrgCnSelfAssembleOptions,
 } from './module.ts'

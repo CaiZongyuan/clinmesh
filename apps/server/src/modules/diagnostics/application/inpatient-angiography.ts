@@ -18,20 +18,14 @@ import {
 } from '../domain/request-policies.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
 import {
-  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
   type DiagnosticsContextPort,
   type DiagnosticsInpatientHostPort,
 } from '../ports.ts'
-import {
-  createDiagnosticsInpatientError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsInpatientError } from './diagnostics-events.ts'
 
 export interface InpatientAngiographyOptions {
   readonly commands: CommandExecutor
   readonly contextPort: DiagnosticsContextPort
-  readonly events: DiagnosticsEventPublisher
   readonly fhir: FhirRepository
   readonly inpatientHost: DiagnosticsInpatientHostPort
   readonly repository: DiagnosticsRepository
@@ -41,7 +35,6 @@ export interface InpatientAngiographyOptions {
 export class InpatientAngiography {
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #inpatientHost: DiagnosticsInpatientHostPort
   readonly #repository: DiagnosticsRepository
@@ -49,7 +42,6 @@ export class InpatientAngiography {
   constructor(options: InpatientAngiographyOptions) {
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#inpatientHost = options.inpatientHost
     this.#repository = options.repository
@@ -117,32 +109,10 @@ export class InpatientAngiography {
       dedupKey: `angiography:${procedureId}`,
       payload: { admissionId, procedureId },
     })
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-      {
-        reportId: report.id,
-        admissionId,
-        procedureId,
-        status: report.status,
-        version: report.version,
-        issuedAt: report.issuedAt,
-      },
-      {
-        workspaceId: context.workspaceId,
-        epoch: context.epoch,
-        occurredAt: this.#contextPort.virtualTime(context),
-      },
-    )
-    transaction.onCommit(() => {
-      this.#events.flush(pendingEvents)
-    })
   }
 
   async process(event: OutboxHandlerInput, context: ActorContext): Promise<OutboxHandlerResult> {
     const input = z.object({ admissionId: z.string(), procedureId: z.string() }).strict().parse(event.payload)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     this.#commands.execute(
       {
         context,
@@ -205,26 +175,12 @@ export class InpatientAngiography {
           conclusion: formatAngiographyDiagnosticReportConclusion(result, extracted.hasQcaSource),
         })
         this.#inpatientHost.preparePendingPciSelection(context, input.admissionId)
-        this.#events.record(
-          pendingEvents,
-          DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-          {
-            reportId: result.id,
-            admissionId: result.admissionId,
-            procedureId: result.procedureId,
-            status: result.status,
-            version: result.version,
-            issuedAt: result.issuedAt,
-          },
-          { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: issuedAt },
-        )
         return {
           data: result,
           effects: [{ kind: 'created' as const, reference: `DiagnosticReport/${report.id}`, versionId: '1' }],
         }
       },
     )
-    this.#events.flush(pendingEvents)
     return { status: 'completed' }
   }
 }

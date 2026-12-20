@@ -1,3 +1,4 @@
+import { actorKindSchema } from '@clinmesh/contracts/his'
 import { inpatientDrgAgentAnalysisSchema } from '@clinmesh/contracts/inpatient-drg-agent'
 import {
   inpatientMaterialEstimateConfirmInputSchema,
@@ -43,15 +44,25 @@ const contextSchema = z.object({
   epoch: z.string(),
   scenarioRunId: z.string(),
   actorId: z.string(),
+  actorKind: actorKindSchema.optional(),
   practitionerId: z.string(),
   practitionerRoleId: z.string(),
   roleCode: z.literal('inpatient-doctor'),
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
-}).strict().transform(({ agentGrantId, ...context }) => ({
+  agentGrantPurpose: z.enum(['assist', 'evaluation']).optional(),
+  autoProposalId: z.string().optional(),
+  delegatingActorId: z.string().nullable().optional(),
+  delegatedSessionId: z.string().nullable().optional(),
+}).strict().transform(({ actorKind, agentGrantId, agentGrantPurpose, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
   ...context,
+  ...(actorKind === undefined ? {} : { actorKind }),
   ...(agentGrantId === undefined ? {} : { agentGrantId }),
+  ...(agentGrantPurpose === undefined ? {} : { agentGrantPurpose }),
+  ...(autoProposalId === undefined ? {} : { autoProposalId }),
+  ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+  ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
 }))
 
 const estimateReaderOperations = [
@@ -197,7 +208,7 @@ export class InpatientMaterialEstimate {
       if (!isDomainCodedError(error)) throw error
       stoppedReason = error.code === 'INPATIENT_ESTIMATE_FORBIDDEN'
         ? '原预计岗位授权已失效，保留快照只读；请由当前主管医生重新预计'
-        : error.code === 'INPATIENT_SCOPE_FORBIDDEN'
+        : error.code === 'INPATIENT_SCOPE_FORBIDDEN' || error.code === 'ROLE_NOT_ALLOWED'
           ? '原预计岗位已不负责本次住院，保留快照只读；请由当前主管医生重新预计'
           : `${error.message}；保留快照只读`
     }

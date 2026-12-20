@@ -1,3 +1,5 @@
+import { adoptCoronarySuggestion } from './clinical-pack.ts'
+import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,6 +20,7 @@ import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@cl
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test as base } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 
 const wstSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'
@@ -183,6 +186,7 @@ const test = base.extend<{ postopApp: Awaited<ReturnType<typeof startBrowserServ
     try {
       const referenceDatabasePath = await createPostopReferenceDatabase(directory)
       const app = await startBrowserServer(webRoot, {
+        extraEnabledModules: ['clinical-proposal'],
         activeReferenceReleaseId: 'postop-e2e-reference-v1',
         referenceDatabasePath,
       })
@@ -209,11 +213,11 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   const origin = postopApp.origin
   const postInput = async (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
     data: { input },
-    headers: { 'idempotency-key': randomUUID(), origin },
+    headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
   })
   const postRaw = async (path: string, data: unknown) => page.request.post(`${origin}${path}`, {
     data,
-    headers: { 'idempotency-key': randomUUID(), origin },
+    headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
   })
 
   await page.goto(`${origin}/registration`)
@@ -241,8 +245,8 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
       visitTypeId: regCatalog.visitTypes[0]!.id,
     })).json()) as { data: unknown }
     const patientId = startSyntheticCaseResultSchema.parse(started.data).patientId
-    const patientRes = await (await page.request.get(`${origin}/fhir/R5/Patient/${patientId}`)).json() as { id: string; meta: { versionId: string }; name: Array<{ text: string }> }
     await loginUi(page, origin, postopApp.password, 'registrar')
+    const patientRes = await (await page.request.get(`${origin}/fhir/R5/Patient/${patientId}`)).json() as { id: string; meta: { versionId: string }; name: Array<{ text: string }> }
     const session = sessionContextSchema.parse(await (await page.request.get(`${origin}/api/auth/context`)).json())
     const registered = inpatientCommandResponseSchema.parse(await (await postInput('/api/his/v1/inpatient/admissions', {
       admissionRoute: 'direct',
@@ -345,14 +349,15 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   const guidance = page.getByRole('region', { name: '手术完成术后医嘱引导', exact: true })
   await expect(guidance).toContainText('术前长期医嘱已按策略转入待停嘱，请立即开立术后医嘱重整')
   await guidance.getByRole('button', { name: '开立术后医嘱', exact: true }).click()
-  const postopDialog = page.getByRole('dialog', { name: '开立术后医嘱（重整与复查）', exact: true })
+  const postopDialog = page.getByRole('dialog', { name: '术后医嘱重整', exact: true })
   await expect(postopDialog).toContainText('腹腔镜下胆囊切除术')
   await expect(postopDialog).toContainText('术后自动停术前长期医嘱并重整（外科/全麻）')
+  await postopDialog.getByRole('button', { name: '加入所选术后待签批内容', exact: true }).click()
+  await expect(postopDialog.getByRole('region', { name: '待签批住院检查', exact: true })).toBeVisible()
   await expect(postopDialog).toContainText('EDTA-K2 紫头管')
   await expect(postopDialog).toContainText('促凝黄头管')
-  await postopDialog.getByRole('button', { name: /^提交术后医嘱与检查（\d+）$/ }).click()
-  await expect(postopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible()
-  await postopDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await postopDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await signInpatientChangeset(page)
 
   // 校验诊断医嘱页：术前长嘱为待停嘱核对、术前临嘱仍已校对、术后新医嘱带「术后医嘱 · 腹腔镜下胆囊切除术」
   await selectInpatientStage(page, '诊断医嘱')
@@ -405,6 +410,7 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
     ],
     expectedRevision: 0,
   })).json()).data.encounterVersion
+  await adoptCoronarySuggestion(page, origin, pciStay.path)
   const aspRes = inpatientFullClinicalResponseSchema.parse(await (await postInput(`${pciStay.path}/orders/issue`, {
     duration: 'long',
     encounterVersion: pciEncVer,
@@ -469,15 +475,16 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   const pciGuidance = page.getByRole('region', { name: '手术完成术后医嘱引导', exact: true })
   await expect(pciGuidance).toContainText('手术已完成，可一键套用术后成套医嘱模板补充术后医嘱与复查')
   await pciGuidance.getByRole('button', { name: '开立术后医嘱', exact: true }).click()
-  const pciPostopDialog = page.getByRole('dialog', { name: '开立术后医嘱（重整与复查）', exact: true })
+  const pciPostopDialog = page.getByRole('dialog', { name: '术后医嘱重整', exact: true })
   await expect(pciPostopDialog).toContainText('继续术前有效长期医嘱（常规介入/局麻）')
-  await expect(pciPostopDialog.getByRole('heading', { name: /术前已在用 · 默认跳过/ })).toBeVisible()
-  await expect(pciPostopDialog).toContainText('阿司匹林')
-  await expect(pciPostopDialog.getByRole('heading', { name: /已按禁忌剔除/ })).toBeVisible()
-  await expect(pciPostopDialog).toContainText('β 受体阻滞剂')
-  await pciPostopDialog.getByRole('button', { name: /^提交术后医嘱与检查（\d+）$/ }).click()
-  await expect(pciPostopDialog.getByText(/已成功开立术后医嘱与检查/)).toBeVisible()
-  await pciPostopDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(pciPostopDialog.getByText('术前已在用，跳过', { exact: true }).first()).toBeVisible()
+  await expect(pciPostopDialog.getByRole('checkbox', { name: /^选择术后建议：.*阿司匹林/ })).toBeDisabled()
+  await expect(pciPostopDialog.getByText('按禁忌剔除', { exact: true }).first()).toBeVisible()
+  await expect(pciPostopDialog.getByRole('checkbox', { name: /^选择术后建议：.*受体阻滞剂/ })).toBeDisabled()
+  await pciPostopDialog.getByRole('button', { name: '加入所选术后待签批内容', exact: true }).click()
+  await expect(pciPostopDialog.getByRole('region', { name: '待签批医嘱', exact: true })).toBeVisible()
+  await pciPostopDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await signInpatientChangeset(page)
 
   // 确认术前阿司匹林长嘱保持在执状态（未被自动停嘱），且新开立术后医嘱已关联本次手术
   await selectInpatientStage(page, '诊断医嘱')

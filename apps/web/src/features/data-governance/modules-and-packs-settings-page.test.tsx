@@ -5,8 +5,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runtimeBootedModulesQueryKey } from '../../shell/api-client.ts'
+import { dataGovernanceQueryKeys } from './api.ts'
 import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
-import type { AssemblyProfileView, CatalogAssetRecord, PackListView } from './schemas.ts'
+import {
+  CAPABILITY_PORT_KEYS,
+  type AssemblyProfileView,
+  type CapabilityBindings,
+  type CapabilityMatrixItem,
+  type CatalogAssetRecord,
+  type PackListView,
+} from './schemas.ts'
 
 function makeSession(roleCode: SessionContext['actor']['roleCode'] = 'administrator'): SessionContext {
   return {
@@ -42,7 +51,8 @@ const CANONICAL_MODULES: AssemblyProfileView['availableModules'] = [
   { id: 'hospital-catalog', layer: 1, tier: 'core', dependsOn: ['identity'], implementedInModuleHost: true, summary: 'Hospital catalog core' },
   { id: 'data-governance', layer: 1, tier: 'core', dependsOn: ['identity', 'hospital-catalog'], implementedInModuleHost: true, summary: 'Data governance core' },
   { id: 'billing', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog'], implementedInModuleHost: true, summary: 'Billing domain' },
-  { id: 'cds', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog'], implementedInModuleHost: true, summary: 'CDS domain' },
+  { id: 'clinical-evidence', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog'], implementedInModuleHost: true, summary: 'Clinical evidence domain' },
+  { id: 'cds', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'], implementedInModuleHost: true, summary: 'CDS domain' },
   { id: 'diagnostics', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog', 'billing'], implementedInModuleHost: true, summary: 'Diagnostics domain' },
   { id: 'pharmacy', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'], implementedInModuleHost: true, summary: 'Pharmacy domain' },
   { id: 'outpatient', layer: 2, tier: 'domain', dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'], implementedInModuleHost: true, summary: 'Outpatient domain' },
@@ -61,6 +71,7 @@ const DEFAULT_ACTIVE_MODULES: AssemblyProfileView['activeModules'] = [
   'hospital-catalog',
   'data-governance',
   'billing',
+  'clinical-evidence',
   'cds',
   'diagnostics',
   'pharmacy',
@@ -72,6 +83,25 @@ const DEFAULT_ACTIVE_MODULES: AssemblyProfileView['activeModules'] = [
   'voice',
   'fhir-interop',
 ]
+
+const DEFAULT_CAPABILITY_BINDINGS: CapabilityBindings = Object.fromEntries(
+  CAPABILITY_PORT_KEYS.map(portKey => [
+    portKey,
+    {
+      provider: 'internal' as const,
+      accessLevel: 'full-internal' as const,
+      sourceLabelZh: 'ClinMesh 内置模块',
+    },
+  ]),
+)
+
+const DEFAULT_CAPABILITY_MATRIX: CapabilityMatrixItem[] = CAPABILITY_PORT_KEYS.map(portKey => ({
+  portKey,
+  provider: 'internal' as const,
+  accessLevel: 'full-internal' as const,
+  readOnly: false,
+  sourceLabelZh: 'ClinMesh 内置模块',
+}))
 
 function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): AssemblyProfileView {
   const activeModules = overrides.activeModules ?? DEFAULT_ACTIVE_MODULES
@@ -86,8 +116,12 @@ function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): Ass
     activeModules,
     bootedModuleHostModules: activeModules,
     desiredProfile: {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
       enabledModules: desiredEnabled,
+      paymentGatePolicy: 'required',
+      capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
       activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
       lastKnownGood: {
         enabledModules: activeModules,
@@ -96,6 +130,7 @@ function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): Ass
       updatedAt: '2026-12-02T02:00:00.000Z',
       ...overrides.desiredProfile,
     },
+    capabilityMatrix: overrides.capabilityMatrix ?? DEFAULT_CAPABILITY_MATRIX,
     pendingRestart: overrides.pendingRestart ?? requiresRestart,
     restartRequired: overrides.restartRequired ?? requiresRestart,
     diff: overrides.diff ?? {
@@ -264,7 +299,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       }
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
     }))
 
@@ -356,7 +390,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile') return Response.json(profileWithChain)
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
 
@@ -383,8 +416,12 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile' && (!init?.method || init.method === 'GET')) {
         return Response.json(buildAssemblyProfile({
           desiredProfile: {
-            schemaVersion: 1,
+            schemaVersion: 2,
+            worldMode: 'sandbox',
+            capabilityScope: 'full-hospital',
             enabledModules: desiredModules,
+            paymentGatePolicy: 'required',
+            capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
             activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
             updatedAt: '2026-12-02T02:00:00.000Z',
           },
@@ -412,8 +449,12 @@ describe('ModulesAndPacksSettingsPage', () => {
         const nextView = buildAssemblyProfile({
           activeModules: activeNow,
           desiredProfile: {
-            schemaVersion: 1,
+            schemaVersion: 2,
+            worldMode: 'sandbox',
+            capabilityScope: 'full-hospital',
             enabledModules: desiredModules,
+            paymentGatePolicy: 'required',
+            capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
             activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
             updatedAt: '2026-12-02T02:05:00.000Z',
           },
@@ -439,10 +480,10 @@ describe('ModulesAndPacksSettingsPage', () => {
       }
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
     }))
 
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
     const user = userEvent.setup()
     renderPage({ healthPollIntervalMs: 10, healthPollTimeoutMs: 2_000 })
 
@@ -451,13 +492,16 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(safeModeBanner.textContent).toContain('lakehouse')
     expect(safeModeBanner.textContent).toContain('DuckDB binding load failed')
 
-    // Trigger supervised restart -> polls /api/health until recovered & invalidates assembly query
+    // Trigger supervised restart -> polls /api/health until recovered & invalidates assembly/booted-modules/capabilities queries
     await user.click(screen.getByTestId('safe-restart-server-btn'))
 
     await waitFor(() => {
       expect(screen.getByText('服务已安全重启并恢复就绪')).toBeTruthy()
     })
     expect(healthChecks).toBeGreaterThanOrEqual(2)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: runtimeBootedModulesQueryKey })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: dataGovernanceQueryKeys.capabilities })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: dataGovernanceQueryKeys.assemblyProfile })
 
     // Transition (a): save a second optional module change (`voice` OFF) -> banner transitions back to warning "已保存，待重启生效"
     const voiceSwitch = screen.getByTestId('module-switch-voice')
@@ -481,7 +525,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile') return Response.json(buildAssemblyProfile())
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       if (url.pathname === '/api/data/v1/packs/verify') {
         return Response.json({
           packId: 'cn-renhe-general',
@@ -605,17 +648,16 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/data/v1/catalog/assets') {
         return Response.json({ items: assetsWithCatalogDataset, total: assetsWithCatalogDataset.length })
       }
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
 
     const user = userEvent.setup()
     renderPage()
 
-    // 1. Hover over module title (lakehouse) -> displays DuckLake tables & admin usage guide
+    // 1. Hover over module title (lakehouse) -> displays Clinical Research / DuckLake tables & admin usage guide
     const lakehouseHelp = await screen.findByTestId('module-help-lakehouse')
     await user.hover(lakehouseHelp)
-    expect(await screen.findByText('DuckLake 科研湖仓分析（L4 Optional · 默认关闭）')).toBeTruthy()
+    expect(await screen.findByText('临床科研（含 DuckLake 湖仓 · L4 Optional · 默认关闭）')).toBeTruthy()
     expect(screen.getByText(/patient_demographics \/ clinical_encounters/)).toBeTruthy()
     await user.unhover(lakehouseHelp)
 
@@ -646,5 +688,48 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(await screen.findByText('为何「应用并开启新 Epoch」当前不可点？')).toBeTruthy()
     expect(screen.getByText(/clinmesh data pack import/)).toBeTruthy()
     await user.unhover(disabledApplyHelp)
+  })
+
+  it('hides the Apply & Start New Epoch control completely in live world mode and renders single persistent Epoch copy in callout and rollback dialog', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/profile') {
+        const base = buildAssemblyProfile()
+        return Response.json({
+          ...base,
+          desiredProfile: {
+            ...base.desiredProfile,
+            worldMode: 'live',
+            capabilityScope: 'specialist-lite',
+          },
+        })
+      }
+      if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    renderPage({
+      session: {
+        ...makeSession('administrator'),
+        worldMode: 'live',
+      },
+    })
+
+    const packRow = await screen.findByTestId('pack-entry-cn-renhe-general-2026-12-01.r1')
+    expect(within(packRow).queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByText('应用并开启新 Epoch')).toBeNull()
+
+    const callout = screen.getByTestId('epoch-immutability-callout')
+    expect(callout.textContent).toContain('单一常驻 Epoch')
+    expect(callout.textContent).not.toContain('应用并开启新 Epoch')
+
+    // Opening rollback modal in live mode uses single persistent Epoch copy rather than "下一次新 Epoch"
+    await user.click(within(packRow).getByRole('button', { name: '回滚 cn-renhe-general 至上一版本' }))
+    const rollbackDialog = await screen.findByRole('alertdialog')
+    expect(rollbackDialog.textContent).toContain('单一常驻 Epoch')
+    expect(rollbackDialog.textContent).not.toContain('下一次新 Epoch')
   })
 })

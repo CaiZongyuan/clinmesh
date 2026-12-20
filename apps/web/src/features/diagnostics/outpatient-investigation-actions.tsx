@@ -1,3 +1,4 @@
+import { investigationStatusLabels as requestStatusLabels } from './investigation-status.ts'
 import { getHisOperation, commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -13,11 +14,7 @@ import { ActionDraftStorageError, actionCommand, actionKey, actionScope, discard
   type OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 
 const activeScopes = new Set<string>()
-const requestStatusLabels: Record<InvestigationRequest['status'], [string, string]> = {
-  issued: ['已开具', 'Issued'], accepted: ['已受理', 'Accepted'], 'in-progress': ['检查中', 'In progress'],
-  reported: ['已报告', 'Reported'], acknowledged: ['医生已阅', 'Acknowledged'],
-  'generation-failed': ['未取得结果', 'No result'], cancelled: ['已取消', 'Cancelled'],
-}
+
 const actionLabels = {
   cancel: {
     label: ['取消', 'Cancel'], row: ['取消申请', 'Cancel request'], discard: ['丢弃取消清单', 'Discard cancellation list'],
@@ -306,7 +303,7 @@ export function OutpatientInvestigationActions({ category, context, kind, locale
       const list = lists[action], copy = actionLabels[action], results = list.draft?.results ?? []
       return <Fragment key={action}>
         {list.message ? <p role="status" className="text-sm">{actionMessage(list.message, locale)}</p> : null}
-        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}：{list.draft.intent.row.snapshot.title}</AlertTitle><AlertDescription><Button disabled={list.busy || list.error} onClick={() => void list.run(null)} size="sm">{text(copy.recover)}</Button></AlertDescription></Alert>}
+        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}：{list.draft.intent.row.snapshot.title}</AlertTitle><AlertDescription><Button data-agent-confirm={text(copy.recover)} disabled={list.busy || list.error} onClick={() => void list.run(null)} size="sm">{text(copy.recover)}</Button></AlertDescription></Alert>}
         {results.length === 0 ? null : <section aria-label={text(copy.results)} className="text-sm" role="region">
           {results.map(item => <p className={item.status === 'success' ? undefined : 'text-destructive'} key={item.revision}>{text(copy.label)} {item.title}{text(['：', ': '])}{actionMessage(item.message, locale)}</p>)}
         </section>}
@@ -320,22 +317,21 @@ export function OutpatientInvestigationActions({ category, context, kind, locale
         <span className="min-w-0 font-medium break-words">{title}</span>
         <span className="text-xs text-muted-foreground">{category}</span>
         {why === undefined ? null : <span className="min-w-0 text-xs text-muted-foreground break-words">{why}</span>}
-        {allowed.length === 0 ? null : <span className="ml-auto flex gap-2">{allowed.map(action => <Button aria-label={`${text(actionLabels[action].row)}${text(['：', ': '])}${title}`} disabled={blocked} key={action} size="sm" variant="outline"
+        {allowed.length === 0 ? null : <span className="ml-auto flex gap-2">{allowed.map(action => <Button agentResponsibility aria-label={`${text(actionLabels[action].row)}${text(['：', ': '])}${title}`} disabled={blocked} key={action} size="sm" variant="outline"
           onClick={() => setPreview({ action, row: { revision: newIdempotencyKey(), snapshot: requestSnapshot(request, title), selected: true } })}>{text(actionLabels[action].row)}</Button>)}</span>}
       </div>
     })}
     <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null) }}>
-      <DialogContent><DialogHeader><DialogTitle>{text(actionLabels[preview?.action ?? 'cancel'].preview)}</DialogTitle><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。', ' · This patient and encounter. '])}{preview?.action === 'cancel' ? text(['取消不等于退款；退款须按原交易另行办理。未知资金须先查明，有效医保待遇须先撤销。', 'Cancellation does not issue a refund; refunds must be handled separately against the original transaction. Resolve unknown funds and cancel active insurance benefits first.']) : text(['仅重试未取得结果且仍支持重试的申请。', 'Only eligible requests without a result will be retried.'])}</DialogDescription></DialogHeader>
-        {preview === null ? null : <article><strong>{preview.row.snapshot.title}</strong><p>{text(requestStatusLabels[preview.row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{previewIssue ? <p className="text-destructive">{actionMessage(previewIssue, locale)}</p> : null}</article>}
-        <Button disabled={blocked || preview === null || previewIssue !== undefined} onClick={() => {
-          if (preview === null) return
+      {preview === null ? null : <DialogContent><DialogHeader><DialogTitle>{text(actionLabels[preview.action].preview)}</DialogTitle><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。', ' · This patient and encounter. '])}{preview.action === 'cancel' ? text(['取消不等于退款；退款须按原交易另行办理。未知资金须先查明，有效医保待遇须先撤销。', 'Cancellation does not issue a refund; refunds must be handled separately against the original transaction. Resolve unknown funds and cancel active insurance benefits first.']) : text(['仅重试未取得结果且仍支持重试的申请。', 'Only eligible requests without a result will be retried.'])}</DialogDescription></DialogHeader>
+        <article><strong>{preview.row.snapshot.title}</strong><p>{text(requestStatusLabels[preview.row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{previewIssue ? <p className="text-destructive">{actionMessage(previewIssue, locale)}</p> : null}</article>
+        <Button data-agent-confirm={text(actionLabels[preview.action].confirm)} disabled={blocked || previewIssue !== undefined} onClick={() => {
           const { action, row } = preview
           setPreview(null)
           // 草稿只保留本次核对的一项，原取消／重试结果待查明时 change 不会写入，run 随之拒绝。
           if (lists[action].change(value => ({ ...value, rows: [row] }))) void lists[action].run([row])
-        }}>{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
-      </DialogContent>
+        }}>{text(actionLabels[preview.action].confirm)}</Button>
+      </DialogContent>}
     </Dialog>
-    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent></Dialog>
+    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}>{discard === null ? null : <DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button data-agent-responsibility="" disabled={pending} onClick={() => { if (lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent>}</Dialog>
   </>
 }

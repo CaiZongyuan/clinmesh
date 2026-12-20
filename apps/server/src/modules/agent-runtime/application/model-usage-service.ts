@@ -23,10 +23,15 @@ import {
   type ModelUsageAttempt,
   type ModelUsageConfiguration,
   type ModelUsageControlUpdate,
+  type ModelUsageFeature,
+  type ModelUsageFeatureQuotaUpdateInput,
+  type ModelUsageFeatureQuotaUpdateResponse,
+  type ModelUsageFeatureQuotasResponse,
   type ModelUsageFilter,
   type ModelUsageOutcome,
   type ModelUsagePolicyConfig,
   type ModelUsageRetentionUpdate,
+  type ModelUsageUrgency,
 } from '@clinmesh/contracts/model-usage'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -44,6 +49,7 @@ import { ModelUsageRepository, type ModelUsageWhereClause } from '../infra/model
 import {
   ModelUsageControlError,
   ModelUsagePolicyError,
+  type ModelUsageMeterPort,
   type ModelUsageRecorder,
   type ModelUsageRouterPort,
   type ModelUsageScopeReadPort,
@@ -63,7 +69,7 @@ const emptyScopeReader: ModelUsageScopeReadPort = {
 }
 
 /** One writer owns attempts, task admission and settlement. Queries never expose clinical content. */
-export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPort {
+export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterPort {
   readonly #repo: ModelUsageRepository
   readonly #commands: CommandExecutor
   readonly #control: ModelUsageControl
@@ -108,6 +114,18 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     return this.#control.update(context, input, key)
   }
 
+  featureQuotas(context: ActorContext): ModelUsageFeatureQuotasResponse {
+    return this.#control.readFeatureQuotas(context)
+  }
+
+  updateFeatureQuota(
+    context: ActorContext,
+    input: ModelUsageFeatureQuotaUpdateInput,
+    key: string,
+  ): ModelUsageFeatureQuotaUpdateResponse {
+    return this.#control.updateFeatureQuota(context, input, key)
+  }
+
   pricing() {
     return this.#pricing
   }
@@ -148,20 +166,65 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     return this.#control.run(workspaceId, signal, invoke)
   }
 
+  assertAdmissible(input: {
+    workspaceId: string
+    kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    provider: string
+    model: string
+    feature?: ModelUsageFeature
+    urgency?: ModelUsageUrgency
+    reservationBoundary?: Parameters<ModelUsageRecorder['begin']>[0]['reservationBoundary']
+  }): void {
+    const priceSnapshot = freezeModelPrice(this.#pricing, input.provider, input.model)
+    const boundary = input.reservationBoundary === undefined ? null : modelUsageReservationBoundarySchema.parse(input.reservationBoundary)
+    const bounds = boundary ?? { inputTokens: null, outputTokens: null }
+    const reservation = priceModelReservation(priceSnapshot, bounds)
+    const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
+    try {
+      if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
+        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+          dimension: 'tokens',
+          recoveryState: this.recoveryState(input.workspaceId),
+          feature: input.feature ?? null,
+        })
+      }
+      this.#control.assertAdmissible(
+        input.workspaceId,
+        input.kind,
+        { tokens: tokenBound, cny: reservation.cnyMicro },
+        false,
+        {
+          ...(input.feature === undefined ? {} : { feature: input.feature }),
+          ...(input.urgency === undefined ? {} : { urgency: input.urgency }),
+        },
+      )
+    } catch (error) {
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(input.workspaceId, error, input.feature ?? null)
+      }
+      throw error
+    }
+  }
+
   begin(input: Parameters<ModelUsageRecorder['begin']>[0], reserve?: () => void): string {
     const context = modelUsageContextSchema.parse(input.context)
+    const feature = modelUsageFeatureSchema.parse(input.feature)
     const priceSnapshot = freezeModelPrice(this.#pricing, input.provider, input.model)
     const boundary = input.reservationBoundary === undefined ? null : modelUsageReservationBoundarySchema.parse(input.reservationBoundary)
     const bounds = boundary ?? { inputTokens: null, outputTokens: null }
     const reservation = priceModelReservation(priceSnapshot, bounds)
     const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
     if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
-      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(context.workspaceId))
+      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+        dimension: 'tokens',
+        recoveryState: this.recoveryState(context.workspaceId),
+        feature,
+      })
     }
     const record = modelUsageAttemptSchema.parse({
       id: uuidv7(),
       context,
-      feature: modelUsageFeatureSchema.parse(input.feature),
+      feature,
       provider: input.provider,
       requestedModel: input.model,
       actualModel: null,
@@ -187,14 +250,22 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
           record.kind,
           { tokens: tokenBound, cny: reservation.cnyMicro },
           input.hasManualRetryAuthorization?.() === true,
+          {
+            feature: record.feature,
+            ...(input.urgency === undefined ? {} : { urgency: input.urgency }),
+          },
         )
         reserve?.()
         return record.id
       })
     } catch (cause) {
       const sqlite = z.object({ code: z.string().startsWith('SQLITE_') }).safeParse(cause)
-      const error = sqlite.success ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace') : cause
-      if (error instanceof ModelUsageControlError) this.#control.reject(context.workspaceId, error)
+      const error = sqlite.success
+        ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace', { feature: record.feature })
+        : cause
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(context.workspaceId, error, record.feature)
+      }
       throw error
     }
   }
@@ -315,7 +386,10 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     } catch (error) {
       // begin() runs in a nested transaction here; persist the rejection after
       // the outer admission transaction has also rolled back.
-      if (error instanceof ModelUsageControlError) this.#control.reject(input.context.workspaceId, error)
+      if (error instanceof ModelUsageControlError) {
+        const parsedFeature = modelUsageFeatureSchema.safeParse(input.feature)
+        this.#control.reject(input.context.workspaceId, error, parsedFeature.success ? parsedFeature.data : null)
+      }
       throw error
     }
   }
@@ -530,15 +604,18 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     } else if (details && context.roleCode !== 'administrator') {
       clauses.push('a.epoch = ?')
       args.push(context.epoch)
+      const ownAssistantCondition =
+        "(a.feature IN ('clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND json_extract(a.record_json, '$.context.actorId') = ?)"
       if (context.roleCode === 'outpatient-doctor' && context.practitionerRoleId !== undefined) {
         const caseIds = this.#scopeReader.listResponsibleOutpatientCaseIds(context, context.practitionerRoleId)
         if (caseIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})`,
+            `((a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment', 'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...caseIds)
+          args.push(...caseIds, context.actorId)
         }
       } else if (
         (context.roleCode === 'inpatient-doctor' || context.roleCode === 'ward-nurse')
@@ -550,25 +627,28 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
           wardId: context.locationId,
         })
         if (admissionIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})`,
+            `((a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...admissionIds)
+          args.push(...admissionIds, context.actorId)
         }
       } else if (context.roleCode === 'medical-records') {
         const admissionIds = this.#scopeReader.listVisibleInpatientAdmissionIds(context)
         if (admissionIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature IN ('inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})`,
+            `((a.feature IN ('inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...admissionIds)
+          args.push(...admissionIds, context.actorId)
         }
       } else {
-        clauses.push('0 = 1')
+        clauses.push(ownAssistantCondition)
+        args.push(context.actorId)
       }
     }
     if (details && !['inpatient-doctor', 'ward-nurse', 'medical-records'].includes(context.roleCode)) {

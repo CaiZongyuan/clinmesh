@@ -1,9 +1,13 @@
 import {
+  type AmbientSession,
   VOICE_TTS_MAX_TEXT_LENGTH,
   voiceConfigResponseSchema,
+  voiceSynthesisMetadataSchema,
   type VoiceConfigResponse,
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
+import { isModuleDisabledError, markModuleDisabled } from '../../shell/module-availability.ts'
+import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
 import { buildVoiceRequestHeaders, readVoiceSettings, type StoredVoiceSettings } from './voice-settings-storage.ts'
 
 export class VoiceApiError extends Error {
@@ -23,7 +27,9 @@ async function parseErrorResponse(response: Response): Promise<VoiceApiError> {
     const json = await response.json() as { error?: { code?: unknown; message?: unknown } }
     const code = typeof json.error?.code === 'string' ? json.error.code : 'VOICE_REQUEST_FAILED'
     const message = typeof json.error?.message === 'string' ? json.error.message : `Voice request failed (${response.status})`
-    return new VoiceApiError(code, message, response.status)
+    const error = new VoiceApiError(code, message, response.status)
+    if (isModuleDisabledError(error)) markModuleDisabled('voice')
+    return error
   } catch {
     return new VoiceApiError('VOICE_REQUEST_FAILED', `Voice request failed (${response.status})`, response.status)
   }
@@ -36,7 +42,10 @@ export async function getVoiceConfig(
   const response = await fetch('/api/voice/config', {
     method: 'GET',
     credentials: 'same-origin',
-    headers: buildVoiceRequestHeaders(settings),
+    headers: {
+      ...buildPractitionerRoleHeader(),
+      ...buildVoiceRequestHeaders(settings),
+    },
     ...(signal === undefined ? {} : { signal }),
   })
   if (!response.ok) {
@@ -55,6 +64,7 @@ export async function synthesizeSpeechWav(
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      ...buildPractitionerRoleHeader(),
       ...buildVoiceRequestHeaders(settings),
     },
     body: JSON.stringify(request),
@@ -63,6 +73,11 @@ export async function synthesizeSpeechWav(
   if (!response.ok) {
     throw await parseErrorResponse(response)
   }
+  voiceSynthesisMetadataSchema.parse({
+    voice: response.headers.get('x-clinmesh-voice'),
+    rate: Number(response.headers.get('x-clinmesh-voice-rate')),
+    format: response.headers.get('content-type')?.split(';')[0] === 'audio/wav' ? 'wav' : undefined,
+  })
   return await response.blob()
 }
 
@@ -72,7 +87,7 @@ export function buildVoiceSttWebSocketUrl(): string {
 }
 
 /**
- * Splits long text into natural sentence chunks under the Sambert synthesis limit so
+ * Splits long text into natural sentence chunks under the shared synthesis limit so
  * the first sentence begins playing quickly and long replies never fail length validation.
  */
 export function splitIntoSpeechChunks(
@@ -121,4 +136,20 @@ export function splitIntoSpeechChunks(
   }
   if (current.length > 0) chunks.push(current)
   return chunks
+}
+
+export async function uploadRecording(
+  { caseId, sessionId, revision }: AmbientSession, file: File, signal: AbortSignal,
+) {
+  const query = new URLSearchParams({ caseId, sessionId, revision: String(revision) })
+  const response = await fetch('/api/voice/recording?' + query, {
+    method: 'POST', credentials: 'same-origin', signal, redirect: 'error',
+    headers: {
+      ...buildPractitionerRoleHeader(),
+      ...buildVoiceRequestHeaders(readVoiceSettings()),
+      'Content-Type': 'audio/wav',
+    },
+    body: file,
+  })
+  if (response.status !== 204) throw await parseErrorResponse(response)
 }

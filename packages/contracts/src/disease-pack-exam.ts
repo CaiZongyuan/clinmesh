@@ -39,6 +39,7 @@ export const EXAM_PUBLIC_TRAP_KINDS = [
   'missing-critical-lab',
   'external-spoof-as-internal',
   'inapplicable-population',
+  'unknown-not-negative',
 ] as const
 
 export const examPublicTrapKindSchema = z.enum(EXAM_PUBLIC_TRAP_KINDS)
@@ -170,13 +171,26 @@ export const dsapActivationGateSummarySchema = z.object({
 }).strict()
 export type DsapActivationGateSummary = z.infer<typeof dsapActivationGateSummarySchema>
 
+export const examCheckExecutionSchema = z.enum(['executed', 'not-run', 'not-applicable'])
+export const examCheckExecutionsSchema = z.object({
+  packCases: examCheckExecutionSchema,
+  operators: examCheckExecutionSchema,
+  publicTraps: examCheckExecutionSchema,
+  sourceAudit: examCheckExecutionSchema,
+  officialOperatorLocks: examCheckExecutionSchema,
+  frozenBaseline: examCheckExecutionSchema,
+}).strict()
+
 export const dsapStandardizedReportSchema = z.object({
+  artifacts: z.array(z.object({ packId: diseasePackSlugSchema, packVersion: boundedVersion, contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).optional(),
+  checks: examCheckExecutionsSchema.optional(),
+  gateVersion: boundedVersion.optional(),
   activationGateSummary: dsapActivationGateSummarySchema,
-  activePacksRegressionPassed: z.boolean(),
+  activePacksRegressionPassed: z.boolean().nullable(),
   failureSummaryByLayer: examLayerFailureSummaryMapSchema,
   generatedAt: dt,
   llmInvocationCount: z.literal(0),
-  migrationDiffCount: z.number().int().nonnegative(),
+  migrationDiffCount: z.number().int().nonnegative().nullable(),
   migrationDiffDetails: z.array(nonEmptyText),
   packAdditionAudit: dsapPackAdditionAuditSchema,
   packRuns: z.array(packExamRunResultSchema),
@@ -190,7 +204,11 @@ export const adminDiseasePackExamRunInputSchema = z.object({
   injectFault: z.enum(['none', 'unit-conversion']).default('none'),
   packDir: z.string().trim().min(1).max(500).optional(),
   packId: diseasePackSlugSchema.optional(),
-}).strict()
+  packVersion: boundedVersion.optional(),
+  asOf: dt.optional(),
+}).strict().refine(input => input.packVersion === undefined || input.packId !== undefined, {
+  message: '指定 packVersion 时必须提供 packId', path: ['packId'],
+})
 export type AdminDiseasePackExamRunInput = z.infer<typeof adminDiseasePackExamRunInputSchema>
 
 export const dsapExamRunResponseSchema = z.object({
@@ -199,35 +217,3 @@ export const dsapExamRunResponseSchema = z.object({
   report: dsapStandardizedReportSchema,
 }).strict()
 export type DsapExamRunResponse = z.infer<typeof dsapExamRunResponseSchema>
-
-export const adminDiseasePackActivateBodySchema = z.object({
-  note: z.string().trim().min(1).max(500).optional(),
-  packDir: z.string().trim().min(1).max(500).optional(),
-}).strict()
-export type AdminDiseasePackActivateBody = z.infer<typeof adminDiseasePackActivateBodySchema>
-
-export const adminDiseasePackActivateInputSchema = adminDiseasePackActivateBodySchema.extend({
-  packId: diseasePackSlugSchema,
-}).strict()
-export type AdminDiseasePackActivateInput = z.infer<typeof adminDiseasePackActivateInputSchema>
-
-export const diseasePackRegressionCheckSchema = z.object({
-  packId: diseasePackSlugSchema,
-  passRate: z.number().min(0).max(1),
-  passed: z.boolean(),
-}).strict()
-export type DiseasePackRegressionCheck = z.infer<typeof diseasePackRegressionCheckSchema>
-
-export const diseasePackActivationGateResponseSchema = z.object({
-  activated: z.boolean(),
-  blocksActivation: z.boolean(),
-  gateDecision: z.enum(['approved', 'blocked']),
-  llmInvocationCount: z.literal(0),
-  packId: diseasePackSlugSchema,
-  packRun: packExamRunResultSchema,
-  previousStatus: z.enum(['draft', 'active', 'retired']),
-  publicTrapRun: publicTrapSuiteResultSchema,
-  regressionChecks: z.array(diseasePackRegressionCheckSchema),
-  status: z.enum(['draft', 'active', 'retired']),
-}).strict()
-export type DiseasePackActivationGateResponse = z.infer<typeof diseasePackActivationGateResponseSchema>

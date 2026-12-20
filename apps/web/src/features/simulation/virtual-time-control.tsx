@@ -14,13 +14,18 @@ import { DAY_MS } from '../../shell/inpatient-scope.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { WorkspaceCard } from '../../shell/workspace-card-layout.tsx'
 
-export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element {
+export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const isLiveWorld = session.worldMode === 'live'
   const client = useQueryClient()
   const [target, setTarget] = useState('')
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'],
-    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal) })
+  const scenario = useQuery({
+    enabled: !isLiveWorld,
+    queryKey: ['scenario', 'virtual-time'],
+    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal),
+  })
   const write = useInpatientWriteIntent(session, async () => { await client.invalidateQueries() })
+  if (isLiveWorld) return null
   const normalizedTarget = target.trim().replace(' ', 'T')
   const advance = () => {
     if (scenario.data === undefined || !normalizedTarget) return
@@ -64,7 +69,7 @@ export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocal
         {zh ? <p className="text-xs text-muted-foreground">{parsedTargetPreview ? `已选定 ${parsedTargetPreview}，可立即推进` : '还差：选择或输入目标日期与时间'}</p> : null}
       </Field>
       <div className="flex gap-2 self-end">
-        <Button variant="outline" type="button" disabled={write.blocked || scenario.data === undefined} onClick={() => {
+        <Button agentResponsibility variant="outline" type="button" disabled={write.blocked || scenario.data === undefined} onClick={() => {
           if (scenario.data === undefined) return
           write.mutation.mutate({ operation: 'scenario.advance-time', input: {
             expectedVirtualTime: scenario.data.virtualTime,

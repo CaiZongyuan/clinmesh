@@ -1,17 +1,31 @@
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
+import { rowSchema } from './previsit.ts'
+import { WorkflowError } from '../domain/workflow-error.ts'
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
-import type { ConfirmDoctorPreparationRequest, DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
-import type { DoctorQueueView, PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import {
+  clinicalDocumentDraftContentSchema,
+  type consultationReplyErrorCodeSchema,
+  type DoctorQueueView,
+} from '@clinmesh/contracts/his'
+import type { z } from 'zod'
 import type {
   ActorContext,
   CommandEffect,
   CommandTransaction,
-  DomainEventBus,
+  InTransactionHookTransactionView,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
+  OutpatientChangesetExecutorPort,
   OutpatientConsultationDialoguePort,
+  OutpatientEncounterCompletionExtension,
+  OutpatientLegacyDraftOwnershipGuard,
   OutpatientPort,
+  OutpatientSubjectSummary,
+  OutpatientUncommittedLegacyDrafts,
 } from '../ports.ts'
+import { hasPendingClinicalDocumentRevisionDraft, hasDiagnosisDraftEntries, storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
+import { ConsultationReplyAttempts } from './consultation-reply-attempts.ts'
 
 class ConsultationDialogueUnavailableError extends Error {
   readonly code = 'CONSULTATION_REPLY_UNAVAILABLE' as const
@@ -22,27 +36,24 @@ class ConsultationDialogueUnavailableError extends Error {
     this.name = 'ConsultationDialogueUnavailableError'
   }
 }
-import type { DoctorRecommendationsService } from './doctor-recommendations-service.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
-import type { OutpatientEventPublisher } from './outpatient-events.ts'
 import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
 import type { OutpatientTriageService } from './outpatient-triage-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 export interface OutpatientServiceOptions {
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
   readonly consultation: OutpatientConsultationService
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
-  readonly recommendations: DoctorRecommendationsService
   readonly consultationDialogue?: OutpatientConsultationDialoguePort | undefined
+  readonly replyAttempts?: ConsultationReplyAttempts | undefined
 }
 
 /**
@@ -51,40 +62,145 @@ export interface OutpatientServiceOptions {
  * diagnosis, clinical documents, case-sources, and doctor recommendations).
  */
 export class OutpatientService implements OutpatientPort {
+  simulatePrevisit: OutpatientPort['simulatePrevisit'] = () => { throw new WorkflowError('WORKFLOW_CONFLICT', '当前未开启诊前仿真') }
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
   readonly consultation: OutpatientConsultationService
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
-  readonly recommendations: DoctorRecommendationsService
+  readonly #replyAttempts: ConsultationReplyAttempts
   #consultationDialogue: OutpatientConsultationDialoguePort | undefined
 
   constructor(options: OutpatientServiceOptions) {
     this.context = options.context
-    this.events = options.events
     this.caseSources = options.caseSources
     this.registration = options.registration
     this.triage = options.triage
     this.consultation = options.consultation
     this.diagnoses = options.diagnoses
     this.clinicalDocuments = options.clinicalDocuments
-    this.recommendations = options.recommendations
+    this.#replyAttempts = options.replyAttempts ?? new ConsultationReplyAttempts(
+      options.context.consultations,
+      options.context.externalContext,
+    )
     this.#consultationDialogue = options.consultationDialogue
   }
 
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.events.detach()
-  }
-
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {
+    this.consultation.cancelAttempt = dialogue.cancelAttempt
     this.#consultationDialogue = dialogue
+  }
+
+  onClinicalEvent(listener: (event: import('../ports.ts').OutpatientClinicalEventPayload) => void): () => void {
+    return this.context.onClinicalEvent(listener)
+  }
+
+  setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
+    this.context.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  setEncounterCompletionExtension(extension: OutpatientEncounterCompletionExtension | undefined): void {
+    this.context.setEncounterCompletionExtension(extension)
+  }
+
+  createChangesetExecutor(): OutpatientChangesetExecutorPort {
+    return {
+      readOutpatientSignBaseline: (context, caseId) => (
+        this.clinicalDocuments.readOutpatientSignBaseline(context, caseId)
+      ),
+      executeClinicalNoteGroup: (input) => (
+        this.clinicalDocuments.executeChangesetClinicalNoteGroup(input)
+      ),
+      executeDiagnosisSetGroup: (input) => (
+        this.diagnoses.executeChangesetDiagnosisSetGroup(input)
+      ),
+    }
+  }
+
+
+  readCasePendingSummary(context: ActorContext, caseId: string) {
+    const documents = this.clinicalDocuments.structuredClinicalDocuments(context, caseId)
+    const latestSigned = documents.at(-1)
+    const clinicalDocumentDraft = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    const hasPendingDocumentDraft = clinicalDocumentDraft !== undefined && (
+      latestSigned === undefined
+      || hasPendingClinicalDocumentRevisionDraft(
+        latestSigned.content,
+        clinicalDocumentDraftContentSchema.parse(JSON.parse(clinicalDocumentDraft.content_json)),
+      )
+    )
+    const diagnosisState = this.context.diagnoses.findDiagnosisState(context, caseId)
+    const hasPendingDiagnosisDraft = hasDiagnosisDraftEntries(diagnosisState?.draft_json)
+    const medicationConclusion = this.context.medicationConclusion.evaluate(context, caseId)
+    return {
+      signedDocumentCount: documents.length,
+      hasPendingDocumentDraft,
+      hasPendingDiagnosisDraft,
+      hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
+    }
+  }
+
+  resolveOutpatientSubjectSummary(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): OutpatientSubjectSummary | undefined {
+    const row = this.context.cases.findCaseById(context, caseId)
+    if (row === undefined) return undefined
+    const encounter = this.context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
+    const encounterStatus = typeof encounter?.status === 'string' ? encounter.status : undefined
+    return {
+      caseId: row.case_id,
+      encounterId: row.encounter_id,
+      ...(encounterStatus === undefined ? {} : { encounterStatus }),
+      patientId: row.patient_id,
+      status: row.status,
+    }
+  }
+
+  resolveResponsibleDoctorRoleId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined {
+    return this.context.cases.findCaseResponsibility(context, caseId)?.practitioner_role_id
+  }
+
+  readSameVisitNoteBaseline(context: ActorContext, caseId: string) {
+    const latest = this.clinicalDocuments.structuredClinicalDocuments(context, caseId).at(-1)
+    if (!latest) return undefined
+    const draft = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    return {
+      assessment: latest.content.assessment,
+      disposition: latest.content.disposition,
+      auxiliaryExamination: latest.content.auxiliaryExamination ?? '',
+      pendingDraft: draft !== undefined && hasPendingClinicalDocumentRevisionDraft(
+        latest.content, clinicalDocumentDraftContentSchema.parse(JSON.parse(draft.content_json)),
+      ),
+    }
+  }
+
+  readUncommittedLegacyDrafts(
+    context: ActorContext,
+    caseId: string,
+  ): OutpatientUncommittedLegacyDrafts {
+    const docRow = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    const clinicalDocument = docRow === undefined
+      ? undefined
+      : clinicalDocumentDraftContentSchema.parse(JSON.parse(docRow.content_json))
+    const diagRow = this.context.diagnoses.findDiagnosisState(context, caseId)
+    const diagnosis = diagRow?.status === 'draft' && diagRow.draft_json !== null
+      ? storedDiagnosisDraftContentSchema.parse(JSON.parse(diagRow.draft_json)).entries.map(entry => ({
+          catalogItemId: entry.catalogItemId,
+          role: entry.role,
+          evidence: entry.evidence, verificationStatus: entry.verificationStatus,
+          ...(entry.note === undefined ? {} : { note: entry.note }),
+        }))
+      : undefined
+    return {
+      ...(clinicalDocument === undefined ? {} : { clinicalDocument }),
+      ...(diagnosis === undefined || diagnosis.length === 0 ? {} : { diagnosis }),
+    }
   }
 
   // ── Catalogs & Hospital Services ───────────────────────────────────────────
@@ -125,6 +241,10 @@ export class OutpatientService implements OutpatientPort {
 
   register(input: Parameters<OutpatientRegistrationService['register']>[0]) {
     return this.registration.register(input)
+  }
+
+  directIntake(input: Parameters<OutpatientRegistrationService['directIntake']>[0]) {
+    return this.registration.directIntake(input)
   }
 
   replaySyntheticCases(input: Parameters<OutpatientRegistrationService['replaySyntheticCases']>[0]) {
@@ -177,12 +297,44 @@ export class OutpatientService implements OutpatientPort {
     return this.consultation.doctorQueue(context, pageSize, page, view)
   }
 
-  doctorCaseDetail(context: ActorContext, caseId: string) {
-    return this.consultation.doctorCaseDetail(context, caseId)
+  previsitSummary(context: ActorContext, caseId: string) {
+    this.context.assertRole(context, ['outpatient-doctor'])
+    this.context.externalContext.assertCurrentWorkspaceContext(context)
+    this.context.assertCaseReadable(context, caseId)
+    const visit = this.context.cases.findCaseInScenarioRun(context, caseId)
+    if (!visit || ['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) throw new WorkflowError('WORKFLOW_CONFLICT', '请先接诊')
+    const sessions = this.context.cases.boundPrevisit(context, caseId, visit.patient_id).map(raw => {
+      const row = rowSchema.parse(raw)
+      return {
+        roleplayMode: row.roleplay_mode ?? undefined,
+        sessionId: row.session_id,
+        respondent: row.respondent,
+        flags: [],
+        chiefComplaint: row.turns_json.at(-1)?.chiefComplaint,
+        summary: row.turns_json.at(-1)?.chiefComplaint ? [row.turns_json.at(-1)?.chiefComplaint, row.summary].join('\n') : row.summary,
+        rounds: row.rounds,
+        unresolved: row.unresolved_json,
+        sources: row.turns_json.flatMap((turn, index) => typeof turn.answer.value === 'string' ? [{
+          answerId: turn.answerId, turn: index + 1, version: turn.card.version, question: turn.card.question,
+          item: turn.card.item, quote: turn.answer.value, at: turn.at,
+        }] : []),
+      }
+    })
+    this.context.commands.auditRead(context, 'outpatient.previsit.read', { caseId }, 'success')
+    const tasks = this.context.previsitTasks()
+    const scope = { visitId: visit.registration_id, patientId: visit.patient_id }
+    const handoff = tasks?.handoff(context, scope)
+    return previsitSummarySchema.parse({
+      sessions, ...(tasks && handoff && { handoff, liveLinkedClueIds: tasks.liveLinkedClueIds(context, scope, handoff.visitFacts.clues) }),
+    })
   }
 
-  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
-    return this.consultation.doctorRecommendationCase(context, caseId, inactiveReason)
+  readAdviceContext(context: ActorContext, caseId: string) {
+    return this.consultation.readAdviceContext(context, caseId)
+  }
+
+  doctorCaseDetail(context: ActorContext, caseId: string) {
+    return this.consultation.doctorCaseDetail(context, caseId)
   }
 
   doctorRecommendationMedications(context: ActorContext) {
@@ -217,8 +369,20 @@ export class OutpatientService implements OutpatientPort {
     return this.consultation.startRevisit(input)
   }
 
-  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number) {
-    return this.consultation.authorizeConsultation(context, encounterId, doctorSequence)
+  priorConsultationAttempt(context: ActorContext, operation: 'ask' | 'retry', key: string) {
+    return this.context.consultations.findReplyAttemptByIntent(context, context.actorId, operation, key)
+  }
+
+  humanRoleplay(context: ActorContext, caseId: string) {
+    return this.consultation.humanRoleplay(context, caseId)
+  }
+
+  assistantConsultationTarget(context: ActorContext, encounterId: string) {
+    return this.consultation.assistantConsultationTarget(context, encounterId)
+  }
+
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string) {
+    return this.consultation.authorizeConsultation(context, encounterId, doctorSequence, attemptId)
   }
 
   casePersonaBinding(context: ActorContext, caseId: string) {
@@ -339,27 +503,6 @@ export class OutpatientService implements OutpatientPort {
     return this.clinicalDocuments.reviseClinicalDocument(input)
   }
 
-  // ── Doctor Recommendations ─────────────────────────────────────────────────
-
-  confirmDoctorRecommendations(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    request: ConfirmDoctorPreparationRequest,
-    idempotencyKey: string,
-  ) {
-    return this.recommendations.confirm(context, caseId, kind, request, idempotencyKey)
-  }
-
-  doctorRecommendationsConfirmationReceipt(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    idempotencyKey: string,
-  ) {
-    return this.recommendations.confirmationReceipt(context, caseId, kind, idempotencyKey)
-  }
-
   // ── Scenario Completion & Report Card Hooks ────────────────────────────────
 
   completeScenarioIfReady(context: ActorContext, now?: string) {
@@ -367,7 +510,7 @@ export class OutpatientService implements OutpatientPort {
   }
 
   appendReportCardTurn(
-    transaction: CommandTransaction,
+    transaction: InTransactionHookTransactionView | undefined,
     context: ActorContext,
     caseId: string,
     input: { reportName: string; reportReference: string },
@@ -395,5 +538,22 @@ export class OutpatientService implements OutpatientPort {
     encounterId: string,
   ): string | undefined {
     return this.context.cases.findEncounterDepartmentId(context, encounterId)
+  }
+
+  acceptConsultationReplyAttempt(input: Parameters<ConsultationReplyAttempts['accept']>[0]) {
+    return this.#replyAttempts.accept(input)
+  }
+
+  finishConsultationReplyAttempt(
+    context: ActorContext,
+    attemptId: string,
+    status: 'succeeded' | 'failed' | 'unknown' | 'blocked',
+    errorCode: z.infer<typeof consultationReplyErrorCodeSchema> | null,
+  ): void {
+    this.#replyAttempts.finish(context, attemptId, status, errorCode)
+  }
+
+  reconcileConsultationReplyAttempts(): void {
+    this.#replyAttempts.reconcileInterrupted()
   }
 }

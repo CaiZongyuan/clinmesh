@@ -23,9 +23,16 @@ export class ConsultationReplyAttempts {
   constructor(
     consultations: OutpatientConsultationRepository,
     externalContext: ConsultationReplyAttemptsContext,
+    options: { readonly reconcileOnConstruct?: boolean } = {},
   ) {
     this.#consultations = consultations
     this.#externalContext = externalContext
+    if (options.reconcileOnConstruct !== false) {
+      this.reconcileInterrupted()
+    }
+  }
+
+  reconcileInterrupted(): void {
     // Saving the answer and completing the attempt are separate short transactions.
     this.#consultations.markAnsweredExecutingReplyAttemptsSucceeded()
     // There is no provider result lookup: interrupted executions cannot be resumed implicitly.

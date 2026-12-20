@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
@@ -15,6 +15,7 @@ import {
   createClinMeshRuntime,
   type CreateClinMeshRuntimeOptions,
 } from '../../src/runtime.ts'
+import { withTestPractitionerRoleClient } from './request-role.ts'
 
 const FAST_HASH_PREFIX = 'fast-sha256:'
 const TEMPLATE_DEMO_PASSWORD = 'ClinMesh-Template-Synthetic-Password-Aa1!'
@@ -119,6 +120,12 @@ const ensureMigratedTemplatePath = createWorkerTemplateCache(
   },
 )
 
+/** 只复制已迁移的空库，保留真实运行时的账号初始化与权限校验。 */
+export async function createMigratedTestDatabase(databasePath: string): Promise<string> {
+  copyFileSync(await ensureMigratedTemplatePath(), databasePath, constants.COPYFILE_EXCL)
+  return databasePath
+}
+
 const ensureCatalogTemplatePath = createWorkerTemplateCache(
   'clinmesh-catalog-template-',
   async directory => {
@@ -129,6 +136,8 @@ const ensureCatalogTemplatePath = createWorkerTemplateCache(
     return targetPath
   },
 )
+
+const fixedBusinessTime = () => new Date('2026-08-24T01:00:00Z')
 
 const ensureSeededTemplatePath = createWorkerTemplateCache(
   'clinmesh-seeded-template-',
@@ -147,6 +156,7 @@ const ensureSeededTemplatePath = createWorkerTemplateCache(
       },
       databasePath: targetPath,
       databaseSynchronous: 'OFF',
+      businessNow: fixedBusinessTime,
       demoPassword: TEMPLATE_DEMO_PASSWORD,
       imagingAssetDirectory: join(seededDir, 'imaging-assets'),
       imagingCatalogDirectory: join(seededDir, 'imaging-catalog'),
@@ -174,6 +184,7 @@ function canUseSeededTemplate(options: CreateClinMeshRuntimeOptions): boolean {
   return canUseMigratedTemplate(options)
     && options.passwordHasher === undefined
     && options.now === undefined
+    && options.businessNow === undefined
     && options.referenceDatabasePath === undefined
     && options.activeReferenceReleaseId === undefined
     && options.guidelineDatabasePath === undefined
@@ -219,37 +230,43 @@ async function rekeySeededTemplatePasswords(
 
 /**
  * Test-only `createClinMeshRuntime` wrapper that copies a worker-local SQLite template
- * snapshot into each test's own isolated temporary file and injects fast test-only
- * password hashing + relaxed temp-DB durability.
+ * snapshot and its immutable disease-pack assets into each test's own isolated directory, injects fast test-only
+ * password hashing + relaxed temp-DB durability, and wraps `app.request` (never `app.fetch`)
+ * with the browser-equivalent `X-ClinMesh-Practitioner-Role` test client helper.
  *
- * Production code and auth/CSRF/Origin/migration-lifecycle tests must call
+ * Production code and auth/CSRF/Origin/role-header/migration-lifecycle tests must call
  * `createClinMeshRuntime` directly without these test overrides.
  */
 export async function createTestClinMeshRuntime(
-  options: CreateClinMeshRuntimeOptions,
+  options: CreateClinMeshRuntimeOptions & {
+    readonly autoAttachPractitionerRoleHeader?: boolean | undefined
+  },
 ): Promise<Awaited<ReturnType<typeof createClinMeshRuntime>>> {
-  const passwordHasher = options.passwordHasher ?? FAST_TEST_PASSWORD_HASHER
-  const databaseSynchronous = options.databaseSynchronous ?? 'OFF'
+  const { autoAttachPractitionerRoleHeader = true, ...runtimeOptions } = options
+  const passwordHasher = runtimeOptions.passwordHasher ?? FAST_TEST_PASSWORD_HASHER
+  const databaseSynchronous = runtimeOptions.databaseSynchronous ?? 'OFF'
 
-  if (canUseSeededTemplate(options)) {
+  if (canUseSeededTemplate(runtimeOptions)) {
     const templatePath = await ensureSeededTemplatePath()
-    const resolvedPath = resolve(options.databasePath)
+    const resolvedPath = resolve(runtimeOptions.databasePath)
     mkdirSync(dirname(resolvedPath), { recursive: true })
     copyFileSync(templatePath, resolvedPath)
-    if (options.demoPassword !== TEMPLATE_DEMO_PASSWORD) {
-      await rekeySeededTemplatePasswords(resolvedPath, options.demoPassword, passwordHasher)
+    const runtimeDataDir = runtimeOptions.dataGovernance?.runtimeDataDir ?? dirname(resolvedPath)
+    cpSync(join(dirname(templatePath), 'disease-pack-artifacts'), join(runtimeDataDir, 'disease-pack-artifacts'), { recursive: true, force: false })
+    if (runtimeOptions.demoPassword !== undefined && runtimeOptions.demoPassword !== TEMPLATE_DEMO_PASSWORD) {
+      await rekeySeededTemplatePasswords(resolvedPath, runtimeOptions.demoPassword, passwordHasher)
     }
-  } else if (canUseMigratedTemplate(options)) {
+  } else if (canUseMigratedTemplate(runtimeOptions)) {
     const templatePath = await ensureMigratedTemplatePath()
-    const resolvedPath = resolve(options.databasePath)
+    const resolvedPath = resolve(runtimeOptions.databasePath)
     mkdirSync(dirname(resolvedPath), { recursive: true })
     copyFileSync(templatePath, resolvedPath)
   }
 
-  if (!isInMemorySqlitePath(options.databasePath)) {
-    const resolvedRuntimeDataDir = options.dataGovernance?.runtimeDataDir
-      ?? dirname(resolve(options.databasePath))
-    const targetCatalogPath = options.dataGovernance?.catalogDatabasePath
+  if (!isInMemorySqlitePath(runtimeOptions.databasePath)) {
+    const resolvedRuntimeDataDir = runtimeOptions.dataGovernance?.runtimeDataDir
+      ?? dirname(resolve(runtimeOptions.databasePath))
+    const targetCatalogPath = runtimeOptions.dataGovernance?.catalogDatabasePath
       ?? join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite')
     if (!isInMemorySqlitePath(targetCatalogPath) && !existsSync(targetCatalogPath)) {
       const catalogTemplatePath = await ensureCatalogTemplatePath()
@@ -258,10 +275,13 @@ export async function createTestClinMeshRuntime(
     }
   }
 
-  return createClinMeshRuntime({
-    ...options,
-    createBaselineRuntime: options.createBaselineRuntime ?? createTestClinMeshRuntime,
+  const runtime = await createClinMeshRuntime({
+    businessNow: fixedBusinessTime,
+    ...runtimeOptions,
+    demoProfile: runtimeOptions.demoProfile ?? 'full-hospital',
+    createBaselineRuntime: runtimeOptions.createBaselineRuntime ?? createTestClinMeshRuntime,
     databaseSynchronous,
     passwordHasher,
   })
+  return autoAttachPractitionerRoleHeader ? withTestPractitionerRoleClient(runtime) : runtime
 }

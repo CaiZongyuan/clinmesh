@@ -21,7 +21,7 @@ import {
   CANONICAL_MODULE_CATALOG,
   DEFAULT_ENABLED_MODULE_IDS,
 } from '../src/modules/data-governance/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 
 async function signIn(
   runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
@@ -551,6 +551,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
         },
         {
           authorization: `Bearer cma_${'a'.repeat(40)}`,
+          'x-clinmesh-practitioner-role': 'practitioner-role-outpatient-doctor',
         },
       )
       expect(caseReadWithSpoofedAuth.exitCode, caseReadWithSpoofedAuth.stderr).toBe(0)
@@ -769,7 +770,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage', 'remote-distribution'],
     })
 
     try {
@@ -1054,7 +1055,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage', 'remote-distribution'],
       mockTokensPerSecond: 10_000,
       mockResponder: (context) => {
         const lastToolResult = context.messages.findLast(m => m.role === 'toolResult')

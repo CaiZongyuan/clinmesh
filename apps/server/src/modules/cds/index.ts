@@ -1,11 +1,17 @@
 export {
+  CDS_DIAGNOSTICS_PEER_PORT,
   CDS_GUIDELINE_TOPIC_PORT,
+  CDS_INPATIENT_PEER_PORT,
+  CDS_OUTPATIENT_PEER_PORT,
+  CDS_PHARMACY_PEER_PORT,
   CDS_PORT,
   CdsDomainError,
+  ClinicalPromptCardError,
   ClinicalQualityError,
   ClinicalQualityReadError,
   type CdsActiveRuntimeSummary,
   type CdsClinicalDataPort,
+  type CdsDiagnosticsPeerPort,
   type CdsDiseasePackRegistryPort,
   type CdsDiseasePackRuntimePort,
   type CdsDomainErrorStatus,
@@ -15,6 +21,7 @@ export {
   type CdsInpatientAdmissionBinding,
   type CdsInpatientAngiographyReport,
   type CdsInpatientDataPort,
+  type CdsInpatientPeerPort,
   type CdsInpatientPciSelectionDraft,
   type CdsInpatientPciSelectionParameters,
   type CdsInpatientPciSelectionView,
@@ -27,10 +34,14 @@ export {
   type CdsOutpatientCaseBinding,
   type CdsOutpatientCaseSnapshotFacts,
   type CdsOutpatientDataPort,
+  type CdsOutpatientPeerPort,
   type CdsOutpatientTriageSnapshot,
+  type CdsPharmacyPeerPort,
   type CdsPort,
   type CdsReadInpatientQualityInput,
   type CdsReadOutpatientQualityInput,
+  type ClinicalPromptCardInpatientHost,
+  type ClinicalPromptCardReadPort,
   type GuidelineTopicSourceReadResult,
   type InpatientFullClinicalData,
   type OutpatientRiskAssessmentData,
@@ -107,9 +118,22 @@ export {
   readGuidelineTopicSource,
 } from './application/guideline-topic-service.ts'
 export {
+  ClinicalPromptCardRepository,
+  type PromptCardDismissalRow,
+  type PromptCardSnapshotRow,
+} from './infra/clinical-prompt-card-repository.ts'
+export {
+  ClinicalPromptCardService,
+  parsePromptReadQuery,
+  type ClinicalPromptCardServiceOptions,
+} from './application/clinical-prompt-card-service.ts'
+export {
   ClinicalScoreService,
   type ClinicalScoreServiceOptions,
 } from './application/clinical-score-service.ts'
+export {
+  createCdsExamScorerPort,
+} from './application/exam-scorer-factory.ts'
 export {
   ClinicalQualityService,
   type ClinicalQualityServiceOptions,

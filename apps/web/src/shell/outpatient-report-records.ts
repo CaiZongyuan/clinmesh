@@ -1,0 +1,31 @@
+import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
+
+export type ReportRecord = { kind: 'laboratory' | 'examination' | 'imaging' | 'pathology'; title: string; request: NonNullable<DoctorCaseDetail['laboratoryRequests']>['requests'][number]
+  | NonNullable<DoctorCaseDetail['examinationRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['imagingRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['pathologyRequests']>['requests'][number] }
+export function reportRecords(detail: DoctorCaseDetail, locale: string): ReportRecord[] {
+  return [
+    ...(detail.laboratoryRequests?.requests ?? []).map(request => ({ kind: 'laboratory' as const, request,
+      title: (locale === 'zh-CN' ? request.laboratoryService?.nameZh : request.laboratoryService?.nameEn ?? request.laboratoryService?.nameZh) ?? request.referenceConcept?.display ?? request.catalogItemId })),
+    ...(detail.examinationRequests?.requests ?? []).map(request => ({ kind: 'examination' as const, request, title: request.service.name })),
+    ...(detail.imagingRequests?.requests ?? []).map(request => ({ kind: 'imaging' as const, request, title: request.service.name })),
+    ...(detail.pathologyRequests?.requests ?? []).map(request => ({ kind: 'pathology' as const, request, title: request.service.name })),
+  ]
+}
+
+export function reportRecordId(record: ReportRecord): string {
+  return `${record.kind}:${record.request.id}`
+}
+
+export function reportStatus(record: ReportRecord, detail: DoctorCaseDetail) {
+  return record.request.report && outpatientReportStatus(record.request.report, detail.sameVisitReportViews)
+}
+
+export function reportStatusLabel(status: ReturnType<typeof outpatientReportStatus>, locale: string) {
+  if (locale === 'zh-CN') return status
+  return { 待查看: 'Unread', 已查看待复核: 'Viewed · pending review', 已复核: 'Reviewed' }[status]
+}
+
+export function investigationStage(detail: DoctorCaseDetail): 'review' | 'done' | 'order' {
+  const statuses = reportRecords(detail, 'zh-CN').map(record => reportStatus(record, detail))
+  return statuses.includes('待查看') ? 'review' : statuses.some(Boolean) ? 'done' : 'order'
+}

@@ -1,5 +1,14 @@
+import type { AmbientView } from '@clinmesh/contracts/voice'
+import type { ClinicalChangesetSubjectKind } from '@clinmesh/contracts/clinical-proposal'
+import type {
+  AmbientTriggerActionResponse,
+  AmbientTriggerKind,
+  AmbientTriggerRun,
+  EncounterReviewResponse,
+} from '@clinmesh/contracts/encounter-review'
 import type {
   AgentDevReflectionSettings,
+  AgentExecutionPolicy,
   ClinicalEntitiesResponse,
   ClinicalEntityMention,
   CompactAgentSessionRequest,
@@ -21,6 +30,7 @@ import type {
   SideChatResponse,
   SubmitAgentUiBridgeResultRequest,
   UpdateAgentDevReflectionSettingsRequest,
+  UpdateAgentExecutionPolicyRequest,
   UpdateClinicianMemoryRequest,
   AgentSessionDetail,
   AgentSessionSseEvent,
@@ -43,32 +53,48 @@ import type {
   ModelUsageAttempt,
   ModelUsageConfiguration,
   ModelUsageContext,
+  ModelUsageControlScope,
   ModelUsageControlUpdate,
+  ModelUsageFeature,
+  ModelUsageFeatureQuotaUpdateInput,
+  ModelUsageFeatureQuotaUpdateResponse,
+  ModelUsageFeatureQuotasResponse,
   ModelUsageFilter,
   ModelUsageOutcome,
+  ModelUsageRejectionDimension,
   ModelUsageReservationBoundary,
   ModelUsageRetentionUpdate,
+  ModelUsageUrgency,
   modelUsageControlCodeSchema,
   modelUsageReconcileSchema,
   modelUsageRepriceSchema,
 } from '@clinmesh/contracts/model-usage'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type {
+  OpenArtifactConfig,
   OpenArtifactListResponse,
   OpenArtifactOpenResponse,
   OpenArtifactSseEvent,
   OpenArtifactStatusResponse,
   OpenArtifactSummary,
+  OpenArtifactWakeAnswer,
+  OpenArtifactWakeDeliverParams,
   UpdateOpenArtifactConfigRequest,
   UpdateOpenArtifactMetadataRequest,
 } from '@clinmesh/contracts/open-artifact'
-import type { ToolCallResult } from '@open-artifact/protocol'
 import type {
+  ConversationId,
+  Extension,
+  ToolRegistration,
+} from '@earendil-works/pi-durable'
+import type {
+  RoleCode,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
 } from '@clinmesh/contracts/his'
+import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type { z } from 'zod'
-import { createPortToken, type ActorContext } from '../../kernel/index.ts'
+import { createPortToken, type ActorContext, type RecoveredCommandReceipt } from '../../kernel/index.ts'
 import type { ChatCompletionsErrorCode } from '../../infrastructure/ai/openai-chat-completions.ts'
 
 export type AgentSessionActor = ActorContext & {
@@ -77,12 +103,35 @@ export type AgentSessionActor = ActorContext & {
    * (e.g. a doctor holding both `outpatient-doctor` and `inpatient-doctor`).
    */
   readonly accessibleRoleCodes?: readonly string[] | undefined
+  /** 当前账号在工作区内全部处于 active 状态的执业岗位角色编码（跨页切岗后用于核验自有锁定会话访问权）。 */
+  readonly availableRoleCodes?: readonly string[] | undefined
 }
 
-export interface EphemeralHisAuthContext {
-  readonly cookie?: string
-  readonly authorization?: string
+/**
+ * 内置临床助手委托会话执行上下文（不含任何医生 Cookie 或口令凭据）。
+ * 持久化自对话创建时锁定的请求级执业岗位，用于进程内不可伪造的委托会话分发。
+ */
+export interface DelegatedHisSessionContext {
+  readonly actorId: string
+  readonly delegatingActorId: string
+  readonly delegatedSessionId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly practitionerRoleId: string
+  readonly practitionerId: string
+  readonly roleCode: RoleCode
+  readonly organizationId: string
+  readonly locationId: string
   readonly origin: string
+  readonly caseId: string | null
+  readonly encounterId: string | null
+  readonly patientId?: string | null
+}
+
+export interface AssistantSessionScope {
+  readonly origin: string
+  readonly practitionerRoleId?: string
   readonly roleCode: string
   readonly workspaceId: string
   readonly epoch: string
@@ -98,6 +147,12 @@ export interface ResolvedPatientScope {
   readonly caseId: string | null
 }
 
+export interface ResolvedClinicalSubject {
+  readonly subjectKind: 'outpatient' | 'inpatient' | 'patient'
+  readonly subjectId: string
+  readonly patientId: string
+}
+
 export interface AgentScopeResolverPort {
   resolveAuthoritativeSessionScope(input: {
     workspaceId: string
@@ -106,8 +161,15 @@ export interface AgentScopeResolverPort {
     encounterId: string | null
     caseId: string | null
   }): ResolvedPatientScope
+  resolveClinicalSubject?(input: {
+    workspaceId: string
+    epoch: string
+    patientId: string | null
+    encounterId: string | null
+    caseId: string | null
+  }): ResolvedClinicalSubject | null
   assertBoundPatientScopeForOperation(
-    auth: EphemeralHisAuthContext,
+    auth: AssistantSessionScope,
     operationId: string | undefined,
     rawArgs: unknown,
   ): void
@@ -117,6 +179,7 @@ export interface OpenArtifactOwnerScope {
   readonly actorId: string
   readonly sessionId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
 }
 
 export interface ArtifactSessionScope {
@@ -147,6 +210,15 @@ export interface VisibleClinicalScope {
   roleCode: string
   encounterId: string | null
   caseId: string | null
+  actorId?: string | null | undefined
+  actorKind?: 'human' | 'agent' | 'system' | undefined
+  delegatingActorId?: string | null | undefined
+  delegatedSessionId?: string | null | undefined
+  practitionerId?: string | null | undefined
+  practitionerRoleId?: string | null | undefined
+  organizationId?: string | null | undefined
+  locationId?: string | null | undefined
+  scenarioRunId?: string | null | undefined
 }
 
 /**
@@ -201,6 +273,7 @@ export interface ModelUsageRecorder {
     reasoningEffort?: string
     outputLimit: number | null
     kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    urgency?: ModelUsageUrgency
     /** Trusted task state, read inside admission and consumed by the task reservation. */
     hasManualRetryAuthorization?: () => boolean
     reservationBoundary?: ModelUsageReservationBoundary
@@ -208,6 +281,19 @@ export interface ModelUsageRecorder {
   /** Persist observed consumption without declaring the external request complete. */
   checkpoint(attemptId: string, usage: ModelTokenUsage, configuration?: ModelUsageConfiguration): void
   settle(attemptId: string, outcome: ModelUsageOutcome): void
+}
+
+export interface ModelUsageMeterPort extends ModelUsageRecorder {
+  assertAdmissible(input: {
+    workspaceId: string
+    kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    provider: string
+    model: string
+    feature?: ModelUsageFeature
+    urgency?: ModelUsageUrgency
+    reservationBoundary?: ModelUsageReservationBoundary
+  }): void
+  run<T>(workspaceId: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>): Promise<T>
 }
 
 export type AgentSessionErrorCode =
@@ -221,6 +307,8 @@ export type AgentSessionErrorCode =
   | 'AGENT_SESSION_NOT_FOUND'
   | 'AGENT_SESSION_FORBIDDEN'
   | 'AGENT_SESSION_BUSY'
+  | 'AGENT_SESSION_RECOVERY_PENDING'
+  | 'AGENT_SESSION_UNRECOVERABLE'
   | 'AGENT_SESSION_RETRY_UNAVAILABLE'
   | 'AGENT_SESSION_INVALID'
   | 'AGENT_APPROVAL_NOT_FOUND'
@@ -242,7 +330,7 @@ export class AgentSessionError extends Error {
             ? 404
             : code === 'AGENT_SESSION_FORBIDDEN'
               ? 403
-              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
+              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE' || code === 'AGENT_SESSION_RECOVERY_PENDING' || code === 'AGENT_SESSION_UNRECOVERABLE'
                 ? 409
                 : 400
     )
@@ -341,18 +429,44 @@ export class ConsultationDialogueError extends Error {
   }
 }
 
+export interface ModelUsageControlErrorDetails {
+  readonly dimension?: ModelUsageRejectionDimension | null | undefined
+  readonly remaining?: number | null | undefined
+  readonly required?: number | null | undefined
+  readonly recoveryState?: string | undefined
+  readonly feature?: ModelUsageFeature | null | undefined
+}
+
 export class ModelUsageControlError extends Error {
   readonly status = 409
+  readonly dimension: ModelUsageRejectionDimension | null
+  readonly remaining: number | null
+  readonly required: number | null
+  readonly recoveryState: string | undefined
+  readonly feature: ModelUsageFeature | null
+
   constructor(
     readonly code: z.infer<typeof modelUsageControlCodeSchema>,
-    readonly scope: 'workspace' | 'deployment',
-    readonly dimension: 'requests' | 'tokens' | 'cny' | null = null,
-    readonly remaining: number | null = null,
-    readonly required: number | null = null,
-    readonly recoveryState?: string,
+    readonly scope: ModelUsageControlScope,
+    details: ModelUsageControlErrorDetails = {},
   ) {
     super('The model request is waiting for its execution policy')
     this.name = 'ModelUsageControlError'
+    this.dimension = details.dimension ?? null
+    this.remaining = details.remaining ?? null
+    this.required = details.required ?? null
+    this.recoveryState = details.recoveryState
+    this.feature = details.feature ?? null
+  }
+
+  withFeature(feature: ModelUsageFeature): ModelUsageControlError {
+    return new ModelUsageControlError(this.code, this.scope, {
+      dimension: this.dimension,
+      remaining: this.remaining,
+      required: this.required,
+      recoveryState: this.recoveryState,
+      feature,
+    })
   }
 }
 
@@ -368,10 +482,16 @@ export function modelUsageControlFailure(error: unknown): ModelUsageControlError
 
 export class ModelUsagePolicyError extends Error {
   constructor(
-    readonly code: 'ROLE_NOT_ALLOWED' | 'EXPECTED_VERSION_CONFLICT' | 'NOT_FOUND' | 'MODEL_USAGE_CORRECTION_INVALID',
+    readonly code: 'ROLE_NOT_ALLOWED' | 'OPERATION_IDENTITY_NOT_ALLOWED' | 'EXPECTED_VERSION_CONFLICT' | 'NOT_FOUND' | 'MODEL_USAGE_CORRECTION_INVALID',
     readonly status: 403 | 404 | 409,
   ) {
-    super(code === 'ROLE_NOT_ALLOWED' ? 'An administrator role is required' : 'The model policy changed; reload before saving')
+    super(
+      code === 'ROLE_NOT_ALLOWED'
+        ? 'An administrator role is required'
+        : code === 'OPERATION_IDENTITY_NOT_ALLOWED'
+          ? 'Only a human administrator is allowed to perform this operation'
+          : 'The model policy changed; reload before saving',
+    )
     this.name = 'ModelUsagePolicyError'
   }
 }
@@ -394,6 +514,18 @@ export function modelTaskOutcomeUnknown(error: unknown): boolean {
 }
 
 export type ArtifactActorContext = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
+  readonly actorKind?: ActorContext['actorKind'] | undefined
+  readonly agentGrantId?: string | undefined
+  readonly agentGrantPurpose?: ActorContext['agentGrantPurpose'] | undefined
+  readonly autoProposalId?: string | undefined
+  readonly delegatedSessionId?: string | null | undefined
+  readonly delegatingActorId?: string | null | undefined
+  readonly locationId?: string | undefined
+  readonly organizationId?: string | undefined
+  readonly practitionerId?: string | undefined
+  readonly practitionerRoleId?: string | undefined
+  readonly scenarioRunId?: string | undefined
+  readonly systemScope?: ActorContext['systemScope'] | undefined
   readonly accessibleRoleCodes?: readonly string[] | undefined
 }
 
@@ -450,7 +582,7 @@ export interface OpenArtifactToolPort {
     toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
     args: Record<string, unknown>,
     owner: OpenArtifactOwnerScope,
-  ): Promise<ToolCallResult>
+  ): Promise<unknown>
   listArtifactFiles(
     dirPath: string,
     owner?: OpenArtifactOwnerScope,
@@ -464,6 +596,45 @@ export interface OpenArtifactToolPort {
     content: string,
     owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }>
+}
+
+export interface AgentCollaborationCanvasSessionContext {
+  readonly sessionId: string
+  readonly actorId: string
+  readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
+  readonly kind: 'clinician-assistant' | 'patient-agent'
+  readonly presentationEnabled: boolean
+  readonly isClinicalDrawer: boolean
+}
+
+export interface AgentCollaborationCanvasToolsBundle {
+  readonly extension: Extension
+  readonly tools: readonly ToolRegistration[]
+  readonly systemPromptGuidance: string
+}
+
+export interface AgentCollaborationCanvasServicePort extends OpenArtifactRouterPort {
+  isEnabled(): boolean
+  applyConfig(patch: UpdateOpenArtifactConfigRequest): OpenArtifactConfig
+  resetConfig(): OpenArtifactConfig
+  startDaemon(): Promise<OpenArtifactStatusResponse>
+  stopDaemon(): Promise<OpenArtifactStatusResponse>
+  restartDaemon(): Promise<OpenArtifactStatusResponse>
+  setWakeHandler(
+    handler: (params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>,
+  ): void
+  attachSession(sessionId: string, title?: string, status?: 'idle' | 'running' | 'waiting' | 'error'): Promise<void>
+  setSessionStatus(sessionId: string, status: 'idle' | 'running' | 'waiting' | 'error'): Promise<void>
+  detachSession(sessionId: string): Promise<void>
+  close(): void
+}
+
+export interface AgentCollaborationCanvasBridgePort {
+  readonly service: AgentCollaborationCanvasServicePort
+  createToolsBundle(
+    resolveSessionContext: (conversationId: ConversationId) => Promise<AgentCollaborationCanvasSessionContext | undefined>,
+  ): AgentCollaborationCanvasToolsBundle
 }
 
 export interface AgentMirageToolBridgePort {
@@ -547,6 +718,46 @@ export interface AgentLakehouseToolBridgePort {
   }>
 }
 
+export interface AgentActiveAssemblyFilter {
+  readonly enabledModules?: readonly ContractModuleId[] | undefined
+  readonly worldMode?: WorldMode | undefined
+}
+
+export interface AgentOutputTelemetryEvent {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly actorId: string
+  readonly operation: string
+  readonly outcome: 'success' | 'failed'
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined
+}
+
+export interface AgentOutputTelemetryPort {
+  record(event: AgentOutputTelemetryEvent): void
+}
+
+export const AGENT_OUTPUT_TELEMETRY_PORT = createPortToken<AgentOutputTelemetryPort>(
+  'agent-runtime.output-telemetry',
+  {
+    owner: 'agent-runtime',
+    description: 'Optional telemetry hook port for recording clinician assistant output evaluation and turn outcomes',
+  },
+)
+
+export interface AgentSessionRecoveryReader {
+  readChangeset(scope: { workspaceId: string; epoch: string }, query:
+    { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
+  ): { readonly changesetId: string; readonly patientId: string; readonly subjectKind: ClinicalChangesetSubjectKind;
+    readonly subjectId: string; readonly groupIds: readonly string[] } | undefined
+  lookupReceipt(identity: {
+    workspaceId: string; epoch: string; actorId: string; practitionerRoleId: string | null;
+    delegatingActorId: string | null; delegatedSessionId: string | null; operation: string; idempotencyKey: string
+  }): RecoveredCommandReceipt | undefined
+  readProposal(scope: { workspaceId: string; epoch: string }, proposalId: string): {
+    readonly patientId: string | null; readonly subjectKind: string | null; readonly subjectId: string | null
+  } | undefined
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -556,9 +767,13 @@ export interface AgentSessionsRouterPort {
       body: unknown,
       headers: Headers,
       signal: AbortSignal,
-      options?: { allowLocalProviders?: boolean },
+      options?: {
+        allowLocalProviders?: boolean
+        usageActor?: Pick<ActorContext, 'workspaceId' | 'epoch' | 'actorId' | 'practitionerRoleId'>
+      },
     ): Promise<unknown>
   }
+  isDevReflectionMounted?(): boolean
   listClinicianSessions(actor: AgentSessionActor, filter: { encounterId?: string | null }): Promise<AgentSessionSummary[]>
   searchClinicianSessions(actor: AgentSessionActor, query: string, filter: { encounterId?: string | null }): Promise<SearchAgentSessionsResponse>
   listClinicalEntitiesForScope(actor: AgentSessionActor, scope: { encounterId: string | null; caseId: string | null }): ClinicalEntitiesResponse
@@ -599,6 +814,9 @@ export interface AgentSessionsRouterPort {
   listDevReflections(actor: AgentSessionActor, query: { status: 'all' | 'pending' | 'saved' | 'dismissed' }): Promise<ListAgentDevReflectionsResponse>
   updateDevReflectionSettings(actor: AgentSessionActor, body: UpdateAgentDevReflectionSettingsRequest): Promise<AgentDevReflectionSettings>
   resetDevReflectionSettings(actor: AgentSessionActor): Promise<AgentDevReflectionSettings>
+  isCodeExecutionEnabled(workspaceId: string): boolean
+  getExecutionPolicy(actor: AgentSessionActor): AgentExecutionPolicy
+  updateExecutionPolicy(actor: AgentSessionActor, body: UpdateAgentExecutionPolicyRequest): Promise<AgentExecutionPolicy>
   resolveDevReflection(actor: AgentSessionActor, sessionId: string, reflectionId: string, body: ResolveAgentDevReflectionRequest): Promise<ResolveAgentDevReflectionResponse>
   forkClinicianSession(actor: AgentSessionActor, sessionId: string, body: ForkAgentSessionRequest): Promise<AgentSessionDetail>
   watchClinicianSession(actor: AgentSessionActor, sessionId: string, signal: AbortSignal, onEvent: (event: AgentSessionSseEvent) => void): Promise<void>
@@ -612,6 +830,12 @@ export interface AgentSessionsRouterPort {
   attachHttpDispatcher(dispatcher: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachCollaborationCanvasBridge?(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> | void
+  setActiveAssemblyFilter?(filter: AgentActiveAssemblyFilter | undefined): void
+  getActiveAssemblyFilter?(): AgentActiveAssemblyFilter | undefined
+  getRoleAllowedHisToolNames?(roleCode: string): readonly string[]
+  getRoleDelegatedHisToolNames?(roleCode: string): readonly string[]
+  completeStartupRecovery?(reader: AgentSessionRecoveryReader): Promise<void>
   close(): Promise<void>
 }
 
@@ -658,10 +882,17 @@ export interface OpenArtifactRouterPort extends OpenArtifactToolPort {
   getStatus(): Promise<OpenArtifactStatusResponse>
   getArtifactSummary(artifactId: string, options?: { startIfStopped?: boolean }): Promise<OpenArtifactSummary | null>
   listArtifactsAndTypes(): Promise<OpenArtifactListResponse>
-  openArtifact(artifactId: string): Promise<OpenArtifactOpenResponse>
+  openArtifact(
+    artifactId: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse>
   updateArtifactMetadata(artifactId: string, patch: UpdateOpenArtifactMetadataRequest): Promise<OpenArtifactSummary>
   deleteArtifact(artifactId: string): Promise<{ deleted: true; id: string }>
-  fetchArtifactThumbnail(artifactId: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null>
+  fetchArtifactThumbnail(
+    artifactId: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null>
   subscribe(listener: (event: OpenArtifactSseEvent) => void): () => void
 }
 
@@ -685,12 +916,21 @@ export interface ModelUsageRouterPort {
   ): ModelUsageAttempt
   controlFor(context: ActorContext): unknown
   updateControl(context: ActorContext, input: ModelUsageControlUpdate, key: string): unknown
+  featureQuotas(context: ActorContext): ModelUsageFeatureQuotasResponse
+  updateFeatureQuota(
+    context: ActorContext,
+    input: ModelUsageFeatureQuotaUpdateInput,
+    key: string,
+  ): ModelUsageFeatureQuotaUpdateResponse
   overview(context: ActorContext, filter: ModelUsageFilter): unknown
   list(context: ActorContext, filter: ModelUsageFilter): unknown
   detail(context: ActorContext, attemptId: string): ModelUsageAttempt | undefined
 }
 
 export interface ConsultationDialoguePort {
+  readonly askPatient?: {
+    state(context: ActorContext, encounterId: string, change?: { enabled: boolean; key: string }): { available: boolean; enabled: boolean }
+  } | undefined
   readonly configured: boolean
   ask(input: {
     context: ActorContext
@@ -700,7 +940,7 @@ export interface ConsultationDialoguePort {
     idempotencyKey: string
     message: string
     llmHeaders?: Headers
-  }): Promise<z.infer<typeof sendConsultationMessageResponseSchema>>
+  }): Promise<z.infer<typeof consultationQuestionResponseSchema>>
   retryReply(input: {
     context: ActorContext
     encounterId: string
@@ -719,6 +959,21 @@ export interface AgentOutputScorerRouterPort {
   }): unknown
 }
 
+export interface AmbientVoiceReaderPort {
+  readAmbientScribe(actor: ActorContext, caseId: string): AmbientView | undefined
+  onAmbientSegmentSaved?(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void
+}
+
+export interface AmbientTriggerPort {
+  readEncounterReview(actor: ActorContext, caseId: string): Promise<EncounterReviewResponse>
+  retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse
+  setPaused(actor: ActorContext, caseId: string, paused: boolean): AmbientTriggerActionResponse
+  schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean }): AmbientTriggerRun | undefined
+  attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
+  waitForIdle(scope: { workspaceId: string; epoch: string }, caseId: string): Promise<void>
+  stopAll(): void
+}
+
 export interface AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
@@ -726,9 +981,13 @@ export interface AgentRuntimePort {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachCollaborationCanvasBridge?(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> | void
+  attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
   close(): Promise<void>
 }
 

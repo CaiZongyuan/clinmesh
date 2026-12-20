@@ -69,6 +69,9 @@ mappings:
           - attributeRef: visitDate
             column: visit_date
             columnType: ISO_DATE
+          - attributeRef: intakeSource
+            column: intake_source
+            columnType: TEXT
           - attributeRef: status
             column: status
             columnType: TEXT
@@ -110,7 +113,7 @@ mappings:
       - tableName: outpatient_case_responsibility
         tableRole: EXT
         primaryKey: workspace_id,epoch,case_id
-        tableNote: 持久化单一主接诊责任医生分配表（首次接诊后防抢占接管）。
+        tableNote: 持久化单一主接诊责任医生分配表（首次接诊绑定，仅经 care-team.transfer 逆向端口同步更新）。
         foreignKeys:
           - fkName: fk_resp_case
             localColumn: case_id
@@ -120,6 +123,20 @@ mappings:
           - attributeRef: responsiblePractitionerRoleId
             column: practitioner_role_id
             columnType: TEXT
+      - tableName: care_team_assignment
+        tableRole: EXT
+        primaryKey: workspace_id,epoch,assignment_id
+        tableNote: 归属 identity 模块的照护团队授权投影表（记录科室 unit-pool、active outpatient-attending、72h handed-off-readonly 与 completed 状态；由 outpatient 通过 CARE_TEAM_WRITE_PORT 事务内同步维护并参与 canonicalStateHash；下述关联仅表达逻辑主体引用，数据库不建跨模块外键）。
+        foreignKeys:
+          - fkName: fk_care_team_subject_case
+            localColumn: subject_id
+            targetTable: outpatient_case
+            targetColumn: id
+        columnMappings:
+          - attributeRef: responsiblePractitionerRoleId
+            column: practitioner_role_id
+            columnType: TEXT
+            mappingNote: 仅在 team_role != 'unit-pool' 时非空，挂号/直入单元池记录该列为 NULL。
 
   - id: MAP-QUEUE-TASK
     objectRef: AGG-QUEUE-TASK
@@ -174,6 +191,33 @@ mappings:
           - attributeRef: recordedAt
             column: recorded_at
             columnType: ISO_DATETIME
+
+  - id: MAP-AMBIENT-SCRIBE
+    objectRef: AGG-AMBIENT-SCRIBE
+    objectRole: AGGREGATE_ROOT
+    objectName: AmbientScribeSession
+    mappingNote: 听写会话与转写句段由语音模块保存，病例及岗位由门诊端口核验，不持久化音频。
+    tableMappings:
+      - tableName: ambient_scribe_session
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,session_id
+        tableNote: 按诊次核验拒绝锁。
+        columnMappings:
+          - { attributeRef: id, column: session_id, columnType: UUID_TEXT, isPrimaryKey: true }
+          - { attributeRef: status, column: status, columnType: TEXT }
+          - { attributeRef: pauseCount, column: pause_count, columnType: INTEGER }
+      - tableName: ambient_scribe_segment
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,session_id,seq
+        tableNote: 流内标识去重，按会话句序展示。
+        foreignKeys:
+          - fkName: fk_ambient_segment_session
+            localColumn: session_id
+            targetTable: ambient_scribe_session
+            targetColumn: session_id
+        columnMappings:
+          - { attributeRef: AmbientScribeSegment.seq, column: seq, columnType: INTEGER, isPrimaryKey: true }
+          - { attributeRef: AmbientScribeSegment.transcript, column: transcript, columnType: TEXT }
 
   - id: MAP-CONSULTATION
     objectRef: AGG-CONSULTATION
@@ -308,7 +352,7 @@ mappings:
     objectRef: AGG-INVESTIGATION-REQUEST
     objectRole: AGGREGATE_ROOT
     objectName: InvestigationRequest
-    mappingNote: 共享四类医技生命周期主表 laboratory_request 配合 prepaid-v1 计费放行快照表 outpatient_investigation_billing 及 FHIR ServiceRequest。
+    mappingNote: 共享四类医技生命周期主表 laboratory_request（经内核 clinical_request_context 关联病例上下文）配合计费放行表 outpatient_investigation_billing（支持 prepaid-v1 / external-v1 / waived-v1 / legacy-unbilled；关闭收费模块时不写该表）及 FHIR ServiceRequest。
     tableMappings:
       - tableName: laboratory_request
         tableRole: MASTER
@@ -340,7 +384,7 @@ mappings:
       - tableName: outpatient_investigation_billing
         tableRole: EXT
         primaryKey: workspace_id,epoch,request_id
-        tableNote: 门诊独立检查 prepaid-v1 预付费策略、冻结价目快照与首次放行快照表。
+        tableNote: 门诊独立检查计费策略与放行快照表（prepaid-v1 绑定收费项与冻结价目；external-v1 / waived-v1 写无收费项放行记录；收费模块关闭时绝不写入）。
         foreignKeys:
           - fkName: fk_inv_billing_request
             localColumn: request_id

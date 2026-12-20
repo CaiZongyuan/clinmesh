@@ -72,7 +72,9 @@ it('只选择本次住院未完成未取消的 PCI 计划，并把requestId随�
   await user.click(screen.getByRole('option', { name: /合成PCI计划/ }))
   await user.type(screen.getByRole('textbox', { name: '治疗方向与术式' }), '合成PCI')
   await user.type(screen.getByRole('textbox', { name: '靶病变部位' }), 'LAD')
-  await user.click(screen.getByRole('button', { name: '确认 PCI 参数' }))
+  const confirmButton = screen.getByRole('button', { name: '确认 PCI 参数' })
+  expect(confirmButton.getAttribute('data-agent-confirm')).toBe('确认 PCI 参数')
+  await user.click(confirmButton)
   await vi.waitFor(() => expect(submitted).toEqual([expect.objectContaining({ parameters: expect.objectContaining({ requestId: 'pci-request-0' }) })]))
 })
 

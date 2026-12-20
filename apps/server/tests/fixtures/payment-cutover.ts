@@ -1,13 +1,25 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../../src/kernel/index.ts'
+import { ClinicalRequestContextRepository, CommandExecutor, createBusinessClock, SqliteEpochClockStateStore, type ActorContext, type ClinMeshDatabase, type SeedEpochClockStateInput } from '../../src/kernel/index.ts'
+import { BillingRepository } from '../../src/modules/billing/index.ts'
 import { IdentityService, syntheticAccounts } from '../../src/modules/identity/index.ts'
 import { ScenarioService } from '../../src/modules/case-simulation/index.ts'
-import { WorkflowService } from '../../src/composition/workflow-service.ts'
+import { materializeSyntheticPatient } from '../../src/modules/case-simulation/application/synthetic-patient-materializer.ts'
 import { PciCaseSource } from '../../src/modules/case-simulation/index.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import { HospitalCatalogRepository, syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import {
+  OutpatientCaseRepository,
+  OutpatientCaseSourceService,
+  OutpatientConsultationRepository,
+  OutpatientDiagnosisRepository,
+  OutpatientDocumentRepository,
+  OutpatientRegistrationService,
+  OutpatientWorkflowContext,
+} from '../../src/modules/outpatient/index.ts'
+import { PharmacyRepository } from '../../src/modules/pharmacy/index.ts'
+import { allocateRegistrationNumber } from '../../src/infrastructure/sqlite/registration-numbering.ts'
 import { applyMigrations, openClinMeshDatabase } from '../../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../../src/infrastructure/sqlite/fhir-repository.ts'
 import { PatientPersonaRepository } from '../../src/infrastructure/sqlite/patient-persona-repository.ts'
@@ -15,6 +27,20 @@ import { SyntheticCaseRepository } from '../../src/infrastructure/sqlite/synthet
 import { SyntheticPatientProfileRepository } from '../../src/infrastructure/sqlite/synthetic-patient-profile-repository.ts'
 import { WorkspaceRepository } from '../../src/infrastructure/sqlite/workspace-repository.ts'
 import type { preparePciPaymentDrgFixture } from './pci-payment-drg.ts'
+
+// 0102 夹具没有墙钟锚点列。以当时的表结构写入初始状态，命令使用同一固定时刻。
+export function legacyPaymentClock(database: ClinMeshDatabase) {
+  const now = '2026-08-24T09:00:00+08:00'
+  class LegacyState extends SqliteEpochClockStateStore {
+    override seedEpochState(input: SeedEpochClockStateInput) {
+      database.driver.prepare(`INSERT INTO scenario_epoch_state (
+        workspace_id,epoch,scenario_run_id,scenario_id,deterministic_seed,virtual_time,initial_state_hash
+      ) VALUES (?,?,?,?,?,?,?)`).run(input.workspaceId, input.epoch, input.scenarioRunId, input.scenarioId,
+        input.deterministicSeed, now, input.initialStateHash)
+    }
+  }
+  return { businessClock: createBusinessClock({ mode: 'wall', now: () => new Date(now) }), clockState: new LegacyState(database) }
+}
 
 /** A real pre-cutover schema with synthetic legacy money and the progress it funded. */
 export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<typeof preparePciPaymentDrgFixture>>) {
@@ -30,9 +56,15 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
     applyMigrations(database, migrations)
     new WorkspaceRepository(database).install({ ...scope, scenarioId: 'candidate-fever-outpatient-v3', workspaceName: '合成支付切换验收医院' })
     const fhir = new FhirRepository(database)
-    const commands = new CommandExecutor(database, fhir)
+    const { businessClock, clockState } = legacyPaymentClock(database)
+    const commands = new CommandExecutor(database, fhir, { businessClock })
+    const pharmacyRepoForScenario = new PharmacyRepository(database)
     new ScenarioService(database, fhir, commands, syntheticNhsaMedicationProductSnapshot,
-      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot).ensureInitialEpoch(scope)
+      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        clockState,
+        seedEpochInventoryLots: (workspaceId, epoch, lots) =>
+          pharmacyRepoForScenario.seedEpochInventoryLots(workspaceId, epoch, lots),
+      }).ensureInitialEpoch(scope)
     await new IdentityService(database, { authBaseUrl: prepared.options.authBaseUrl, authSecret: prepared.options.authSecret,
       commands, trustedOrigins: prepared.options.trustedOrigins }).seedSyntheticAccounts({ password: prepared.password, workspaceId: scope.workspaceId })
     const profiles = new SyntheticPatientProfileRepository(database), cases = new SyntheticCaseRepository(database)
@@ -48,7 +80,94 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
       activeBriefRevision: brief.revision, departmentId: 'department-general-medicine', expectedCaseRevision: source.case.revision,
       locationId: 'location-outpatient', visitDate: '2026-08-24', visitTypeId: 'visit-general',
     } }
-    const started = new WorkflowService(database, fhir, commands, { tokenSecret: prepared.options.cursorSecret }).startSyntheticCase({
+    const hospitalCatalog = new HospitalCatalogRepository(database)
+    const workspaceRepo = new WorkspaceRepository(database)
+    const billingRepo = new BillingRepository(database)
+    const outpatientCtx = new OutpatientWorkflowContext({
+      billing: {
+        recordOutpatientRegistrationCharge: (
+          ctx: ActorContext,
+          input: Parameters<BillingRepository['insertChargeRecord']>[1],
+        ) => billingRepo.insertChargeRecord(ctx, {
+          ...input,
+          category: 'registration',
+          coverageJson: input.coverageJson ?? null,
+        }),
+      } as never,
+      cases: new OutpatientCaseRepository(database),
+      catalog: {
+        findActiveOutpatientItem: (s, itemId, kind) => hospitalCatalog.findActiveOutpatientCatalogItem(s.workspaceId, s.epoch, itemId, kind),
+        findOutpatientDepartmentCode: (s, deptId) => hospitalCatalog.findOutpatientDepartmentCode(s.workspaceId, s.epoch, deptId),
+        listActiveRegistrationItems: s => hospitalCatalog.listActiveRegistrationCatalogItems(s.workspaceId, s.epoch),
+        listOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
+        listActiveOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listActiveOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
+        listActiveClinicalItems: s => hospitalCatalog.listActiveClinicalCatalogItems(s.workspaceId, s.epoch),
+        listActiveDiagnoses: s => hospitalCatalog.listActiveDiagnosesFull(s.workspaceId, s.epoch),
+        findActiveDiagnosisById: (s, itemId) => hospitalCatalog.findActiveDiagnosisById(s.workspaceId, s.epoch, itemId),
+        findDiagnosisByIdAnyStatus: (s, itemId) => hospitalCatalog.findDiagnosisByIdAnyStatus(s.workspaceId, s.epoch, itemId),
+        findDiagnosisItemIdByCode: (s, codeSystem, code) => hospitalCatalog.findDiagnosisItemIdByCode(s.workspaceId, s.epoch, codeSystem, code),
+        searchGeneralHospitalServices: (s, input) => hospitalCatalog.searchGeneralHospitalServices(s.workspaceId, s.epoch, input),
+        findActiveGeneralHospitalService: (s, serviceId) => hospitalCatalog.findActiveGeneralHospitalService(s.workspaceId, s.epoch, serviceId),
+        diagnosisReferenceById: () => undefined,
+        diagnosisReferenceByCode: () => undefined,
+        medicationReferenceById: () => undefined,
+      },
+      cds: {} as never,
+      commands,
+      consultations: new OutpatientConsultationRepository(database),
+      diagnoses: new OutpatientDiagnosisRepository(database),
+      diagnostics: {
+        registerOutpatientRequestContext: (
+          ctx: { readonly workspaceId: string; readonly epoch: string },
+          input: { readonly caseId: string; readonly patientId: string; readonly encounterId: string },
+        ) => new ClinicalRequestContextRepository(database).insertOutpatientRequestContext(ctx, input),
+      } as never,
+      documents: new OutpatientDocumentRepository(database),
+      externalContext: {
+        virtualTime: actor => businessClock.now({ workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }),
+        assertCurrentWorkspaceContext: actor => workspaceRepo.assertCurrent(actor, actor.scenarioRunId),
+        assertActiveWorkspaceContext: actor => workspaceRepo.assertActive(actor, actor.scenarioRunId),
+        readWorkspaceContextStatus: actor => workspaceRepo.readWorkspaceContextStatus(actor),
+        allocateRegistrationNumber: visitDate => allocateRegistrationNumber(database, visitDate),
+        registerOutpatientRequestContext: (ctx, input) => (
+          new ClinicalRequestContextRepository(database).insertOutpatientRequestContext(ctx, input)
+        ),
+        runImmediateTransaction: work => database.driver.transaction(work).immediate(),
+        runWithSavepoint: (_name, work) => work(),
+        isInpatientCase: () => false,
+        hasPendingModelReplyWait: () => false,
+        hasActiveInpatientWork: () => false,
+        markScenarioRunCompleted: () => false,
+        hasActiveInpatientAdmission: () => false,
+        readCasePersonaBinding: () => undefined,
+        listDraftDeletionTraceRows: () => [],
+        readOutpatientCaseSource: () => undefined,
+        readUniquePatientCaseSource: () => undefined,
+        hasVisibleHistoryEntry: () => false,
+        listVisibleHistory: ({ page, pageSize }) => ({ items: [], page, pageSize, total: 0 }),
+        readVisibleHistoryDetail: () => undefined,
+        listVisibleHistoryDetails: () => [],
+        listInpatientHistoryItems: () => [],
+        readInpatientHistoryDetail: () => {
+          throw new Error('Unused in payment-cutover fixture')
+        },
+        listSyntheticCaseReplays: () => [],
+        findSyntheticCaseInstance: (workspaceId, caseId) => cases.findSyntheticCaseInstanceSummary(workspaceId, caseId),
+        hasSyntheticCaseMaterialization: (workspaceId, caseId) => cases.hasSyntheticCaseMaterialization(workspaceId, caseId),
+        markSyntheticCaseStarted: input => cases.markStarted(input),
+        materializeSyntheticPatient: input => materializeSyntheticPatient(input, cases, businessClock.now(input.context)),
+        insertSyntheticCaseMaterialization: (actor, input) => cases.insertOutpatientCaseMaterialization(actor, input),
+      },
+      fhir,
+      now: () => new Date(),
+      pharmacy: {} as never,
+      tokenSecret: prepared.options.cursorSecret,
+    })
+    outpatientCtx.attachPorts({ hasBilling: false, hasDiagnostics: false })
+    const started = new OutpatientRegistrationService({
+      context: outpatientCtx,
+      caseSources: new OutpatientCaseSourceService(outpatientCtx),
+    }).startSyntheticCase({
       ...start.request, brief, context: registrarContext, idempotencyKey: start.key, profile, syntheticCase: source.case,
     }).data
     const legacy = { patientId: started.patientId, admissionId: 'synthetic-legacy-admission',

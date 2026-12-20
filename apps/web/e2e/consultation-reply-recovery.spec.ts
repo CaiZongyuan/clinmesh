@@ -1,3 +1,7 @@
+import { askPatientResponder } from '../../server/tests/fixtures/ask-patient-responder.ts'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { openFloatingConsultation } from './workspace-tabs.fixture.ts'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
@@ -24,6 +28,7 @@ async function openConsultation(page: Page, server: Awaited<ReturnType<typeof st
 test('preserves a control-blocked question across reload and resumes the original reply when enabled', async ({ page, webRoot }) => {
   let replyRequests = 0
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal'],
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: new OpenAIChatCompletionsClient({ apiKey: 'synthetic-only', baseUrl: 'https://synthetic.invalid',
       fetch: async (_url, init) => {
@@ -47,7 +52,7 @@ test('preserves a control-blocked question across reload and resumes the origina
     const panel = await openConsultation(page, server)
     await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('什么时候会晕？')
     await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
-    const waiting = panel.getByRole('button', { name: '等待模型控制恢复', exact: true })
+    const waiting = panel.getByRole('button', { name: '等待恢复', exact: true })
     await expect(waiting).toBeDisabled()
     const read = async () => doctorCaseDetailSchema.parse(await (await page.request.get(
       `${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)).json())
@@ -57,7 +62,7 @@ test('preserves a control-blocked question across reload and resumes the origina
     await page.reload()
     await openFloatingConsultation(page)
     await expect(waiting).toBeDisabled()
-    await expect(panel.getByText('医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。', { exact: true })).toBeVisible()
+    await expect(panel.getByText('问题已保存，等待恢复回答。', { exact: true })).toBeVisible()
     expect((await read()).consultation?.replyAttempt).toEqual(original)
     await setEnabled(true)
     await expect(panel.getByText('起身时会晕。', { exact: true })).toBeVisible()
@@ -72,6 +77,7 @@ test('keeps an accepted patient answer running after reload and joins it from th
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal'],
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: { async completeJson(input) {
       if (input.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: input.model }
@@ -118,7 +124,11 @@ test('keeps an accepted patient answer running after reload and joins it from th
     await expect(panel.getByText('什么时候晕？', { exact: true })).toHaveCount(1)
     await expect(panel.getByRole('button', { name: '重试患者回答', exact: true })).toHaveCount(0)
     const replay = await page.request.post(ask.url(), {
-      headers: { origin: server.origin, 'idempotency-key': ask.headers()['idempotency-key']! },
+      headers: {
+        origin: server.origin,
+        'idempotency-key': ask.headers()['idempotency-key']!,
+        'x-clinmesh-practitioner-role': ask.headers()['x-clinmesh-practitioner-role']!,
+      },
       data: ask.postDataJSON(),
     })
     expect(replay.status()).toBe(200)
@@ -139,6 +149,7 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     }
   })
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal'],
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: { async completeJson(input) {
       if (input.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: input.model }
@@ -156,7 +167,7 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     const panel = await openConsultation(page, server)
     await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('什么时候最晕？')
     await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
-    const failed = panel.getByText('患者回答失败。重试将使用当前 ClinMesh 模型设置。', { exact: true })
+    const failed = panel.getByText('患者暂未回复，请重试。', { exact: true })
     await expect(failed).toBeVisible()
     expect(replyRequests).toBe(1)
     await page.reload()
@@ -164,7 +175,7 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     await expect(failed).toBeVisible()
     expect(replyRequests).toBe(1)
     await panel.getByRole('button', { name: '重试患者回答', exact: true }).click()
-    const unknown = panel.getByText('上次回答结果未知，未自动补答。明确重试将使用当前 ClinMesh 模型设置。', { exact: true })
+    const unknown = panel.getByText('上次回复未完成，请重试。', { exact: true })
     await expect(unknown).toBeVisible()
     expect(replyRequests).toBe(2)
     await page.reload()
@@ -177,5 +188,86 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     expect(replyRequests).toBe(3)
     expect(retryKeys).toHaveLength(2)
     expect(new Set(retryKeys).size).toBe(2)
+  } finally { await server.close() }
+})
+
+test('沙盘真人对讲在移动端恢复提问并回显至责任医生', async ({ page, webRoot, browser }, testInfo) => {
+  const patientRoot = testInfo.outputPath('patient')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false, logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true } })
+  const server = await startBrowserServer(webRoot, { patientRoot, extraEnabledModules: ['clinical-proposal'],
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: new OpenAIChatCompletionsClient({ apiKey: 'synthetic-only', baseUrl: 'https://synthetic.invalid',
+      fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(persona) } }] }),
+    }),
+  })
+  const mobile = await browser.newPage({ viewport: { width: 360, height: 740 } })
+  try {
+    const { outpatientCaseId: caseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const cookie = await signIn(server.runtime, 'admin@demo.clinmesh.local', server.password, server.origin)
+    const post = (path: string, input: unknown) => server.runtime.app.request('/api/his/v1/' + path,
+      { method: 'POST', headers: { cookie, origin: server.origin, 'idempotency-key': randomUUID(), 'content-type': 'application/json' },
+        body: JSON.stringify({ input }) })
+    const panel = await openConsultation(page, server)
+    const refreshed = page.waitForResponse(response => response.url().endsWith('/doctor/cases/' + caseId)
+      && response.request().method() === 'GET' && response.status() === 200)
+    expect((await post('admin/consultation-mode', { caseId, mode: 'human-roleplay', expectedConsultationVersion: 2 })).status).toBe(200)
+    await expect.poll(async () => doctorCaseDetailSchema.parse(await (await refreshed).json()).consultation?.awaitingHuman).toBe(true)
+    const { entryPath } = issueEntryResponseSchema.parse(await (await post('identity/patient-channel/entries',
+      { scopeKind: 'roleplay', scopeId: caseId })).json())
+    if (!entryPath) throw new Error('缺少对讲链接')
+    await mobile.goto(server.origin + entryPath)
+    await expect(mobile.getByText('正在等待医生提问')).toBeVisible()
+    await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('头晕多久了？')
+    await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
+    await expect(mobile.getByText('头晕多久了？')).toBeVisible()
+    await mobile.reload()
+    await mobile.getByLabel('您的回答').fill('差不多有三天了。')
+    await mobile.context().setOffline(true)
+    await mobile.getByRole('button', { name: '发送回答' }).click()
+    await expect(mobile.getByRole('status')).toContainText('网络')
+    await mobile.context().setOffline(false)
+    await mobile.getByRole('button', { name: '发送回答' }).click()
+    await expect(panel.getByText('差不多有三天了。')).toBeVisible()
+    await expect(mobile.getByText('正在等待医生提问')).toBeVisible()
+  } finally {
+    await mobile.close()
+    await server.close()
+  }
+})
+
+test('本次就诊授权后，右栏和问诊记录同步显示助手代问与患者回答', async ({ page, webRoot }) => {
+  const server = await startBrowserServer(webRoot, {
+    syntheaProvider: new StubSyntheaProvider(),
+    mockResponder: askPatientResponder, mockTokensPerSecond: 10_000,
+    chatCompletionsProvider: { async completeJson(input) {
+      const output = input.schemaName === 'patient_persona' ? persona
+        : input.schemaName === 'patient_dialogue_reply' ? { reply: '一站起来就晕。' } : { additions: [] }
+      return { content: JSON.stringify(output), model: input.model }
+    } },
+  })
+  try {
+    await startConsultationCase(server.runtime, server.password, server.origin)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+      mockMode: true, provider: 'openai-compatible', baseUrl: '', showLiveThinking: true,
+      assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
+      patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
+    })))
+    const panel = await openConsultation(page, server)
+    const grant = page.getByRole('switch', { name: '允许助手直接提问' })
+    await expect(grant).not.toBeChecked()
+    await grant.click()
+    await expect(grant).toBeChecked()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
+    const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
+    await sidebar.getByLabel('向临床助手提问').fill('请代问患者')
+    await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
+    await expect(sidebar.getByText('助手代问　什么时候会晕？ 患者　一站起来就晕。')).toBeVisible()
+    await expect(panel.getByText('助手代问', { exact: true })).toBeVisible()
+    await expect(panel.getByText('什么时候会晕？', { exact: true })).toBeVisible()
+    await expect(panel.getByText('一站起来就晕。', { exact: true })).toBeVisible()
+    await grant.click()
+    await expect(grant).not.toBeChecked()
   } finally { await server.close() }
 })

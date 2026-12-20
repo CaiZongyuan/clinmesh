@@ -6,42 +6,10 @@ import {
   focusedArtifactContextSchema,
 } from './artifacts.ts'
 import { openArtifactPendingWakeSchema } from './open-artifact.ts'
+import { genUiModeSchema, widgetFormatSchema } from './openui.ts'
 
-export const LLM_RUNTIME_HEADERS = {
-  mode: 'x-clinmesh-llm-mode',
-  provider: 'x-clinmesh-llm-provider',
-  localProvider: 'x-clinmesh-llm-local-provider',
-  baseUrl: 'x-clinmesh-llm-base-url',
-  modelId: 'x-clinmesh-llm-model',
-  apiKey: 'x-clinmesh-llm-api-key',
-  reasoningEffort: 'x-clinmesh-llm-reasoning',
-  thinkingMode: 'x-clinmesh-llm-thinking-mode',
-} as const
-
-export const llmProviderKindSchema = z.enum([
-  'openai-compatible',
-  'anthropic',
-  'gemini',
-  'mock',
-])
-export type LlmProviderKind = z.infer<typeof llmProviderKindSchema>
-
-export const llmModeSchema = z.enum(['live', 'mock', 'local'])
-export type LlmMode = z.infer<typeof llmModeSchema>
-
-export const llmReasoningEffortSchema = z.enum([
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-])
-export type LlmReasoningEffort = z.infer<typeof llmReasoningEffortSchema>
-
-export const llmThinkingModeSchema = z.enum(['auto', 'adaptive', 'budget'])
-export type LlmThinkingMode = z.infer<typeof llmThinkingModeSchema>
+import { llmModeSchema, llmProviderKindSchema, llmReasoningEffortSchema, llmThinkingModeSchema } from './llm-runtime.ts'
+export * from './llm-runtime.ts'
 
 export const llmLocalSourceSchema = z.enum(['pi', 'claude', 'codex'])
 export type LlmLocalSource = z.infer<typeof llmLocalSourceSchema>
@@ -173,11 +141,14 @@ export const agentContentBlockSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('widget'),
     callId: z.string().min(1),
+    format: widgetFormatSchema.optional(),
     title: z.string().max(ARTIFACT_MAX_TITLE_LENGTH),
     status: z.enum(['streaming', 'ready', 'error', 'cancelled']),
     runtimeVersion: z.string().min(1),
+    libraryVersion: z.string().min(1).optional(),
     revision: z.number().int().nonnegative(),
     previewHtml: z.string().optional(),
+    previewProgram: z.string().optional(),
     contentRef: z.string().min(1).optional(),
     sources: artifactSourcesArraySchema.optional(),
     contentBytes: z.number().int().nonnegative().optional(),
@@ -443,6 +414,14 @@ export function resolveAccessibleDoctorSessionRoles(
   return Array.from(roles)
 }
 
+export const agentSessionRecoverySchema = z.object({
+  status: z.enum(['ready', 'pending', 'unrecoverable']),
+  reason: z.enum(['legacy-metadata', 'invalid-metadata', 'binding-mismatch', 'reference-missing', 'reference-mismatch', 'unresolved-intent']).nullable(),
+}).strict().refine(value => value.status === 'unrecoverable' ? value.reason !== null : value.reason === null, {
+  message: '不可恢复状态必须包含原因，其他状态不得包含不可恢复原因',
+})
+export type AgentSessionRecovery = z.infer<typeof agentSessionRecoverySchema>
+
 export const agentSessionSummarySchema = z.object({
   sessionId: z.string().min(1),
   conversationId: z.number().int().positive(),
@@ -456,7 +435,9 @@ export const agentSessionSummarySchema = z.object({
   customInstructions: z.string().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
   status: z.enum(['idle', 'running', 'error']),
+  recovery: agentSessionRecoverySchema.optional(),
   lastError: agentSessionErrorSchema.nullable(),
   messageCount: z.number().int().nonnegative(),
   createdAt: z.string(),
@@ -601,6 +582,22 @@ export type AgentDevReflectionSettings = z.infer<typeof agentDevReflectionSettin
 export const updateAgentDevReflectionSettingsRequestSchema = agentDevReflectionSettingsSchema.partial().strict()
 export type UpdateAgentDevReflectionSettingsRequest = z.infer<typeof updateAgentDevReflectionSettingsRequestSchema>
 
+export const agentExecutionPolicySchema = z.object({
+  codeExecutionEnabled: z.boolean(),
+  updatedAt: z.string().nullable(),
+}).strict()
+export type AgentExecutionPolicy = z.infer<typeof agentExecutionPolicySchema>
+
+export const updateAgentExecutionPolicyRequestSchema = z.object({
+  codeExecutionEnabled: z.boolean(),
+}).strict()
+export type UpdateAgentExecutionPolicyRequest = z.infer<typeof updateAgentExecutionPolicyRequestSchema>
+
+export const agentExecutionPolicyResponseSchema = z.object({
+  policy: agentExecutionPolicySchema,
+}).strict()
+export type AgentExecutionPolicyResponse = z.infer<typeof agentExecutionPolicyResponseSchema>
+
 export const agentDevReflectionListItemSchema = agentDevReflectionSchema.extend({
   sessionId: z.string().min(1),
   sessionTitle: z.string(),
@@ -631,6 +628,7 @@ export const createAgentSessionRequestSchema = z.object({
   customInstructions: z.string().trim().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
 }).strict()
 export type CreateAgentSessionRequest = z.infer<typeof createAgentSessionRequestSchema>
 
@@ -639,6 +637,7 @@ export const renameAgentSessionRequestSchema = z.object({
   customInstructions: z.string().trim().max(4_000).nullable().optional(),
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
+  genUiMode: genUiModeSchema.optional(),
 }).strict()
 export type RenameAgentSessionRequest = z.infer<typeof renameAgentSessionRequestSchema>
 

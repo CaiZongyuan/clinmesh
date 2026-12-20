@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { AssemblyModuleStatus, ArtifactRemoteConfig, ClinMeshAssetManifest } from './schemas.ts'
+import {
+  runtimeAssemblyProfileV2Schema,
+  type AssemblyModuleStatus,
+  type ArtifactRemoteConfig,
+  type ClinMeshAssetManifest,
+} from './schemas.ts'
 import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
@@ -118,5 +123,21 @@ describe('data-governance client topology & Two-Zone visibility helpers', () => 
     const readOnly = evaluateRemotePushGuard(restrictedManifest, httpsRemote)
     expect(readOnly.allowed).toBe(false)
     expect(readOnly.readOnlyRemote).toBe(true)
+  })
+
+  it('accepts optional canonical preset IDs in Web runtimeAssemblyProfileV2Schema and rejects unknown presets', () => {
+    const base = {
+      schemaVersion: 2 as const,
+      worldMode: 'live' as const,
+      capabilityScope: 'specialist-lite' as const,
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      paymentGatePolicy: 'external' as const,
+      capabilityBindings: {},
+      activatedPacks: {},
+      updatedAt: '2026-12-09T02:00:00.000Z',
+    }
+    expect(runtimeAssemblyProfileV2Schema.parse({ ...base, preset: 'p-01' }).preset).toBe('p-01')
+    expect(runtimeAssemblyProfileV2Schema.parse(base).preset).toBeUndefined()
+    expect(runtimeAssemblyProfileV2Schema.safeParse({ ...base, preset: 'p-99' }).success).toBe(false)
   })
 })

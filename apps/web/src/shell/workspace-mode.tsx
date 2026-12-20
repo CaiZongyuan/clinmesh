@@ -31,28 +31,40 @@ export function setWorkspaceMode(scope: string, mode: WorkspaceMode): void {
 }
 
 const WorkspaceModeContext = createContext<{
+  allowInpatient: boolean
   locale: WorkspaceLocale
   mode: WorkspaceMode
   presentation: WorkspaceModePresentation
   onChange(mode: WorkspaceMode): void
 } | null>(null)
 
-export function WorkspaceModeProvider({ children, locale, presentation = 'tabs', scope }: {
+export function WorkspaceModeProvider({ allowInpatient = true, children, locale, presentation = 'tabs', scope }: {
+  allowInpatient?: boolean
   children: (mode: WorkspaceMode) => ReactNode
   locale: WorkspaceLocale
   presentation?: WorkspaceModePresentation
   scope: string
 }): React.JSX.Element {
-  const mode = useWorkspaceMode(scope)
+  const rawMode = useWorkspaceMode(scope)
+  const mode: WorkspaceMode = allowInpatient ? rawMode : 'outpatient'
   const setMode = useWorkspaceModeStore(state => state.setMode)
-  return <WorkspaceModeContext.Provider value={{ locale, mode, presentation, onChange: value => setMode(scope, value) }}>
+  return <WorkspaceModeContext.Provider value={{
+    allowInpatient,
+    locale,
+    mode,
+    presentation,
+    onChange: value => {
+      if (!allowInpatient && value === 'inpatient') return
+      setMode(scope, value)
+    },
+  }}>
     {children(mode)}
   </WorkspaceModeContext.Provider>
 }
 
 export function WorkspaceModeSwitch({ presentation }: { presentation?: WorkspaceModePresentation } = {}): React.JSX.Element | null {
   const context = useContext(WorkspaceModeContext)
-  if (context === null) return null
+  if (context === null || !context.allowInpatient) return null
   const zh = context.locale === 'zh-CN'
   if ((presentation ?? context.presentation) === 'select') return <WorkspaceSelect id="workspace-mode-filter" ariaLabel={zh ? '门诊与住院' : 'Outpatient and inpatient'} value={context.mode}
     items={[{ value: 'outpatient', label: zh ? '门诊' : 'Outpatient' }, { value: 'inpatient', label: zh ? '住院' : 'Inpatient' }]}

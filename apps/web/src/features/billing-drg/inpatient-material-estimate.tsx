@@ -17,6 +17,7 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@clinmesh/
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { apiGet } from '../../shell/api-client.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { formatFen } from '../../shell/workspace-format.ts'
@@ -65,19 +66,20 @@ export function InpatientMaterialEstimates({ admission, session, locale, write, 
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const isCurrent = () => alive.current && active && latestContext.current.version === contextVersion
+  const pollActive = active && admission.status === 'admitted' && admission.recordStatus !== 'archived'
   const query = useQuery({ queryKey: [...scope, 'material-estimates'], retry: false, enabled: active,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-estimates`, inpatientMaterialEstimatesSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], retry: false, enabled: active,
-    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const hasPciPlan = requests?.some(request => pciSelectionProcedureCodes.includes(request.plannedProcedure.coding.code)
     || (request.status === 'standby-pci' && request.adHocPci?.status === 'converted' && pciSelectionProcedureCodes.includes(request.adHocPci.procedure.coding.code))) ?? false
   const selection = useQuery({ queryKey: [...scope, 'pci-selection'], retry: false, enabled: active && hasPciPlan,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/pci-selection`, inpatientPciSelectionSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const reports = useQuery({ queryKey: [...scope, 'angiography-reports'], retry: false, enabled: active && hasPciPlan,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/angiography-reports`, inpatientAngiographyReportsSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const editable = active && session.actor.roleCode === 'inpatient-doctor' && admission.status === 'admitted' && admission.recordStatus !== 'archived'
   const command = write.pending?.command ?? write.mutation.variables
   const error = query.error ?? reservations.error ?? selection.error ?? reports.error ?? ((command?.operation.startsWith('inpatient.material-estimate.') || command?.operation === 'inpatient.pci-selection.save')
@@ -109,7 +111,7 @@ export function InpatientMaterialEstimates({ admission, session, locale, write, 
     })}
     {query.data?.unprepared.map(plan => <article key={`${plan.requestId}:${plan.surgeryStage ?? 'primary'}`} className="flex flex-col gap-2 rounded-md border p-3">
       <p>{requests?.find(request => request.id === plan.requestId)?.plannedProcedure.coding.display ?? plan.requestId} · {t('历史计划尚未准备预计', 'Historical plan has no estimate')}</p>
-      {editable ? <Button variant="outline" disabled={write.blocked || query.isFetching || query.error !== null} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.request', input: {
+      {editable ? <Button agentResponsibility variant="outline" disabled={write.blocked || query.isFetching || query.error !== null} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.request', input: {
         admissionId: admission.id, requestId: plan.requestId, expectedRequestVersion: plan.requestVersion, expectedVersion: 0, expectedBasisFingerprint: plan.basisFingerprint,
       }, isCurrent })}>{t('为此计划准备一次预计', 'Prepare one estimate for this plan')}</Button> : null}
     </article>)}
@@ -278,7 +280,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
       {!pciCurrent ? <Alert><AlertDescription>{t('选型参数或绑定报告已更新，当前输入仍保留。请核对最新参数后再继续。', 'The selection draft or linked report changed. Your input is retained; review the latest parameters before continuing.')}
         <Button variant="outline" disabled={blocked || !current} onClick={() => { setReviewed(null); setPciEditing(value => value && { ...pciDraft, parameters: value.parameters }) }}>{t('保留输入并核对最新选型', 'Keep edits after reviewing the latest selection parameters')}</Button>
       </AlertDescription></Alert> : null}
-      {editable && preoperative ? <Button variant="outline" disabled={blocked || !current || !pciEditing || !pciCurrent || pciParameters?.success !== true}
+      {editable && preoperative ? <Button agentResponsibility variant="outline" disabled={blocked || !current || !pciEditing || !pciCurrent || pciParameters?.success !== true}
         onClick={() => { void savePci() }}>{t('保存选型参数', 'Save selection parameters')}</Button> : null}
     </> : null}
     {estimate.missing.length > 0 ? <Alert><AlertDescription><ul>{estimate.missing.map(reason => <li key={reason}>{reason}</li>)}</ul></AlertDescription></Alert> : null}
@@ -299,8 +301,8 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
       {estimate.analysis.sources.materialEvidence.map(evidence => <div key={evidence.id}><p>{evidence.id} · {evidence.version} · {evidence.specification}</p><p>{evidence.scope}</p><p>{evidence.applicability}</p><p>{evidence.compatibility}</p><p>{evidence.quantityBasis}</p><p>{evidence.sourceLocator}</p></div>)}
     </details> : null}
     {editable ? <div className="flex flex-wrap gap-2">
-      <Button variant="outline" disabled={blocked || !current || !preoperative || ['queued', 'running', 'unknown'].includes(estimate.status) || editing !== null && (!fingerprintCurrent || !draftCurrent || !saveInput.success)} onClick={() => { void reestimate() }}>{t('重新预计，保留耗材清单', 'Re-estimate and retain material list')}</Button>
-      {['queued', 'running'].includes(estimate.status) ? <Button variant="outline" disabled={blocked || !current} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: common, isCurrent })}>{t('取消本次预计', 'Cancel this estimate')}</Button> : null}
+      <Button agentResponsibility variant="outline" disabled={blocked || !current || !preoperative || ['queued', 'running', 'unknown'].includes(estimate.status) || editing !== null && (!fingerprintCurrent || !draftCurrent || !saveInput.success)} onClick={() => { void reestimate() }}>{t('重新预计，保留耗材清单', 'Re-estimate and retain material list')}</Button>
+      {['queued', 'running'].includes(estimate.status) ? <Button agentResponsibility variant="outline" disabled={blocked || !current} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: common, isCurrent })}>{t('取消本次预计', 'Cancel this estimate')}</Button> : null}
       <Button variant="outline" disabled={blocked || !current || eligible.length === 0 || estimate.status === 'unknown'} onClick={() => adopt(eligible.map(candidate => ({ materialId: candidate.materialId,
         catalogVersion: candidate.catalogVersion, quantity: candidate.expectedQuantity!, reason: candidate.quantityBasis })), null)}>{t('从有效院内方案带入', 'Use verified hospital plan')}</Button>
     </div> : null}
@@ -353,7 +355,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
           <Button variant="outline" disabled={blocked || !current || !supported} onClick={() => update({ basisFingerprint: estimate.basisFingerprint, analysisId: null })}>{t('按当前依据核对耗材清单', 'Review material list against current sources')}</Button>
         </AlertDescription></Alert> : null}
         {!supported && value.items.length > 0 ? <Alert><AlertDescription>{t('具体产品或数量尚未通过当前依据核对。可保存耗材清单，核对通过前不能确认为预留。', 'The product or quantity is not verified against current evidence. You may save the material list; reservation confirmation requires verification.')}</AlertDescription></Alert> : null}
-        <Button variant="outline" disabled={blocked || !current || !fingerprintCurrent || !draftCurrent || !saveInput.success || editing === null} onClick={() => { void save().catch(() => undefined) }}>{t('保存耗材清单', 'Save material list')}</Button>
+        <Button agentResponsibility variant="outline" disabled={blocked || !current || !fingerprintCurrent || !draftCurrent || !saveInput.success || editing === null} onClick={() => { void save().catch(() => undefined) }}>{t('保存耗材清单', 'Save material list')}</Button>
       </> : <p>{value.note}</p>}
     </FieldGroup></FieldSet></AgentDraftField>
     {saving ? <p role="status">{t('正在保存耗材清单', 'Saving material list')}</p> : null}
@@ -391,7 +393,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
         : pciDraft ? t('一次确认选型、术前清单与本计划预留', 'Confirm selection, preoperative list and this plan’s reservations together') : t('确认术前清单与本计划预留', 'Confirm the preoperative list and this plan’s reservations')}
       busy={finalizing ? t('正在确认清单与预留', 'Confirming material list and reservations') : undefined} onKeyDown={confirmation.onKeyDown}
       action={<><Button variant="outline" disabled={finalizing} onClick={() => setReviewed(null)}>{t('返回修改', 'Return to editing')}</Button>
-        <Button ref={confirmation.confirmRef} disabled={confirmDisabled} onClick={() => { void confirm() }}>{pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')}</Button></>} />
+        <Button ref={confirmation.confirmRef} data-agent-confirm={pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')} disabled={confirmDisabled} onClick={() => { void confirm() }}>{pciDraft ? t('确认选型、清单与预留', 'Confirm selection, material list and reservations') : t('确认整批预留', 'Confirm reservation batch')}</Button></>} />
     </InpatientPrimaryAction> : null}
   </article>
 }

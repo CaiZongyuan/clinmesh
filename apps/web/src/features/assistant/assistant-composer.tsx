@@ -95,6 +95,8 @@ function renderSlashIcon(command: SlashCommandDef['command']) {
 }
 
 export interface AssistantComposerProps {
+  clinicalRail?: boolean
+  voiceScopeKey: string
   value: string
   onChange: (value: string) => void
   onSend: (mode?: ComposerSendMode) => void
@@ -150,6 +152,8 @@ export interface AssistantComposerProps {
  * - Circular ContextOccupancyRing and IME-safe Enter submission
  */
 export function AssistantComposer({
+  clinicalRail = false,
+  voiceScopeKey,
   value,
   onChange,
   onSend,
@@ -214,6 +218,7 @@ export function AssistantComposer({
   const dictation = useAssistantDictation({
     zh,
     disabled: sendPending,
+    resetKey: voiceScopeKey,
     onAppendTranscript: (transcript) => {
       const cleaned = transcript.trim()
       if (cleaned.length === 0) return
@@ -225,11 +230,12 @@ export function AssistantComposer({
   const trimmed = value.trim()
 
   const matchedSlashCommands = useMemo(() => {
+    if (clinicalRail) return []
     if (!trimmed.startsWith('/') || trimmed.includes('\n')) return []
     const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? ''
     if (firstToken.length === 0) return []
     return SLASH_COMMANDS.filter(item => item.command.startsWith(firstToken))
-  }, [trimmed])
+  }, [trimmed, clinicalRail])
 
   const trailingMentionMatch = useMemo(() => {
     if (clinicalEntities.length === 0) return null
@@ -283,7 +289,7 @@ export function AssistantComposer({
   }
 
   const handleSubmitIntent = (explicitMode?: ComposerSendMode) => {
-    if (trimmed.startsWith('/') && !trimmed.includes('\n')) {
+    if (!clinicalRail && trimmed.startsWith('/') && !trimmed.includes('\n')) {
       const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? ''
       const exact = SLASH_COMMANDS.find(item => item.command === firstToken)
       if (exact !== undefined) {
@@ -373,6 +379,7 @@ export function AssistantComposer({
                 <span className="truncate text-foreground">{item.content}</span>
               </div>
               <Button
+                agentResponsibility
                 aria-label={zh ? `撤回并编辑排队消息：${item.content.slice(0, 24)}` : 'Recall and edit queued message'}
                 className="h-5 shrink-0 gap-1 px-1.5 text-[0.6875rem]"
                 data-testid="assistant-queued-recall"
@@ -398,6 +405,7 @@ export function AssistantComposer({
         >
           {matchedSlashCommands.map(item => (
             <Button
+              agentResponsibility
               aria-label={zh ? `执行 ${item.command}：${item.zhDesc}` : `Run ${item.command}: ${item.enDesc}`}
               className="h-7 w-full justify-start gap-2 px-2 text-xs"
               data-testid={`assistant-slash-${item.command.slice(1)}`}
@@ -461,16 +469,18 @@ export function AssistantComposer({
       ) : null}
 
       {/* Voice Dictation Live Preview / Error Banner */}
-      <AssistantDictationBanner
-        error={dictation.error}
-        interimText={dictation.interimText}
-        isListening={dictation.isListening}
-        level={dictation.level}
-        needsBailianConfig={dictation.needsBailianConfig}
-        onDismissError={dictation.clearError}
-        onStop={dictation.stop}
-        zh={zh}
-      />
+      {dictation.moduleDisabled ? null : (
+        <AssistantDictationBanner
+          error={dictation.error}
+          interimText={dictation.interimText}
+          isListening={dictation.isListening}
+          level={dictation.level}
+          needsVoiceConfig={dictation.needsVoiceConfig}
+          onDismissError={dictation.clearError}
+          onStop={dictation.stop}
+          zh={zh}
+        />
+      )}
 
       {/* Main Composer Frame (explicitly outside InputGroup so Popover portals keep focus cleanly) */}
       <div className="cm-composer-stack" data-composer-variant={variant}>
@@ -619,7 +629,7 @@ export function AssistantComposer({
 
         <div className="cm-composer-toolbar flex w-full min-w-0 flex-nowrap items-center justify-between gap-1 px-2 pt-1 pb-2">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
-            <AssistantModelPicker
+            {!clinicalRail ? <><AssistantModelPicker
               catalog={catalog}
               catalogFetching={catalogFetching}
               onRefreshCatalog={onRefreshCatalog}
@@ -629,7 +639,8 @@ export function AssistantComposer({
               catalog={catalog}
               zh={zh}
             />
-            {onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
+            </> : null}
+            {!clinicalRail && onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
               <Button
                 aria-label={zh
                   ? (presentationEnabled ? '关闭可视化与产物工具（切换为极速模式）' : '开启可视化与产物工具（GenUI & Artifacts）')
@@ -674,29 +685,32 @@ export function AssistantComposer({
                 <AtSignIcon aria-hidden="true" className="size-3.5" />
               </Button>
             ) : null}
-            <AssistantVoiceDictateButton
-              disabled={sendPending}
-              isListening={dictation.isListening}
-              onToggle={dictation.toggleDictation}
-              zh={zh}
-            />
+            {dictation.moduleDisabled ? null : (
+              <AssistantVoiceDictateButton
+                disabled={sendPending}
+                isListening={dictation.isListening}
+                onToggle={dictation.toggleDictation}
+                zh={zh}
+              />
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <ContextOccupancyRing
+            {!clinicalRail ? <ContextOccupancyRing
               compactDisabled={isRunning || sendPending}
               latestCall={latestContextCall}
               onCompact={onCompact}
               onToggle={onOpenContextInspector}
               open={contextInspectorOpen}
               zh={zh}
-            />
+            /> : null}
 
             {isRunning ? (
               <>
                 {canSend ? (
                   <>
                     <Button
+                      agentResponsibility
                       aria-label={zh ? '立即引导当前生成' : 'Steer current run'}
                       className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-steer-btn"
@@ -710,7 +724,7 @@ export function AssistantComposer({
                       <SendHorizontalIcon aria-hidden="true" className="size-3" />
                       <span className="hidden @[22rem]:inline">{zh ? '引导' : 'Steer'}</span>
                     </Button>
-                    <Button
+                    <Button data-agent-responsibility=""
                       aria-label={zh ? '加入后续排队' : 'Queue follow-up message'}
                       className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-queue-btn"

@@ -108,7 +108,8 @@ function ObjectLifecycleViewInner({
   const defaultTarget = useMemo<SelectionTarget>(() => {
     if (machine === undefined) return { kind: 'state', stateId: '' }
     const primaryEdge =
-      machine.edges.find(e => e.origin === 'own-command')
+      machine.edges.find(e => e.origin === 'own-command' && !e.isSelfLoop)
+      ?? machine.edges.find(e => e.origin === 'own-command')
       ?? machine.edges[0]
     if (primaryEdge !== undefined) {
       return { kind: 'edge', edgeId: primaryEdge.id }

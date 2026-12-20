@@ -1,11 +1,15 @@
 import {
   createPatientResponseSchema,
+  directIntakeResponseSchema,
   registrationResponseSchema,
   registrationStatusSchema,
+  type DirectIntakeInput,
   type PatientSummary,
 } from '@clinmesh/contracts/his'
+import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
   patientPersonaRevisionContentSchema,
+  shanghaiBusinessDate,
   syntheticPatientProfileSchema,
   type PatientPersonaRevision,
   type PatientPersonaRevisionContent,
@@ -14,20 +18,44 @@ import {
 } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandResponse, CommandTransaction } from '../../../kernel/index.ts'
 import {
-  classifyPayerTypeFromInsuranceDisplay,
+  resolveActorKind,
+  type ActorContext,
+  type CommandEffect,
+  type CommandResponse,
+  type CommandTransaction,
+} from '../../../kernel/index.ts'
+import {
   isRegistrationLocation,
-  patientPayerTypeExtensionUrl,
+  returnOriginExtension,
   patientSummary,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  type OutpatientRegistrationCreatedPayload,
-} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+
+const DIRECT_INTAKE_SYSTEM_ROLES = new Set<string>([
+  'system-background',
+  'previsit-intake-system',
+])
+
+function isOutpatientDoctorPractitionerRole(resource: FhirResource): boolean {
+  if (resource.resourceType !== 'PractitionerRole' || resource.active === false) return false
+  if (!Array.isArray(resource.code)) return false
+  return resource.code.some((entry) => {
+    if (typeof entry !== 'object' || entry === null) return false
+    const record = entry as { text?: unknown; coding?: unknown }
+    if (record.text === 'outpatient-doctor') return true
+    if (Array.isArray(record.coding)) {
+      return record.coding.some(coding => (
+        typeof coding === 'object'
+        && coding !== null
+        && (coding as { code?: unknown }).code === 'outpatient-doctor'
+      ))
+    }
+    return false
+  })
+}
 
 const startSyntheticCaseResultSchema = z.object({
   encounterId: z.string().min(1),
@@ -65,14 +93,16 @@ export class OutpatientRegistrationService {
   }
 
   registrationCatalog(context: ActorContext) {
-    this.#context.assertRole(context, ['administrator', 'registrar'])
+    if (!(context.actorKind === 'system' && context.actorId === 'system:simulation-registrar')) this.#context.assertRole(context, ['administrator', 'registrar'])
     const rows = this.#context.catalog.listActiveRegistrationItems(context)
     const virtualTime = this.#context.virtualTime(context)
     const locations = this.#context.fhir.search(
       context,
       'Location',
       new URLSearchParams({ _count: '100' }),
-    ).resources.filter(location => isRegistrationLocation(location))
+    ).resources
+      .filter(location => isRegistrationLocation(location))
+      .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
     return {
       departments: rows.filter(row => row.kind === 'department').map(row => ({
         id: row.item_id,
@@ -88,7 +118,7 @@ export class OutpatientRegistrationService {
         nameZh: String(location.name ?? ''),
         version: Number(location.meta?.versionId ?? '1'),
       })),
-      virtualDate: virtualTime.slice(0, 10),
+      virtualDate: shanghaiBusinessDate(virtualTime),
       visitTypes: rows.filter(row => row.kind === 'visit-type').map(row => ({
         id: row.item_id,
         nameEn: row.name_en,
@@ -101,7 +131,9 @@ export class OutpatientRegistrationService {
 
   registrationQueue(context: ActorContext, pageSize: number, page = 1) {
     this.#context.assertRole(context, ['registrar'])
-    const { total, rows } = this.#context.cases.listRegistrationQueuePage(context, page, pageSize)
+    const { total, rows } = this.#context.cases.listRegistrationQueuePage(
+      context, page, pageSize, this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context),
+    )
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', rows.map(row => row.initial_task_id))
@@ -116,7 +148,7 @@ export class OutpatientRegistrationService {
           caseId: row.case_id,
           encounterId: row.encounter_id,
           encounterVersion,
-          patient: patientSummary(patient),
+          patient: patientSummary(patient, { omitAddress: true }),
           registrationId: row.registration_id,
           registrationNumber: row.registration_number,
           registrationStatus: registrationStatusSchema.parse(row.registration_status),
@@ -187,18 +219,34 @@ export class OutpatientRegistrationService {
     pageSize: number
     query: string
   }): { items: PatientSummary[]; page: number; pageSize: number; total: number } {
-    this.#context.assertRole(input.context, ['registrar', 'triage-nurse', 'outpatient-doctor', 'cashier', 'pharmacist'])
+    this.#context.assertRole(input.context, [
+      'registrar',
+      'triage-nurse',
+      'outpatient-doctor',
+      'inpatient-doctor',
+      'ward-nurse',
+      'followup-nurse',
+      'cashier',
+      'pharmacist',
+      'medical-records',
+      'medical-insurance',
+    ])
     const normalized = input.query.normalize('NFKC').toLocaleLowerCase()
     const escaped = normalized.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')
     const extraPatientIds = this.#context.cases.listPatientIdsMatchingRegistrationPrefix(input.context, escaped)
+    const accessFilter = this.#context.accessJudgment === undefined
+      ? undefined
+      : { actor: input.context, predicatePort: this.#context.accessJudgment }
     const result = this.#context.fhir.searchPatientsMatching(input.context, {
       normalizedPrefix: escaped,
       extraPatientIds,
       page: input.page,
       pageSize: input.pageSize,
+      ...(accessFilter === undefined ? {} : { accessFilter }),
     })
+    const omitAddress = input.context.roleCode === 'registrar'
     return {
-      items: result.resources.map(patient => patientSummary(patient)),
+      items: result.resources.map(patient => patientSummary(patient, { omitAddress })),
       page: input.page,
       pageSize: input.pageSize,
       total: result.total,
@@ -217,8 +265,7 @@ export class OutpatientRegistrationService {
       visitTypeId: string
     }
   }) {
-    let createdPayload: OutpatientRegistrationCreatedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context: input.context,
       dataSchema: registrationResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -229,13 +276,295 @@ export class OutpatientRegistrationService {
       this.#context.assertRole(input.context, ['registrar'])
       this.#context.assertExpectedVersions(input.expectedVersions, [`Patient/${input.registration.patientId}`])
       const registered = this.#registerPatient(transaction, input.context, input.registration)
-      createdPayload = registered.eventPayload
       return { data: registered.data, effects: registered.effects }
     })
-    if (createdPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, createdPayload, input.context)
+  }
+
+  directIntake(input: {
+    context: ActorContext
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    intake: DirectIntakeInput
+  }) {
+    if (input.context.roleCode === 'previsit-intake-system'
+      && (input.context.systemScope?.patientId !== input.intake.patientId
+        || input.context.systemScope?.requestId !== input.idempotencyKey)) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', '诊前直入仅限当前会话及绑定患者')
     }
-    return response
+    const intake = {
+      ...input.intake,
+      initialStatus: input.intake.initialStatus ?? 'awaiting-doctor' as const,
+      intakeSource: input.intake.intakeSource ?? 'direct-intake' as const,
+    }
+    const assertAuthorized = () => {
+      const actorKind = resolveActorKind(input.context)
+      if (actorKind === 'agent') {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', '门诊直入接诊不允许由智能体身份直接调用')
+      }
+      const isSystem = actorKind === 'system'
+      if (isSystem) {
+        if (!DIRECT_INTAKE_SYSTEM_ROLES.has(input.context.roleCode)) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '当前系统主体未被授权执行门诊直入接诊')
+        }
+      } else {
+        if (input.context.roleCode !== 'outpatient-doctor') {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '门诊直入接诊仅允许授权门诊医生或入站数据流系统主体调用')
+        }
+        if (
+          intake.targetPractitionerRoleId !== undefined
+          && intake.targetPractitionerRoleId !== input.context.practitionerRoleId
+        ) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '人类门诊医生不可代他人指定责任执业角色创建直入病例')
+        }
+      }
+      if (intake.intakeSource === 'external-sync' && !isSystem) {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', 'external-sync 外部同步直入接诊仅允许系统主体调用')
+      }
+    }
+
+    return this.#context.commands.execute({
+      authorize: assertAuthorized,
+      context: input.context,
+      dataSchema: directIntakeResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: intake,
+      operation: 'outpatient.case.direct-intake',
+    }, transaction => {
+      this.#context.assertExpectedVersions(input.expectedVersions, [`Patient/${intake.patientId}`])
+      return this.#createDirectCase(transaction, input, intake)
+    })
+  }
+
+  returnVisit(context: ActorContext, patientId: string, originEncounterId: string) {
+    const origin = this.#context.cases.findCaseByEncounter(context, originEncounterId)
+    if (!origin || origin.patient_id !== patientId || !this.#context.cases.findCaseInScenarioRun(context, origin.case_id)) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', '原就诊与当前患者或场景不符')
+    }
+    const encounter = this.#context.fhir.read(context, 'Encounter', originEncounterId)
+    const location = z.array(z.object({ location: z.object({ reference: z.string().regex(/^Location\/[^/]+$/) }) })).nonempty().parse(encounter.location)
+    return this.#createDirectCase({ fhir: this.#context.fhir }, { context }, {
+      patientId, departmentId: origin.department_id, locationId: location[0]!.location.reference.slice('Location/'.length),
+      intakeSource: 'return-window', initialStatus: 'first-visit',
+    }, originEncounterId)
+  }
+
+  #createDirectCase(transaction: Pick<CommandTransaction, 'fhir'>, input: { context: ActorContext }, intake: DirectIntakeInput, originEncounterId?: string) {
+      const patient = transaction.fhir.read(input.context, 'Patient', intake.patientId)
+      const department = this.#context.catalogItem(input.context, intake.departmentId, 'department')
+      const location = transaction.fhir.read(input.context, 'Location', intake.locationId)
+      if (location.resourceType !== 'Location' || location.status !== 'active') {
+        throw new WorkflowError('CATALOG_CONFLICT', '所选门诊接诊地点不可用')
+      }
+      const now = this.#context.virtualTime(input.context)
+      const activeDate = shanghaiBusinessDate(now)
+      const visitDate = intake.visitDate ?? activeDate
+      if (visitDate !== activeDate) {
+        throw new WorkflowError('CATALOG_CONFLICT', '就诊日期超出当前有效业务日期')
+      }
+      const visitType = intake.visitTypeId !== undefined
+        ? this.#context.catalogItem(input.context, intake.visitTypeId, 'visit-type')
+        : this.#defaultVisitType(input.context)
+      const responsiblePractitionerRoleId = this.#resolveDirectIntakeResponsibleRoleId(
+        transaction,
+        input.context,
+        intake.targetPractitionerRoleId,
+      )
+      if (this.#context.activeCaseByPatient(input.context, patient.id) !== undefined) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', 'The patient already has an active outpatient case')
+      }
+      const source = this.#caseSources.uniquePatientCaseSource(input.context, patient.id)
+      const caseId = uuidv7()
+      const registrationId = uuidv7()
+      const encounterId = uuidv7()
+      const initialTaskId = uuidv7()
+      const doctorTaskId = uuidv7()
+      const accountId = uuidv7()
+      const registrationNumber = this.#context.externalContext.allocateRegistrationNumber(visitDate)
+      const isFirstVisit = intake.initialStatus === 'first-visit'
+
+      const serviceProviderRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, input.context)
+      const encounter = transaction.fhir.create(input.context, {
+        resourceType: 'Encounter',
+        id: encounterId,
+        identifier: [{
+          system: 'https://caizongyuan.github.io/clinmesh/fhir/outpatient-encounter',
+          value: registrationNumber,
+        }],
+        status: 'in-progress',
+        class: [{
+          coding: [{ code: 'AMB', display: 'ambulatory', system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode' }],
+        }],
+        subject: { reference: `Patient/${patient.id}` },
+        serviceProvider: { reference: serviceProviderRef },
+        location: [{ location: { reference: `Location/${location.id}` }, status: 'active' }],
+        actualPeriod: { start: now },
+        ...(isFirstVisit
+          ? {
+              extension: [{
+                url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
+                valueCode: 'first-visit',
+              }, ...(originEncounterId ? [{
+                url: returnOriginExtension,
+                valueReference: { reference: `Encounter/${originEncounterId}` },
+              }, {
+                url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/payment-gate-policy', valueCode: 'waived',
+              }] : [])],
+            }
+          : {}),
+      })
+      const initialTask = transaction.fhir.create(input.context, {
+        resourceType: 'Task',
+        id: initialTaskId,
+        status: 'completed',
+        intent: 'order',
+        code: { text: 'Outpatient direct intake' },
+        for: { reference: `Patient/${patient.id}` },
+        focus: { reference: `Encounter/${encounterId}` },
+        owner: { reference: `PractitionerRole/${responsiblePractitionerRoleId}` },
+        authoredOn: now,
+        executionPeriod: { start: now, end: now },
+      })
+      const doctorTask = transaction.fhir.create(input.context, {
+        resourceType: 'Task',
+        id: doctorTaskId,
+        status: isFirstVisit ? 'in-progress' : 'requested',
+        intent: 'order',
+        code: { text: 'Outpatient consultation' },
+        for: { reference: `Patient/${patient.id}` },
+        focus: { reference: `Encounter/${encounterId}` },
+        owner: { reference: `PractitionerRole/${responsiblePractitionerRoleId}` },
+        authoredOn: now,
+        ...(isFirstVisit ? { executionPeriod: { start: now } } : {}),
+      })
+      const account = transaction.fhir.create(input.context, {
+        resourceType: 'Account',
+        id: accountId,
+        status: 'active',
+        subject: [{ reference: `Patient/${patient.id}` }],
+        servicePeriod: { start: now },
+      })
+
+      this.#context.cases.insertOutpatientCase(input.context, {
+        caseId,
+        patientId: patient.id,
+        registrationId,
+        encounterId,
+        accountId,
+        departmentId: department.item_id,
+        locationId: location.id,
+        initialTaskId,
+        doctorTaskId,
+        status: intake.initialStatus,
+        now,
+      })
+      const directSourceKind = intake.intakeSource === 'external-sync'
+        ? 'external-sync' as const
+        : 'direct-intake' as const
+      const bindPersonalAttending = isFirstVisit
+        || intake.targetPractitionerRoleId !== undefined
+        || intake.intakeSource === 'external-sync'
+      if (bindPersonalAttending) {
+        this.#context.cases.insertCaseResponsibilityIfAbsent(input.context, {
+          caseId,
+          practitionerRoleId: responsiblePractitionerRoleId,
+          assignedAt: now,
+        })
+      }
+      this.#context.externalContext.registerOutpatientRequestContext(input.context, {
+        caseId,
+        patientId: patient.id,
+        encounterId,
+      })
+      if (source !== undefined) {
+        this.#context.cases.insertOutpatientCaseSource(input.context, caseId, source.case_id)
+      }
+      this.#context.consultations.insertConsultation(input.context, caseId)
+      this.#context.cases.insertRegistration(input.context, {
+        registrationId,
+        caseId,
+        registrationNumber,
+        patientId: patient.id,
+        encounterId,
+        visitTypeId: visitType.item_id,
+        visitDate,
+        status: isFirstVisit ? 'in-progress' : 'triaged',
+        intakeSource: intake.intakeSource,
+        createdAt: now,
+      })
+      const packEffects = !isFirstVisit || intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+      this.#context.previsitTasks()?.create(input.context, { visitId: registrationId, patientId: patient.id, visitDate })
+      this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
+        caseId,
+        patientId: patient.id,
+        departmentId: department.item_id,
+        sourceKind: directSourceKind,
+        sourceReference: `Registration/${registrationId}`,
+        assignedAt: now,
+      })
+      if (bindPersonalAttending) {
+        this.#context.careTeamWrite?.claimOutpatientAttending(input.context, {
+          caseId,
+          patientId: patient.id,
+          departmentId: department.item_id,
+          practitionerRoleId: responsiblePractitionerRoleId,
+          sourceKind: isFirstVisit ? 'outpatient-claim' : directSourceKind,
+          sourceReference: `Encounter/${encounterId}`,
+          assignedAt: now,
+        })
+      }
+
+      return {
+        data: {
+          accountId,
+          caseId,
+          consultationVersion: 1,
+          doctorTaskId,
+          doctorTaskVersion: doctorTask.meta?.versionId ?? '1',
+          encounterId,
+          encounterVersion: encounter.meta?.versionId ?? '1',
+          initialTaskId,
+          intakeSource: intake.intakeSource,
+          patientId: patient.id,
+          registrationId,
+          registrationNumber,
+          responsiblePractitionerRoleId,
+          status: intake.initialStatus,
+        },
+        effects: [...[encounter, initialTask, doctorTask, account].map(resource => ({
+          kind: 'created' as const,
+          reference: `${resource.resourceType}/${resource.id}`,
+          versionId: resource.meta?.versionId ?? '1',
+        })), ...packEffects],
+      }
+  }
+
+  #defaultVisitType(context: ActorContext) {
+    const first = this.#context.catalog
+      .listActiveRegistrationItems(context)
+      .find(item => item.kind === 'visit-type')
+    if (first === undefined) {
+      throw new WorkflowError('CATALOG_CONFLICT', '当前工作区缺少可用的门诊号别配置')
+    }
+    return this.#context.catalogItem(context, first.item_id, 'visit-type')
+  }
+
+  #resolveDirectIntakeResponsibleRoleId(
+    transaction: Pick<CommandTransaction, 'fhir'>,
+    context: ActorContext,
+    targetPractitionerRoleId?: string,
+  ): string {
+    if (targetPractitionerRoleId !== undefined) {
+      const role = transaction.fhir.tryRead(context, 'PractitionerRole', targetPractitionerRoleId)
+      if (role === undefined || !isOutpatientDoctorPractitionerRole(role)) {
+        throw new WorkflowError('CATALOG_CONFLICT', '目标责任执业角色不存在或非有效门诊医生岗位')
+      }
+      return targetPractitionerRoleId
+    }
+    if (resolveActorKind(context) === 'system') {
+      throw new WorkflowError('WORKFLOW_CONFLICT', '系统主体执行直入接诊时必须显式指定目标责任执业角色')
+    }
+    return this.#context.requiredPractitionerRoleId(context)
   }
 
   replaySyntheticCases(input: {
@@ -263,7 +592,7 @@ export class OutpatientRegistrationService {
           revision: row.profile_revision,
         },
         transaction: input.transaction,
-        visitDate: this.#context.virtualTime(input.toContext).slice(0, 10),
+        visitDate: shanghaiBusinessDate(this.#context.virtualTime(input.toContext)),
         visitTypeId: row.visit_type_id,
       })
     }
@@ -308,6 +637,7 @@ export class OutpatientRegistrationService {
   applyMaterializeSyntheticOutpatientVisit(
     transaction: CommandTransaction,
     input: {
+      faceToFace?: boolean
       brief: PatientPersonaRevision
       context: ActorContext
       departmentId: string
@@ -320,6 +650,7 @@ export class OutpatientRegistrationService {
     },
   ) {
     const materialized = this.#materializeSyntheticCaseVisit({
+      faceToFace: input.faceToFace === true,
       brief: input.brief,
       caseId: input.syntheticCase.caseId,
       caseRevision: input.expectedCaseRevision,
@@ -330,9 +661,6 @@ export class OutpatientRegistrationService {
       transaction,
       visitDate: input.visitDate,
       visitTypeId: input.visitTypeId,
-    })
-    transaction.onCommit(() => {
-      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, materialized.eventPayload, input.context)
     })
     return {
       data: {
@@ -359,7 +687,7 @@ export class OutpatientRegistrationService {
     },
     materialize: (transaction: CommandTransaction) => { data: Data; effects: CommandEffect[] },
   ): { data: Data; effects: CommandEffect[] } {
-    this.#context.assertRole(input.context, ['administrator', 'registrar'])
+    if (!(input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-registrar' && input.context.systemScope?.requestId === input.syntheticCase.caseId)) this.#context.assertRole(input.context, ['administrator', 'registrar'])
     const current = this.#context.externalContext.findSyntheticCaseInstance(
       input.context.workspaceId,
       input.syntheticCase.caseId,
@@ -408,49 +736,11 @@ export class OutpatientRegistrationService {
     profile: Pick<SyntheticPatientProfile, 'demographics' | 'identity' | 'profileId' | 'revision'>
     transaction: CommandTransaction
   }) {
-    const patient = input.transaction.fhir.create(input.context, {
-      active: true,
-      address: [{ text: input.profile.identity.address }],
-      birthDate: input.profile.demographics.birthDate,
-      extension: [{
-        url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/synthetic-data',
-        valueBoolean: true,
-      }, {
-        url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/synthetic-profile',
-        valueString: input.profile.profileId,
-      }, {
-        url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/synthetic-case',
-        valueString: input.caseId,
-      }, {
-        url: patientPayerTypeExtensionUrl,
-        valueCode: classifyPayerTypeFromInsuranceDisplay(input.profile.identity.insuranceDisplay),
-      }],
-      gender: input.profile.demographics.gender,
-      id: uuidv7(),
-      identifier: [{
-        system: 'https://caizongyuan.github.io/clinmesh/fhir/synthetic-patient-id',
-        value: input.profile.identity.mrn,
-      }, {
-        system: 'urn:oid:1.2.156.112605.1.1',
-        value: input.profile.identity.nationalId,
-      }],
-      name: [{ text: input.profile.identity.displayName }],
-      resourceType: 'Patient',
-      telecom: [{ system: 'phone', value: input.profile.identity.phone }, {
-        system: 'email', value: input.profile.identity.email,
-      }],
-    })
-    const now = this.#context.virtualTime(input.context)
-    this.#context.externalContext.insertSyntheticPatientMaterialization(input.context, {
-      profileId: input.profile.profileId,
-      patientId: patient.id,
-      profileRevision: input.profile.revision,
-      createdAt: now,
-    })
-    return patient
+    return this.#context.externalContext.materializeSyntheticPatient(input)
   }
 
   #materializeSyntheticCaseVisit(input: {
+    faceToFace?: boolean
     brief: Pick<PatientPersonaRevision, 'content' | 'revision'>
     caseId: string
     caseRevision: number
@@ -466,6 +756,7 @@ export class OutpatientRegistrationService {
     const now = this.#context.virtualTime(input.context)
     const registered = this.#registerPatient(input.transaction, input.context, {
       materializingSyntheticCase: true,
+      faceToFace: input.faceToFace === true,
       departmentId: input.departmentId,
       locationId: input.locationId,
       patientId: patient.id,
@@ -503,7 +794,6 @@ export class OutpatientRegistrationService {
         reference: `Patient/${patient.id}`,
         versionId: patient.meta?.versionId ?? '1',
       }, ...registered.effects],
-      eventPayload: registered.eventPayload,
     }
   }
 
@@ -512,6 +802,7 @@ export class OutpatientRegistrationService {
     context: ActorContext,
     registration: {
       materializingSyntheticCase?: boolean
+      faceToFace?: boolean
       departmentId: string
       locationId: string
       patientId: string
@@ -526,7 +817,8 @@ export class OutpatientRegistrationService {
       throw new WorkflowError('CATALOG_CONFLICT', 'The selected registration location is unavailable')
     }
     const visitType = this.#context.catalogItem(context, registration.visitTypeId, 'visit-type')
-    if (registration.visitDate !== this.#context.virtualTime(context).slice(0, 10)) {
+    const now = this.#context.virtualTime(context)
+    if (registration.visitDate !== shanghaiBusinessDate(now)) {
       throw new WorkflowError('CATALOG_CONFLICT', 'The visit date is outside the active virtual date')
     }
     if (this.#context.activeCaseByPatient(context, patient.id) !== undefined) {
@@ -542,8 +834,8 @@ export class OutpatientRegistrationService {
     const accountId = uuidv7()
     const chargeItemId = uuidv7()
     const chargeId = uuidv7()
-    const now = this.#context.virtualTime(context)
     const registrationNumber = this.#context.externalContext.allocateRegistrationNumber(registration.visitDate)
+    const serviceProviderRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, context)
     const encounter = transaction.fhir.create(context, {
       resourceType: 'Encounter',
       id: encounterId,
@@ -556,7 +848,7 @@ export class OutpatientRegistrationService {
         coding: [{ code: 'AMB', display: 'ambulatory', system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode' }],
       }],
       subject: { reference: `Patient/${patient.id}` },
-      serviceProvider: { reference: 'Organization/organization-clinmesh' },
+      serviceProvider: { reference: serviceProviderRef },
       location: [{ location: { reference: `Location/${location.id}` }, status: 'active' }],
       actualPeriod: { start: now },
     })
@@ -578,18 +870,21 @@ export class OutpatientRegistrationService {
       subject: [{ reference: `Patient/${patient.id}` }],
       servicePeriod: { start: now },
     })
-    const chargeItem = transaction.fhir.create(context, {
-      resourceType: 'ChargeItem',
-      id: chargeItemId,
-      status: 'billable',
-      code: { text: visitType.name_zh },
-      subject: { reference: `Patient/${patient.id}` },
-      encounter: { reference: `Encounter/${encounterId}` },
-      account: [{ reference: `Account/${accountId}` }],
-      occurrenceDateTime: now,
-      quantity: { value: 1 },
-      unitPriceComponent: { amount: { currency: 'CNY', value: visitType.price_fen / 100 } },
-    })
+    const requiresLocalPayment = this.#context.requiresLocalPayment
+    const chargeItem = requiresLocalPayment
+      ? transaction.fhir.create(context, {
+          resourceType: 'ChargeItem',
+          id: chargeItemId,
+          status: 'billable',
+          code: { text: visitType.name_zh },
+          subject: { reference: `Patient/${patient.id}` },
+          encounter: { reference: `Encounter/${encounterId}` },
+          account: [{ reference: `Account/${accountId}` }],
+          occurrenceDateTime: now,
+          quantity: { value: 1 },
+          unitPriceComponent: { amount: { currency: 'CNY', value: visitType.price_fen / 100 } },
+        }, { sourceModule: 'billing' })
+      : undefined
     this.#context.cases.insertOutpatientCase(context, {
       caseId,
       patientId: patient.id,
@@ -601,7 +896,7 @@ export class OutpatientRegistrationService {
       initialTaskId: queueTaskId,
       now,
     })
-    this.#context.diagnostics.registerOutpatientRequestContext(context, {
+    this.#context.externalContext.registerOutpatientRequestContext(context, {
       caseId,
       patientId: patient.id,
       encounterId,
@@ -610,7 +905,7 @@ export class OutpatientRegistrationService {
       this.#context.cases.insertOutpatientCaseSource(context, caseId, source.case_id)
     }
     if (registration.materializingSyntheticCase === true || source !== undefined) {
-      this.#context.consultations.insertConsultation(context, caseId)
+      this.#context.consultations.insertConsultation(context, caseId, registration.faceToFace)
     }
     this.#context.cases.insertRegistration(context, {
       registrationId,
@@ -620,45 +915,49 @@ export class OutpatientRegistrationService {
       encounterId,
       visitTypeId: visitType.item_id,
       visitDate: registration.visitDate,
+      intakeSource: 'registrar',
       createdAt: now,
     })
-    this.#context.billing.recordOutpatientRegistrationCharge(context, {
-      chargeId,
+    this.#context.previsitTasks()?.create(context, { visitId: registrationId, patientId: patient.id, visitDate: registration.visitDate })
+    this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
       caseId,
-      accountId,
-      chargeItemId,
+      patientId: patient.id,
+      departmentId: department.item_id,
+      sourceKind: 'registration',
       sourceReference: `Registration/${registrationId}`,
-      descriptionZh: visitType.name_zh,
-      descriptionEn: visitType.name_en,
-      unitPriceFen: visitType.price_fen,
-      totalFen: visitType.price_fen,
-      createdAt: now,
+      assignedAt: now,
     })
+    if (requiresLocalPayment) {
+      this.#context.billing.recordOutpatientRegistrationCharge(context, {
+        chargeId,
+        caseId,
+        accountId,
+        chargeItemId,
+        sourceReference: `Registration/${registrationId}`,
+        descriptionZh: visitType.name_zh,
+        descriptionEn: visitType.name_en,
+        unitPriceFen: visitType.price_fen,
+        totalFen: visitType.price_fen,
+        createdAt: now,
+      })
+    }
     return {
       data: {
         accountId,
-        chargeItemId,
+        ...(requiresLocalPayment ? { chargeItemId } : {}),
         encounterId,
+        intakeSource: 'registrar' as const,
         patientId: patient.id,
         queueTaskId,
         registrationId,
         status: 'awaiting-triage' as const,
-        totalFen: visitType.price_fen,
+        totalFen: requiresLocalPayment ? visitType.price_fen : 0,
       },
-      effects: [encounter, task, account, chargeItem].map(resource => ({
+      effects: [encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
         kind: 'created' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
       })),
-      eventPayload: {
-        caseId,
-        registrationId,
-        registrationNumber,
-        patientId: patient.id,
-        encounterId,
-        departmentId: department.item_id,
-        visitDate: registration.visitDate,
-      },
       outpatientCaseId: caseId,
     }
   }

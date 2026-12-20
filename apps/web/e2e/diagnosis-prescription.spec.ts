@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { confirmDoctorPreparationRequestSchema, type ConfirmDoctorPreparationRequest } from '@clinmesh/contracts/doctor-recommendations'
+import { editClinicalChangesetRequestSchema, prescriptionSheetGroupPayloadSchema, readClinicalChangesetResponseSchema, signClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   billingCaseSchema,
   billingQueueSchema,
@@ -15,13 +15,17 @@ import {
   pharmacyQueueSchema,
 } from '@clinmesh/contracts/his'
 import type { ReferenceMedicationProduct } from '@clinmesh/contracts/reference-data'
+import { CLINICAL_PROPOSAL_PORT } from '../../server/src/modules/clinical-proposal/index.ts'
+import { IDENTITY_PORT } from '../../server/src/modules/identity/ports.ts'
+import { OUTPATIENT_CHANGESET_EXECUTOR_PORT } from '../../server/src/modules/outpatient/ports.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { signInCashier, submitPayment } from './billing-payments.fixture.ts'
 import { test as base, expect } from './fixtures.ts'
 import { createInvestigationReferenceDatabase } from './investigation-workspace.fixture.ts'
-import { signInitialOutpatientRecordAndRefresh, signInitialOutpatientRecordByApi } from './outpatient-order-gate.fixture.ts'
+import { signChangesetInWorkspace, signInitialOutpatientRecordAndRefresh, signInitialOutpatientRecordByApi } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 const products: ReferenceMedicationProduct[] = [10, 20].map(count => ({
   id: `synthetic-acetaminophen-${count}`, code: `synthetic-acetaminophen-${count}`, genericName: '对乙酰氨基酚片',
@@ -36,6 +40,7 @@ const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startCons
     try {
       const referenceDatabasePath = await createInvestigationReferenceDatabase(directory, products)
       const app = await startBrowserServer(webRoot, {
+        extraEnabledModules: ['clinical-proposal'],
         activeReferenceReleaseId: 'investigation-e2e-v1', referenceDatabasePath,
         patientPersonaModel: 'synthetic-persona', syntheaProvider: new StubSyntheaProvider(),
         chatCompletionsProvider: { completeJson: async input => {
@@ -68,11 +73,15 @@ const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startCons
 
 for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription issuance available when Agent reads fail at ${width}px`, async ({ page, browserApp, consultationCase }) => {
   const errors: string[] = []
-  const confirmations: ConfirmDoctorPreparationRequest[] = []
+  const signRequests: unknown[] = []
+  const editRequests: z.infer<typeof editClinicalChangesetRequestSchema>[] = []
   await page.route(/\/recommendations\/(diagnosis|prescription|laboratory|imaging|pathology)$/, route => route.abort('failed'))
   page.on('request', request => {
-    if (/\/recommendations\/(diagnosis|prescription)\/actions\/confirm$/.test(new URL(request.url()).pathname)) {
-      confirmations.push(confirmDoctorPreparationRequestSchema.parse(request.postDataJSON()))
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign') {
+      signRequests.push(signClinicalChangesetRequestSchema.parse(request.postDataJSON()))
+    }
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit') {
+      editRequests.push(editClinicalChangesetRequestSchema.parse(request.postDataJSON()))
     }
   })
   page.on('pageerror', error => errors.push(error.message))
@@ -90,7 +99,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
 
   const queueNavigation = page.getByRole('tablist', { name: '门诊诊疗', exact: true })
   await openQueue(page)
-  for (const label of ['在诊', '待诊', '完诊']) await expect(queueNavigation.getByRole('tab', { name: label, exact: true })).toContainText(/\d/)
+  for (const [label, text] of [['在诊', '在诊1'], ['待诊', '待诊'], ['完诊', '完诊']]) {
+    await expect(queueNavigation.getByRole('tab', { name: label!, exact: true })).toHaveText(text!)
+  }
   const widths = await queueNavigation.getByRole('tab').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
   await closeQueue(page)
@@ -99,6 +110,11 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     const response = await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`)
     expect(response.status()).toBe(200)
     return doctorCaseDetailSchema.parse(await response.json())
+  }
+  const readChangeset = async () => {
+    const response = await page.request.get(`${browserApp.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encodeURIComponent(consultationCase.outpatientCaseId)}`)
+    expect(response.status()).toBe(200)
+    return readClinicalChangesetResponseSchema.parse(await response.json()).changeset
   }
   const catalog = clinicalCatalogSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json())
   if (!catalog.prescriptionConclusionSupported) throw new Error('The synthetic case must support independent prescriptions')
@@ -110,48 +126,53 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   const diagnosisSection = page.locator('[data-agent-section="diagnosis"]')
   const diagnosisEntry = diagnosisSection.getByRole('region', { name: '填写诊断', exact: true })
   await expect(diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true })).toBeVisible()
-  expect((await readCase()).diagnosis?.draft).toBeUndefined()
-  // 弹窗合同：目录浏览、选择与诊断信息填写在同一次「选择诊断」弹窗内完成。
   await diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisComposer = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  // 该病例没有参考疾病数据，弹窗打开后直接列出本院目录。
   await diagnosisComposer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true }).click()
+  await expect(diagnosisComposer.getByText('初步', { exact: true })).toBeVisible()
   await diagnosisComposer.getByLabel('诊断备注', { exact: true }).fill('合成病例：根据当前问诊与查体确认。')
   await diagnosisComposer.getByRole('button', { name: '加入诊断', exact: true }).click()
   await expect(diagnosisComposer).toBeVisible()
   await diagnosisComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(diagnosisSection.getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  const pendingDiagnoses = page.getByRole('region', { name: '待确认诊断', exact: true })
-  await expect(page.getByRole('button', { name: '确认诊断', exact: true })).toHaveCount(0)
-  await pendingDiagnoses.getByRole('button', { name: /^确认选中诊断/ }).click()
+  const pendingDiagnoses = page.getByRole('region', { name: '待签批诊断清单', exact: true })
+  await expect(pendingDiagnoses).toContainText(diagnosis.nameZh)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   const list = page.getByRole('region', { name: '诊断列表', exact: true })
   await expect(list).toBeVisible()
-  await expect(diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true })).toBeVisible()
   expect((await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(1)
-
-  await page.getByRole('button', { name: '修改已确认诊断', exact: true }).click()
-  const openPending = pendingDiagnoses.getByRole('button', { name: `查看待开具 ${diagnosis.nameZh}`, exact: true })
-  await openPending.click()
-  const pendingDetail = page.getByRole('region', { name: '待开具项目详情', exact: true })
-  await expect(pendingDetail).toBeVisible()
-  await expect(page.getByRole('dialog', { name: '调整项目', exact: true })).toHaveCount(0)
-  await pendingDetail.getByRole('textbox', { name: '备注', exact: true }).fill('合成病例：复核后补充诊断说明。')
-  await expect(pendingDetail.getByRole('button', { name: /^确认选中诊断/ })).toBeDisabled()
-  await expect(list.getByRole('cell', { name: '合成病例：根据当前问诊与查体确认。', exact: true })).toBeVisible()
-  await expect(pendingDetail.getByRole('textbox', { name: '备注', exact: true })).toHaveValue('合成病例：复核后补充诊断说明。')
-  await pendingDetail.getByRole('button', { name: '保留本次调整', exact: true }).click()
-  await expect(page.locator('[data-agent-section="diagnosis"]').getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  await expect(pendingDiagnoses.getByRole('button', { name: /^确认选中诊断/ })).toHaveCount(0)
-  await pendingDetail.getByRole('button', { name: /^确认选中诊断/ }).click()
-  await expect.poll(async () => (await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(2)
+  await openWorkspaceTab(page, '处方')
+  await expect(page.getByText('主诊断仍为初步', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '无需用药', exact: true }).click()
+  await page.getByRole('button', { name: '去确认诊断', exact: true }).click()
+  const verify = page.getByRole('dialog', { name: '编辑诊断' })
+  await expect(verify.getByText('初步', { exact: true })).toBeVisible()
+  await verify.getByRole('button', { name: '保存修改' }).click()
+  await expect(page.getByRole('button', { name: '去确认诊断' })).toBeFocused()
+  await page.getByRole('button', { name: '开具处方', exact: true }).click()
+  await openWorkspaceTab(page, '诊断')
+  await expect(pendingDiagnoses).toContainText(diagnosis.nameZh)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await expect(list).toContainText('主诊断 · 初步')
+  expect((await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(2)
+  await page.getByRole('button', { name: /^完诊核对/ }).click()
+  const row = page.getByRole('region', { name: '完诊清单' }).getByRole('listitem').filter({ hasText: '主诊断仍为初步' })
+  await row.getByRole('button').click()
+  await expect(list.locator('[data-primary-verification]')).toBeFocused()
+  await list.getByRole('button', { name: `核实主诊断 · ${diagnosis.nameZh}` }).click()
+  const editDiagDialog = page.getByRole('dialog', { name: '编辑诊断', exact: true })
+  await editDiagDialog.getByText('已确认', { exact: true }).click()
+  await editDiagDialog.getByLabel('诊断备注', { exact: true }).fill('合成病例：复核后补充诊断说明。')
+  await editDiagDialog.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await expect.poll(async () => (await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(3)
+  expect((await readCase()).diagnosis?.confirmation?.entries[0]?.verificationStatus).toBe('confirmed')
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.note).toBe('合成病例：复核后补充诊断说明。')
   await expect(list.getByRole('cell', { name: '合成病例：复核后补充诊断说明。', exact: true })).toBeVisible()
-  await list.getByLabel('搜索本次诊断').fill('没有匹配项')
-  await expect(list.getByText('没有匹配的诊断', { exact: true })).toBeVisible()
+  await expect(list.getByLabel('搜索本次诊断')).toHaveCount(0)
+  await expect(list.getByRole('group', { name: '筛选诊断' })).toHaveCount(0)
   expect((await readCase()).diagnosis?.confirmation?.entries).toHaveLength(1)
-  await list.getByRole('button', { name: '查看全部诊断', exact: true }).click()
-  // 列表视图下追加诊断同样经弹窗完成：空检索列出本院目录，检索无结果时给出空态。
   await diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true }).click()
   const appendComposer = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await expect(appendComposer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true })).toBeVisible()
@@ -164,11 +185,8 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await openWorkspaceTab(page, '处方')
   const prescriptionSection = page.locator('[data-agent-section="prescription"]')
   const medicationEntry = prescriptionSection.getByRole('region', { name: '填写处方', exact: true })
-  const pendingPrescription = page.getByRole('region', { name: '待开具处方', exact: true })
+  const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
   await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeVisible()
-  await expect(medicationEntry.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)
-  expect((await readCase()).medicationConclusion?.draft).toBeUndefined()
-  // 弹窗合同：默认打开「本院药房」；显式切换至「国家参考目录」后检索参考产品（用于编辑与删除草稿，暂不开具）。
   await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
   const medicationComposer = page.getByRole('dialog', { name: '选择药品', exact: true })
   await expect(medicationComposer.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -190,17 +208,17 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(medicationComposer).toBeVisible()
   await medicationComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  // 弹窗合同下编辑同样在弹窗内完成：拦截 PUT 制造保存失败，再走重试保存。
-  await pendingPrescription.getByRole('button', { name: '换药 对乙酰氨基酚片', exact: true }).click()
+  await expect(pendingPrescription).toContainText(medication.nameZh)
+
+  await pendingPrescription.getByRole('button', { name: `编辑 ${medication.nameZh}`, exact: true }).click()
   const editComposer = page.getByRole('dialog', { name: '编辑药品', exact: true })
   await expect(editComposer.getByRole('tab', { name: '国家参考目录', exact: true })).toHaveAttribute('aria-selected', 'true')
   const editDose = editComposer.getByLabel('剂量', { exact: true })
   await expect(editDose).toHaveValue(medication.defaultDoseText)
-  const draftPath = `**/encounters/${(await readCase()).encounter.id}/prescription/draft`
+  const editPath = '**/clinical-changesets/actions/edit'
   let rejectedSave = false
-  await page.route(draftPath, route => {
-    if (!rejectedSave && route.request().method() === 'PUT') {
+  await page.route(editPath, route => {
+    if (!rejectedSave && route.request().method() === 'POST') {
       rejectedSave = true
       return route.abort('failed')
     }
@@ -208,22 +226,32 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   })
   await editDose.fill('500 mg（合成新输入）')
   await editComposer.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-  // 弹窗关闭后输入并入本地草稿：卡片先呈现新值，保存失败时仍保留。
-  await expect(pendingPrescription).toContainText('500 mg（合成新输入）')
-  await medicationEntry.getByRole('button', { name: '重试保存', exact: true }).click()
+  await expect(editComposer).toBeVisible()
+  await expect(editDose).toHaveValue('500 mg（合成新输入）')
+  await expect(editComposer.getByLabel('频次', { exact: true })).toHaveValue(medication.defaultFrequencyCode)
+  await expect(editComposer.getByLabel('疗程', { exact: true })).toHaveValue(String(medication.defaultCourseDays))
+  await expect(editComposer.getByLabel('数量', { exact: true })).toHaveValue(String(medication.defaultQuantity))
+  await expect(editComposer.getByRole('region', { name: '用药信息', exact: true })).toContainText('10片/盒')
+  await expect(editComposer.getByRole('button', { name: '保存修改', exact: true })).toBeEnabled()
   expect(rejectedSave).toBe(true)
+  await editComposer.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(pendingPrescription).toContainText('500 mg（合成新输入）')
-  await expect.poll(async () => (await readCase()).medicationConclusion?.draft?.items[0]?.doseText).toBe('500 mg（合成新输入）')
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  await page.unroute(draftPath)
+  await expect.poll(async () => {
+    const group = (await readChangeset())?.groups.find(item => item.groupKind === 'prescription-sheet' && item.status === 'draft')
+    return group === undefined ? undefined : prescriptionSheetGroupPayloadSchema.parse(group.payload).items[0]?.doseText
+  }).toBe('500 mg（合成新输入）')
+  await page.unroute(editPath)
   await expect(page.getByRole('button', { name: '正式开具处方', exact: true })).toHaveCount(0)
-  let releaseDeletion!: () => void
-  let deletionCompleted!: () => void
+
+  let releaseDeletion: () => void = () => {}
+  let deletionCompleted: () => void = () => {}
   const deletionHeld = new Promise<void>(resolve => { releaseDeletion = resolve })
   const deletionReady = new Promise<void>(resolve => { deletionCompleted = resolve })
-  await page.route(draftPath, async route => {
-    if (route.request().method() !== 'DELETE') return route.continue()
+  await page.route(editPath, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const request = editClinicalChangesetRequestSchema.parse(route.request().postDataJSON())
+    if (!request.input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'discard-group')) return route.continue()
     const response = await route.fetch()
     expect(response.status()).toBe(200)
     deletionCompleted()
@@ -231,7 +259,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     await route.fulfill({ response })
   })
   try {
-    await page.getByRole('button', { name: '删除草稿', exact: true }).click()
+    await medicationEntry.getByRole('button', { name: '删除草稿', exact: true }).click()
     await page.getByRole('alertdialog', { name: '确认删除处方草稿', exact: true }).getByRole('button', { name: '确认删除', exact: true }).click()
     await deletionReady
     // 删除挂起期间确认窗口保留、入口禁用，完成后窗口关闭、入口恢复，可再次添加药品。
@@ -239,15 +267,15 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     await expect(page.locator('[data-agent-catalog-trigger="medication"]')).toBeDisabled()
     releaseDeletion()
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
-    await expect.poll(async () => (await readCase()).medicationConclusion?.draft).toBeUndefined()
-    await expect(pendingPrescription.getByRole('checkbox')).toHaveCount(0)
+    await expect.poll(async () => (await readChangeset())?.groups.some(g => g.groupKind === 'prescription-sheet' && g.status === 'draft') ?? false).toBe(false)
+    await expect(pendingPrescription.getByRole('button', { name: /^编辑 / })).toHaveCount(0)
     await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeEnabled()
     await expect(medicationEntry.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)
   } finally {
     releaseDeletion()
-    await page.unroute(draftPath)
+    await page.unroute(editPath)
   }
-  // 重新添加并在弹窗内切换包装为 20片/盒，这条才是最终开具的药品。
+
   await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
   const finalComposer = page.getByRole('dialog', { name: '选择药品', exact: true })
   await finalComposer.getByRole('tab', { name: '国家参考目录', exact: true }).click()
@@ -263,12 +291,11 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await finalDetails.getByLabel('疗程', { exact: true }).fill(String(medication.defaultCourseDays))
   await finalDetails.getByLabel('数量', { exact: true }).fill(String(medication.defaultQuantity))
   await finalComposer.getByRole('button', { name: '加入处方', exact: true }).click()
-  await expect(finalComposer.getByRole('region', { name: '处方待开清单', exact: true })).toContainText('500 mg · 20片/盒 · 单次 0.5 g · 必要时（PRN） · 口服（po） · 3 天')
+  await expect(finalComposer.getByRole('region', { name: '处方待签批清单', exact: true })).toContainText('500 mg · 20片/盒 · 单次 0.5 g · 必要时（PRN） · 口服（po） · 3 天')
   await finalComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
   await expect(pendingPrescription).toContainText('500 mg · 20片/盒')
-  await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: `对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 ${medication.defaultQuantity} · 疗程 3 天` })
   const medications = page.getByRole('region', { name: '药品列表', exact: true })
   await expect(medications).toBeVisible()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
@@ -280,6 +307,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(medications).toContainText('必要时（PRN）')
   await expect(medications).toContainText('口服（po）')
   await expect(medications).toContainText(medication.defaultDoseText)
+  await expect(page.getByLabel('搜索处方药品')).toHaveCount(0)
   await expect(medications.getByText('要改药先撤回处方。', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription?.items).toHaveLength(1)
 
@@ -290,21 +318,41 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await page.getByRole('alertdialog', { name: '确认撤回处方', exact: true }).getByRole('button', { name: '确认撤回', exact: true }).click()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('withdrawn')
   await page.getByRole('button', { name: '无需用药', exact: true }).click()
-  await page.getByRole('button', { name: '确认无需用药', exact: true }).click()
-  await page.getByRole('alertdialog', { name: '确认无需用药', exact: true }).getByRole('button', { name: '确认无需用药', exact: true }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByText('已确认无需用药', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription?.items).toHaveLength(1)
   expect((await readCase()).medicationConclusion?.noMedication).toBeDefined()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  expect(confirmations).toHaveLength(3)
-  for (const confirmation of confirmations) {
-    expect(confirmation.input.generation).toBeUndefined()
-    expect(confirmation.input.inputFingerprint).toBeUndefined()
-    expect(confirmation.input.selections.every(selection => selection.source === 'manual')).toBe(true)
+  expect(signRequests).toHaveLength(5)
+  expect(editRequests.length).toBeGreaterThan(0)
+  for (const request of editRequests) {
+    expect('generation' in request.input).toBe(false)
+    expect('inputFingerprint' in request.input).toBe(false)
+    expect(request.input.edits.flatMap(edit => edit.operations ?? []).every(operation => !('adoptedFromDraftId' in operation) || operation.adoptedFromDraftId === undefined)).toBe(true)
   }
   expect((await readCase()).medicationConclusion?.prescription?.items[0]?.catalogItemId).toBe('synthetic-acetaminophen-20')
-  expect(confirmations[2]?.input.selections[0]).toMatchObject({ referenceProduct: { id: 'synthetic-acetaminophen-20', packageDescription: '20片/盒' } })
+  expect((await readCase()).medicationConclusion?.prescription?.items[0]?.referenceProduct).toMatchObject({ id: 'synthetic-acetaminophen-20', packageDescription: '20片/盒' })
   expect(errors).toEqual([])
+  await page.getByRole('button', { name: '撤回无需用药', exact: true }).click()
+  await page.getByRole('alertdialog', { name: '确认撤回无需用药' }).getByRole('button', { name: '确认撤回' }).click()
+  await expect(page.getByText('无需用药 · 已撤回', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '开具处方', exact: true }).click()
+  await expect(medicationEntry).toBeVisible()
+  await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
+  const reopened = page.getByRole('dialog')
+  await reopened.getByRole('tab', { name: '本院药房', exact: true }).click()
+  await reopened.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
+  await reopened.getByRole('button', { name: '加入处方', exact: true }).click()
+  await reopened.getByRole('button', { name: '完成选择', exact: true }).click()
+  const remove = pendingPrescription.getByRole('button', { name: '移除 对乙酰氨基酚片', exact: true })
+  const before = editRequests.length
+  await remove.evaluate(button => { if (button instanceof HTMLElement) { button.click(); button.click() } })
+  await expect(remove).toHaveCount(0)
+  await page.reload()
+  await openWorkspaceTab(page, '处方')
+  await expect(medicationEntry).toBeVisible()
+  await expect(remove).toHaveCount(0)
+  expect(editRequests.slice(before)).toHaveLength(1)
 })
 
 async function signAndCompleteEncounter(page: import('@playwright/test').Page, origin: string, caseId: string) {
@@ -326,7 +374,7 @@ async function signAndCompleteEncounter(page: import('@playwright/test').Page, o
   const refreshed = doctorCaseDetailSchema.parse(await (await page.request.get(`${origin}/api/his/v1/doctor/cases/${caseId}`)).json())
   const completeResponse = await page.request.fetch(`${origin}${basePath}/actions/complete`, {
     method: 'POST',
-    headers: { origin, 'idempotency-key': randomUUID() },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) },
     data: { expectedVersions: { [encounterRef]: refreshed.encounter.versionId }, input: {} },
   })
   expect(completeResponse.status()).toBe(200)
@@ -362,16 +410,17 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
+  await diagnosisDialog.getByText('已确认', { exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('region', { name: '待确认诊断', exact: true }).getByRole('button', { name: /^确认选中诊断/ }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 
-  // 处方页：先选适应证仅限流感的奥司他韦，验证具体适应证不符原因。
+  // 处方页：同时加入 R50.9 允许的对乙酰氨基酚片与仅限流感的奥司他韦，构造确定性预演拦截场景。
   await openWorkspaceTab(page, '处方')
   const medicationEntry = page.locator('[data-agent-section="prescription"]').getByRole('region', { name: '填写处方', exact: true })
-  const pendingPrescription = page.getByRole('region', { name: '待开具处方', exact: true })
+  const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
   await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
   const oseltamivirDialog = page.getByRole('dialog', { name: '选择药品', exact: true })
   await expect(oseltamivirDialog.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -382,33 +431,49 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await nitroRoute.click()
   await page.getByRole('option', { name: '口服（po）', exact: true }).click()
   await expect(nitroRoute).toContainText('口服（po）')
+  await oseltamivirDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
+  await oseltamivirDialog.getByRole('button', { name: '加入处方', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '选择 磷酸奥司他韦胶囊', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '加入处方', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
-  // 适应证不符定位到药行：只标红奥司他韦并写明诊断，顶部只给出味数。
-  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
-  await expect(pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
-    .getByText('诊断「发热，未特指 R50.9」不在这味药的适应证内', { exact: true })).toBeVisible()
-  await expect(pendingPrescription.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+  await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
+  await expect(pendingPrescription).toContainText('磷酸奥司他韦胶囊')
 
-  // 将唯一条目替换为 R50.9 允许的本院药房对乙酰氨基酚片并正式开具
-  await pendingPrescription.getByRole('button', { name: '换药 磷酸奥司他韦胶囊', exact: true }).click()
-  const replaceDialog = page.getByRole('dialog', { name: '编辑药品', exact: true })
-  await expect(replaceDialog.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await replaceDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
-  await replaceDialog.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
-  await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
+  // 确定性预演拦截：核对窗口禁用签发按钮；返回草稿后仅标红被拒药行、保留未受影响行并核对味数与无笼统提示。
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await expect(summaryDialog).toBeVisible()
+  await expect(summaryDialog.getByText(/磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 \d+ · 疗程 \d+ 天/)).toBeVisible()
+  await expect(summaryDialog.getByText(/对乙酰氨基酚片 · 0\.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/)).toBeVisible()
+  await expect(summaryDialog.getByRole('button', { name: '签发处方（2 种药）', exact: true })).toBeDisabled()
+  await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
+  await expect(summaryDialog).toHaveCount(0)
+
+  const indicationReason = '诊断「发热，未特指 R50.9」不在这味药的适应证内'
+  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
+  const rejectedRow = pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
+  const allowedRow = pendingPrescription.getByRole('group', { name: '对乙酰氨基酚片', exact: true })
+  await expect(rejectedRow.getByText(indicationReason, { exact: true })).toBeVisible()
+  await expect(rejectedRow).toHaveClass(/border-destructive/)
+  await expect(allowedRow).toBeVisible()
+  await expect(allowedRow.getByText(indicationReason, { exact: true })).toHaveCount(0)
+  await expect(allowedRow).not.toHaveClass(/border-destructive/)
+  await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+
+  // 移除适应证不符的奥司他韦，保留 R50.9 允许的本院药房对乙酰氨基酚片并正式签批
+  await pendingPrescription.getByRole('button', { name: '移除 磷酸奥司他韦胶囊', exact: true }).click()
+  await expect(pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })).toHaveCount(0)
+  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toHaveCount(0)
+  await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
+  await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: /对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/ })
   await expect(page.getByRole('region', { name: '药品列表', exact: true })).toBeVisible()
   // 开具不改变就诊版本：不刷新页面，完诊清单计数也随服务端结果更新。
   const issuedCase = doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`)).json())
   const issuedCompletion = encounterCompletionPreviewSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/encounters/${issuedCase.encounter.id}/completion`)).json())
   expect(issuedCompletion.items.find(item => item.code === 'medication-conclusion-recorded')?.status).toBe('complete')
-  await expect(page.getByRole('button', { name: `完诊清单 ${issuedCompletion.items.filter(item => item.status === 'complete').length}/${issuedCompletion.items.length}`, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: `完诊核对 ${issuedCompletion.items.filter(item => item.status === 'complete').length}/${issuedCompletion.items.length}`, exact: true })).toBeVisible()
 
   await signAndCompleteEncounter(page, browserApp.origin, consultationCase.outpatientCaseId)
 
@@ -466,10 +531,11 @@ test('completes encounter with national reference external prescription without 
   await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
+  await diagnosisDialog.getByText('已确认', { exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('region', { name: '待确认诊断', exact: true }).getByRole('button', { name: /^确认选中诊断/ }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 
   await openWorkspaceTab(page, '处方')
@@ -490,9 +556,8 @@ test('completes encounter with national reference external prescription without 
   await dialog.getByRole('button', { name: '加入处方', exact: true }).click()
   await dialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
 
-  await page.getByRole('region', { name: '待开具处方', exact: true }).getByRole('button', { name: /^开具处方/ }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByText('电子外延处方已开具，不在本院收费或药房发药。', { exact: true })).toBeVisible()
 
   await signAndCompleteEncounter(page, browserApp.origin, consultationCase.outpatientCaseId)
@@ -513,4 +578,133 @@ test('completes encounter with national reference external prescription without 
   expect(pharmacistLogin.status()).toBe(200)
   const pharmacyQueue = pharmacyQueueSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/pharmacy/queue?status=pending`)).json())
   expect(pharmacyQueue.items.filter(item => item.caseId === consultationCase.outpatientCaseId)).toHaveLength(0)
+})
+
+test('localizes disallowed prescription row after deterministic execution conflict recovery without generic failure copy', async ({ page, browserApp, consultationCase }) => {
+  const proposal = browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  await page.route(/\/recommendations\/(diagnosis|prescription|laboratory|imaging|pathology)$/, route => route.abort('failed'))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+  await signInitialOutpatientRecordAndRefresh(page, browserApp.origin, consultationCase.outpatientCaseId, {
+    assessment: '合成病例初诊评估为流感，拟开具奥司他韦与对乙酰氨基酚。',
+    chiefComplaint: '合成发热伴咳嗽一天。',
+    disposition: '门诊对症抗病毒治疗。',
+    followUp: '症状持续加重及时复诊。',
+    historyOfPresentIllness: '一天前发热伴咽痛、咳嗽。',
+    menstrualHistory: '患者自述已绝经，年龄记不清。',
+    obstetricHistory: '患者自述孕2产2。',
+    physicalExamination: '神志清楚，双肺呼吸音清。',
+  })
+
+  const catalog = clinicalCatalogSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json())
+  const influenza = catalog.diagnoses.find(item => item.code === 'J10.1')
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')
+  if (influenza === undefined || fever === undefined) {
+    throw new Error('The synthetic catalog must provide both J10.1 and R50.9 diagnoses')
+  }
+
+  // 先确认 J10.1（流感伴呼吸道表现），使对乙酰氨基酚与奥司他韦均通过预演。
+  await openWorkspaceTab(page, '诊断')
+  await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
+  const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
+  await diagnosisDialog.getByRole('button', { name: `选择 ${influenza.nameZh} ${influenza.code}`, exact: true }).click()
+  await diagnosisDialog.getByText('已确认', { exact: true }).click()
+  await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
+  await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toContainText(influenza.nameZh)
+
+  // 处方页加入 2 味药：对乙酰氨基酚片（R50.9 允许）+ 磷酸奥司他韦胶囊（仅限流感）
+  await openWorkspaceTab(page, '处方')
+  const medicationEntry = page.locator('[data-agent-section="prescription"]').getByRole('region', { name: '填写处方', exact: true })
+  const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
+  await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '选择药品', exact: true })
+  await dialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
+  await dialog.getByRole('button', { name: '加入处方', exact: true }).click()
+  await dialog.getByRole('button', { name: '选择 磷酸奥司他韦胶囊', exact: true }).click()
+  await dialog.getByRole('button', { name: '加入处方', exact: true }).click()
+  await dialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // 预演通过：签发按钮处于可点击状态。
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await expect(summaryDialog).toBeVisible()
+  const signButton = summaryDialog.getByRole('button', { name: '签发处方（2 种药）', exact: true })
+  await expect(signButton).toBeEnabled()
+
+  // 确定性注入执行冲突：在签批冻结后、处方执行前将已确认的主诊断切换为 R50.9，使执行阶段稳定命中适应证拦截并进入恢复面板。
+  const identity = browserApp.runtime.moduleHost.ports.resolve(IDENTITY_PORT)
+  const outpatientExecutor = browserApp.runtime.moduleHost.ports.resolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
+  const roleHeader = await currentRoleHeader(page, browserApp.origin)
+  const cookieHeader = (await page.context().cookies()).map(item => `${item.name}=${item.value}`).join('; ')
+  const { actor } = await identity.resolveSessionContext(new Headers({ cookie: cookieHeader, ...roleHeader }), { requirePractitionerRoleHeader: true })
+  const currentBeforeSign = doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`)).json())
+  const encounterRef = `Encounter/${currentBeforeSign.encounter.id}`
+  const expectedVersions = { [encounterRef]: currentBeforeSign.encounter.versionId }
+  let conflictInjected = false
+  proposal.setTestHooks?.({
+    onAfterFreeze: () => {
+      if (conflictInjected) return
+      conflictInjected = true
+      outpatientExecutor.executeDiagnosisSetGroup({
+        context: actor,
+        caseId: consultationCase.outpatientCaseId,
+        expectedVersions,
+        idempotencyKey: randomUUID(),
+        payload: {
+          items: [{
+            rowId: 'dx-conflict-r50',
+            catalogItemId: fever.id,
+            role: 'primary',
+            verificationStatus: 'confirmed',
+          }],
+        },
+      })
+    },
+  })
+
+  try {
+    await signButton.click()
+    const recovery = page.locator('[data-changeset-recovery-panel]')
+    await expect(recovery).toBeVisible()
+    await expect(recovery).toContainText('签批失败')
+    await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+    expect(conflictInjected).toBe(true)
+
+    await recovery.getByRole('button', { name: '回到草稿', exact: true }).click()
+    await expect(recovery).toHaveCount(0)
+
+    // 回到草稿后逐行定位被拒药品与诊断原因，未受影响药品不标红，且不得出现笼统错误提示。
+    const indicationReason = `诊断「${fever.nameZh} ${fever.code}」不在这味药的适应证内`
+    await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
+    const rejectedRow = pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
+    const allowedRow = pendingPrescription.getByRole('group', { name: '对乙酰氨基酚片', exact: true })
+    await expect(rejectedRow.getByText(indicationReason, { exact: true })).toBeVisible()
+    await expect(rejectedRow).toHaveClass(/border-destructive/)
+    await expect(allowedRow).toBeVisible()
+    await expect(allowedRow.getByText(indicationReason, { exact: true })).toHaveCount(0)
+    await expect(allowedRow).not.toHaveClass(/border-destructive/)
+    await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+
+    // 移除被拒药品后可正常签发未受影响的对乙酰氨基酚片
+    await pendingPrescription.getByRole('button', { name: '移除 磷酸奥司他韦胶囊', exact: true }).click()
+    await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toHaveCount(0)
+    await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: /对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/ })
+    await expect(page.getByRole('region', { name: '药品列表', exact: true })).toContainText('对乙酰氨基酚片')
+  } finally {
+    proposal.setTestHooks?.(undefined)
+  }
 })

@@ -14,7 +14,7 @@ async function prepareNearReferencePlan(app: PciBrowserApp) {
   expect((await s.request('inpatient-doctor', `${stay.path}/pci-selection/confirm`, { expectedVersion: 0, parameters: { ...pciAgentParameters, requestId: stay.requestId } })).status).toBe(200)
   await s.runtime.dispatchPending()
   const admission = (await s.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
-  expect((await s.request('inpatient-doctor', `${stay.path}/drg/reservations`, { encounterVersion: admission.versionId,
+  expect((await s.request('inpatient-doctor', `${stay.path}/material-reservations`, { encounterVersion: admission.versionId,
     materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 20, reason: '独立合成备用方案' })).status).toBe(200)
   return { s, stay, admission }
 }
@@ -52,7 +52,7 @@ export async function runEquivalentMaterialJourney(page: Page, app: PciBrowserAp
   expect(draft.items.some(item => item.materialId === 'hospital-material-pci-stent-equivalent-b')).toBe(true)
   await page.getByRole('button', { name: '确认手术耗材', exact: true }).click()
   await expect(materials).toContainText('已为本计划预留')
-  const reserved = await s.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reserved = await s.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const own = reserved.reservations.filter(item => item.requestId === stay.requestId && item.status === 'reserved')
   expect(own).toHaveLength(4)
   expect(own.some(item => item.materialId === 'hospital-material-pci-stent-equivalent-b' && item.quantity === 1 && item.priceFen === 53000)).toBe(true)

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  actorKindSchema,
   caseLaboratoryCatalogSearchSchema,
   completedCaseLaboratoryRequestSchema,
   clinicalCatalogSchema,
   clinicalDocumentContentSchema,
   clinicalDocumentDraftContentSchema,
-  consultationHistorySummarySchema,
-  consultationRecordingSourceSchema,
+  clinicalDocumentFieldSchema,
   completeEncounterRequestSchema,
   completedCaseClinicalDocumentSchema,
   deletePrescriptionDraftRequestSchema,
@@ -17,8 +17,17 @@ import {
   laboratoryRequestStateSchema,
   laboratoryResultSchema,
   laboratoryServiceSnapshotSchema,
+  PRACTITIONER_ROLE_ERROR_CODES,
+  PRACTITIONER_ROLE_HEADER,
+  PRACTITIONER_ROLE_REQUIRED_ERROR_CODE,
+  practitionerRoleErrorCodeSchema,
   prescriptionDraftContentSchema,
   publishLaboratoryServicesRequestSchema,
+  roleCodeSchema,
+  sessionContextResponseSchema,
+  sessionContextSchema,
+  systemRoleCodeSchema,
+  worldModeSchema,
 } from '../src/his.ts'
 import { investigationResultContentSchema } from '../src/scenario.ts'
 
@@ -81,19 +90,8 @@ describe('HIS contracts', () => {
         expect(schema.safeParse({ ...legacy, [field]: '史'.repeat(4001) }).success).toBe(false)
       }
     }
-    for (const field of ['familyHistory', 'allergyHistory', 'menstrualHistory', 'obstetricHistory']) expect(consultationHistorySummarySchema.safeParse({ field,
-      relation: 'addition', facts: [{ text: '患者明确提供的病史', sources: [{ sourceTurnId: 'synthetic', quote: '患者明确提供的原话。' }] }],
-    }).success).toBe(true)
-  })
-  it.each(['sessionId', 'messageId', 'rpcId'])('keeps recording source %s within native identifier bounds', field => {
-    const source = { id: 'doctor-source-1', kind: 'doctor', messageText: '查体：双肺呼吸音清。',
-      recordedAt: '2026-10-15T09:00:00+08:00' }
-    for (const length of [129, 256]) {
-      const value = 'x'.repeat(length)
-      expect(consultationRecordingSourceSchema.parse({ ...source, [field]: value })).toMatchObject({ [field]: value })
-    }
-    for (const value of ['', 'x'.repeat(257)]) {
-      expect(consultationRecordingSourceSchema.safeParse({ ...source, [field]: value }).success).toBe(false)
+    for (const field of ['familyHistory', 'allergyHistory', 'menstrualHistory', 'obstetricHistory']) {
+      expect(clinicalDocumentFieldSchema.safeParse(field).success).toBe(true)
     }
   })
 
@@ -247,6 +245,42 @@ describe('HIS contracts', () => {
     }
 
     expect(encounterCompletionPreviewSchema.safeParse(preview).success).toBe(true)
+    expect(encounterCompletionPreviewSchema.safeParse({
+      ...preview,
+      items: [
+        ...preview.items,
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'incomplete',
+          statusText: '存在已采纳但未签批的变更内容',
+          target: 'clinical-document',
+        },
+        {
+          code: 'structured-directives-acknowledged',
+          status: 'incomplete',
+          statusText: '存在待确认录入医院系统的结构化指令',
+          target: 'medication-conclusion',
+        },
+      ],
+    }).success).toBe(true)
+    expect(encounterCompletionPreviewSchema.safeParse({
+      ...preview,
+      items: [
+        ...preview.items,
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'incomplete',
+          statusText: '存在已采纳但未签批的变更内容',
+          target: 'clinical-document',
+        },
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'complete',
+          statusText: '无已采纳未签批变更内容',
+          target: 'clinical-document',
+        },
+      ],
+    }).success).toBe(false)
     expect(encounterCompletionPreviewSchema.safeParse({
       ...preview,
       items: preview.items.slice(0, -1),
@@ -792,5 +826,100 @@ describe('HIS contracts', () => {
       ...request,
       correctionSupported: true,
     }).correctionSupported).toBe(true)
+  })
+
+  it('defines actorKind and 7 system roles strictly separate from human RoleCode', () => {
+    expect(actorKindSchema.options).toEqual(['human', 'agent', 'system'])
+    expect(systemRoleCodeSchema.options).toEqual([
+      'system-background',
+      'lis-system',
+      'ris-system',
+      'pathology-system',
+      'previsit-intake-system',
+      'followup-care-system',
+      'patient-channel-system',
+    ])
+    const humanRoles = new Set<string>(roleCodeSchema.options)
+    expect(humanRoles.has('followup-nurse')).toBe(true)
+    expect(roleCodeSchema.parse('followup-nurse')).toBe('followup-nurse')
+    expect(systemRoleCodeSchema.safeParse('followup-nurse').success).toBe(false)
+    for (const systemRole of systemRoleCodeSchema.options) {
+      expect(humanRoles.has(systemRole), systemRole).toBe(false)
+      expect(roleCodeSchema.safeParse(systemRole).success, systemRole).toBe(false)
+      expect(systemRoleCodeSchema.parse(systemRole)).toBe(systemRole)
+    }
+    for (const humanRole of roleCodeSchema.options) {
+      expect(systemRoleCodeSchema.safeParse(humanRole).success, humanRole).toBe(false)
+    }
+    const baseSession = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        roleCode: 'administrator' as const,
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [],
+      user: {
+        email: 'admin@example.com',
+        id: 'user-admin',
+        name: '管理员',
+      },
+    }
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, roleCode: 'followup-nurse' as const },
+    }).actor.roleCode).toBe('followup-nurse')
+    expect(sessionContextSchema.parse(baseSession).actor.actorKind).toBeUndefined()
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'human' as const },
+    }).actor.actorKind).toBe('human')
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'agent' as const },
+    }).actor.actorKind).toBe('agent')
+    expect(sessionContextSchema.safeParse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'system' },
+    }).success).toBe(false)
+    expect(worldModeSchema.options).toEqual(['sandbox', 'live'])
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      worldMode: 'sandbox' as const,
+    }).worldMode).toBe('sandbox')
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      worldMode: 'live' as const,
+    }).worldMode).toBe('live')
+    expect(sessionContextSchema.safeParse({
+      ...baseSession,
+      worldMode: 'staging',
+    }).success).toBe(false)
+    expect(sessionContextResponseSchema.safeParse(baseSession).success).toBe(false)
+    expect(sessionContextResponseSchema.parse({
+      ...baseSession,
+      worldMode: 'sandbox' as const,
+    }).worldMode).toBe('sandbox')
+    expect(sessionContextResponseSchema.parse({
+      ...baseSession,
+      worldMode: 'live' as const,
+    }).worldMode).toBe('live')
+    expect(sessionContextResponseSchema.safeParse({
+      ...baseSession,
+      worldMode: 'staging',
+    }).success).toBe(false)
+  })
+
+  it('defines the request-level practitioner role header and error code contract', () => {
+    expect(PRACTITIONER_ROLE_HEADER).toBe('X-ClinMesh-Practitioner-Role')
+    expect(PRACTITIONER_ROLE_REQUIRED_ERROR_CODE).toBe('PRACTITIONER_ROLE_REQUIRED')
+    expect(PRACTITIONER_ROLE_ERROR_CODES).toEqual([
+      'PRACTITIONER_ROLE_REQUIRED',
+      'ROLE_NOT_ALLOWED',
+    ])
+    expect(practitionerRoleErrorCodeSchema.parse('PRACTITIONER_ROLE_REQUIRED')).toBe('PRACTITIONER_ROLE_REQUIRED')
+    expect(practitionerRoleErrorCodeSchema.parse('ROLE_NOT_ALLOWED')).toBe('ROLE_NOT_ALLOWED')
+    expect(practitionerRoleErrorCodeSchema.safeParse('OTHER_ERROR').success).toBe(false)
   })
 })

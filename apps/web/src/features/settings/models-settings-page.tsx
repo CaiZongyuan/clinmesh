@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type {
   LlmLocalProviderSummary,
   LlmReasoningEffort,
@@ -24,18 +25,22 @@ import {
   EyeIcon,
   EyeOffIcon,
   FlaskConicalIcon,
+  LockIcon,
   PlugZapIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   TerminalIcon,
+  Trash2Icon,
 } from 'lucide-react'
 import { useState } from 'react'
 import {
   agentQueryKeys,
+  getAgentExecutionPolicy,
   getLlmProviderCatalog,
   getLlmProviderStatus,
   setShowLiveThinkingPreference,
   testLlmProvider,
+  updateAgentExecutionPolicy,
 } from '../assistant/index.ts'
 import {
   DEFAULT_PROVIDER_BASE_URLS,
@@ -44,6 +49,15 @@ import {
   useLlmSettings,
   type LiveLlmProviderKind,
 } from '../../shell/llm-settings-storage.ts'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
+import {
+  deleteLlmCredential,
+  getServerCredentialsStatus,
+  isDeploymentPolicyAllowedInMatrix,
+  runtimeCapabilityQueryKeys,
+  saveLlmCredential,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { WorkspaceCard, WorkspaceCardLayout } from '../../shell/workspace-card-layout.tsx'
 import { VoiceSettingsCard } from '../voice/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -71,22 +85,119 @@ const THINKING_MODE_ITEMS: Array<{ value: LlmThinkingMode; labelZh: string; labe
   { value: 'budget', labelZh: '固定预算 (budget)', labelEn: 'Token budget' },
 ]
 
-export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): React.JSX.Element {
+export function ModelsSettingsPage({
+  locale,
+  session,
+}: {
+  locale: WorkspaceLocale
+  session?: SessionContext
+}): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const settings = useLlmSettings()
+  const isAdministrator = session?.actor.roleCode === 'administrator'
+  const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
+  const workspaceId = session?.actor.workspaceId
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [showApiKey, setShowApiKey] = useState(false)
   const [testResult, setTestResult] = useState<TestLlmProviderResponse | null>(null)
   const [savedNotice, setSavedNotice] = useState(false)
+  const [credentialFeedback, setCredentialFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null)
+  const [executionPolicyError, setExecutionPolicyError] = useState<string | null>(null)
+
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const externalLlmAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'external-llm')
+  const byokAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'byok-model-keys')
+  const localCliAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-cli-credentials')
+
+  const credentialsQuery = useQuery({
+    queryKey: runtimeCapabilityQueryKeys.credentials,
+    queryFn: ({ signal }) => getServerCredentialsStatus(signal),
+    retry: false,
+  })
+  const activeStoredCredential = credentialsQuery.data?.llm[settings.provider]
+
+  const saveLlmCredentialMutation = useMutation({
+    mutationFn: () => saveLlmCredential({
+      provider: settings.provider,
+      apiKey: apiKeyDraft.trim(),
+      ...(settings.baseUrl.trim().length > 0 ? { baseUrl: settings.baseUrl.trim() } : {}),
+    }),
+    onSuccess: async () => {
+      setApiKeyDraft('')
+      setCredentialFeedback({
+        kind: 'success',
+        message: zh
+          ? 'API Key 已加密写入服务端独立凭据文件，浏览器不保存密钥。'
+          : 'API key encrypted and saved on the server; nothing stored in browser storage.',
+      })
+      await queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials })
+    },
+    onError: (error) => {
+      setCredentialFeedback({
+        kind: 'error',
+        message: error instanceof Error
+          ? error.message
+          : (zh ? '保存服务端加密凭据失败。' : 'Failed to save encrypted credential on server.'),
+      })
+    },
+  })
+
+  const deleteLlmCredentialMutation = useMutation({
+    mutationFn: () => deleteLlmCredential(settings.provider),
+    onSuccess: async () => {
+      setApiKeyDraft('')
+      setCredentialFeedback({
+        kind: 'success',
+        message: zh ? '已从服务端凭据文件清除该服务商的个人密钥。' : 'Removed personal key for this provider from the server credential file.',
+      })
+      await queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials })
+    },
+    onError: (error) => {
+      setCredentialFeedback({
+        kind: 'error',
+        message: error instanceof Error
+          ? error.message
+          : (zh ? '清除服务端密钥失败。' : 'Failed to clear server credential.'),
+      })
+    },
+  })
+
+  const executionPolicyQuery = useQuery({
+    queryKey: agentQueryKeys.executionPolicy(workspaceId),
+    queryFn: ({ signal }) => getAgentExecutionPolicy(signal),
+    enabled: agentRuntimeEnabled && isAdministrator,
+    retry: false,
+  })
+
+  const updateExecutionPolicyMutation = useMutation({
+    mutationFn: (codeExecutionEnabled: boolean) => updateAgentExecutionPolicy({ codeExecutionEnabled }),
+    onMutate: () => {
+      setExecutionPolicyError(null)
+    },
+    onSuccess: (response) => {
+      queryClient.setQueryData(agentQueryKeys.executionPolicy(workspaceId), response)
+      void queryClient.invalidateQueries({ queryKey: agentQueryKeys.capabilitiesRoot() })
+    },
+    onError: (error) => {
+      setExecutionPolicyError(
+        error instanceof Error
+          ? error.message
+          : (zh ? '更新代码执行策略失败，请稍后重试。' : 'Failed to update code execution policy.'),
+      )
+    },
+  })
 
   const serverStatus = useQuery({
     queryKey: agentQueryKeys.llmProviderStatus(),
     queryFn: ({ signal }) => getLlmProviderStatus(signal),
+    enabled: agentRuntimeEnabled,
   })
 
   const providerCatalog = useQuery({
     queryKey: agentQueryKeys.llmProviderCatalog(),
     queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
+    enabled: agentRuntimeEnabled,
     staleTime: 30_000,
     retry: false,
   })
@@ -144,7 +255,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
           reasoningEffort: settings.assistant.reasoningEffort,
           thinkingMode: settings.assistant.thinkingMode,
         },
-        settings.apiKey,
+        apiKeyDraft,
       )
     },
     onSuccess: (result) => {
@@ -216,10 +327,18 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
     }))
   }
 
+  const executionPolicyLoadError = executionPolicyQuery.isError && !isModuleDisabledError(executionPolicyQuery.error)
+    ? (executionPolicyQuery.error instanceof Error
+        ? executionPolicyQuery.error.message
+        : (zh ? '无法读取工作区代码执行策略，请稍后重试。' : 'Failed to load workspace code execution policy.'))
+    : null
+
   return (
     <WorkspaceCardLayout id="settings-models-provider" locale={locale}>
-      <section aria-labelledby="settings-models-heading" className="max-w-3xl space-y-4">
-        <WorkspaceCard
+      <section aria-labelledby={agentRuntimeEnabled ? 'settings-models-heading' : undefined} className="max-w-3xl space-y-4">
+        {agentRuntimeEnabled ? (
+          <>
+            <WorkspaceCard
           title={(
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="settings-models-heading">
@@ -278,13 +397,33 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
               </div>
             </FieldSet>
 
+            {!externalLlmAllowed ? (
+              <Alert data-testid="external-llm-policy-disabled-alert">
+                <LockIcon aria-hidden="true" />
+                <AlertTitle>{zh ? '调用院外大模型已被部署策略关闭' : 'External LLM calls closed by deployment policy'}</AlertTitle>
+                <AlertDescription className="text-xs">
+                  {zh
+                    ? '当前部署策略仅允许访问服务端已登记的院内推理端点（或显式开启演示 / Mock 模式），访问院外公网模型端点将返回 DEPLOYMENT_POLICY_DISABLED。'
+                    : 'Deployment policy closes external LLM calls; only server-registered on-prem endpoints (or Mock Mode) are allowed.'}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
             {/* Read-only Local CLI Providers (~/.pi, ~/.claude, ~/.codex) */}
             <FieldSet className="rounded-md border bg-muted/10 p-3" data-testid="local-cli-providers-section">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
-                  <FieldLegend className="mb-0 text-sm">
-                    {zh ? '本地 CLI 服务商（pi / claude / codex）' : 'Local CLI Providers (pi / claude / codex)'}
-                  </FieldLegend>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FieldLegend className="mb-0 text-sm">
+                      {zh ? '本地 CLI 服务商（pi / claude / codex）' : 'Local CLI Providers (pi / claude / codex)'}
+                    </FieldLegend>
+                    {!localCliAllowed ? (
+                      <Badge data-testid="local-cli-policy-disabled-badge" variant="destructive">
+                        <LockIcon aria-hidden="true" className="size-3" />
+                        {zh ? '已被部署策略关闭' : 'Closed by deployment policy'}
+                      </Badge>
+                    ) : null}
+                  </div>
                   <FieldDescription>
                     {zh
                       ? '仅由服务端只读发现本机 ~/.pi/agent、~/.claude、~/.codex 配置；密钥仅在服务端请求期间内存读取，绝不回传浏览器或写入 SQLite。'
@@ -292,8 +431,9 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   </FieldDescription>
                 </div>
                 <Button
+                  agentResponsibility
                   aria-label={zh ? '重新扫描本地 CLI 服务商' : 'Rescan local CLI providers'}
-                  disabled={refreshCatalog.isPending || providerCatalog.isFetching}
+                  disabled={!localCliAllowed || refreshCatalog.isPending || providerCatalog.isFetching}
                   onClick={() => refreshCatalog.mutate()}
                   size="xs"
                   type="button"
@@ -308,7 +448,13 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                 </Button>
               </div>
 
-              {localProviders.length === 0 ? (
+              {!localCliAllowed ? (
+                <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  {zh
+                    ? '读取本机命令行工具凭证已被部署策略关闭。'
+                    : 'Reading local CLI credentials is closed by deployment policy.'}
+                </p>
+              ) : localProviders.length === 0 ? (
                 <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
                   {providerCatalog.data?.discoveryEnabled === false
                     ? (zh
@@ -435,33 +581,56 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   </FieldDescription>
                 </Field>
 
-                <Field>
-                  <FieldLabel htmlFor="llm-api-key-input">
-                    {zh ? 'API Key（仅存本机浏览器）' : 'API Key (Browser Local Only)'}
-                  </FieldLabel>
-                  <div className="flex items-center gap-2">
+                <Field data-agent-hidden="" data-testid="llm-credential-form">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <FieldLabel htmlFor="llm-api-key-input">
+                      {zh ? 'API Key（服务端加密存储）' : 'API Key (Server Encrypted)'}
+                    </FieldLabel>
+                    {!byokAllowed ? (
+                      <Badge data-testid="byok-policy-disabled-badge" variant="destructive">
+                        <LockIcon aria-hidden="true" className="size-3" />
+                        {zh ? '已被部署策略关闭' : 'Closed by deployment policy'}
+                      </Badge>
+                    ) : activeStoredCredential?.configured ? (
+                      <Badge className="font-mono text-[11px]" data-testid="llm-server-credential-badge" variant="secondary">
+                        <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                        {zh
+                          ? `服务端已加密保存 ${activeStoredCredential.keyPreview ?? ''}`
+                          : `Encrypted on server ${activeStoredCredential.keyPreview ?? ''}`}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Input
                       autoCapitalize="none"
                       autoComplete="off"
                       autoCorrect="off"
-                      className="flex-1"
+                      className="min-w-[14rem] flex-1"
+                      data-agent-hidden=""
                       data-agent-secret=""
+                      disabled={settings.mockMode || !byokAllowed || saveLlmCredentialMutation.isPending}
                       id="llm-api-key-input"
                       onChange={(event) => {
-                        const nextValue = event.currentTarget.value
+                        setApiKeyDraft(event.currentTarget.value)
                         setSavedNotice(false)
-                        updateLlmSettings(current => ({ ...current, apiKey: nextValue }))
+                        setCredentialFeedback(null)
                       }}
-                      placeholder={zh ? '输入 API Key（留空则仅在使用本地 CLI 或服务端 .env 时可用）' : 'Enter API key (leave empty when using local CLI or server .env)'}
+                      placeholder={!byokAllowed
+                        ? (zh ? '自带模型密钥（BYOK）已被部署策略关闭' : 'BYOK model keys are closed by deployment policy')
+                        : activeStoredCredential?.configured
+                          ? (zh ? '输入新 API Key 以覆盖服务端加密凭据（浏览器不留存明文）' : 'Enter a new API key to replace the server-stored key')
+                          : (zh ? '输入 API Key 后点击「加密保存到服务端」' : 'Enter API key and save to the server credential store')}
                       spellCheck={false}
                       type={showApiKey ? 'text' : 'password'}
-                      value={settings.apiKey}
+                      value={apiKeyDraft}
                     />
                     <Button
                       aria-label={showApiKey
                         ? (zh ? '隐藏 API Key' : 'Hide API key')
                         : (zh ? '显示 API Key' : 'Show API key')}
                       aria-pressed={showApiKey}
+                      data-agent-hidden=""
+                      disabled={settings.mockMode || !byokAllowed}
                       onClick={() => setShowApiKey(prev => !prev)}
                       size="icon"
                       type="button"
@@ -469,12 +638,49 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                     >
                       {showApiKey ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
                     </Button>
+                    <Button
+                      data-agent-confirm={zh ? '确认将模型 API Key 加密保存到服务端' : 'Confirm encrypting and saving model API key to server'}
+                      data-agent-hidden=""
+                      data-testid="llm-save-credential-btn"
+                      disabled={settings.mockMode || !byokAllowed || apiKeyDraft.trim().length === 0 || saveLlmCredentialMutation.isPending}
+                      onClick={() => saveLlmCredentialMutation.mutate()}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                    >
+                      {saveLlmCredentialMutation.isPending
+                        ? (zh ? '保存中…' : 'Saving…')
+                        : (zh ? '加密保存到服务端' : 'Save to Server')}
+                    </Button>
+                    {activeStoredCredential?.configured ? (
+                      <Button
+                        data-agent-confirm={zh ? '确认清除服务端已保存的模型 API Key' : 'Confirm clearing stored model API key from server'}
+                        data-agent-hidden=""
+                        data-testid="llm-delete-credential-btn"
+                        disabled={deleteLlmCredentialMutation.isPending}
+                        onClick={() => deleteLlmCredentialMutation.mutate()}
+                        size="sm"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <Trash2Icon aria-hidden="true" className="size-3.5" />
+                        <span>{zh ? '清除密钥' : 'Clear'}</span>
+                      </Button>
+                    ) : null}
                   </div>
                   <FieldDescription>
                     {zh
-                      ? '密钥仅保存在当前浏览器 localStorage，请求时通过请求头临时透传执行，绝不写入后端 SQLite 或日志。'
-                      : 'Stored exclusively in this browser localStorage and forwarded transiently via request headers. Never written to SQLite or server logs.'}
+                      ? '密钥经 AES-256-GCM 加密写入服务端独立凭据文件，绝不保存在浏览器 localStorage / sessionStorage、业务 SQLite 或日志中。'
+                      : 'Keys are encrypted (AES-256-GCM) in a dedicated server-side credential file and never stored in browser storage, SQLite, or logs.'}
                   </FieldDescription>
+                  {credentialFeedback !== null ? (
+                    <Alert className="mt-2" variant={credentialFeedback.kind === 'error' ? 'destructive' : 'default'}>
+                      {credentialFeedback.kind === 'error'
+                        ? <CircleAlertIcon aria-hidden="true" />
+                        : <CheckCircle2Icon aria-hidden="true" className="text-success" />}
+                      <AlertDescription className="text-xs">{credentialFeedback.message}</AlertDescription>
+                    </Alert>
+                  ) : null}
                 </Field>
               </FieldGroup>
             </FieldSet>
@@ -720,6 +926,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                agentResponsibility
                 disabled={connectionTest.isPending}
                 onClick={() => connectionTest.mutate()}
                 type="button"
@@ -765,7 +972,83 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
           </form>
         </WorkspaceCard>
 
-        <VoiceSettingsCard locale={locale} />
+        {isAdministrator ? (
+          <div data-agent-hidden="" data-testid="agent-execution-policy-card">
+            <WorkspaceCard
+              actions={
+                executionPolicyQuery.isError ? (
+                  <Badge variant="destructive">
+                    {zh ? '读取失败' : 'Load failed'}
+                  </Badge>
+                ) : (
+                  <Badge variant={executionPolicyQuery.data?.policy.codeExecutionEnabled ? 'default' : 'secondary'}>
+                    {executionPolicyQuery.data?.policy.codeExecutionEnabled
+                      ? (zh ? '已开启 · 仅只读查询' : 'Enabled · Read-only queries')
+                      : (zh ? '默认关闭' : 'Off by default')}
+                  </Badge>
+                )
+              }
+              description={
+                zh
+                  ? '工作区级智能体执行策略（仅管理员可配置）。默认关闭且运行期不加载代码执行模块。'
+                  : 'Workspace-level agent execution policy (administrator only). Off by default and unloaded while disabled.'
+              }
+              title={zh ? '智能体执行策略' : 'Agent Execution Policy'}
+            >
+              <div className="space-y-3">
+                <FieldSet className="rounded-md border bg-muted/20 p-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <FieldLabel htmlFor="agent-code-execution-switch">
+                        {zh ? '代码执行' : 'Code execution'}
+                      </FieldLabel>
+                      <FieldDescription>
+                        {zh
+                          ? '可选只读执行策略（默认关闭）。关闭时助手会话不挂载代码执行工具且不注入相关提示词；开启后仅允许编排只读查询（mode: query），所有草稿、预检、命令写入、问诊宏与偏好记忆提议均只允许模型直接调用。'
+                          : 'Optional read-only execution policy (off by default). When disabled, no code execution tool or prompt instructions are exposed. When enabled, scripts may only orchestrate read-only queries (mode: query); drafts, previews, commands, consultation macros, and preference proposals remain model-direct only.'}
+                      </FieldDescription>
+                    </div>
+                    <Switch
+                      aria-label={zh ? '代码执行' : 'Code execution'}
+                      checked={executionPolicyQuery.data?.policy.codeExecutionEnabled === true}
+                      data-agent-hidden=""
+                      data-agent-responsibility=""
+                      disabled={executionPolicyQuery.isLoading || executionPolicyQuery.isError || updateExecutionPolicyMutation.isPending}
+                      id="agent-code-execution-switch"
+                      onCheckedChange={(checked) => {
+                        updateExecutionPolicyMutation.mutate(checked)
+                      }}
+                    />
+                  </div>
+                </FieldSet>
+
+                {executionPolicyLoadError !== null ? (
+                  <div aria-live="polite" role="alert">
+                    <Alert variant="destructive">
+                      <CircleAlertIcon aria-hidden="true" />
+                      <AlertTitle>{zh ? '执行策略读取失败' : 'Failed to load execution policy'}</AlertTitle>
+                      <AlertDescription>{executionPolicyLoadError}</AlertDescription>
+                    </Alert>
+                  </div>
+                ) : null}
+
+                {executionPolicyError !== null ? (
+                  <div aria-live="polite" role="alert">
+                    <Alert variant="destructive">
+                      <CircleAlertIcon aria-hidden="true" />
+                      <AlertTitle>{zh ? '执行策略更新失败' : 'Failed to update execution policy'}</AlertTitle>
+                      <AlertDescription>{executionPolicyError}</AlertDescription>
+                    </Alert>
+                  </div>
+                ) : null}
+              </div>
+            </WorkspaceCard>
+          </div>
+        ) : null}
+          </>
+        ) : null}
+
+        <VoiceSettingsCard locale={locale} session={session} />
       </section>
     </WorkspaceCardLayout>
   )

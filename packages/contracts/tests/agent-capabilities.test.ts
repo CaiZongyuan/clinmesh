@@ -2,13 +2,25 @@ import { describe, expect, it } from 'vitest'
 import * as agentCapabilities from '@clinmesh/contracts/agent-capabilities'
 import {
   AGENT_ACTIVITY_EVENT_CATALOG,
+  AGENT_HARD_BLACKLIST_RULES,
+  agentCapabilitiesManifestSchema,
   buildRoleAgentCapabilitiesManifest,
   classifyHisOperationPermission,
+  isBuiltinAssistantAllowedOperation,
+  isBuiltinAssistantFixedRuleOperation,
+  isHardBlacklistedHisOperation,
+  isHisOperationCallableFromCodeExecution,
+  listBuiltinAssistantDelegatedOperations,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
 import { roleCodeSchema } from '@clinmesh/contracts/his'
-import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import {
+  HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS,
+  getHisOperation,
+  hisOperationCatalog,
+} from '@clinmesh/contracts/his-operations'
+import { clinicalDocumentOperationIds } from '../src/his-operations-runtime.ts'
 
 /**
  * Explicit allowlist of non-draft / non-preview `risk: 'write'` operations that may run
@@ -17,11 +29,6 @@ import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-op
  * `risk: 'high-risk-write'` or explicitly categorized here with clinical rationale.
  */
 const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
-  financialReviewPreviews: [
-    'inpatient.financial.insurance.preview',
-    'inpatient.financial.payment.preview',
-    'inpatient.financial.refund.preview',
-  ],
   consultationAndPreviewCancel: [
     ['encounter', 'clinical-document', 'sign', 'cancel'].join('.'),
     'encounter.consultation.ask',
@@ -34,23 +41,7 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'laboratory-request.retry-generation',
     'pathology-request.retry',
   ],
-  reportAcknowledgements: [
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'inpatient.investigation.acknowledge',
-    'laboratory-report.acknowledge',
-    'pathology-report.acknowledge',
-  ],
-  bedsideObservationsAndRiskAssessment: [
-    'doctor.case.bedside-questionnaire.record',
-    'encounter.risk-assessment.record',
-    'inpatient.bedside-questionnaire.record',
-    'inpatient.risk-assessment.record',
-    'inpatient.vital-signs.record',
-  ],
-  nonFinancialRegistrationAndCaseStart: [
-    'patient.create',
-    'registration.create',
+  syntheticCaseStarts: [
     'registration.synthetic-case.start',
     'registration.synthetic-case.start-inpatient',
   ],
@@ -69,14 +60,18 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'admin.pci-case.prepare',
     'inpatient.pci-data.prepare',
   ],
+  // 内核入站可靠性幂等恢复命令（仅限管理员或白名单系统主体，不含丢弃高危写）。
+  inboundReliabilityRecovery: [
+    'inbound.backfill.trigger',
+    'inbound.dead-letter.retry',
+  ],
 }
 
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
-  'batch_confirm_clinical_orders',
+  'propose_clinician_preference',
   'codemode',
   'list_agent_capabilities',
   'macro_clinical_briefing',
-  'macro_consultation_ask',
   'macro_outpatient_write_preflight',
   'macro_safety_completion_audit',
   'macro_search_clinical_catalog',
@@ -100,10 +95,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
 
     for (const op of hisOperationCatalog) {
       expect(requiresClinicianConfirmation(op), op.id).toBe(op.risk === 'high-risk-write')
-      expect(classifyHisOperationPermission(op), op.id).toBe(
-        op.risk === 'high-risk-write' ? 'confirm' : 'allow',
-      )
+      const expectedTier = isHardBlacklistedHisOperation(op)
+        ? 'deny'
+        : op.risk === 'high-risk-write'
+          ? 'confirm'
+          : 'allow'
+      expect(classifyHisOperationPermission(op), op.id).toBe(expectedTier)
     }
+    expect(AGENT_HARD_BLACKLIST_RULES.some(rule => rule.id === 'deny.human-only-governance')).toBe(true)
   })
 
   it('contains zero ghost operation IDs or ghost tool names across manifests and event catalogs', () => {
@@ -184,20 +183,161 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inpatient.referral.issue',
       'triage.record',
       'admin.laboratory-services.publish',
-      'admin.disease-packs.activate',
+      'admin.disease-packs.disable',
+      'admin.disease-packs.enable',
+      'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
-      'doctor.case.clinical-fact-verification.record',
-      'inpatient.clinical-fact-verification.record',
-      'doctor.case.disease-packs.toggle',
-      'inpatient.disease-packs.toggle',
       'doctor.case.clinical-prompts.dismiss',
       'inpatient.clinical-prompts.dismiss',
+      // W0-3a upgraded clinical facts, report acknowledgements, and patient identity/registration
+      'patient.create',
+      'registration.create',
+      'doctor.case.bedside-questionnaire.record',
+      'encounter.risk-assessment.record',
+      'inpatient.investigation.acknowledge',
+      'inpatient.vital-signs.record',
+      'inpatient.risk-assessment.record',
+      'inpatient.bedside-questionnaire.record',
     ]
 
     for (const id of requiredHighRiskIds) {
       const op = getHisOperation(id)
       expect(op.risk, id).toBe('high-risk-write')
       expect(classifyHisOperationPermission(op), id).toBe('confirm')
+    }
+
+    // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
+    // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
+    const humanOnlyBlacklistedHighRiskIds = [
+      'evidence.document.archive', 'evidence.document.review',
+      'longitudinal.closure.review',
+      'longitudinal.action.edit', 'longitudinal.action.preview', 'longitudinal.action.apply',
+      'admin.disease-packs.dev-reload',
+      'doctor.patient.disease-pack-binding.confirm',
+      'doctor.patient.disease-pack-binding.exit',
+      'doctor.patient.disease-pack-binding.adopt',
+      'doctor.patient.disease-pack-binding.disable',
+      'doctor.case.disease-packs.toggle',
+      'inpatient.disease-packs.toggle',
+      'admin.disease-packs.install',
+      'evidence.patient.clinical-fact-verification.record',
+      'doctor.case.clinical-fact-verification.record',
+      'inpatient.clinical-fact-verification.record',
+      'agent-write-approval.update',
+      'longitudinal.closure.issue-external',
+      'care-team.transfer',
+      'catalog.concept-mappings.approve',
+      'catalog.concept-mappings.reject',
+      'catalog.concept-mappings.deprecate',
+      'clinical-changeset.directive.acknowledge',
+      'evidence.finding-link.record',
+      'evidence.finding-link.revoke',
+      'admin.consultation-mode.set',
+      'doctor.consultation.participate',
+      'identity.patient-channel.entry.issue',
+      'identity.staff-account.create',
+      'inbound.dead-letter.discard',
+    ] as const
+    const humanOnlyBlacklistedWriteIds = [
+      'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
+      'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
+      'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
+      'voice.ambient-scribe.manual-segment',
+      'doctor.case.ambient-trigger.pause', 'doctor.case.ambient-trigger.retry',
+      'longitudinal.closure.claim-orphan',
+      'longitudinal.closure.return-visit',
+      'longitudinal.closure.abnormal-followup',
+      'longitudinal.work-item.claim',
+      'longitudinal.work-item.record-contact',
+      'longitudinal.work-item.escalate',
+      'longitudinal.work-item.resolve',
+      'prescription.return',
+      'inpatient.order.return',
+      'inpatient.dispense.return',
+      'admin.duty-roster.revoke',
+      'admin.duty-roster.set',
+      'admin.integration-assessment.confirm',
+      'admin.model-usage.feature-quotas.update',
+      'agent-action.approve',
+      'agent-action.reject',
+    ] as const
+    const humanOnlyBlacklistedReadIds = [
+      'evidence.document.list',
+      'voice.ambient-scribe.read',
+      'admin.duty-roster.list',
+      'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
+    ] as const
+    const humanOrSystemNoAgentGrantWriteIds = [
+      'evidence.external-report.ingest',
+      'outpatient.case.direct-intake',
+    ] as const
+    const allHumanOnlyBlacklistedIds = [
+      ...humanOnlyBlacklistedHighRiskIds,
+      ...humanOnlyBlacklistedWriteIds,
+      ...humanOnlyBlacklistedReadIds,
+      ...humanOrSystemNoAgentGrantWriteIds,
+    ] as const
+    expect([...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS].toSorted()).toEqual(
+      [...allHumanOnlyBlacklistedIds].toSorted(),
+    )
+    const governanceBlacklistRule = AGENT_HARD_BLACKLIST_RULES.find(
+      rule => rule.id === 'deny.human-only-governance',
+    )
+    expect(governanceBlacklistRule).toBeDefined()
+    for (const id of HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS) {
+      expect(governanceBlacklistRule!.pattern).toContain(id)
+    }
+
+    const adminManifest = buildRoleAgentCapabilitiesManifest('administrator')
+    const adminManifestOpIds = new Set([
+      ...adminManifest.confirmationOperations.map(item => item.operationId),
+      ...adminManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
+    ])
+    const doctorManifest = buildRoleAgentCapabilitiesManifest('outpatient-doctor')
+    const doctorManifestOpIds = new Set([
+      ...doctorManifest.confirmationOperations.map(item => item.operationId),
+      ...doctorManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
+    ])
+    expect(adminManifest.counts.blacklistedOperations).toBeGreaterThanOrEqual(allHumanOnlyBlacklistedIds.length)
+    for (const id of humanOnlyBlacklistedHighRiskIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('high-risk-write')
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
+    }
+    for (const id of humanOnlyBlacklistedWriteIds) {
+      const op = getHisOperation(id)
+      expect(op.mode, id).toBe('command')
+      expect(op.risk, id).toBe('write')
+      expect(requiresClinicianConfirmation(op), id).toBe(false)
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
+    }
+    for (const id of humanOnlyBlacklistedReadIds) {
+      const op = getHisOperation(id)
+      expect(op.mode, id).toBe('query')
+      expect(op.risk, id).toBe('read')
+      expect(requiresClinicianConfirmation(op), id).toBe(false)
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
+    }
+    for (const id of humanOrSystemNoAgentGrantWriteIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('write')
+      expect(op.identities, id).toEqual(['human', 'system'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
     }
 
     // Old ghost IDs must never exist in catalog
@@ -211,16 +351,161 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     }
   })
 
-  it('locks every default-allowed non-draft/non-preview write operation to the explicit audited allowlist', () => {
+  it('locks every default-allowed non-draft/non-preview/non-propose write operation to the explicit audited allowlist and enforces propose invariants', () => {
     const allowlistedIds = Object.values(AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST).flat().toSorted()
     const uniqueAllowlisted = [...new Set(allowlistedIds)]
     expect(uniqueAllowlisted).toEqual(allowlistedIds)
 
     const actualAllowedNonDraftWrites = hisOperationCatalog
-      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
+      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.mode !== 'propose' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
       .map(op => op.id)
       .toSorted()
 
     expect(actualAllowedNonDraftWrites).toEqual(allowlistedIds)
+
+    const proposeOps = hisOperationCatalog.filter(op => op.mode === 'propose')
+    expect(proposeOps.map(op => op.id)).toContain('catalog.concept-mappings.propose')
+    expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.propose')
+    expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.probe')
+    expect(proposeOps.map(op => op.id)).toContain('clinical-changeset.propose')
+    expect(proposeOps.map(op => op.id)).toContain('agent-action.propose')
+    for (const op of proposeOps) {
+      expect(op.risk, op.id).toBe('write')
+      if (op.id === 'clinical-changeset.propose' || op.id === 'agent-action.propose') {
+        expect(op.identities, op.id).toEqual(['agent'])
+      } else {
+        expect(op.identities, op.id).toEqual(['agent', 'human'])
+      }
+      expect(op.worlds, op.id).toEqual(['sandbox', 'live'])
+      expect(op.requirements.idempotency, op.id).toBe('required')
+      expect(classifyHisOperationPermission(op), op.id).toBe('allow')
+      expect(isHisOperationCallableFromCodeExecution(op), op.id).toBe(false)
+    }
+  })
+
+  it('defaults codeExecutionEnabled to false with zero codemode exposure, and exposes read-only codemode only when enabled', () => {
+    const defaultManifest = agentCapabilitiesManifestSchema.parse(
+      buildRoleAgentCapabilitiesManifest('outpatient-doctor'),
+    )
+    expect(defaultManifest.codeExecutionEnabled).toBe(false)
+    const defaultComputeEvent = defaultManifest.events.find(event => event.id === 'event.compute')
+    expect(defaultComputeEvent).toBeDefined()
+    expect(defaultComputeEvent?.tools).not.toContain('codemode')
+    expect(JSON.stringify(defaultManifest)).not.toMatch(/codemode|QuickJS|代码执行|沙箱/i)
+
+    const enabledManifest = agentCapabilitiesManifestSchema.parse(
+      buildRoleAgentCapabilitiesManifest('outpatient-doctor', { codeExecutionEnabled: true }),
+    )
+    expect(enabledManifest.codeExecutionEnabled).toBe(true)
+    const enabledComputeEvent = enabledManifest.events.find(event => event.id === 'event.compute')
+    expect(enabledComputeEvent?.tools).toContain('codemode')
+    expect(enabledComputeEvent?.descriptionZh).toContain('只读查询')
+    expect(enabledComputeEvent?.descriptionZh).not.toContain('草稿/预览')
+  })
+
+  it('restricts code execution catalog callability strictly to non-blacklisted read-only query operations', () => {
+    const queryOps = hisOperationCatalog.filter(op => op.mode === 'query')
+    expect(queryOps.length).toBeGreaterThan(0)
+
+    for (const op of hisOperationCatalog) {
+      const expected = !isHardBlacklistedHisOperation(op) && op.mode === 'query' && op.risk === 'read'
+      expect(isHisOperationCallableFromCodeExecution(op), `${op.id} (${op.mode}/${op.risk})`).toBe(expected)
+    }
+
+    for (const excludedId of [
+      ['encounter', 'clinical-document', 'draft', 'set'].join('.'),
+      'encounter.diagnosis.draft.set',
+      'encounter.completion.preview',
+      ['encounter', 'clinical-document', 'sign', 'preview'].join('.'),
+      'encounter.consultation.ask',
+      ['encounter', 'clinical-document', 'sign'].join('.'),
+      'encounter.complete',
+      'catalog.concept-mappings.propose',
+      'catalog.concept-mappings.approve',
+      'admin.integration-assessment.propose',
+      'admin.integration-assessment.probe',
+      'admin.integration-assessment.confirm',
+    ]) {
+      expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
+    }
+  })
+
+  it('enforces the built-in assistant fixed rule projection and excludes write-preview operations without changing catalog identities', () => {
+    const delegatedOps = listBuiltinAssistantDelegatedOperations()
+    const delegatedIds = new Set(delegatedOps.map(op => op.id))
+
+    // 必备新提出与读取工具全部落入内置助手委托工具投影
+    for (const requiredId of [
+      'clinical-changeset.read',
+      'clinical-changeset.propose',
+      'agent-action.propose',
+      'agent-action.list',
+      'care-team.list',
+      'doctor.case.get',
+      'encounter.completion.preview',
+      'inpatient.drg.simulate',
+    ]) {
+      const op = getHisOperation(requiredId)
+      expect(isBuiltinAssistantFixedRuleOperation(op), requiredId).toBe(true)
+      expect(isBuiltinAssistantAllowedOperation(op), requiredId).toBe(true)
+      expect(delegatedIds.has(requiredId), requiredId).toBe(true)
+    }
+
+    // 会写入预览记录的预检操作（mode: preview, risk: write）不得出现在内置助手投影中，但目录 identities 保持不变
+    const writePreviewOps = hisOperationCatalog.filter(op => op.mode === 'preview' && op.risk === 'write')
+    expect(writePreviewOps.length).toBeGreaterThan(0)
+    for (const op of writePreviewOps) {
+      expect(op.identities, op.id).toContain('agent')
+      expect(isBuiltinAssistantFixedRuleOperation(op), op.id).toBe(false)
+      expect(isBuiltinAssistantAllowedOperation(op), op.id).toBe(false)
+      expect(delegatedIds.has(op.id), op.id).toBe(false)
+    }
+
+    // 直接写命令／草稿／纯人类操作均不得出现在内置助手委托投影中
+    for (const blockedId of [
+      clinicalDocumentOperationIds.previewSign,
+      clinicalDocumentOperationIds.cancelSign,
+      'payment.preview',
+      'refund.preview',
+      'encounter.consultation.ask',
+      'encounter.diagnosis.confirm',
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
+      'agent-action.approve',
+      'agent-action.reject',
+      'agent-write-approval.read',
+    ]) {
+      const op = getHisOperation(blockedId)
+      expect(isBuiltinAssistantAllowedOperation(op), blockedId).toBe(false)
+      expect(delegatedIds.has(blockedId), blockedId).toBe(false)
+    }
+
+    // 全部 6 项人类待签批变更操作均不得暴露进内置助手能力清单与工具集（同时保留沙箱评测授权路径）
+    const doctorManifest = buildRoleAgentCapabilitiesManifest('outpatient-doctor')
+    const inpatientManifest = buildRoleAgentCapabilitiesManifest('inpatient-doctor')
+    const clinicianManifestOpIds = new Set([
+      ...doctorManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...doctorManifest.confirmationOperations.map(op => op.operationId),
+      ...inpatientManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...inpatientManifest.confirmationOperations.map(op => op.operationId),
+    ])
+    for (const humanChangesetOpId of [
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
+    ]) {
+      const op = getHisOperation(humanChangesetOpId)
+      expect(isHardBlacklistedHisOperation(op), humanChangesetOpId).toBe(true)
+      expect(classifyHisOperationPermission(op), humanChangesetOpId).toBe('deny')
+      expect(clinicianManifestOpIds.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
+      expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
+    }
   })
 })

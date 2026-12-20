@@ -1,7 +1,7 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   billingCaseSchema, caseLaboratoryCatalogSearchSchema, clinicalDocumentRevisionResponseSchema,
   confirmNoMedicationResponseSchema,
   doctorCaseDetailSchema, doctorCompletedCaseListSchema, doctorQueueSchema,
@@ -13,7 +13,6 @@ import {
 import { doctorCaseHistoryDetailSchema, doctorCaseHistorySchema } from '@clinmesh/contracts/agent'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
-import { createOutpatientExternalContextAdapter } from '../src/composition/outpatient-context-adapter.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import {
   createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture,
@@ -54,11 +53,11 @@ afterEach(async () => { for (const item of fixtures.splice(0)) await item.close(
 
 it('completes a new consultation and exact follow-up investigation after PCI discharge using the same patient and authorized inpatient history', async () => {
   const registrarContext = (await fixture.read('registrar', '/api/auth/context', sessionContextSchema)).actor
-  expect(createOutpatientExternalContextAdapter(fixture.runtime.database).readUniquePatientCaseSource(registrarContext, stay.patientId)).toBeUndefined()
+  expect(fixture.runtime.outpatient.context.externalContext.readUniquePatientCaseSource(registrarContext, stay.patientId)).toBeUndefined()
 
   const departed = await fixture.depart(stay)
   expect(departed.status).toBe('departed')
-  expect(createOutpatientExternalContextAdapter(fixture.runtime.database).readUniquePatientCaseSource(registrarContext, stay.patientId)?.case_id).toBe(stay.sourceCaseId)
+  expect(fixture.runtime.outpatient.context.externalContext.readUniquePatientCaseSource(registrarContext, stay.patientId)?.case_id).toBe(stay.sourceCaseId)
 
   const patients = await fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('合成冠脉')}`, patientSearchSchema)
   const patient = patients.items.find(item => item.id === stay.patientId)
@@ -155,11 +154,8 @@ it('completes a new consultation and exact follow-up investigation after PCI dis
   const reported = (await read()).laboratoryRequests!.requests.find(item => item.id === request.id)!
   expect(reported.status, JSON.stringify(reported.generationError)).toBe('reported')
   expect(reported.report!.results.find(item => item.code === '6690-2')?.value).toBe(6.2)
-  await parsePciResponse(acknowledgeLaboratoryReportResponseSchema, await fixture.request('doctor',
-    `/api/his/v1/laboratory-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`, {
-      expectedRequestVersion: reported.version,
-    }, randomUUID(), { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion }))
-
+  await openReport(fixture.runtime, doctorCookie, encounterId, reported.report!)
+  await resolveReportDraft(fixture.runtime, doctorCookie, caseId, 'discard')
   await parsePciResponse(confirmNoMedicationResponseSchema, await post('medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion: 0 }))
   const document = {
     chiefComplaint: '冠脉介入出院后复查。', historyOfPresentIllness: '患者按约定返院复查，已核对本院住院摘要。',

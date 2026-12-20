@@ -1,3 +1,4 @@
+import type { GenUiMode } from '@clinmesh/contracts/openui'
 import type {
   AgentContentBlock,
   AgentSessionDetail,
@@ -24,7 +25,6 @@ import {
   renameAgentSession,
   resetAgentSession,
   resolveAgentApproval,
-  resolveAgentDevReflection,
   retryLatestAgentMessage,
   sendAgentMessage,
   stopAgentSession,
@@ -32,7 +32,12 @@ import {
   updateAgentSession,
 } from './agent-sessions-api.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   agentQueryKeys,
@@ -112,6 +117,8 @@ export interface UseClinicianChatControllerOptions {
   readonly open: boolean
   /** Default `presentationEnabled` for brand-new draft sessions (`false` in sidebar, `true` in `/chat`). */
   readonly defaultPresentationEnabled: boolean
+  /** Default `genUiMode` for brand-new draft sessions (defaults to `'auto'`). */
+  readonly defaultGenUiMode?: GenUiMode | undefined
   /**
    * Clinical entity query mode:
    * - `'workbench'`: sidebar — supports draft scope via `listScopeClinicalEntities`
@@ -191,6 +198,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     listEncounterId,
     open,
     defaultPresentationEnabled,
+    defaultGenUiMode = 'auto',
     clinicalEntitiesMode,
     newSessionScope,
     autoSelectMode,
@@ -235,8 +243,15 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [draftCustomInstructions, setDraftCustomInstructions] = useState<string | null>(null)
   const [draftAutoCompact, setDraftAutoCompact] = useState(true)
   const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(defaultPresentationEnabled)
+  const [draftGenUiMode, setDraftGenUiMode] = useState<GenUiMode>(defaultGenUiMode)
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [composerText, setComposerText] = useState('')
+  const [composerScope, setComposerScope] = useState(scopeResetKey)
+  if (composerScope !== scopeResetKey) {
+    // 在新病例的输入框提交到 DOM 之前清除旧诊次的私密内容。
+    setComposerScope(scopeResetKey)
+    setComposerText('')
+  }
   const [quotedText, setQuotedText] = useState<string | null>(null)
   const [attachedEntities, setAttachedEntities] = useState<ClinicalEntityMention[]>([])
   const [selectedPassage, setSelectedPassage] = useState<string | null>(null)
@@ -359,8 +374,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   // Poll session list every 3.5s ONLY when a non-selected background session is running.
   const backgroundPollInterval = useCallback(
-    (query: { state: { data?: ListAgentSessionsResponse | undefined } }): number | false => {
-      if (!pollBackgroundRunningSessions) return false
+    (query: { state: { data?: ListAgentSessionsResponse | undefined; error?: unknown } }): number | false => {
+      if (!pollBackgroundRunningSessions || isModuleDisabledError(query.state.error)) return false
       const hasOtherRunning = query.state.data?.sessions.some(
         item => item.status === 'running' && item.sessionId !== selectedSessionId,
       )
@@ -425,6 +440,17 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   // Sole source of truth: TanStack Query cache (zero liveDetail dual-write)
   const activeDetail = selectedSessionId !== null ? (detailQuery.data ?? null) : null
+  const sessionRecovery = activeDetail?.session.recovery
+  const isSessionReadOnly = sessionRecovery !== undefined && sessionRecovery.status !== 'ready'
+  const assertSessionRunnable = (sessionId: string | null = selectedSessionId) => {
+    if (sessionId === null) return
+    const detail = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail(sessionId))
+    const summaries = queryClient.getQueriesData<ListAgentSessionsResponse>({ queryKey: agentQueryKeys.sessionListScope(actorScope) })
+      .flatMap(([, data]) => data?.sessions.filter(item => item.sessionId === sessionId) ?? [])
+    if ([detail?.session, ...summaries].some(item => item?.recovery !== undefined && item.recovery.status !== 'ready')) {
+      throw new Error(zh ? '此对话无法继续，请新建对话。' : 'This conversation cannot continue. Start a new conversation.')
+    }
+  }
 
   const entitiesEncounterId = clinicalEntitiesMode === 'workbench'
     ? newSessionScope.encounterId
@@ -534,6 +560,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       whenBusy,
       branchEdit,
     }: SendMutationVariables) => {
+      assertSessionRunnable()
       let targetSessionId = selectedSessionId
       let createdFreshBaseline: {
         sessionId: string
@@ -565,6 +592,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
             ...(branchEdit.customInstructions ? { customInstructions: branchEdit.customInstructions } : {}),
             autoCompact: branchEdit.autoCompact,
             presentationEnabled: activeDetail?.session.presentationEnabled ?? draftPresentationEnabled,
+            genUiMode: activeDetail?.session.genUiMode ?? draftGenUiMode,
           })
           createdFreshBaseline = toFreshBaseline(created)
           targetSessionId = createdFreshBaseline.sessionId
@@ -579,6 +607,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           ...(draftCustomInstructions ? { customInstructions: draftCustomInstructions } : {}),
           autoCompact: draftAutoCompact,
           presentationEnabled: draftPresentationEnabled,
+          genUiMode: draftGenUiMode,
         })
         createdFreshBaseline = toFreshBaseline(created)
         targetSessionId = createdFreshBaseline.sessionId
@@ -650,6 +679,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const recallQueueMutation = useMutation({
     mutationFn: (submissionId: number) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return recallQueuedAgentInput(selectedSessionId, submissionId)
     },
     onSuccess: ({ recalled, content, detail }) => {
@@ -667,6 +697,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const stopMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return stopAgentSession(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -681,6 +712,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const retryMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return retryLatestAgentMessage(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -695,6 +727,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const resolveApprovalMutation = useMutation({
     mutationFn: ({ approvalId, approved }: { approvalId: string; approved: boolean }) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
     onSuccess: (updated, variables) => {
@@ -711,15 +744,19 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const resolveDevReflectionMutation = useMutation({
-    mutationFn: ({ reflectionId, action }: { reflectionId: string; action: 'save' | 'dismiss' }) => {
+    mutationFn: async ({ reflectionId, action }: { reflectionId: string; action: 'save' | 'dismiss' }) => {
+      if (!import.meta.env.DEV) {
+        throw new Error('Dev reflections are only available in development mode')
+      }
       if (selectedSessionId === null) throw new Error('No active session')
+      const { resolveAgentDevReflection } = await import('./dev-reflections-api.ts')
       return resolveAgentDevReflection(selectedSessionId, reflectionId, { action })
     },
     onSuccess: (res, variables) => {
       setActionError(null)
       writeSessionDetailCache(queryClient, res.detail)
       patchSessionSummaryInLists(queryClient, actorScope, res.detail.session)
-      if (variables.action === 'save' && res.savedPath) {
+      if (import.meta.env.DEV && variables.action === 'save' && res.savedPath) {
         flashNotice(zh ? `已记录开发反思至 ${res.savedPath}` : `Saved dev reflection to ${res.savedPath}`)
       }
     },
@@ -732,16 +769,22 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       customInstructions,
       autoCompact,
       presentationEnabled,
+      genUiMode,
     }: {
       sessionId: string
       customInstructions?: string | null
       autoCompact?: boolean
       presentationEnabled?: boolean
-    }) => updateAgentSession(sessionId, {
-      ...(customInstructions === undefined ? {} : { customInstructions }),
-      ...(autoCompact === undefined ? {} : { autoCompact }),
-      ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
-    }),
+      genUiMode?: GenUiMode
+    }) => {
+      assertSessionRunnable(sessionId)
+      return updateAgentSession(sessionId, {
+        ...(customInstructions === undefined ? {} : { customInstructions }),
+        ...(autoCompact === undefined ? {} : { autoCompact }),
+        ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
+        ...(genUiMode === undefined ? {} : { genUiMode }),
+      })
+    },
     onSuccess: ({ session: updated }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, updated)
@@ -754,6 +797,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const compactMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return compactAgentSession(selectedSessionId, {})
     },
@@ -772,6 +816,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const resetMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return resetAgentSession(selectedSessionId, {})
     },
@@ -788,8 +833,20 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     onError: (error) => setActionError(mapError(error)),
   })
 
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
+
   const exportMutation = useMutation({
-    mutationFn: (sessionId: string) => exportAgentSession(sessionId),
+    mutationFn: async (sessionId: string) => {
+      if (!localFileExportAllowed) {
+        throw new ApiClientError(
+          403,
+          'DEPLOYMENT_POLICY_DISABLED',
+          zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.',
+        )
+      }
+      return exportAgentSession(sessionId)
+    },
     onSuccess: async (result) => {
       setActionError(null)
       try {
@@ -819,8 +876,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const renameMutation = useMutation({
-    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) =>
-      renameAgentSession(sessionId, title),
+    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) => {
+      assertSessionRunnable(sessionId)
+      return renameAgentSession(sessionId, title)
+    },
     onSuccess: ({ session: renamed }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, renamed)
@@ -837,7 +896,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }: {
       sourceSessionId: string
       atEntryId?: number
-    }) => forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId }),
+    }) => {
+      assertSessionRunnable(sourceSessionId)
+      return forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId })
+    },
     onSuccess: (forked) => {
       setActionError(null)
       setComposingNewSession(false)
@@ -854,7 +916,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (sessionId: string) => deleteAgentSession(sessionId),
+    mutationFn: (sessionId: string) => {
+      assertSessionRunnable(sessionId)
+      return deleteAgentSession(sessionId)
+    },
     onSuccess: (_data, deletedId) => {
       setActionError(null)
       const wasSelected = selectedSessionId === deletedId
@@ -904,14 +969,16 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     return list
   }, [groupedMessages])
 
-  const pendingApprovals = activeDetail?.pendingApprovals ?? []
-  const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
+  const pendingApprovals = isSessionReadOnly ? [] : activeDetail?.pendingApprovals ?? []
+  const pendingUiRequests = isSessionReadOnly ? [] : activeDetail?.pendingUiRequests ?? []
   const devReflections = useMemo(
-    () => (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed'),
+    () => (import.meta.env.DEV
+      ? (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed')
+      : []),
     [activeDetail?.devReflections],
   )
-  const queuedInputs = activeDetail?.queuedInputs ?? []
-  const retryState = activeDetail?.retryState ?? null
+  const queuedInputs = isSessionReadOnly ? [] : activeDetail?.queuedInputs ?? []
+  const retryState = isSessionReadOnly ? null : activeDetail?.retryState ?? null
   const compactionActive = Boolean(activeDetail?.compactionState?.active)
   const hasMessages = (activeDetail?.messages.length ?? 0) > 0
   const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
@@ -925,6 +992,9 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const effectivePresentationEnabled = selectedSessionId !== null
     ? (activeDetail?.session.presentationEnabled ?? defaultPresentationEnabled)
     : draftPresentationEnabled
+  const effectiveGenUiMode: GenUiMode = selectedSessionId !== null
+    ? (activeDetail?.session.genUiMode ?? defaultGenUiMode)
+    : draftGenUiMode
 
   useDocumentSleepAttribute()
   const { activeTurnId, markActiveTurn } = useActiveTurnId(scrollerViewportRef, userTurns)
@@ -1051,7 +1121,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       quotedText,
       attachedEntities,
     })
-    if (composed.length === 0 || sendMutation.isPending) return
+    if (composed.length === 0 || sendMutation.isPending || isSessionReadOnly) return
     const effectiveMode = mode ?? (isRunning ? 'followUp' : 'reject')
     if (isRunning && effectiveMode === 'reject') return
     sendMutation.mutate({
@@ -1061,10 +1131,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       branchEdit: pendingBranchEdit,
       clearDraftOnSuccess: true,
     })
-  }, [attachedEntities, composerText, isRunning, pendingBranchEdit, quotedText, sendMutation])
+  }, [attachedEntities, composerText, isRunning, isSessionReadOnly, pendingBranchEdit, quotedText, sendMutation])
 
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
-    if (selectedSessionId === null) return
+    if (selectedSessionId === null || isSessionReadOnly) return
     const promptText = extractMessagePlainText(userMessage)
     const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
     setPendingBranchEdit({
@@ -1086,6 +1156,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     composerText,
     focusComposer,
     pendingBranchEdit,
+    isSessionReadOnly,
     selectedSessionId,
   ])
 
@@ -1128,22 +1199,25 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   ])
 
   const requestCompact = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       compactMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂不可压缩。' : 'No completed turns to compact yet.')
     }
-  }, [compactMutation, flashNotice, hasMessages, isRunning, selectedSessionId, zh])
+  }, [compactMutation, flashNotice, hasMessages, isRunning, isSessionReadOnly, selectedSessionId, zh])
 
   const requestReset = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       resetMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂无需重置。' : 'No active turns to reset yet.')
     }
-  }, [flashNotice, hasMessages, isRunning, resetMutation, selectedSessionId, zh])
+  }, [flashNotice, hasMessages, isRunning, isSessionReadOnly, resetMutation, selectedSessionId, zh])
 
   const handleToggleAutoCompact = useCallback((enabled: boolean) => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({ sessionId: selectedSessionId, autoCompact: enabled })
     } else {
@@ -1154,7 +1228,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           : (zh ? '新会话将默认关闭自动上下文压缩。' : 'Auto-compaction disabled for next session.'),
       )
     }
-  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+  }, [flashNotice, isSessionReadOnly, selectedSessionId, updateSettingsMutation, zh])
 
   const handleTogglePresentation = useCallback((enabled: boolean) => {
     if (selectedSessionId !== null) {
@@ -1172,10 +1246,27 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
 
+  const handleChangeGenUiMode = useCallback((mode: GenUiMode) => {
+    if (selectedSessionId !== null) {
+      updateSettingsMutation.mutate({
+        sessionId: selectedSessionId,
+        genUiMode: mode,
+      })
+    } else {
+      setDraftGenUiMode(mode)
+      flashNotice(
+        mode === 'html'
+          ? (zh ? '已为新会话切换为交互画布模式。' : 'Switched next session to HTML canvas mode.')
+          : (zh ? '已为新会话切换为智能视图模式。' : 'Switched next session to Intelligence UI mode.'),
+      )
+    }
+  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+
   const handleSaveSessionSettings = useCallback((input: {
     customInstructions?: string | null
     autoCompact?: boolean
     presentationEnabled?: boolean
+    genUiMode?: GenUiMode
   }) => {
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({
@@ -1186,6 +1277,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       if (input.customInstructions !== undefined) setDraftCustomInstructions(input.customInstructions)
       if (input.autoCompact !== undefined) setDraftAutoCompact(input.autoCompact)
       if (input.presentationEnabled !== undefined) setDraftPresentationEnabled(input.presentationEnabled)
+      if (input.genUiMode !== undefined) setDraftGenUiMode(input.genUiMode)
       flashNotice(zh ? '已为新会话保存默认配置。' : 'Saved defaults for next session.')
     }
   }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
@@ -1203,6 +1295,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     sessions,
     detailQuery,
     activeDetail,
+    sessionRecovery,
+    isSessionReadOnly,
     clinicalEntitiesQuery,
     clinicalEntities,
     catalogQuery,
@@ -1252,6 +1346,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     autoCompactEnabled,
     effectiveCustomInstructions,
     effectivePresentationEnabled,
+    effectiveGenUiMode,
     // Stream motion & refs
     scrollerViewportRef,
     scrollerContentRef,
@@ -1277,6 +1372,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     requestReset,
     handleToggleAutoCompact,
     handleTogglePresentation,
+    handleChangeGenUiMode,
     handleSaveSessionSettings,
     handleExportSession,
     // Mutations

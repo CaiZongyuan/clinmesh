@@ -1,3 +1,8 @@
+import { rowSchema } from './previsit.ts'
+import { createHash } from 'node:crypto'
+import { type ClinicianParticipationInput, consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { type RoleplayAnswer } from '@clinmesh/contracts/patient-channel'
+import type { PatientChannelPort, PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import {
   doctorCaseHistorySchema,
   doctorCompletedHistoryDetailSchema,
@@ -11,6 +16,7 @@ import {
   commandResponseSchema,
   completeHospitalServiceResponseSchema,
   consultationTurnSchema,
+  clinicalDocumentDraftContentSchema,
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -21,8 +27,8 @@ import {
   serviceCatalogSearchSchema,
   startVisitResponseSchema,
   type ClinicalCatalog,
+  type DoctorQueueItem,
   type DoctorQueueView,
-  type PrescriptionConflictReason,
 } from '@clinmesh/contracts/his'
 import {
   scenarioHospitalServiceCatalogItemSchema,
@@ -33,12 +39,13 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type {
   ActorContext,
+  CommandEffect,
   CommandResponse,
   CommandTransaction,
+  InTransactionHookTransactionView,
 } from '../../../kernel/index.ts'
 import {
   casePresentation,
-  classifyPayerTypeFromInsuranceDisplay,
   consultationTurnDto,
   encounterCompletionResourceSchema,
   isInpatientHistoryEntry,
@@ -46,14 +53,12 @@ import {
   priorConditionSchema,
   readPatientPayerTypeExtension,
   storedDiagnosisDraftContentSchema,
+  structuredClinicalDocumentFromComposition,
   triageRecordContentSchema,
   type ConsultationTurnDto,
 } from '../domain/outpatient-rules.ts'
+import { resolveActorKind } from '../../../kernel/index.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  type OutpatientConsultationStartedPayload,
-} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
@@ -160,6 +165,11 @@ export class OutpatientConsultationService {
     serviceId: string
   }) {
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: orderHospitalServiceResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -191,22 +201,25 @@ export class OutpatientConsultationService {
         IMAGING: 'imaging',
         LABORATORY: 'laboratory',
       } as const)[config.category.code as 'EXAMINATION' | 'IMAGING' | 'LABORATORY'] ?? 'procedure'
-      const quality = this.#context.cds.enforceOrderIndication(input.context, {
-        asOf: now,
-        candidateCodes: [service.code, config.nationalService.code, service.service_id],
-        catalogItemId: service.service_id,
-        clinicalOverride: input.clinicalOverride,
-        gate: 'outpatient-prescription',
-        itemCode: service.code,
-        operation: 'hospital-service.order',
-        orderDisplay: service.name_zh,
-        orderKind,
-        subject: { id: outpatientCase.case_id, kind: 'outpatient', patientId: outpatientCase.patient_id },
-        subjectReference: `Encounter/${input.encounterId}`,
-      })
+      const quality = this.#context.hasCds
+        ? this.#context.cds.enforceOrderIndication(input.context, {
+            asOf: now,
+            candidateCodes: [service.code, config.nationalService.code, service.service_id],
+            catalogItemId: service.service_id,
+            clinicalOverride: input.clinicalOverride,
+            gate: 'outpatient-prescription',
+            itemCode: service.code,
+            operation: 'hospital-service.order',
+            orderDisplay: service.name_zh,
+            orderKind,
+            subject: { id: outpatientCase.case_id, kind: 'outpatient', patientId: outpatientCase.patient_id },
+            subjectReference: `Encounter/${input.encounterId}`,
+          })
+        : { effects: [] as CommandEffect[], receipt: undefined }
       const serviceRequestId = uuidv7()
       const taskId = `task-hospital-service-${serviceRequestId}`
       const chargeItemId = `charge-hospital-service-${serviceRequestId}`
+      const hospitalOrgRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, input.context)
       const serviceRequest = transaction.fhir.create(input.context, {
         resourceType: 'ServiceRequest',
         id: serviceRequestId,
@@ -231,7 +244,7 @@ export class OutpatientConsultationService {
         encounter: { reference: `Encounter/${input.encounterId}` },
         authoredOn: now,
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
-        performer: [{ reference: 'Organization/organization-clinmesh' }],
+        performer: [{ reference: hospitalOrgRef }],
       })
       const task = transaction.fhir.create(input.context, {
         resourceType: 'Task',
@@ -244,33 +257,36 @@ export class OutpatientConsultationService {
         encounter: { reference: `Encounter/${input.encounterId}` },
         authoredOn: now,
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
-        owner: { reference: 'Organization/organization-clinmesh' },
+        owner: { reference: hospitalOrgRef },
       })
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        identifier: [{
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
-          value: config.chargeDefinition.id,
-        }],
-        code: { text: service.name_zh },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: 1 },
-        unitPriceComponent: {
-          amount: {
-            currency: config.chargeDefinition.currency,
-            value: config.chargeDefinition.priceFen / 100,
-          },
-        },
-      })
+      const requiresLocalPayment = this.#context.requiresLocalPayment
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            identifier: [{
+              system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
+              value: config.chargeDefinition.id,
+            }],
+            code: { text: service.name_zh },
+            subject: { reference: `Patient/${outpatientCase.patient_id}` },
+            encounter: { reference: `Encounter/${input.encounterId}` },
+            account: [{ reference: `Account/${outpatientCase.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: 1 },
+            unitPriceComponent: {
+              amount: {
+                currency: config.chargeDefinition.currency,
+                value: config.chargeDefinition.priceFen / 100,
+              },
+            },
+          }, { sourceModule: 'billing' })
+        : undefined
       return {
         data: {
           chargeDefinitionId: config.chargeDefinition.id,
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           hospitalServiceId: service.service_id,
           nationalServiceId: config.nationalService.id,
           serviceRequestId,
@@ -278,10 +294,10 @@ export class OutpatientConsultationService {
           status: 'requested' as const,
           taskId,
           taskVersion: task.meta?.versionId ?? '1',
-          totalFen: config.chargeDefinition.priceFen,
+          totalFen: requiresLocalPayment ? config.chargeDefinition.priceFen : 0,
         },
         effects: [
-          ...[serviceRequest, task, chargeItem].map(resource => ({
+          ...[serviceRequest, task, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
             kind: 'created' as const,
             reference: `${resource.resourceType}/${resource.id}`,
             versionId: resource.meta?.versionId ?? '1',
@@ -302,6 +318,24 @@ export class OutpatientConsultationService {
     const taskId = `task-hospital-service-${input.serviceRequestId}`
     const chargeItemId = `charge-hospital-service-${input.serviceRequestId}`
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const serviceRequest = this.#context.fhir.readBatch(
+          input.context,
+          'ServiceRequest',
+          [input.serviceRequestId],
+        ).get(input.serviceRequestId)
+        if (serviceRequest === undefined) return
+        const encounterRef = z.object({
+          encounter: z.object({ reference: z.string().regex(/^Encounter\/[A-Za-z0-9.-]+$/) }),
+        }).passthrough().safeParse(serviceRequest)
+        if (!encounterRef.success) return
+        const outpatientCase = this.#context.caseByEncounter(
+          input.context,
+          encounterRef.data.encounter.reference.slice('Encounter/'.length),
+        )
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: completeHospitalServiceResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -337,9 +371,10 @@ export class OutpatientConsultationService {
         status: 'completed',
         executionPeriod: { end: now },
       }, task.meta?.versionId ?? '1')
+      const hasChargeItem = transaction.fhir.tryRead(input.context, 'ChargeItem', chargeItemId) !== undefined
       return {
         data: {
-          chargeItemId,
+          ...(hasChargeItem ? { chargeItemId } : {}),
           serviceRequestId: input.serviceRequestId,
           serviceRequestVersion: completedRequest.meta?.versionId ?? '2',
           status: 'completed' as const,
@@ -357,57 +392,134 @@ export class OutpatientConsultationService {
 
   // ── Doctor Queue, Case Detail, Completed Cases & History ───────────────────
 
+  #queueProgress(context: ActorContext, caseIds: string[]) {
+    const progress = new Map<string, DoctorQueueItem['investigationProgress']>()
+    if (!this.#context.hasDiagnostics) return progress
+    const requests = this.#context.diagnostics.queueRequests(context, caseIds)
+    const unpaid = this.#context.hasBilling
+      ? this.#context.billing.unpaidInvestigationIds(context, requests.filter(item => item.status === 'issued').map(item => item.requestId))
+      : new Set<string>()
+    const byCase = new Map<string, typeof requests>()
+    for (const request of requests) {
+      const group = byCase.get(request.caseId)
+      if (group) group.push(request)
+      else byCase.set(request.caseId, [request])
+    }
+    for (const [caseId, items] of byCase) {
+      if (items.every(item => item.status === 'acknowledged')) continue
+      if (items.every(item => item.status === 'reported' || item.status === 'acknowledged')) {
+        progress.set(caseId, 'reports-ready')
+      } else if (items.some(item => item.status === 'reported' || item.status === 'acknowledged')) {
+        progress.set(caseId, 'partial-reports')
+      } else {
+        progress.set(caseId, items.some(item => unpaid.has(item.requestId)) ? 'awaiting-payment' : 'in-progress')
+      }
+    }
+    return progress
+  }
+
   doctorQueue(context: ActorContext, pageSize: number, page = 1, view?: DoctorQueueView) {
     this.#context.assertRole(context, ['outpatient-doctor'])
     const statuses: readonly string[] = view === undefined
       ? [...doctorQueueViewStatusGroups.waiting, ...doctorQueueViewStatusGroups.active]
       : doctorQueueViewStatusGroups[view]
-    const candidates = this.#context.cases.listDoctorQueueCandidates(context, statuses)
-    const encounters = this.#context.fhir.readBatch(context, 'Encounter', candidates.map(row => row.encounter_id))
-    const patients = this.#context.fhir.readBatch(context, 'Patient', candidates.map(row => row.patient_id))
-    const taskIds = candidates.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
-    const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', taskIds)
-
-    const matched = candidates.filter(row => {
-      const encounter = encounters.get(row.encounter_id)
-      return encounter?.status === 'in-progress'
-        && patients.has(row.patient_id)
-        && row.doctor_task_id !== null
-        && taskVersions.has(row.doctor_task_id)
+    const accessPredicate = this.#context.accessJudgment?.buildOutpatientQueueAccessPredicate(context, {
+      workspaceIdExpr: 'outpatient_case.workspace_id',
+      epochExpr: 'outpatient_case.epoch',
+      caseIdExpr: 'outpatient_case.case_id',
+      patientIdExpr: 'outpatient_case.patient_id',
+      statusExpr: 'outpatient_case.status',
     })
-    const total = matched.length
-    const paged = matched.slice((page - 1) * pageSize, page * pageSize)
-    const pagedPatientIds = paged.map(row => row.patient_id)
-    const insuredPatientIds = this.#context.billing.listInsuredPatientIds(context, pagedPatientIds)
-    const missingExtensionPatientIds = pagedPatientIds.filter(patientId => (
-      !insuredPatientIds.has(patientId)
-      && readPatientPayerTypeExtension(patients.get(patientId)!) === undefined
-    ))
-    const profileInsuranceDisplays = missingExtensionPatientIds.length === 0
-      ? new Map<string, string>()
-      : this.#context.externalContext.listPatientInsuranceDisplays(context, missingExtensionPatientIds)
+    const excludedCaseIds = this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context) ?? []
+    const filtered = view === 'testing' || view === 'reports-ready'
+      ? this.#queueProgress(context, this.#context.cases.authorizedDoctorQueueIds(context, statuses, accessPredicate, excludedCaseIds))
+      : undefined
+    const caseIds = filtered && Array.from(filtered).flatMap(([id, state]) =>
+      (state === 'reports-ready') === (view === 'reports-ready') ? [id] : [])
+    const { total, rows: paged } = this.#context.cases.listDoctorQueuePage(context, {
+      caseIds,
+      ...(excludedCaseIds.length > 0 ? { excludedCaseIds } : {}),
+      statuses,
+      ...(accessPredicate === undefined ? {} : { accessPredicate }),
+      page,
+      pageSize,
+    })
+    if (paged.length === 0) {
+      return { items: [], page, pageSize, total }
+    }
+    const progress = filtered ?? this.#queueProgress(context, paged.map(row => row.case_id))
+    const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
+    const fhirBatch = this.#context.fhir.readMultiTypeBatch(context, {
+      resources: [
+        { resourceType: 'Encounter', ids: paged.map(row => row.encounter_id) },
+        { resourceType: 'Patient', ids: paged.map(row => row.patient_id) },
+      ],
+      versionIds: [
+        { resourceType: 'Task', ids: taskIds },
+      ],
+    })
+    const encounters = fhirBatch.resources.get('Encounter') ?? new Map()
+    const patients = fhirBatch.resources.get('Patient') ?? new Map()
+    const taskVersions = fhirBatch.versionIds.get('Task') ?? new Map()
+    const previsit = context.agentGrantId === undefined ? this.#context.previsitTasks()?.progressByVisit(context,
+      paged.flatMap(row => row.status === 'awaiting-doctor' ? [{ visitId: row.registration_id, patientId: row.patient_id }] : []),
+    ) : undefined
+    const intakeByCase = new Map<string, ReturnType<typeof rowSchema.parse> | null>()
+    if (context.agentGrantId === undefined) {
+      const started = paged.filter(row => encounters.get(row.encounter_id)?.status === 'in-progress')
+      if (started.length > 0) {
+        for (const raw of this.#context.cases.boundPrevisitBatch(context, started.map(row => row.case_id))) {
+          const intake = rowSchema.parse(raw)
+          if (intake.case_id) intakeByCase.set(intake.case_id, intakeByCase.has(intake.case_id) ? null : intake)
+        }
+      }
+    }
+    const insuredPatientIds = this.#context.hasBilling
+      ? this.#context.billing.listInsuredPatientIds(context, paged.map(row => row.patient_id))
+      : new Set<string>()
+    const departments = this.#context.catalog.listActiveOutpatientItemsByKindAndIds(
+      context,
+      'department',
+      paged.map(row => row.department_id),
+    )
     return {
-      items: paged.map(row => {
-        const encounter = encounters.get(row.encounter_id)!
-        const patient = patients.get(row.patient_id)!
-        const taskVersion = taskVersions.get(row.doctor_task_id!)!
+      items: paged.flatMap(row => {
+        const encounter = encounters.get(row.encounter_id)
+        const patient = patients.get(row.patient_id)
+        const taskVersion = row.doctor_task_id === null ? undefined : taskVersions.get(row.doctor_task_id)
+        if (encounter === undefined || patient === undefined || taskVersion === undefined) return []
         const triage = row.vital_json === null
           ? undefined
           : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
+        const presentation = casePresentation(triage)
+        const intake = intakeByCase.get(row.case_id)
+        if (presentation && intake?.packs_json.includes('conversation') && intake.rounds) {
+          const chiefComplaint = intake.turns_json.at(-1)?.chiefComplaint
+          if (chiefComplaint) presentation.chiefComplaint = chiefComplaint
+        }
         const payerType = insuredPatientIds.has(row.patient_id)
           ? 'social-insurance' as const
-          : (readPatientPayerTypeExtension(patient)
-            ?? classifyPayerTypeFromInsuranceDisplay(profileInsuranceDisplays.get(row.patient_id)))
-        return {
+          : readPatientPayerTypeExtension(patient)
+        const departmentRow = departments.get(row.department_id)
+        return [{
           arrivedAt: row.arrived_at,
+          investigationProgress: progress.get(row.case_id),
+          previsitProgress: previsit?.get(row.registration_id),
           caseId: row.case_id,
+          ...(departmentRow === undefined ? {} : {
+            department: {
+              id: departmentRow.item_id,
+              code: departmentRow.code,
+              name: departmentRow.name_zh,
+            },
+          }),
           ...(row.diagnostic_report_id === null ? {} : { diagnosticReportId: row.diagnostic_report_id }),
           encounterId: row.encounter_id,
           encounterVersion: encounter.meta?.versionId ?? '1',
           patient: patientSummary(patient),
-          payerType,
+          ...(payerType === undefined ? {} : { payerType }),
           registrationNumber: doctorQueueItemSchema.shape.registrationNumber.parse(row.registration_number),
-          presentation: casePresentation(triage),
+          presentation,
           status: row.status,
           taskId: row.doctor_task_id!,
           taskVersion,
@@ -420,7 +532,7 @@ export class OutpatientConsultationService {
                   temperatureC: triage.temperatureC,
                 },
               }),
-        }
+        }]
       }),
       page,
       pageSize,
@@ -437,6 +549,63 @@ export class OutpatientConsultationService {
     patientId?: string | undefined
   }) {
     this.#context.assertRole(context, ['outpatient-doctor'])
+    this.#context.requiredPractitionerRoleId(context)
+    if (this.#context.accessJudgment !== undefined) {
+      const { predicate, completedAtExpr } = this.#context.accessJudgment.buildOutpatientCompletedAccessPredicate(
+        context,
+        {
+          workspaceIdExpr: 'outpatient_case.workspace_id',
+          epochExpr: 'outpatient_case.epoch',
+          caseIdExpr: 'outpatient_case.case_id',
+          patientIdExpr: 'outpatient_case.patient_id',
+        },
+        {
+          ...(filters.completedFrom === undefined ? {} : { completedFrom: filters.completedFrom }),
+          ...(filters.completedTo === undefined ? {} : { completedTo: filters.completedTo }),
+        },
+      )
+      const diagnosisFilter = filters.diagnosisCatalogItemId === undefined
+        ? undefined
+        : {
+            catalogItemId: filters.diagnosisCatalogItemId,
+            diagnosisCode: this.#context.catalog.findDiagnosisByIdAnyStatus(
+              context,
+              filters.diagnosisCatalogItemId,
+            )?.code,
+          }
+      const { total, rows: paged } = this.#context.cases.listDoctorCompletedCasesPage(context, {
+        accessPredicate: predicate,
+        completedAtExpr,
+        ...(filters.patientId === undefined ? {} : { patientId: filters.patientId }),
+        ...(diagnosisFilter === undefined ? {} : { diagnosisFilter }),
+        page: filters.page,
+        pageSize: filters.pageSize,
+      })
+      const encounters = this.#context.fhir.readBatch(context, 'Encounter', paged.map(row => row.encounter_id))
+      const patients = this.#context.fhir.readBatch(context, 'Patient', paged.map(row => row.patient_id))
+      return doctorCompletedCaseListSchema.parse({
+        items: paged.flatMap(row => {
+          const patient = patients.get(row.patient_id)
+          const encounterResource = encounters.get(row.encounter_id)
+          if (patient === undefined || encounterResource === undefined) return []
+          const parsedEncounter = encounterCompletionResourceSchema.safeParse(encounterResource)
+          if (!parsedEncounter.success) return []
+          const primaryDiagnosis = this.#diagnoses.completedCaseDiagnosis(context, row.case_id)
+            ?.entries.find(entry => entry.role === 'primary')
+          return [{
+            caseId: row.case_id,
+            completedAt: parsedEncounter.data.actualPeriod.end ?? row.completed_at,
+            encounterId: parsedEncounter.data.id,
+            encounterVersion: parsedEncounter.data.meta.versionId,
+            patient: patientSummary(patient),
+            ...(primaryDiagnosis === undefined ? {} : { primaryDiagnosis }),
+          }]
+        }),
+        page: filters.page,
+        pageSize: filters.pageSize,
+        total,
+      })
+    }
     const practitionerRoleId = this.#context.requiredPractitionerRoleId(context)
     const candidates = this.#context.cases.listResponsibleCases(context, practitionerRoleId, filters.patientId)
     const encounters = this.#context.fhir.readBatch(context, 'Encounter', candidates.map(row => row.encounter_id))
@@ -461,9 +630,11 @@ export class OutpatientConsultationService {
         )
         if (!hasConfirmed) {
           const legacyDiagnosis = this.#diagnoses.completedCaseDiagnosis(context, row.case_id)
-          const matchesLegacy = legacyDiagnosis?.entries.some(
-            entry => entry.catalogItemId === filters.diagnosisCatalogItemId,
-          ) === true
+          const matchesLegacy = legacyDiagnosis !== undefined
+            && legacyDiagnosis.id.startsWith('legacy-')
+            && legacyDiagnosis.entries.some(
+              entry => entry.catalogItemId === filters.diagnosisCatalogItemId && entry.verificationStatus === 'confirmed',
+            )
           if (!matchesLegacy) return []
         }
       }
@@ -506,22 +677,58 @@ export class OutpatientConsultationService {
     if (input.source === 'visible-source') {
       return this.#caseSources.doctorVisibleHistory(context, currentCaseId, patientId, input)
     }
-    const practitionerRoleId = this.#context.requiredPractitionerRoleId(context)
-    const responsible = this.#context.cases.listResponsibleCases(context, practitionerRoleId, patientId)
-    const encounters = this.#context.fhir.readBatch(context, 'Encounter', responsible.map(row => row.encounter_id))
-    const outpatient = responsible.flatMap(row => {
-      const resource = encounters.get(row.encounter_id)
-      if (resource === undefined) return []
-      const parsed = encounterCompletionResourceSchema.safeParse(resource)
-      if (!parsed.success || parsed.data.status !== 'completed' || parsed.data.actualPeriod.end === undefined) return []
-      return [{
-        clinicalDate: parsed.data.actualPeriod.end,
-        entryId: row.case_id,
-        resourceType: 'Encounter',
-        source: input.source,
-        title: '本院完诊记录',
-      }]
-    })
+    const outpatient = this.#context.accessJudgment !== undefined
+      ? (() => {
+          const { predicate, completedAtExpr } = this.#context.accessJudgment.buildOutpatientCompletedAccessPredicate(
+            context,
+            {
+              workspaceIdExpr: 'outpatient_case.workspace_id',
+              epochExpr: 'outpatient_case.epoch',
+              caseIdExpr: 'outpatient_case.case_id',
+              patientIdExpr: 'outpatient_case.patient_id',
+            },
+          )
+          const { rows } = this.#context.cases.listDoctorCompletedCasesPage(context, {
+            accessPredicate: predicate,
+            completedAtExpr,
+            patientId,
+            page: 1,
+            pageSize: 500,
+            skipTotalCount: true,
+          })
+          const encounters = this.#context.fhir.readBatch(context, 'Encounter', rows.map(row => row.encounter_id))
+          return rows.flatMap(row => {
+            const resource = encounters.get(row.encounter_id)
+            if (resource === undefined) return []
+            const parsed = encounterCompletionResourceSchema.safeParse(resource)
+            if (!parsed.success || parsed.data.status !== 'completed' || parsed.data.actualPeriod.end === undefined) return []
+            return [{
+              clinicalDate: parsed.data.actualPeriod.end,
+              entryId: row.case_id,
+              resourceType: 'Encounter',
+              source: input.source,
+              title: '本院完诊记录',
+            }]
+          })
+        })()
+      : (() => {
+          const practitionerRoleId = this.#context.requiredPractitionerRoleId(context)
+          const responsible = this.#context.cases.listResponsibleCases(context, practitionerRoleId, patientId)
+          const encounters = this.#context.fhir.readBatch(context, 'Encounter', responsible.map(row => row.encounter_id))
+          return responsible.flatMap(row => {
+            const resource = encounters.get(row.encounter_id)
+            if (resource === undefined) return []
+            const parsed = encounterCompletionResourceSchema.safeParse(resource)
+            if (!parsed.success || parsed.data.status !== 'completed' || parsed.data.actualPeriod.end === undefined) return []
+            return [{
+              clinicalDate: parsed.data.actualPeriod.end,
+              entryId: row.case_id,
+              resourceType: 'Encounter',
+              source: input.source,
+              title: '本院完诊记录',
+            }]
+          })
+        })()
     const items = [...outpatient, ...this.#caseSources.inpatientHistoryItems(context, patientId)]
       .sort((left, right) => Date.parse(right.clinicalDate) - Date.parse(left.clinicalDate) || left.entryId.localeCompare(right.entryId))
     return doctorCaseHistorySchema.parse({
@@ -579,14 +786,10 @@ export class OutpatientConsultationService {
     return history
   }
 
-  #doctorHistoryPatient(
-    context: ActorContext,
-    caseId: string,
-    inactiveReason?: PrescriptionConflictReason,
-  ): string {
+  #doctorHistoryPatient(context: ActorContext, caseId: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertCurrentWorkspaceContext(context)
-    this.#context.assertCaseResponsibility(context, caseId)
+    this.#context.assertCaseReadable(context, caseId)
     const found = this.#context.cases.findCaseInScenarioRun(context, caseId)
     if (found === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
@@ -597,23 +800,20 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     if (encounter.status !== 'in-progress') {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found', undefined, inactiveReason)
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     return found.patient_id
   }
 
   doctorCompletedCaseDetail(context: ActorContext, caseId: string) {
     this.#context.assertRole(context, ['outpatient-doctor'])
-    const responsible = this.#context.cases.findResponsibleCaseById(
-      context,
-      caseId,
-      this.#context.requiredPractitionerRoleId(context),
-    )
-    if (responsible === undefined) {
+    const found = this.#context.cases.findCaseById(context, caseId)
+    if (found === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The completed outpatient case was not found')
     }
-    const patientResource = this.#context.fhir.readBatch(context, 'Patient', [responsible.patient_id]).get(responsible.patient_id)
-    const encounterResource = this.#context.fhir.readBatch(context, 'Encounter', [responsible.encounter_id]).get(responsible.encounter_id)
+    this.#context.assertCaseReadable(context, found.case_id, found.patient_id)
+    const patientResource = this.#context.fhir.readBatch(context, 'Patient', [found.patient_id]).get(found.patient_id)
+    const encounterResource = this.#context.fhir.readBatch(context, 'Encounter', [found.encounter_id]).get(found.encounter_id)
     if (patientResource === undefined || encounterResource === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The completed outpatient case was not found')
     }
@@ -624,9 +824,13 @@ export class OutpatientConsultationService {
     const encounter = parsedEncounter.data
     const consultation = this.#context.consultationSnapshot(context, caseId)
     const diagnosis = this.#diagnoses.completedCaseDiagnosis(context, caseId)
-    const medicationConclusion = this.#context.pharmacy.completedCaseMedicationConclusion(context, caseId)
+    const medicationConclusion = this.#context.hasPharmacy
+      ? this.#context.pharmacy.completedCaseMedicationConclusion(context, caseId)
+      : undefined
     const clinicalDocuments = this.#clinicalDocuments.completedCaseClinicalDocuments(context, caseId)
-    const laboratoryRequests = this.#context.diagnostics.completedCaseLaboratoryRequests(context, caseId)
+    const laboratoryRequests = this.#context.hasDiagnostics
+      ? this.#context.diagnostics.completedCaseLaboratoryRequests(context, caseId)
+      : []
     const facts = doctorCompletedCaseDetailSchema.omit({ timeline: true }).parse({
       caseId,
       clinicalDocuments,
@@ -643,10 +847,16 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta.versionId,
       },
-      imagingRequests: this.#context.diagnostics.imagingState(context, caseId).requests,
-      examinationRequests: this.#context.diagnostics.examinationState(context, caseId).requests,
+      imagingRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.imagingState(context, caseId).requests
+        : [],
+      examinationRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.examinationState(context, caseId).requests
+        : [],
       laboratoryRequests,
-      pathologyRequests: this.#context.diagnostics.pathologyState(context, caseId).requests,
+      pathologyRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.pathologyState(context, caseId).requests
+        : [],
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient: patientSummary(patientResource),
     })
@@ -659,11 +869,6 @@ export class OutpatientConsultationService {
     })
   }
 
-  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
-    this.#doctorHistoryPatient(context, caseId, inactiveReason)
-    return this.#doctorCaseSnapshot(context, caseId)
-  }
-
   doctorRecommendationMedications(context: ActorContext) {
     return this.#context.pharmacy.doctorRecommendationMedications(context)
   }
@@ -672,33 +877,81 @@ export class OutpatientConsultationService {
     return this.#doctorCaseSnapshot(context, caseId)
   }
 
-  #doctorCaseSnapshot(context: ActorContext, caseId: string) {
+  readAdviceContext(context: ActorContext, caseId: string) {
+    this.#context.assertRole(context, ['outpatient-doctor'])
+    const row = this.#context.cases.findAdviceCase(context, caseId)
+    if (!row || row.doctor_task_id === null) throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    this.#context.assertCaseReadable(context, caseId, row.patient_id)
+    const resources = this.#context.fhir.readReferencesBatch(context, [
+      { resourceType: 'Patient', id: row.patient_id },
+      ...row.composition_ids.map(id => ({ resourceType: 'Composition' as const, id })),
+    ])
+    const patient = resources.get(`Patient/${row.patient_id}`)
+    if (!patient) throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    let signed
+    for (const id of row.composition_ids) {
+      const composition = resources.get(`Composition/${id}`)
+      if (!composition) throw new WorkflowError('WORKFLOW_CONFLICT', '找不到已签署的病历')
+      signed = structuredClinicalDocumentFromComposition(composition)
+      if (signed) break
+    }
+    const draft = row.draft_json === null ? undefined : clinicalDocumentDraftContentSchema.parse(JSON.parse(row.draft_json))
+    return {
+      patient: patientSummary(patient),
+      triage: row.vital_json === null ? undefined : triageRecordContentSchema.parse(JSON.parse(row.vital_json)),
+      chiefComplaint: draft?.chiefComplaint ?? signed?.chiefComplaint ?? '',
+      signed,
+      ...this.#context.visitInvestigations(context, caseId, Boolean(row.has_consultation)),
+    }
+  }
+
+  #requireReadableDoctorCase(context: ActorContext, caseId: string) {
     this.#context.assertRole(context, ['outpatient-doctor'])
     const row = this.#context.cases.findDoctorCaseJoinRow(context, caseId)
     if (row === undefined || row.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
-    const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)
-    const encounter = this.#context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
-    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [row.doctor_task_id]).get(row.doctor_task_id)
+    const access = this.#context.assertCaseReadable(context, row.case_id, row.patient_id)
+    return { row, access, taskId: row.doctor_task_id }
+  }
+
+  #doctorCaseSnapshot(context: ActorContext, caseId: string) {
+    const { row, access, taskId } = this.#requireReadableDoctorCase(context, caseId)
+    const resources = this.#context.fhir.readReferencesBatch(context, [
+      { resourceType: 'Patient', id: row.patient_id },
+      { resourceType: 'Encounter', id: row.encounter_id },
+    ])
+    const patientResource = resources.get(`Patient/${row.patient_id}`)
+    const encounter = resources.get(`Encounter/${row.encounter_id}`)
+    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [taskId]).get(taskId)
     if (patientResource === undefined || encounter === undefined || taskVersion === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
     const triage = row.vital_json === null
       ? undefined
       : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
-    const report = row.diagnostic_report_id === null
+    const report = row.diagnostic_report_id === null || !this.#context.hasDiagnostics
       ? undefined
       : this.#context.diagnostics.lisOrderSummary(context, row.diagnostic_report_id)
     const drafts = this.#clinicalDocuments.clinicalDraftSummary(context, caseId)
     const patient = patientSummary(patientResource)
     const priorFacts: z.infer<typeof doctorCaseDetailSchema>['priorFacts'] = []
     const priorParameters = new URLSearchParams({ _count: '100', patient: `Patient/${patient.id}` })
+    const priorAccessFilter = this.#context.accessJudgment === undefined
+      ? undefined
+      : { actor: context, predicatePort: this.#context.accessJudgment }
     for (;;) {
-      const page = this.#context.fhir.search(context, 'Condition', priorParameters)
+      const page = this.#context.fhir.search(
+        context,
+        'Condition',
+        priorParameters,
+        priorAccessFilter === undefined ? undefined : { accessFilter: priorAccessFilter },
+      )
       priorFacts.push(...page.resources.flatMap(resource => {
         const condition = priorConditionSchema.parse(resource)
         if (condition.encounter?.reference === `Encounter/${encounter.id}`) return []
+        const verificationCodes = condition.verificationStatus?.coding?.map(coding => coding.code) ?? []
+        if (verificationCodes.includes('refuted') || verificationCodes.includes('entered-in-error')) return []
         const coding = condition.code?.coding?.[0]
         return [{
           clinicalStatus: condition.clinicalStatus?.coding?.[0]?.code ?? '',
@@ -711,24 +964,58 @@ export class OutpatientConsultationService {
       if (page.nextCursor === undefined) break
       priorParameters.set('_cursor', page.nextCursor)
     }
+    const presentation = casePresentation(triage)
+    if (presentation && context.agentGrantId === undefined && encounter.status === 'in-progress') {
+      const bound = this.#context.cases.boundPrevisit(context, row.case_id, row.patient_id)
+      const intake = bound.length === 1 ? rowSchema.parse(bound[0]) : undefined
+      if (intake?.packs_json.includes('conversation') && intake.rounds) {
+        const note = { chiefComplaint: intake.turns_json.at(-1)?.chiefComplaint, summary: intake.summary }
+        if (note.chiefComplaint) {
+          presentation.chiefComplaint = note.chiefComplaint
+          presentation.summary = note.summary
+        }
+      }
+    }
     const consultation = this.#context.consultationSnapshot(context, row.case_id)
-    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(context, row.case_id)
-    const laboratoryRequests = this.#context.diagnostics.laboratoryState(context, row.case_id)
+    const investigations = this.#context.visitInvestigations(context, row.case_id, consultation !== undefined)
+    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(
+      context, row.case_id, encounter.status === 'in-progress' ? investigations : undefined,
+    )
     const diagnosisState = this.#context.diagnosisState(context, row.case_id)
     const diagnosisDraft = diagnosisState?.draft_json === null || diagnosisState?.draft_json === undefined
       ? undefined
       : storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json))
     const diagnosisConfirmation = this.#context.confirmedDiagnoses(context, row.case_id)
-    const medicationConclusion = this.#context.pharmacy.medicationConclusionState(context, row.case_id)
+    const medicationConclusion = this.#context.hasPharmacy
+      ? this.#context.pharmacy.medicationConclusionState(context, row.case_id)
+      : undefined
+    const payerType = this.#context.hasBilling && this.#context.billing.listInsuredPatientIds(context, [patient.id]).has(patient.id)
+      ? 'social-insurance' as const
+      : readPatientPayerTypeExtension(patientResource)
+    const departmentRow = this.#context.catalog.findActiveOutpatientItem(context, row.department_id, 'department')
     return {
+      ...(payerType === undefined ? {} : { payerType }),
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
+      careTeamAccess: {
+        canClaim: access.canClaim,
+        canWrite: access.canWrite,
+        handoffReadonly: access.handoffReadonly,
+        ...(access.readonlyUntil === undefined ? {} : { readonlyUntil: access.readonlyUntil }),
+      },
       caseId: row.case_id,
+      ...(departmentRow === undefined ? {} : {
+        department: {
+          id: departmentRow.item_id,
+          code: departmentRow.code,
+          name: departmentRow.name_zh,
+        },
+      }),
       clinicalHistory: {
         ...this.#caseSources.readClinicalHistoryContext(context, row.case_id, patientResource, encounter).requirements,
         classificationEditable: context.agentGrantId === undefined
           && signedCount === 0
           && encounter.status === 'in-progress'
-          && this.#context.hasCaseResponsibility(context, row.case_id),
+          && access.canWrite,
       },
       registrationNumber: doctorCaseDetailSchema.shape.registrationNumber.parse(row.registration_number),
       ...(clinicalDocument === undefined ? {} : { clinicalDocument }),
@@ -745,20 +1032,20 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta?.versionId,
       },
-      ...(consultation === undefined ? {} : { examinationRequests: this.#context.diagnostics.examinationState(context, row.case_id) }),
-      ...(consultation === undefined ? {} : { imagingRequests: this.#context.diagnostics.imagingState(context, row.case_id) }),
-      ...(consultation === undefined ? {} : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
-      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...investigations,
+      ...(this.#context.hasDiagnostics
+        ? { timeAdvances: this.#context.diagnostics.timeAdvances?.(context, row.case_id) ?? [],
+            sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
-      presentation: casePresentation(triage),
+      presentation,
       priorFacts,
       ...(report === undefined ? {} : { report }),
       ...(drafts === undefined ? {} : { drafts }),
       status: row.status,
-      taskId: row.doctor_task_id,
+      taskId,
       taskVersion,
-      ...(triage === undefined ? {} : { triage }),
+      ...(triage === undefined ? {} : { triage: { ...triage, ...(row.triage_recorded_at && { recordedAt: row.triage_recorded_at }) } }),
     } as z.infer<typeof doctorCaseDetailSchema>
   }
 
@@ -770,8 +1057,14 @@ export class OutpatientConsultationService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'first-visit'; taskVersion: string }> {
-    let eventPayload: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.cases.findCaseByEncounter(input.context, input.encounterId)
+        if (outpatientCase !== undefined) {
+          this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+        }
+      },
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('first-visit') }),
       expectedVersions: input.expectedVersions,
@@ -781,22 +1074,27 @@ export class OutpatientConsultationService {
     }, transaction => {
       this.#context.assertRole(input.context, ['outpatient-doctor'])
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+      this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
       if (outpatientCase.status !== 'awaiting-doctor' || outpatientCase.doctor_task_id === null) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not awaiting a first visit')
       }
       const transition = this.#transitionToFirstVisit(input.context, transaction, {
         caseId: outpatientCase.case_id,
+        departmentId: outpatientCase.department_id,
         encounterId: input.encounterId,
         expectedVersions: input.expectedVersions,
+        patientId: outpatientCase.patient_id,
         previousStatus: 'awaiting-doctor',
         queueTaskId: outpatientCase.doctor_task_id,
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        mode: 'first-visit',
-        practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-      }
+      transaction.onCommit(() => {
+        this.#context.emitClinicalEvent({
+          kind: 'encounter-start',
+          context: input.context,
+          caseId: outpatientCase.case_id,
+          encounterId: input.encounterId,
+        })
+      })
       return {
         data: {
           encounterVersion: transition.encounterVersion,
@@ -806,10 +1104,6 @@ export class OutpatientConsultationService {
         effects: transition.effects,
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   startRevisit(input: {
@@ -818,8 +1112,12 @@ export class OutpatientConsultationService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }> {
-    let eventPayload: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('revisit-draft') }),
       expectedVersions: input.expectedVersions,
@@ -862,12 +1160,6 @@ export class OutpatientConsultationService {
         updatedAt: now,
         expectedStatus: 'awaiting-revisit',
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        mode: 'revisit',
-        practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-      }
       return {
         data: {
           encounterVersion: updatedEncounter.meta?.versionId ?? '6',
@@ -881,10 +1173,124 @@ export class OutpatientConsultationService {
         })),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, eventPayload, input.context)
-    }
-    return response
+  }
+
+  roleplaySubject(target: PatientChannelTarget, issuer?: ActorContext) {
+    const visit = this.#context.cases.findCaseById(target, target.scopeId)
+    if (!visit?.doctor_task_id || visit.status === 'completed'
+      || this.#context.consultations.findConsultationState(target, target.scopeId)?.mode !== 'human-roleplay') return
+    return { patientId: visit.patient_id, canIssue: issuer?.roleCode === 'administrator' }
+  }
+
+  roleplayQuestion(session: PatientChannelSession) {
+    const state = this.#context.consultations.findConsultationState(session, session.scopeId)
+    if (state?.mode !== 'human-roleplay') throw new WorkflowError('WORKFLOW_CONFLICT', '对讲已结束')
+    const last = this.#context.consultations.findLastTextTurn(session, session.scopeId)
+    return { version: state.version, question: last?.speaker === 'doctor'
+      ? { id: last.turn_id, message: last.message_text } : null }
+  }
+
+  answerRoleplay(context: ActorContext, session: PatientChannelSession, input: RoleplayAnswer, consume: () => void) {
+    const caseId = session.scopeId
+    const idempotencyKey = createHash('sha256').update(JSON.stringify([session.sessionId, caseId, input.doctorTurnId])).digest('hex')
+    return this.#context.commands.execute({
+      context, operation: 'consultation.roleplay.answer', idempotencyKey, expectedVersions: {},
+      input: { caseId, ...input }, dataSchema: z.strictObject({ version: z.int().positive() }),
+    }, transaction => {
+      consume()
+      const visit = this.#context.cases.findCaseById(context, caseId)
+      const current = this.roleplayQuestion(session)
+      if (!visit || visit.patient_id !== session.patientId || visit.status === 'completed'
+        || this.#context.fhir.read(context, 'Encounter', visit.encounter_id).status !== 'in-progress'
+        || current.question?.id !== input.doctorTurnId || current.version !== input.expectedConsultationVersion) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '问题已变化，请刷新')
+      }
+      const { turn, consultationVersion } = this.#insertConsultationTurn(context, caseId, {
+        expectedVersion: current.version, kind: 'text', message: input.message, source: 'patient-channel', speaker: 'patient',
+      })
+      transaction.onCommit(() => this.#context.emitClinicalEvent({
+        kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+      }))
+      return { data: { version: consultationVersion }, effects: [
+        { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
+        { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(consultationVersion) },
+      ] }
+    }).data
+  }
+
+  cancelAttempt: ((id: string) => void) | undefined
+
+  switchMode(context: ActorContext, input: z.infer<typeof consultationModeInputSchema> | ClinicianParticipationInput, idempotencyKey: string,
+    channel: PatientChannelPort, doctorForRole: (roleId: string, previousActor: string | null) => ActorContext | undefined, resume: (actor: ActorContext, encounterId: string, version: number) => void) {
+    const { caseId, mode, expectedConsultationVersion } = input
+    let cancelled: string | undefined
+    let pending: { actor: ActorContext; encounterId: string } | undefined
+    const result = this.#context.commands.execute({
+      context, operation: 'encounterId' in input ? 'doctor.consultation.participate' : 'admin.consultation-mode.set', input, idempotencyKey, expectedVersions: {},
+      dataSchema: consultationModeResponseSchema.shape.data,
+      authorize: () => {
+        if (!('encounterId' in input)) return this.#context.assertRole(context, ['administrator'])
+        this.#context.assertRole(context, ['outpatient-doctor'])
+        if (resolveActorKind(context) !== 'human' || context.agentGrantId !== undefined || !input.confirmed
+          || this.#context.cases.findCaseResponsibility(context, caseId)?.practitioner_role_id !== this.#context.requiredPractitionerRoleId(context)) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '仅限本次责任医生本人确认')
+        }
+        this.#context.assertCaseResponsibility(context, caseId)
+      },
+    }, transaction => {
+      const visit = this.#context.cases.findCaseById(context, caseId)
+      const state = this.#context.consultationState(context, caseId)
+      if (!visit?.doctor_task_id || visit.status === 'completed' || ('encounterId' in input && input.encounterId !== visit.encounter_id)
+        || state?.version !== expectedConsultationVersion
+        || this.#context.fhir.read(context, 'Encounter', visit.encounter_id).status !== 'in-progress') {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化，请刷新')
+      }
+      if ('answer' in input && input.answer) {
+        const last = this.#context.consultations.findLastTextTurn(context, caseId)
+        if (mode !== 'face-to-face' || state.mode !== mode || last?.speaker !== 'doctor'
+          || last.turn_id !== input.answer.doctorTurnId) {
+          throw new WorkflowError('WORKFLOW_CONFLICT', '应答方或待答问题已变化，请核对')
+        }
+        const { turn, consultationVersion: version } = this.#insertConsultationTurn(context, caseId, {
+          expectedVersion: state.version, kind: 'text', message: input.answer.message,
+          source: 'patient-in-person', speaker: 'patient',
+        })
+        transaction.onCommit(() => this.#context.emitClinicalEvent({
+          kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+        }))
+        return { data: { caseId, previousMode: state.mode, mode, version }, effects: [
+          { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
+          { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) },
+        ] }
+      }
+      if (state.mode === mode) return { data: { caseId, previousMode: state.mode, mode, version: state.version }, effects: [] }
+      const repo = this.#context.consultations
+      if (!repo.switchMode(context, caseId, state.version, mode)) throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化')
+      channel.revokeRoleplay({ ...context, scopeId: caseId, scopeKind: 'roleplay' })
+      const last = repo.findLastTextTurn(context, caseId)
+      if (last?.speaker === 'doctor') {
+        const executing = repo.findExecutingReplyAttemptForTurn(context, last.turn_id)
+        cancelled = executing?.attempt_id
+        if (executing) repo.finishReplyAttempt(context, executing.attempt_id, 'failed', 'CONSULTATION_REPLY_UNAVAILABLE')
+        const role = this.#context.cases.findCaseResponsibility(context, caseId)
+        if (mode === 'simulated-agent') {
+          const actor = role && doctorForRole(role.practitioner_role_id, last.actor_id)
+          if (!actor) throw new WorkflowError('WORKFLOW_CONFLICT', '无法确认当前责任医生，请核对交接和岗位授权')
+          pending = { encounterId: visit.encounter_id, actor }
+        }
+      }
+      const version = state.version + 1
+      return { data: { caseId, previousMode: state.mode, mode, version },
+        effects: [{ kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) }] }
+    })
+    if (cancelled) this.cancelAttempt?.(cancelled)
+    if (pending) resume(pending.actor, pending.encounterId, result.data.version)
+    return result
+  }
+
+  humanRoleplay(context: ActorContext, caseId: string) {
+    const state = this.#context.consultationState(context, caseId)
+    return state !== undefined && state.mode !== 'simulated-agent'
   }
 
   appendDoctorConsultationTurn(input: {
@@ -895,9 +1301,16 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
-    let startedEvent: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status === 'awaiting-doctor') {
+          this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+        } else {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -913,7 +1326,9 @@ export class OutpatientConsultationService {
       if (outpatientCase.doctor_task_id === null || outpatientCase.status === 'completed') {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for consultation')
       }
-      if (outpatientCase.status !== 'awaiting-doctor') {
+      if (outpatientCase.status === 'awaiting-doctor') {
+        this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+      } else {
         this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
       }
       const encounter = this.#context.fhir.read(input.context, 'Encounter', input.encounterId)
@@ -927,20 +1342,14 @@ export class OutpatientConsultationService {
       const firstVisitTransition = outpatientCase.status === 'awaiting-doctor'
         ? this.#transitionToFirstVisit(input.context, transaction, {
             caseId: outpatientCase.case_id,
+            departmentId: outpatientCase.department_id,
             encounterId: input.encounterId,
             expectedVersions: input.expectedVersions,
+            patientId: outpatientCase.patient_id,
             previousStatus: 'awaiting-doctor',
             queueTaskId: outpatientCase.doctor_task_id,
           })
         : undefined
-      if (firstVisitTransition !== undefined) {
-        startedEvent = {
-          caseId: outpatientCase.case_id,
-          encounterId: input.encounterId,
-          mode: 'first-visit',
-          practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-        }
-      }
       this.#context.assertExpectedVersions(input.expectedVersions, [
         `Encounter/${input.encounterId}`,
         `Task/${outpatientCase.doctor_task_id}`,
@@ -969,10 +1378,6 @@ export class OutpatientConsultationService {
         }],
       }
     })
-    if (startedEvent !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, startedEvent, input.context)
-    }
-    return response
   }
 
   appendPatientConsultationTurn(input: {
@@ -982,9 +1387,18 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
     personaRevision: number
+    attemptId: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    this.#context.assertRole(input.context, ['outpatient-doctor'])
     return this.#context.commands.execute({
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
+        if (outpatientCase.status === 'awaiting-doctor') {
+          this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+        } else {
+          this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: appendConsultationTurnResponseSchema.shape.data,
       expectedVersions: {},
@@ -995,12 +1409,14 @@ export class OutpatientConsultationService {
         personaRevision: input.personaRevision,
       },
       operation: 'consultation.patient-turn.append',
-    }, () => {
+    }, transaction => {
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
       if (outpatientCase.doctor_task_id === null || outpatientCase.status === 'completed') {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for consultation')
       }
-      if (outpatientCase.status !== 'awaiting-doctor') {
+      if (outpatientCase.status === 'awaiting-doctor') {
+        this.#context.assertCaseClaimableOrWritable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+      } else {
         this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
       }
       const encounter = this.#context.fhir.read(input.context, 'Encounter', input.encounterId)
@@ -1008,7 +1424,8 @@ export class OutpatientConsultationService {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for consultation')
       }
       const pending = this.lastUnansweredDoctorTurn(input.context, input.encounterId)
-      if (pending?.turn.sequence !== input.doctorSequence) {
+      if (this.humanRoleplay(input.context, outpatientCase.case_id) || pending?.turn.sequence !== input.doctorSequence
+        || this.#context.consultations.findExecutingReplyAttemptForTurn(input.context, pending.turn.id)?.attempt_id !== input.attemptId) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
       }
       const turn = this.#insertConsultationTurn(input.context, outpatientCase.case_id, {
@@ -1018,6 +1435,14 @@ export class OutpatientConsultationService {
         personaRevision: input.personaRevision,
         source: 'patient-agent',
         speaker: 'patient',
+      })
+      transaction.onCommit(() => {
+        this.#context.emitClinicalEvent({
+          kind: 'consultation-answer',
+          context: input.context,
+          caseId: outpatientCase.case_id,
+          encounterId: input.encounterId,
+        })
       })
       return {
         data: {
@@ -1052,7 +1477,7 @@ export class OutpatientConsultationService {
       outpatientCase.case_id,
       doctorSequence,
     )
-    if (row === undefined || row.speaker !== 'patient') return undefined
+    if (row === undefined || row.speaker !== 'patient' || row.source !== 'patient-agent') return undefined
     return {
       consultationVersion: state.version,
       turn: consultationTurnDto(row),
@@ -1095,7 +1520,7 @@ export class OutpatientConsultationService {
   }
 
   appendReportCardTurn(
-    _transaction: CommandTransaction,
+    _transaction: InTransactionHookTransactionView | undefined,
     context: ActorContext,
     caseId: string,
     input: { reportName: string; reportReference: string },
@@ -1118,21 +1543,40 @@ export class OutpatientConsultationService {
     return this.#context.caseByEncounter(context, encounterId).case_id
   }
 
-  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number): string {
+  assistantConsultationTarget(context: ActorContext, encounterId: string) {
+    const visit = this.#context.caseByEncounter(context, encounterId)
+    const taskId = visit.doctor_task_id
+    if (!taskId || visit.status === 'completed' || visit.status === 'awaiting-doctor') return
+    const caseId = this.authorizeConsultation(context, encounterId)
+    const state = this.#context.consultationState(context, caseId)
+    if (state?.mode !== 'simulated-agent') return
+    const encounter = this.#context.fhir.read(context, 'Encounter', encounterId)
+    if (encounter.status !== 'in-progress' || !encounter.meta?.versionId) return
+    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [taskId]).get(taskId)
+    if (!taskVersion) return
+    return {
+      caseId, expectedConsultationVersion: state.version,
+      expectedVersions: { [`Encounter/${encounterId}`]: encounter.meta.versionId, [`Task/${taskId}`]: taskVersion },
+    }
+  }
+
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertActiveWorkspaceContext(context)
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
-    if (outpatientCase.status !== 'awaiting-doctor') {
+    if (outpatientCase.status === 'awaiting-doctor') {
+      this.#context.assertCaseClaimableOrWritable(context, outpatientCase.case_id, outpatientCase.patient_id)
+    } else {
       this.#context.assertCaseResponsibility(context, outpatientCase.case_id)
     }
-    if (
-      doctorSequence !== undefined
-      && (
-        this.#context.fhir.read(context, 'Encounter', encounterId).status !== 'in-progress'
-        || this.lastUnansweredDoctorTurn(context, encounterId)?.turn.sequence !== doctorSequence
-      )
-    ) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
+    if (doctorSequence !== undefined) {
+      const pending = this.lastUnansweredDoctorTurn(context, encounterId)
+      if (this.humanRoleplay(context, outpatientCase.case_id)
+        || this.#context.fhir.read(context, 'Encounter', encounterId).status !== 'in-progress'
+        || pending?.turn.sequence !== doctorSequence
+        || (attemptId && this.#context.consultations.findExecutingReplyAttemptForTurn(context, pending.turn.id)?.attempt_id !== attemptId)) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
+      }
     }
     return outpatientCase.case_id
   }
@@ -1154,8 +1598,10 @@ export class OutpatientConsultationService {
     transaction: CommandTransaction,
     input: {
       caseId: string
+      departmentId: string
       encounterId: string
       expectedVersions: Record<string, string>
+      patientId: string
       previousStatus: 'awaiting-doctor' | 'awaiting-triage'
       queueTaskId: string
     },
@@ -1194,13 +1640,26 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case state has changed')
     }
     this.#context.assignCaseResponsibility(context, input.caseId, now)
+    this.#context.careTeamWrite?.claimOutpatientAttending(context, {
+      caseId: input.caseId,
+      patientId: input.patientId,
+      departmentId: input.departmentId,
+      practitionerRoleId: this.#context.requiredPractitionerRoleId(context),
+      sourceKind: 'outpatient-claim',
+      sourceReference: `Encounter/${input.encounterId}`,
+      assignedAt: now,
+    })
+    this.#context.bindPrevisit(context, input.caseId, now)
     this.#context.cases.markRegistrationInProgress(context, input.caseId)
+    const packEffects = this.#context.packSelection?.visitCreated(context, {
+      kind: 'outpatient', id: input.caseId, patientId: input.patientId,
+    }) ?? []
     return {
-      effects: [updatedEncounter, updatedTask].map(resource => ({
+      effects: [...[updatedEncounter, updatedTask].map(resource => ({
         kind: 'updated' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      })),
+      })), ...packEffects],
       encounterVersion: updatedEncounter.meta?.versionId ?? '1',
       taskVersion: updatedTask.meta?.versionId ?? '1',
     }
@@ -1227,10 +1686,12 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Consultation Record version has changed')
     }
     const turnId = uuidv7()
+    const assistantGrantId = context.delegatingActorId ? context.agentGrantId : undefined
     const recordedAt = this.#context.virtualTime(context)
     const sequence = state.version
     const consultationVersion = state.version + 1
     this.#context.consultations.insertConsultationTurn(context, {
+      assistantGrantId,
       turnId,
       caseId,
       sequence,
@@ -1256,6 +1717,7 @@ export class OutpatientConsultationService {
     return {
       consultationVersion,
       turn: {
+        ...(assistantGrantId ? { assistantGrantId } : {}),
         actorId: context.actorId,
         practitionerId: context.practitionerId ?? null,
         id: turnId,
@@ -1319,7 +1781,9 @@ export class OutpatientConsultationService {
       ...input.pathologyRequests.map(request => request.id),
       ...input.examinationRequests.map(request => request.id),
     ]
-    const requestTimings = this.#context.diagnostics.listRequestTimingsByIds(context, allRequestIds)
+    const requestTimings = this.#context.hasDiagnostics && allRequestIds.length > 0
+      ? this.#context.diagnostics.listRequestTimingsByIds(context, allRequestIds)
+      : new Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }>()
 
     for (const request of input.laboratoryRequests) {
       const serviceRequest = z.object({
@@ -1475,7 +1939,7 @@ export class OutpatientConsultationService {
       }
       for (const report of [...request.previousReports, ...(request.report === undefined ? [] : [request.report])]) {
         events.push({
-          kind: 'examination-report-issued',
+          kind: report.revisionNumber === 1 ? 'examination-report-issued' : 'examination-report-revised',
           occurredAt: report.issuedAt,
           reference: `DiagnosticReport/${report.diagnosticReportId}`,
           relatedReferences: [`ServiceRequest/${request.serviceRequestId}`],
@@ -1506,8 +1970,7 @@ export class OutpatientConsultationService {
         ],
       })
     }
-    const prescription = input.medicationConclusion?.prescription
-    if (prescription !== undefined) {
+    for (const prescription of input.medicationConclusion?.prescriptionHistory ?? []) {
       events.push({
         kind: 'prescription-issued',
         occurredAt: prescription.authoredAt,
@@ -1523,14 +1986,21 @@ export class OutpatientConsultationService {
         })
       }
     }
-    const noMedication = input.medicationConclusion?.noMedication
-    if (noMedication !== undefined) {
+    for (const noMedication of input.medicationConclusion?.noMedicationHistory ?? []) {
       events.push({
         kind: 'no-medication-confirmed',
         occurredAt: noMedication.authoredAt,
         reference: `NoMedicationConclusion/${noMedication.id}`,
         relatedReferences: [],
       })
+      if (noMedication.withdrawal !== undefined) {
+        events.push({
+          kind: 'no-medication-withdrawn',
+          occurredAt: noMedication.withdrawal.withdrawnAt,
+          reference: `NoMedicationConclusionWithdrawal/${noMedication.withdrawal.id}`,
+          relatedReferences: [`NoMedicationConclusion/${noMedication.id}`],
+        })
+      }
     }
     events.push({
       kind: 'encounter-completed',

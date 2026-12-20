@@ -1,13 +1,18 @@
+import type { JsonValue } from '@earendil-works/chord/json'
+import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { toAgentHisToolName } from '@clinmesh/contracts/agent-capabilities'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WAKE_SOURCE_KIND } from '@open-artifact/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { routeSyntheticOpenAiEndpoint } from './fixtures/synthetic-openai-endpoint.ts'
 import {
   fauxAssistantMessage,
   fauxText,
   fauxThinking,
+  fauxToolCall,
   type AssistantMessage,
 } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -33,12 +38,12 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { ClinMeshDevReflectionsDoc } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 import {
   AgentDoc,
   AgentSessionService,
   ArtifactRepository,
   ArtifactService,
-  ClinMeshDevReflectionsDoc,
   ClinMeshPendingApprovalsDoc,
   ClinMeshUiBridgeDoc,
   SESSION_HISTORY_WINDOW_LIMIT,
@@ -85,12 +90,14 @@ class PersonaOnlyProvider implements JsonChatCompletionsProvider {
 }
 
 async function createTestRuntime(options: {
+  performanceObserver?: Parameters<typeof createClinMeshRuntime>[0]['performanceObserver']
   databasePath?: string
   mockResponder?: CustomMockResponder
   mockTokensPerSecond?: number
   withPersonaProvider?: boolean
   localProviders?: { enabled: boolean; homeDir?: string; env?: NodeJS.ProcessEnv }
   llmAllowPrivateHosts?: readonly string[]
+  ai?: Parameters<typeof createClinMeshRuntime>[0]['ai']
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-pi-durable-'))
   directories.push(dir)
@@ -100,6 +107,7 @@ async function createTestRuntime(options: {
     authSecret: 'test-auth-secret-with-at-least-32-characters',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: dbPath,
+    ...(options.performanceObserver && { performanceObserver: options.performanceObserver }),
     demoPassword: 'Synthetic-Demo-Password-2026!',
     migrationMode: 'apply',
     outboxRetryDelayMs: 0,
@@ -112,6 +120,7 @@ async function createTestRuntime(options: {
     ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
     ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
     ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+    ...(options.ai === undefined ? {} : { ai: options.ai }),
     ...(options.llmAllowPrivateHosts === undefined ? {} : { llmAllowPrivateHosts: options.llmAllowPrivateHosts }),
   })
   runtimes.push(runtime)
@@ -152,6 +161,43 @@ function assertZeroSecretInDatabase(
 }
 
 describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent isolation', () => {
+  it.each([false, true])('W3-12 非临床偏好审批跨进程恢复后仍需人工决定（批准=%s）', async approved => {
+    let step = 0
+    const responder: CustomMockResponder = () => ++step === 1
+      ? fauxAssistantMessage([fauxToolCall('propose_clinician_preference', { preference: '使用 SOAP 格式整理' })], { stopReason: 'toolUse' })
+      : fauxAssistantMessage([fauxText('已处理偏好。')])
+    const first = await createTestRuntime({ mockResponder: responder, mockTokensPerSecond: 10000 })
+    const cookie = await signIn(first.runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await first.runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' }, body: '{}',
+    })).json())
+    const sessionId = created.session.sessionId
+    await first.runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify({ content: '记住工作偏好' }),
+    })
+    let approvalId: string | undefined
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && approvalId === undefined) {
+      const detail = agentSessionDetailSchema.parse(await (await first.runtime.app.request(`/api/agents/sessions/${sessionId}`, { headers: { cookie } })).json())
+      approvalId = detail.pendingApprovals?.[0]?.approvalId
+      if (approvalId === undefined) await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(approvalId).toBeDefined()
+    runtimes.splice(runtimes.indexOf(first.runtime), 1)
+    await first.runtime.close()
+    const second = await createTestRuntime({ databasePath: first.dbPath, mockResponder: responder, mockTokensPerSecond: 10000 })
+    const restored = agentSessionDetailSchema.parse(await (await second.runtime.app.request(`/api/agents/sessions/${sessionId}`, { headers: { cookie } })).json())
+    expect(restored.pendingApprovals?.map(item => item.approvalId)).toEqual([approvalId])
+    const decision = await second.runtime.app.request(`/api/agents/sessions/${sessionId}/approvals/${approvalId}`, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify({ approved }),
+    })
+    expect(decision.status).toBe(200)
+    const settled = await waitForSessionIdle(second.runtime, cookie, sessionId)
+    expect(settled.pendingApprovals).toEqual([])
+    const memories = listClinicianMemoryResponseSchema.parse(await (await second.runtime.app.request('/api/agents/memory', { headers: { cookie } })).json())
+    expect(memories.items.map(item => item.status)).toEqual(approved ? ['approved'] : [])
+  })
+
   it('mounts pi_* tables cleanly inside the workspace SQLite database and enforces explicit unconfigured errors', async () => {
     const { runtime } = await createTestRuntime({ withPersonaProvider: true })
     const tables = (runtime.database.driver.prepare(
@@ -230,7 +276,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('never persists BYOK API keys into SQLite or leaks them into error responses', async () => {
-    const { runtime, dbPath } = await createTestRuntime({ llmAllowPrivateHosts: ['127.0.0.1'] })
+    const { runtime, dbPath } = await createTestRuntime()
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const sentinelKey = 'sk-clinmesh-byok-sentinel-never-persist-987654321'
 
@@ -246,7 +292,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     await new Promise<void>(resolve => fakeUpstream.listen(0, '127.0.0.1', () => resolve()))
     const address = fakeUpstream.address()
     const port = typeof address === 'object' && address !== null ? address.port : 0
-    const baseUrl = `http://127.0.0.1:${port}/v1`
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(port)
 
     try {
       // 1. Test connection against upstream echoing key in 401 error
@@ -303,6 +349,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const rawDbBytes = await readFile(dbPath)
       expect(rawDbBytes.includes(Buffer.from(sentinelKey, 'utf8'))).toBe(false)
     } finally {
+      restore()
       await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
     }
   })
@@ -495,6 +542,109 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       headers: { cookie: doctorCookie },
     })
     expect(afterDeleteRes.status).toBe(404)
+  })
+
+  it('临床助手全部基础工具、门诊宏和岗位 HIS 工具执行 SQL 均不读取病例真相，覆盖预编译语句', async () => {
+    const statements: string[] = []
+    const calls = [
+      fauxToolCall('read_visible_case_summary', {}),
+      fauxToolCall('read_lab_results', {}),
+      fauxToolCall('read_imaging_reports', {}),
+      fauxToolCall('read_medication_orders', {}),
+      fauxToolCall('read_vital_trends', {}),
+      fauxToolCall('macro_clinical_briefing', {}),
+      fauxToolCall('macro_safety_completion_audit', {}),
+      fauxToolCall('macro_outpatient_write_preflight', {}),
+      fauxToolCall('macro_search_clinical_catalog', { kind: 'diagnosis', queries: ['发热'] }),
+      fauxToolCall('read_clinical_playbook', { name: 'outpatient-briefing' }),
+      fauxToolCall('list_agent_capabilities', {}),
+      fauxToolCall('propose_clinician_preference', { preference: '按时间顺序列出检查' }),
+    ]
+    const batches = calls.map(call => [call])
+    let index = 0
+    const { runtime } = await createTestRuntime({
+      withPersonaProvider: true, mockTokensPerSecond: 10000,
+      performanceObserver: { observeStatement: ({ sql }) => statements.push(sql), observeTransaction: () => {} },
+      mockResponder: () => index < batches.length
+        ? fauxAssistantMessage(batches[index++]!, { stopReason: 'toolUse' })
+        : fauxAssistantMessage([fauxText('已核对。')]),
+    })
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { encounterId, encounterVersion, doctorTaskId, outpatientCaseId: caseId, patientId } = await startConsultationCase(runtime)
+    const headers = { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }
+    const start = await runtime.app.request('/api/his/v1/encounters/' + encounterId + '/actions/start-first-visit', {
+      method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: {}, expectedVersions: { ['Encounter/' + encounterId]: encounterVersion, ['Task/' + doctorTaskId]: '1' } }),
+    })
+    expect(start.status, await start.clone().text()).toBe(200)
+    const names = runtime.agentSessions.getRoleAllowedHisToolNames?.('outpatient-doctor') ?? []
+    // 从本次装配实际投影取工具，按操作合同补足必填字段。未建档的对象使用合成标识。
+    const fields: Record<string, JsonValue> = {
+      caseId, encounterId, patientId, query: '合成', subjectKind: 'outpatient', subjectId: caseId,
+      source: 'visible-source', gate: 'outpatient-completion', resourceType: 'Patient', resourceId: patientId, versionId: '1',
+      operationId: 'doctor.case.get', input: { caseId }, rationale: '合成核对', expectedRev: 0,
+      items: [{ domain: 'diagnosis', effectiveDate: '2026-08-24', relation: 'exact', sourceCode: 'demo',
+        sourceDisplay: '合成', sourceSystem: 'urn:test', targetConceptCode: 'test' }],
+      proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value: '合成' }] }],
+    }
+    const hisCalls = names.map(name => {
+      const op = hisOperationCatalog.find(item => toAgentHisToolName(item.id) === name)!
+      const empty = op.input.safeParse({})
+      const args = empty.success ? {} : Object.fromEntries(empty.error.issues.map(issue => {
+        const key = String(issue.path[0])
+        return [key, fields[key] ?? randomUUID()]
+      }))
+      expect(op.input.safeParse(args).success, name).toBe(true)
+      return fauxToolCall(name, args)
+    })
+    expect(names).toContain('outpatient_previsit_read')
+    for (let i = 0; i < hisCalls.length; i += 8) {
+      const batch = hisCalls.slice(i, i + 8)
+      batches.splice(-1, 0, batch.map(call => fauxToolCall('tool_search', { query: call.name })), batch)
+    }
+    const probe = runtime.database.driver.prepare('SELECT 1 AS precompiled_probe')
+    statements.length = 0
+    probe.get()
+    expect(statements).toEqual(['SELECT 1 AS precompiled_probe'])
+    const created = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers, body: JSON.stringify({ encounterId, caseId, patientId }),
+    })
+    const { session: { sessionId } } = agentSessionDetailSchema.parse(await created.json())
+    const path = '/api/agents/sessions/' + sessionId
+    const sent = await runtime.app.request(path + '/messages', {
+      method: 'POST', headers, body: JSON.stringify({ content: '核对当前接诊可见信息，并提议显示偏好。' }),
+    })
+    expect(sent.ok).toBe(true)
+    let approvalId: string | undefined
+    await vi.waitFor(async () => {
+      const detail = agentSessionDetailSchema.parse(await (await runtime.app.request(path, { headers })).json())
+      approvalId = detail.pendingApprovals?.[0]?.approvalId
+      expect(approvalId, '已调用 ' + index + ' 个工具').toBeDefined()
+    }, { timeout: 30000 })
+    const decision = await runtime.app.request(path + '/approvals/' + approvalId, {
+      method: 'POST', headers, body: JSON.stringify({ approved: true }),
+    })
+    expect(decision.status).toBe(200)
+    const detail = await waitForSessionIdle(runtime, cookie, sessionId)
+    const completed = detail.messages.flatMap(message => message.blocks.flatMap(block =>
+      block.type === 'tool-call' && block.status === 'done' ? [block.name] : []))
+    const his = detail.messages.flatMap(message => message.blocks.flatMap(block =>
+      block.type === 'tool-call' && names.includes(block.name) ? [block] : []))
+    expect(his.map(block => block.name).sort()).toEqual([...names].sort())
+    // 单患者会话禁止跨人查询，缺少专病、随访对象等也会被业务端拒绝。
+    // 不把未加载、参数错误、工具崩溃或未知错误算作执行证据。
+    for (const block of his) {
+      if (block.status === 'done') continue
+      expect(block.status).toBe('error')
+      expect(block.output, block.name).toMatch(/^(?:AGENT_SCOPE_CONFLICT:|\{"status":(?:40[01349]|422),"error":\{"code":"(?:AUTHENTICATION_REQUIRED|CONCEPT_VOCABULARY_INVALID|ROLE_NOT_ALLOWED|PHYSICAL_EXAM_SOURCE_NOT_ALLOWED|WORKFLOW_CONFLICT|DISEASE_PACK_NOT_FOUND|OPERATION_NOT_PROPOSABLE)")/)
+    }
+    expect(completed).toEqual(expect.arrayContaining(['doctor_case_get', 'outpatient_previsit_read', 'doctor_case_pathology_services_list',
+      'doctor_case_clinical_fact_ledger_read', 'fhir_resource_read', 'fhir_resource_history']))
+    expect(completed.filter(name => name === 'tool_search')).toHaveLength(names.length)
+    expect(completed.filter(name => !names.includes(name) && name !== 'tool_search')).toEqual(calls.map(call => call.name))
+    expect(statements.some(sql => /FROM outpatient_case/i.test(sql))).toBe(true)
+    expect(statements.some(sql => /FROM fhir_resource/i.test(sql))).toBe(true)
+    expect(statements.filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
   })
 
   it('isolates Patient Agent context from Case Truth and enforces hidden-diagnosis leak guard through pi-durable', async () => {
@@ -1356,6 +1506,22 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         admission_route, ward_id, organization_id, status, registered_at
       ) VALUES ('workspace-demo', 'epoch-1', 'adm-dual-2', 'pat-dual-2', 'IP-DUAL-002', 'direct', ?, ?, 'admitted', '2026-08-25T08:00:00.000Z')
     `).run(wardRow.ward_id, wardRow.organization_id)
+    const dualSeedActor = runtime.database.driver.prepare(`
+      SELECT actor_id FROM workspace_actor WHERE workspace_id = 'workspace-demo' LIMIT 1
+    `).get() as { actor_id: string }
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', 'cta-adm-dual-2', 'pat-dual-2', 'inpatient', 'adm-dual-2',
+        'unit-pool', ?, ?, NULL, 'active',
+        NULL, 'inpatient-admission', 'Encounter/adm-dual-2', NULL,
+        ?, '2026-08-25T08:00:00.000Z', NULL
+      )
+    `).run(wardRow.organization_id, wardRow.ward_id, dualSeedActor.actor_id)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
     const singleDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
 
@@ -1518,6 +1684,18 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
       }))!
 
+      providers.setSessionUsageFallback(sid, {
+        feature: 'clinician_assistant',
+        kind: 'initial',
+        context: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          taskId: sid,
+          stage: 'byok:direct-fifo-test',
+          trigger: 'manual',
+          sources: [],
+        },
+      })
       const token1 = providers.bindTurn(sid, cfg1)
       const token2 = providers.bindTurn(sid, cfg2)
       const token3 = providers.bindTurn(sid, cfg3)
@@ -2145,7 +2323,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(registry.hasEphemeralBinding(sessionKey)).toBe(false)
     registry.close()
 
-    // 2. End-to-end session delete and service close clean up #hisAuthByConversation & provider bindings
+    // 2. End-to-end session delete and service close clean up #sessionScopeByConversation & provider bindings
     const { runtime } = await createTestRuntime()
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const mockHeaders = {
@@ -2171,17 +2349,17 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     })
     expect(sendRes.status).toBe(202)
     await waitForSessionIdle(runtime, doctorCookie, sessionId)
-    expect(runtime.agentSessions!.activeHisAuthCount).toBe(1)
+    expect(runtime.agentSessions!.activeSessionScopeCount).toBe(1)
 
     const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
       method: 'DELETE',
       headers: { cookie: doctorCookie, origin },
     })
     expect(delRes.status).toBe(200)
-    expect(runtime.agentSessions!.activeHisAuthCount).toBe(0)
+    expect(runtime.agentSessions!.activeSessionScopeCount).toBe(0)
     expect(runtime.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
 
-    // 3. HIS auth TTL expiration cleans up stale #hisAuthByConversation entries automatically
+    // 3. HIS auth TTL expiration cleans up stale #sessionScopeByConversation entries automatically
     const ttlDir = await mkdtemp(join(tmpdir(), 'clinmesh-his-auth-ttl-'))
     directories.push(ttlDir)
     const ttlDb = openClinMeshDatabase({ databasePath: join(ttlDir, 'ttl.sqlite'), busyTimeoutMs: 5_000 })
@@ -2189,7 +2367,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const ttlSessions = await AgentSessionService.open({
       database: ttlDb,
       providers: ttlProviders,
-      hisAuthTtlMs: 150,
+      sessionScopeTtlMs: 150,
     })
     try {
       const actor = {
@@ -2207,10 +2385,20 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.provider]: 'mock',
         [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
       })
-      await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
-      expect(ttlSessions.activeHisAuthCount).toBe(1)
-      await new Promise(resolve => setTimeout(resolve, 220))
-      expect(ttlSessions.activeHisAuthCount).toBe(0)
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 149)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 150)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 151)
+        expect(ttlSessions.activeSessionScopeCount).toBe(0)
+      } finally {
+        clock.mockRestore()
+      }
     } finally {
       await ttlSessions.close()
       ttlDb.close()
@@ -2296,7 +2484,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(sideErr.error.code).toBe('LLM_SSRF_BLOCKED')
     }
 
-    // Real HTTP 302 redirect test: port-pinned allowed redirector -> unallowed loopback victim MUST be blocked
+    // A public synthetic endpoint may respond with a redirect to loopback, which must be blocked.
     const { createServer } = await import('node:http')
     let victimHits = 0
     const victimServer = createServer((_req, res) => {
@@ -2316,10 +2504,9 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const redirAddr = redirectorServer.address()
     const redirPort = typeof redirAddr === 'object' && redirAddr !== null ? redirAddr.port : 0
 
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(redirPort)
     try {
-      const { runtime: redirectRuntime } = await createTestRuntime({
-        llmAllowPrivateHosts: [`127.0.0.1:${redirPort}`],
-      })
+      const { runtime: redirectRuntime } = await createTestRuntime()
       const redirDoctorCookie = await signIn(redirectRuntime, 'doctor@demo.clinmesh.local')
       const probeRedirectRes = await redirectRuntime.app.request('/api/agents/providers/test', {
         method: 'POST',
@@ -2332,7 +2519,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({
           mode: 'live',
           provider: 'openai-compatible',
-          baseUrl: `http://127.0.0.1:${redirPort}/v1`,
+          baseUrl,
           modelId: 'gpt-4.1-mini',
         }),
       })
@@ -2342,6 +2529,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(probeRedirectBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(victimHits).toBe(0)
     } finally {
+      restore()
       redirectorServer.closeAllConnections()
       victimServer.closeAllConnections()
       await new Promise<void>(r => redirectorServer.close(() => r()))
@@ -2349,7 +2537,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     }
   })
 
-  it('allows port-pinned hostname allowlist entries (localhost:<port>) through guardedLookup while blocking other ports (#638 review fix #1)', async () => {
+  it('pins the server whitelist to the configured port and blocks client loopback addresses (#638 review fix #1)', async () => {
     const { createServer } = await import('node:http')
     let allowedPortHits = 0
     const allowedPortServer = createServer((_req, res) => {
@@ -2387,51 +2575,56 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const blockedPort = typeof blockedAddr === 'object' && blockedAddr !== null ? blockedAddr.port : 0
 
     try {
-      const { runtime: hostPortRuntime } = await createTestRuntime({
+      const bootPortRuntime = (port: number) => createTestRuntime({
         llmAllowPrivateHosts: [`localhost:${allowedPort}`],
-      })
-      const hpDoctorCookie = await signIn(hostPortRuntime, 'doctor@demo.clinmesh.local')
-
-      const okRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-port-pinned',
+        ai: {
+          apiKey: 'synthetic-server-key',
+          baseUrl: `http://localhost:${port}/v1`,
+          briefModel: 'gpt-4.1-mini',
+          investigationModel: 'gpt-4.1-mini',
+          maxResponseBytes: 64_000,
+          timeoutMs: 5_000,
         },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          baseUrl: `http://localhost:${allowedPort}/v1`,
-          modelId: 'gpt-4.1-mini',
-        }),
       })
+      const testProvider = async (runtime: Awaited<ReturnType<typeof bootPortRuntime>>['runtime'], clientBaseUrl?: string) => {
+        const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        return runtime.app.request('/api/agents/providers/test', {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            ...(clientBaseUrl === undefined ? {} : { [LLM_RUNTIME_HEADERS.apiKey]: 'sk-synthetic-client' }),
+          },
+          body: JSON.stringify({
+            mode: 'live',
+            provider: 'openai-compatible',
+            modelId: 'gpt-4.1-mini',
+            ...(clientBaseUrl === undefined ? {} : { baseUrl: clientBaseUrl }),
+          }),
+        })
+      }
+      const { runtime: allowedRuntime } = await bootPortRuntime(allowedPort)
+      const okRes = await testProvider(allowedRuntime)
       expect(okRes.status).toBe(200)
       const okBody = testLlmProviderResponseSchema.parse(await okRes.json())
       expect(okBody.ok).toBe(true)
       expect(allowedPortHits).toBe(1)
 
-      const denyOtherPortRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-other-port',
-        },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          baseUrl: `http://localhost:${blockedPort}/v1`,
-          modelId: 'gpt-4.1-mini',
-        }),
-      })
+      const { runtime: blockedRuntime } = await bootPortRuntime(blockedPort)
+      const denyOtherPortRes = await testProvider(blockedRuntime)
       expect(denyOtherPortRes.status).toBe(200)
       const denyOtherPortBody = testLlmProviderResponseSchema.parse(await denyOtherPortRes.json())
       expect(denyOtherPortBody.ok).toBe(false)
       expect(denyOtherPortBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(blockedPortHits).toBe(0)
+
+      const clientRes = await testProvider(allowedRuntime, `http://localhost:${allowedPort}/v1`)
+      expect(clientRes.status).toBe(200)
+      const clientBody = testLlmProviderResponseSchema.parse(await clientRes.json())
+      expect(clientBody.ok).toBe(false)
+      expect(clientBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(allowedPortHits).toBe(1)
     } finally {
       allowedPortServer.closeAllConnections()
       blockedPortServer.closeAllConnections()
@@ -2499,7 +2692,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
     registry.releaseTurn(provSess, tok2)
 
-    // 2. stopClinicianSession wipes activeHisAuthCount and ephemeral provider bindings immediately
+    // 2. stopClinicianSession wipes activeSessionScopeCount and ephemeral provider bindings immediately
     let releaseSlowTurn!: () => void
     const slowTurnGate = new Promise<void>(resolve => { releaseSlowTurn = resolve })
     const { runtime } = await createTestRuntime({
@@ -2540,7 +2733,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '运行一个需要中止的回合' }),
       })
       expect(sendRes.status).toBe(202)
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(1)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(1)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
 
       const stopRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/stop`, {
@@ -2548,7 +2741,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         headers: { cookie: doctorCookie, origin },
       })
       expect(stopRes.status).toBe(200)
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(0)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
 
       // Verify the provider session has ZERO residual ephemeral bindings
@@ -2586,7 +2779,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
       releaseSlowTurn()
       await runtime.agentSessions.close()
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(0)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
     } finally {
       releaseSlowTurn()
@@ -3145,16 +3338,17 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         approvalId: 'appr-lazy-1',
         taskId: 77,
         callId: 'call-lazy-1',
-        operationId: 'doctor.prescription.create',
-        toolName: 'doctor_create_prescription',
-        title: '开立处方',
-        summary: '阿司匹林 100mg qd',
-        risk: 'high-risk-write',
+        operationId: 'assistant.preference.confirm',
+        toolName: 'propose_clinician_preference',
+        title: '确认工作偏好',
+        summary: '病历采用 SOAP 格式',
+        risk: 'write',
         details: [],
         argumentsPreview: '{}',
         createdAt: nowIso,
         expiresAt: expiresIso,
       }]
+      approvals.items.push({ ...approvals.items[0]!, approvalId: 'legacy-clinical-779', operationId: 'encounter.clinical-document.sign', toolName: 'encounter_clinical_document_sign' })
       const bridge = await tx.doc(ClinMeshUiBridgeDoc, convId)
       bridge.requests = [{
         requestId: 'uibridge-lazy-1',
@@ -3180,32 +3374,100 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(patchEvent.pendingUiRequests).toHaveLength(1)
       expect(patchEvent.pendingUiRequests?.[0]?.requestId).toBe('uibridge-lazy-1')
     }
+    const legacyDecision = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/approvals/legacy-clinical-779`, {
+      method: 'POST', headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ approved: true }),
+    })
+    expect(legacyDecision.status).toBe(404)
+    expect(await legacyDecision.json()).toMatchObject({ error: { code: 'AGENT_APPROVAL_NOT_FOUND' } })
   })
 
-  it('enforces production no-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP (#627)', async () => {
+  it('unmounts dev-reflection routes and tools completely in NODE_ENV=production while keeping session lifecycle healthy (#743)', async () => {
     const prevNodeEnv = process.env.NODE_ENV
     const prevFlag = process.env.CLINMESH_DEV_REFLECTION
-    const prodDir = await mkdtemp(join(tmpdir(), 'clinmesh-prod-refl-'))
-    directories.push(prodDir)
     process.env.NODE_ENV = 'production'
     delete process.env.CLINMESH_DEV_REFLECTION
 
     try {
       const { runtime } = await createTestRuntime({})
+      expect(runtime.agentSessions.isDevReflectionMounted()).toBe(false)
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
       const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
         headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ title: '生产反思边界验证' }),
       })).json())
       const sessionId = created.session.sessionId
+      expect(created.devReflections).toBeUndefined()
+
+      // 1. All 4 dev-reflection HTTP endpoints are unmounted (404) in production mode
+      const listRes = await runtime.app.request('/api/agents/dev-reflections', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(listRes.status).toBe(404)
+
+      const patchRes = await runtime.app.request('/api/agents/dev-reflections/settings', {
+        method: 'PATCH',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+      expect(patchRes.status).toBe(404)
+
+      const resetRes = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin },
+      })
+      expect(resetRes.status).toBe(404)
+
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+      })
+      expect(saveRes.status).toBe(404)
+
+      // 2. DELETE session cleans up without error
+      const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(delRes.status).toBe(200)
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV
+      } else {
+        process.env.NODE_ENV = prevNodeEnv
+      }
+      if (prevFlag === undefined) {
+        delete process.env.CLINMESH_DEV_REFLECTION
+      } else {
+        process.env.CLINMESH_DEV_REFLECTION = prevFlag
+      }
+    }
+  })
+
+  it('enforces non-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP in test mode (#627)', async () => {
+    const prevFlag = process.env.CLINMESH_DEV_REFLECTION
+    const nonDiskDir = await mkdtemp(join(tmpdir(), 'clinmesh-test-refl-'))
+    directories.push(nonDiskDir)
+    delete process.env.CLINMESH_DEV_REFLECTION
+
+    try {
+      const { runtime } = await createTestRuntime({})
+      expect(runtime.agentSessions.isDevReflectionMounted()).toBe(true)
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '测试模式非落盘反思边界验证' }),
+      })).json())
+      const sessionId = created.session.sessionId
       const convId = created.session.conversationId as ConversationId
 
-      // Seed a pending reflection record in SQLite
       await runtime.agentSessions.harness.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshDevReflectionsDoc, convId)
         doc.items = [{
-          reflectionId: 'refl-prod-1',
+          reflectionId: 'refl-test-1',
           source: 'watchdog',
           category: 'tool-error',
           title: '工具超时摩擦',
@@ -3226,18 +3488,16 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         }]
       }, BACKGROUND_CONTEXT)
 
-      // 1. GET /api/agents/dev-reflections hides host absolute path and returns logical label 'disabled'
       const listRes = await runtime.app.request('/api/agents/dev-reflections', {
         headers: { cookie: doctorCookie },
       })
       expect(listRes.status).toBe(200)
       const listBody = (await listRes.json()) as { outputDir: string; items: Array<{ reflectionId: string }> }
       expect(listBody.outputDir).toBe('disabled')
-      expect(listBody.outputDir).not.toContain(prodDir)
-      expect(listBody.items.some(item => item.reflectionId === 'refl-prod-1')).toBe(true)
+      expect(listBody.outputDir).not.toContain(nonDiskDir)
+      expect(listBody.items.some(item => item.reflectionId === 'refl-test-1')).toBe(true)
 
-      // 2. POST resolve { action: 'save' } in production marks 'saved' in SQLite with savedPath: null (200, NOT 403)
-      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-test-1`, {
         method: 'POST',
         headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'save' }),
@@ -3251,18 +3511,12 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(saveBody.reflection.status).toBe('saved')
       expect(saveBody.reflection.savedPath).toBeNull()
 
-      // 3. DELETE session cleans up without error
       const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
         method: 'DELETE',
         headers: { cookie: doctorCookie, origin },
       })
       expect(delRes.status).toBe(200)
     } finally {
-      if (prevNodeEnv === undefined) {
-        delete process.env.NODE_ENV
-      } else {
-        process.env.NODE_ENV = prevNodeEnv
-      }
       if (prevFlag === undefined) {
         delete process.env.CLINMESH_DEV_REFLECTION
       } else {

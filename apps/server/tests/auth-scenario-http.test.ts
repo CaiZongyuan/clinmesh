@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
+  PRACTITIONER_ROLE_HEADER,
   apiErrorSchema,
   createPatientResponseSchema,
   patientSearchSchema,
@@ -143,6 +144,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         code: 'registrar',
         id: 'practitioner-role-registrar',
       }],
+      worldMode: 'sandbox',
     })
   })
 
@@ -179,12 +181,13 @@ describe('trusted session and Scenario HTTP contract', () => {
     const context = sessionContextSchema.parse(await (await get()).json())
     expect(context.availableRoles.map(role => role.id)).toEqual(['practitioner-role-ward-nurse'])
     const selected = await runtime.app.request('/api/auth/role', { method: 'POST', headers: { cookie,
-      origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify({ practitionerRoleId: 'practitioner-role-ward-nurse-surgery' }) })
+      origin: 'http://localhost', 'content-type': 'application/json', [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-ward-nurse' }, body: JSON.stringify({ practitionerRoleId: 'practitioner-role-ward-nurse-surgery' }) })
     expect(selected.status).toBe(403)
     expect(apiErrorSchema.parse(await selected.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const admin = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
     const post = (url: string, input: unknown) => runtime.app.request(url, { method: 'POST', headers: { cookie: admin,
-      origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify(input) })
+      origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(),
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }, body: JSON.stringify(input) })
     const client = await post('/api/agent/v1/clients', { name: '合成已删除岗位边界' })
     const grant = await post('/api/agent/v1/grants', { agentClientId: (await client.json()).agentClientId,
       operationIds: ['inpatient.admission.list'], practitionerRoleId: 'practitioner-role-ward-nurse-surgery', ttlSeconds: 3600 })
@@ -361,6 +364,13 @@ describe('trusted session and Scenario HTTP contract', () => {
       practitionerId: 'practitioner-cashier',
       practitionerName: '合成收费员',
     }, {
+      code: 'followup-nurse',
+      id: 'practitioner-role-followup-nurse',
+      locationId: 'location-followup-nurse', locationName: '合成随访护士工作区',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-followup-nurse',
+      practitionerName: '合成随访护士',
+    }, {
       code: 'inpatient-doctor', id: 'practitioner-role-inpatient-doctor', locationId: 'ward-general', locationName: '住院病区',
       organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '合成住院医生',
     }, {
@@ -421,6 +431,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           'content-type': 'application/json',
           cookie,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       })
@@ -472,6 +483,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -488,6 +500,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -504,6 +517,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })
@@ -524,6 +538,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         cookie,
         'idempotency-key': randomUUID(),
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -568,19 +583,36 @@ describe('trusted session and Scenario HTTP contract', () => {
   it('rejects an idempotency replay after the administrator changes Acting Practitioner Context', async () => {
     const { password, runtime } = await createTestRuntime('clinmesh-acting-replay-http-')
     const cookie = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
-    const selectRole = (practitionerRoleId: string) => runtime.app.request('/api/auth/role', {
-      body: JSON.stringify({ practitionerRoleId }),
+    let currentRoleId = 'practitioner-role-administrator'
+    const selectRole = async (practitionerRoleId: string) => {
+      const response = await runtime.app.request('/api/auth/role', {
+        body: JSON.stringify({ practitionerRoleId }),
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: currentRoleId,
+        },
+        method: 'POST',
+      })
+      if (response.status === 200) currentRoleId = practitionerRoleId
+      return response
+    }
+    const postCommand = (path: string, body: unknown, idempotencyKey = randomUUID()) => runtime.app.request(path, {
+      body: JSON.stringify(body),
       headers: {
         'content-type': 'application/json',
         cookie,
+        'idempotency-key': idempotencyKey,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: currentRoleId,
       },
       method: 'POST',
     })
-    expect((await selectRole('practitioner-role-registrar')).status).toBe(200)
 
-    const idempotencyKey = randomUUID()
-    const body = JSON.stringify({
+    // Setup patient and active inpatient stay in ward-general
+    expect((await selectRole('practitioner-role-registrar')).status).toBe(200)
+    const createdPatient = await postCommand('/api/his/v1/patients', {
       expectedVersions: {},
       input: {
         birthDate: '1990-06-15',
@@ -589,20 +621,59 @@ describe('trusted session and Scenario HTTP contract', () => {
         name: '合成重放患者',
       },
     })
-    const createPatient = () => runtime.app.request('/api/his/v1/patients', {
-      body,
-      headers: {
-        'content-type': 'application/json',
-        cookie,
-        'idempotency-key': idempotencyKey,
-        origin: 'http://localhost',
-      },
-      method: 'POST',
-    })
-    expect((await createPatient()).status).toBe(200)
+    expect(createdPatient.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await createdPatient.json()).data.patient
 
-    expect((await selectRole('practitioner-role-outpatient-doctor')).status).toBe(200)
-    const replayResponse = await createPatient()
+    const registered = await postCommand('/api/his/v1/inpatient/admissions', {
+      input: {
+        admissionRoute: 'direct',
+        depositFen: 100_000,
+        expectedEpoch: 'epoch-1',
+        patientId: patient.id,
+        patientVersion: patient.versionId,
+        wardId: 'ward-general',
+      },
+    })
+    expect(registered.status).toBe(200)
+    const admission = z.object({
+      data: z.object({
+        admission: z.object({ id: z.string(), versionId: z.string() }),
+      }),
+    }).parse(await registered.json()).data.admission
+
+    // Receive admission and record vital signs as ward-nurse (allowed by inpatient.vital-signs.record)
+    expect((await selectRole('practitioner-role-ward-nurse')).status).toBe(200)
+    const received = await postCommand(`/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
+      input: { bedId: 'bed-general-1', encounterVersion: admission.versionId },
+    })
+    expect(received.status).toBe(200)
+    const receivedAdmission = z.object({
+      data: z.object({
+        admission: z.object({ id: z.string(), versionId: z.string() }),
+      }),
+    }).parse(await received.json()).data.admission
+
+    const idempotencyKey = randomUUID()
+    const recordVitals = () => postCommand(
+      `/api/his/v1/inpatient/admissions/${receivedAdmission.id}/vital-signs`,
+      {
+        input: {
+          bloodPressure: { diastolicMmHg: 78, systolicMmHg: 122 },
+          encounterVersion: receivedAdmission.versionId,
+          expectedRevision: 0,
+          oxygenSaturationPct: 98,
+          pulseBpm: 76,
+          respirationBpm: 18,
+          temperatureC: 36.6,
+        },
+      },
+      idempotencyKey,
+    )
+    expect((await recordVitals()).status).toBe(200)
+
+    // Switch to inpatient-doctor (also allowed by inpatient.vital-signs.record) and replay with the same key
+    expect((await selectRole('practitioner-role-inpatient-doctor')).status).toBe(200)
+    const replayResponse = await recordVitals()
 
     expect(replayResponse.status).toBe(409)
     expect(apiErrorSchema.parse(await replayResponse.json())).toMatchObject({
@@ -648,6 +719,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie: registrarCookie,
           'idempotency-key': randomUUID(),
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
         },
         method: 'POST',
       },
@@ -664,6 +736,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           'content-type': 'application/json',
           cookie: adminCookie,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
@@ -688,7 +761,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         AND EXISTS(SELECT 1 FROM json_each(c.config_json,'$.availableScopes') WHERE value='outpatient')
         AND EXISTS(SELECT 1 FROM json_each(c.config_json,'$.availableScopes') WHERE value='inpatient') ORDER BY c.item_id`).all(epoch)
     const initialMedications = stockedMedications(initial.epoch)
-    expect(initialMedications).toHaveLength(22)
+    expect(initialMedications).toHaveLength(23)
     expect(initialMedications).toContainEqual({ item_id: 'medication-pci-clopidogrel', quantity_on_hand: 1000 })
 
     const idempotencyKey = randomUUID()
@@ -701,10 +774,22 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie: adminCookie,
           'idempotency-key': idempotencyKey,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
     )
+    runtime.database.driver.prepare(`
+      INSERT INTO coronary_handoff(workspace_id,epoch,scenario_run_id,case_id,actor_id,run_id,participation,mode,stage)
+      VALUES (?,?,?,'other-case','other-user','other-run','ai','automatic','unknown')
+    `).run(initial.workspaceId, initial.epoch, initial.scenarioRunId)
+    const blocked = await reset()
+    expect(blocked.status).toBe(409)
+    const active = await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: adminCookie } })
+    expect(await active.json()).toMatchObject({ epoch: initial.epoch, handoffs: [{ stage: 'unknown', count: 1 }] })
+    const ordinary = await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: registrarCookie } })
+    expect(await ordinary.json()).not.toHaveProperty('handoffs')
+    runtime.database.driver.prepare("UPDATE coronary_handoff SET stage='finished' WHERE case_id='other-case'").run()
     const forged = await reset({ epoch: 'epoch-forged', workspaceId: 'workspace-forged' })
     expect(forged.status).toBe(400)
     expect(apiErrorSchema.parse(await forged.json()).error.code).toBe('INVALID_INPUT')
@@ -768,6 +853,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie,
           'idempotency-key': idempotencyKey,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
@@ -797,6 +883,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })
@@ -835,10 +922,10 @@ describe('trusted session and Scenario HTTP contract', () => {
 
     for (const [resourceType, total] of [
       ['Organization', 2],
-      ['Location', 19],
-      ['Practitioner', 12],
-      ['PractitionerRole', 10],
-      ['Medication', 23],
+      ['Location', 21],
+      ['Practitioner', 13],
+      ['PractitionerRole', 11],
+      ['Medication', 24],
     ] as const) {
       const response = await runtime.app.request(
         `/fhir/R5/${resourceType}?_count=20&_total=accurate`,
@@ -860,5 +947,51 @@ describe('trusted session and Scenario HTTP contract', () => {
       ],
       total: 120,
     })
+  })
+
+  it('returns real workspace.world_mode on GET /api/auth/context and POST /api/auth/role without currentWorld injection', async () => {
+    const { password, runtime } = await createTestRuntime('clinmesh-auth-world-mode-')
+    const adminCookie = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
+
+    const sandboxContext = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(sandboxContext.worldMode).toBe('sandbox')
+
+    const sandboxRole = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-registrar' }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
+      },
+      method: 'POST',
+    })).json())
+    expect(sandboxRole.worldMode).toBe('sandbox')
+    expect(sandboxRole.actor.roleCode).toBe('registrar')
+
+    // Flip persisted workspace.world_mode to 'live' directly in SQLite (zero currentWorld override)
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+
+    const liveContext = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(liveContext.worldMode).toBe('live')
+
+    const liveRole = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-administrator' }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
+      },
+      method: 'POST',
+    })).json())
+    expect(liveRole.worldMode).toBe('live')
+    expect(liveRole.actor.roleCode).toBe('administrator')
   })
 })

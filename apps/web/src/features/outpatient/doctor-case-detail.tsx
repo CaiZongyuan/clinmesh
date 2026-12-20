@@ -1,6 +1,10 @@
-import { ExaminationPage } from './examination-page.tsx'
+import { ReportTimeNotice } from './report-time-notice.tsx'
+import { VisitReportSummary } from './visit-report-summary.tsx'
+import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
-import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import {
@@ -18,16 +22,19 @@ import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
+import type { useQuery, UseQueryResult } from '@tanstack/react-query'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
+import { useExternalDocuments } from './use-external-documents.ts'
+import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
   getClinicalCatalog,
   previewClinicalSign
 } from '../../shell/api-client.ts'
-import {
-  type CompletedCaseCorrectionTarget
-} from './doctor-completed-cases.tsx'
+import { useActiveDemoProfile } from '../../shell/module-availability.ts'
+import type { CompletedCaseCorrectionTarget } from './doctor-completed-cases.tsx'
 import { useWorkspaceCardView, WorkspaceTabs } from '../../shell/workspace-card-layout.tsx'
 import {
   getWorkspaceErrorMessage,
@@ -38,39 +45,73 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import {
   ClinicalDocumentPage,
-  type ClinicalDocumentPageActions
+  resolveVisibleClinicalNoteChiefComplaint,
+  type ClinicalDocumentPageActions,
+  type VisibleChiefComplaintState,
 } from './clinical-document-page.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
-import { DoctorAssistantSummary, readyRecommendationCount } from './doctor-assistant-summary.tsx'
+import { DoctorAssistantSummary } from './doctor-assistant-summary.tsx'
 import { type ConsultationPageAction } from './consultation-page.tsx'
-import { DiagnosisPage, type DiagnosisPageActions } from './diagnosis-page.tsx'
+import type { DiagnosisPageActions } from './diagnosis-page.tsx'
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
-import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
+import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, SubmittingFieldset, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { RevisitEditor } from './doctor-revisit-editor.tsx'
-import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
-import { useManualInvestigationDrafts } from './investigation-draft-storage.ts'
+import type { ImagingPageActions } from './imaging-page.tsx'
 import {
-  LaboratoryPage,
-  type LaboratoryPageActions
-} from './laboratory-page.tsx'
-import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
-import { OutpatientReportReader } from './outpatient-report-reader.tsx'
-import { InvestigationOverview, investigationStage } from './investigation-overview.tsx'
+  ClinicalDownstreamReturns,
+  ChangesetRecoveryPanel,
+  StructuredDirectivesList,
+  computeOutpatientSectionBadgeCounts,
+  countSafeUnadoptedDraftsInGroup,
+  findOpenDraftGroup,
+  listAttentionGroups,
+  listDirectiveReceipts,
+  scrollAndFlashProposalElement,
+  useClinicalProposalLocatorStore,
+  type ChangesetRecoverRequest,
+} from '../clinical-proposal/index.ts'
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import type { LaboratoryPageActions } from './laboratory-page.tsx'
+import type { PathologyPageActions } from './pathology-page.tsx'
+import { investigationStage } from '../../shell/outpatient-report-records.ts'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
-import { buildOutpatientClinicalScoreRevision, OutpatientClinicalScoresDisclosure } from '../cds/index.ts'
-import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
-import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
+import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
+import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
+import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
+const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'))
+const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
+const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
+const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
+const DiagnosisPage = lazyWorkspace(loadDiagnosis)
+const PrescriptionPage = lazyWorkspace(loadPrescription)
+const loadLaboratory = () => import('./laboratory-page.tsx').then(mod => ({ default: mod.LaboratoryPage }))
+const loadExamination = () => import('./examination-page.tsx').then(mod => ({ default: mod.ExaminationPage }))
+const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
+const loadInvestigationOverview = () => import('./investigation-overview.tsx').then(mod => ({ default: mod.InvestigationOverview }))
+const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
+const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
+const ImagingPage = lazyWorkspace(loadImaging)
+const LaboratoryPage = lazyWorkspace(loadLaboratory)
+const ExaminationPage = lazyWorkspace(loadExamination)
+const PathologyPage = lazyWorkspace(loadPathology)
+const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
+const OutpatientReportReader = lazyWorkspace(loadReportReader)
+
 export function CaseDetail({
+  demoPresetNoiseReduction = false,
   investigationActionContext,
   patientActions,
+  previsit,
+  previsitProgress,
   clinicalDocumentUpdates,
   onCompletionNavigateChange,
   agentDraftHydrationRevisions,
@@ -128,7 +169,10 @@ export function CaseDetail({
   startRevisitPending: _startRevisitPending,
   workingClinicalDocument,
 }: {
+  demoPresetNoiseReduction?: boolean | undefined
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
+  previsit?: ReactNode
+  previsitProgress?: ReactNode
   patientActions: ReactNode
   clinicalDocumentUpdates: ClinicalDocumentUpdates
   agentDraftHydrationRevisions: DoctorAgentDraftHydrationRevisions
@@ -199,42 +243,87 @@ export function CaseDetail({
 }): React.JSX.Element {
   const firstVisitDraft = detail.drafts?.firstVisit
   const firstVisitForm = useRef<HTMLFormElement>(null)
+  const handoffReadonly = detail.careTeamAccess?.handoffReadonly === true
+  const canWrite = !handoffReadonly && detail.careTeamAccess?.canWrite !== false
+  const claimableAwaitingDoctor = detail.status === 'awaiting-doctor'
+    && !handoffReadonly
+    && detail.careTeamAccess?.canClaim === true
+  const canPostCompleteCorrection = !handoffReadonly && detail.encounter.status === 'completed'
   const readOnly = detail.encounter.status !== 'in-progress'
+    || handoffReadonly
+    || (detail.careTeamAccess?.canWrite === false && !claimableAwaitingDoctor)
   const visitNotStarted = detail.status === 'awaiting-doctor'
   const clinicalReadOnly = readOnly || visitNotStarted
+  const activeDemoProfile = useActiveDemoProfile()
+  const pathologyDisabled = demoPresetNoiseReduction
+    || isDemoProfileCapabilityDisabled(activeDemoProfile, 'pathology-consultation')
+  const visibleInvestigationCategory: InvestigationCategory = pathologyDisabled && investigationView.category === 'pathology'
+    ? 'laboratory'
+    : investigationView.category
   const preparation = useDoctorPreparation()
-  const imagingDrafts = useManualInvestigationDrafts(JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'imaging']), 'imaging')
-  const manualImagingIds = new Set(imagingDrafts.rows.flatMap(({ value }) => value.kind === 'imaging' ? [value.serviceId] : []))
+  const changesetContext = useOutpatientChangeset()
+  const changesetController = changesetContext?.controller
+  const changeset = changesetController?.changeset ?? null
+  const clinicalProposalEnabled = changesetContext?.clinicalProposalEnabled ?? false
+  const currentActorId = changesetContext?.currentActorId ?? ''
+  const [recoverError, setRecoverError] = useState<string | null>(null)
+  const [pendingRecoverGroupId, setPendingRecoverGroupId] = useState<string | null>(null)
+  const [pendingDirectiveId, setPendingDirectiveId] = useState<string | null>(null)
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
   const activeSection = parsedSection.success && parsedSection.data !== 'consultation' ? parsedSection.data : 'record'
+  const [visited, setVisited] = useState({ diagnosis: false, prescription: false })
+  useEffect(() => {
+    if ((activeSection === 'diagnosis' || activeSection === 'prescription') && !visited[activeSection]) {
+      setVisited(current => ({ ...current, [activeSection]: true }))
+    }
+  }, [activeSection, visited])
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const showFloatingConsultationPill = detail.consultation !== undefined && !floatingConsultationExpanded && pillContainer === undefined
   useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
   const setActiveSection = useCallback((section: DoctorCaseSection) => sectionView.setTab(section), [sectionView.setTab])
   const [openRecordRevisionNonce, setOpenRecordRevisionNonce] = useState(0)
-  const orderGate = resolveOutpatientOrderPrerequisiteGate(detail, setActiveSection)
+  const [verifyFromPrescription, setVerifyFromPrescription] = useState(false)
+  const orderGate = resolveOutpatientOrderPrerequisiteGate(detail, section => {
+    const primary = detail.diagnosis?.confirmation?.entries.find(item => item.role === 'primary')
+    setVerifyFromPrescription(activeSection === 'prescription' && section === 'diagnosis'
+      && !!primary && primary.verificationStatus !== 'confirmed')
+    setActiveSection(section)
+  })
   const reviseRecordForMedication = useCallback((summaryLine: string) => {
     const trimmedSummary = summaryLine.trim()
     if (trimmedSummary.length > 0 && !workingClinicalDocument.disposition.includes(trimmedSummary)) {
       const currentDisposition = workingClinicalDocument.disposition.trim()
+      const nextDisposition = currentDisposition.length === 0
+        ? trimmedSummary
+        : `${currentDisposition}\n${trimmedSummary}`
       const nextDocument: ClinicalDocumentContent = {
         ...workingClinicalDocument,
-        disposition: currentDisposition.length === 0
-          ? trimmedSummary
-          : `${currentDisposition}\n${trimmedSummary}`,
+        disposition: nextDisposition,
       }
       onClinicalDocumentChange(nextDocument)
-      clinicalDocumentActions.save?.onSubmit(nextDocument)
+      if (changesetController !== undefined && clinicalProposalEnabled) {
+        void changesetController.enqueueEdit([{
+          groupKind: 'clinical-note',
+          action: 'patch',
+          operations: [{ kind: 'set', fieldPath: 'clinicalNote.disposition', value: nextDisposition }],
+        }]).catch(() => {})
+      }
     }
     setOpenRecordRevisionNonce(current => current + 1)
     setActiveSection('record')
-  }, [clinicalDocumentActions.save, onClinicalDocumentChange, setActiveSection, workingClinicalDocument])
+  }, [changesetController, clinicalProposalEnabled, onClinicalDocumentChange, setActiveSection, workingClinicalDocument])
   const [pendingNavigation, setPendingNavigation] = useState<{
     source: 'checklist' | 'correction'
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
+  const railControls = useAssistantRailControls()
+  const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted && detail.encounter.status !== 'completed')
+  const [viewDocument, setViewDocument] = useState<string>()
+  const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
+    && (!doc.patientId || doc.patientId === detail.patient.id) && (doc.version > 1 || !!doc.supplements))
+  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.filter(doc => !doc.hasSupplement).length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。
   const [orderingOpenFor, setOrderingOpenFor] = useState<string>()
@@ -261,14 +350,25 @@ export function CaseDetail({
 
   useEffect(() => {
     if (pendingNavigation === undefined) return
-    const target = detailRoot.current?.querySelector<HTMLElement>(
-      `#${encounterCompletionTargetElementIds[pendingNavigation.target]}`,
-    )
-    if (target === null || target === undefined) return
-    target.focus()
-    target.scrollIntoView?.({ block: 'start' })
-    if (pendingNavigation.source === 'correction') onCorrectionNavigationHandled()
-    setPendingNavigation(undefined)
+    const root = detailRoot.current
+    if (!root || activeSection !== caseDetailSectionByCompletionTarget[pendingNavigation.target]) return
+    const observer = new MutationObserver(focusTarget)
+    function focusTarget() {
+      if (!pendingNavigation) return
+      const target = root?.querySelector<HTMLElement>(`#${encounterCompletionTargetElementIds[pendingNavigation.target]}`)
+      if (!target) return
+      observer.disconnect()
+      const control = pendingNavigation.source === 'checklist' && pendingNavigation.target === 'diagnosis'
+        ? target.querySelector<HTMLElement>('[data-primary-verification]') : null
+      const focus = control ?? target
+      focus.focus()
+      focus.scrollIntoView?.({ block: 'start' })
+      if (pendingNavigation.source === 'correction') onCorrectionNavigationHandled()
+      setPendingNavigation(undefined)
+    }
+    observer.observe(root, { childList: true, subtree: true })
+    focusTarget()
+    return () => observer.disconnect()
   }, [activeSection, investigationView.category, onCorrectionNavigationHandled, pendingNavigation])
 
   const navigateToCompletionTarget = useCallback((target: EncounterCompletionTarget): void => {
@@ -390,6 +490,7 @@ export function CaseDetail({
           <section aria-labelledby="clinical-sign-heading" className="flex flex-col gap-3 border-t pt-5">
             <div className="flex justify-end">
               <Button
+                agentResponsibility
                 disabled={signPreviewPending}
                 onClick={onPreviewSign}
                 type="button"
@@ -450,7 +551,7 @@ export function CaseDetail({
                   </TableBody>
                 </Table>
                 <div className="flex justify-end">
-                  <Button disabled={signPending} onClick={onSign} type="button">
+                  <Button data-agent-confirm={messages.confirmClinicalSign} disabled={signPending} onClick={onSign} type="button">
                     <CheckCircleIcon data-icon="inline-start" />
                     {messages.confirmClinicalSign}
                   </Button>
@@ -468,15 +569,264 @@ export function CaseDetail({
       </div>
     )
 
+  const locateRequest = useClinicalProposalLocatorStore(state => state.request)
+  const clearLocateRequest = useClinicalProposalLocatorStore(state => state.clear)
+
+  useEffect(() => {
+    if (locateRequest === null) return
+    const { nonce, target } = locateRequest
+    if (target.targetKind === 'sign-bar') {
+      const signBarEl = document.querySelector<HTMLElement>('[data-changeset-sign-bar="true"]')
+      scrollAndFlashProposalElement(signBarEl)
+      clearLocateRequest(nonce)
+      return
+    }
+    if (
+      target.section === 'record'
+      || target.section === 'diagnosis'
+      || target.section === 'laboratory'
+      || target.section === 'prescription'
+    ) {
+      if (activeSection !== target.section) {
+        setActiveSection(target.section)
+      }
+    }
+    if (target.investigationKind !== undefined && investigationView.category !== target.investigationKind) {
+      onSelectInvestigation(target.investigationKind)
+    }
+    const observer = new MutationObserver(locate)
+    function locate() {
+      const rootEl = detailRoot.current
+      let targetEl: HTMLElement | null = null
+      if (rootEl !== null && target.fieldPath !== undefined) {
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(target.fieldPath)
+          : target.fieldPath.replace(/"/g, '\\"')
+        targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escaped}"]`)
+      }
+      if (targetEl === null && rootEl !== null && target.investigationKind !== undefined) {
+        targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-investigation="${target.investigationKind}"]`)
+      }
+      if (targetEl === null && rootEl !== null && target.section !== undefined) {
+        targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-section="${target.section}"]`)
+      }
+      if (!targetEl && rootEl && (target.section === 'diagnosis' || target.section === 'prescription')) {
+        observer.observe(rootEl, { childList: true, subtree: true })
+        return
+      }
+      observer.disconnect()
+      scrollAndFlashProposalElement(targetEl)
+      clearLocateRequest(nonce)
+    }
+    const rafId = window.requestAnimationFrame(locate)
+    return () => {
+      observer.disconnect()
+      window.cancelAnimationFrame(rafId)
+    }
+  }, [activeSection, clearLocateRequest, investigationView.category, locateRequest, onSelectInvestigation, setActiveSection])
+
+  // 刷新只跟随报告版本和已阅状态，普通轮询不得触发定位或重复动画。
+  const reportVersion = JSON.stringify([detail.caseId, detail.sameVisitReportViews,
+    ...[detail.examinationRequests, detail.laboratoryRequests].flatMap(items =>
+      items?.requests.map(item => [item.id, item.status, item.report?.revisionNumber, item.report?.acknowledgement?.id]) ?? [])])
+  const refreshNotes = changesetController?.refreshChangeset
+  const previousReports = useRef(reportVersion)
+  useEffect(() => {
+    if (previousReports.current === reportVersion) return
+    previousReports.current = reportVersion
+    if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
+  }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
+  const suggestionCounts = { diagnosis: 0, laboratory: 0, prescription: 0 }
+  if (!clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id) {
+    for (const group of changeset.groups) {
+      if (group.status !== 'draft') continue
+      const count = countSafeUnadoptedDraftsInGroup(group)
+      if (group.groupKind === 'diagnosis-set') suggestionCounts.diagnosis += count
+      if (group.groupKind === 'investigation-batch' && !(pathologyDisabled && group.investigationKind === 'pathology')) {
+        suggestionCounts.laboratory += count
+      }
+      if (group.groupKind === 'medication-conclusion' || group.groupKind === 'prescription-sheet') {
+        suggestionCounts.prescription += count
+      }
+    }
+  }
+  const openNoteGroup = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
+    ? findOpenDraftGroup(changeset, 'clinical-note')
+    : undefined
+  const [editorChiefComplaint, setEditorChiefComplaint] = useState<(VisibleChiefComplaintState & { readonly caseId: string }) | undefined>(undefined)
+  const handleVisibleChiefComplaintChange = useCallback((next: VisibleChiefComplaintState) => {
+    setEditorChiefComplaint(prev => (
+      prev !== undefined
+      && prev.caseId === detail.caseId
+      && prev.value === next.value
+      && prev.pendingReview === next.pendingReview
+        ? prev
+        : { caseId: detail.caseId, ...next }
+    ))
+  }, [detail.caseId])
+  const structuredEditorActive = !visitNotStarted && usesStructuredClinicalDocument(detail)
+  const bannerChiefComplaintState: VisibleChiefComplaintState | undefined = structuredEditorActive
+    ? (editorChiefComplaint?.caseId === detail.caseId
+        ? editorChiefComplaint
+        : resolveVisibleClinicalNoteChiefComplaint({
+            detail,
+            noteGroup: openNoteGroup,
+            workingDocument: workingClinicalDocument,
+          }))
+    : undefined
+  const noteSummary = openNoteGroup?.reportSummary
+  const showReportReview = () => {
+    setActiveSection('record')
+    const host = detailRoot.current
+    requestAnimationFrame(() => {
+      if (!host?.isConnected || detailRoot.current !== host) return
+      const target = host.querySelector<HTMLElement>('[data-clinical-document-field="auxiliaryExamination"]')
+      target?.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+  }
+  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale'
+    ? showReportReview : undefined
+  const attentionGroups = listAttentionGroups(changeset)
+  const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
+  const sectionBadgeCounts = computeOutpatientSectionBadgeCounts(changeset)
+
+  const handleRecoverGroup = useCallback(async (request: ChangesetRecoverRequest) => {
+    if (changesetController === undefined) return
+    setRecoverError(null)
+    setPendingRecoverGroupId(request.group.groupId)
+    try {
+      await changesetController.recoverMutation.mutateAsync({
+        groupId: request.group.groupId,
+        expectedGroupStatus: request.group.status,
+        action: request.action,
+        ...(request.reconciliationVerdict === undefined ? {} : { reconciliationVerdict: request.reconciliationVerdict }),
+        ...(request.externalReceiptId === undefined ? {} : { externalReceiptId: request.externalReceiptId }),
+        ...(request.reason === undefined ? {} : { reason: request.reason }),
+      })
+      if (
+        request.action === 'return-to-draft'
+        && request.group.groupKind === 'prescription-sheet'
+      ) {
+        await changesetController.previewSignMutation.mutateAsync({
+          selectedGroupIds: [request.group.groupId],
+        }).catch(() => {})
+      }
+    } catch (error) {
+      setRecoverError(
+        error instanceof Error
+          ? getWorkspaceErrorMessage(error, messages)
+          : messages.serviceErrorDescription,
+      )
+    } finally {
+      setPendingRecoverGroupId(null)
+    }
+  }, [changesetController, messages])
+
+  const handleAcknowledgeDirective = useCallback(async (directive: { readonly directiveId: string; readonly status: 'pending-copy-acknowledgement' | 'acknowledged' }) => {
+    if (changesetController === undefined) return
+    setPendingDirectiveId(directive.directiveId)
+    try {
+      await changesetController.acknowledgeDirectiveMutation.mutateAsync({
+        directiveId: directive.directiveId,
+        expectedStatus: directive.status,
+      })
+    } finally {
+      setPendingDirectiveId(null)
+    }
+  }, [changesetController])
+
+  const handleAppendHistoryFromAdvice = useCallback((nextHistory: string) => {
+    const nextDocument: ClinicalDocumentContent = {
+      ...workingClinicalDocument,
+      historyOfPresentIllness: nextHistory,
+    }
+    onClinicalDocumentChange(nextDocument)
+    if (changesetController !== undefined && clinicalProposalEnabled) {
+      void changesetController.enqueueEdit([{
+        groupKind: 'clinical-note',
+        action: 'patch',
+        operations: [{ kind: 'set', fieldPath: 'clinicalNote.historyOfPresentIllness', value: nextHistory }],
+      }]).catch(() => {})
+    }
+  }, [changesetController, clinicalProposalEnabled, onClinicalDocumentChange, workingClinicalDocument])
+  const hasSignedClinicalDocument = (detail.clinicalDocument?.signed.length ?? 0) > 0
+
   return (
     <DoctorCaseLayout>
+      {investigationActionContext?.reading && investigationActionContext.onClose && (
+        <OutpatientReportReader key={`reader:${detail.caseId}`} summary={noteSummary} onReview={showReportReview}
+          initialId={investigationActionContext.reading} onClose={investigationActionContext.onClose}
+          context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />
+      )}
+      {viewDocument && externalDocsQuery.data?.documents.some(doc => doc.documentId === viewDocument) && <AdviceDocuments
+        caseId={detail.caseId} patientId={detail.patient.id} scope={recommendationScope} initialDocumentId={viewDocument}
+        zh={locale === 'zh-CN'} canWrite={canWrite && !clinicalReadOnly} close={() => setViewDocument(undefined)} />}
+      <ReportTimeNotice key={detail.caseId} detail={detail} />
+      {!clinicalReadOnly ? (
+        <AdvicePortal>
+          <ClinicalAdvice
+            key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
+            activeSection={activeSection}
+            newDocument={newDocument && {
+              title: newDocument.title ?? externalDocsQuery.data?.documents.find(doc => doc.documentId === newDocument.supplements)?.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
+              version: newDocument.edition ?? newDocument.version,
+              verify: () => setViewDocument(newDocument.documentId),
+            }}
+            appendHistory={hasSignedClinicalDocument ? undefined : handleAppendHistoryFromAdvice}
+            caseId={detail.caseId}
+            detail={detail}
+            history={workingClinicalDocument.historyOfPresentIllness}
+            locale={locale}
+            onReviewAssessment={onReviewAssessment}
+            onReadReport={investigationActionContext?.onRead}
+            patientId={detail.patient.id}
+            revision={recommendationRevision}
+            scope={recommendationScope}
+            turns={detail.consultation?.turns ?? []}
+          />
+        </AdvicePortal>
+      ) : null}
       <div
         ref={detailRoot}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        data-agent-single-track="true"
         data-consultation-pill-active={showFloatingConsultationPill ? '' : undefined}
       >
         <PatientBanner
-          patientActions={patientActions}
+          headerActions={(
+            <>
+              {!visitNotStarted ? (
+                <DocumentEntry
+                  key={JSON.stringify([recommendationScope, detail.caseId])}
+                  canWrite={canWrite && !clinicalReadOnly}
+                  patientId={detail.patient.id}
+                  caseId={detail.caseId}
+                  scope={recommendationScope}
+                  zh={locale === 'zh-CN'}
+                  count={externalDocumentCount}
+                />
+              ) : null}
+              {!visitNotStarted ? (
+                <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
+              ) : null}
+              {railControls !== null && !railControls.open ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-1 border-info/40 text-info hover:bg-info/10"
+                  data-testid="expand-assistant-rail-btn"
+                  onClick={() => railControls.openRail('advice')}
+                >
+                  <PanelRightOpenIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '展开助手' : 'Assistant'}</span>
+                </Button>
+              ) : null}
+            </>
+          )}
+          patientActions={demoPresetNoiseReduction || handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
+          liveChiefComplaint={bannerChiefComplaintState?.value}
+          liveChiefComplaintPending={bannerChiefComplaintState?.pendingReview}
           workingDocument={workingClinicalDocument}
           detail={detail}
           messages={messages}
@@ -495,20 +845,37 @@ export function CaseDetail({
           )}
         />
 
-        {clinicalReadOnly ? null : (
-          <SectionErrorBoundary
-            locale={locale}
-            resetKey={detail.caseId}
-            sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
-            variant="inline"
-          >
-            <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
-          </SectionErrorBoundary>
-        )}
-
         {overviewWorkflow === null ? null : (
           <div className="shrink-0 border-b p-4">{overviewWorkflow}</div>
         )}
+
+        {!clinicalReadOnly && clinicalProposalEnabled && changesetController !== undefined ? (
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
+            {demoPresetNoiseReduction ? null : (
+              <LegacyDraftMigrationBanner
+                caseId={detail.caseId}
+                changeset={changeset}
+                encounterId={detail.encounter.id}
+                locale={locale}
+                onMigrate={edits => changesetController.enqueueEdit(edits)}
+              />
+            )}
+            <ChangesetRecoveryPanel
+              currentActorId={currentActorId}
+              errorMessage={recoverError}
+              groups={attentionGroups}
+              locale={locale}
+              onRecover={(request) => { void handleRecoverGroup(request) }}
+              pendingGroupId={pendingRecoverGroupId}
+            />
+            <StructuredDirectivesList
+              directives={directiveReceipts}
+              locale={locale}
+              onAcknowledge={(directive) => { void handleAcknowledgeDirective(directive) }}
+              pendingDirectiveId={pendingDirectiveId}
+            />
+          </div>
+        ) : null}
 
         <WorkspaceTabs id="doctor-case-section" locale={locale} value={activeSection}
           onValueChange={value => {
@@ -517,49 +884,61 @@ export function CaseDetail({
           }}
           items={[
             { value: 'record', label: messages.medicalRecord },
-            { value: 'diagnosis', label: messages.diagnosis },
-            { value: 'laboratory', label: messages.laboratoryAndExamination },
-            { value: 'prescription', label: messages.prescription },
+            { value: 'diagnosis', label: messages.diagnosis, assistant: suggestionCounts.diagnosis },
+            { value: 'laboratory', label: messages.laboratoryAndExamination, assistant: suggestionCounts.laboratory },
+            { value: 'prescription', label: messages.prescription, assistant: suggestionCounts.prescription },
           ].map(item => {
-            const pending = completion.data?.items.filter(check => check.status === 'incomplete'
-              && caseDetailSectionByCompletionTarget[check.target] === item.value).length ?? 0
-            const hasInvestigationActivity = (detail.laboratoryRequests?.requests.some(r => r.status !== 'cancelled') ?? detail.report !== undefined)
-              || (detail.examinationRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-              || (detail.imagingRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-              || (detail.pathologyRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-            const known = item.value === 'laboratory'
-              ? completion.data !== undefined && hasInvestigationActivity
-              : completion.data !== undefined
-            return { value: item.value, label: item.label,
-              ...(completion.data !== undefined ? { count: pending } : {}),
-              status: item.value === activeSection ? 'current' : !known || pending > 0 ? 'pending' : 'completed' }
+            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] - (item.assistant ?? 0)
+            return {
+              ...item,
+              ...(item.value === activeSection && { status: 'current' as const }),
+              ...(!clinicalReadOnly && tabCount > 0 ? { count: tabCount } : {}),
+            }
           })}>
 
           <span id="clinical-document-update-notice" className="sr-only" role="status">
             {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? '' : messages.clinicalDocumentHasUpdates}
           </span>
-          {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
+          {activeSection === 'record' || Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
-          <DoctorCasePanel value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
-            <div className="flex flex-col gap-4">
+          <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
+            <div className="flex flex-col gap-2">
+              {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
+                if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
+                onSelectInvestigation(kind, requestId, reportId)
+                setActiveSection('laboratory')
+              }} />}
+              {previsit}
+              {clinicalReadOnly ? null : (
+                <SectionErrorBoundary
+                  locale={locale}
+                  resetKey={detail.caseId}
+                  sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
+                  variant="inline"
+                >
+                  <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
+                </SectionErrorBoundary>
+              )}
               <div className="min-w-0">
                 {visitNotStarted ? (
                   <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium">{locale === 'zh-CN' ? '待接诊患者摘要' : 'Awaiting visit summary'}</span>
-                      <Badge variant="outline">{messages.status_awaitingDoctor}</Badge>
+                      {previsitProgress}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {detail.presentation?.summary ?? detail.triage?.chiefComplaint ?? (locale === 'zh-CN' ? '已完成分诊登记，点击底部「开始首诊」进入问诊与病历书写。' : 'Triage recorded. Click Start first visit in the bottom action bar to begin.')}
+                      {detail.presentation?.summary ?? detail.triage?.chiefComplaint}
                     </p>
                   </div>
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
-                    allowRevision={!clinicalReadOnly || correctionTarget === 'clinical-document'}
-                    defaultRevisionOpen={correctionTarget === 'clinical-document'}
+                    allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
+                    defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
+                    demoPresetNoiseReduction={demoPresetNoiseReduction}
+                    formalCorrectionMode={correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
                     hideInlineActions
@@ -569,6 +948,7 @@ export function CaseDetail({
                     locale={locale}
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
+                    onVisibleChiefComplaintChange={handleVisibleChiefComplaintChange}
                     workingDocument={workingClinicalDocument}
                   />
                 )}
@@ -576,30 +956,42 @@ export function CaseDetail({
             </div>
           </DoctorDraftScope></DoctorCasePanel>
 
-          <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
-            {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
-              <Skeleton className="h-72 w-full" />
-            ) : catalog.isError ? (
-              <ErrorAlert
-                message={getWorkspaceErrorMessage(catalog.error, messages)}
-                title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
-              />
-            ) : (
-              <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('diagnosis') === true}><DiagnosisPage
-                actions={diagnosisActions}
-                recommendationScope={recommendationScope}
-                recommendationRevision={recommendationRevision}
-                caseId={detail.caseId}
-                catalog={catalog.data.diagnoses}
-                encounter={detail.encounter}
-                elementId={encounterCompletionTargetElementIds.diagnosis}
-                key={`${detail.caseId}:${agentDraftHydrationRevisions.diagnosis ?? 0}`}
-                locale={locale}
-                messages={messages}
-                readOnly={clinicalReadOnly}
-                referenceSearch={referenceCatalogSearches.diagnoses}
-                state={detail.diagnosis}
-              />
+          <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.diagnosis} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
+            <SubmittingFieldset disabled={preparation?.submitting('diagnosis') === true}>
+              {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
+                <Skeleton className="h-72 w-full" />
+              ) : catalog.isError ? (
+                <ErrorAlert
+                  message={getWorkspaceErrorMessage(catalog.error, messages)}
+                  title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
+                />
+              ) : (
+                <DiagnosisPage
+                  actions={diagnosisActions}
+                  verifyPrimary={verifyFromPrescription && activeSection === 'diagnosis'}
+                  onVerificationClose={() => {
+                    setVerifyFromPrescription(false)
+                    setActiveSection('prescription')
+                    requestAnimationFrame(() => detailRoot.current?.querySelector<HTMLElement>('[data-agent-section="prescription"] [data-outpatient-order-gate] button:last-child')?.focus())
+                  }}
+                  evidenceOptions={diagnosisEvidenceOptions(detail, locale, messages, externalDocsQuery.data, id => {
+                    if (investigationActionContext?.onRead) investigationActionContext.onRead(id)
+                    else setActiveSection('laboratory')
+                  })}
+                  recommendationScope={recommendationScope}
+                  recommendationRevision={recommendationRevision}
+                  caseId={detail.caseId}
+                  catalog={catalog.data.diagnoses}
+                  encounter={detail.encounter}
+                  elementId={encounterCompletionTargetElementIds.diagnosis}
+                  key={`${detail.caseId}:${agentDraftHydrationRevisions.diagnosis ?? 0}`}
+                  locale={locale}
+                  messages={messages}
+                  readOnly={clinicalReadOnly}
+                  referenceSearch={referenceCatalogSearches.diagnoses}
+                  state={detail.diagnosis}
+                />
+              )}
               <SectionErrorBoundary
                 locale={locale}
                 resetKey={detail.caseId}
@@ -617,49 +1009,71 @@ export function CaseDetail({
                   readOnly={clinicalReadOnly}
                   scope={recommendationScope}
                 />
-              </SectionErrorBoundary></fieldset>
-            )}
+              </SectionErrorBoundary>
+            </SubmittingFieldset>
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
-            {investigationActionContext === undefined ? null : <OutpatientReportReader context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly}>
-              {open => <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale} onRead={open} readOnly={clinicalReadOnly} />}
-            </OutpatientReportReader>}
+            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === visibleInvestigationCategory)} /> : null}
+            {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
+              onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
               <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
-                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '检验 · 放射检查 · 病理会诊 · 功能检查' : 'Laboratory · Radiology · Pathology · Functional examination'}</span>
+                <span className="text-xs text-muted-foreground">
+                  {pathologyDisabled
+                    ? (locale === 'zh-CN' ? '检验 · 放射检查 · 功能检查' : 'Laboratory · Radiology · Functional examination')
+                    : (locale === 'zh-CN' ? '检验 · 放射检查 · 病理会诊 · 功能检查' : 'Laboratory · Radiology · Pathology · Functional examination')}
+                </span>
               </Button>
             )}
-            <Tabs className={orderingCollapsed ? 'hidden' : undefined} onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
+            <Tabs className={orderingCollapsed ? 'hidden' : undefined} onValueChange={value => {
+              if (value === 'laboratory' || value === 'imaging' || value === 'examination' || (value === 'pathology' && !pathologyDisabled)) {
+                onSelectInvestigation(value)
+              }
+            }} value={visibleInvestigationCategory}>
               {(() => {
-                const labIssued = detail.laboratoryRequests?.requests.filter(r => r.status !== 'cancelled').length ?? (detail.report === undefined ? 0 : 1)
-                const labPending = (detail.laboratoryRequests?.draft !== undefined ? 1 : 0)
-                  + (preparation ? readyRecommendationCount(preparation.jobs.laboratory, detail, preparation.preferences('laboratory')) : 0)
-                const imgIssued = detail.imagingRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0
-                const imgPending = manualImagingIds.size
-                  + (detail.imagingRequests?.draft !== undefined && !manualImagingIds.has(detail.imagingRequests.draft.service.id) ? 1 : 0)
-                  + (preparation ? readyRecommendationCount(preparation.jobs.imaging, detail, preparation.preferences('imaging'), manualImagingIds) : 0)
-                const pathIssued = detail.pathologyRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0
-                const pathPending = (detail.pathologyRequests?.draft !== undefined ? 1 : 0)
-                  + (preparation ? readyRecommendationCount(preparation.jobs.pathology, detail, preparation.preferences('pathology')) : 0)
+                const countInvestigationPending = (kind: 'laboratory' | 'imaging' | 'pathology' | 'examination'): number => {
+                  const group = findOpenDraftGroup(changeset, 'investigation-batch', kind)
+                  if (group === undefined) return 0
+                  const adopted = Array.isArray(group.payload.items) ? group.payload.items.length : 0
+                  const unadopted = countSafeUnadoptedDraftsInGroup(group)
+                  return adopted + unadopted
+                }
+                const labPending = countInvestigationPending('laboratory')
+                const imgPending = countInvestigationPending('imaging')
+                const pathPending = pathologyDisabled ? 0 : countInvestigationPending('pathology')
+                const examPending = countInvestigationPending('examination')
                 const zh = locale === 'zh-CN'
-                const subBadgeText = (pendingCount: number, issuedCount: number) => zh
-                  ? `待开 ${pendingCount} · 已开 ${issuedCount}`
-                  : `${pendingCount} pending · ${issuedCount} issued`
                 return (
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
                     <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="h-auto! max-w-full flex-wrap justify-start rounded-lg bg-muted/60 p-1">
-                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'} ${detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="laboratory">{zh ? '检验' : 'Laboratory'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(labPending, labIssued)}</span><span className="sr-only">{detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'} ${detail.imagingRequests?.requests.length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="imaging">{zh ? '放射检查' : 'Radiology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(imgPending, imgIssued)}</span><span className="sr-only">{detail.imagingRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'} ${detail.pathologyRequests?.requests.length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="pathology">{zh ? '病理会诊' : 'Pathology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(pathPending, pathIssued)}</span><span className="sr-only">{detail.pathologyRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(detail.examinationRequests?.draft ? 1 : 0, detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0)}</span><span className="sr-only">{detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}</span></Badge></TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'}${labPending > 0 ? ` ${labPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="laboratory">
+                        <span>{zh ? '检验' : 'Laboratory'}</span>
+                        {labPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{labPending}</Badge> : null}
+                      </TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'}${imgPending > 0 ? ` ${imgPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="imaging">
+                        <span>{zh ? '放射检查' : 'Radiology'}</span>
+                        {imgPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{imgPending}</Badge> : null}
+                      </TabsTrigger>
+                      {pathologyDisabled ? null : (
+                        <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'}${pathPending > 0 ? ` ${pathPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="pathology">
+                          <span>{zh ? '病理会诊' : 'Pathology'}</span>
+                          {pathPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{pathPending}</Badge> : null}
+                        </TabsTrigger>
+                      )}
+                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'}${examPending > 0 ? ` ${examPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="examination">
+                        <span>{zh ? '功能检查' : 'Functional examination'}</span>
+                        {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
+                      </TabsTrigger>
                     </TabsList>
                   </div>
                 )
               })()}
               <TabsContent keepMounted value="laboratory"><DoctorDraftScope caseId={detail.caseId} kind="laboratory" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['laboratory'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('laboratory') === true}><LaboratoryPage
+                <SubmittingFieldset disabled={preparation?.submitting('laboratory') === true}><LaboratoryPage
+                  actionContext={investigationActionContext}
                   actions={laboratoryRequestActions}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
@@ -687,10 +1101,11 @@ export function CaseDetail({
                   onSelectRequest={id => onSelectInvestigationRequest('laboratory', id)}
                   selectedReportId={investigationView.reportId}
                   showCorrection={correctionTarget === 'laboratory'}
-                /></fieldset>
+                /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
               <TabsContent keepMounted value="imaging"><DoctorDraftScope caseId={detail.caseId} kind="imaging" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['imaging'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('imaging') === true}><ImagingPage
+                <SubmittingFieldset disabled={preparation?.submitting('imaging') === true}><ImagingPage
+                  actionContext={investigationActionContext}
                   actions={imagingActions}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
@@ -707,33 +1122,38 @@ export function CaseDetail({
                   selectedRequestId={investigationView.selected.imaging}
                   onSelectRequest={id => onSelectInvestigationRequest('imaging', id)}
                   selectedReportId={investigationView.reportId}
-                /></fieldset>
+                /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
-              <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={investigationView.category === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
-              <TabsContent keepMounted value="pathology"><DoctorDraftScope caseId={detail.caseId} kind="pathology" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['pathology'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('pathology') === true}><PathologyPage
-                  actions={pathologyActions}
-                  recommendationScope={recommendationScope}
-                  recommendationRevision={recommendationRevision}
-                  active={investigationView.category === 'pathology'}
-                  caseId={detail.caseId}
-                  elementId={encounterCompletionTargetElementIds.pathology}
-                  encounter={detail.encounter}
-                  key={`pathology:${detail.caseId}:${agentDraftHydrationRevisions.pathology ?? 0}`}
-                  locale={locale}
-                  orderGate={orderGate}
-                  readOnly={clinicalReadOnly}
-                  state={detail.pathologyRequests}
-                  editDraft={(agentDraftHydrationRevisions.pathology ?? 0) > 0}
-                  selectedRequestId={investigationView.selected.pathology}
-                  onSelectRequest={id => onSelectInvestigationRequest('pathology', id)}
-                  selectedReportId={investigationView.reportId}
-                /></fieldset>
-              </DoctorDraftScope></TabsContent>
+              <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={visibleInvestigationCategory === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
+              {pathologyDisabled ? null : (
+                <TabsContent keepMounted value="pathology"><DoctorDraftScope caseId={detail.caseId} kind="pathology" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['pathology'] ?? 0} locale={locale}>
+                  <SubmittingFieldset disabled={preparation?.submitting('pathology') === true}><PathologyPage
+                    actionContext={investigationActionContext}
+                    actions={pathologyActions}
+                    recommendationScope={recommendationScope}
+                    recommendationRevision={recommendationRevision}
+                    active={visibleInvestigationCategory === 'pathology'}
+                    caseId={detail.caseId}
+                    elementId={encounterCompletionTargetElementIds.pathology}
+                    encounter={detail.encounter}
+                    key={`pathology:${detail.caseId}:${agentDraftHydrationRevisions.pathology ?? 0}`}
+                    locale={locale}
+                    orderGate={orderGate}
+                    readOnly={clinicalReadOnly}
+                    state={detail.pathologyRequests}
+                    editDraft={(agentDraftHydrationRevisions.pathology ?? 0) > 0}
+                    selectedRequestId={investigationView.selected.pathology}
+                    onSelectRequest={id => onSelectInvestigationRequest('pathology', id)}
+                    selectedReportId={investigationView.reportId}
+                  /></SubmittingFieldset>
+                </DoctorDraftScope></TabsContent>
+              )}
             </Tabs>
           </DoctorCasePanel>
 
-          <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.prescription} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
+            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset?.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
             {detail.consultation === undefined || catalog.isPending ? (
               detail.consultation === undefined ? revisitWorkflow : <Skeleton className="h-72 w-full" />
             ) : catalog.isError ? (
@@ -742,11 +1162,11 @@ export function CaseDetail({
                 title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
               />
             ) : catalog.data.prescriptionConclusionSupported ? (
-              <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('prescription') === true}><PrescriptionPage
+              <SubmittingFieldset disabled={preparation?.submitting('prescription') === true}><PrescriptionPage
                 actions={prescriptionActions}
                 recommendationScope={recommendationScope}
                 recommendationRevision={recommendationRevision}
-                allowWithdrawal={!clinicalReadOnly || correctionTarget === 'medication-conclusion'}
+                allowWithdrawal={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'medication-conclusion')}
                 catalog={catalog.data.medications}
                 detail={detail}
                 elementId={encounterCompletionTargetElementIds['medication-conclusion']}
@@ -757,7 +1177,7 @@ export function CaseDetail({
                 orderGate={orderGate}
                 readOnly={clinicalReadOnly}
                 referenceSearch={referenceCatalogSearches.medications}
-              /></fieldset>
+              /></SubmittingFieldset>
             ) : null}
           </DoctorDraftScope></DoctorCasePanel>
         </WorkspaceTabs>
@@ -774,6 +1194,9 @@ export function CaseDetail({
                   const request = requests?.find(item => item.report?.diagnosticReportId === reportId
                     || item.previousReports.some(report => report.diagnosticReportId === reportId))
                   if (request !== undefined) {
+                    if (reportId && request.report?.diagnosticReportId === reportId && investigationActionContext?.onRead) {
+                      return investigationActionContext.onRead(reportId)
+                    }
                     onSelectInvestigation(category, request.id, reportId)
                     setOrderingOpenFor(detail.caseId)
                     break
@@ -783,6 +1206,7 @@ export function CaseDetail({
               },
             }}
             caseId={detail.caseId}
+            grantTarget={consultationAction.participate ? { encounterId: detail.encounter.id, scope: recommendationScope } : undefined}
             consultation={detail.consultation}
             documentUpdateCount={Object.keys(clinicalDocumentUpdates.fields).length}
             locale={locale}

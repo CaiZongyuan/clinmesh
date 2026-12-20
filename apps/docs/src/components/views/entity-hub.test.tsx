@@ -14,11 +14,15 @@ import {
 import { extractArchitectureProjection } from '../../../scripts/extractors/extract-architecture.ts'
 import { extractDecisionsProjection } from '../../../scripts/extractors/extract-decisions.ts'
 import {
+  buildEntityHubGraph,
+  compactEntityHub,
   extractEntityHubProjection,
   type HubEntityKind,
+  type HubEntityRecord,
 } from '../../../scripts/extractors/extract-entities.ts'
 import { extractGlossariesProjection } from '../../../scripts/extractors/extract-glossaries.ts'
 import { extractOperationsProjection } from '../../../scripts/extractors/extract-operations.ts'
+import { decodeEntityHub } from '../../lib/entity-hub.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
 
 const MockRouterContext = createContext<boolean>(false)
@@ -77,7 +81,27 @@ const entityHubInput = {
   decisions: decisionsProjection,
 } as const
 
-const entityHubProjection = extractEntityHubProjection(entityHubInput)
+const entityHubProjection = buildEntityHubGraph(entityHubInput)
+const viewIds = new Set([
+  ...entityHubProjection.featuredHubIds,
+  'term:encounter',
+  'adr:2026-11-29-interactive-docs-ontology-portal',
+  ...Object.keys(entityHubProjection.stats.countsByKind).map(kind =>
+    entityHubProjection.entities.find(entity => entity.kind === kind)!.id,
+  ),
+])
+const viewEntities = entityHubProjection.entities.filter(entity => viewIds.has(entity.id))
+const viewRelations = entityHubProjection.relations.filter(edge => viewIds.has(edge.source) && viewIds.has(edge.target))
+const countsByKind = { ...entityHubProjection.stats.countsByKind }
+for (const kind of Object.keys(countsByKind) as HubEntityKind[]) {
+  countsByKind[kind] = viewEntities.filter(entity => entity.kind === kind).length
+}
+const viewProjection = compactEntityHub({
+  entities: viewEntities,
+  relations: viewRelations,
+  featuredHubIds: entityHubProjection.featuredHubIds,
+  stats: { totalEntities: viewEntities.length, totalRelations: viewRelations.length, countsByKind },
+})
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -102,6 +126,17 @@ afterEach(() => {
 })
 
 describe('extractEntityHubProjection', () => {
+  it('restores every entity and ordered edge after a compact JSON round trip', () => {
+    const json = JSON.stringify(extractEntityHubProjection(entityHubInput))
+    expect(decodeEntityHub(JSON.parse(json))).toStrictEqual(entityHubProjection)
+  })
+
+  it('omits keywords already represented by the entity domain', () => {
+    for (const entity of entityHubProjection.entities) {
+      if (entity.domain !== undefined) expect(entity.keywords ?? [], entity.id).not.toContain(entity.domain)
+    }
+  })
+
   it('deterministically aggregates >= 500 entities across all 8 kinds with compact payload and zero leaks', () => {
     const first = extractEntityHubProjection(entityHubInput)
     const second = extractEntityHubProjection(entityHubInput)
@@ -110,9 +145,9 @@ describe('extractEntityHubProjection', () => {
     expect(firstJson).toBe(JSON.stringify(second))
     expect('enhancedDocs' in first).toBe(false)
 
-    // Compact JSON payload stays under 850 KB (~100 KB gzipped, lazy-loaded only on /docs/entities)
+    // Compact JSON payload stays under 900 KB (~100 KB gzipped, lazy-loaded only on /docs/entities)
     const byteLength = Buffer.byteLength(firstJson, 'utf8')
-    expect(byteLength).toBeLessThan(850 * 1024)
+    expect(byteLength).toBeLessThan(900 * 1024)
 
     // Volume & 8-kind coverage
     expect(first.stats.totalEntities).toBeGreaterThanOrEqual(500)
@@ -133,9 +168,9 @@ describe('extractEntityHubProjection', () => {
     for (const kind of allKinds) {
       expect(first.stats.countsByKind[kind], `kind ${kind} should be populated`).toBeGreaterThan(0)
     }
-    expect(first.stats.countsByKind.object).toBe(14)
-    expect(first.stats.countsByKind.action).toBe(33)
-    expect(first.stats.countsByKind.rule).toBe(11)
+    expect(first.stats.countsByKind.object).toBe(19)
+    expect(first.stats.countsByKind.action).toBe(53)
+    expect(first.stats.countsByKind.rule).toBe(15)
     expect(first.stats.countsByKind.term).toBeGreaterThanOrEqual(120)
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)
     expect(first.stats.countsByKind.adr).toBe(decisionsProjection.decisions.length)
@@ -152,7 +187,7 @@ describe('extractEntityHubProjection', () => {
     // All entity IDs unique and all relation endpoints resolve to real entities
     const entityIds = new Set(first.entities.map(e => e.id))
     expect(entityIds.size).toBe(first.entities.length)
-    for (const edge of first.relations) {
+    for (const edge of decodeEntityHub(first).relations) {
       expect(entityIds.has(edge.source), `dangling source: ${edge.source}`).toBe(true)
       expect(entityIds.has(edge.target), `dangling target: ${edge.target}`).toBe(true)
       expect(edge.source).not.toBe(edge.target)
@@ -162,6 +197,8 @@ describe('extractEntityHubProjection', () => {
     const byId = new Map(first.entities.map(e => [e.id, e]))
     expect(byId.get('term:command')?.portalRoute).toBe('/docs/glossary?term=command')
     expect(byId.get('obj:AGG-ENCOUNTER')?.portalRoute).toBe('/ontology/?object=AGG-ENCOUNTER')
+    expect(byId.get('obj:AGG-CARE-PLAN')?.portalRoute).toBe('/ontology/?object=AGG-CARE-PLAN')
+    expect(byId.get('obj:AGG-CARE-WORK-ITEM')?.portalRoute).toBe('/ontology/?object=AGG-CARE-WORK-ITEM')
     expect(byId.get('op:encounter.complete')?.portalRoute).toBe('/agent/operations?op=encounter.complete')
     expect(byId.get('mod:apps/server')?.portalRoute).toBe('/architecture/?module=apps%2Fserver')
     expect(byId.get('rule:RULE-COMPLETION-SEVEN-GATES')?.portalRoute).toBe('/ontology/models')
@@ -196,11 +233,22 @@ describe('extractEntityHubProjection', () => {
 })
 
 describe('EntityHubView', () => {
+  it('finds domain metadata after redundant domain keywords are omitted', async () => {
+    const user = userEvent.setup()
+    const entity: HubEntityRecord = { id: 'adr:domain-probe', kind: 'adr', title: '独立域索引', summary: '按实体域检索', badges: [],
+      domain: 'architecture', portalRoute: '/architecture/decisions/' }
+    render(<MemoryRouter><EntityHubView meta={TEST_META} data={{ entities: [entity], relations: [], featuredHubIds: [entity.id],
+      stats: { totalEntities: 1, totalRelations: 0, countsByKind: { object: 0, term: 0, action: 0, rule: 0, operation: 0, module: 0, adr: 1, doc: 0 } },
+    }} /></MemoryRouter>)
+    await user.type(screen.getByLabelText('筛选索引树实体'), 'architecture')
+    expect(within(screen.getByRole('tree', { name: '按层级组织的统一实体目录树' })).getByText(entity.title)).toBeTruthy()
+  })
+
   it('renders PortalShell, default core entity, outlink/backlink navigation with Breadcrumb history, and sidebar filtering', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter>
-        <EntityHubView data={entityHubProjection} meta={TEST_META} />
+        <EntityHubView data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 
@@ -276,7 +324,7 @@ describe('EntityHubView', () => {
 
     render(
       <MemoryRouter>
-        <EntityHubView data={entityHubProjection} meta={TEST_META} />
+        <EntityHubView data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 

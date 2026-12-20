@@ -19,7 +19,11 @@ import {
   type LakehouseTableSummary,
 } from '@clinmesh/data-foundation/lakehouse'
 import { z } from 'zod'
-import { DataGovernanceError, type DataGovernancePort } from '../../data-governance/ports.ts'
+import {
+  DataGovernanceError,
+  type DataGovernancePort,
+  type RemoteDistributionPort,
+} from '../../data-governance/ports.ts'
 import {
   LakehouseModuleError,
   lakehouseFhirToGoldenCaseRequestSchema,
@@ -35,6 +39,7 @@ import type {
 
 export interface LakehouseServiceOptions {
   readonly dataGovernance: DataGovernancePort
+  readonly remoteDistribution?: RemoteDistributionPort | undefined
   readonly lakeRootDir?: string
   readonly catalogDatabasePath?: string
   readonly viewDefinitionsDir?: string
@@ -105,12 +110,14 @@ function rethrowMapped(error: unknown): never {
 
 export class LakehouseService implements LakehousePort {
   readonly #dataGovernance: DataGovernancePort
+  #remoteDistribution: RemoteDistributionPort | undefined
   readonly #store: ClinicalLakehouseStore
   readonly #viewDefinitionsDir: string
   readonly #inFlightCoordinates = new Set<string>()
 
   constructor(options: LakehouseServiceOptions) {
     this.#dataGovernance = options.dataGovernance
+    this.#remoteDistribution = options.remoteDistribution
     const lakeRootDir = resolve(options.lakeRootDir ?? join(options.dataGovernance.runtimeDataDir, 'lake'))
     this.#viewDefinitionsDir = resolve(
       options.viewDefinitionsDir ?? join(options.dataGovernance.dataDir, 'view-definitions'),
@@ -121,6 +128,10 @@ export class LakehouseService implements LakehousePort {
       blobStore: options.dataGovernance.blobStore,
       dataCatalog: options.dataGovernance.catalog,
     })
+  }
+
+  attachRemoteDistribution(remoteDistribution: RemoteDistributionPort | undefined): void {
+    this.#remoteDistribution = remoteDistribution
   }
 
   get store(): ClinicalLakehouseStore {
@@ -469,7 +480,14 @@ export class LakehouseService implements LakehousePort {
       // 5. Optional push to configured artifact remote (enforcing visibility gate!)
       let pushedRemote: FhirToGoldenCasePipelineResponse['pushedRemote']
       if (input.remoteId !== undefined) {
-        const pushed = await this.#dataGovernance.pushPack(input.remoteId, {
+        if (this.#remoteDistribution === undefined) {
+          throw new LakehouseModuleError(
+            'MODULE_DISABLED',
+            'Remote distribution plugin is disabled; cannot push golden case pack to a remote registry',
+            503,
+          )
+        }
+        const pushed = await this.#remoteDistribution.pushPack(input.remoteId, {
           packId: installedCasePack.packId,
           version: installedCasePack.version,
         })

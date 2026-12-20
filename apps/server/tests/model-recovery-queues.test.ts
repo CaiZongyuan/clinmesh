@@ -3,10 +3,13 @@ import { CommandExecutor } from '../src/kernel/index.ts'
 import { ConsultationDialogueService } from '../src/modules/agent-runtime/index.ts'
 import { ModelTaskRecovery } from '../src/modules/agent-runtime/index.ts'
 import { ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
-import { WorkflowService } from '../src/composition/workflow-service.ts'
+import {
+  ConsultationReplyAttempts,
+  OutpatientConsultationRepository,
+  type OutpatientPort,
+} from '../src/modules/outpatient/index.ts'
 import { openClinMeshDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
-import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 
 const databases: ClinMeshDatabase[] = []
 afterEach(() => { vi.restoreAllMocks(); for (const database of databases.splice(0)) database.close() })
@@ -24,7 +27,7 @@ function queueDatabase() {
     CREATE TABLE consultation_reply_attempt (workspace_id TEXT, epoch TEXT, attempt_id TEXT, doctor_turn_id TEXT,
       encounter_id TEXT, status TEXT, started_at TEXT, deadline_at TEXT, error_code TEXT);
     CREATE TABLE consultation_turn (workspace_id TEXT, epoch TEXT, turn_id TEXT, case_id TEXT,
-      sequence INTEGER, speaker TEXT, kind TEXT);
+      sequence INTEGER, speaker TEXT, kind TEXT, source TEXT);
   `)
   return database
 }
@@ -58,7 +61,7 @@ it.each(['MODEL_TOKEN_LIMIT', 'MODEL_CNY_LIMIT', 'MODEL_METERING_UNAVAILABLE'] a
   const future = '9999-12-31T23:59:59.999Z'
   database.driver.prepare('INSERT INTO outbox_event VALUES (?, ?, ?, ?, ?)').run('workspace', 'epoch', 'event', 'failed', future)
   expect(recovery.defer({ workspaceId: 'workspace', epoch: 'epoch', eventId: 'event', attempt: 1,
-    correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} }, new ModelUsageControlError(reason, 'workspace', null, null, null, state)))
+    correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} }, new ModelUsageControlError(reason, 'workspace', { recoveryState: state })))
     .toEqual({ status: 'model-blocked' })
   recovery.wake()
   recovery.wake()
@@ -83,7 +86,7 @@ it('keeps an unreadable quota wait deferred without stopping another workspace, 
     database.driver.prepare('INSERT INTO outbox_event VALUES (?, ?, ?, ?, ?)').run(workspaceId, 'epoch', 'event', 'failed', future)
     recovery.defer({ workspaceId, epoch: 'epoch', eventId: 'event', attempt: 1,
       correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} },
-    new ModelUsageControlError('MODEL_TOKEN_LIMIT', 'workspace', null, null, null, 'blocked'))
+    new ModelUsageControlError('MODEL_TOKEN_LIMIT', 'workspace', { recoveryState: 'blocked' }))
   }
   recovery.wake()
   expect(database.driver.prepare('SELECT workspace_id FROM model_task_wait').all()).toEqual([{ workspace_id: 'damaged' }])
@@ -96,13 +99,30 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
   const database = queueDatabase()
   const fhir = new FhirRepository(database)
   const commands = new CommandExecutor(database, fhir)
-  const workflow = new WorkflowService(database, fhir, commands, { tokenSecret: 'synthetic-queue-token-secret' })
-  vi.spyOn(workflow, 'authorizeConsultation').mockReturnValue('synthetic-case')
-  vi.spyOn(workflow, 'patientTurnAfter').mockImplementation(context => context.workspaceId === 'disabled' ? undefined : {
-    consultationVersion: 4, turn: { id: 'synthetic-answer', sequence: 4, speaker: 'patient', kind: 'text',
-      source: 'patient-agent', messageText: '站起来更晕。', recordedAt: '2026-10-21T00:00:00.000Z',
-      actorId: null, practitionerId: null, personaRevision: 1, reportReference: null },
-  })
+  const attempts = new ConsultationReplyAttempts(
+    new OutpatientConsultationRepository(database),
+    {
+      hasPendingModelReplyWait: (scope, attemptId) =>
+        database.driver.prepare(
+          'SELECT 1 FROM model_reply_wait WHERE workspace_id = ? AND epoch = ? AND attempt_id = ? LIMIT 1',
+        ).get(scope.workspaceId, scope.epoch, attemptId) !== undefined,
+      runImmediateTransaction: work => database.driver.transaction(work).immediate(),
+    },
+    { reconcileOnConstruct: false },
+  )
+  const workflow = {
+    acceptConsultationReplyAttempt: (input: Parameters<OutpatientPort['acceptConsultationReplyAttempt']>[0]) =>
+      attempts.accept(input),
+    authorizeConsultation: () => 'synthetic-case',
+    finishConsultationReplyAttempt: (...args: Parameters<OutpatientPort['finishConsultationReplyAttempt']>) => {
+      attempts.finish(...args)
+    },
+    patientTurnAfter: (context: { workspaceId: string }) => context.workspaceId === 'disabled' ? undefined : {
+      consultationVersion: 4, turn: { id: 'synthetic-answer', sequence: 4, speaker: 'patient' as const, kind: 'text' as const,
+        source: 'patient-agent' as const, messageText: '站起来更晕。', recordedAt: '2026-10-21T00:00:00.000Z',
+        actorId: null, practitionerId: null, personaRevision: 1, reportReference: null },
+    },
+  } as unknown as OutpatientPort
   const startedAt = new Date().toISOString()
   const deadline = new Date(Date.now() + 30_000).toISOString()
   for (let index = 0; index <= 100; index++) {
@@ -117,8 +137,9 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
     database.driver.prepare('INSERT INTO model_reply_wait VALUES (?, ?, ?, ?, ?)')
       .run(context.workspaceId, context.epoch, attemptId, deadline, JSON.stringify(input))
   }
+  attempts.reconcileInterrupted()
   const dialogue = new ConsultationDialogueService({ database, fhir, commands, workflow,
-    cases: new SyntheticCaseRepository(database), canResume: workspaceId => workspaceId === 'enabled' })
+    canResume: workspaceId => workspaceId === 'enabled' })
   await dialogue.resumePending()
   expect(database.driver.prepare("SELECT status, started_at, deadline_at FROM consultation_reply_attempt WHERE workspace_id = 'enabled'").get())
     .toEqual({ status: 'succeeded', started_at: startedAt, deadline_at: deadline })

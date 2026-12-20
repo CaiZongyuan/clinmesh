@@ -100,8 +100,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   if (errors.length === 0) {
     console.log(`verify-agent-note-format: ${checked} Agent Note(s) checked.`)
   } else {
-    console.error('verify-agent-note-format: violations found:')
-    for (const error of errors) console.error(`  ${error}`)
+    console.error(`verify-agent-note-format: ${errors.length} format error(s):`)
+    for (const error of errors) console.error(`  - ${error}`)
     process.exitCode = 1
   }
 }

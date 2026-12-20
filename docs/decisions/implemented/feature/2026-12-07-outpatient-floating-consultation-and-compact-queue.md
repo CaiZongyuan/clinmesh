@@ -10,10 +10,13 @@ Status: implemented
 
 在保持原有 3 栏 HIS 网格、2 列结构化病历表单与最右侧独立「临床助手」侧栏零侵入的前提下，对门诊医生工作台实施两项重构，详细界面与流程合同见[临床 UI 设计](../../../DESIGN.md)与[门诊业务流](../../../architecture/outpatient-workflows.md)：
 
-1. **医生左侧候诊队列紧凑三行卡片（其他岗位不变）**：`doctorQueue` 批量补充到达时间 `arrivedAt` 与结算分类 `payerType`（按 `insurance_event` → FHIR `Patient` 扩展 → 合成画像 `insuranceDisplay` → 默认 `self-pay` 派生，保留 `registrationNumber` 契约字段）。医生工作台队列列宽收窄至 `12rem`（`apps/web/src/shell/workspace-card-layout.css`），单卡采用紧凑三行排版：第一行左姓名、右 `MM-DD HH:mm` 到达时间；第二行左性别与年龄、右 `社保`/`自费` 标签与紧凑状态标签（`首诊` 等，去掉「中」字且不在普通门诊队列卡重复急诊 1–4 级分级）；第三行单行截断主诉并支持悬浮 Tooltip 展示全文。移除队列卡内的门诊号与复制按钮，保留顶部 `PatientBanner` 及分诊、药房、挂号等岗位的完整单号与复制能力。
+1. **医生左侧候诊队列紧凑三行卡片（其他岗位不变）**：`doctorQueue` 批量补充到达时间 `arrivedAt` 与结算分类 `payerType`（来源与未知值省略规则见[患者付费类型合同](../../../architecture/outpatient-workflows.md#患者卡付费类型)，模块边界取舍见[付费类型来源决策](../architecture/2026-12-10-patient-payer-type-module-boundary.md)，保留 `registrationNumber` 契约字段）。医生工作台队列列宽收窄至 `12rem`（`apps/web/src/shell/workspace-card-layout.css`），单卡采用紧凑三行排版：第一行左姓名、右 `MM-DD HH:mm` 到达时间；第二行左性别与年龄、右 `社保`/`自费` 标签与紧凑状态标签（`首诊` 等，去掉「中」字且不在普通门诊队列卡重复急诊 1–4 级分级）；第三行单行截断主诉并支持悬浮 Tooltip 展示全文。移除队列卡内的门诊号与复制按钮，保留顶部 `PatientBanner` 及分诊、药房、挂号等岗位的完整单号与复制能力。
 2. **C1 收起态底部胶囊 + C2 展开态自由悬浮窗的非模态问诊**：移除 `WorkspaceTabs` 中的「问诊记录」页签，主工作区收敛为 4 个固定页签（`病历记录` → `诊断` → `检验检查` → `处方`），并将旧 `'consultation'` 视图值平滑回落到 `'record'`。诊室问诊由 `FloatingConsultationWidget`（`apps/web/src/features/outpatient/floating-consultation-widget.tsx`）与纯客户端 Zustand 状态 `useFloatingConsultationStore`（`apps/web/src/features/outpatient/floating-consultation-store.ts`）承载：
    - **默认 C1 收起态**：居中内嵌在底部操作栏（`WorkspaceActionBar` / `.clinmesh-card-action`）、与右侧「保存病历草稿」「签署病历」「完诊」按钮同行并排的语音胶囊条（`[data-consultation-pill]`），宽屏以三列对称网格居中、窄屏弹性居中换行，对病历正文零遮挡；展示最新患者回复／实时语音听写／待重试状态、`+<N> 更新` 病历直达按钮、实时语音听写开关（录音中展示临床蓝 `var(--info)` 呼吸光圈、脉冲指示点与声强微幅联动，并遵守 `prefers-reduced-motion`）与 `展开`（`aria-label="展开问诊记录"`）。独立组件回退场景保留底部悬浮定位与滚动避让。
-   - **C2 展开态**：经 `usePortalContainer` 挂载于 `z-40` 层（严格低于 Dialog/AlertDialog/Popover/Tooltip 的 `z-50`）的独立非模态悬浮窗（`[data-consultation-pip]`），支持标题栏自由拖拽、右下角拖拽缩放、`左下/中下/右下` 快捷吸附、`精简`（小窗尺寸，保留全部对话可滚动）/完整切换与 `轻透` 穿看模式（默认贴边位置与轻透失焦不透明度 `15%–85%`、默认 `25%` 经 Zod 校验持久化于本机 `localStorage`，可在「设置 → 外观」调节并随「长按恢复默认」重置）；内嵌既有 `ConsultationPage`（含语音听写、朗读、重连恢复与 `@ui-sdk/react` 标记），并以病例维度在 Zustand 中保留收起/展开期间的未发送草稿。收起态与展开态互斥挂载单一语音采集实例，避免重复占用麦克风；视口宽度 `< 640px` 时自动切为底部全宽自适应，无横向溢出。
+   - **C2 展开态**：经 `usePortalContainer` 挂载于 `z-40` 层（严格低于 Dialog/AlertDialog/Popover/Tooltip 的 `z-50`）的独立非模态悬浮窗（`[data-consultation-pip]`），支持标题栏自由拖拽、右下角拖拽缩放、`左下/中下/右下` 快捷吸附、`精简`（小窗尺寸，保留全部对话可滚动）/完整切换与 `轻透` 穿看模式（默认贴边位置与轻透失焦不透明度 `15%–85%`、默认 `25%` 经 Zod 校验持久化于本机 `localStorage`，可在「设置 → 外观」调节并随「长按恢复默认」重置）；内嵌既有 `ConsultationPage`（含语音听写、朗读、重连恢复与 `@ui-sdk/react` 标记），并以病例维度在 Zustand 中保留收起/展开期间的未发送草稿。语音模块关闭时隐藏采集与朗读入口，部署策略禁用时禁止采集和朗读，两种状态均保留文字问诊；视口宽度 `< 640px` 时自动切为底部全宽自适应，无横向溢出。
+   - **采集生命周期**由问诊容器持有。若让两个入口各自取得麦克风，切换展示时卸载会取消未定稿的半句话。胶囊和浮窗使用同一个问诊输入与草稿，短按切换持续收音，长按临时录音，松开发送，上滑取消。真人面对面的采集随病例挂载，收起时胶囊展示采集状态并允许隐私暂停，知情同意和恢复操作仍在浮窗内。
+   - **说话人边界**由医生明确选择。切换说话人或正常结束时先停麦，等待旧流尾句，再通过现有说话人命令按版本标记本轮收到的句段，保留手工校正和定稿状态。切人后开启新流，使相同识别编号和重复原话也能分开归属。私语接管时优先立即停麦，助手内容只进助手输入，返回后由医生手动恢复。切换病例继续取消旧流，防止串写。
+   - **播放生命周期**：患者朗读实例与新轮次去重状态由始终挂载的 `FloatingConsultationWidget` 持有，展开态的 `ConsultationPage` 复用该实例，收起态听写也打断同一段播放。这样收起期间到达的患者文字回复仍能自动朗读，切换展示既不打断播放也不重复朗读；病例切换停止旧播放并将目标病例已有轮次视为历史。自动播放关闭、语音模块关闭、部署策略禁用或病例只读时仍登记到达轮次，恢复后不补播历史。
    - **Agent 导航兼容**：`ui-agent-bridge.ts` 的 `navigate('问诊记录')` 在收起态触发主区内的 `展开问诊记录` 按钮，在已展开态直接命中 `[data-consultation-pip]` 幂等返回成功。
 
 ## Alternatives considered
@@ -26,5 +29,5 @@ Status: implemented
 ## Consequences
 
 - 医生可在不离开「病历记录」「诊断」「检验检查」「处方」任一页签的前提下持续完成医患问诊、语音听写与实时对照编辑，同时右侧「临床助手」侧栏保持完全独立。
-- TanStack Query 继续独占服务端病例与问诊事实；`useFloatingConsultationStore` 仅管理悬浮窗几何位置、显示偏好与按病例隔离的未发送草稿，不复制服务端状态。
+- TanStack Query 继续独占服务端病例与问诊事实；`useFloatingConsultationStore` 仅管理悬浮窗几何位置、显示偏好与按病例隔离的未发送草稿，不复制服务端状态；会话的账号、Workspace/Epoch、Actor／岗位变化及退出登录时清空问诊草稿并收起悬浮窗，保留本机外观偏好。同一会话作用域内的病例切换与收起／展开继续按病例保留未发送草稿。
 - 所有引用旧「问诊记录」页签的单元测试与 Playwright 端到端回归均已迁移至非模态悬浮问诊入口，后续新增医生工作台测试应通过 `openFloatingConsultation` / `openRoleConsultationWindow` 打开诊室问诊。

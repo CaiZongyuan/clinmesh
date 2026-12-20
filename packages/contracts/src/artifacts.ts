@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { widgetFormatSchema } from './openui.ts'
 
 export const WIDGET_RUNTIME_VERSION = 'cm-widget-rt-v1' as const
 export const ARTIFACT_MAX_CONTENT_BYTES = 128 * 1024
@@ -144,8 +145,11 @@ export type ArtifactMutationResponse = z.infer<typeof artifactMutationResponseSc
 export const widgetContentResponseSchema = z.object({
   sessionId: z.string().min(1),
   callId: z.string().min(1),
+  format: widgetFormatSchema.optional(),
   title: z.string().min(1).max(ARTIFACT_MAX_TITLE_LENGTH),
   html: z.string(),
+  program: z.string().optional(),
+  libraryVersion: z.string().min(1).optional(),
   sources: artifactSourcesArraySchema,
   runtimeVersion: z.string().min(1),
   contentBytes: z.number().int().nonnegative(),
@@ -166,5 +170,6 @@ export const uiGuidelineModuleSchema = z.enum([
   'interactive',
   'document',
   'page',
+  'openui',
 ])
 export type UiGuidelineModule = z.infer<typeof uiGuidelineModuleSchema>

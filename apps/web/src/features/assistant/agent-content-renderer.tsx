@@ -168,6 +168,9 @@ export function AgentContentRenderer({
                 toolBlocks={segment.toolBlocks}
                 zh={zh}
               />
+              {segment.toolBlocks.map(block => block.name === 'ask_patient' && block.status === 'done' && !block.isError && block.output
+                ? <p className="whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-sm" key={block.callId}>{block.output}</p>
+                : null)}
             </SectionErrorBoundary>
           )
         }

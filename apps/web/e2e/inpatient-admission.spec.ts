@@ -1,6 +1,7 @@
 import { selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { inpatientCommandResponseSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 
@@ -12,7 +13,7 @@ test('登记员真实入口办理住院，病区护士接诊分床后可查询�
   await expect(page.getByRole('button', { name: '住院', exact: true })).toBeVisible()
   const name = `合成住院患者${randomUUID().slice(0, 8)}`
   const created = await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() },
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
     data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })
   expect(created.status()).toBe(200)
@@ -71,7 +72,7 @@ test('住院登记已提交但回执丢失，刷新后恢复原意图仅收取�
   await selectWorkspaceMode(page, '住院')
   const name = `合成回执患者${randomUUID().slice(0, 8)}`
   const created = await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() },
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
     data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })
   expect(created.status()).toBe(200)
@@ -124,7 +125,11 @@ test('互换床位提交后丢回执，刷新读取新版本后恢复也不会�
   await expect(page.getByRole('button', { name: '住院', exact: true })).toBeVisible()
   const context = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const create = async (name: string) => {
-    const headers = { origin: browserApp.origin, 'idempotency-key': randomUUID() }
+    const headers = {
+      origin: browserApp.origin,
+      'idempotency-key': randomUUID(),
+      ...(await currentRoleHeader(page, browserApp.origin, context.actor.practitionerRoleId)),
+    }
     const patient = createPatientResponseSchema.parse(await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
       headers, data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
     })).json()).data.patient
@@ -141,9 +146,10 @@ test('互换床位提交后丢回执，刷新读取新版本后恢复也不会�
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('button', { name: /合成互换甲/ })).toBeVisible()
+  const nurseRoleHeader = await currentRoleHeader(page, browserApp.origin)
   for (const [admission, bedId] of [[a, 'bed-general-1'], [b, 'bed-general-2']] as const) {
     const response = await page.request.post(`${browserApp.origin}/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
-      headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input: { encounterVersion: admission.versionId, bedId } },
+      headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...nurseRoleHeader }, data: { input: { encounterVersion: admission.versionId, bedId } },
     })
     expect(response.status()).toBe(200)
   }
@@ -183,6 +189,7 @@ test('虚拟时间推进回执丢失后保持原时间输入和key恢复，不�
   await page.getByLabel('账户邮箱').fill('admin@demo.clinmesh.local')
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await page.getByLabel('推进到（北京时间）').fill('2026-08-25T09:00')
   const posts: Array<{ input: unknown; key: string | undefined }> = []
   await page.route('**/api/sim/v1/scenario-runs/*/actions/advance-time', async route => {
@@ -196,6 +203,7 @@ test('虚拟时间推进回执丢失后保持原时间输入和key恢复，不�
   const clock = page.getByRole('form', { name: '场景虚拟时间', exact: true })
   await expect(clock.getByRole('alert')).toContainText('无法连接科灵脉智服务，请检查网络连接后重试。')
   await page.reload()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await page.getByRole('button', { name: '恢复原时间推进', exact: true }).click()
   await expect(clock.getByRole('status')).toContainText('已推进，新增0笔床位费')
   expect(posts).toHaveLength(2)

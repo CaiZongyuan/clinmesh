@@ -106,7 +106,16 @@ export function ModelUsagePolicy({ data, locale, administrator, saved }: {
   const saveError = mutation.error instanceof ApiClientError && mutation.error.status === 409 ? messages.policyConflict
     : mutation.error instanceof ApiClientError && mutation.error.status === 403 ? messages.policyDenied : messages.saveError
   const remainingLabel = data.lastRejection?.dimension === 'tokens' ? messages.tokensRemaining
-    : data.lastRejection?.dimension === 'cny' ? messages.cnyRemaining : messages.remaining
+    : data.lastRejection?.dimension === 'cny' ? messages.cnyRemaining
+    : data.lastRejection?.dimension === 'concurrency' ? messages.concurrencyRemaining
+    : messages.remaining
+  const rejectionScopeLabel = data.lastRejection === null ? ''
+    : data.lastRejection.scope === 'workspace' ? messages.workspaceScope
+    : data.lastRejection.scope === 'feature' ? messages.featureScope
+    : messages.deploymentScope
+  const rejectionFeatureText = data.lastRejection?.feature == null ? ''
+    : locale === 'zh-CN' ? `（${messages.featureLabel(data.lastRejection.feature)}）`
+    : ` (${messages.featureLabel(data.lastRejection.feature)})`
   return <div className="flex min-w-0 flex-col gap-4">
     <Card role="region" aria-label={messages.workspaceControl}><CardHeader><CardTitle>{messages.workspaceControl}</CardTitle>
       <CardDescription>{messages.policyDescription}</CardDescription></CardHeader><CardContent className="flex flex-col gap-4">
@@ -126,7 +135,7 @@ export function ModelUsagePolicy({ data, locale, administrator, saved }: {
         <div><dt>{messages.inFlight}</dt><dd>{data.inFlight}</dd></div></dl>
       <p>{messages.effectiveControl}: {data.effective.enabled ? messages.enabled : messages.disabled} · {messages.automaticRetries}: {data.effective.automaticRetries ? messages.enabled : messages.disabled}</p>
       <div><p>{messages.lastRejection}</p>{data.lastRejection === null ? <p>{messages.noRejection}</p> : <>
-        <p>{data.lastRejection.scope === 'workspace' ? messages.workspaceScope : messages.deploymentScope}{locale === 'zh-CN' ? '' : ': '}{messages.rejectionLabel(data.lastRejection.code)}</p>
+        <p>{rejectionScopeLabel}{rejectionFeatureText}{locale === 'zh-CN' ? '' : ': '}{messages.rejectionLabel(data.lastRejection.code)}</p>
         {data.lastRejection.dimension === null ? null : <p>{remainingLabel}: {data.lastRejection.remaining ?? messages.unknown}
           {' · '}{messages.required}: {data.lastRejection.required ?? messages.unknown}</p>}
         <time dateTime={data.lastRejection.at}>{formatShanghaiMinute(data.lastRejection.at)}</time></>}

@@ -1,8 +1,8 @@
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeExaminationReportResponseSchema,
   caseExaminationServiceCatalogSchema,
+  correctExaminationReportResponseSchema,
   examinationReportSchema,
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
@@ -10,10 +10,11 @@ import {
   examinationRequestStateSchema,
   examinationServiceSnapshotSchema,
   issueExaminationRequestResponseSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type ExaminationServiceSnapshot,
 } from '@clinmesh/contracts/his'
-import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
+import { investigationResultContentSchema, type InvestigationResultContent } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -33,14 +34,18 @@ import type { HospitalCatalogRepository } from '../../hospital-catalog/index.ts'
 import {
   examinationRequestPolicy,
   examinationServiceBaseline,
+  inpatientExaminationBilling,
 } from '../domain/request-policies.ts'
 import type {
   DiagnosticsRepository,
   ExaminationRequestRow,
+  ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type ExaminationResult,
 } from '../ports.ts'
 import {
@@ -48,20 +53,33 @@ import {
   inpatientRequestOwnerFromPort,
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  canonicalJsonHash,
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { examinationRequestPolicy, examinationServiceBaseline }
 export type { ExaminationResult }
 
 type ExaminationExamCode = ExaminationServiceSnapshot['examCode']
+const outpatientReadyExamCodes = new Set(examinationServiceBaseline.map(service => service.examCode))
 
 const examinationServiceCodeSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/examination-service'
 const freeTextIndicationCode = 'free-text'
+
+type ExaminationResultValue = InvestigationResultContent['results'][number]['value']
+
+function isSameExaminationResultValue(
+  previousValue: ExaminationResultValue,
+  nextValue: ExaminationResultValue,
+): boolean {
+  if (typeof previousValue !== typeof nextValue) return false
+  if (typeof previousValue === 'object' && typeof nextValue === 'object') {
+    return (
+      previousValue.system === nextValue.system
+      && previousValue.code === nextValue.code
+      && previousValue.display === nextValue.display
+    )
+  }
+  return previousValue === nextValue
+}
 
 const systemResponseSchema = z.object({
   requestId: z.string().min(1),
@@ -94,7 +112,6 @@ export interface ExaminationRequestHost {
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
   hasConsultation(context: ActorContext, caseId: string): boolean
-  reportPublished(transaction: CommandTransaction, context: ActorContext, caseId: string, reportReference: string): void
   virtualTime(context: ActorContext): string
 }
 
@@ -115,7 +132,6 @@ export class ExaminationRequestService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: ExaminationRequestHost
   readonly #repository: DiagnosticsRepository
@@ -126,7 +142,6 @@ export class ExaminationRequestService {
     catalog: HospitalCatalogRepository
     commands: CommandExecutor
     contextPort: DiagnosticsContextPort
-    events: DiagnosticsEventPublisher
     fhir: FhirRepository
     host: ExaminationRequestHost
     repository: DiagnosticsRepository
@@ -136,11 +151,29 @@ export class ExaminationRequestService {
     this.#catalog = input.catalog
     this.#commands = input.commands
     this.#contextPort = input.contextPort
-    this.#events = input.events
     this.#fhir = input.fhir
     this.#host = input.host
     this.#repository = input.repository
     this.#requests = input.requests
+  }
+
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
+
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): { readonly kind: 'examination'; readonly serviceId: string; readonly indication: string } | undefined {
+    const row = this.#repository.findExaminationDraftState(context, caseId)
+    if (row === undefined || row.draft_service_id === null || row.draft_indication === null) return undefined
+    return {
+      kind: 'examination',
+      serviceId: row.draft_service_id,
+      indication: row.draft_indication,
+    }
   }
 
   /** 把基线功能检查服务写入每个活动 Epoch 的本院服务目录；已存在的服务不改动。 */
@@ -148,7 +181,7 @@ export class ExaminationRequestService {
     const epochs = this.#contextPort.listActiveWorkspaceEpochs()
     for (const current of epochs) {
       for (const service of examinationServiceBaseline) {
-        const priceFen = service.examCode === 'ecg-12-lead' ? 3000 : 18000
+        const inpatientBilling = inpatientExaminationBilling(service)
         this.#catalog.ensureBaselineHospitalService({
           workspaceId: current.workspaceId,
           epoch: current.epoch,
@@ -162,17 +195,7 @@ export class ExaminationRequestService {
           outpatientBillingJson: JSON.stringify(service.outpatientBilling),
           insuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
           topLevelInsuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
-          inpatientInvestigationBillingJson: JSON.stringify({
-            id: `charge-definition-inpatient-${service.id}`,
-            version: 1,
-            effectiveOn: '2026-08-24',
-            display: service.name,
-            priceFen,
-            currency: 'CNY',
-            trigger: 'execution-completed',
-            source: 'synthetic-hospital-price-2026',
-            availableScopes: ['inpatient'],
-          }),
+          inpatientInvestigationBillingJson: inpatientBilling === undefined ? undefined : JSON.stringify(inpatientBilling),
         })
       }
     }
@@ -181,7 +204,7 @@ export class ExaminationRequestService {
   /** 医生可开立的功能检查服务；是否开展由医院启用状态与服务就绪共同决定，不参考病例病情。 */
   serviceCatalog(
     context: ActorContext,
-    readyExamCodes: ReadonlySet<ExaminationExamCode> = new Set(['ecg-12-lead', 'tte']),
+    readyExamCodes: ReadonlySet<ExaminationExamCode> = outpatientReadyExamCodes,
   ) {
     this.#assertRole(context, ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'])
     const services = this.#catalog
@@ -197,7 +220,7 @@ export class ExaminationRequestService {
    */
   state(context: ActorContext, caseId: string) {
     if (['inpatient-doctor', 'ward-nurse'].includes(context.roleCode)) {
-      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId)
+      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId, ['inpatient-doctor', 'ward-nurse'], 'read')
     }
     const draft = this.#repository.findExaminationDraftState(context, caseId)
     return examinationRequestStateSchema.parse({
@@ -219,6 +242,7 @@ export class ExaminationRequestService {
   }
 
   saveDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -240,7 +264,11 @@ export class ExaminationRequestService {
           serviceId: input.serviceId,
         },
         operation: 'examination-request.save-draft',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
       transaction => this.applySaveDraft(transaction, input),
     )
@@ -249,6 +277,7 @@ export class ExaminationRequestService {
   applySaveDraft(
     _transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -259,6 +288,15 @@ export class ExaminationRequestService {
     },
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'examination',
+        operationId: 'encounter.examination-request.draft.set',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const service = this.#activeService(input.context, input.serviceId)
     const current = this.#repository.findExaminationDraftState(input.context, outpatientCase.case_id)
@@ -286,6 +324,7 @@ export class ExaminationRequestService {
   }
 
   deleteDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -300,7 +339,11 @@ export class ExaminationRequestService {
         idempotencyKey: input.idempotencyKey,
         input: { encounterId: input.encounterId, expectedDraftVersion: input.expectedDraftVersion },
         operation: 'examination-request.delete-draft',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
       transaction => this.applyDeleteDraft(transaction, input),
     )
@@ -309,6 +352,7 @@ export class ExaminationRequestService {
   applyDeleteDraft(
     _transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -317,6 +361,15 @@ export class ExaminationRequestService {
     },
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'examination',
+        operationId: 'encounter.examination-request.draft.delete',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findExaminationDraftState(input.context, outpatientCase.case_id)
     if (current?.version !== input.expectedDraftVersion || current.draft_service_id === null) {
@@ -351,11 +404,8 @@ export class ExaminationRequestService {
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
-    /** 当前至少有一套已发布且已安装服务的检查；本院未开展的服务不能开立。 */
-    readyExamCodes: ReadonlySet<ExaminationExamCode>
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: issueExaminationRequestResponseSchema.shape.data,
@@ -367,12 +417,14 @@ export class ExaminationRequestService {
           expectedDraftVersion: input.expectedDraftVersion,
         },
         operation: 'examination-request.issue',
-        authorize: () => this.#assertRole(input.context, ['outpatient-doctor']),
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
+          this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        },
       },
-      transaction => this.applyIssue(transaction, input, pendingEvents),
+      transaction => this.applyIssue(transaction, { ...input, readyExamCodes: outpatientReadyExamCodes }),
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   applyIssue(
@@ -388,7 +440,6 @@ export class ExaminationRequestService {
       readyExamCodes: ReadonlySet<ExaminationExamCode>
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
@@ -522,22 +573,6 @@ export class ExaminationRequestService {
           ),
           now,
         })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'examination',
-        scope: isInpatient ? 'inpatient' : 'outpatient',
-        serviceRequestId: serviceRequest.id!,
-        executionTaskId: task.id!,
-        catalogItemId: service.id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -557,17 +592,13 @@ export class ExaminationRequestService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     try {
-      const response = this.#commands.execute(
+      return this.#commands.execute(
         {
           authorize: () => {
             this.#assertRole(input.context, ['outpatient-doctor'])
             const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
-            if (
-              request === undefined
-              || request.authored_by !== (input.context.practitionerId ?? input.context.actorId)
-            ) {
+            if (request === undefined) {
               throw createDiagnosticsWorkflowError(
                 this.#contextPort,
                 'WORKFLOW_CONFLICT',
@@ -575,6 +606,13 @@ export class ExaminationRequestService {
               )
             }
             this.#host.assertCaseResponsibility(input.context, request.case_id)
+            if (request.authored_by !== (input.context.practitionerId ?? input.context.actorId)) {
+              throw createDiagnosticsWorkflowError(
+                this.#contextPort,
+                'WORKFLOW_CONFLICT',
+                'The examination request was not found',
+              )
+            }
           },
           context: input.context,
           dataSchema: examinationRequestActionResponseSchema.shape.data,
@@ -603,7 +641,6 @@ export class ExaminationRequestService {
               now: this.#host.virtualTime(input.context),
               reasonCode: input.reasonCode,
             },
-            pendingEvents,
           )
           return {
             data: { request: this.#projectedRequest(input.context, request.request_id) },
@@ -611,8 +648,6 @@ export class ExaminationRequestService {
           }
         },
       )
-      this.#events.flush(pendingEvents)
-      return response
     } catch (error) {
       if (!(error instanceof ExpectedVersionConflictError)) throw error
       throw this.#requests.relatedVersionConflict(
@@ -624,8 +659,7 @@ export class ExaminationRequestService {
   }
 
   accept(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -643,7 +677,6 @@ export class ExaminationRequestService {
           input.context,
           request,
           this.#host.virtualTime(input.context),
-          pendingEvents,
         )
         return accepted.status === 'cancelled'
           ? { data: { requestId: request.request_id, status: 'cancelled' as const }, effects: [] }
@@ -653,13 +686,10 @@ export class ExaminationRequestService {
             }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   start(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -680,7 +710,6 @@ export class ExaminationRequestService {
             enqueueReport: true,
             now: this.#host.virtualTime(input.context),
           },
-          pendingEvents,
         )
         return {
           data: { requestId: request.request_id, status: 'in-progress' as const },
@@ -688,20 +717,20 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 在同一事务发布本院检查记录、报告、Provenance 与申请完成效果。 */
   report(input: { context: ActorContext; eventId: string; requestId: string; result: ExaminationResult }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: reportSystemResponseSchema,
         expectedVersions: {},
         idempotencyKey: input.eventId,
-        input: { requestId: input.requestId, snapshotId: input.result.snapshotId },
+        input: {
+          requestId: input.requestId,
+          ...(input.result.snapshotId === undefined ? {} : { snapshotId: input.result.snapshotId }),
+        },
         operation: 'examination-request.report',
       },
       (transaction) => {
@@ -726,70 +755,16 @@ export class ExaminationRequestService {
         }
         const serviceRequest = transaction.fhir.read(input.context, 'ServiceRequest', request.service_request_id)
         const task = transaction.fhir.read(input.context, 'Task', request.execution_task_id)
-        const now = this.#host.virtualTime(input.context)
         const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
-        const observations = input.result.content.results.map(result =>
-          transaction.fhir.create(input.context, {
-            resourceType: 'Observation',
-            id: uuidv7(),
-            status: 'final',
-            code: {
-              coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
-              text: result.display,
-            },
-            subject: { reference: `Patient/${request.patient_id}` },
-            encounter: { reference: `Encounter/${request.encounter_id}` },
-            effectiveDateTime: now,
-            basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-            ...(typeof result.value === 'number'
-              ? {
-                  valueQuantity: {
-                    value: result.value,
-                    ...(result.unit === undefined
-                      ? {}
-                      : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
-                  },
-                }
-              : typeof result.value === 'boolean'
-                ? { valueBoolean: result.value }
-                : typeof result.value === 'string'
-                  ? { valueString: result.value }
-                  : { valueCodeableConcept: { coding: [result.value] } }),
-            interpretation: [
-              {
-                coding: [
-                  {
-                    system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
-                    code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
-                  },
-                ],
-              },
-            ],
-            referenceRange: [{ text: result.referenceRange.text }],
-          }),
-        )
-        const report = transaction.fhir.create(input.context, {
-          resourceType: 'DiagnosticReport',
-          id: uuidv7(),
-          status: 'final',
-          code: {
-            coding: [{ system: examinationServiceCodeSystem, code: service.code, display: service.name }],
-            text: `${service.name}报告`,
-          },
-          subject: { reference: `Patient/${request.patient_id}` },
-          encounter: { reference: `Encounter/${request.encounter_id}` },
-          basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-          effectiveDateTime: now,
-          issued: now,
-          result: observations.map(item => ({ reference: `Observation/${item.id}` })),
-          conclusion: input.result.content.conclusion,
-        })
-        this.#repository.insertExaminationReportContent(input.context, {
-          diagnosticReportId: report.id!,
-          requestId: request.request_id,
-          caseId: request.case_id,
-          contentJson: JSON.stringify(input.result.content),
-          issuedAt: now,
+        const now = this.#contextPort.reportClock?.complete(
+          input.context, request.case_id, service.name, service.modality === 'ECG' ? 15 : 30,
+        ) ?? this.#host.virtualTime(input.context)
+        const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
+          content: input.result.content,
+          now,
+          reportStatus: 'final',
+          resolveObservationStatus: () => 'final',
+          service,
         })
         const completed = this.#requests.completeReport(
           examinationRequestPolicy,
@@ -799,18 +774,17 @@ export class ExaminationRequestService {
           {
             diagnosticReportId: report.id!,
             now,
-            resultSnapshotId: input.result.snapshotId,
+            resultSnapshotId: input.result.snapshotId ?? null,
             serviceRequest,
             task,
           },
-          pendingEvents,
         )
-        this.#host.reportPublished(
-          transaction,
-          input.context,
-          request.case_id,
-          `DiagnosticReport/${report.id}/_history/${report.meta!.versionId}`,
-        )
+        transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+          kind: 'examination',
+          context: input.context,
+          caseId: request.case_id,
+          reportReference: `DiagnosticReport/${report.id}/_history/${report.meta!.versionId}`,
+        })
         const provenance = transaction.fhir.createImmutable(input.context, {
           resourceType: 'Provenance',
           id: uuidv7(),
@@ -829,13 +803,10 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   fail(input: { context: ActorContext; error: { code: string; message: string }; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -856,7 +827,6 @@ export class ExaminationRequestService {
             error: input.error,
             now: this.#host.virtualTime(input.context),
           },
-          pendingEvents,
         )
         return {
           data: { requestId: request.request_id, status: 'generation-failed' as const },
@@ -864,8 +834,6 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retry(input: {
@@ -875,9 +843,15 @@ export class ExaminationRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
+        authorize: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
+          if (request !== undefined) {
+            this.#host.assertCaseResponsibility(input.context, request.case_id)
+          }
+        },
         context: input.context,
         dataSchema: examinationRequestActionResponseSchema.shape.data,
         expectedVersions: input.expectedVersions,
@@ -906,7 +880,6 @@ export class ExaminationRequestService {
           input.context,
           request,
           this.#host.virtualTime(input.context),
-          pendingEvents,
         )
         return {
           data: { request: this.#projectedRequest(input.context, request.request_id) },
@@ -914,87 +887,282 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
-  acknowledge(input: {
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>
+  }) {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      examinationRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+        },
+        diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#host.virtualTime(input.context),
+      },
+    )
+  }
+
+  /** 管理员更正：以完整更正后报告内容与原因签发新报告（状态 corrected）；原报告与原确认保留。 */
+  correct(input: {
+    conclusion: string
     context: ActorContext
     diagnosticReportId: string
     expectedRequestVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
+    reason: string
     requestId: string
+    results: InvestigationResultContent['results']
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    const commandInput = {
+      conclusion: input.conclusion,
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      requestId: input.requestId,
+      results: input.results,
+    }
+    return this.#commands.execute(
       {
+        authorize: () => {
+          this.#assertRole(input.context, ['administrator'])
+          this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+            kind: 'report-correction',
+            requestKind: 'examination',
+            requestId: input.requestId,
+            diagnosticReportId: input.diagnosticReportId,
+          })
+        },
         context: input.context,
-        dataSchema: acknowledgeExaminationReportResponseSchema.shape.data,
+        dataSchema: correctExaminationReportResponseSchema.shape.data,
         expectedVersions: input.expectedVersions,
         idempotencyKey: input.idempotencyKey,
-        input: {
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          requestId: input.requestId,
-        },
-        operation: 'examination-report.acknowledge',
+        input: commandInput,
+        operation: 'examination-report.correct',
+        contextRequirement: 'current',
       },
       (transaction) => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
         this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
         const request = this.#requiredRequest(input.context, input.requestId)
-        const acknowledgement = this.#requests.acknowledge(
+        const conflict = (currentStatus: NonNullable<ApiConflict['currentStatus']>): ApiConflict => ({
+          currentStatus,
+          currentVersion: String(request.version),
+          expectedVersion: String(input.expectedRequestVersion),
+          owner: 'examination-report',
+          resource: `DiagnosticReport/${input.diagnosticReportId}`,
+        })
+        if (request.version !== input.expectedRequestVersion) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'EXAMINATION_REQUEST_VERSION_CONFLICT',
+            `The examination request is "${request.status}" at version ${request.version}; expected version ${input.expectedRequestVersion}`,
+            conflict(request.status),
+          )
+        }
+        if (request.diagnostic_report_id !== input.diagnosticReportId) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The examination report is superseded; only the latest signed report can be corrected',
+            conflict('superseded'),
+          )
+        }
+        if (request.status !== 'reported' && request.status !== 'acknowledged') {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            `The examination report cannot be corrected while the request status is "${request.status}"`,
+            conflict(request.status),
+          )
+        }
+        const sourceReportResource = transaction.fhir.read(
+          input.context,
+          'DiagnosticReport',
+          input.diagnosticReportId,
+        )
+        if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'Only a signed examination report can be corrected',
+          )
+        }
+        const previousContentRow = this.#reportContent(input.context, input.diagnosticReportId)
+        const previousContent = investigationResultContentSchema.parse(JSON.parse(previousContentRow.content_json))
+        const previousValueByCode = new Map(previousContent.results.map(item => [item.code, item.value]))
+        const content = investigationResultContentSchema.parse({
+          conclusion: input.conclusion,
+          results: input.results,
+        })
+        const now = this.#host.virtualTime(input.context)
+        const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+        const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
+          content,
+          now,
+          reportStatus: 'corrected',
+          resolveObservationStatus: (result) => {
+            if (!previousValueByCode.has(result.code)) return 'final'
+            return isSameExaminationResultValue(previousValueByCode.get(result.code)!, result.value)
+              ? 'final'
+              : 'corrected'
+          },
+          service,
+        })
+        const reportReference = `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`
+        const previousReportReference = `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`
+        transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+          kind: 'examination',
+          context: input.context,
+          caseId: request.case_id,
+          reportReference,
+        })
+        const sourceObsEntities = Array.isArray(sourceReportResource.result)
+          ? sourceReportResource.result
+              .map(entry => (typeof entry === 'object' && entry !== null ? (entry as { reference?: unknown }).reference : undefined))
+              .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('Observation/'))
+              .map(reference => ({ role: 'revision' as const, what: { reference } }))
+          : []
+        const provenance = transaction.fhir.createImmutable(input.context, {
+          resourceType: 'Provenance',
+          id: uuidv7(),
+          target: [report, ...observations].map(item => ({
+            reference: `${item.resourceType}/${item.id}`,
+          })),
+          recorded: now,
+          activity: { text: 'Functional examination report correction' },
+          reason: [{ concept: { text: input.reason } }],
+          agent: provenanceAgents(input.context, 'Functional examination report corrector'),
+          entity: [
+            { role: 'revision', what: { reference: `DiagnosticReport/${input.diagnosticReportId}` } },
+            ...sourceObsEntities,
+          ],
+        })
+        this.#requests.recordReportRevision(
           examinationRequestPolicy,
-          transaction,
           input.context,
           request,
           {
-            assertReportContent: () => {
-              this.#reportContent(input.context, input.diagnosticReportId)
-            },
-            diagnosticReportId: input.diagnosticReportId,
-            expectedRequestVersion: input.expectedRequestVersion,
-            now: this.#host.virtualTime(input.context),
+            diagnosticReportId: report.id!,
+            now,
+            provenanceId: provenance.id!,
+            reason: input.reason,
+            revisionOfDiagnosticReportId: input.diagnosticReportId,
           },
-          pendingEvents,
         )
+        const closureEffects: CommandEffect[] = []
+        transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+          recordClosureEffect: effect => { closureEffects.push(effect) },
+          kind: 'examination',
+          requestId: request.request_id,
+          caseId: request.case_id,
+          context: input.context,
+          previousReportReference,
+          reportReference,
+          status: 'corrected',
+        })
         return {
           data: {
-            acknowledgementId: acknowledgement.acknowledgementId,
-            acknowledgedAt: acknowledgement.acknowledgedAt,
-            acknowledgedBy: acknowledgement.acknowledgedBy,
-            diagnosticReportId: acknowledgement.diagnosticReportId,
-            requestId: acknowledgement.requestId,
-            requestVersion: acknowledgement.requestVersion,
-            status: 'acknowledged' as const,
+            diagnosticReportId: report.id!,
+            previousDiagnosticReportId: input.diagnosticReportId,
+            provenanceId: provenance.id!,
+            requestId: request.request_id,
+            requestVersion: request.version + 1,
+            status: 'reported' as const,
           },
-          effects: acknowledgement.created
-            ? [
-                {
-                  kind: 'created' as const,
-                  reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-                  versionId: '1',
-                },
-              ]
-            : [],
+          effects: [...[...observations, report, provenance].map(resourceEffect), ...closureEffects],
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
-  publishedReportText(context: ActorContext, caseId: string, diagnosticReportId: string) {
-    const row = this.#reportContent(context, diagnosticReportId)
-    if (row.case_id !== caseId) {
-      throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该病例')
-    }
-    const report = this.#reportVersions(context, row.request_id, diagnosticReportId)[0]!
-    return {
-      text: [report.technique, report.findings, report.impression].join('\n'),
-      reportContentHash: canonicalJsonHash(JSON.parse(row.content_json)),
-    }
+  #createReportAndObservations(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    request: ExaminationRequestRow,
+    input: {
+      content: InvestigationResultContent
+      now: string
+      reportStatus: 'final' | 'corrected'
+      resolveObservationStatus: (result: InvestigationResultContent['results'][number]) => 'final' | 'corrected'
+      service: ExaminationServiceSnapshot
+    },
+  ) {
+    const observations = input.content.results.map(result =>
+      transaction.fhir.create(context, {
+        resourceType: 'Observation',
+        id: uuidv7(),
+        status: input.resolveObservationStatus(result),
+        code: {
+          coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
+          text: result.display,
+        },
+        subject: { reference: `Patient/${request.patient_id}` },
+        encounter: { reference: `Encounter/${request.encounter_id}` },
+        effectiveDateTime: input.now,
+        basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+        ...(typeof result.value === 'number'
+          ? {
+              valueQuantity: {
+                value: result.value,
+                ...(result.unit === undefined
+                  ? {}
+                  : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
+              },
+            }
+          : typeof result.value === 'boolean'
+            ? { valueBoolean: result.value }
+            : typeof result.value === 'string'
+              ? { valueString: result.value }
+              : { valueCodeableConcept: { coding: [result.value] } }),
+        interpretation: [
+          {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
+                code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
+              },
+            ],
+          },
+        ],
+        referenceRange: [{ text: result.referenceRange.text }],
+      }),
+    )
+    const report = transaction.fhir.create(context, {
+      resourceType: 'DiagnosticReport',
+      id: uuidv7(),
+      status: input.reportStatus,
+      code: {
+        coding: [{ system: examinationServiceCodeSystem, code: input.service.code, display: input.service.name }],
+        text: `${input.service.name}报告`,
+      },
+      subject: { reference: `Patient/${request.patient_id}` },
+      encounter: { reference: `Encounter/${request.encounter_id}` },
+      basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+      effectiveDateTime: input.now,
+      issued: input.now,
+      result: observations.map(item => ({ reference: `Observation/${item.id}` })),
+      conclusion: input.content.conclusion,
+    })
+    this.#repository.insertExaminationReportContent(context, {
+      diagnosticReportId: report.id!,
+      requestId: request.request_id,
+      caseId: request.case_id,
+      contentJson: JSON.stringify(input.content),
+      issuedAt: input.now,
+    })
+    return { observations, report }
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {
@@ -1097,8 +1265,9 @@ export class ExaminationRequestService {
     const reports = request.diagnostic_report_id === null
       ? []
       : this.#reportVersions(context, request.request_id, request.diagnostic_report_id)
+    const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
     return examinationRequestSchema.parse({
-      billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+      ...(billing === undefined ? {} : { billing }),
       authoredAt: serviceRequest.authoredOn,
       ...(request.generation_error_code === null || request.generation_error_message === null
         ? {}
@@ -1117,17 +1286,45 @@ export class ExaminationRequestService {
     })
   }
 
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, requestId, reportId).at(-1)
+  }
+
   #reportVersions(context: ActorContext, requestId: string, diagnosticReportId: string) {
-    const row = this.#reportContent(context, diagnosticReportId)
-    if (row.request_id !== requestId) {
-      throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该申请')
+    const technique = examinationServiceSnapshotSchema.parse(
+      JSON.parse(this.#requiredRequest(context, requestId).service_snapshot_json),
+    ).method
+    const chain: Array<{ diagnosticReportId: string; revision?: ReportRevisionRow }> = []
+    let currentId: string | undefined = diagnosticReportId
+    while (currentId !== undefined) {
+      if (chain.some(entry => entry.diagnosticReportId === currentId)) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'The examination report revision chain is cyclic',
+        )
+      }
+      const revision = this.#repository.findReportRevision(context, currentId)
+      if (revision !== undefined && revision.request_id !== requestId) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'The examination report revision does not belong to its request',
+        )
+      }
+      chain.push({ diagnosticReportId: currentId, ...(revision === undefined ? {} : { revision }) })
+      currentId = revision?.revision_of_diagnostic_report_id
     }
-    const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
-    const report = this.#fhir.read(context, 'DiagnosticReport', diagnosticReportId)
-    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId)
-    return [
-      examinationReportSchema.parse({
-        diagnosticReportId,
+    return chain.reverse().map((entry, index) => {
+      const row = this.#reportContent(context, entry.diagnosticReportId)
+      if (row.request_id !== requestId) {
+        throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该申请')
+      }
+      const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
+      const report = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(report.meta!.versionId))
+      return examinationReportSchema.parse({
+        diagnosticReportId: entry.diagnosticReportId,
         diagnosticReportVersion: report.meta!.versionId,
         examinedAt: row.issued_at,
         issuedAt: row.issued_at,
@@ -1138,12 +1335,16 @@ export class ExaminationRequestService {
           )
           .join('；'),
         impression: content.conclusion,
-        technique: examinationServiceSnapshotSchema.parse(
-          JSON.parse(this.#requiredRequest(context, requestId).service_snapshot_json),
-        ).method,
+        technique,
         results: content.results,
-        status: 'final',
-        revisionNumber: 1,
+        status: signedDiagnosticReportStatusSchema.parse(report.status),
+        revisionNumber: index + 1,
+        ...(entry.revision === undefined
+          ? {}
+          : {
+              revisionOfDiagnosticReportId: entry.revision.revision_of_diagnostic_report_id,
+              revisionReason: entry.revision.reason,
+            }),
         ...(acknowledgement === undefined
           ? {}
           : {
@@ -1153,8 +1354,8 @@ export class ExaminationRequestService {
                 acknowledgedBy: acknowledgement.acknowledged_by,
               },
             }),
-      }),
-    ]
+      })
+    })
   }
 
   #reportContent(context: ActorContext, diagnosticReportId: string) {

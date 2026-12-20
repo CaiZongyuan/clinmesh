@@ -2,7 +2,7 @@ import type { DoctorQueueItem, DoctorQueueView } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import { CircleAlertIcon, StethoscopeIcon } from 'lucide-react'
@@ -38,6 +38,16 @@ function ErrorAlert({ error, fallbackTitle, messages }: {
   )
 }
 
+export function PrevisitProgressBadge({ progress, messages }: {
+  progress: DoctorQueueItem['previsitProgress']
+  messages: WorkspaceMessages
+}) {
+  if (!progress) return null
+  return <Badge variant={progress.handedOff ? 'success' : 'info'} className="text-[11px] tabular-nums">
+    {progress.handedOff ? messages.doctorPrevisitHandedOff : messages.doctorPrevisitActive.replace('{count}', String(progress.rounds))}
+  </Badge>
+}
+
 function DoctorCaseRow({ item, messages, onSelect, selected }: {
   item: DoctorQueueItem
   messages: WorkspaceMessages
@@ -48,7 +58,9 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
   const age = patientAge(item.patient.birthDate)
   const demographics = [item.patient.gender === undefined ? undefined : messages[`gender_${item.patient.gender}` as 'gender_male'],
     age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))].filter(Boolean).join(' · ')
-  const chiefComplaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint ?? messages.triageNotRecorded
+  const complaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint
+  const chiefComplaint = complaint === '详见本次患者预问诊自述（合成分诊体征）'
+    ? messages.doctorQueueCheckComplaint : complaint ?? messages.triageNotRecorded
   const arrivedDateTime = item.arrivedAt === undefined ? undefined : formatShanghaiMinute(item.arrivedAt)
   const arrivedShortDateTime = arrivedDateTime?.slice(5)
   const payerBadge = item.payerType === 'social-insurance'
@@ -57,12 +69,14 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
       ? <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="secondary">{messages.payerSelfPay}</Badge>
       : null
   const topRight = arrivedShortDateTime === undefined || item.arrivedAt === undefined ? undefined : (
-    <time className="shrink-0 font-mono text-[11px] leading-none font-normal tabular-nums text-muted-foreground" dateTime={item.arrivedAt} title={arrivedDateTime}>
-      {arrivedShortDateTime}
+    <time className="shrink-0 text-[11px] leading-none font-normal tabular-nums text-muted-foreground" dateTime={item.arrivedAt} title={arrivedDateTime}>
+      {messages.queueArrival} {arrivedShortDateTime}
     </time>
   )
   const statusBadge = (
-    <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="outline">{doctorQueueStatusLabel(item.status, messages)}</Badge>
+    <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant={item.investigationProgress === 'reports-ready' ? 'warning' : 'outline'}>
+      {doctorQueueStatusLabel(item, messages)}
+    </Badge>
   )
   return (
     <li aria-label={label} className="list-none [&_[data-selected]_.truncate]:font-semibold">
@@ -84,14 +98,17 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
           </>
         )}
         description={(
-          <Tooltip>
-            <TooltipTrigger aria-label={chiefComplaint} render={<span className="block min-w-0 truncate" data-chief-complaint-summary="" />}>
-              {chiefComplaint}
-            </TooltipTrigger>
-            <TooltipContent className="max-w-xs whitespace-normal break-words leading-relaxed" role="tooltip" side="right">
-              {chiefComplaint}
-            </TooltipContent>
-          </Tooltip>
+          <>
+            <Tooltip>
+              <TooltipTrigger aria-label={chiefComplaint} render={<span className="block min-w-0 truncate" data-chief-complaint-summary="" />}>
+                {chiefComplaint}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs whitespace-normal break-words leading-relaxed" role="tooltip" side="right">
+                {chiefComplaint}
+              </TooltipContent>
+            </Tooltip>
+            <PrevisitProgressBadge progress={item.previsitProgress} messages={messages} />
+          </>
         )}
       />
     </li>
@@ -103,6 +120,7 @@ export function DoctorQueueModule({
   queueView,
   activeCaseId,
   messages,
+  onFilter,
   onQueuePageChange,
   onSelectCase,
   queueData,
@@ -114,6 +132,7 @@ export function DoctorQueueModule({
   queueView: DoctorQueueView
   activeCaseId: string | undefined
   messages: WorkspaceMessages
+  onFilter?: (view: DoctorQueueView) => void
   onQueuePageChange: (page: number) => void
   onSelectCase: (caseId: string) => void
   queueData: DoctorQueuePage | undefined
@@ -123,12 +142,19 @@ export function DoctorQueueModule({
 }): React.JSX.Element {
   return (
     <aside aria-label={messages.consultationQueue} className="flex h-full min-h-0 min-w-0 flex-col">
+      <h3 className="mb-3 px-1.5 pt-1 text-sm font-semibold" id="consultation-queue-heading">{messages.consultationQueue}</h3>
       <div className="flex shrink-0 items-center gap-2 border-b pb-1.5">
         <div className="min-w-0 flex-1">{navigation}</div>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-1.5">
         <section aria-labelledby="consultation-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-            <h3 className="sr-only" id="consultation-queue-heading">{messages.consultationQueue}</h3>
+            {onFilter && queueView !== 'waiting' && (
+              <div role="group" aria-label={messages.doctorQueueFilter} className="flex flex-wrap gap-0.5">
+                {([['active', messages.doctorQueueAll], ['testing', messages.doctorQueuePending], ['reports-ready', messages.doctorQueueReady]] as const)
+                  .map(([view, label]) => <Button key={view} type="button" size="xs" className="px-1.5 text-xs text-muted-foreground aria-pressed:bg-info/10 aria-pressed:text-info" aria-pressed={view === queueView}
+                    variant="ghost" onClick={() => onFilter(view)}>{label}</Button>)}
+              </div>
+            )}
             {queuePending ? <Skeleton className="h-44 w-full" /> : queueError !== null ? (
               <><ErrorAlert error={queueError} fallbackTitle={messages.consultationUnavailable} messages={messages} />
                 {onRetry === undefined ? null : <Button onClick={onRetry} type="button" variant="outline">{messages.suggestionRetry}</Button>}</>
@@ -136,8 +162,7 @@ export function DoctorQueueModule({
               <Empty className="min-h-44 border">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><StethoscopeIcon aria-hidden="true" /></EmptyMedia>
-                  <EmptyTitle>{queueView === 'active' ? messages.doctorActiveQueueEmpty : messages.noConsultationCases}</EmptyTitle>
-                  <EmptyDescription>{messages.noConsultationCasesDescription}</EmptyDescription>
+                  <EmptyTitle>{queueView === 'active' ? messages.doctorActiveQueueEmpty : queueView === 'waiting' ? messages.noConsultationCases : messages.doctorQueueNoMatch}</EmptyTitle>
                 </EmptyHeader>
               </Empty>
             ) : (

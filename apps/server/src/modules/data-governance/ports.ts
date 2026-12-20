@@ -1,4 +1,19 @@
-import type { ArtifactRemoteConfig, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
+import type {
+  AgentWriteApprovalReadResponse,
+  AgentWriteApprovalUpdateInput,
+  AgentWriteApprovalUpdateResponse,
+} from '@clinmesh/contracts/agent-actions'
+import type { ArtifactRemoteConfig, ClinMeshAssetManifest, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
+import type {
+  ConfirmIntegrationAssessmentInput,
+  ConfirmIntegrationAssessmentResponse,
+  IntegrationAssessmentStateResponse,
+  ProbeIntegrationEndpointInput,
+  ProbeIntegrationEndpointResponse,
+  ProposeIntegrationAssessmentInput,
+  ProposeIntegrationAssessmentResponse,
+} from '@clinmesh/contracts/integration-assessment'
+import type { ArtifactDistributionPort } from '@clinmesh/data-foundation/distribution'
 import type {
   CatalogAssetRecord,
   CatalogContractRecord,
@@ -14,15 +29,33 @@ import type {
   PackVerificationReport,
 } from '@clinmesh/data-foundation/packs'
 import type { SyncWorkspaceDataCatalogResult } from '@clinmesh/data-foundation/repo-inventory'
-import type { RedactedRemoteCredential } from '@clinmesh/data-foundation/secrets'
+import type {
+  RedactedRemoteCredential,
+  RemoteCredential,
+  RemoteCredentialStore,
+} from '@clinmesh/data-foundation/secrets'
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import {
   createPortToken,
+  type ActorContext,
+  type AgentWriteApprovalMode,
   type AssemblyChangeDiff,
   type BootRollbackRecord,
+  type CapabilityMatrixItem,
+  type CapabilityMatrixResponse,
+  type CapabilityPluginStatus,
+  type CapabilityPortKey,
+  type CapabilityProvider,
+  type CapabilitySyncStatus,
   type ClinMeshModuleId,
+  type DeploymentPolicy,
+  type DeploymentPolicyResponse,
   type LastKnownGoodSnapshot,
+  type LaunchSignatureMode,
   type RuntimeAssemblyProfile,
+  type RuntimeAssemblyStore,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from '../../kernel/index.ts'
 import {
   DataGovernanceError,
@@ -41,7 +74,13 @@ import {
   type RemoteUpsertRequest,
 } from './domain/schemas.ts'
 
+import type {
+  IntegrationProbeEndpointConfig,
+  IntegrationProbeEndpointEntry,
+} from './infra/integration-endpoint-prober.ts'
+
 export { DataGovernanceError }
+export type { IntegrationProbeEndpointConfig, IntegrationProbeEndpointEntry }
 
 export interface AssetInspectionView {
   readonly asset: CatalogAssetRecord
@@ -103,6 +142,7 @@ export interface AssemblyModuleStatusView extends CanonicalModuleDescriptor {
   readonly requiredBy: readonly ClinMeshModuleId[]
   readonly booted: boolean
   readonly enabled: boolean
+  readonly installed: boolean
   readonly pendingRestart: boolean
 }
 
@@ -110,6 +150,10 @@ export interface AssemblyProfileView {
   readonly activeModules: readonly ClinMeshModuleId[]
   readonly bootedModuleHostModules: readonly ClinMeshModuleId[]
   readonly desiredProfile: RuntimeAssemblyProfile
+  readonly capabilityMatrix: readonly CapabilityMatrixItem[]
+  readonly deploymentPolicy: DeploymentPolicy
+  readonly plugins: readonly CapabilityPluginStatus[]
+  readonly launchSignature: LaunchSignatureMode
   readonly pendingRestart: boolean
   readonly restartRequired: boolean
   readonly diff: AssemblyChangeDiff
@@ -154,6 +198,7 @@ export interface ActiveBootStateSyncInput {
   readonly lastBootRollback?: BootRollbackRecord
   readonly safeModeReason?: string
   readonly failedModules?: readonly ClinMeshModuleId[]
+  readonly actualPortProviders?: Partial<Record<CapabilityPortKey, CapabilityProvider>>
 }
 
 export interface PackExportResult {
@@ -175,12 +220,56 @@ export interface VerifiedInstalledPackView {
   readonly manifest: ClinMeshPackManifest
 }
 
+export interface RemoteDistributionHostSupport {
+  readonly credentialStore: RemoteCredentialStore
+  assertWritableLocalRemoteRootDir(rootDir: string): string
+  assertContainedPath(candidatePath: string, fieldName: 'packDir' | 'outputDir' | 'bundleDir'): string
+  resolveInstalledBundleDir(packId: string, version: string): string | undefined
+  resolveHospitalPackSourceDir(packId: string, version: string, storageUri: string): string | undefined
+  withTemporaryPackBundle<T>(
+    input: {
+      readonly sourceDir: string
+      readonly packId: string
+      readonly version: string
+      readonly assetManifest: ClinMeshAssetManifest
+    },
+    work: (bundleDir: string) => Promise<T>,
+  ): Promise<T>
+  createRemoteAdapter(remote: ArtifactRemoteConfig): Promise<ArtifactDistributionPort>
+  redactCredential(credential: RemoteCredential): RedactedRemoteCredential
+}
+
+export interface RemoteDistributionPort {
+  listRemotes(): Promise<RedactedRemoteView[]>
+  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
+  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
+  testRemote(remoteId: string): Promise<RemoteTestResult>
+  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
+  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
+    readonly remoteId: string
+    readonly packId: string
+    readonly version: string
+    readonly packKind: string
+    readonly assetId: string
+  }>
+  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
+}
+
+export const REMOTE_DISTRIBUTION_PORT = createPortToken<RemoteDistributionPort>('remote-distribution.service', {
+  owner: 'remote-distribution',
+  description: 'Optional L2 artifact remote registry and pack push/pull distribution plugin',
+})
+
 export interface DataGovernancePort {
   readonly catalog: DataCatalogStore
   readonly blobStore: BlobStorePort
   readonly packManager: DataPackManager
   readonly dataDir: string
   readonly runtimeDataDir: string
+  readonly assemblyStore?: RuntimeAssemblyStore | undefined
+  readonly remoteHost?: RemoteDistributionHostSupport | undefined
+  syncActiveBootState?(state: ActiveBootStateSyncInput): void
+  setActualPortProviders?(providers: Partial<Record<CapabilityPortKey, CapabilityProvider>>): void
   syncCatalog(): SyncWorkspaceDataCatalogResult
   listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
   inspectAsset(assetId: string, version?: string): AssetInspectionView
@@ -203,20 +292,47 @@ export interface DataGovernancePort {
     readonly activation: CatalogPackActivationRecord
     readonly effectiveFor: 'next-epoch'
   }>
-  listRemotes(): Promise<RedactedRemoteView[]>
-  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
-  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
-  testRemote(remoteId: string): Promise<RemoteTestResult>
-  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
-  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
-    readonly remoteId: string
-    readonly packId: string
-    readonly version: string
-    readonly packKind: string
-    readonly assetId: string
-  }>
-  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
-  getAssemblyProfile(): AssemblyProfileView
+  getAssemblyProfile(scope?: { readonly workspaceId: string; readonly epoch: string }): AssemblyProfileView
+  getCapabilities(options?: {
+    readonly roleCode?: string | undefined
+    readonly workspaceId?: string | undefined
+    readonly epoch?: string | undefined
+  }): CapabilityMatrixResponse
+  setPortSyncStatusProvider?(
+    provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+  ): void
+  setLaunchSignatureModeProvider?(
+    provider: (() => LaunchSignatureMode) | undefined,
+  ): void
+  getDeploymentPolicy(): DeploymentPolicyResponse
+  updateDeploymentPolicy(
+    actor: ActorContext,
+    input: UpdateDeploymentPolicyRequest,
+    idempotencyKey: string,
+  ): UpdateDeploymentPolicyResponse
+  getEffectiveAgentWriteApprovalMode(operationId: string): AgentWriteApprovalMode
+  getAgentWriteApproval(actor: ActorContext): AgentWriteApprovalReadResponse
+  updateAgentWriteApproval(
+    actor: ActorContext,
+    input: AgentWriteApprovalUpdateInput,
+    idempotencyKey: string,
+  ): AgentWriteApprovalUpdateResponse
+  getIntegrationAssessment(actor: ActorContext): IntegrationAssessmentStateResponse
+  proposeIntegrationAssessment(
+    actor: ActorContext,
+    input: ProposeIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ProposeIntegrationAssessmentResponse
+  confirmIntegrationAssessment(
+    actor: ActorContext,
+    input: ConfirmIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ConfirmIntegrationAssessmentResponse
+  probeIntegrationEndpoint(
+    actor: ActorContext,
+    input: ProbeIntegrationEndpointInput,
+    idempotencyKey: string,
+  ): Promise<ProbeIntegrationEndpointResponse>
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
   requestRestart(actorId: string): Promise<AssemblyRestartResult>
   close(): void

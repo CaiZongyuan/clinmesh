@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录第 3 节与备选方案第 3 项关于 `NODE_ENV=production` 以只读 SQLite 模式保留 `resolveDevReflection`／`/api/agents/dev-reflections*` 路由的条款，已由[生产构建剥离开发期工具、产物隔离门禁与内置助手及 BYOK 模型用量统一记账](2026-12-08-prod-dev-tools-stripping-and-assistant-usage-ledger.md)部分取代（现行生产构建彻底剥离 `agent-dev-reflection.ts` 与前端反思页面，生产运行模式卸载反思路由并返回 `404`；开发与测试环境的脱敏、路径校验与配额规则继续有效）。
+
 在完成前端对话状态单一真源（`#626`）后，服务端与前后端边界仍存在三类性能与安全收敛缺口：
 
 1. **高频 SSE 全量投影与窗口倒挂**：`pi-durable` 流式刷新周期为 `40ms`（25 Hz），原有 `watchClinicianSession` 在每次 tick 顺序读取 6–7 份持久化文档并整包序列化历史消息与 `previewHtml`，建连路由还额外预执行一次 `getClinicianSession` 造成双次全量投影；同时 `watch`（最新 90–180 条）与 `GET`（正序最老 500 条）存在窗口口径倒挂，且 `watch` 仅挂载内置 `pi.*` 文档，懒创建的自定义 `ClinMesh*Doc` 无法被 `watchDoc` 直接订阅。

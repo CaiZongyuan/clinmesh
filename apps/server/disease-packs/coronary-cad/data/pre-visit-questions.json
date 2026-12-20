@@ -1,0 +1,148 @@
+{
+  "preVisitQuestions": [
+    {
+      "conceptCode": "R07",
+      "id": "cad-previsit-chest-discomfort",
+      "promptZh": "近两周内您是否出现过胸闷、胸痛、胸骨后压迫感，或活动后加重的胸部不适？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "有上述不适",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "没有上述不适",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["R07", "I20", "I21", "I25"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "prior-bleeding-history",
+      "id": "cad-previsit-prior-bleeding",
+      "promptZh": "既往是否发生过需要就医处理的胃肠道出血、黑便、呕血或不明原因严重出血？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "曾有此类出血",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "没有此类出血",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["R07", "I20", "I21", "I25"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "smoking-status",
+      "id": "cad-previsit-smoking-status",
+      "promptZh": "您目前或既往是否有长期吸烟习惯？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "目前或既往有吸烟",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "从未吸烟",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["R07", "I20", "I21", "I25"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "13457-7",
+      "id": "cad-previsit-recent-ldl",
+      "promptZh": "近 3 个月内您在外院或体检中心是否查过血脂（低密度脂蛋白胆固醇）且结果偏高？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "查过且偏高",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "查过且正常",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["I20", "I21", "I25"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    }
+  ]
+}

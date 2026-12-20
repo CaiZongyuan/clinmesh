@@ -1,7 +1,6 @@
 export {
   AuthoredCasePackCompileError,
   AuthoredCasePackError,
-  CASE_SIMULATION_DOMAIN_EVENTS,
   CASE_SIMULATION_PORT,
   GoldenCaseCompileError,
   ImagingPreparationError,
@@ -12,22 +11,13 @@ export {
   PatientPersonaError,
   PatientPersonaLeakError,
   PciCaseSourceError,
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  SYNTHETIC_CASE_STARTED_EVENT,
   ScenarioDataError,
   ScenarioError,
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
-  scenarioEpochResetPayloadSchema,
-  scenarioInstalledPayloadSchema,
-  syntheticCaseStartedPayloadSchema,
   type CaseSimulationAiPort,
   type CaseSimulationPort,
-  type DsapInpatientHost,
-  type DsapInpatientOrderFact,
-  type DsapOutpatientContext,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,
@@ -35,11 +25,8 @@ export {
   type PathologyResultUnavailableReason,
   type PatientPersonaErrorCode,
   type ScenarioDataErrorCode,
-  type ScenarioEpochResetPayload,
   type ScenarioErrorCode,
-  type ScenarioInstalledPayload,
   type ScenarioState,
-  type SyntheticCaseStartedPayload,
   type SyntheticCaseVisitErrorCode,
 } from './ports.ts'
 
@@ -113,14 +100,14 @@ export {
   PCI_CASE_SOURCE_PACKAGE,
   buildFixedPciCaseSource,
 } from './domain/pci-case-source.ts'
-export { pciDataPackage } from './domain/pci-data.ts'
-export { pciPatientPersonaTemplate } from './domain/pci-patient-persona.ts'
 export {
+  pciDataPackage,
   pciEquivalentGroups,
   pciSelectionAlternatives,
   pciSelectionEvidence,
   pciSelectionEvidencePackage,
-} from './domain/pci-selection-evidence.ts'
+} from '../inpatient/index.ts'
+export { pciPatientPersonaTemplate } from './domain/pci-patient-persona.ts'
 export {
   authoredAngiographyTruthSchema,
   authoredAngiographyVesselSchema,
@@ -185,11 +172,11 @@ export {
   type PathologyMatchingCatalog,
 } from './domain/pathology-preparation.ts'
 
-// ── Infra Repositories (strictly 22 `case-simulation`-owned tables) ─────────
+// ── Infra Repositories (strictly 21 `case-simulation`-owned tables) ─────────
 export {
   ScenarioRepository,
+  type ScenarioDefinitionRecord,
   type ScenarioDefinitionSeedRow,
-  type ScenarioEpochStateWithDefinitionRow,
 } from './infra/scenario-repository.ts'
 export {
   SyntheticCaseRepository,
@@ -216,7 +203,6 @@ export {
   ScenarioGenerationJobRepository,
   type ClaimedScenarioGenerationJob,
 } from './infra/scenario-generation-job-repository.ts'
-export { DsapRepository } from './infra/dsap-repository.ts'
 
 // ── Application Services & Outbox Handlers ──────────────────────────────────
 export {
@@ -264,72 +250,12 @@ export { ImagingResultResolver } from './application/imaging-result-resolver.ts'
 export { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 export { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 export {
-  SIMULATION_OUTBOX_HANDLER_KINDS,
-  registerSimulationOutboxHandlers,
-  type SimulationOutboxHandlerDeps,
-  type SimulationOutboxHandlerKind,
-} from './application/simulation-outbox-handlers.ts'
-export {
   CaseSimulationService,
   type CaseSimulationServiceDeps,
 } from './application/case-simulation-service.ts'
-
-// ── DSAP Runtime, Fact Ledger, Ingestion, Knowledge & Exam Services ─────────
+export { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
 export {
-  ClinicalFactLedgerError,
-  ClinicalFactLedgerService,
-  buildFactQueryFromHttp,
-  parseClinicalFactLedgerFilterParams,
-  type ActivePackPromptsResolver,
-  type ClinicalFactLedgerQueryOptions,
-  type ClinicalFactLedgerReadPort,
-  type ClinicalFactLedgerServiceOptions,
-} from './application/clinical-fact-ledger-service.ts'
-export {
-  LocalSourceIngestionError,
-  LocalSourceIngestionService,
-  type LocalSourceIngestionReadPort,
-  type LocalSourceIngestionServiceOptions,
-} from './application/local-source-ingestion-service.ts'
-export {
-  KnowledgePipelineError,
-  KnowledgePipelineService,
-  type KnowledgePipelineReadPort,
-  type KnowledgePipelineServiceOptions,
-} from './application/knowledge-pipeline-service.ts'
-export {
-  KnowledgeSemanticError,
-  KnowledgeSemanticService,
-} from './application/knowledge-semantic-service.ts'
-export {
-  DiseasePackRegistry,
-  DiseasePackRuntimeError,
-  DiseasePackRuntimeService,
-  computeDiseasePackFingerprint,
-  discoverDefaultDiseasePackDirs,
-  resolveServerPackageAsset,
-  type DiseasePackRuntimeReadPort,
-  type DiseasePackRuntimeServiceOptions,
-} from './application/disease-pack-runtime-service.ts'
-export {
-  ClinicalPromptCardError,
-  ClinicalPromptCardService,
-  parsePromptReadQuery,
-  type ClinicalPromptCardReadPort,
-  type ClinicalPromptCardServiceOptions,
-} from './application/clinical-prompt-card-service.ts'
-export {
-  DiseasePackExamGateError,
-  DiseasePackExamService,
-  type DiseasePackExamReadPort,
-  type DiseasePackExamServiceOptions,
-  type EphemeralExamHarness,
-  type EphemeralExamHarnessFactory,
-  type EphemeralExamHarnessOptions,
-  type EphemeralExamHarnessSubject,
-  type EphemeralExamHarnessSubjectOptions,
-} from './application/disease-pack-exam-service.ts'
-export {
+  createCaseSimulationGoldenBaselineProvider,
   runDsapGoldenBaseline,
   type DsapGoldenBaselineRuntime,
   type DsapGoldenBaselineRuntimeFactory,
@@ -339,11 +265,6 @@ export {
 } from './application/dsap-golden-baseline-runner.ts'
 
 // ── HTTP Router & Module Registration ───────────────────────────────────────
-export {
-  createCaseSimulationDsapRouter,
-  type CaseSimulationDsapRouterDeps,
-  type CaseSimulationDsapRouterPort,
-} from './http/dsap-routes.ts'
 export {
   createCaseSimulationRouter,
   type CaseSimulationRouterDeps,

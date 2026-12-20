@@ -573,4 +573,88 @@ export class InpatientSurgeryRepository {
       'UPDATE inpatient_pci_selection_draft SET draft_json = ? WHERE workspace_id = ? AND epoch = ? AND request_id = ?',
     ).run(draftJson, context.workspaceId, context.epoch, requestId)
   }
+
+  listPlannedInpatientSurgeries(
+    context: Scope,
+    patientId: string,
+  ): Array<{ request_id: string; planned_procedure_json: string; requested_at: string }> {
+    return z.array(z.object({
+      request_id: z.string(),
+      planned_procedure_json: z.string(),
+      requested_at: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT s.request_id, s.planned_procedure_json, s.requested_at
+        FROM inpatient_surgery_request AS s
+        JOIN inpatient_admission AS a
+          ON a.workspace_id = s.workspace_id AND a.epoch = s.epoch AND a.admission_id = s.admission_id
+        WHERE s.workspace_id = ? AND s.epoch = ? AND a.patient_id = ?
+          AND s.status IN ('requested', 'ready', 'standby-pci')
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  listExecutionTimes(context: Scope, admissionId: string): string[] {
+    return z.array(z.object({ performed_at: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT performed_at FROM inpatient_surgery_execution
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+      `).all(context.workspaceId, context.epoch, admissionId),
+    ).map(row => row.performed_at)
+  }
+
+  listExecutionIdsForRequest(context: Scope, admissionId: string, requestId: string): string[] {
+    return z.array(z.object({ execution_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT execution_id FROM inpatient_surgery_execution
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND request_id = ?
+      `).all(context.workspaceId, context.epoch, admissionId, requestId),
+    ).map(row => row.execution_id)
+  }
+
+  listExecutionIdsForAdmission(context: Scope, admissionId: string): Array<{ readonly execution_id: string }> {
+    return z.array(z.object({ execution_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT execution_id FROM inpatient_surgery_execution
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+        ORDER BY execution_id
+      `).all(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  hasExecutionForStage(
+    context: Scope,
+    admissionId: string,
+    requestId: string,
+    stage: SurgeryExecutionStage,
+  ): boolean {
+    return this.#database.driver.prepare(
+      'SELECT 1 FROM inpatient_surgery_execution WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND request_id = ? AND execution_stage = ?',
+    ).get(context.workspaceId, context.epoch, admissionId, requestId, stage) !== undefined
+  }
+
+  listMaterialUseIdsByReservation(context: Scope, reservationId: string): string[] {
+    return z.array(z.object({ material_use_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT material_use_id FROM inpatient_surgery_material_record
+        WHERE workspace_id = ? AND epoch = ? AND reservation_id = ?
+      `).all(context.workspaceId, context.epoch, reservationId),
+    ).map(row => row.material_use_id)
+  }
+
+  findPciSelectionRequestId(
+    context: Scope,
+    admissionId: string,
+    selectionId: string,
+    version: number,
+  ): string | undefined {
+    const row = z.object({ request_id: z.string().nullable() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT json_extract(confirmation_json, '$.parameters.requestId') AS request_id
+        FROM inpatient_pci_selection
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND selection_id = ? AND version = ?
+      `).get(context.workspaceId, context.epoch, admissionId, selectionId, version),
+    )
+    return row?.request_id ?? undefined
+  }
 }

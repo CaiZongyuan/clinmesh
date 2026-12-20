@@ -5,14 +5,15 @@ import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { insurancePreviewResponseSchema } from '@clinmesh/contracts/insurance'
+import { currentRoleHeader } from './request-role.ts'
 
 export async function prepareSettledInsurance(page: Page, app: { origin: string; password: string }) {
   const loginApi = async (name: string) => {
     expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { headers: { origin: app.origin },
       data: { email: `${name}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
   }
-  const request = (path: string, input: unknown, expectedVersions?: object) => page.request.post(`${app.origin}${path}`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
+  const request = async (path: string, input: unknown, expectedVersions?: object) => page.request.post(`${app.origin}${path}`, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
   })
   await loginApi('registrar')
   const patient = createPatientResponseSchema.parse(await (await request('/api/his/v1/patients', {

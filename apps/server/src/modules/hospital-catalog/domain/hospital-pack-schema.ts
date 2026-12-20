@@ -135,6 +135,20 @@ export const baselineMedicationEntrySchema = z.object({
   }).strict(),
 }).strict()
 
+const nhsaMedicationProductSnapshotSchema = z.object({
+  id: z.string().min(1),
+  system: z.literal('urn:clinmesh:reference:nhsa-medication-product'),
+  version: z.string().min(1),
+  code: z.string().min(1),
+  genericName: z.string().min(1),
+  brandName: z.string().nullable(),
+  dosageForm: z.string().min(1),
+  strength: z.string().min(1),
+  packageDescription: z.string().min(1),
+  manufacturer: z.string().min(1),
+  approvalNumber: z.string().min(1),
+}).strict()
+
 export const standardMedicationDefSchema = z.object({
   id: z.string().min(1).optional(),
   suffix: z.string().min(1),
@@ -157,6 +171,7 @@ export const standardMedicationDefSchema = z.object({
   defaultCourseDays: z.number().int().positive().default(1),
   defaultQuantity: z.number().int().positive().default(1),
   packageDescription: z.string().min(1).optional(),
+  product: nhsaMedicationProductSnapshotSchema.optional(),
   restriction: z.string().min(1).optional(),
   insuranceCoverage: catalogInsuranceCoverageSchema,
 }).strict()
@@ -184,19 +199,7 @@ export const pciMedicationOverrideSchema = z.object({
     unit: z.string().min(1),
   }).strict(),
   route: z.string().min(1),
-  product: z.object({
-    id: z.string().min(1),
-    system: z.literal('urn:clinmesh:reference:nhsa-medication-product'),
-    version: z.string().min(1),
-    code: z.string().min(1),
-    genericName: z.string().min(1),
-    brandName: z.string().nullable(),
-    dosageForm: z.string().min(1),
-    strength: z.string().min(1),
-    packageDescription: z.string().min(1),
-    manufacturer: z.string().min(1),
-    approvalNumber: z.string().min(1),
-  }).strict(),
+  product: nhsaMedicationProductSnapshotSchema,
 }).strict()
 
 export const standardMedicationsConfigSchema = z.object({

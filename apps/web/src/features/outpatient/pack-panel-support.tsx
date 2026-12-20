@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { newIdempotencyKey, verifyClinicalFact } from '../../shell/api-client.ts'
-import { doctorClinicalScoresKey, invalidateDiseasePackQueries, packSourceLabel, useClinicalPrompts, useDiseasePacks } from '../cds/index.ts'
+import { clinicalFactLedgerQueryOptions, invalidateReportedFactQueries, packSourceLabel, useClinicalPrompts, useDiseasePacks, verifyLedgerFact } from '../cds/index.ts'
 import { externalUnverifiedFacts, packSuggestionRows, type ExternalUnverifiedFact, type PackSuggestionRow } from './pack-suggestion-model.ts'
 
 export interface PackPanelSupport {
@@ -34,18 +35,30 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   const packs = useDiseasePacks(target, scope, options)
   // 带上已不采纳项：逐项不采纳的排雷行要留痕显示，而不是静默消失。
   const rows = packSuggestionRows(kind, opened.data?.cards ?? [])
-  const [verified, setVerified] = useState<ExternalUnverifiedFact[]>([])
+  const [verificationState, setVerificationState] = useState<{ caseId: string; facts: ExternalUnverifiedFact[] }>({ caseId, facts: [] })
+  const verified = verificationState.caseId === caseId ? verificationState.facts : []
   const verify = useMutation({
-    mutationFn: (fact: ExternalUnverifiedFact) => verifyClinicalFact(target, { expectedSourceVersion: fact.recordVersion, factId: fact.factId }, newIdempotencyKey()),
+    mutationFn: async (fact: ExternalUnverifiedFact) => {
+      if (fact.recordType !== 'ClinicalReportedFact') return verifyClinicalFact(target, { expectedSourceVersion: fact.recordVersion, factId: fact.factId }, newIdempotencyKey())
+      const ledger = await client.fetchQuery({ ...clinicalFactLedgerQueryOptions(scope, target), staleTime: 0 })
+      const original = ledger.facts.find(row => row.factId === fact.factId)
+      if (original?.provenance.reportedFact === undefined || original.provenance.recordId !== fact.sourceReference || original.provenance.recordVersion !== fact.recordVersion) {
+        throw new Error('自报事实或来源版本已变化，请刷新后重试')
+      }
+      return verifyLedgerFact(original, ledger.patientId, target)
+    },
     onSuccess: async (_result, fact) => {
-      setVerified(previous => [...previous, fact])
-      await Promise.all([
-        invalidateDiseasePackQueries(client, scope, target),
-        client.invalidateQueries({ queryKey: doctorClinicalScoresKey(scope, caseId) }),
-      ])
+      setVerificationState(previous => ({ caseId, facts: [...(previous.caseId === caseId ? previous.facts : []), fact] }))
+      await invalidateReportedFactQueries(client, scope, target)
     },
   })
   const facts = externalUnverifiedFacts(reported.data?.cards ?? []).filter(fact => !verified.some(done => done.factId === fact.factId))
+  const ledger = useQuery({ ...clinicalFactLedgerQueryOptions(scope, target), enabled: enabled && facts.some(fact => fact.recordType === 'Observation') })
+  for (const fact of facts) {
+    const entry = ledger.data?.facts.find(row => row.factId === fact.factId && row.provenance.recordVersion === fact.recordVersion)
+    const at = entry?.effectiveAt ?? entry?.reportedAt
+    if (at) fact.date = formatShanghaiMinute(at).slice(0, 10)
+  }
   const covers = (fact: ExternalUnverifiedFact, codes: readonly string[]) => fact.itemCodes.some(code => codes.includes(code))
   return {
     externalFactsFor: codes => ({ done: verified.filter(fact => covers(fact, codes)), pending: facts.filter(fact => covers(fact, codes)) }),

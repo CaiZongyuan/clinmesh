@@ -308,6 +308,21 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(onSubmitInlineEdit).toHaveBeenCalledWith(userMessage, '请重新梳理近 24 小时心肌标志物变化')
   })
 
+  it.each(['user', 'assistant'] as const)('只读历史 %s 消息保留正文且不提供继续、侧问或分支操作', role => {
+    render(<AssistantTurnView
+      message={{ id: 'readonly-history', entryId: 100, role, createdAt: '2026-12-10T00:00:00.000Z',
+        blocks: [{ type: 'text', text: '可读取的合成历史' }], stopReason: 'stop', errorMessage: null, streaming: false }}
+      isLatestAssistant isRunning={false} isEditingBranch={false} canRetry retryPending={false} forkPending={false} showLiveThinking={false}
+      readOnly onRetry={vi.fn()} onInspectCall={vi.fn()} onQuoteText={vi.fn()} onSideChatQuote={vi.fn()}
+      onForkAtEntry={vi.fn()} onEditAndBranch={vi.fn()} onSubmitInlineEdit={vi.fn()} zh
+    />)
+    expect(screen.getByText('可读取的合成历史')).toBeTruthy()
+    expect(screen.queryByTestId('assistant-edit-branch-btn')).toBeNull()
+    expect(screen.queryByTestId('assistant-fork-turn')).toBeNull()
+    expect(screen.queryByTestId('assistant-side-reply')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重试最新问题' })).toBeNull()
+  })
+
   it('coalesces consecutive real HIS catalog read-only tool calls into a single ×N expandable row', () => {
     const realReadOp = hisOperationCatalog.find(op => op.risk === 'read')!
     const realWriteOp = hisOperationCatalog.find(op => op.risk !== 'read')!
@@ -1026,14 +1041,10 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       })
     })
 
-    const sessionCtx = {
+    const sessionCtx: SessionContext = {
       actor: {
         actorId: 'actor-doc-1',
-        userId: 'user-doc-1',
-        email: 'doctor@demo.clinmesh.local',
-        name: '王医生',
         roleCode: 'outpatient-doctor',
-        roleLabel: '门诊医生',
         practitionerId: 'prac-1',
         practitionerRoleId: 'pr-1',
         workspaceId: 'workspace-demo',
@@ -1041,11 +1052,11 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
         scenarioRunId: 'run-1',
       },
       availableRoles: [
-        { id: 'pr-1', code: 'outpatient-doctor', label: '门诊医生' },
-        { id: 'pr-2', code: 'inpatient-doctor', label: '住院医生' },
+        { id: 'pr-1', code: 'outpatient-doctor', locationId: 'loc-1', organizationId: 'org-1', practitionerId: 'prac-1', practitionerName: '王医生' },
+        { id: 'pr-2', code: 'inpatient-doctor', locationId: 'loc-2', organizationId: 'org-1', practitionerId: 'prac-1', practitionerName: '王医生' },
       ],
-      workspace: { id: 'workspace-demo', name: '演示医院', epoch: 'epoch-1', scenarioRunId: 'run-1' },
-    } as unknown as SessionContext
+      user: { id: 'user-doc-1', email: 'doctor@demo.clinmesh.local', name: '王医生' },
+    }
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

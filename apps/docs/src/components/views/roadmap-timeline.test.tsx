@@ -53,6 +53,16 @@ const TEST_META: PortalBuildMeta = {
 const docSources = extractDocSources(REPO_ROOT)
 const decisionsProjection = extractDecisionsProjection(REPO_ROOT)
 const roadmapProjection = extractRoadmapTimelineProjection(docSources, decisionsProjection)
+const viewAdrIds = new Set([
+  ...roadmapProjection.plannedTracks.flatMap(track => track.relatedAdrIds),
+  roadmapProjection.milestones.find(m => m.eraId === 'era-2026-08' && m.isKeyMilestone)!.id,
+  roadmapProjection.milestones.find(m => m.eraId === 'era-2026-08' && !m.isKeyMilestone)!.id,
+  roadmapProjection.milestones.find(m => m.category === 'testing')!.id,
+])
+const viewProjection = extractRoadmapTimelineProjection(docSources, {
+  ...decisionsProjection,
+  decisions: decisionsProjection.decisions.filter(adr => viewAdrIds.has(adr.id)),
+})
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -84,10 +94,10 @@ describe('extractRoadmapTimelineProjection', () => {
     expect(roadmapProjection.stats.implementedAdrCount).toBe(decisionsProjection.stats.total)
     expect(roadmapProjection.stats.keyMilestoneCount).toBeGreaterThanOrEqual(15)
 
-    // Strictly parses all 8 planned tracks from docs/ROADMAP.md
-    expect(roadmapProjection.plannedTracks).toHaveLength(8)
-    expect(roadmapProjection.stats.plannedTrackCount).toBe(8)
-    expect(roadmapProjection.stats.plannedNextCount).toBe(6)
+    // Strictly parses all 9 planned tracks from docs/ROADMAP.md
+    expect(roadmapProjection.plannedTracks).toHaveLength(9)
+    expect(roadmapProjection.stats.plannedTrackCount).toBe(9)
+    expect(roadmapProjection.stats.plannedNextCount).toBe(7)
     expect(roadmapProjection.stats.plannedLaterCount).toBe(2)
 
     // Parses ROADMAP boundaries & PRODUCT baseline summary
@@ -225,7 +235,7 @@ describe('extractRoadmapTimelineProjection', () => {
             status: 'implemented',
             title: '公开已实现决策',
             sections: {
-              decision: { summary: '采用安全公开边界。', points: ['只投影白名单'], chars: 20 },
+              decision: { summary: '采用安全公开边界。', points: ['只投影白名单'] },
             },
             paths: ['docs/architecture/system.md'],
             modules: ['apps/docs'],
@@ -233,7 +243,6 @@ describe('extractRoadmapTimelineProjection', () => {
             githubRefs: [],
             issues: [618],
             refs: [],
-            refBy: [],
             chars: 20,
           },
           {
@@ -252,7 +261,6 @@ describe('extractRoadmapTimelineProjection', () => {
             githubRefs: [],
             issues: [],
             refs: [],
-            refBy: [],
             chars: 0,
           },
         ],
@@ -296,7 +304,7 @@ describe('extractRoadmapTimelineProjection', () => {
 describe('RoadmapTimelineView', () => {
   it('renders PortalShell, macro evolution timeline, Current Mainline divider, and filters dual rails by era', async () => {
     const user = userEvent.setup()
-    render(<RoadmapTimelineView data={roadmapProjection} meta={TEST_META} />)
+    render(<RoadmapTimelineView data={viewProjection} meta={TEST_META} />)
 
     // PortalShell frame & provenance
     expect(screen.getByText(/确定性投影 · 锁定提交 1234567890ab/)).toBeTruthy()
@@ -310,7 +318,7 @@ describe('RoadmapTimelineView', () => {
     }
 
     // Click the 2026-08 macro era to filter left ADR rail strictly to August 2026 ADRs
-    const augEra = roadmapProjection.eras.find(e => e.id === 'era-2026-08')!
+    const augEra = viewProjection.eras.find(e => e.id === 'era-2026-08')!
     const augBtn = screen.getByRole('button', {
       name: `筛选演进阶段：${augEra.rangeLabel} · ${augEra.label}`,
     })
@@ -319,9 +327,12 @@ describe('RoadmapTimelineView', () => {
 
     const leftRail = screen.getByRole('region', { name: '已交付历史里程碑' })
     expect(within(leftRail).getByText(`${augEra.adrCount} 篇`)).toBeTruthy()
+    expect(within(leftRail).getAllByRole('button', { name: /^查看已落地决策：/ }).map(button => button.getAttribute('aria-label'))).toEqual(
+      viewProjection.milestones.filter(m => m.eraId === augEra.id).toReversed().map(m => `查看已落地决策：${m.title}`),
+    )
 
     // Click Planned · Later macro era to filter right rail strictly to Later tracks
-    const laterEra = roadmapProjection.eras.find(e => e.id === 'era-planned-later')!
+    const laterEra = viewProjection.eras.find(e => e.id === 'era-planned-later')!
     const laterBtn = screen.getByRole('button', {
       name: `筛选演进阶段：${laterEra.rangeLabel} · ${laterEra.label}`,
     })
@@ -337,16 +348,19 @@ describe('RoadmapTimelineView', () => {
     // Reset back to Current Mainline panorama
     await user.click(screen.getByRole('button', { name: '回到全景基线视角' }))
     expect(within(rightRail).getAllByRole('button', { name: /^查看规划方向：/ })).toHaveLength(
-      roadmapProjection.stats.plannedTrackCount,
+      viewProjection.stats.plannedTrackCount,
+    )
+    expect(within(leftRail).getAllByRole('button', { name: /^查看已落地决策：/ })).toHaveLength(
+      viewProjection.stats.keyMilestoneCount,
     )
   })
 
   it('switches bottom inspector between implemented ADR milestones and ROADMAP planned tracks with canonical deep links', async () => {
     const user = userEvent.setup()
-    render(<RoadmapTimelineView data={roadmapProjection} meta={TEST_META} />)
+    render(<RoadmapTimelineView data={viewProjection} meta={TEST_META} />)
 
     // Default selected ADR should show canonical PortalLink to /architecture/decisions/?adr=... and Entity Hub
-    const portalAdr = roadmapProjection.milestones.find(
+    const portalAdr = viewProjection.milestones.find(
       m => m.id === '2026-11-29-interactive-docs-ontology-portal',
     )!
     const adrInspector = screen.getByRole('region', { name: `已落地决策检查器：${portalAdr.title}` })
@@ -368,13 +382,13 @@ describe('RoadmapTimelineView', () => {
     // Filter left rail by category and toggle sort order
     const leftRail = screen.getByRole('region', { name: '已交付历史里程碑' })
     await user.click(within(leftRail).getByRole('button', { name: '测试验证' }))
-    expect(within(leftRail).getByText(`${roadmapProjection.stats.byCategory.testing} 篇`)).toBeTruthy()
+    expect(within(leftRail).getByText(`${viewProjection.stats.byCategory.testing} 篇`)).toBeTruthy()
 
     await user.click(within(leftRail).getByRole('button', { name: /当前最新优先/ }))
     expect(within(leftRail).getByRole('button', { name: /当前时间正序/ })).toBeTruthy()
 
     // Click a ROADMAP planned track in the right rail and inspect its Planned state & static GitHub Issue link
-    const plannedTrack = roadmapProjection.plannedTracks[0]!
+    const plannedTrack = viewProjection.plannedTracks[0]!
     const trackBtn = screen.getByRole('button', { name: `查看规划方向：${plannedTrack.title}` })
     await user.click(trackBtn)
 

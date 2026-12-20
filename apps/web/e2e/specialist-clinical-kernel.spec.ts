@@ -1,26 +1,68 @@
+import { adoptCoronarySuggestion } from './clinical-pack.ts'
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
+import { bedsideQuestionnaireStateSchema, clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import {
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
   clinicalDocumentSignResponseSchema,
   confirmDiagnosisResponseSchema,
   diagnosisDraftResponseSchema,
+  createPatientResponseSchema,
   doctorCaseDetailSchema,
+  doctorQueueSchema,
   encounterCompletionResponseSchema,
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   registrationCatalogSchema,
+  registrationResponseSchema,
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { inpatientListSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientCommandResponseSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { authoredCasePackSummarySchema, startSyntheticInpatientCaseResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { openBillingDetails } from './billing-payments.fixture.ts'
-import { expect, test } from './inpatient-pci.fixture.ts'
+import { expect, test, type PciBrowserApp } from './inpatient-pci.fixture.ts'
+import { previewClinicalChangesetSignResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
+import { currentRoleHeader } from './request-role.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+
+async function openOutpatientRiskPanel(page: Page) {
+  await openWorkspaceTab(page, '诊断')
+  const summary = page.getByRole('tabpanel', { name: '诊断', exact: true }).locator('summary').filter({ hasText: '专病风险评估与临床评分' })
+  await expect(summary).toBeVisible()
+  if (!await summary.evaluate(element => element.parentElement?.hasAttribute('open'))) await summary.click()
+}
+
+async function verifyUnknownRiskAnswers(page: Page, readPath: string, reopen: () => Promise<void>) {
+  for (const label of ['吸烟状态', '24h 心绞痛次数状态']) {
+    await page.getByRole('combobox', { name: label, exact: true }).click()
+    await page.getByRole('option', { name: '不详（患者答不清）', exact: true }).click()
+  }
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/risk-assessment'))
+  await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
+  expect((await saved).status()).toBe(200)
+  const response = await page.request.get(readPath)
+  expect(response.status()).toBe(200)
+  const state = bedsideQuestionnaireStateSchema.parse(await response.json())
+  expect(state.items.find(i => i.code === 'smoking-status')?.presence).toBe('unknown')
+  expect(state.items.find(i => i.code === 'angina-episodes-24h')?.presence).toBe('unknown')
+  await page.reload()
+  await reopen()
+  await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toContainText('患者答不清')
+  await expect(page.getByRole('combobox', { name: '24h 心绞痛次数状态', exact: true })).toContainText('患者答不清')
+  await page.getByRole('combobox', { name: '吸烟状态', exact: true }).click()
+  await page.getByRole('option', { name: '既往戒烟', exact: true }).click()
+  await page.getByRole('combobox', { name: '24h 心绞痛次数状态', exact: true }).click()
+  await page.getByRole('option', { name: '明确次数', exact: true }).click()
+  const supplemented = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/risk-assessment'))
+  await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
+  expect((await supplemented).status()).toBe(200)
+}
 
 async function login(page: Page, origin: string, password: string, role: string, targetPath: string) {
   await page.request.post(`${origin}/api/auth/sign-out`, { headers: { origin } })
@@ -31,6 +73,107 @@ async function login(page: Page, origin: string, password: string, role: string,
   expect(res.status()).toBe(200)
   await page.goto(`${origin}${targetPath}`)
   await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
+}
+
+async function prepareRiskSubject(app: PciBrowserApp, kind: 'outpatient' | 'inpatient', index: number) {
+  const fixture = app.fixture
+  const created = await fixture.request('registrar', '/api/his/v1/patients', {
+    name: `合成风险隔离${index}`, gender: 'male', birthDate: '1965-05-10', identifier: `SYN-RISK-${randomUUID()}`,
+  }, randomUUID(), {})
+  expect(created.status).toBe(200)
+  const { patient: subjectPatient } = createPatientResponseSchema.parse(await created.json()).data
+  if (kind === 'inpatient') {
+    const registered = await fixture.request('registrar', '/api/his/v1/inpatient/admissions', {
+      admissionRoute: 'direct', expectedEpoch: 'epoch-1', patientId: subjectPatient.id, patientVersion: subjectPatient.versionId, wardId: 'ward-general', depositFen: 5000,
+    })
+    expect(registered.status).toBe(200)
+    const admission = inpatientCommandResponseSchema.parse(await registered.json()).data.admission
+    const received = await fixture.request('ward-nurse', `/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
+      bedId: `bed-general-${index}`, encounterVersion: admission.versionId,
+    })
+    expect(received.status).toBe(200)
+    inpatientCommandResponseSchema.parse(await received.json())
+    return { id: admission.id, name: subjectPatient.name, path: `/api/his/v1/inpatient/admissions/${admission.id}`, riskPath: `/api/his/v1/inpatient/admissions/${admission.id}/risk-assessment` }
+  }
+  const catalog = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+  const registered = await fixture.request('registrar', '/api/his/v1/registrations/actions/register', {
+    departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, patientId: subjectPatient.id, visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id,
+  }, randomUUID(), { [`Patient/${subjectPatient.id}`]: subjectPatient.versionId })
+  expect(registered.status).toBe(200)
+  const registration = registrationResponseSchema.parse(await registered.json()).data
+  const triaged = await fixture.request('triage', `/api/his/v1/encounters/${registration.encounterId}/actions/record-triage`, {
+    acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 78, systolicMmHg: 128 }, chiefComplaint: '合成风险状态隔离验收',
+    oxygenSaturationPct: 98, pulseBpm: 72, respirationBpm: 18, temperatureC: 36.5,
+  }, randomUUID(), { [`Encounter/${registration.encounterId}`]: '1', [`Task/${registration.queueTaskId}`]: '1' })
+  expect(triaged.status).toBe(200)
+  const triage = triageResponseSchema.parse(await triaged.json()).data
+  const started = await fixture.request('doctor', `/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {}, randomUUID(), {
+    [`Encounter/${registration.encounterId}`]: triage.encounterVersion, [`Task/${triage.doctorTaskId}`]: '1',
+  })
+  expect(started.status).toBe(200)
+  startVisitResponseSchema.parse(await started.json())
+  const queue = await fixture.read('doctor', '/api/his/v1/doctor/queue', doctorQueueSchema)
+  const visit = queue.items.find(item => item.encounterId === registration.encounterId)!
+  return { id: visit.caseId, name: subjectPatient.name, path: `/api/his/v1/outpatient/cases/${visit.caseId}`, riskPath: `/api/his/v1/encounters/${registration.encounterId}/risk-assessment` }
+}
+
+for (const kind of ['outpatient', 'inpatient'] as const) {
+  test(`${kind}：床旁不详草稿与保存结果在 A→B→A 切换中隔离`, async ({ page, pciApp }) => {
+    const first = await prepareRiskSubject(pciApp, kind, 1)
+    const second = await prepareRiskSubject(pciApp, kind, 2)
+    const open = async (subject: typeof first) => {
+      if (kind === 'outpatient') await page.locator(`[data-agent-selection="${subject.id}"]`).click()
+      else await page.getByRole('button', { name: `查看${subject.name}`, exact: true }).click()
+      if (kind === 'inpatient') await openInpatientDisclosure(page, '专病风险评估与临床评分')
+      else await openOutpatientRiskPanel(page)
+      await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toBeEnabled()
+    }
+    const read = async (subject: typeof first) => {
+      const response = await page.request.get(`${pciApp.origin}${subject.path}/bedside-questionnaire`)
+      expect(response.status()).toBe(200)
+      const state = bedsideQuestionnaireStateSchema.parse(await response.json())
+      expect(state.subjectId).toBe(subject.id)
+      expect(state.subjectKind).toBe(kind)
+      return state
+    }
+    const choose = async (label: string, value: string) => {
+      await page.getByRole('combobox', { name: label, exact: true }).click()
+      await page.getByRole('option', { name: value, exact: true }).click()
+    }
+    const save = async (subject: typeof first) => {
+      const response = page.waitForResponse(item => item.request().method() === 'PUT' && new URL(item.url()).pathname === subject.riskPath)
+      await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
+      expect((await response).status()).toBe(200)
+      await expect(page.getByRole('button', { name: '保存风险评估', exact: true })).toBeEnabled()
+    }
+    await login(page, pciApp.origin, pciApp.password, kind === 'outpatient' ? 'doctor' : 'inpatient-doctor', kind === 'outpatient' ? '/consultation' : '/inpatient')
+    await open(first)
+    await choose('吸烟状态', '不详（患者答不清）')
+    await choose('24h 心绞痛次数状态', '不详（患者答不清）')
+    await open(second)
+    for (const label of ['吸烟状态', '24h 心绞痛次数状态']) await expect(page.getByRole('combobox', { name: label, exact: true })).toContainText('未记录')
+    expect((await read(second)).revision).toBe(0)
+    await choose('吸烟状态', '从不吸烟')
+    await choose('24h 心绞痛次数状态', '明确次数')
+    await save(second)
+    const secondSaved = await read(second)
+    expect(secondSaved.items.find(item => item.code === 'smoking-status')).toMatchObject({ presence: 'absent', textValue: 'never' })
+    expect(secondSaved.items.find(item => item.code === 'angina-episodes-24h')).toMatchObject({ presence: 'absent', numberValue: 0 })
+    expect((await read(first)).revision).toBe(0)
+    await open(first)
+    for (const label of ['吸烟状态', '24h 心绞痛次数状态']) await expect(page.getByRole('combobox', { name: label, exact: true })).toContainText('未记录')
+    await choose('吸烟状态', '不详（患者答不清）')
+    await choose('24h 心绞痛次数状态', '不详（患者答不清）')
+    await save(first)
+    for (const code of ['smoking-status', 'angina-episodes-24h']) expect((await read(first)).items.find(item => item.code === code)?.presence).toBe('unknown')
+    expect(await read(second)).toEqual(secondSaved)
+    await open(second)
+    await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toContainText('从不吸烟')
+    await expect(page.getByRole('combobox', { name: '24h 心绞痛次数状态', exact: true })).toContainText('明确次数')
+    await open(first)
+    for (const label of ['吸烟状态', '24h 心绞痛次数状态']) await expect(page.getByRole('combobox', { name: label, exact: true })).toContainText('患者答不清')
+    expect(pciApp.modelCalls).toBe(0)
+  })
 }
 
 test('专病临床内核最小前端入口回归：五例病例包准备、住院体征/风险评分/指南专题/组套预筛/409越权与混合甲乙丙医保明细', async ({ page, pciApp }) => {
@@ -46,15 +189,16 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
     }
   })
 
-  const apiPost = (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
+  const apiPost = async (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
     page.request.fetch(`${origin}${path}`, {
       data,
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
       method,
     })
 
   // 1. Admin prepares PCI catalog & 5-case Authored Case Pack on `/scenario-data`
   await login(page, origin, password, 'admin', '/scenario-data')
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const prepRegion = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await expect(prepRegion).toBeVisible()
   await prepRegion.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
@@ -113,6 +257,7 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   })
   expect(confirmedIpDiag.status(), await confirmedIpDiag.text()).toBe(200)
   inpatientFullClinicalResponseSchema.parse(await confirmedIpDiag.json())
+  await adoptCoronarySuggestion(page, origin, `/api/his/v1/inpatient/admissions/${startedIp.admissionId}`)
 
   await page.reload()
   await page.getByRole('button', { name: new RegExp(regAdm.patientName) }).click()
@@ -127,9 +272,13 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
   await expect.poll(async () => {
     const res = await page.request.get(`${origin}/api/his/v1/inpatient/admissions/${startedIp.admissionId}/clinical-scores`)
-    const json = await res.json() as { riskAssessment?: { revision?: number } }
-    return json.riskAssessment?.revision ?? 0
+    expect(res.status()).toBe(200)
+    return clinicalScoreBundleSchema.parse(await res.json()).riskAssessment.revision
   }).toBe(1)
+  await verifyUnknownRiskAnswers(page, `${origin}/api/his/v1/inpatient/admissions/${startedIp.admissionId}/bedside-questionnaire`, async () => {
+    await page.getByRole('button', { name: new RegExp(regAdm.patientName) }).click()
+    await openInpatientDisclosure(page, '专病风险评估与临床评分')
+  })
 
   // Guideline topic display (zero AI call)
   await openInpatientDisclosure(page, '循证指南专题与参考意见')
@@ -147,21 +296,30 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   await composer.getByRole('combobox', { name: '专病组套', exact: true }).click()
   await page.getByRole('option', { name: '冠心病/PCI 二级预防', exact: true }).click()
   await composer.getByRole('button', { name: '套用专病组套', exact: true }).click()
-  await expect(composer.getByRole('status').filter({ hasText: '已套用「冠心病/PCI 二级预防」' })).toBeVisible()
+  await expect(composer.getByRole('status')).toContainText('已读取「冠心病/PCI 二级预防」：加入待签批 5 项')
+  await expect(composer.getByRole('region', { name: /^待签批：/ })).toHaveCount(5)
   await page.keyboard.press('Escape')
   await expect(composer).toBeHidden()
 
   // 409 Clinical Override confirmation on inpatient discharge gate (`DISCHARGE_ANTIPLATELET_MISSING` + `DISCHARGE_STATIN_MISSING`)
   await selectInpatientStage(page, '出院')
   await page.getByLabel('出院处理说明', { exact: true }).fill('患者冠脉情况稳定，拟办理出院门诊衔接')
-  await page.getByRole('button', { name: '开出院医嘱', exact: true }).click()
-  const alertRegion = page.getByRole('region', { name: '临床质控警示', exact: true })
-  await expect(alertRegion).toBeVisible()
-  await expect(alertRegion).toContainText('DISCHARGE_ANTIPLATELET_MISSING')
-  await alertRegion.getByLabel('受控越权原因').click()
-  await page.getByRole('option', { name: '已核对外院或床旁近期检查结果' }).click()
-  await alertRegion.getByLabel('医学说明（至少 4 字）').fill('院外自带规律双抗与他汀药物，出院当日即转门诊续方')
-  await alertRegion.getByRole('button', { name: '登记说明并重新提交', exact: true }).click()
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
+  await expect(signBar.getByRole('checkbox', { name: '出院医嘱', exact: true })).toBeVisible()
+  for (const checkbox of await signBar.getByRole('checkbox').all()) {
+    if (await checkbox.getAttribute('aria-label') !== '出院医嘱') await checkbox.uncheck()
+  }
+  const previewResponse = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/preview-sign') && response.request().method() === 'POST')
+  const { summary, confirm } = await reviewInpatientChangeset(page, 1)
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await (await previewResponse).json())
+  expect(preview.groups.flatMap(group => group.issues.map(issue => issue.code))).toEqual(expect.arrayContaining(['DISCHARGE_ANTIPLATELET_MISSING', 'DISCHARGE_STATIN_MISSING']))
+  await expect(summary).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await summary.getByLabel('临床放行原因', { exact: true }).click()
+  await page.getByRole('option', { name: '已核实院外检查结果', exact: true }).click()
+  await summary.getByLabel('临床放行说明', { exact: true }).fill('院外自带规律双抗与他汀药物，出院当日即转门诊续方')
+  await confirm.click()
   await expect(page.getByRole('region', { name: '当前住院患者', exact: true })).toContainText('待出院')
 
   // 3. Mixed-tier (甲/乙/丙) outpatient prescription insurance breakdown in Cashier `/billing`
@@ -207,6 +365,14 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
 
   const readOp = async () => doctorCaseDetailSchema.parse(await (await page.request.get(`${origin}/api/his/v1/doctor/cases/${startedOp.outpatientCaseId}`)).json())
   const d1 = await readOp()
+  const openOutpatientRisk = async () => {
+    await page.locator(`[data-agent-selection="${startedOp.outpatientCaseId}"]`).click()
+    await openOutpatientRiskPanel(page)
+    await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toBeEnabled()
+  }
+  await page.reload()
+  await openOutpatientRisk()
+  await verifyUnknownRiskAnswers(page, `${origin}/api/his/v1/outpatient/cases/${startedOp.outpatientCaseId}/bedside-questionnaire`, openOutpatientRisk)
   const docDraft = clinicalDocumentDraftResponseSchema.parse(await (await apiPost(
     `/api/his/v1/encounters/${startedOp.encounterId}/clinical-document/draft`,
     {

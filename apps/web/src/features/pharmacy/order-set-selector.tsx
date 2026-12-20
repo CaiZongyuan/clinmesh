@@ -60,6 +60,7 @@ export function OrderSetSelectorBar({
   className,
   collapsible = false,
   disabled = false,
+  draftDestination = 'legacy',
   excludeKinds,
   itemKinds,
   locale,
@@ -71,10 +72,11 @@ export function OrderSetSelectorBar({
   /** 先收成「套用组套」按钮，点击后才展开选择条。 */
   collapsible?: boolean | undefined
   disabled?: boolean | undefined
+  draftDestination?: 'legacy' | 'changeset'
   excludeKinds?: readonly OrderSetItemKind[] | undefined
   itemKinds?: readonly OrderSetItemKind[] | undefined
   locale: WorkspaceLocale
-  onApply: (draft: OrderSetDraft) => OrderSetApplyResult
+  onApply: (draft: OrderSetDraft, options?: { reviewedKeys?: readonly string[] }) => OrderSetApplyResult | Promise<OrderSetApplyResult>
   target: OrderSetTarget
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -92,14 +94,14 @@ export function OrderSetSelectorBar({
   const key = `${target.scope}:${tid}`
 
   const run = useMutation({
-    mutationFn: async (v: { id: OrderSetTemplateId; key: string }) => {
+    mutationFn: async (v: { id: OrderSetTemplateId; key: string; reviewedKeys?: readonly string[] }) => {
       const b = await qc.fetchQuery({
         queryFn: ({ signal }) => getOrderSetDrafts(target, v.id, signal),
         queryKey: ['order-set-drafts', target.scope, tid, v.id],
         staleTime: 0,
       })
       const d = b.drafts.find(x => x.template.id === v.id) ?? b.drafts[0]
-      return d ? { draft: d, key: v.key, outcome: onApply(d) } : null
+      return d ? { draft: d, key: v.key, outcome: await onApply(d, v.reviewedKeys ? { reviewedKeys: v.reviewedKeys } : undefined) } : null
     },
   })
 
@@ -116,7 +118,7 @@ export function OrderSetSelectorBar({
   const flagged = cur?.draft.items.filter(i => badgeFor(i.disposition, zh) !== undefined) ?? []
 
   return (
-    <div className={cn('flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3', className)}>
+    <div key={key} className={cn('flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3', className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">{t('专病组套', 'Specialty order set')}</span>
         <div className="min-w-40 flex-1 max-w-xs">
@@ -129,7 +131,7 @@ export function OrderSetSelectorBar({
             value={active}
           />
         </div>
-        <Button disabled={disabled || busy} onClick={() => { if (!disabled && !busy) run.mutate({ id: active, key }) }} size="sm" type="button" variant="outline">
+        <Button agentResponsibility disabled={disabled || busy} onClick={() => { if (!disabled && !busy) run.mutate({ id: active, key }) }} size="sm" type="button" variant="outline">
           {busy ? t('正在预筛…', 'Screening…') : t('套用专病组套', 'Apply order set')}
         </Button>
         {collapsible ? <Button disabled={busy} onClick={() => setOpen(false)} size="sm" type="button" variant="ghost">{t('收起', 'Collapse')}</Button> : null}
@@ -138,8 +140,11 @@ export function OrderSetSelectorBar({
       {cur && !applyErr ? (
         <div className="flex flex-col gap-1.5 text-xs" role="status">
           <p className="font-medium">
-            {t(`已套用「${cur.draft.template.titleZh}」：加入待开清单 ${add} 项`, `Applied "${cur.draft.template.titleEn}": added ${add} items`)}
-            {rev > 0 ? t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`) : ''}
+            {draftDestination === 'changeset' ? t(`已读取「${cur.draft.template.titleZh}」${add > 0 ? `：加入待签批 ${add} 项` : ''}`, `Read "${cur.draft.template.titleEn}"${add > 0 ? `: ${add} pending changes added` : ''}`) : t(`已套用「${cur.draft.template.titleZh}」：加入待开清单 ${add} 项`, `Applied "${cur.draft.template.titleEn}": added ${add} items`)}
+            {rev > 0 ? (draftDestination === 'changeset'
+              ? t(`（待核实 ${rev} 项未加入待签批清单，核实后单独加入）`, ` (${rev} require verification before adding separately)`)
+              : target.scope === 'outpatient' ? t(`（待核实 ${rev} 项未加入待签批清单，核实后手动加入）`, ` (${rev} require verification before manually adding to pending changes)`)
+              : t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`)) : ''}
             {cur.draft.counts.skipped > 0 ? t(` · 术前已在用默认跳过 ${cur.draft.counts.skipped} 项`, ` · ${cur.draft.counts.skipped} skipped (already active)`) : ''}
             {cur.draft.counts.excluded > 0 ? t(` · 已按禁忌剔除 ${cur.draft.counts.excluded} 项`, ` · ${cur.draft.counts.excluded} excluded`) : ''}
             {rm > 0 ? t(` · 已从待开清单移除受限项 ${rm} 项`, ` · removed ${rm} restricted items`) : ''}
@@ -154,6 +159,7 @@ export function OrderSetSelectorBar({
                     <Badge variant={variant}>{label}</Badge>
                     <span className="font-medium text-foreground">{i.titleZh}</span>
                     <span>{i.reasons.map(r => r.messageZh).join(' ')}</span>
+                    {draftDestination === 'changeset' && target.scope === 'inpatient' && i.disposition === 'needs-review' ? <Button data-agent-confirm variant="outline" size="xs" disabled={disabled || busy} onClick={() => run.mutate({ id: active, key, reviewedKeys: [i.key] })}>{t('核实后加入', 'Add after verification')}</Button> : null}
                   </li>
                 )
               })}
@@ -194,7 +200,7 @@ function OrderSetRiskNote({ card, locale, risks }: { card: ClinicalPromptCard; l
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       <PackSourceTag titleZh={card.source.label} />
       <span className="min-w-0 flex-1 break-words">{card.detail}</span>
-      {open ? null : <Button onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
+      {open ? null : <Button aria-expanded={open} onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
     </div>
     {open ? <PackDismissForm dismiss={dismiss} locale={locale} onCancel={() => setOpen(false)} target={{ cardId: card.cardId, packId: card.packId ?? null }} timing="order-draft-select" /> : null}
   </div>

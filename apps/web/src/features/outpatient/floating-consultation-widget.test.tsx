@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { markModuleDisabled, resetRuntimeDisabledModules } from '../../shell/module-availability.ts'
+import { documentQualityFetch, openRoleConsultationWindow } from '../../shell/role-workspaces.fixture.ts'
+import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '../voice/voice-settings-storage.ts'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -19,11 +23,36 @@ import {
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 
 const clients: QueryClient[] = []
+let voicePolicyDisabled = false
+const spokenUtterances: MockSpeechSynthesisUtterance[] = []
+const cancelSpeech = vi.fn()
+
+class MockSpeechSynthesisUtterance {
+  lang = 'zh-CN'
+  rate = 1
+  onend: (() => void) | null = null
+  onerror: ((event: { error: string }) => void) | null = null
+  constructor(public text: string) {}
+}
+
+class MockSpeechRecognition {
+  static latest: MockSpeechRecognition | null = null
+  onstart: (() => void) | null = null
+  onend: (() => void) | null = null
+  onresult: ((event: { resultIndex: number; results: Array<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null = null
+  constructor() { MockSpeechRecognition.latest = this }
+  start() { this.onstart?.() }
+  stop() { this.onend?.() }
+  abort = vi.fn()
+  emitFinal(transcript: string) {
+    this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] })
+  }
+}
 
 function renderWidget(ui: React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+  return { ...render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>), client }
 }
 
 function makeConsultation(turnCount = 4): NonNullable<DoctorCaseDetail['consultation']> {
@@ -49,16 +78,31 @@ function makeConsultation(turnCount = 4): NonNullable<DoctorCaseDetail['consulta
 
 beforeEach(() => {
   localStorage.clear()
+  resetRuntimeDisabledModules()
+  voicePolicyDisabled = false
+  spokenUtterances.length = 0
+  cancelSpeech.mockReset()
+  MockSpeechRecognition.latest = null
+  writeVoiceSettings(DEFAULT_VOICE_SETTINGS)
+  vi.stubGlobal('SpeechSynthesisUtterance', MockSpeechSynthesisUtterance)
+  vi.stubGlobal('speechSynthesis', {
+    speak: (utterance: MockSpeechSynthesisUtterance) => spokenUtterances.push(utterance),
+    cancel: cancelSpeech,
+  })
   resetFloatingConsultationView()
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
     if (url.includes('/api/voice/config')) {
       return Response.json({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhida-v1',
+        policyDisabled: voicePolicyDisabled,
+        defaultVoice: null,
         sampleRate: 16_000,
         voices: [],
       })
@@ -68,7 +112,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
+  resetRuntimeDisabledModules()
   localStorage.clear()
   resetFloatingConsultationView()
   for (const client of clients.splice(0)) client.clear()
@@ -109,6 +155,343 @@ describe('floating-consultation-store 几何约束', () => {
 describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => {
   const messages = getWorkspaceMessages('zh-CN')
 
+  async function renderSpeakingWidget() {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const { client } = renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk, onRetry: vi.fn(), pending: false }}
+        caseId="voice-case" consultation={makeConsultation(0)} documentUpdateCount={0}
+        locale="zh-CN" messages={messages} onOpenRecord={vi.fn()} patientName="合成患者" readOnly={false}
+      />,
+    )
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
+    return onAsk
+  }
+
+  it('胶囊开始的听写在展开和返回时共享实时文本，收起后仍由同一识别流提交一次', async () => {
+    const onAsk = await renderSpeakingWidget()
+    fireEvent.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    const stream = MockSpeechRecognition.latest!
+    act(() => stream.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '医生实时口述' } }] }))
+    fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect((await screen.findByTestId('voice-continuous-btn')).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('voice-live-status').textContent).toContain('医生实时口述')
+    fireEvent.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).textContent).toContain('医生实时口述')
+    expect(stream.abort).not.toHaveBeenCalled()
+    act(() => stream.emitFinal('医生定稿'))
+    fireEvent.click(screen.getByRole('button', { name: '停止诊室语音听写' }))
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('医生定稿')
+    expect(stream.abort).toHaveBeenCalledOnce()
+  })
+
+  it('胶囊触控取消或空格键按压中失焦均不启动持续收音', async () => {
+    await renderSpeakingWidget()
+    const button = screen.getByRole('button', { name: '开始诊室语音听写' })
+    vi.useFakeTimers()
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    fireEvent.pointerCancel(button, { pointerId: 1 })
+    fireEvent.keyDown(button, { key: ' ' })
+    fireEvent.blur(button)
+    act(() => vi.advanceTimersByTime(600))
+    expect(MockSpeechRecognition.latest).toBeNull()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it.each(['胶囊', '浮窗'])('%s 语音键长按按总时长发送，上滑取消且松开不触发持续收音', async view => {
+    const onAsk = await renderSpeakingWidget()
+    if (view === '浮窗') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    const button = view === '胶囊' ? screen.getByRole('button', { name: '开始诊室语音听写' })
+      : await screen.findByTestId('voice-continuous-btn')
+    vi.useFakeTimers()
+    for (const cancel of [true, false]) {
+      const down = { button: 0, pointerId: 1, clientY: 120 }
+      fireEvent.pointerDown(button, down)
+      act(() => vi.advanceTimersByTime(600))
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      act(() => MockSpeechRecognition.latest!.emitFinal(cancel ? '放弃' : '保留'))
+      expect(onAsk).not.toHaveBeenCalled()
+      fireEvent.pointerUp(button, { ...down, clientY: cancel ? 50 : 120 })
+      fireEvent.click(button)
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+    }
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('保留')
+  })
+
+  it.each(['collapsed', 'expanded'] as const)('从 %s 状态切换患者取消采集并丢弃旧尾句及迟到回调', async view => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const props = {
+      action: { error: null, onAsk, onRetry: vi.fn(), pending: false },
+      consultation: makeConsultation(0), documentUpdateCount: 0, locale: 'zh-CN' as const,
+      messages: getWorkspaceMessages('zh-CN'), onOpenRecord: vi.fn(), patientName: '合成甲', readOnly: false,
+    }
+    const { client, rerender } = renderWidget(<FloatingConsultationWidget {...props} caseId="case-a" />)
+    if (view === 'expanded') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
+    fireEvent.click(view === 'expanded' ? await screen.findByTestId('voice-continuous-btn') : screen.getByRole('button', { name: '开始诊室语音听写' }))
+    const recognition = MockSpeechRecognition.latest!
+    expect(recognition).toBeTruthy()
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '甲患者未定稿' } }] }))
+    const lateResult = recognition.onresult
+    const lateEnd = recognition.onend
+    rerender(<QueryClientProvider client={client}><FloatingConsultationWidget {...props} caseId="case-b" patientName="合成乙" /></QueryClientProvider>)
+    expect(recognition.abort).toHaveBeenCalledOnce()
+    act(() => {
+      lateResult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: '甲患者迟到定稿' } }] })
+      lateEnd?.()
+    })
+    expect(onAsk).not.toHaveBeenCalled()
+    expect(screen.queryByText('甲患者未定稿')).toBeNull()
+    expect(screen.queryByText('甲患者迟到定稿')).toBeNull()
+  })
+
+  it.each(['collapsed', 'expanded'] as const)('从 %s 状态提问后收起等待回复仍自动朗读，切换展示不打断或重复朗读', async initialView => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk, onRetry: vi.fn(), pending: false },
+      caseId: 'auto-play-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender, unmount } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(spokenUtterances).toHaveLength(0)
+
+    if (initialView === 'expanded') {
+      await openRoleConsultationWindow(user)
+      await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '医生追问 3')
+      await user.click(screen.getByRole('button', { name: '向患者提问' }))
+    } else {
+      await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+      act(() => MockSpeechRecognition.latest?.emitFinal('医生追问 3'))
+    }
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('医生追问 3')
+    const updateConsultation = (count: number, pending = false) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} action={{ ...props.action, pending }} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(3, true)
+    expect(spokenUtterances).toHaveLength(0)
+    if (initialView === 'expanded') await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    updateConsultation(4)
+    expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4'])
+
+    const cancellations = cancelSpeech.mock.calls.length
+    await openRoleConsultationWindow(user)
+    expect(screen.getByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await openRoleConsultationWindow(user)
+    expect(cancelSpeech).toHaveBeenCalledTimes(cancellations)
+    expect(spokenUtterances).toHaveLength(1)
+
+    act(() => spokenUtterances[0]?.onend?.())
+    await waitFor(() => expect(screen.getByRole('button', { name: '朗读第 4 条患者回复' })).toBeTruthy())
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await openRoleConsultationWindow(user)
+    expect(spokenUtterances).toHaveLength(1)
+    updateConsultation(6)
+    expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4', '患者回复内容 6'])
+    await user.click(screen.getByRole('button', { name: '停止朗读第 6 条患者回复' }))
+    expect(cancelSpeech).toHaveBeenCalledTimes(cancellations + 2)
+    await user.click(screen.getByRole('button', { name: '朗读第 2 条患者回复' }))
+    expect(spokenUtterances.at(-1)?.text).toBe('患者回复内容 2')
+    const beforeUnmount = cancelSpeech.mock.calls.length
+    unmount()
+    expect(cancelSpeech).toHaveBeenCalledTimes(beforeUnmount + 1)
+  })
+
+  it.each(['auto-play', 'module', 'policy', 'read-only'] as const)('%s 关闭朗读时，收起与展开均不朗读新轮次或补播历史', async disabledBy => {
+    if (disabledBy === 'module') markModuleDisabled('voice')
+    if (disabledBy === 'policy') voicePolicyDisabled = true
+    if (disabledBy === 'auto-play') writeVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, autoSpeakPatient: false })
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'muted-auto-play-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: disabledBy === 'read-only',
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateConsultation = (count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(4)
+    await openRoleConsultationWindow(user)
+    updateConsultation(6)
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await openRoleConsultationWindow(user)
+    expect(spokenUtterances).toHaveLength(0)
+    if (disabledBy === 'auto-play') {
+      act(() => writeVoiceSettings(DEFAULT_VOICE_SETTINGS))
+      expect(spokenUtterances).toHaveLength(0)
+      updateConsultation(8)
+      expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 8'])
+    }
+    if (disabledBy === 'module') {
+      expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/voice/'))).toBe(false)
+    }
+  })
+
+  it('收起时切换病例停止旧播放，将目标病例现有轮次视为历史，继续朗读其新轮次', async () => {
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} caseId="case-a" consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateCase = (caseId: string, count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} caseId={caseId} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateCase('case-a', 4)
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeSwitch = cancelSpeech.mock.calls.length
+    updateCase('case-b', 2)
+    expect(cancelSpeech).toHaveBeenCalledTimes(beforeSwitch + 1)
+    expect(spokenUtterances).toHaveLength(1)
+    updateCase('case-b', 4)
+    expect(spokenUtterances).toHaveLength(2)
+    updateCase('case-a', 6)
+    expect(spokenUtterances).toHaveLength(2)
+    updateCase('case-a', 8)
+    expect(spokenUtterances.at(-1)?.text).toBe('患者回复内容 8')
+    expect(spokenUtterances).toHaveLength(3)
+  })
+
+  it.each(['module', 'policy'] as const)('收起播放期间 %s 被关闭立即停止，后续轮次与展开均不启动朗读', async disabledBy => {
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'disable-active-playback-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateConsultation = (count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(4)
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeDisable = cancelSpeech.mock.calls.length
+    if (disabledBy === 'module') act(() => markModuleDisabled('voice'))
+    else {
+      voicePolicyDisabled = true
+      await act(async () => { await client.invalidateQueries({ queryKey: ['voice-config'] }) })
+    }
+    await waitFor(() => expect(cancelSpeech).toHaveBeenCalledTimes(beforeDisable + 1))
+    updateConsultation(6)
+    await openRoleConsultationWindow(user)
+    expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
+    updateConsultation(8)
+    expect(spokenUtterances).toHaveLength(1)
+  })
+
+  it('收起状态开始听写会打断同一实例正在朗读的患者回复', async () => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'collapsed-barge-in-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(4)} />
+      </QueryClientProvider>,
+    )
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeCapture = cancelSpeech.mock.calls.length
+    await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    expect(cancelSpeech.mock.calls.length).toBeGreaterThan(beforeCapture)
+    await openRoleConsultationWindow(user)
+    expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
+    expect(spokenUtterances).toHaveLength(1)
+  })
+
+  it.each(['module', 'policy'] as const)('语音被 %s 禁用时，C1/C2 保留文字问诊且不启动语音', async disabledBy => {
+    if (disabledBy === 'module') markModuleDisabled('voice')
+    else voicePolicyDisabled = true
+    const recognition = vi.fn()
+    vi.stubGlobal('SpeechRecognition', recognition)
+    const onAsk = vi.fn()
+    const user = userEvent.setup()
+    renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk, onRetry: vi.fn(), pending: false }}
+        caseId="disabled-voice-case"
+        consultation={makeConsultation(0)}
+        documentUpdateCount={0}
+        locale="zh-CN"
+        messages={messages}
+        onOpenRecord={vi.fn()}
+        patientName="陈志远"
+        readOnly={false}
+      />,
+    )
+    if (disabledBy === 'module') {
+      expect(screen.queryByRole('button', { name: '开始诊室语音听写' })).toBeNull()
+      expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/voice/config'))).toBe(false)
+    } else {
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/voice/config'))).toBe(true))
+      const voiceButton = screen.getByRole('button', { name: '开始诊室语音听写' })
+      expect(voiceButton).toHaveProperty('disabled', true)
+      await user.click(voiceButton)
+    }
+    await openRoleConsultationWindow(user)
+    if (disabledBy === 'module') expect(screen.queryByTestId('voice-continuous-btn')).toBeNull()
+    else expect(screen.getByTestId('voice-continuous-btn')).toHaveProperty('disabled', true)
+    await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '头晕多久了？')
+    await user.click(screen.getByRole('button', { name: '向患者提问' }))
+    expect(onAsk).toHaveBeenCalledWith('头晕多久了？')
+    expect(recognition).not.toHaveBeenCalled()
+  })
+
   it('默认渲染 C1 底部语音胶囊条，展开进入 C2 悬浮窗并可一键收起回胶囊条', async () => {
     const user = userEvent.setup()
     const onOpenRecord = vi.fn()
@@ -136,7 +519,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(onOpenRecord).toHaveBeenCalledTimes(1)
 
     // Expand to C2 floating window
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.queryByRole('region', { name: '诊室问诊收起胶囊条' })).toBeNull()
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
     expect(pip.textContent).toContain('诊室问诊 · 陈志远')
@@ -149,11 +532,12 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' })).toBeTruthy()
   })
 
-  it('支持贴边吸附、精简尺寸模式（保留全部记录可滚动）、轻透穿看与拖拽／缩放', async () => {
+  it('#1013 精简顶栏去除贴边/精简/轻透冗余栏，支持放大/还原、拖拽／缩放与 AI/面对面模式切换', async () => {
     const user = userEvent.setup()
+    const participate = vi.fn(async () => {})
     renderWidget(
       <FloatingConsultationWidget
-        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), participate, pending: false }}
         caseId="case-1"
         consultation={makeConsultation(4)}
         documentUpdateCount={0}
@@ -165,32 +549,21 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
 
-    // 贴边切换
-    await user.click(screen.getByRole('button', { name: '右下' }))
-    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
-    await user.click(screen.getByRole('button', { name: '中下' }))
-    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('mid-bottom')
+    // 冗余副栏（贴边/精简/轻透）与音频上传试验已彻底移除
+    expect(screen.queryByRole('button', { name: '右下' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '精简' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '轻透' })).toBeNull()
+    expect(screen.queryByText(/患者同意本次上传百炼并转写/)).toBeNull()
 
-    // 精简模式仅缩小窗口尺寸，保留全部对话记录可滚动查看
-    expect(pip.style.width).toBe('400px')
-    expect(pip.style.height).toBe('468px')
-    expect(screen.getByText('医生追问 1')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '精简' }))
-    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('true')
-    expect(pip.style.width).toBe('356px')
-    expect(pip.style.height).toBe('348px')
-    expect(screen.getByText('医生追问 1')).toBeTruthy()
-    expect(screen.getByText('患者回复内容 4')).toBeTruthy()
-
-    // 轻透穿看
-    await user.click(screen.getByRole('button', { name: '轻透' }))
-    expect(pip.getAttribute('data-consultation-pip-peek')).toBe('true')
-    expect(pip.getAttribute('data-consultation-pip-peek-opacity')).toBe('25')
-    expect(pip.className).toContain('clinmesh-consultation-pip-peek')
-    expect(pip.style.getPropertyValue('--consultation-peek-opacity')).toBe('0.25')
+    // 放大 / 还原切换
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '还原问诊悬浮窗' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
 
     // 拖拽标题栏进入 custom 位置
     const dragHandle = pip.querySelector('[data-consultation-pip-drag]') as HTMLElement
@@ -199,12 +572,17 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-snap')).toBe('custom')
 
-    // 拖动右下角缩放自动退出精简模式
+    // 拖动右下角缩放正常生效
     const resizeHandle = pip.querySelector('[data-consultation-pip-resize]') as HTMLElement
     fireEvent.pointerDown(resizeHandle, { button: 0, clientX: 500, clientY: 500 })
     fireEvent.pointerMove(window, { clientX: 580, clientY: 560 })
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
+
+    // 顶栏直接切换「真人面对面」并走确认
+    await user.click(screen.getByRole('button', { name: '真人面对面' }))
+    await user.click(screen.getByRole('button', { name: '确认切换' }))
+    expect(participate).toHaveBeenCalledWith('face-to-face', 5, undefined)
   })
 
   it('未发送草稿跨收起／展开保留，且不同病例间严格隔离', async () => {
@@ -222,14 +600,14 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       <FloatingConsultationWidget {...props} caseId="case-a" patientName="陈志远" />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const inputA = screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement
     await user.type(inputA, '请问是否向左肩放射？')
     expect(inputA.value).toBe('请问是否向左肩放射？')
 
     // 收起再展开保留同一病例草稿
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('请问是否向左肩放射？')
 
     // 切换患者 B 不串用草稿，切回患者 A 仍保留
@@ -238,14 +616,39 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
         <FloatingConsultationWidget {...props} caseId="case-b" patientName="周明远" />
       </QueryClientProvider>,
     )
-    expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('')
+    expect(await screen.findByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '')
 
     rerender(
       <QueryClientProvider client={clients.at(-1)!}>
         <FloatingConsultationWidget {...props} caseId="case-a" patientName="陈志远" />
       </QueryClientProvider>,
     )
-    expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('请问是否向左肩放射？')
+    expect(await screen.findByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '请问是否向左肩放射？')
+  })
+
+  it('登出清理后同一病例不恢复前一身份的草稿，外观偏好保留', async () => {
+    const user = userEvent.setup()
+    setConsultationPeekOpacityPct(42)
+    renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        caseId="same-case-after-sign-out"
+        consultation={makeConsultation(0)}
+        documentUpdateCount={0}
+        locale="zh-CN"
+        messages={messages}
+        onOpenRecord={vi.fn()}
+        patientName="陈志远"
+        readOnly={false}
+      />,
+    )
+    await openRoleConsultationWindow(user)
+    await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '上一身份未发送的问题')
+    act(() => runSignOutCleanups())
+    expect(screen.queryByRole('textbox', { name: '向患者提问' })).toBeNull()
+    await openRoleConsultationWindow(user)
+    expect(screen.getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '')
+    expect(readConsultationPipPreferences().peekOpacityPct).toBe(42)
   })
 
   it('C1 收起胶囊录音中展示呼吸光圈状态与脉冲红点，停止后恢复常规态', async () => {
@@ -268,7 +671,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
 
     vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
     const user = userEvent.setup()
-    renderWidget(
+    const { client } = renderWidget(
       <FloatingConsultationWidget
         action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
         caseId="case-rec-halo"
@@ -287,6 +690,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(pill.className).not.toContain('clinmesh-consultation-pill-recording')
     expect(pill.querySelector('[data-consultation-pill-recording-dot]')).toBeNull()
 
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
     await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
     expect(pill.getAttribute('data-recording')).toBe('true')
     expect(pill.className).toContain('clinmesh-consultation-pill-recording')
@@ -361,7 +765,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
     expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
     expect(pip.getAttribute('data-consultation-pip-peek-opacity')).toBe('35')

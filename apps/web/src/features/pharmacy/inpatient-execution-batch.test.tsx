@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -54,7 +55,7 @@ function mount(initial = facts, options: { admission?: InpatientAdmission; recov
     }
     if (path.endsWith('/clinical')) return Response.json(clinical)
     if (path.endsWith('/clinical-catalog')) return Response.json({ diagnoses: [], medications: [], services: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json({ clinicalReview: null, epoch: 'epoch-1', initialStateHash: 'hash-1', kind: 'candidate', scenarioId: 'scenario-1', scenarioRunId: 'run-1', seed: 1, status: 'active', virtualTime: '2026-08-24T15:00:00+08:00', workspaceId: 'workspace-demo' })
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: '2026-08-24T15:00:00+08:00', revision: 1 })
     throw new Error(`Unexpected read ${path}`)
   }))
   function Subject({ active = true }: { active?: boolean }) { const write = useInpatientWriteIntent(session, () => client.invalidateQueries({ queryKey: ['inpatient'] })); return options.recoveryOnly ? <InpatientWriteRecovery write={write} locale="zh-CN" /> : <InpatientClinical admission={currentAdmission} session={session} locale={options.locale ?? 'zh-CN'} write={write} active={active} /> }
@@ -315,7 +316,7 @@ it('恢复期间切离页签，不因回执不存在而在非活动页签重发�
 
 it('执行时间读取失败明确提示并允许重试，未加载时不能核实或保存', async () => {
   let failClock = true
-  mount(education, { beforeRequest: async path => path.endsWith('/scenario-runs/current') && failClock ? Response.json({ error: { code: 'UNAVAILABLE', message: '合成执行时间暂不可读' } }, { status: 503 }) : undefined })
+  mount(education, { beforeRequest: async path => path.endsWith('/workspace/clock') && failClock ? Response.json({ error: { code: 'UNAVAILABLE', message: '合成执行时间暂不可读' } }, { status: 503 }) : undefined })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '集中记录健康教育' }))
   const dialog = screen.getByRole('dialog', { name: '集中记录健康教育' })
@@ -390,14 +391,18 @@ async function selectExecution(user: ReturnType<typeof userEvent.setup>, item: (
     if (item.action !== 'request-prn') await user.click(dialog.getByRole('checkbox', { name: `已核实实际${item.label}：${order.display}` }))
     await user.click(dialog.getByRole('checkbox', { name: `选择${item.label}：${order.display}` }))
   }
-  await user.click(dialog.getByRole('button', { name: item.action === 'request-prn' ? '核对 PRN 发起 (2)' : `核对${item.label}记录 (2)` }))
+  const reviewBtn = dialog.getByRole('button', { name: item.action === 'request-prn' ? '核对 PRN 发起 (2)' : `核对${item.label}记录 (2)` })
+  expect(reviewBtn.hasAttribute('data-agent-confirm')).toBe(false)
+  await user.click(reviewBtn)
   return dialog
 }
 
 it.each(recoveryCases.flatMap(item => [false, true].map(global => ({ ...item, global }))))('原$action回执404且$status/$recordStatus时不重发，保留原尝试，全局入口=$global', async item => {
   const original = mount(item.initial, { afterMutation: () => { throw new TypeError('合成响应丢失') } }), user = userEvent.setup()
   let dialog = await selectExecution(user, item)
-  await user.click(dialog.getByRole('button', { name: item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录` }))
+  const confirmExecBtn = dialog.getByRole('button', { name: item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录` })
+  expect(confirmExecBtn.getAttribute('data-agent-confirm')).toBe(item.action === 'request-prn' ? '确认发起 PRN' : `确认保存${item.label}记录`)
+  await user.click(confirmExecBtn)
   await dialog.findByText(/原结果待查明/)
   const intentKey = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.inpatient-intent:'))!, intent = sessionStorage.getItem(intentKey)
   const draftKey = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.execution-batch:'))!, draft = sessionStorage.getItem(draftKey)

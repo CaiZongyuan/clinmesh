@@ -1,11 +1,15 @@
 import {
+  activeHisOperationsResponseSchema,
   getHisOperation,
+  type ActiveHisOperationsResponse,
   type HisOperationDefinition,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
-import { sessionContextSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
 import {
   agentCapabilityContextSchema,
+  agentCapabilityGrantPurposeSchema,
+  type AgentCapabilityGrantPurpose,
   agentCapabilityGrantSchema,
   agentCapabilityGrantListSchema,
   agentCapabilityGrantViewSchema,
@@ -16,6 +20,7 @@ import {
   revokedAgentCapabilityGrantSchema,
 } from '@clinmesh/contracts/agent'
 import { Command, CommanderError, Option } from 'commander'
+import { DISEASE_PACK_ARCHIVE_LIMITS } from '@clinmesh/contracts/disease-pack'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { z } from 'zod'
@@ -27,6 +32,9 @@ import {
   transportError,
 } from './http-executor.ts'
 import { registerDataCommands } from './data-commands.ts'
+import { CliProblem, assertCliOperationPolicy } from './operation-policy.ts'
+
+export { assertCliOperationPolicy }
 
 interface WritableStream {
   write(chunk: string): unknown
@@ -37,9 +45,15 @@ export interface CliIO {
   stdout: WritableStream
 }
 
+export interface CliContextReadOptions {
+  operationId?: string
+  profile?: string
+}
+
 export interface CliDependencies {
   authMode?: 'agent' | 'human'
   cwd?: string
+  defaultProfile?: string
   execute?: (
     operationId: string,
     input: unknown,
@@ -50,31 +64,9 @@ export interface CliDependencies {
   ) => Promise<unknown>
   fetch?: typeof globalThis.fetch
   profiles?: ProfileStore
-  readContext?: () => Promise<unknown>
+  readActiveOperations?: (options?: { profile?: string }) => Promise<ActiveHisOperationsResponse>
+  readContext?: (options?: CliContextReadOptions) => Promise<unknown>
   readStdin?: () => Promise<string>
-}
-
-class CliProblem extends Error {
-  readonly exitCode: number
-  readonly problem: {
-    code: string
-    conflict?: unknown
-    correlationId?: string
-    message: string
-    outcome: 'ambiguous' | 'definitely_not_sent'
-    retryable: boolean
-    type: string
-  }
-
-  constructor(
-    exitCode: number,
-    problem: CliProblem['problem'],
-  ) {
-    super(problem.message)
-    this.name = 'CliProblem'
-    this.exitCode = exitCode
-    this.problem = problem
-  }
 }
 
 function configProblem(code: string, message: string): CliProblem {
@@ -105,6 +97,68 @@ function humanProfileForbiddenProblem(message = 'Agent execution context cannot 
     retryable: false,
     type: 'authentication',
   })
+}
+
+async function readExecutionContext(
+  operationId: string,
+  profile: string | undefined,
+  dependencies: CliDependencies,
+): Promise<
+  | {
+      readonly kind: 'agent'
+      readonly operationIds: readonly string[]
+      readonly purpose: AgentCapabilityGrantPurpose
+      readonly worldMode: WorldMode
+    }
+  | {
+      readonly kind: 'human'
+      readonly worldMode: WorldMode
+    }
+> {
+  if (dependencies.authMode === 'agent') {
+    if (dependencies.readContext === undefined) {
+      throw configProblem('context_reader_unavailable', 'No Agent context reader is configured')
+    }
+    const raw = await dependencies.readContext({ operationId })
+    const parsed = agentCapabilityContextSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw invalidResponseError(operationId, false, undefined, parsed.error)
+    }
+    return {
+      kind: 'agent',
+      operationIds: parsed.data.grant.operationIds,
+      purpose: parsed.data.purpose,
+      worldMode: parsed.data.worldMode,
+    }
+  }
+  if (dependencies.readContext !== undefined) {
+    const raw = await dependencies.readContext({
+      operationId,
+      ...(profile === undefined ? {} : { profile }),
+    })
+    const parsed = sessionContextResponseSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw invalidResponseError(operationId, false, undefined, parsed.error)
+    }
+    return {
+      kind: 'human',
+      worldMode: parsed.data.worldMode,
+    }
+  }
+  if (dependencies.profiles !== undefined) {
+    const session = await humanQuery(
+      profile ?? 'default',
+      operationId,
+      '/api/auth/context',
+      sessionContextResponseSchema,
+      dependencies,
+    )
+    return {
+      kind: 'human',
+      worldMode: session.worldMode,
+    }
+  }
+  throw configProblem('context_reader_unavailable', 'No human context reader is configured')
 }
 
 function assertHumanMode(dependencies: CliDependencies | undefined): void {
@@ -149,20 +203,28 @@ function tableCell(value: unknown): string {
   return JSON.stringify(value)
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function tableRows(data: unknown): Array<Record<string, unknown>> {
   let values: unknown[]
   if (Array.isArray(data)) {
     values = data
-  } else if (typeof data === 'object' && data !== null) {
-    values = Object.values(data as Record<string, unknown>).find(Array.isArray) ?? [data]
+  } else if (isRecord(data)) {
+    const entries = Object.values(data)
+    const nestedRows = entries.find(
+      (value): value is unknown[] => Array.isArray(value) && (
+        value.length === 0
+          ? Object.keys(data).length === 1
+          : value.every(isRecord)
+      ),
+    )
+    values = nestedRows ?? [data]
   } else {
     values = [data]
   }
-  return values.map(value => (
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : { value }
-  ))
+  return values.map(value => (isRecord(value) ? value : { value }))
 }
 
 function writeTable(stream: WritableStream, data: unknown): void {
@@ -219,6 +281,7 @@ function serializableOperation(operation: ReturnType<typeof listHisOperations>[n
     skill: operation.skill,
     summary: operation.summary,
     version: operation.version,
+    worlds: operation.worlds,
   }
 }
 
@@ -280,23 +343,23 @@ function commandForPath(program: Command, path: readonly string[]): Command {
   return parent
 }
 
-async function readStdin(): Promise<string> {
+async function readStdin(inputLimit = maximumInputBytes): Promise<string> {
   let content = ''
   let bytes = 0
   for await (const chunk of process.stdin) {
     const text = String(chunk)
     bytes += Buffer.byteLength(text, 'utf8')
-    if (bytes > maximumInputBytes) throw inputSourceProblem('--input exceeds the 1 MiB limit')
+    if (bytes > inputLimit) throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
     content += text
   }
   return content
 }
 
-async function readStructuredInput(source: string, dependencies: CliDependencies): Promise<unknown> {
+async function readStructuredInput(source: string, dependencies: CliDependencies, inputLimit = maximumInputBytes): Promise<unknown> {
   let content: string
   try {
     if (source === '-') {
-      content = await (dependencies.readStdin ?? readStdin)()
+      content = await (dependencies.readStdin ?? (() => readStdin(inputLimit)))()
     } else {
       if (!source.startsWith('@')) throw inputSourceProblem('--input must be @<workspace-path> or -')
       const cwd = dependencies.cwd ?? process.cwd()
@@ -316,8 +379,8 @@ async function readStructuredInput(source: string, dependencies: CliDependencies
       }
       const metadata = await stat(realPath)
       if (!metadata.isFile()) throw inputSourceProblem('--input must resolve to a regular file')
-      if (metadata.size > maximumInputBytes) {
-        throw inputSourceProblem('--input exceeds the 1 MiB limit')
+      if (metadata.size > inputLimit) {
+        throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
       }
       content = await readFile(realPath, 'utf8')
     }
@@ -325,8 +388,8 @@ async function readStructuredInput(source: string, dependencies: CliDependencies
     if (error instanceof CliProblem) throw error
     throw inputSourceProblem('The structured input could not be read')
   }
-  if (Buffer.byteLength(content, 'utf8') > maximumInputBytes) {
-    throw inputSourceProblem('--input exceeds the 1 MiB limit')
+  if (Buffer.byteLength(content, 'utf8') > inputLimit) {
+    throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
   }
   try {
     return JSON.parse(content) as unknown
@@ -344,9 +407,35 @@ async function showHumanContext(
     profileName,
     'auth.context.read',
     '/api/auth/context',
-    sessionContextSchema,
+    sessionContextResponseSchema,
     dependencies,
   ))
+}
+
+const HUMAN_PRACTITIONER_ROLE_EXEMPT_PATHS = new Set([
+  '/api/auth/sign-in/email',
+  '/api/auth/sign-out',
+  '/api/auth/staff-activation/complete',
+])
+
+async function resolveHumanMutationPractitionerRoleId(
+  profileName: string,
+  dependencies: CliDependencies | undefined,
+): Promise<string | undefined> {
+  const session = dependencies?.readContext !== undefined
+    ? sessionContextResponseSchema.parse(await dependencies.readContext({
+        operationId: 'auth.context.read',
+        profile: profileName,
+      }))
+    : await humanQuery(
+        profileName,
+        'auth.context.read',
+        '/api/auth/context',
+        sessionContextResponseSchema,
+        dependencies,
+      )
+  const roleId = session.actor.practitionerRoleId?.trim()
+  return roleId !== undefined && roleId.length > 0 ? roleId : undefined
 }
 
 async function humanRequest<Schema extends z.ZodType>(
@@ -355,7 +444,7 @@ async function humanRequest<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   dependencies: CliDependencies | undefined,
-  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' },
+  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST'; practitionerRoleId?: string },
 ): Promise<z.infer<Schema>> {
   assertHumanMode(dependencies)
   const profile = await profileStore(dependencies).load(profileName)
@@ -364,6 +453,11 @@ async function humanRequest<Schema extends z.ZodType>(
   }
   const request = dependencies?.fetch ?? globalThis.fetch
   const mutation = options.method === 'POST'
+  const pathname = path.split('?', 1)[0] ?? path
+  const practitionerRoleId = options.practitionerRoleId
+    ?? (mutation && !HUMAN_PRACTITIONER_ROLE_EXEMPT_PATHS.has(pathname)
+      ? await resolveHumanMutationPractitionerRoleId(profileName, dependencies)
+      : undefined)
   const execution = options.idempotencyKey === undefined
     ? undefined
     : { idempotencyKey: options.idempotencyKey }
@@ -379,6 +473,9 @@ async function humanRequest<Schema extends z.ZodType>(
           ? {}
           : { 'idempotency-key': options.idempotencyKey }),
         ...(mutation ? { origin: new URL(profile.serverUrl).origin } : {}),
+        ...(practitionerRoleId === undefined
+          ? {}
+          : { [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }),
       },
       method: options.method,
     })
@@ -396,11 +493,13 @@ async function humanMutation<Schema extends z.ZodType>(
   schema: Schema,
   dependencies: CliDependencies | undefined,
   idempotencyKey?: string,
+  practitionerRoleId?: string,
 ): Promise<z.infer<Schema>> {
   return humanRequest(profileName, operationId, path, schema, dependencies, {
     body,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     method: 'POST',
+    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
   })
 }
 
@@ -469,7 +568,8 @@ function registerOperation(
     }
     const input = operation.input.parse(inputSource === undefined
       ? typedInput
-      : await readStructuredInput(inputSource, dependencies))
+      : await readStructuredInput(inputSource, dependencies, operation.id === 'admin.disease-packs.install'
+        ? 4 * Math.ceil(DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes / 3) + 128 : maximumInputBytes))
     const idempotencyKey = typeof options.idempotencyKey === 'string'
       ? options.idempotencyKey
       : undefined
@@ -477,6 +577,19 @@ function registerOperation(
     if (dependencies.authMode === 'agent' && profile !== undefined) {
       throw humanProfileForbiddenProblem()
     }
+    const trustedContext = await readExecutionContext(operation.id, profile, dependencies)
+    assertCliOperationPolicy({
+      authMode: trustedContext.kind,
+      ...(trustedContext.kind === 'agent'
+        ? {
+            grantOperationIds: trustedContext.operationIds,
+            grantPurpose: trustedContext.purpose,
+          }
+        : {}),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      operation,
+      worldMode: trustedContext.worldMode,
+    })
     const executionContext = {
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(profile === undefined ? {} : { profile }),
@@ -539,11 +652,56 @@ export function createCliProgram(
     }
   })
 
+  const resolveActiveOperations = async (
+    profile: string | undefined,
+  ): Promise<ActiveHisOperationsResponse | undefined> => {
+    if (dependencies?.authMode === 'agent') {
+      if (profile !== undefined) {
+        throw humanProfileForbiddenProblem()
+      }
+      if (dependencies.readActiveOperations !== undefined) {
+        return dependencies.readActiveOperations()
+      }
+      return undefined
+    }
+    const effectiveProfile = profile ?? dependencies?.defaultProfile
+    if (effectiveProfile !== undefined) {
+      if (dependencies?.readActiveOperations !== undefined) {
+        return dependencies.readActiveOperations({ profile: effectiveProfile })
+      }
+      return humanQuery(
+        effectiveProfile,
+        'operations.list',
+        '/api/his/v1/operations',
+        activeHisOperationsResponseSchema,
+        dependencies,
+      )
+    }
+    return undefined
+  }
+
   const operations = program.command('operations').description('Inspect the HIS operation catalog')
   operations
     .command('list')
     .description('List available HIS operations')
-    .action(() => {
+    .option('--profile <name>', 'Query active callable operations from a connected server profile')
+    .action(async (...args: unknown[]) => {
+      const invoked = actionCommand(args, 'operations list')
+      const rawProfile = invoked.opts().profile
+      const profile = typeof rawProfile === 'string' ? z.string().min(1).parse(rawProfile) : undefined
+      const liveDiscovery = await resolveActiveOperations(profile)
+      if (liveDiscovery !== undefined) {
+        const activeIds = new Set(liveDiscovery.operations.map(op => op.id))
+        const filtered = listHisOperations()
+          .filter(op => activeIds.has(op.id))
+          .map(serializableOperation)
+        writeSuccess({
+          bootedModules: liveDiscovery.bootedModules,
+          operations: filtered,
+          worldMode: liveDiscovery.worldMode,
+        })
+        return
+      }
       writeSuccess({ operations: listHisOperations().map(serializableOperation) })
     })
 
@@ -669,8 +827,10 @@ export function createCliProgram(
         'auth.role.use',
         '/api/auth/role',
         { practitionerRoleId: options.practitionerRoleId },
-        sessionContextSchema,
+        sessionContextResponseSchema,
         dependencies,
+        undefined,
+        options.practitionerRoleId,
       )
       writeSuccess(data)
     })
@@ -694,8 +854,14 @@ export function createCliProgram(
           })
         }
         if (dependencies.readContext === undefined) throw new Error('No Agent context reader configured')
-        const data = agentCapabilityContextSchema.parse(await dependencies.readContext())
-        writeSuccess(data)
+        const raw = await dependencies.readContext({
+          operationId: 'agent.context.read',
+        })
+        const parsed = agentCapabilityContextSchema.safeParse(raw)
+        if (!parsed.success) {
+          throw invalidResponseError('agent.context.read', false, undefined, parsed.error)
+        }
+        writeSuccess(parsed.data)
         return
       }
       if (typeof profile !== 'string') {
@@ -842,10 +1008,20 @@ export function createCliProgram(
     .requiredOption('--practitioner-role-id <id>', 'Practitioner Role ID')
     .requiredOption('--idempotency-key <key>', 'Stable key for this control-plane intent')
     .addOption(
+      new Option('--purpose <purpose>', 'Grant purpose')
+        .choices([...agentCapabilityGrantPurposeSchema.options])
+        .default('assist'),
+    )
+    .addOption(
       new Option('--operation <id>', 'Allowed HIS operation (repeatable)')
         .argParser(collect)
         .default([])
         .makeOptionMandatory(),
+    )
+    .addOption(
+      new Option('--propose-operation <id>', 'Allowed Tier-2 HIS operation for agent-action.propose (repeatable)')
+        .argParser(collect)
+        .default([]),
     )
     .addOption(
       new Option('--ttl-seconds <seconds>', 'Grant lifetime in seconds')
@@ -860,13 +1036,20 @@ export function createCliProgram(
         operation: z.array(z.string()),
         practitionerRoleId: z.string(),
         profile: z.string().min(1),
+        proposeOperation: z.array(z.string()),
+        purpose: agentCapabilityGrantPurposeSchema,
         ttlSeconds: z.number(),
       }).parse(invoked.opts())
       for (const operationId of options.operation) getHisOperation(operationId)
+      for (const operationId of options.proposeOperation) getHisOperation(operationId)
       const input = createAgentCapabilityGrantInputSchema.parse({
         agentClientId: options.agentClientId,
         operationIds: options.operation,
+        ...(options.proposeOperation.length > 0
+          ? { proposeOperationIds: options.proposeOperation }
+          : {}),
         practitionerRoleId: options.practitionerRoleId,
+        purpose: options.purpose,
         ttlSeconds: options.ttlSeconds,
       })
       const data = await humanMutation(
@@ -908,8 +1091,45 @@ export function createCliProgram(
     .command('schema')
     .description('Show the machine-readable contract for one HIS operation')
     .argument('<operation-id>')
-    .action((operationId: string) => {
-      writeSuccess({ operation: operationSchema(getHisOperation(operationId)) })
+    .option('--profile <name>', 'Validate operation availability against a connected server profile')
+    .action(async (...args: unknown[]) => {
+      const operationId = String(args[0])
+      const invoked = actionCommand(args, 'operations schema')
+      const rawProfile = invoked.opts().profile
+      const profile = typeof rawProfile === 'string' ? z.string().min(1).parse(rawProfile) : undefined
+      const operation = getHisOperation(operationId)
+      const liveDiscovery = await resolveActiveOperations(profile)
+      if (liveDiscovery !== undefined && !liveDiscovery.operations.some(item => item.id === operation.id)) {
+        if (operation.ownerModule !== 'kernel' && !liveDiscovery.bootedModules.includes(operation.ownerModule)) {
+          throw new CliProblem(3, {
+            code: 'MODULE_DISABLED',
+            message: `Operation ${operation.id} is unavailable because its owning module "${operation.ownerModule}" is disabled`,
+            operationId: operation.id,
+            outcome: 'definitely_not_sent',
+            retryable: false,
+            type: 'authorization',
+          })
+        }
+        if (!(operation.worlds as readonly string[]).includes(liveDiscovery.worldMode)) {
+          throw new CliProblem(3, {
+            code: 'OPERATION_WORLD_NOT_ALLOWED',
+            message: `Operation ${operation.id} is not allowed in world "${liveDiscovery.worldMode}"`,
+            operationId: operation.id,
+            outcome: 'definitely_not_sent',
+            retryable: false,
+            type: 'authorization',
+          })
+        }
+        throw new CliProblem(3, {
+          code: 'OPERATION_NOT_ALLOWED',
+          message: `Operation ${operation.id} is not allowed for the active caller`,
+          operationId: operation.id,
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'authorization',
+        })
+      }
+      writeSuccess({ operation: operationSchema(operation) })
     })
 
   registerDataCommands(program, {

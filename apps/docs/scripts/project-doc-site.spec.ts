@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -11,7 +11,12 @@ import {
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
 } from '../public-manifest.ts'
-import { extractAllPortalProjections } from './extractors/index.ts'
+import { extractBenchmarksProjection } from './extractors/extract-benchmarks.ts'
+import { extractDecisionsProjection } from './extractors/extract-decisions.ts'
+import { extractDocSources } from './extractors/extract-doc-sources.ts'
+import { extractGlossariesProjection } from './extractors/extract-glossaries.ts'
+import { extractSystemMapHomeProjection } from './extractors/extract-home.ts'
+import { extractLandingSummaryProjection } from './extractors/extract-landing-summary.ts'
 import {
   deriveAgentSurfaceStats,
   deriveArchitectureProjection,
@@ -53,6 +58,91 @@ describe('project-doc-site deterministic projection & allowlist', () => {
     expect(rewritten).toContain('](https://github.com/CaiZongyuan/clinmesh/blob/deadbeef1234/packages/contracts/src/his-operations.ts#L10)')
   })
 
+  it('rejects links targeting docs/decisions/proposed/, docs/decisions/rejected/, and other forbidden private paths', () => {
+    const tempRepo = mkdtempSync(join(tmpdir(), 'clinmesh-project-links-'))
+    try {
+      mkdirSync(join(tempRepo, 'docs/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/decisions/proposed/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/decisions/rejected/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/postmortem'), { recursive: true })
+      mkdirSync(join(tempRepo, '.prototypes'), { recursive: true })
+
+      writeFileSync(join(tempRepo, 'docs/architecture/public.md'), '# Public\n', 'utf8')
+      writeFileSync(
+        join(tempRepo, 'docs/decisions/proposed/architecture/2026-12-09-secret-proposal.md'),
+        '# Proposed\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(tempRepo, 'docs/decisions/rejected/architecture/2026-12-09-rejected-idea.md'),
+        '# Rejected\n',
+        'utf8',
+      )
+      writeFileSync(join(tempRepo, 'docs/postmortem/2026-12-09-incident.md'), '# Postmortem\n', 'utf8')
+      writeFileSync(join(tempRepo, '.prototypes/draft.html'), '<html />\n', 'utf8')
+
+      const baseOptions = {
+        sourcePath: 'docs/architecture/public.md',
+        route: 'architecture/public.md',
+        pages: [
+          {
+            source: 'docs/architecture/public.md',
+            route: 'architecture/public.md',
+            title: 'Public',
+            nav: 'architecture' as const,
+            group: 'Test',
+            order: 1,
+          },
+        ],
+        rootDir: tempRepo,
+        repositoryRef: 'deadbeef1234',
+        repositoryUrl: 'https://github.com/CaiZongyuan/clinmesh',
+      }
+
+      const forbiddenSamples = [
+        '参见 [未落地提案](../decisions/proposed/architecture/2026-12-09-secret-proposal.md)。',
+        '参见 [带行号提案](../decisions/proposed/architecture/2026-12-09-secret-proposal.md:12)。',
+        '参见 [已否决方案](../decisions/rejected/architecture/2026-12-09-rejected-idea.md)。',
+        '参见 [不存在的否决路径](../decisions/rejected/architecture/2026-12-09-missing.md)。',
+        '参见 [编码绕过](../decisions/%70roposed/architecture/2026-12-09-secret-proposal.md)。',
+        '[ref-proposal]\n\n[ref-proposal]: ../decisions/proposed/architecture/2026-12-09-secret-proposal.md',
+        '参见 [外链提案](https://github.com/CaiZongyuan/clinmesh/blob/main/docs/decisions/proposed/architecture/2026-12-09-secret-proposal.md)。',
+        '参见 [站内否决](/architecture/decisions/rejected/2026-12-09-rejected-idea)。',
+        '参见 [内部复盘](../postmortem/2026-12-09-incident.md)。',
+        '参见 [临时原型](../../.prototypes/draft.html)。',
+      ]
+
+      for (const sample of forbiddenSamples) {
+        expect(() => rewriteMarkdownLinks(sample, baseOptions), `Expected rejection for: ${sample}`).toThrow(
+          /forbidden non-public target/,
+        )
+      }
+
+      // Plain prose or inline code mentioning forbidden directories must remain allowed
+      const safeProse = '公开门户严禁投影 `docs/decisions/proposed/` 与 `docs/decisions/rejected/` 目录。'
+      expect(rewriteMarkdownLinks(safeProse, baseOptions)).toBe(safeProse)
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true })
+    }
+  })
+
+  it('projects every PUBLIC_DOC_PAGES source cleanly with zero proposed/ or rejected/ links', () => {
+    for (const page of PUBLIC_DOC_PAGES) {
+      const raw = readFileSync(resolve(repoRoot, page.source), 'utf8').replace(/\r\n/g, '\n')
+      const rewritten = rewriteMarkdownLinks(raw, {
+        sourcePath: page.source,
+        route: page.route,
+        pages: PUBLIC_DOC_PAGES,
+        rootDir: repoRoot,
+        repositoryRef: 'deadbeef1234',
+        repositoryUrl: 'https://github.com/CaiZongyuan/clinmesh',
+        placeImage: () => './assets/stub.png',
+      })
+      expect(rewritten, `${page.source} leaked proposed/ link`).not.toMatch(/\]\([^)]*decisions\/proposed\//i)
+      expect(rewritten, `${page.source} leaked rejected/ link`).not.toMatch(/\]\([^)]*decisions\/rejected\//i)
+    }
+  })
+
   it('escapes bare MDX-breaking angle brackets and braces outside code fences while keeping HTML anchors and inline code', () => {
     const input = [
       '<a id="anchor-1"></a>',
@@ -92,8 +182,23 @@ describe('project-doc-site deterministic projection & allowlist', () => {
       loaded.actionFixtures,
     )
     const agentSurface = deriveAgentSurfaceStats()
-    const first = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
-    const second = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
+    // 架构确定性由独立用例覆盖。两次摘要共用真实系统地图，分别提取基准与决策。
+    const homeMap = extractSystemMapHomeProjection({
+      docSources: extractDocSources(repoRoot),
+      architecture: deriveArchitectureProjection(repoRoot),
+      ontology,
+      glossaries: extractGlossariesProjection(repoRoot, ontology),
+      totalOperations: agentSurface.totalOperations,
+      byRisk: agentSurface.byRisk,
+    })
+    const deriveSummary = () => extractLandingSummaryProjection({
+      benchmarks: extractBenchmarksProjection(repoRoot),
+      decisions: extractDecisionsProjection(repoRoot),
+      homeMap,
+      agentSurface,
+    })
+    const first = deriveSummary()
+    const second = deriveSummary()
 
     const serialized = JSON.stringify(first)
     expect(serialized).toBe(JSON.stringify(second))

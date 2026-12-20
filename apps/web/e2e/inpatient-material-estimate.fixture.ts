@@ -1,3 +1,4 @@
+import { getPresetDefaultEnabledModuleIds } from '../../server/src/kernel/module-catalog.ts'
 import { once } from 'node:events'
 import { rm } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
@@ -9,6 +10,7 @@ import { selectInpatientStage } from './inpatient-ui.ts'
 
 async function startEstimateBrowserServer(webRoot: string, unknown = false, beforeGeneration?: () => Promise<void>) {
   const prepared = await preparePciPaymentDrgFixture()
+  prepared.options.enabledModules = [...getPresetDefaultEnabledModuleIds({ worldMode: 'sandbox', capabilityScope: 'full-hospital' }), 'clinical-proposal']
   const modelFeatures: string[] = []
   prepared.options.consultationModel = 'synthetic-estimate-model'
   prepared.options.autoDispatchIntervalMs = 25

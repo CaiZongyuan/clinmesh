@@ -79,6 +79,7 @@ import type {
 } from '@clinmesh/contracts/refunds'
 import type { z } from 'zod'
 import {
+  createInTransactionHookToken,
   createPortToken,
   type ActorContext,
   type CommandEffect,
@@ -147,6 +148,7 @@ export interface DomainCodedError extends Error {
 
 const DOMAIN_CODED_ERROR_NAMES = new Set([
   'BillingError',
+  'IdentityError',
   'InsuranceError',
   'DrgCnError',
   'InpatientError',
@@ -185,6 +187,15 @@ export interface BillingSimulatorPort {
 export interface BillingContextPort {
   virtualTime(context: RepositoryContext): string
   readScenarioRunStatus(context: ActorContext): 'active' | 'completed' | 'closed'
+  assertSubjectAccess?(
+    context: ActorContext,
+    subject: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+    mode: 'read' | 'write',
+  ): void
   readPaymentOwnerIdentity(
     context: RepositoryContext,
     ownerId: string,
@@ -194,6 +205,24 @@ export interface BillingContextPort {
     readonly outpatientId: string | null
   } | undefined
 }
+
+export interface BillingOutpatientPaymentSettledHookPayload {
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly category: 'laboratory' | 'medication'
+  readonly nextStatus: 'awaiting-lis' | 'awaiting-dispense'
+  readonly updatedAt: string
+  readonly prescriptionId: string | null
+  readonly chargeItemId: string
+}
+
+export const BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK = createInTransactionHookToken<BillingOutpatientPaymentSettledHookPayload>(
+  'billing.outpatient-payment.settled',
+  {
+    publisherModuleId: 'billing',
+    description: '门诊检验或处方收费结清时在命令事务内同步触发的同事务钩子，由门诊与药房各自推进自有状态',
+  },
+)
 
 export interface BillingOutpatientCaseBinding {
   readonly caseId: string
@@ -233,6 +262,7 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     caseIds: readonly string[],
   ): Map<string, BillingOutpatientCaseBinding>
+  listArchivedCaseIds?(context: ActorContext): readonly string[]
   listCaseIdsForScenarioRun(context: ActorContext): string[]
   readInvestigationRequestState(
     context: RepositoryContext,
@@ -250,7 +280,7 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     prescriptionId: string,
   ): BillingPrescriptionItemRow[]
-  listWithdrawnPrescriptionIds(context: RepositoryContext): Set<string>
+  listInactivePrescriptionIds(context: RepositoryContext): Set<string>
   readPrescriptionPaymentState?(
     context: RepositoryContext,
     prescriptionId: string,
@@ -259,15 +289,6 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     prescriptionId: string,
   ): BillingPrescriptionChargeLine[]
-  markCaseAwaitingPaymentFollowUp?(
-    context: RepositoryContext,
-    input: {
-      readonly caseId: string
-      readonly status: 'awaiting-lis' | 'awaiting-dispense'
-      readonly updatedAt: string
-      readonly prescriptionId: string | null
-    },
-  ): void
 }
 
 export interface BillingAdmissionBinding {
@@ -320,7 +341,11 @@ export interface BillingInpatientContextPort {
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
   assertAdmitted(context: ActorContext, admissionId: string): BillingAdmissionBinding
-  admissionBinding(context: ActorContext, admissionId: string): BillingAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): BillingAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): BillingAdmissionBinding
   readAdmissionFinancialState(
     context: RepositoryContext,
@@ -564,7 +589,7 @@ export interface BillingInvestigationPort {
       now: string
     },
   ): {
-    billing: OutpatientInvestigationBillingView
+    billing: OutpatientInvestigationBillingView | undefined
     effects: CommandEffect[]
   }
   readOutpatientInvestigation(context: ActorContext, requestId: string): OutpatientInvestigationBillingView | undefined
@@ -676,6 +701,7 @@ export interface BillingOutpatientPort {
   ): void
   hasBillableNonRegistrationCharge(context: RepositoryContext, caseId: string): boolean
   hasPendingCancellationRefunds(context: ActorContext): boolean
+  unpaidInvestigationIds(context: RepositoryContext, requestIds: readonly string[]): ReadonlySet<string>
   listInsuredPatientIds(context: RepositoryContext, patientIds: readonly string[]): ReadonlySet<string>
 }
 
@@ -988,4 +1014,97 @@ export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPo
   ): void
 }
 
-export const BILLING_PORT = createPortToken<BillingPort>('billing.port')
+export const BILLING_PORT = createPortToken<BillingPort>('billing.port', { owner: 'billing' })
+
+export interface BillingOutpatientPeerPort {
+  isReturnRegistration(context: RepositoryContext, patientId: string, caseId: string, encounterId: string): boolean
+  readCaseBinding(context: RepositoryContext, caseId: string): BillingOutpatientCaseBinding | undefined
+  readCaseBindingsByIds(context: RepositoryContext, caseIds: readonly string[]): Map<string, BillingOutpatientCaseBinding>
+  listArchivedCaseIds?(context: ActorContext): readonly string[]
+  listCaseIdsForScenarioRun(context: ActorContext): string[]
+  completeScenarioIfReady(context: ActorContext): CommandEffect[]
+}
+
+export interface BillingDiagnosticsPeerPort {
+  readPaymentOwnerIdentity(
+    context: RepositoryContext,
+    ownerId: string,
+  ): { readonly patientId: string; readonly encounterId: string; readonly outpatientId: string | null } | undefined
+  readInvestigationRequestState(
+    context: RepositoryContext,
+    requestId: string,
+  ): {
+    readonly status: 'issued' | 'accepted' | 'in-progress' | 'generation-failed' | 'reported' | 'acknowledged' | 'cancelled'
+    readonly requestKind: 'laboratory' | 'imaging' | 'pathology' | 'examination'
+  } | undefined
+  readInvestigationRequestAdmissionId(context: RepositoryContext, requestId: string): string | null | undefined
+  listCancelledInvestigationRequestIds(context: RepositoryContext): Set<string>
+}
+
+export interface BillingPharmacyPeerPort {
+  listPrescriptionItems(context: RepositoryContext, prescriptionId: string): BillingPrescriptionItemRow[]
+  listInactivePrescriptionIds(context: RepositoryContext): Set<string>
+  readPrescriptionPaymentState(
+    context: RepositoryContext,
+    prescriptionId: string,
+  ): { readonly status: string; readonly withdrawn: boolean } | undefined
+  listPrescriptionChargeLines(context: RepositoryContext, prescriptionId: string): BillingPrescriptionChargeLine[]
+}
+
+export interface BillingScopeLookupPort {
+  findChargeRecordCaseId(context: RepositoryContext, chargeItemId: string): string | undefined
+  findCollectionTransactionScope(
+    context: RepositoryContext,
+    paymentId: string,
+  ):
+    | { readonly ownerKind: string; readonly ownerId: string; readonly patientId: string; readonly encounterId: string }
+    | { readonly allocatedCaseId: string }
+    | undefined
+  findPaymentPreviewCaseId(context: RepositoryContext, previewId: string): string | undefined
+  findMultiChargePaymentPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly caseId: string; readonly patientId: string; readonly encounterId: string } | undefined
+  findInsuranceEventScope(
+    context: RepositoryContext,
+    eventId: string,
+  ): { readonly patientId: string; readonly targetKind: string; readonly targetId: string } | undefined
+  findOutpatientRefundPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly paymentId: string; readonly chargeItemId: string } | undefined
+  findRefundTransactionScope(
+    context: RepositoryContext,
+    refundId: string,
+  ): { readonly ownerKind: string; readonly ownerId: string; readonly sourceKind: string; readonly sourceId: string } | undefined
+}
+
+export const BILLING_OUTPATIENT_PEER_PORT = createPortToken<BillingOutpatientPeerPort>(
+  'billing.outpatient-peer',
+  { owner: 'billing', description: 'Consumer-defined outpatient read/status bridge implemented by outpatient' },
+)
+
+export const BILLING_DIAGNOSTICS_PEER_PORT = createPortToken<BillingDiagnosticsPeerPort>(
+  'billing.diagnostics-peer',
+  { owner: 'billing', description: 'Consumer-defined diagnostics read bridge implemented by diagnostics' },
+)
+
+export const BILLING_PHARMACY_PEER_PORT = createPortToken<BillingPharmacyPeerPort>(
+  'billing.pharmacy-peer',
+  { owner: 'billing', description: 'Consumer-defined pharmacy read/paid bridge implemented by pharmacy' },
+)
+
+export const BILLING_INPATIENT_CONTEXT_PORT = createPortToken<BillingInpatientContextPort>(
+  'billing.inpatient-context',
+  { owner: 'billing', description: 'Consumer-defined inpatient context bridge implemented by inpatient' },
+)
+
+export const BILLING_SIMULATOR_PORT = createPortToken<BillingSimulatorPort>(
+  'billing.simulator',
+  { owner: 'billing', description: 'Consumer-defined sandbox payment simulator rule port implemented by case-simulation' },
+)
+
+export const BILLING_SCOPE_LOOKUP_PORT = createPortToken<BillingScopeLookupPort>(
+  'billing.scope-lookup',
+  { owner: 'billing', description: 'Read-only billing scope lookups for agent-runtime patient scope guard' },
+)

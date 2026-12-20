@@ -121,7 +121,7 @@ export function BillingPaymentHistory({ bill, locale, messages, onPageChange, on
                   <p className="break-all text-sm">{formatFen(payment.amountFen, locale)}</p>
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="outline" disabled={recovering} onClick={() => onCloseReview(payment.paymentId)}>{messages.cancel}</Button>
-                    <Button disabled={recoveryBlocked} onClick={async () => {
+                    <Button data-agent-confirm={payment.kind === 'multi-charge' ? (locale === 'zh-CN' ? '查询原合并收款' : 'Query original combined payment') : messages.recoverPayment} disabled={recoveryBlocked} onClick={async () => {
                       try { await onRecover(payment.paymentId) }
                       catch { /* The workspace displays the mutation error. */ }
                       finally { onCloseReview(payment.paymentId) }

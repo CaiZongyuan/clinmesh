@@ -1,5 +1,6 @@
 export {
   DATA_GOVERNANCE_PORT,
+  REMOTE_DISTRIBUTION_PORT,
   DataGovernanceError,
   type ActiveBootStateSyncInput,
   type AssemblyModuleStatusView,
@@ -9,8 +10,12 @@ export {
   type AssetInspectionView,
   type AssetSchemaView,
   type DataGovernancePort,
+  type IntegrationProbeEndpointConfig,
+  type IntegrationProbeEndpointEntry,
   type PackListView,
   type RedactedRemoteView,
+  type RemoteDistributionHostSupport,
+  type RemoteDistributionPort,
   type RemoteTestResult,
   type SupervisedRestartHandler,
 } from './ports.ts'
@@ -55,6 +60,7 @@ export {
 } from './infra/data-foundation-adapter.ts'
 export {
   DataGovernanceService,
+  createBuiltinReferenceSeedAsset,
   type DataGovernanceServiceOptions,
 } from './application/data-governance-service.ts'
 export {

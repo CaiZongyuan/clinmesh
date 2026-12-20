@@ -27,6 +27,11 @@ import {
   inpatientFinancialRefundRecoverInputSchema,
 } from '@clinmesh/contracts/inpatient-finance'
 import {
+  inpatientMaterialReservationBatchInputSchema,
+  inpatientMaterialReservationCreateInputSchema,
+  inpatientMaterialReservationReleaseInputSchema,
+} from '@clinmesh/contracts/inpatient-drg-simulation'
+import {
   inpatientMaterialEstimateConfirmInputSchema,
   inpatientMaterialEstimateRequestInputSchema,
   inpatientMaterialEstimateSaveInputSchema,
@@ -710,6 +715,68 @@ export function createBillingRouter(deps: BillingRouterDeps): Hono {
   router.post('/api/his/v1/inpatient/admissions/:admissionId/material-estimates/cancel', materialEstimateHandler('cancel'))
   router.post('/api/his/v1/inpatient/admissions/:admissionId/material-estimates/save', materialEstimateHandler('save'))
   router.post('/api/his/v1/inpatient/admissions/:admissionId/material-estimates/confirm', materialEstimateHandler('confirm'))
+
+  // ── Inpatient material reservations ────────────────────────────────────────
+
+  router.get('/api/his/v1/inpatient/admissions/:admissionId/material-reservations', async (context) => {
+    try {
+      return context.json(billing.readReservations(await actor(context), context.req.param('admissionId')))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/material-reservations', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({
+        input: inpatientMaterialReservationCreateInputSchema.omit({ admissionId: true }),
+      }).strict().parse(await context.req.json())
+      return context.json(billing.createReservation(
+        await actor(context),
+        { ...body.input, admissionId: context.req.param('admissionId') },
+        requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({
+        input: inpatientMaterialReservationBatchInputSchema.omit({ admissionId: true }),
+      }).strict().parse(await context.req.json())
+      return context.json(billing.batchReservations(
+        await actor(context),
+        { ...body.input, admissionId: context.req.param('admissionId') },
+        requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({
+        input: inpatientMaterialReservationReleaseInputSchema.omit({ admissionId: true, reservationId: true }),
+      }).strict().parse(await context.req.json())
+      return context.json(billing.releaseReservation(
+        await actor(context),
+        {
+          ...body.input,
+          admissionId: context.req.param('admissionId'),
+          reservationId: context.req.param('reservationId'),
+        },
+        requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      return billingErrorResponse(context, error)
+    }
+  })
 
   return router
 }

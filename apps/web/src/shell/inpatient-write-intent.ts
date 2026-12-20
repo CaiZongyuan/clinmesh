@@ -1,3 +1,4 @@
+import { abnormalFollowupSchema, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
@@ -16,18 +17,21 @@ import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpa
 import { inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderReturnInputSchema, inpatientDispenseReturnInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { z } from 'zod'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
-import type { SessionContext } from '@clinmesh/contracts/his'
+import { returnPrescriptionRequestSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewOperationInputSchema, multiChargePaymentConfirmOperationInputSchema,
-  multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations-runtime'
+  multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations'
 import { advanceVirtualTimeInputSchema, advanceVirtualTimeResponseSchema, inpatientBedInputSchema,
   inpatientRegistrationInputSchema, inpatientSwapInputSchema, inpatientReferralInputSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { trackReceiptRecovery } from './receipt-recovery.ts'
+export { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
 import { ApiClientError, apiGet, apiMutation, getSession, newIdempotencyKey } from './api-client.ts'
-import { inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { closureActionCommandSchema, closureScopeSchema, intentKey } from './closure-intent-storage.ts'
 import { completeInpatientReviewDraft } from './inpatient-review-draft.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable } from './inpatient-review-queue.ts'
 import {
@@ -40,8 +44,18 @@ import {
 
 export { CollectedMultiChargeDraftUnreadable, OriginalContinuationUnreadable }
 
+/** 以 hisOperationCatalog 为单一真源判定挂起命令是否属于高危写入。 */
+export function isHighRiskWriteOperation(operation: string): boolean {
+  return operation !== 'scenario.advance-time' && getHisOperation(operation).risk === 'high-risk-write'
+}
+
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [
+  ...closureActionCommandSchema.options,
+  cmd('longitudinal.closure.claim-orphan', claimOrphanSchema),
+  cmd('longitudinal.closure.issue-external', issueExternalSchema),
+  cmd('longitudinal.closure.abnormal-followup', abnormalFollowupSchema),
+  cmd('longitudinal.closure.return-visit', returnVisitSchema),
   outpatientStartCommandSchema,
   z.object({ operation: z.literal('payment.multi-charge.preview'), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentPreviewOperationInputSchema }).strict(),
   z.object({ operation: z.literal('payment.multi-charge.confirm'), caseId: z.string().min(1), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentConfirmOperationInputSchema }).strict(),
@@ -97,6 +111,9 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.vital-signs.record', inpatientVitalSignsInputSchema),
   cmd('inpatient.risk-assessment.record', inpatientRiskAssessmentInputSchema),
   cmd('inpatient.order.issue', inpatientOrderIssueInputSchema),
+  cmd('prescription.return', returnPrescriptionRequestSchema.shape.input.extend({ prescriptionId: z.string().min(1) }).strict()),
+  cmd('inpatient.order.return', inpatientOrderReturnInputSchema),
+  cmd('inpatient.dispense.return', inpatientDispenseReturnInputSchema),
   cmd('inpatient.order.verify', inpatientOrderActionInputSchema),
   cmd('inpatient.order.request-stop', inpatientOrderReasonInputSchema),
   cmd('inpatient.order.verify-stop', inpatientOrderActionInputSchema),
@@ -134,14 +151,27 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.transfer.cancel', inpatientTransferActionInputSchema),
   cmd('scenario.advance-time', advanceVirtualTimeInputSchema),
 ])
-const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema,
+const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: closureScopeSchema.optional(),
   idempotencyKey: z.uuid(), command: commandSchema }).strict().refine(intent =>
   !('expectedEpoch' in intent.command.input) || intent.command.input.expectedEpoch === intent.binding.actor.epoch)
+  .refine(({ command, closureScope }) => {
+    if (!closureScope) return !command.operation.startsWith('longitudinal.')
+    if (!('patientId' in command.input) || command.input.patientId !== closureScope.patientId) return false
+    if ('closureId' in closureScope) return command.operation.startsWith('longitudinal.action.')
+      && 'closureId' in command.input && command.input.closureId === closureScope.closureId
+    return command.operation.startsWith('longitudinal.closure.')
+      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId)
+  })
 type InpatientWriteCommand = z.infer<typeof commandSchema>
 // 身份未变化也可能已切走视图；发送前守卫不进入可恢复意图。
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
 type InpatientWriteIntent = z.infer<typeof intentSchema>
 const intentChangedEvent = 'clinmesh.inpatient-intent.changed'
+
+export function isInpatientCommandRejection(error: unknown): error is ApiClientError {
+  return error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
+    && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)
+}
 
 /** 只表示实际 Command 请求的确定拒绝；回执读取失败仍须恢复原尝试。 */
 export class InpatientCommandRejection extends ApiClientError {
@@ -157,7 +187,6 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
   return command?.operation === 'inpatient.material-estimate.save' || command?.operation === 'inpatient.pci-selection.save'
 }
 
-function binding(session: SessionContext) { return bindingSchema.parse({ accountId: session.user.id, actor: session.actor }) }
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
 
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
@@ -170,16 +199,17 @@ function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
       raw.command.operation = 'admin.authored-case-pack.prepare'
     }
     const intent = intentSchema.parse(raw)
-    if (JSON.stringify(intent.binding) !== JSON.stringify(expectedBinding)) throw storageError()
+    if (JSON.stringify(intent.binding) !== JSON.stringify(expectedBinding) || intentKey(intent.binding, intent.closureScope) !== key) throw storageError()
     return { key, intent, error: null }
   } catch { return { key, intent: null, error: storageError() } }
 }
 
 /** 保存当前受信会话的原始写意图，供住院及门诊财务恢复；查询结果继续由 TanStack Query 拥有。 */
-export function useInpatientWriteIntent(session: SessionContext, onSuccess: (command: InpatientWriteCommand, response: unknown) => void | Promise<void>) {
+export function useInpatientWriteIntent(session: SessionContext, onSuccess: (command: InpatientWriteCommand, response: unknown) => void | Promise<void>,
+  closureScope?: z.infer<typeof closureScopeSchema>) {
   const expectedBinding = binding(session)
   const scope = JSON.stringify(expectedBinding)
-  const key = inpatientIntentKey(expectedBinding)
+  const key = intentKey(expectedBinding, closureScope)
   const currentScope = useRef(scope)
   currentScope.current = scope
   const mounted = useRef(true)
@@ -198,6 +228,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
   const mutation = useMutation({ mutationFn: async (raw?: InpatientWriteAttempt) => {
     if (inFlight.current) throw new ApiClientError(409, 'INPATIENT_INTENT_PENDING', 'The original command is pending')
     inFlight.current = true
+    const finishRecovery = raw === undefined || raw.recoverOriginal ? trackReceiptRecovery(scope) : undefined
     try {
       const logoutRevision = inpatientLogoutRevision()
       const current = load(key, expectedBinding)
@@ -218,7 +249,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         if (raw?.discardUnreadContinuationDraft && (!raw.recoverOriginal || current.intent === null)) throw storageError()
         if (raw?.recoverOriginal && (raw.idempotencyKey === undefined || current.intent !== null
           && JSON.stringify(commandSchema.parse(submitted)) !== JSON.stringify(current.intent.command))) throw storageError()
-        intent = current.intent ?? intentSchema.parse({ version: 1, binding: expectedBinding,
+        intent = current.intent ?? intentSchema.parse({ version: 1, binding: expectedBinding, closureScope,
           idempotencyKey: raw?.idempotencyKey ?? newIdempotencyKey(), command: submitted })
       } catch { throw new ApiClientError(400, 'INVALID_INPUT', 'Invalid inpatient intent') }
       const assertCurrent = async () => {
@@ -349,7 +380,9 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
           const definition = getHisOperation(intent.command.operation)
           const input = intent.command.input
           let path = 'admissionId' in input ? definition.http.path.replace(':admissionId', encodeURIComponent(input.admissionId)) : 'kind' in input && 'id' in input ? definition.http.path.replace(':kind', input.kind).replace(':id', encodeURIComponent(input.id)) : definition.http.path
+          if ('prescriptionId' in input) path = path.replace(':prescriptionId', encodeURIComponent(input.prescriptionId))
           if ('caseId' in input) path = path.replace(':caseId', encodeURIComponent(input.caseId))
+          if ('closureId' in input) path = path.replace(':closureId', encodeURIComponent(input.closureId))
           if ('previewId' in input) path = path.replace(':previewId', encodeURIComponent(input.previewId))
           if ('refundId' in input) path = path.replace(':refundId', encodeURIComponent(input.refundId))
           if ('paymentId' in input) path = path.replace(':paymentId', encodeURIComponent(input.paymentId))
@@ -362,8 +395,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         }
         return complete(response)
       } catch (error) {
-        if (sent && error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
-          && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)) {
+        if (sent && isInpatientCommandRejection(error)) {
           if (!sameLogin() && !stillOwnsIntent()) throw new InpatientCommandRejection(error)
           runWriteIntentRejectSettlers({
             command: intent.command,
@@ -389,7 +421,10 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         }
         throw error
       }
-    } finally { inFlight.current = false }
+    } finally {
+      inFlight.current = false
+      finishRecovery?.()
+    }
   }, onMutate: raw => raw ?? load(key, expectedBinding).intent?.command,
   onSuccess: result => { if (mounted.current && result.scope === currentScope.current && result.logoutRevision === inpatientLogoutRevision()) return onSuccess(result.command, result.response) } })
   return { pending, storageFailure, mutation, blocked: pending !== null || storageFailure !== null || mutation.isPending }

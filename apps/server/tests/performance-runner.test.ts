@@ -71,5 +71,10 @@ describe('Performance runner', () => {
       rowsWritten: expect.any(Number),
     })])
     expect(result.workloads[0]!.rowsWritten).toBeGreaterThan(0)
+    expect(result.schemaVersion).toBe('2')
+    const allocation = result.workloads[0]!.databaseBytes
+    expect(allocation.before % 4_096).toBe(0)
+    expect(allocation.after % 4_096).toBe(0)
+    expect(allocation.growth).toBe(allocation.after - allocation.before)
   })
 })

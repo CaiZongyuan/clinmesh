@@ -36,21 +36,18 @@ import {
   syntheticPatientProfileListSchema,
 } from '@clinmesh/contracts/scenario'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { verifyRepositoryPackageBoundaries } from './fixtures/package-boundaries.ts'
 import {
+  InTransactionHookRegistry,
   ModuleGraphError,
   ModuleHost,
   getTablesByOwner,
+  openClinMeshDatabase,
 } from '../src/kernel/index.ts'
-import { createBillingModule, type BillingPort } from '../src/modules/billing/index.ts'
 import {
-  CASE_SIMULATION_DOMAIN_EVENTS,
   CASE_SIMULATION_PORT,
   GoldenCaseCompileError,
   GoldenCaseCompiler,
-  SCENARIO_EPOCH_RESET_EVENT,
-  SIMULATION_OUTBOX_HANDLER_KINDS,
-  SYNTHETIC_CASE_STARTED_EVENT,
   ScenarioDataError,
   buildFixedPciCaseSource,
   compileGoldenCase,
@@ -58,24 +55,28 @@ import {
   compiledCardiorenalAuthoredCasePack,
   createCaseSimulationModule,
   type CaseSimulationPort,
-  type ScenarioEpochResetPayload,
-  type SyntheticCaseStartedPayload,
 } from '../src/modules/case-simulation/index.ts'
-import { createCdsModule, type CdsPort } from '../src/modules/cds/index.ts'
+import {
+  DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
+  DIAGNOSTICS_OUTBOX_HANDLER_KINDS,
+} from '../src/modules/diagnostics/index.ts'
+import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
+import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+  type DiseasePackDeclarationReadPort,
+} from '../src/modules/clinical-evidence/index.ts'
 import {
   CANONICAL_MODULE_CATALOG,
   createDataGovernanceModule,
   type DataGovernancePort,
 } from '../src/modules/data-governance/index.ts'
-import { createDiagnosticsModule, type DiagnosticsPort } from '../src/modules/diagnostics/index.ts'
 import {
   createHospitalCatalogModule,
   type HospitalPackService,
 } from '../src/modules/hospital-catalog/index.ts'
 import { createIdentityModule, type IdentityPort } from '../src/modules/identity/index.ts'
-import { createInpatientModule, type InpatientPort } from '../src/modules/inpatient/index.ts'
-import { createOutpatientModule, type OutpatientPort } from '../src/modules/outpatient/index.ts'
-import { createPharmacyModule, type PharmacyPort } from '../src/modules/pharmacy/index.ts'
 import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
@@ -115,32 +116,16 @@ function createProxyStub<T extends object>(portName: string, overrides: Partial<
   })
 }
 
-function createStubCaseSimulationPort(): {
-  readonly port: CaseSimulationPort
-  readonly attachedCount: () => number
-  readonly detachedCount: () => number
-} {
-  let attached = 0
-  let detached = 0
-  const port = createProxyStub<CaseSimulationPort>('CaseSimulationPort', {
-    attachEventBus: () => {
-      attached += 1
-    },
-    detachEventBus: () => {
-      detached += 1
-    },
-  })
-  return {
-    port,
-    attachedCount: () => attached,
-    detachedCount: () => detached,
-  }
+function createStubCaseSimulationPort(): CaseSimulationPort {
+  return createProxyStub<CaseSimulationPort>('CaseSimulationPort')
 }
 
 function extractSqlTableIdentifiers(source: string): string[] {
   const tables = new Set<string>()
   const pattern = /\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
   for (const match of source.matchAll(pattern)) {
+    // json_each(...) 是 SQLite 表值函数，同名实体表仍按原规则检查。
+    if (/^(?:FROM|JOIN)\s+json_each$/i.test(match[0]) && /^\s*\(/.test(source.slice(match.index + match[0].length))) continue
     const candidate = match[1]?.toLowerCase()
     if (
       candidate !== undefined
@@ -366,10 +351,10 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     return { databasePath, directory, login, mutate, options, password, runtime }
   }
 
-  it('enforces pure domain/, strict 33-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
+  it('enforces pure domain/, strict 24-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
     // 1. Repository boundary verification gate passes cleanly
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
-    const boundaryResult = verifyPackageBoundaries(repoRoot)
+    const boundaryResult = verifyRepositoryPackageBoundaries(repoRoot)
     expect(boundaryResult.errors).toEqual([])
     expect(boundaryResult.checkedFiles).toBeGreaterThan(500)
 
@@ -386,9 +371,14 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       expect(source, `domain/${rel} must not read process.env`).not.toMatch(/\bprocess\.env\b/)
     }
 
-    // 3. Strict 33-table SQL ownership in infra/ ONLY
+    // 3. Strict 24-table SQL ownership in infra/ ONLY (8 platform tables -> clinical-evidence, 3 prompt card tables -> cds)
     const ownedTables = getTablesByOwner('case-simulation')
-    expect(ownedTables).toHaveLength(33)
+    expect(ownedTables).toHaveLength(24)
+    expect(ownedTables).toContain('coronary_handoff')
+    expect(ownedTables).toEqual(expect.arrayContaining(['coronary_time_advance', 'coronary_visit_date']))
+    expect(ownedTables).not.toContain('scenario_epoch_state')
+    expect(ownedTables).not.toContain('clinical_fact_verification')
+    expect(ownedTables).not.toContain('clinical_prompt_card_snapshot')
     const ownedSet = new Set<string>(ownedTables)
 
     const infraFiles = globSync('**/*.ts', {
@@ -403,7 +393,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
         touchedInfraTables.add(table)
       }
     }
-    expect(touchedInfraTables.size).toBeGreaterThanOrEqual(18)
+    expect(touchedInfraTables.size).toBeGreaterThanOrEqual(15)
 
     // Non-infra files inside modules/case-simulation MUST contain zero raw SQL prepare calls
     const nonInfraFiles = globSync('**/*.ts', {
@@ -417,16 +407,22 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       )
     }
 
-    // 4. CANONICAL_MODULE_CATALOG reflects case-simulation implementedInModuleHost: true & matching dependsOn
+    // 4. CANONICAL_MODULE_CATALOG reflects case-simulation implementedInModuleHost: true & matching requires
     const catalogEntry = CANONICAL_MODULE_CATALOG.find(item => item.id === 'case-simulation')
-    const stubDef = createCaseSimulationModule({ caseSimulation: createStubCaseSimulationPort().port })
+    const stubDef = createCaseSimulationModule({ caseSimulation: createStubCaseSimulationPort() })
     expect(catalogEntry).toMatchObject({
       id: 'case-simulation',
       layer: 3,
       tier: 'domain',
       implementedInModuleHost: true,
-      dependsOn: [...stubDef.dependsOn],
+      dependsOn: [...stubDef.requires],
     })
+    expect(stubDef.requires).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+    ])
     expect(stubDef.ownedTables).toEqual(ownedTables)
 
     // 5. app.ts contains ZERO /api/sim/v1/* routes AND ZERO synthetic-case HIS routes
@@ -445,78 +441,155 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(runtimeSource).not.toMatch(/if\s*\(\s*event\.kind\s*===/)
   }, 30_000)
 
-  it('boots cleanly via ModuleHost with strict dependency enforcement, 3 domain events, and declarative OutboxHandlerRegistry registration', async () => {
-    const stubSim = createStubCaseSimulationPort()
+  it('boots cleanly via ModuleHost with narrowed dependency enforcement and declarative OutboxHandlerRegistry registration', async () => {
+    const calledResolvers: string[] = []
+    const stubSim = createProxyStub<CaseSimulationPort>('CaseSimulationPort', {
+      resolveLaboratoryRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`lab:${requestId}`)
+        return undefined
+      },
+      resolveExaminationRequest: (_ws, _epoch, requestId) => {
+        calledResolvers.push(`exam:${requestId}`)
+        return {
+          conclusion: '正常窦性心律',
+          findings: '心率 72 次/分',
+          observations: [],
+        } as unknown as ReturnType<CaseSimulationPort['resolveExaminationRequest']>
+      },
+      resolveImagingRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`img:${requestId}`)
+        return {} as Awaited<ReturnType<CaseSimulationPort['resolveImagingRequest']>>
+      },
+      resolvePathologyRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`path:${requestId}`)
+        return {} as Awaited<ReturnType<CaseSimulationPort['resolvePathologyRequest']>>
+      },
+    })
 
     // Missing dependencies -> ModuleGraphError(MISSING_DEPENDENCY)
     await expect(ModuleHost.boot({
-      modules: [createCaseSimulationModule({ caseSimulation: stubSim.port })],
+      modules: [createCaseSimulationModule({ caseSimulation: stubSim })],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
     } satisfies Partial<ModuleGraphError>)
 
-    // Standalone ModuleHost boot with stubbed L1/L2 dependencies
+    // Standalone ModuleHost boot with ONLY narrowed hard dependencies (omitting L2 outpatient/inpatient/diagnostics/pharmacy/billing)
     const hospitalPackStub = createProxyStub<HospitalPackService>('HospitalPackService', {
       referenceProvider: createProxyStub<HospitalPackService['referenceProvider']>('ReferenceProvider'),
     })
-    const host = await ModuleHost.boot({
-      modules: [
-        createIdentityModule({ identity: createProxyStub<IdentityPort>('IdentityPort') }),
-        createHospitalCatalogModule({ hospitalPackService: hospitalPackStub }),
-        createDataGovernanceModule({
-          dataGovernance: createProxyStub<DataGovernancePort>('DataGovernancePort', {
-            syncCatalog: () => ({
-              registeredCount: 0,
-              assets: [],
-              records: [],
-              missingRuntimeFiles: [],
+    const hookDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      const host = await ModuleHost.boot({
+        allowDomainSubset: true,
+        inTransactionHooks: new InTransactionHookRegistry({ database: hookDb }),
+        modules: [
+          createIdentityModule({ identity: createProxyStub<IdentityPort>('IdentityPort') }),
+          createHospitalCatalogModule({ hospitalPackService: hospitalPackStub }),
+          createDataGovernanceModule({
+            dataGovernance: createProxyStub<DataGovernancePort>('DataGovernancePort', {
+              syncCatalog: () => ({
+                registeredCount: 0,
+                assets: [],
+                records: [],
+                missingRuntimeFiles: [],
+              }),
+              setActualPortProviders: () => undefined,
+              setLaunchSignatureModeProvider: () => undefined,
+              close: () => undefined,
             }),
-            close: () => undefined,
           }),
-        }),
-        createCdsModule({ cds: createProxyStub<CdsPort>('CdsPort') }),
-        createDiagnosticsModule({ diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createPharmacyModule({ pharmacy: createProxyStub<PharmacyPort>('PharmacyPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createBillingModule({ billing: createProxyStub<BillingPort>('BillingPort', { close: () => undefined }) }),
-        createOutpatientModule({ outpatient: createProxyStub<OutpatientPort>('OutpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createInpatientModule({ inpatient: createProxyStub<InpatientPort>('InpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createCaseSimulationModule({ caseSimulation: stubSim.port }),
-      ],
-    })
+          createClinicalEvidenceModule({
+            clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
+              externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+              diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+              packDeclarations: createProxyStub<DiseasePackDeclarationReadPort>('DiseasePackDeclarationReadPort', {
+                findTriggerCandidates: () => [],
+                getDeclaration: () => undefined,
+                listEnabledDeclarations: () => [],
+              }),
+              attachOutpatientSubjectResolver: () => undefined,
+              attachInpatientSubjectResolver: () => undefined,
+              attachExternalVisibleHistoryReader: () => undefined,
+              attachExamScorer: () => undefined,
+              setInpatientHost: () => undefined,
+              attachBaselineProvider: () => undefined,
+            }),
+          }),
+          createCaseSimulationModule({ caseSimulation: stubSim }),
+        ],
+      })
 
-    expect(host.bootedModules[host.bootedModules.length - 1]).toBe('case-simulation')
-    expect(host.ports.resolve(CASE_SIMULATION_PORT)).toBe(stubSim.port)
-    expect(stubSim.attachedCount()).toBe(1)
+      expect(host.bootedModules).toEqual([
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'clinical-evidence',
+        'case-simulation',
+      ])
+      expect(host.ports.resolve(CASE_SIMULATION_PORT)).toBe(stubSim)
 
-    const registeredEvents = new Set(host.events.registeredKinds())
-    for (const def of CASE_SIMULATION_DOMAIN_EVENTS) {
-      expect(registeredEvents.has(def.kind)).toBe(true)
+      // Injected simulation also registers DIAGNOSTIC_SIMULATION_RESOLVER_PORT delegating all 4 report resolvers
+      const injectedResolver = host.ports.resolve(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)
+      expect(await injectedResolver.resolveLaboratoryRequest!({
+        event: {
+          attempt: 1,
+          correlationId: 'corr-1',
+          epoch: 'epoch-1',
+          eventId: 'evt-1',
+          payload: {},
+          scenarioRunId: 'run-1',
+          workspaceId: 'ws-1',
+        },
+        isCurrent: () => true,
+        requestId: 'req-lab-1',
+        signal: new AbortController().signal,
+      })).toEqual({ kind: 'resolved' })
+      expect(injectedResolver.resolveExaminationRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-exam-1',
+        workspaceId: 'ws-1',
+      }).kind).toBe('resolved')
+      expect((await injectedResolver.resolveImagingRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-img-1',
+        workspaceId: 'ws-1',
+      })).kind).toBe('resolved')
+      expect((await injectedResolver.resolvePathologyRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-path-1',
+        workspaceId: 'ws-1',
+      })).kind).toBe('resolved')
+      expect(calledResolvers).toEqual([
+        'lab:req-lab-1',
+        'exam:req-exam-1',
+        'img:req-img-1',
+        'path:req-path-1',
+      ])
+
+      // Minimal slice without diagnostics/pharmacy registers 0 outbox consumers for those disabled modules
+      expect(host.outbox.listKinds()).toEqual([])
+
+      const health = await host.healthCheck()
+      expect(health.checks['case-simulation']).toEqual({
+        ok: true,
+        message: 'Case simulation module ready',
+        details: {
+          ownedTableCount: 24,
+          outboxHandlerCount: 0,
+        },
+      })
+
+      await host.shutdown()
+    } finally {
+      hookDb.close()
     }
 
-    // All 15 simulation outbox handlers registered declaratively with ownerModuleId: 'case-simulation'
-    const outboxKinds = host.outbox.listKinds()
-    expect(outboxKinds).toHaveLength(SIMULATION_OUTBOX_HANDLER_KINDS.length)
-    for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
-      expect(host.outbox.has(kind), `Missing declarative outbox handler for "${kind}"`).toBe(true)
-      expect(host.outbox.getOwner(kind)).toBe('case-simulation')
-    }
-
-    const health = await host.healthCheck()
-    expect(health.checks['case-simulation']).toEqual({
-      ok: true,
-      message: 'Case simulation module ready',
-      details: {
-        ownedTableCount: 33,
-        domainEventCount: 3,
-        outboxHandlerCount: 15,
-      },
-    })
-
-    await host.shutdown()
-    expect(stubSim.detachedCount()).toBe(1)
-
-    // Full runtime also registers all 15 case-simulation handlers + inpatient.drg.agent.analyze
+    // Full runtime registers diagnostics (14) and pharmacy (1) outbox handlers under their own modules,
+    // plus inpatient.drg.agent.analyze under inpatient; case-simulation registers 0 outbox handlers.
     const { runtime } = await createRuntime()
     expect(runtime.moduleHost.bootedModules).toContain('case-simulation')
     const runtimeHealth = await runtime.moduleHost.healthCheck()
@@ -525,13 +598,15 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ok: true,
       message: 'Case simulation module ready',
       details: {
-        ownedTableCount: 33,
-        domainEventCount: 3,
-        outboxHandlerCount: 15,
+        ownedTableCount: 24,
+        outboxHandlerCount: 0,
       },
     })
-    for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
-      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('case-simulation')
+    for (const kind of DIAGNOSTICS_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('diagnostics')
+    }
+    for (const kind of PHARMACY_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('pharmacy')
     }
     expect(runtime.moduleHost.outbox.getOwner('inpatient.drg.agent.analyze')).toBe('inpatient')
   })
@@ -876,7 +951,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(row?.status).toBe('running')
   })
 
-  it('executes /api/sim/v1/* routes, hard Case Truth isolation, synthetic-case visit starts, domain events, and outbox-driven Lab, Exam (ECG), and Coronary Angiography resolution', async () => {
+  it('executes /api/sim/v1/* routes, hard Case Truth isolation, synthetic-case visit starts, and outbox-driven Lab, Exam (ECG), and Coronary Angiography resolution', async () => {
     const setup = await createRuntime()
     const { runtime, login, mutate } = setup
     const admin = await login('admin')
@@ -886,20 +961,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     const wardNurse = await login('ward-nurse')
     const inpatientDoctor = await login('inpatient-doctor')
 
-    const resetEvents: ScenarioEpochResetPayload[] = []
-    const startedEvents: SyntheticCaseStartedPayload[] = []
-    const unsubscribeReset = runtime.moduleHost.events.subscribe(SCENARIO_EPOCH_RESET_EVENT, (envelope) => {
-      resetEvents.push(envelope.payload)
-    })
-    const unsubscribeStarted = runtime.moduleHost.events.subscribe(SYNTHETIC_CASE_STARTED_EVENT, (envelope) => {
-      startedEvents.push(envelope.payload)
-    })
-    cleanups.push(async () => {
-      unsubscribeReset()
-      unsubscribeStarted()
-    })
-
-    // 1. Scenario current + advance-time + CSRF guard + reset emitting domain event
+    // 1. Scenario current + advance-time + CSRF guard + reset
     const currentRes = await runtime.app.request('/api/sim/v1/scenario-runs/current', {
       headers: { cookie: admin },
     })
@@ -933,9 +995,9 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       { clearPatientLibrary: false },
     )
     expect(resetRes.status, await resetRes.clone().text()).toBe(200)
-    expect(resetEvents).toHaveLength(1)
-    expect(resetEvents[0]?.fromEpoch).toBe('epoch-1')
-    const activeEpoch = resetEvents[0]!.toEpoch
+    const resetState = scenarioStateSchema.parse((await resetRes.json() as { data: unknown }).data)
+    expect(resetState.epoch).not.toBe('epoch-1')
+    const activeEpoch = resetState.epoch
 
     // 2. Authored Case Pack read + prepare via /api/sim/v1/*
     const packBefore = authoredCasePackSummarySchema.parse(
@@ -1023,7 +1085,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     )
     expect(startOpRes.status, await startOpRes.clone().text()).toBe(200)
     const startedOp = startSyntheticCaseResultSchema.parse((await startOpRes.json()).data)
-    expect(startedEvents.some(event => event.visitKind === 'outpatient' && event.syntheticCaseId === case1.caseId)).toBe(true)
+    expect(startedOp.syntheticCaseId).toBe(case1.caseId)
 
     // Zero Case Truth leak in FHIR Condition before doctor diagnoses
     const fhirCondBefore = fhirBundleSchema.parse(
@@ -1135,7 +1197,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     )
     expect(startIpRes.status, await startIpRes.clone().text()).toBe(200)
     const startedIp = startSyntheticInpatientCaseResponseSchema.parse(await startIpRes.json()).data
-    expect(startedEvents.some(event => event.visitKind === 'inpatient' && event.syntheticCaseId === pciCase.caseId)).toBe(true)
+    expect(startedIp.admissionId).toBeTruthy()
 
     const admissions = inpatientListSchema.parse(
       await (await runtime.app.request('/api/his/v1/inpatient/admissions', {
@@ -1424,18 +1486,10 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(pathReported.report?.studyId).toBeDefined()
   }, 60_000)
 
-  it('emits SYNTHETIC_CASE_STARTED_EVENT exactly once on idempotent start-outpatient-visit replay (even after case retirement)', async () => {
+  it('returns the stored receipt on idempotent start-outpatient-visit replay (even after case retirement)', async () => {
     const { runtime, login, mutate } = await createRuntime()
     const admin = await login('admin')
     const registrar = await login('registrar')
-
-    const startedEvents: SyntheticCaseStartedPayload[] = []
-    const unsubscribeStarted = runtime.moduleHost.events.subscribe(SYNTHETIC_CASE_STARTED_EVENT, (envelope) => {
-      startedEvents.push(envelope.payload)
-    })
-    cleanups.push(async () => {
-      unsubscribeStarted()
-    })
 
     const current = scenarioStateSchema.parse(
       await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
@@ -1469,13 +1523,11 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     expect(firstRes.status, await firstRes.clone().text()).toBe(200)
     const firstBody = await firstRes.json()
     expect(startSyntheticCaseResultSchema.parse(firstBody.data).syntheticCaseId).toBe(targetCase.caseId)
-    expect(startedEvents).toHaveLength(1)
 
-    // Replay with the exact same Idempotency-Key must return the stored receipt and NEVER re-emit
+    // Replay with the exact same Idempotency-Key must return the stored receipt
     const secondRes = await mutate(registrar, startPath, startPayload, 'POST', idempotencyKey)
     expect(secondRes.status, await secondRes.clone().text()).toBe(200)
     expect(await secondRes.json()).toEqual(firstBody)
-    expect(startedEvents).toHaveLength(1)
 
     // Even after retiring/deleting the synthetic case row, idempotent replay must still return the stored receipt
     runtime.database.driver.prepare(`
@@ -1485,7 +1537,6 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     const thirdRes = await mutate(registrar, startPath, startPayload, 'POST', idempotencyKey)
     expect(thirdRes.status, await thirdRes.clone().text()).toBe(200)
     expect(await thirdRes.json()).toEqual(firstBody)
-    expect(startedEvents).toHaveLength(1)
   })
 
   it('authenticates the actor BEFORE JSON body parsing on mutating case-simulation routes (malformed JSON + invalid bearer returns 401)', async () => {

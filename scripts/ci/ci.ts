@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 export interface ChangedFile {
@@ -16,10 +17,71 @@ export interface CiPlan {
   tests: string[]
   packages?: string[]
   docs: boolean
+  docsPortal: boolean
   reason: string
 }
 
-const stages = ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const
+/** 与 `.github/workflows/docs.yml` `on.pull_request.paths` 保持单一口径（由 `scripts/ci/ci.spec.ts` 严格校验一致）。 */
+export const DOCS_PORTAL_TRIGGER_PATHS = [
+  'README.md',
+  'AGENTS.md',
+  'GLOSSARY-MAP.md',
+  'docs/**',
+  'packages/ontology/**',
+  'packages/contracts/src/**',
+  'packages/core/src/**',
+  'packages/ui/**',
+  'apps/docs/**',
+  'apps/docs/scripts/**',
+  'apps/web/package.json',
+  'apps/web/src/features/outpatient/**',
+  'apps/web/src/shell/workspace-i18n.ts',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'scripts/verify/verify-docs.ts',
+  'scripts/verify/verify-ontology.ts',
+  'scripts/verify/verify-agent-note-format.ts',
+  'scripts/verify/agent-note-tree.ts',
+  'scripts/ci/ci.ts',
+  '.github/actions/playwright-cache/**',
+  '.github/workflows/docs.yml',
+] as const
+
+function globToRegExp(pattern: string): RegExp {
+  let source = '^'
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern.startsWith('/**/', i)) {
+      source += '(?:/|/.+/)'
+      i += 3
+    } else if (i === 0 && pattern.startsWith('**/', i)) {
+      source += '(?:.+/)?'
+      i += 2
+    } else if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
+      source += '/.+'
+      i += 2
+    } else if (pattern.startsWith('**', i)) {
+      source += '.*'
+      i += 1
+    } else if (pattern[i] === '*') {
+      source += '[^/]*'
+    } else if (pattern[i] === '?') {
+      source += '[^/]'
+    } else {
+      source += pattern[i]!.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`${source}$`)
+}
+
+const docsPortalTriggerMatchers = DOCS_PORTAL_TRIGGER_PATHS.map(globToRegExp)
+
+function matchesDocsPortalTriggerPath(path: string): boolean {
+  if (!isSafePath(path)) return true
+  return docsPortalTriggerMatchers.some(matcher => matcher.test(path))
+}
+
+const stages = ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'] as const
 export type CiStage = typeof stages[number]
 
 const testPackages = [
@@ -39,7 +101,7 @@ const backendPackageSpecs = [
   {
     directory: 'packages/data-foundation',
     name: '@clinmesh/data-foundation',
-    dependents: ['@clinmesh/agent-mirage'],
+    dependents: [],
     e2eTests: ['apps/web/e2e/settings-data-governance.spec.ts'],
   },
   {
@@ -60,7 +122,7 @@ function testOwner(path: string) {
   return testPackages.find(([directory]) => path.startsWith(`${directory}/`))
 }
 
-function testStage(path: string): Exclude<CiStage, 'checks'> | undefined {
+function testStage(path: string): Exclude<CiStage, 'checks' | 'boot-matrix'> | undefined {
   if (!isSafePath(path)) return
   if (/^apps\/web\/src\/.*\.browser\.test\.ts$/.test(path)) return 'browser'
   if (/^apps\/web\/e2e\/[^/]+\.spec\.ts$/.test(path)) return 'e2e'
@@ -116,6 +178,9 @@ function backendE2eTests(packages: readonly string[] | undefined): string[] {
 
 export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
   if (event === 'pull_request' && changes?.length) {
+    const docsPortal = changes.some(
+      file => !['A', 'M', 'D'].includes(file.status) || matchesDocsPortalTriggerPath(file.path),
+    )
     const tests: string[] = []
     const backendPackages = new Set<BackendPackageName>()
     let docs = false
@@ -124,7 +189,7 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
       const backendOwner = ['A', 'M'].includes(file.status) ? backendPackageOwner(file.path) : undefined
       if (isSafePath(file.path) && ['A', 'M', 'D'].includes(file.status) && isDocumentation(file.path)) docs = true
       else if (testStage(file.path)) {
-        if (file.status !== 'M') return { mode: 'full', tests: [], docs: true, reason: '测试入口新增、删除或重命名' }
+        if (file.status !== 'M') return { mode: 'full', tests: [], docs: true, docsPortal, reason: '测试入口新增、删除或重命名' }
         tests.push(file.path)
       }
       else if (['A', 'M'].includes(file.status) && isFrontendSource(file.path)) frontend = true
@@ -132,23 +197,23 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
         backendPackages.add(backendOwner.name)
         for (const dep of backendOwner.dependents) backendPackages.add(dep)
       }
-      else return { mode: 'full', tests: [], docs: true, reason: '包含关键、共享或未知改动' }
+      else return { mode: 'full', tests: [], docs: true, docsPortal, reason: '包含关键、共享或未知改动' }
     }
     if (frontend && backendPackages.size > 0) {
-      return { mode: 'full', tests: [], docs: true, reason: '混合前端与后端包改动' }
+      return { mode: 'full', tests: [], docs: true, docsPortal, reason: '混合前端与后端包改动' }
     }
     if (frontend) {
       if (tests.some(path => !/^(apps\/web|packages\/ui)\//.test(path))) {
-        return { mode: 'full', tests: [], docs: true, reason: '前端与非前端测试的混合改动' }
+        return { mode: 'full', tests: [], docs: true, docsPortal, reason: '前端与非前端测试的混合改动' }
       }
-      return { mode: 'frontend', tests: [], docs: true, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
+      return { mode: 'frontend', tests: [], docs: true, docsPortal, reason: '普通前端代码变化，保留全部浏览器合同及 Web E2E' }
     }
     if (backendPackages.size > 0) {
       for (const path of tests) {
         if (path.startsWith('apps/server/')) continue
         const matchingSpec = backendPackageSpecs.find(spec => path.startsWith(`${spec.directory}/`))
         if (matchingSpec === undefined) {
-          return { mode: 'full', tests: [], docs: true, reason: '后端包与非相关测试的混合改动' }
+          return { mode: 'full', tests: [], docs: true, docsPortal, reason: '后端包与非相关测试的混合改动' }
         }
         backendPackages.add(matchingSpec.name)
         for (const dep of matchingSpec.dependents) backendPackages.add(dep)
@@ -161,23 +226,25 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
         tests: [],
         packages,
         docs: true,
+        docsPortal,
         reason: '纯后端数据或探索包变化，运行全局检查、受影响包、服务端单测及关联 E2E',
       }
     }
-    if (tests.length) return { mode: 'tests', tests: [...new Set(tests)], docs, reason: '只有已有独立测试及普通文档变化' }
-    return { mode: 'docs', tests: [], docs: true, reason: '只有普通说明文档变化' }
+    if (tests.length) return { mode: 'tests', tests: [...new Set(tests)], docs, docsPortal, reason: '只有已有独立测试及普通文档变化' }
+    return { mode: 'docs', tests: [], docs: true, docsPortal: true, reason: '只有普通说明文档变化' }
   }
-  return { mode: 'full', tests: [], docs: true, reason: '无法可靠缩小检查范围' }
+  return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: '无法可靠缩小检查范围' }
 }
 
 export function requiredStages(plan: CiPlan): CiStage[] {
-  if (plan.mode === 'docs') return ['checks']
+  if (plan.mode === 'docs') return ['checks', 'boot-matrix']
   if (plan.mode === 'tests') return stages
-    .filter(stage => stage === 'checks' || plan.tests.some(path => testStage(path) === stage))
-  if (plan.mode === 'frontend') return ['checks', 'unit', 'browser', 'e2e']
+    .filter(stage => stage === 'checks' || stage === 'boot-matrix' || plan.tests.some(path => testStage(path) === stage))
+  if (plan.mode === 'frontend') return ['checks', 'boot-matrix', 'unit', 'browser', 'e2e']
   if (plan.mode === 'backend-packages') {
     return [
       'checks',
+      'boot-matrix',
       'unit-server',
       'unit',
       ...(backendE2eTests(plan.packages).length > 0 ? (['e2e'] as const) : []),
@@ -192,14 +259,19 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
       ? ['1/4', '2/4', '3/4', '4/4']
       : ['1/1']
   }
-  if (stage === 'unit' || stage === 'browser') {
+  if (stage === 'unit') {
+    return plan.mode === 'full' || plan.mode === 'frontend'
+      ? ['1/4', '2/4', '3/4', '4/4']
+      : ['1/1']
+  }
+  if (stage === 'browser') {
     return plan.mode === 'full' || plan.mode === 'frontend'
       ? ['1/2', '2/2']
       : ['1/1']
   }
   if (stage === 'e2e') {
     return plan.mode === 'full' || plan.mode === 'frontend'
-      ? ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
+      ? ['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13']
       : ['1/1']
   }
   return ['1/1']
@@ -220,8 +292,14 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (plan.docs) commands.push(['doc-sync'])
       return commands
     }
-    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
-      ['doc-sync'], ['build']]
+    const buildCommand = plan.docsPortal
+      ? ['build']
+      : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
+    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
+      ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
+  }
+  if (stage === 'boot-matrix') {
+    return [['test:boot-matrix']]
   }
   if (stage === 'unit-server') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
@@ -237,12 +315,37 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
-    if (plan.mode === 'frontend') return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui',
-      '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', ...shardArgs]]
-    if (plan.mode === 'backend-packages') {
-      return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...(plan.packages ?? []).map(name => `--filter=${name}`)]]
+    // Turbo 和 Vitest 分别控制包间与包内并发，避免同机多个 jsdom 任务争用 CPU。
+    const turbo = ['exec', 'turbo', 'run', 'test', '--concurrency=1']
+    const workers = '--maxWorkers=1'
+    if (plan.mode === 'frontend') {
+      const filters = ['--filter=@clinmesh/ui', '--filter=@clinmesh/web',
+        ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : [])]
+      return [
+        [...turbo, ...filters, '--', workers, ...shardArgs],
+        ...(plan.docsPortal && shard === '1/4' ? [['test:scripts:docs', workers]] : []),
+      ]
     }
-    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', ...shardArgs], ['test:scripts', ...shardArgs]]
+    if (plan.mode === 'backend-packages') {
+      const filters = [
+        ...(plan.packages ?? []).map(name => `--filter=${name}`),
+        ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : []),
+      ]
+      return [
+        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters],
+        ...(plan.docsPortal ? [['test:scripts:docs']] : []),
+      ]
+    }
+    // Vitest 拒绝分片数大于文件数的套件，两个小包在末片各完整运行一次。
+    const smallPackages = ['@clinmesh/agent-mirage', '@clinmesh/ontology']
+    const filters = ['--filter=!@clinmesh/server', ...smallPackages.map(name => `--filter=!${name}`),
+      ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
+    const scriptsTask = plan.docsPortal ? 'test:scripts' : 'test:scripts:core'
+    return [
+      [...turbo, ...filters, '--', workers, ...shardArgs],
+      ...(shard === '4/4' ? [[...turbo, ...smallPackages.map(name => `--filter=${name}`), '--', workers]] : []),
+      [scriptsTask, workers, ...shardArgs],
+    ]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],
@@ -324,9 +427,15 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
   if (!isObject(results) || !isObject(results.plan) || results.plan.result !== 'success') {
     throw new Error('检查计划没有成功完成')
   }
-  for (const stage of stages) {
+  const requiredJobs = new Set<string>(requiredStages(plan))
+  requiredJobs.add('acceptance-cases')
+  if (plan.mode === 'full') {
+    requiredJobs.add('offline-smoke')
+    requiredJobs.add('release-artifacts')
+  }
+  for (const stage of [...stages, 'acceptance-cases', 'offline-smoke', 'release-artifacts']) {
     const job = results[stage]
-    const allowed = requiredStages(plan).includes(stage) ? ['success'] : ['success', 'skipped']
+    const allowed = requiredJobs.has(stage) ? ['success'] : ['success', 'skipped']
     if (!isObject(job) || typeof job.result !== 'string' || !allowed.includes(job.result)) {
       throw new Error(`${stage} 缺失、未通过或被意外跳过`)
     }
@@ -336,12 +445,15 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
 function parsePlan(encoded: string | undefined): CiPlan {
   if (!encoded || Buffer.byteLength(encoded) > 60_000) throw new Error('缺少或过大的 CI 计划')
   const value: unknown = JSON.parse(encoded)
-  if (!isObject(value) || typeof value.docs !== 'boolean' || typeof value.reason !== 'string'
-    || value.reason.length > 512 || !Array.isArray(value.tests)) throw new Error('无效的 CI 计划')
+  if (!isObject(value) || typeof value.docs !== 'boolean' || typeof value.docsPortal !== 'boolean'
+    || typeof value.reason !== 'string' || value.reason.length > 512 || !Array.isArray(value.tests)) {
+    throw new Error('无效的 CI 计划')
+  }
   const mode = (['full', 'docs', 'tests', 'frontend', 'backend-packages'] as const).find(mode => mode === value.mode)
   const tests: unknown[] = value.tests
   if (!mode || !tests.every((path): path is string => typeof path === 'string' && testStage(path) !== undefined)
     || (mode === 'tests' ? tests.length === 0 : tests.length !== 0 || !value.docs)
+    || (mode === 'docs' && !value.docsPortal)
     || new Set(tests).size !== tests.length) throw new Error('无效的 CI 计划范围')
   if (mode === 'backend-packages') {
     const packages: unknown = value.packages
@@ -350,10 +462,10 @@ function parsePlan(encoded: string | undefined): CiPlan {
       || new Set(packages).size !== packages.length) {
       throw new Error('无效的 CI 后端包范围')
     }
-    return { mode, tests, packages, docs: value.docs, reason: value.reason }
+    return { mode, tests, packages, docs: value.docs, docsPortal: value.docsPortal, reason: value.reason }
   }
   if (value.packages !== undefined) throw new Error('无效的 CI 后端包范围')
-  return { mode, tests, docs: value.docs, reason: value.reason }
+  return { mode, tests, docs: value.docs, docsPortal: value.docsPortal, reason: value.reason }
 }
 
 function git(args: string[]): string {
@@ -419,12 +531,12 @@ export function planFromCheckout(environment: NodeJS.ProcessEnv = process.env): 
     const plan = createCiPlan('pull_request', changes)
     const entries = changes.map(file => file.path).filter(path => testStage(path) !== undefined)
     if (plan.mode !== 'full' && entries.length && !independentEntries(entries)) {
-      return { mode: 'full', tests: [], docs: true, reason: '测试入口被共享或无法证明独立' }
+      return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: '测试入口被共享或无法证明独立' }
     }
     if (Buffer.byteLength(JSON.stringify(plan)) > 60_000) throw new Error('计划过大')
     return plan
   } catch {
-    return { mode: 'full', tests: [], docs: true, reason: 'PR 事件、完整差异或检出快照无法核验' }
+    return { mode: 'full', tests: [], docs: true, docsPortal: true, reason: 'PR 事件、完整差异或检出快照无法核验' }
   }
 }
 
@@ -482,6 +594,7 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
 
 function successIdentity(plan: CiPlan, stage: CiStage, shard: string,
   environment: NodeJS.ProcessEnv = process.env): SuccessIdentity | { reason: string } {
+  if (stage === 'boot-matrix') return { reason: '启动矩阵每次合入必跑，不复用成功记录' }
   if (environment.GITHUB_EVENT_NAME !== 'pull_request') return { reason: '主线 push 不复用成功记录' }
   const runner = runnerIdentity.map(name => environment[name])
   if (runner.some(value => !value)) return { reason: '运行环境无法识别' }
@@ -529,13 +642,218 @@ function report(label: string, result: string): void {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${label}：${result}\n`)
 }
 
-async function execute(args: string[]): Promise<void> {
-  const { default: spawn } = await import('cross-spawn')
-  const result = spawn.sync('pnpm', args, { stdio: 'inherit' })
-  if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
+interface AptSystem {
+  platform: string
+  readFile(path: string): string
+  sourceFiles(): string[]
+  run(command: string, args: string[], input?: string): void
 }
 
-const usage = '用法：ci.ts plan | prepare | playwright-version | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
+const aptSystem: AptSystem = {
+  platform: process.platform,
+  readFile: path => readFileSync(path, 'utf8'),
+  sourceFiles: () => [
+    ...(existsSync('/etc/apt/sources.list') ? ['/etc/apt/sources.list'] : []),
+    ...(!existsSync('/etc/apt/sources.list.d') ? [] : readdirSync('/etc/apt/sources.list.d')
+      .filter(name => /^[\w.-]+\.(list|sources)$/.test(name)).map(name => `/etc/apt/sources.list.d/${name}`)),
+  ],
+  run: (command, args, input) => { execFileSync(command, args, { input, stdio: ['pipe', 'inherit', 'inherit'] }) },
+}
+
+function isUbuntuArchive(uri: string, system: AptSystem): boolean {
+  const mirrorList = /^(?:mirror\+)?file:(\/etc\/apt\/[\w./-]+)$/.exec(uri)
+  if (mirrorList) {
+    try {
+      return system.readFile(mirrorList[1]!).split('\n').some(line =>
+        /^https?:\/\//.test(line.trim()) && isUbuntuArchive(line.trim().split(/\s+/)[0]!, system))
+    } catch { return false }
+  }
+  try {
+    const url = new URL(uri)
+    return ['http:', 'https:', 'mirror+http:', 'mirror+https:'].includes(url.protocol)
+      && /^(?:([\w-]+\.)?archive|security|ports)\.ubuntu\.com$/.test(url.hostname)
+      && /^\/ubuntu(?:-ports)?\/?$/.test(url.pathname)
+  } catch { return false }
+}
+
+function deb822Fields(paragraph: string): Map<string, string> {
+  const fields = new Map<string, string>()
+  let key = ''
+  for (const line of paragraph.replace(/#.*$/gm, '').split('\n')) {
+    const field = /^([\w-]+):\s*(.*)$/.exec(line)
+    if (field) {
+      key = field[1]!.toLowerCase()
+      fields.set(key, field[2]!)
+    } else if (/^\s+\S/.test(line) && key) fields.set(key, `${fields.get(key)} ${line.trim()}`)
+  }
+  return fields
+}
+
+function disabledUbuntuMirrorlistSources(codename: string, system: AptSystem): Array<{ path: string; content: string }> {
+  const unavailable = (uri: string) => {
+    const mirrorList = /^(?:mirror\+)?file:(\/etc\/apt\/[\w./-]+)$/.exec(uri)
+    if (!mirrorList) return false
+    try { return !system.readFile(mirrorList[1]!).replace(/#.*$/gm, '').trim() }
+    catch { return true }
+  }
+  const brokenUbuntuEntry = (uris: string[], suites: string[], components: string[], signedBy: string) => {
+    const ubuntu = signedBy ? signedBy.split(/\s+/).includes('/usr/share/keyrings/ubuntu-archive-keyring.gpg')
+      : suites.every(suite => [codename, `${codename}-updates`, `${codename}-security`, `${codename}-backports`].includes(suite))
+        && (suites.some(suite => suite !== codename) || components.some(component => ['universe', 'restricted', 'multiverse'].includes(component)))
+    return ubuntu && uris.some(unavailable) && uris.every(uri => unavailable(uri) || isUbuntuArchive(uri, system))
+  }
+  return system.sourceFiles().flatMap(path => {
+    const original = system.readFile(path)
+    const content = path.endsWith('.list') ? original.replace(/^.*$/gm, line => {
+      const entry = /^\s*deb(?:-src)?\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)\s+(.+)$/.exec(line.replace(/#.*$/, ''))
+      if (!entry) return line
+      const signedBy = /(?:^|\s)signed-by=(\S+)/i.exec(entry[1] ?? '')?.[1] ?? ''
+      return brokenUbuntuEntry([entry[2]!], [entry[3]!], entry[4]!.trim().split(/\s+/), signedBy) ? `# ${line}` : line
+    }) : original.split(/(\n[\t ]*\n)/).map(paragraph => {
+      const fields = deb822Fields(paragraph)
+      const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
+      if (fields.get('enabled')?.trim().toLowerCase() === 'no'
+        || !values('types').some(type => ['deb', 'deb-src'].includes(type))
+        || !brokenUbuntuEntry(values('uris'), values('suites'), values('components'), fields.get('signed-by')?.trim() ?? '')) return paragraph
+      return /^Enabled:/im.test(paragraph)
+        ? paragraph.replace(/^Enabled:[^\n]*(?:\n[\t ]+[^\n]*)*/im, 'Enabled: no')
+        : paragraph.replace(/^(?:[\t ]*\n)*/, '$&Enabled: no\n')
+    }).join('')
+    return content === original ? [] : [{ path, content }]
+  })
+}
+
+function hasUbuntuAptSources(codename: string, system: AptSystem): boolean {
+  const coverage = new Set<string>()
+  const add = (uris: string[], suites: string[], components: string[]) => {
+    if (!uris.some(uri => isUbuntuArchive(uri, system))) return
+    for (const suite of suites) for (const component of components) coverage.add(`${suite}/${component}`)
+  }
+  for (const path of system.sourceFiles()) {
+    const content = system.readFile(path).replace(/#.*$/gm, '')
+    if (path.endsWith('.list')) {
+      for (const line of content.split('\n')) {
+        const entry = /^\s*deb\s+(?:\[[^\]]*\]\s+)?(\S+)\s+(\S+)\s+(.+)$/.exec(line)
+        if (entry) add([entry[1]!], [entry[2]!], entry[3]!.trim().split(/\s+/))
+      }
+    } else {
+      for (const paragraph of content.split(/\n\s*\n/)) {
+        const fields = deb822Fields(paragraph)
+        const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
+        if (fields.get('enabled')?.trim().toLowerCase() !== 'no' && values('types').includes('deb')) {
+          add(values('uris'), values('suites'), values('components'))
+        }
+      }
+    }
+  }
+  return [codename, `${codename}-updates`, `${codename}-security`].every(suite =>
+    ['main', 'universe'].every(component => coverage.has(`${suite}/${component}`)))
+}
+
+export function ensureUbuntuAptSources(refresh = false, system: AptSystem = aptSystem): void {
+  if (system.platform !== 'linux') {
+    console.log('Playwright apt 源自检：非 Linux，跳过')
+    return
+  }
+  const release = new Map(system.readFile('/etc/os-release').split('\n').map(line => {
+    const equals = line.indexOf('=')
+    return [line.slice(0, equals), line.slice(equals + 1).replace(/^(["'])(.*)\1$/, '$2')]
+  }))
+  if (release.get('ID') !== 'ubuntu') {
+    console.log('Playwright apt 源自检：非 Ubuntu，跳过')
+    return
+  }
+  const codename = release.get('VERSION_CODENAME')
+  if (!codename || !/^[a-z][a-z0-9]*$/.test(codename)) throw new Error('无效的 Ubuntu VERSION_CODENAME')
+  const disabledSources = disabledUbuntuMirrorlistSources(codename, system)
+  const complete = hasUbuntuAptSources(codename, system) && disabledSources.length === 0
+  if (complete) {
+    console.log(`Playwright apt 源自检：${codename} 官方 main/universe、updates/security 源齐全，保留现有配置`)
+  } else {
+    console.log(`Playwright apt 源自检：${codename} 官方源缺失或不完整，补齐 deb822 源`)
+    const mirror = ['http://azure.archive.ubuntu.com/ubuntu', 'http://archive.ubuntu.com/ubuntu'].find(uri => {
+      try {
+        system.run('curl', ['--fail', '--silent', '--show-error', '--location', '--connect-timeout', '5',
+          '--max-time', '15', '--output', '/dev/null', `${uri}/dists/${codename}/InRelease`])
+        return true
+      } catch {
+        console.warn(`Playwright apt 源自检：${uri} 不可达，尝试下一镜像`)
+        return false
+      }
+    })
+    if (!mirror) throw new Error('Ubuntu 归档镜像均不可达，停止安装 Playwright 系统依赖')
+    const source = (uri: string, suites: string) => `Types: deb\nURIs: ${uri}\nSuites: ${suites}\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n`
+    for (const { path, content } of disabledSources) {
+      system.run('sudo', ['-n', 'cp', '--backup=numbered', '--', path, `${path}.clinmesh-backup`])
+      system.run('sudo', ['-n', 'tee', path], content)
+      console.log(`Playwright apt 源自检：已备份 ${path} 并停用不可用的 Ubuntu Mirrorlist 条目`)
+    }
+    system.run('sudo', ['-n', 'tee', '/etc/apt/sources.list.d/clinmesh-ubuntu.sources'],
+      `${source(mirror, `${codename} ${codename}-updates ${codename}-backports`)}\n${source('http://security.ubuntu.com/ubuntu', `${codename}-security`)}`)
+    console.log(`Playwright apt 源自检：已补齐 ${mirror} 与 security.ubuntu.com（${codename}）`)
+  }
+  if (!complete || refresh) {
+    console.log('Playwright apt 源自检：刷新 apt 索引')
+    system.run('sudo', ['-n', 'apt-get', 'update'])
+  }
+}
+
+function isPlaywrightInstallation(args: readonly string[]): boolean {
+  return [PLAYWRIGHT_INSTALL_ARGS, PLAYWRIGHT_INSTALL_DEPS_ARGS].some(installArgs =>
+    args.length === installArgs.length && installArgs.every((part, index) => args[index] === part))
+}
+
+async function execute(args: string[]): Promise<void> {
+  const { default: spawn } = await import('cross-spawn')
+  const installation = isPlaywrightInstallation(args)
+  if (!installation) {
+    const result = spawn.sync('pnpm', args, { stdio: 'inherit' })
+    if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('pnpm', args, { stdio: ['inherit', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' } })
+    let missingPackage = false
+    for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+      let tail = ''
+      stream?.on('data', (chunk: Buffer) => {
+        output.write(chunk)
+        tail += chunk.toString()
+        missingPackage ||= /Unable to locate package/i.test(tail)
+        tail = tail.slice(-256)
+      })
+    }
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code === 0) resolve()
+      else reject(new Error(`pnpm ${args.join(' ')} 未通过（退出码 ${code}）${missingPackage ? '：Unable to locate package' : ''}`))
+    })
+  })
+}
+
+export async function executeCiCommand(
+  args: string[],
+  run: (args: string[]) => Promise<void> = execute,
+  wait: (milliseconds: number) => Promise<unknown> = delay,
+  preflight: (refresh?: boolean) => void = ensureUbuntuAptSources,
+): Promise<void> {
+  const isInstallation = isPlaywrightInstallation(args)
+  if (isInstallation) preflight()
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await run(args) }
+    catch (error) {
+      if (!isInstallation || attempt === 3) throw error
+      if (error instanceof Error && /Unable to locate package/i.test(error.message)) {
+        console.warn('Playwright 安装缺少 apt 包，重试前重新自检 Ubuntu 源并刷新索引')
+        preflight(true)
+      }
+      console.warn(`Playwright 安装失败（${attempt}/3），10 秒后重试`)
+      await wait(10_000)
+    }
+  }
+}
+
+const usage = '用法：ci.ts plan | prepare | playwright-version | install-playwright | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
 
 async function main(): Promise<void> {
   const [command, stage, shardArg, ...extra] = process.argv.slice(2)
@@ -547,6 +865,8 @@ async function main(): Promise<void> {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
       `selection=${JSON.stringify(plan)}\n` + stages
         .map(name => `${name.replace('-', '_')}=${requiredStages(plan).includes(name)}\n`).join('')
+        + `offline_smoke=${plan.mode === 'full'}\n`
+        + `release_artifacts=${plan.mode === 'full'}\n`
         + `unit_server_shards=${JSON.stringify(stageShards(plan, 'unit-server'))}\n`
         + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\n`
         + `browser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`
@@ -557,6 +877,11 @@ async function main(): Promise<void> {
     const version = readPlaywrightVersion()
     console.log(version)
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)
+    return
+  }
+  if (command === 'install-playwright' && stage === undefined) {
+    const resolved = resolvePlaywrightInstallArgs(PLAYWRIGHT_INSTALL_ARGS)
+    await executeCiCommand(resolved.args)
     return
   }
   const plan = parsePlan(process.env.CI_PLAN)
@@ -593,7 +918,7 @@ async function main(): Promise<void> {
       report(label, 'Playwright Chromium 缓存命中，跳过浏览器下载，仅校验系统依赖')
     }
     console.log(`::group::pnpm ${resolved.args.join(' ')}`)
-    try { await execute(resolved.args) }
+    try { await executeCiCommand(resolved.args) }
     finally { console.log('::endgroup::') }
   }
   if (!directory || !source || !('key' in identity)) return

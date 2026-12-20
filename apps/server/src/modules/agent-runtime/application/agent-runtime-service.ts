@@ -1,14 +1,18 @@
 import type {
+  AgentCollaborationCanvasBridgePort,
   AgentLakehouseToolBridgePort,
   AgentMirageToolBridgePort,
   AgentOutputScorerRouterPort,
   AgentRuntimePort,
   AgentSessionsRouterPort,
+  AmbientTriggerPort,
+  AmbientVoiceReaderPort,
   ArtifactsRouterPort,
   ConsultationDialoguePort,
   ModelUsageRouterPort,
   OpenArtifactRouterPort,
   OperationClient,
+  VisibleCaseReader,
 } from '../ports.ts'
 
 export interface AgentRuntimeServiceOptions {
@@ -18,23 +22,33 @@ export interface AgentRuntimeServiceOptions {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
 }
 
 export class AgentRuntimeService implements AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
-  readonly openArtifact?: OpenArtifactRouterPort | undefined
+  #openArtifact: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.agentSessions = options.agentSessions
     this.artifacts = options.artifacts
-    this.openArtifact = options.openArtifact
+    this.#openArtifact = options.openArtifact
     this.modelUsage = options.modelUsage
     this.consultationDialogue = options.consultationDialogue
     this.agentOutputScorer = options.agentOutputScorer
+    this.visibleCaseReader = options.visibleCaseReader
+    this.ambientTrigger = options.ambientTrigger
+  }
+
+  get openArtifact(): OpenArtifactRouterPort | undefined {
+    return this.#openArtifact
   }
 
   attachOperationClient(client: OperationClient): void {
@@ -49,7 +63,17 @@ export class AgentRuntimeService implements AgentRuntimePort {
     this.agentSessions.attachLakehouseBridge?.(bridge)
   }
 
+  async attachCollaborationCanvasBridge(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> {
+    this.#openArtifact = bridge?.service
+    await this.agentSessions.attachCollaborationCanvasBridge?.(bridge)
+  }
+
+  attachAmbientVoiceReader(reader: AmbientVoiceReaderPort | undefined): void {
+    this.ambientTrigger?.attachAmbientVoiceReader?.(reader)
+  }
+
   async close(): Promise<void> {
+    this.ambientTrigger?.stopAll()
     try {
       await this.consultationDialogue?.close()
     } finally {

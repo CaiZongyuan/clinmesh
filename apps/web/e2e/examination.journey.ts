@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
@@ -11,7 +12,9 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
+import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { openOutpatientReportReaderWorkspace } from './outpatient-report-reader.journey.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
@@ -28,24 +31,39 @@ export async function signInExaminationRole(page: Page, app: App, role: string) 
   expect(response.status(), await response.text()).toBe(200)
 }
 
-function post(page: Page, app: App, path: string, input: unknown) {
+async function post(page: Page, app: App, path: string, input: unknown) {
   return page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) },
     data: { input },
   })
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^连续阅读报告/ }).click()
+  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^阅读：/ }).first().click()
+  if (!inpatient) {
+    // 门诊现使用统一阅读器：打开报告全文即记录同次查看，正式复核并入临床签署。
+    const dialog = page.getByRole('dialog', { name: '本次报告', exact: true })
+    await expect(dialog).toBeVisible()
+    for (const name of names) {
+      const reportButton = dialog.getByRole('button', { name: `打开报告：${name}`, exact: true })
+      await reportButton.click()
+      await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
+        name.includes('心电') ? '心室率' : 'LVEF',
+      )
+      await expect(reportButton).toContainText('已查看待复核')
+    }
+    await dialog.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    return
+  }
   const dialog = page.getByRole('dialog', {
-    name: inpatient ? '住院报告阅读与已阅确认' : '报告阅读与已阅确认',
+    name: '住院报告阅读与已阅确认',
     exact: true,
   })
   await expect(dialog.getByRole('checkbox', { name: /^选择已阅：/ })).toHaveCount(2)
   for (const name of names) {
     const choice = dialog.getByRole('checkbox', { name: `选择已阅：${name}`, exact: true })
-    // 门诊「连续阅读报告」会先打开第一份，未打开的报告才不可选。
-    if (inpatient) await expect(choice).toBeDisabled()
+    await expect(choice).toBeDisabled()
     await dialog.getByRole('button', { name: `打开报告：${name}`, exact: true }).click()
     await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
       name.includes('心电') ? '心室率' : 'LVEF',
@@ -54,7 +72,7 @@ async function acknowledgeReports(page: Page, inpatient = false) {
     await choice.check()
   }
   await dialog.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  const review = page.getByRole('dialog', { name: inpatient ? '住院报告已阅核对' : '报告已阅核对', exact: true })
+  const review = page.getByRole('dialog', { name: '住院报告已阅核对', exact: true })
   await expect(review.getByRole('article')).toHaveCount(2)
   await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
   await expect(page.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('成功 2/2')
@@ -66,51 +84,35 @@ async function acknowledgeReports(page: Page, inpatient = false) {
 export async function runOutpatientExamination(page: Page, app: App, reopen?: () => Promise<void>) {
   await openWorkspaceTab(page, '检验检查')
   await page.getByRole('tab', { name: /^功能检查/ }).click()
+  const pending = page.getByRole('region', { name: '待签批功能检查', exact: true })
   for (const [index, name] of names.entries()) {
     await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
     await page.getByRole('option', { name, exact: true }).click()
     await page.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
     const saved = page.waitForResponse(
-      (response) => response.request().method() === 'PUT' && response.url().endsWith('/examination-request/draft'),
+      (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
     )
-    await page.getByRole('button', { name: '保存功能检查草稿', exact: true }).click()
+    await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
     expect((await saved).status()).toBe(200)
+    await expect(pending).toContainText(name)
     if (index === 0) {
-      const deletions: string[] = []
-      const record = (request: { method(): string; url(): string }) => {
-        if (request.method() === 'DELETE' && request.url().endsWith('/examination-request/draft'))
-          deletions.push(request.url())
-      }
-      page.on('request', record)
-      try {
-        await page.getByRole('button', { name: '删除草稿', exact: true }).click()
-        const review = page.getByRole('dialog', { name: '删除功能检查草稿', exact: true })
-        await expect(review).toContainText(name)
-        await expect(review).toContainText('合成胸部不适，评估心电与心脏结构功能。')
-        await review.getByRole('button', { name: '保留草稿', exact: true }).click()
-        expect(deletions).toEqual([])
-        await page.getByRole('button', { name: '删除草稿', exact: true }).click()
-        const deleted = page.waitForResponse(
-          (response) =>
-            response.request().method() === 'DELETE' && response.url().endsWith('/examination-request/draft'),
-        )
-        await review.getByRole('button', { name: '确认删除草稿', exact: true }).click()
-        expect((await deleted).status()).toBe(200)
-        expect(deletions).toHaveLength(1)
-        await expect(review).toBeHidden()
-        const savedAgain = page.waitForResponse(
-          (response) => response.request().method() === 'PUT' && response.url().endsWith('/examination-request/draft'),
-        )
-        await page.getByRole('button', { name: '保存功能检查草稿', exact: true }).click()
-        expect((await savedAgain).status()).toBe(200)
-      } finally {
-        page.off('request', record)
-      }
+      const discarded = page.waitForResponse(
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
+      )
+      await pending.getByRole('button', { name: '清空待签批', exact: true }).click()
+      expect((await discarded).status()).toBe(200)
+      await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
+      await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
+      await page.getByRole('option', { name, exact: true }).click()
+      await page.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
+      const savedAgain = page.waitForResponse(
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
+      )
+      await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
+      expect((await savedAgain).status()).toBe(200)
     }
-    const issued = page.waitForResponse((response) => response.url().endsWith('/examination-request/actions/issue'))
-    await page.getByRole('button', { name: '开立功能检查', exact: true }).click()
-    expect((await issued).status()).toBe(200)
-    await expect(page.getByRole('button', { name: '开立功能检查', exact: true })).toHaveCount(0)
+    await signChangesetInWorkspace(page, { onlyGroupLabels: ['功能检查'] })
+    await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.examinationRequests?.requests).toHaveLength(2)
@@ -123,10 +125,11 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
   const bill = billingCaseSchema.parse(
     await (await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)).json(),
   )
+  const cashierRoleHeader = await currentRoleHeader(page, app.origin)
   for (const charge of bill.charges.filter((charge) => charge.category === 'examination')) {
     const expectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
     const previewResponse = await page.request.post(app.origin + '/api/his/v1/payments/actions/preview', {
-      headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader },
       data: {
         expectedVersions,
         input: {
@@ -142,7 +145,7 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
     const confirmed = await page.request.post(
       `${app.origin}/api/his/v1/payments/${preview.previewId}/actions/confirm`,
       {
-        headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+        headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader },
         data: { expectedVersions, input: { commitToken: preview.commitToken } },
       },
     )
@@ -166,11 +169,9 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
       }),
   )
   await acknowledgeReports(page)
-  expect(
-    (await readDoctorBillingCase(page, app)).examinationRequests?.requests.every(
-      (request) => request.status === 'acknowledged',
-    ),
-  ).toBe(true)
+  const after = await readDoctorBillingCase(page, app)
+  const expectedReportIds = new Set(before.examinationRequests?.requests.map(request => request.report!.diagnosticReportId))
+  expect(new Set(after.sameVisitReportViews?.map(view => view.reportId))).toEqual(expectedReportIds)
   return before
 }
 
@@ -234,11 +235,14 @@ export async function runInpatientExamination(
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button', { name: '功能检查', exact: true }).click()
   for (const name of names) await composer.getByRole('button', { name: `选择${name}`, exact: true }).click()
-  for (const input of await composer.getByRole('textbox', { name: '检查指征', exact: true }).all())
-    await input.fill('住院心功能评估')
-  await composer.getByRole('button', { name: '开立所选功能检查（2）', exact: true }).click()
-  await expect(composer.getByText('已成功开立 2 项', { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
+  const indications = composer.getByRole('textbox', { name: '检查指征', exact: true })
+  await expect(indications).toHaveCount(2)
+  for (const input of await indications.all()) await input.fill('住院心功能评估')
+  await finishInpatientDraftSelection(page, 2)
+  await expect(composer).toHaveCount(0)
+  const issued = inpatientInvestigationsSchema.parse(await (await page.request.get(app.origin + path + '/investigations')).json())
+  expect(issued.examinationRequests).toHaveLength(2)
+  expect(issued.examinationRequests.every(request => request.status === 'issued')).toBe(true)
   await signInExaminationRole(page, app, 'ward-nurse')
   await workspace(true)
   const dispatch = page.getByRole('region', { name: '集中送检', exact: true })

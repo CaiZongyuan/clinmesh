@@ -19,7 +19,7 @@ async function legacyDatabase() {
   directories.push(directory)
   const migrations = join(directory, 'legacy-migrations')
   await mkdir(migrations)
-  const files = (await readdir('drizzle')).filter(file => file.endsWith('.sql') && file !== migration)
+  const files = (await readdir('drizzle')).filter(file => file.endsWith('.sql') && file !== migration && file !== '0157_registration-authority-takeover.sql')
   await Promise.all(files.map(file => copyFile(join('drizzle', file), join(migrations, file))))
   const database = openClinMeshDatabase({ databasePath: join(directory, 'legacy.sqlite'), busyTimeoutMs: 5000 })
   databases.push(database)
@@ -72,7 +72,7 @@ describe('registration numbering history migration', () => {
     issue(database, { ...first, epoch: 'epoch-2', scenarioRunId: 'run-2' }, '0011')
     const original = database.driver.prepare("SELECT content_json FROM fhir_history WHERE resource_type = 'Encounter' ORDER BY workspace_id, epoch, resource_id").all()
 
-    expect(applyMigrations(database).applied).toEqual([migration])
+    expect(applyMigrations(database).applied).toEqual([migration, '0157_registration-authority-takeover.sql'])
     expect(readRegistrationNumberState(database).counters).toEqual([
       { visitDate: '2026-10-20', highWater: 11 }, { visitDate: '2026-10-21', highWater: 13 },
     ])

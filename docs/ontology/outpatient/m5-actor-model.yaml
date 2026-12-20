@@ -33,7 +33,7 @@ actors:
     actorType: HUMAN
     roles:
       - ROLE-PHARMACIST
-    description: 负责审方及按版本化库存批次调剂发药。
+    description: 负责审方、填写理由退回尚未执行的处方，以及按版本化库存批次调剂发药。
   - id: ACT-HUMAN-ADMINISTRATOR
     name: 系统管理员
     actorType: HUMAN
@@ -47,6 +47,17 @@ actors:
     roles:
       - ROLE-LIS-SYSTEM
     description: 由持久 outbox 调度的检验受控系统执行者（lis-system），负责预付费放行后的检验受理与报告发布。
+  - id: ACT-SYS-PATIENT-CHANNEL
+    name: 患者渠道代办主体
+    actorType: SYSTEM
+    roles: [ROLE-PATIENT-CHANNEL]
+    description: 在有效诊前会话范围内代办患者上传与补件。
+  - id: ACT-SYS-PREVISIT-INTAKE
+    name: 诊前入站数据流系统主体
+    actorType: SYSTEM
+    roles:
+      - ROLE-PREVISIT-INTAKE-SYSTEM
+    description: 负责经受控内部入口将院外挂号或诊前入站数据流同步为免挂号费门诊直入接诊病例（intakeSource=external-sync）。
   - id: ACT-EXT-PAYMENT-CHANNEL
     name: 外部模拟支付通道
     actorType: EXTERNAL_ENTITY
@@ -85,12 +96,20 @@ roles:
     code: outpatient-doctor
     inheritsFrom: []
     permissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
       - PERM-DOCTOR-QUEUE
       - PERM-DOCTOR-CONSULT
       - PERM-DOCTOR-CLINICAL-DOC
       - PERM-DOCTOR-DIAGNOSIS
       - PERM-DOCTOR-INVESTIGATION
+      - PERM-DOCTOR-CLOSURE
+      - PERM-DOCTOR-EXTERNAL-REVIEW
+      - PERM-DOCTOR-EXTERNAL-DOCUMENT
+      - PERM-CARE-PLAN-READ
+      - PERM-WORK-ITEM-READ
       - PERM-DOCTOR-PRESCRIPTION
+      - PERM-DOCTOR-CARE-TEAM-LIST
+      - PERM-DOCTOR-CARE-TEAM-TRANSFER
       - PERM-DOCTOR-COMPLETE
     dataScope: SELF
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && (responsibility == null || responsibility.practitionerRoleId == actor.practitionerRoleId)
@@ -110,9 +129,22 @@ roles:
     inheritsFrom: []
     permissions:
       - PERM-PHARMACIST-DISPENSE
+      - PERM-PHARMACIST-RETURN
     dataScope: DEPARTMENT
-    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && encounter.status == "completed" && prescription.status == "paid"
-    description: 对应 ClinMesh roleCode=pharmacist，仅受理已完诊、未撤回且费用结清的本院药房处方。
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor_role == "pharmacist"
+    description: 审方与发药受已完诊、有效处方及收费门禁约束；退回仅由药师本人办理，要求尚未审方发药并填写理由。
+  - id: ROLE-FOLLOWUP-NURSE
+    name: 随访护士岗位
+    code: followup-nurse
+    inheritsFrom: []
+    permissions:
+      - PERM-CARE-PLAN-READ
+      - PERM-WORK-ITEM-READ
+      - PERM-WORK-ITEM-DISPOSE
+      - PERM-DOCTOR-CARE-TEAM-LIST
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor.roleCode == "followup-nurse"
+    description: 对应 ClinMesh roleCode=followup-nurse，仅在 longitudinal-care 启用时进入 /care-operations 随访运营台，严格隔离门诊/住院单元池与临床签批。
   - id: ROLE-ADMINISTRATOR
     name: 系统管理员岗位
     code: administrator
@@ -122,7 +154,7 @@ roles:
       - PERM-ADMIN-REPORT-CORRECT
     dataScope: ALL
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor.hasRole("administrator")
-    description: 对应 ClinMesh roleCode=administrator，可经受信入口以受控系统上下文执行报告更正并完整留痕原操作者身份。
+    description: 对应 ClinMesh roleCode=administrator，可经受信入口以管理员本人及 administrator 角色直接执行报告更正并完整留痕原操作者身份与命令回执。
   - id: ROLE-LIS-SYSTEM
     name: LIS 受控系统执行岗位
     code: lis-system
@@ -133,6 +165,21 @@ roles:
     dataScope: ALL
     abacCondition: outbox_lease_valid == true && epoch == workspace.activeEpoch
     description: 内部受控系统执行角色（lis-system），禁止任何普通人类或客户端请求体伪造声明。
+  - id: ROLE-PATIENT-CHANNEL
+    name: 患者渠道系统岗位
+    code: patient-channel-system
+    permissions: [PERM-CHANNEL-UPLOAD]
+    dataScope: SELF
+    description: 由有效会话锁定工作区、纪元、患者与挂号事项。
+  - id: ROLE-PREVISIT-INTAKE-SYSTEM
+    name: 诊前入站数据流系统岗位
+    code: previsit-intake-system
+    inheritsFrom: []
+    permissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
+    dataScope: ALL
+    abacCondition: actor.kind == "system" && epoch == workspace.activeEpoch
+    description: 受控入站数据流系统执行角色（previsit-intake-system / system-background），仅授权调用 outpatient.case.direct-intake（含 external-sync 外部同步）并动态绑定目标有效门诊医生执业角色。
 
 permissions:
   - id: PERM-REG-READ-CASES
@@ -183,6 +230,18 @@ permissions:
     abacCondition: workspace_epoch_match && encounter_stage == "awaiting-triage"
     uiControlledElements:
       - btnSubmitTriage
+  - id: PERM-DOCTOR-DIRECT-INTAKE
+    name: 发起门诊直入接诊
+    code: outpatient.case.direct-intake
+    targetType: BEHAVIOR
+    targetRef: BEH-OUTPATIENT-DIRECT-INTAKE
+    dataScope: SELF
+    targetAggregate: AGG-REGISTRATION
+    allowedBehaviors:
+      - BEH-OUTPATIENT-DIRECT-INTAKE
+    abacCondition: workspace_epoch_match && (actor.roleCode == "outpatient-doctor" && intakeSource != "external-sync" || actor.kind == "system")
+    uiControlledElements:
+      - btnDirectIntake
   - id: PERM-DOCTOR-QUEUE
     name: 查询医生候诊与已完诊病例
     code: outpatient.doctor.list-cases
@@ -249,11 +308,85 @@ permissions:
       - BEH-LAB-ISSUE
       - BEH-LAB-CANCEL
       - BEH-LAB-REPORT-ACK
-    abacCondition: workspace_epoch_match && responsible_doctor_match
+    abacCondition: 'workspace_epoch_match && (behaviorId == "BEH-LAB-REPORT-ACK" ? (subject_write_allowed || report_review_authorized) : responsible_doctor_match)'
     uiControlledElements:
       - btnIssueLabRequest
       - btnCancelLabRequest
-      - btnAckLabReport
+      - btnReviewAtCompletion
+  - id: PERM-CHANNEL-UPLOAD
+    name: 诊前渠道代办上传
+    code: clinical.document.upload
+    targetType: BEHAVIOR
+    targetRef: BEH-UPLOAD-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-UPLOAD-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && active_previsit_session && patient_registration_match
+  - id: PERM-DOCTOR-EXTERNAL-REVIEW
+    name: 责任医生逐项核验外院指标
+    code: evidence.document.review
+    targetType: BEHAVIOR
+    targetRef: BEH-REVIEW-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-REVIEW-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && human_actor && active_case_responsibility && patient_registration_match
+    uiControlledElements: [btnReviewDocument]
+  - id: PERM-DOCTOR-EXTERNAL-DOCUMENT
+    name: 责任医生检视与忽略归档外院资料
+    code: evidence.document.archive
+    targetType: BEHAVIOR
+    targetRef: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-QRY-EXTERNAL-DOCUMENTS, BEH-ARCHIVE-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && human_actor && active_case_responsibility && patient_registration_match
+  - id: PERM-CARE-PLAN-READ
+    name: 按计划主体读取照护计划
+    code: longitudinal.care-plan.read
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-CARE-PLAN-READ
+    dataScope: SELF
+    targetAggregate: AGG-CARE-PLAN
+    allowedBehaviors: [BEH-QRY-CARE-PLAN-LIST, BEH-QRY-CARE-PLAN-READ]
+    abacCondition: workspace_epoch_match && care_plan_subject_read
+  - id: PERM-WORK-ITEM-READ
+    name: 按照护团队责任读取随访工作项
+    code: longitudinal.work-item.read
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-WORK-ITEM-READ
+    dataScope: SELF
+    targetAggregate: AGG-CARE-WORK-ITEM
+    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ, BEH-QRY-WORK-ITEM-OUTREACH-LIST]
+    abacCondition: workspace_epoch_match && care_work_item_subject_read
+  - id: PERM-WORK-ITEM-DISPOSE
+    name: 人类本人认领、登记人工联系交付、升级与结案随访工作项
+    code: longitudinal.work-item.dispose
+    targetType: BEHAVIOR
+    targetRef: BEH-WORK-ITEM-RESOLVE
+    dataScope: SELF
+    targetAggregate: AGG-CARE-WORK-ITEM
+    allowedBehaviors:
+      - BEH-WORK-ITEM-CLAIM
+      - BEH-WORK-ITEM-RECORD-CONTACT
+      - BEH-WORK-ITEM-ESCALATE
+      - BEH-WORK-ITEM-RESOLVE
+    abacCondition: workspace_epoch_match && human_actor && actor.roleCode in ["followup-nurse", "outpatient-doctor"]
+    uiControlledElements:
+      - btnClaimWorkItem
+      - btnRecordWorkItemContact
+      - btnEscalateWorkItem
+      - btnResolveWorkItem
+  - id: PERM-DOCTOR-CLOSURE
+    name: 责任医生本人编辑预演与签批闭环动作组
+    code: longitudinal.action.apply
+    targetType: BEHAVIOR
+    targetRef: BEH-CLOSURE-APPLY
+    dataScope: SELF
+    targetAggregate: AGG-DIAGNOSTIC-CLOSURE
+    allowedBehaviors: [BEH-CLOSURE-EDIT, BEH-CLOSURE-PREVIEW, BEH-CLOSURE-APPLY]
+    abacCondition: workspace_epoch_match && human_actor && active_closure_responsibility
+    uiControlledElements: [btnEditClosure, btnPreviewClosure, btnApplyClosure]
   - id: PERM-DOCTOR-PRESCRIPTION
     name: 开立撤回处方与确认无需用药
     code: outpatient.prescription.manage
@@ -270,6 +403,30 @@ permissions:
       - btnIssuePrescription
       - btnConfirmNoMedication
       - btnWithdrawPrescription
+  - id: PERM-DOCTOR-CARE-TEAM-LIST
+    name: 查询门诊与住院照护团队分配记录
+    code: care-team.list
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-CARE-TEAM-LIST
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-QRY-CARE-TEAM-LIST
+    abacCondition: workspace_epoch_match && actor.roleCode in ["outpatient-doctor", "inpatient-doctor", "ward-nurse", "followup-nurse"]
+    uiControlledElements:
+      - tblCareTeamAssignments
+  - id: PERM-DOCTOR-CARE-TEAM-TRANSFER
+    name: 转交门诊主诊照护团队与责任归属
+    code: care-team.transfer
+    targetType: BEHAVIOR
+    targetRef: BEH-CARE-TEAM-TRANSFER
+    dataScope: SELF
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-CARE-TEAM-TRANSFER
+    abacCondition: workspace_epoch_match && actor.kind == "human" && actor.roleCode == "outpatient-doctor" && responsible_doctor_match && target_in_department_or_hospital_root
+    uiControlledElements:
+      - btnTransferCareTeam
   - id: PERM-DOCTOR-COMPLETE
     name: 预览完诊门禁与确认门诊完诊
     code: outpatient.encounter.complete
@@ -305,6 +462,18 @@ permissions:
       - btnRecoverPayment
       - btnConfirmMultiPayment
       - btnConfirmRefund
+  - id: PERM-PHARMACIST-RETURN
+    name: 药师本人退回未执行处方
+    code: outpatient.pharmacy.return
+    targetType: BEHAVIOR
+    targetRef: BEH-RX-RETURN
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-PRESCRIPTION
+    allowedBehaviors:
+      - BEH-RX-RETURN
+    abacCondition: workspace_epoch_match && actor_kind == "human" && actor_role == "pharmacist" && prescription_active && not_reviewed && not_dispensed
+    uiControlledElements:
+      - btnReturnPrescription
   - id: PERM-PHARMACIST-DISPENSE
     name: 门诊处方审核与发药
     code: outpatient.pharmacy.review-and-dispense

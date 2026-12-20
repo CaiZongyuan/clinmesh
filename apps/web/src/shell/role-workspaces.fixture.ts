@@ -1,6 +1,17 @@
-import { cleanup, screen, within } from '@testing-library/react'
+import { act, cleanup, screen, within } from '@testing-library/react'
+import { editClinicalChangesetRequestSchema, parseChangesetFieldPath, validateChangesetGroupPayload } from '@clinmesh/contracts/clinical-proposal'
 import type {
-  ClinicalDocumentContent,
+  ChangesetSignGroupOutcome,
+  ClinicalChangesetGroupKind,
+  ClinicalChangesetGroupView,
+  ClinicalChangesetInvestigationKind,
+  ClinicalChangesetSignPreviewResult,
+  ClinicalChangesetView,
+  EditClinicalChangesetInput,
+  PreviewClinicalChangesetSignInput,
+  SignClinicalChangesetInput,
+} from '@clinmesh/contracts/clinical-proposal'
+import type {
   DoctorCaseDetail,
   DoctorCompletedCaseDetail,
   DoctorCompletedCaseList,
@@ -11,7 +22,15 @@ import type {
   ScenarioGenerationRequest,
   SyntheticPatientProfile,
 } from '@clinmesh/contracts/scenario'
-import { cancelClinicalDocumentSignRequestSchema, encounterCompletionItemCodeSchema, saveClinicalDocumentDraftRequestSchema } from '@clinmesh/contracts/his'
+import { coreEncounterCompletionItemCodeSchema } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { resetFloatingConsultationView } from '../features/outpatient/index.ts'
@@ -286,11 +305,11 @@ export function commandResponse<Data>(data: Data) {
   }
 }
 
-/** 合法完诊预览：schema 要求恰好七项；completeCodes 命中的项记为已完成。 */
+/** 合法完诊预览：包含基础七项；completeCodes 命中的项记为已完成。 */
 export function completionPreview(encounterId: string, completeCodes: string[] = []) {
   return {
     canComplete: false, encounterId, encounterVersion: '1',
-    items: encounterCompletionItemCodeSchema.options.map(code => ({
+    items: coreEncounterCompletionItemCodeSchema.options.map(code => ({
       code,
       status: completeCodes.includes(code) ? 'complete' as const : 'incomplete' as const,
       statusText: completeCodes.includes(code) ? '已完成' : '待完成',
@@ -346,8 +365,403 @@ export const prerequisiteSatisfiedOutpatientSlice = {
   },
 }
 
+const defaultSandboxCapabilities: CapabilityMatrixResponse = {
+  items: CAPABILITY_PORT_KEYS.map(portKey => ({
+    portKey,
+    provider: 'internal',
+    accessLevel: 'full-internal',
+    readOnly: false,
+    sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  })),
+  plugins: [
+    { moduleId: 'drg-cn', enabled: true },
+    { moduleId: 'remote-distribution', enabled: false },
+    { moduleId: 'voice', enabled: true },
+    { moduleId: 'fhir-interop', enabled: true },
+    { moduleId: 'collaboration-canvas', enabled: false },
+    { moduleId: 'imaging-viewer', enabled: true },
+    { moduleId: 'lakehouse', enabled: false },
+    { moduleId: 'agent-mirage', enabled: false },
+  ],
+  deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+  launchSignature: 'disabled',
+  referenceDataLevel: DEFAULT_REFERENCE_DATA_LEVEL,
+  guidelineVerificationLevel: DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  agentWriteApproval: [],
+}
+
 export function documentQualityFetch(implementation: typeof fetch) {
-  return vi.fn(implementation)
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      'http://localhost',
+    )
+    if (url.pathname === '/api/assembly/v1/capabilities') {
+      return Response.json(defaultSandboxCapabilities)
+    }
+    try {
+      return await implementation(input, init)
+    } catch (error) {
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && url.pathname === '/api/his/v1/clinical-changesets'
+      ) {
+        return Response.json({
+          subjectKind: url.searchParams.get('subjectKind') ?? 'outpatient',
+          subjectId: url.searchParams.get('subjectId') ?? 'unknown',
+          changeset: null,
+        })
+      }
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && url.pathname === '/api/his/v1/agent-actions/proposals'
+      ) {
+        return Response.json({ items: [], total: 0 })
+      }
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && error instanceof Error
+        && error.message.startsWith('Unexpected request:')
+      ) {
+        if (url.pathname === '/api/his/v1/longitudinal/closures') {
+          return Response.json({ closures: [] })
+        }
+        if (url.pathname === '/api/his/v1/clinical-changesets/my-items') {
+          return Response.json({ items: [] })
+        }
+        if (url.pathname === '/api/his/v1/workspace/events') {
+          return new Response(null, { status: 404 })
+        }
+        if (url.pathname === '/api/his/v1/doctor/completed-cases') {
+          return Response.json({ items: [], ...pagination(0) })
+        }
+        const diseasePackMatch = /^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.exec(url.pathname)
+        if (diseasePackMatch?.[1] !== undefined) {
+          return Response.json({
+            evaluatedAt: '2026-08-24T09:00:00+08:00',
+            packs: [],
+            subjectId: decodeURIComponent(diseasePackMatch[1]),
+            subjectKind: 'outpatient',
+          })
+        }
+        if (url.pathname === '/api/voice/config') {
+          return Response.json({
+            sttProvider: 'web-speech',
+            ttsProvider: 'web-speech',
+            sttAvailable: false,
+            ttsAvailable: false,
+            browserFallbackAllowed: true,
+            ttsOptions: [],
+            serverTokenConfigured: false,
+            policyDisabled: false,
+            defaultVoice: null,
+            sampleRate: 16_000,
+            voices: [],
+          })
+        }
+      }
+      throw error
+    }
+  })
+}
+
+const MOCK_CHANGESET_NOW = '2026-08-24T09:00:00+08:00'
+const MOCK_DIGEST = 'a'.repeat(64)
+
+export function createMockChangesetGroup(input: {
+  readonly groupId?: string
+  readonly groupKind: ClinicalChangesetGroupKind
+  readonly investigationKind?: ClinicalChangesetInvestigationKind | null
+  readonly payload?: Record<string, unknown>
+  readonly createdSeq?: number
+}): ClinicalChangesetGroupView {
+  return {
+    groupId: input.groupId ?? `grp-${input.groupKind}-${input.investigationKind ?? 'default'}-${input.createdSeq ?? 1}`,
+    groupKind: input.groupKind,
+    investigationKind: input.investigationKind ?? null,
+    orderAction: null,
+    stepNo: input.groupKind === 'clinical-note' ? 0 : input.groupKind === 'diagnosis-set' ? 1 : input.groupKind === 'investigation-batch' ? 2 : 3,
+    createdSeq: input.createdSeq ?? 1,
+    status: 'draft',
+    payload: input.payload ?? {},
+    lockedFieldPaths: [],
+    agentDrafts: [],
+    executionBinding: 'internal-command',
+    executionIdempotencyKey: null,
+    attemptActorId: null,
+    attemptPractitionerRoleId: null,
+    leaseVersion: 0,
+    reconciliationState: null,
+    supersededByGroupId: null,
+    directiveReceipt: null,
+    error: null,
+    downstreamStatus: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+    createdAt: MOCK_CHANGESET_NOW,
+    updatedAt: MOCK_CHANGESET_NOW,
+  }
+}
+
+export function createMockChangesetRouter(options: {
+  readonly patientIdBySubject?: Readonly<Record<string, string>>
+  readonly initialBySubject?: Readonly<Record<string, ClinicalChangesetGroupView[]>>
+  readonly onEdit?: (input: EditClinicalChangesetInput, next: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+  readonly onPreviewSign?: (input: PreviewClinicalChangesetSignInput, current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+  readonly onSign?: (input: SignClinicalChangesetInput, selectedGroups: readonly ClinicalChangesetGroupView[], current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+} = {}) {
+  const bySubject = new Map<string, ClinicalChangesetView>()
+  const patientIdFor = (subjectId: string) => options.patientIdBySubject?.[subjectId] ?? `patient-${subjectId}`
+  const editHistory: EditClinicalChangesetInput[] = []
+  const signHistory: SignClinicalChangesetInput[] = []
+
+  for (const [subjectId, groups] of Object.entries(options.initialBySubject ?? {})) {
+    bySubject.set(subjectId, {
+      changesetId: `cs-${subjectId}`,
+      patientId: patientIdFor(subjectId),
+      subjectKind: 'outpatient',
+      subjectId,
+      rev: 1,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'actor-outpatient-doctor',
+      closedReason: null,
+      createdAt: MOCK_CHANGESET_NOW,
+      updatedAt: MOCK_CHANGESET_NOW,
+      closedAt: null,
+      groups: groups.map(group => ({ ...group, payload: { ...group.payload } })),
+    })
+  }
+
+  const getOrCreate = (subjectId: string): ClinicalChangesetView => {
+    const existing = bySubject.get(subjectId)
+    if (existing !== undefined) return existing
+    return {
+      changesetId: `cs-${subjectId}`,
+      patientId: patientIdFor(subjectId),
+      subjectKind: 'outpatient',
+      subjectId,
+      rev: 0,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'actor-outpatient-doctor',
+      closedReason: null,
+      createdAt: MOCK_CHANGESET_NOW,
+      updatedAt: MOCK_CHANGESET_NOW,
+      closedAt: null,
+      groups: [],
+    }
+  }
+
+  const handle = async (url: URL, init?: RequestInit): Promise<Response | undefined> => {
+    if (url.pathname === '/api/his/v1/agent-actions/proposals') {
+      return Response.json({ items: [], total: 0 })
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets' && (init?.method === undefined || init.method === 'GET')) {
+      const subjectKind = url.searchParams.get('subjectKind') ?? 'outpatient'
+      const subjectId = url.searchParams.get('subjectId') ?? ''
+      return Response.json({
+        subjectKind,
+        subjectId,
+        changeset: bySubject.get(subjectId) ?? null,
+      })
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/edit' && init?.method === 'POST') {
+      const { input } = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init.body)))
+      editHistory.push(input)
+      const current = getOrCreate(input.subjectId)
+      if (input.expectedRev !== current.rev) {
+        return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '待签批变更已更新，请核对后重试' } }, { status: 409 })
+      }
+      let groups = current.groups.map(group => ({
+        ...group,
+        payload: { ...group.payload },
+        lockedFieldPaths: [...group.lockedFieldPaths],
+        agentDrafts: [...group.agentDrafts],
+      }))
+
+      for (const edit of input.edits) {
+        const idx = groups.findIndex(g => (
+          g.status === 'draft'
+          && g.groupKind === edit.groupKind
+          && (edit.investigationKind === undefined ? true : g.investigationKind === edit.investigationKind)
+        ))
+        if (edit.action === 'discard-group') {
+          if (idx >= 0) groups = groups.filter((_, i) => i !== idx)
+          continue
+        }
+        let group: ClinicalChangesetGroupView
+        if (idx >= 0) {
+          group = groups[idx]!
+        } else {
+          group = createMockChangesetGroup({
+            groupKind: edit.groupKind,
+            investigationKind: edit.investigationKind ?? null,
+            createdSeq: groups.length + 1,
+          })
+          groups.push(group)
+        }
+        const payload = { ...group.payload }
+        const locked = new Set(group.lockedFieldPaths)
+        let drafts = [...group.agentDrafts]
+        for (const op of edit.operations ?? []) {
+          const path = group.groupKind === 'longitudinal-action' ? undefined : parseChangesetFieldPath(group.groupKind, op.fieldPath, { investigationKind: group.investigationKind, orderAction: group.orderAction })
+          const leaf = op.fieldPath.includes('.') ? op.fieldPath.slice(op.fieldPath.indexOf('.') + 1) : op.fieldPath
+          if ((op.kind === 'set' || op.kind === 'clear') && path?.kind === 'list-row-field') {
+            const items = Array.isArray(payload.items) ? [...payload.items] : []
+            payload.items = items.map((item: Record<string, unknown>) => {
+              if (item.rowId !== path.rowId) return item
+              const next = { ...item }
+              if (op.kind === 'set') next[path.subField] = op.value
+              else delete next[path.subField]
+              return next
+            })
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'set') {
+            payload[leaf] = op.value
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'clear') {
+            delete payload[leaf]
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'upsert-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            const rowIdx = items.findIndex(item => item.rowId === op.rowId)
+            if (rowIdx >= 0) items[rowIdx] = { ...op.value, rowId: op.rowId }
+            else items.push({ ...op.value, rowId: op.rowId })
+            payload.items = items
+            locked.add(`${op.fieldPath}[${op.rowId}]`)
+          } else if (op.kind === 'delete-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            payload.items = items.filter(item => item.rowId !== op.rowId)
+          }
+          if ('adoptedFromDraftId' in op && op.adoptedFromDraftId !== undefined) drafts = drafts.filter(draft => draft.draftId !== op.adoptedFromDraftId)
+        }
+        const validation = group.groupKind === 'longitudinal-action' ? undefined : validateChangesetGroupPayload(group.groupKind, payload, { investigationKind: group.investigationKind, orderAction: group.orderAction })
+        if (validation?.success === false) return Response.json({ error: { code: 'CHANGESET_INVALID_FIELD_PATH', message: validation.issues.join('；') } }, { status: 400 })
+        const nextGroup: ClinicalChangesetGroupView = {
+          ...group,
+          payload,
+          lockedFieldPaths: [...locked],
+          agentDrafts: drafts,
+        }
+        const updateIdx = groups.findIndex(item => item.groupId === group.groupId)
+        if (updateIdx >= 0) groups[updateIdx] = nextGroup
+      }
+
+      const next: ClinicalChangesetView = {
+        ...current,
+        rev: current.rev + 1,
+        groups,
+      }
+      const override = await options.onEdit?.(input, next)
+      if (override !== undefined) return override
+      bySubject.set(input.subjectId, next)
+      return Response.json(commandResponse({
+        changeset: next,
+        importedLegacyGroupKinds: [],
+        adoptedEntries: [],
+      }))
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/preview-sign' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body)) as { input: PreviewClinicalChangesetSignInput }
+      const input = parsed.input
+      const current = bySubject.get(input.subjectId)
+      if (current === undefined) {
+        return Response.json({ error: { code: 'CHANGESET_NOT_FOUND', message: 'Changeset not found' } }, { status: 404 })
+      }
+      const override = await options.onPreviewSign?.(input, current)
+      if (override !== undefined) return override
+      const selectedGroups = current.groups.filter(g => input.selectedGroupIds.includes(g.groupId))
+      const preview: ClinicalChangesetSignPreviewResult = {
+        changesetId: current.changesetId,
+        subjectKind: current.subjectKind,
+        subjectId: current.subjectId,
+        rev: current.rev,
+        selectedGroupIds: input.selectedGroupIds,
+        payloadDigest: MOCK_DIGEST,
+        expectedVersions: input.expectedVersions ?? {},
+        canSign: true,
+        degraded: false,
+        degradedMessage: null,
+        requiresSummaryConfirmation: selectedGroups.length > 1,
+        unadoptedAgentDraftCount: 0,
+        checkedAt: MOCK_CHANGESET_NOW,
+        groups: selectedGroups.map(group => ({
+          groupId: group.groupId,
+          groupKind: group.groupKind,
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+          stepNo: group.stepNo,
+          executionBinding: 'internal-command',
+          catalogOperationId: `mock.${group.groupKind}`,
+          commandOperation: `mock.${group.groupKind}`,
+          payloadSha256: MOCK_DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        })),
+      }
+      bySubject.set(input.subjectId, { ...current, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt })
+      return Response.json(preview)
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/sign' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body)) as { input: SignClinicalChangesetInput }
+      const input = parsed.input
+      signHistory.push(input)
+      const current = bySubject.get(input.subjectId)
+      if (current === undefined) {
+        return Response.json({ error: { code: 'CHANGESET_NOT_FOUND', message: 'Changeset not found' } }, { status: 404 })
+      }
+      const selectedGroups = current.groups.filter(g => input.selectedGroupIds.includes(g.groupId))
+      const override = await options.onSign?.(input, selectedGroups, current)
+      if (override !== undefined) return override
+      const remaining = current.groups.filter(g => !input.selectedGroupIds.includes(g.groupId))
+      const next: ClinicalChangesetView = {
+        ...current,
+        rev: current.rev + 1,
+        groups: remaining,
+      }
+      bySubject.set(input.subjectId, next)
+      const outcomes: ChangesetSignGroupOutcome[] = selectedGroups.map(group => ({
+        groupId: group.groupId,
+        groupKind: group.groupKind,
+        investigationKind: group.investigationKind,
+        orderAction: group.orderAction,
+        stepNo: group.stepNo,
+        status: 'committed',
+        executionBinding: 'internal-command',
+        catalogOperationId: `mock.${group.groupKind}`,
+        commandOperation: `mock.${group.groupKind}`,
+        executionIdempotencyKey: `idem-${group.groupId}`,
+        frozenPayloadSha256: MOCK_DIGEST,
+        receipt: {},
+        error: null,
+      }))
+      return Response.json(commandResponse({
+        runId: `run-${next.rev}`,
+        outcome: 'committed',
+        changeset: next,
+        groups: outcomes,
+      }))
+    }
+    return undefined
+  }
+
+  return {
+    editHistory,
+    signHistory,
+    getChangeset: (subjectId: string) => bySubject.get(subjectId) ?? null,
+    setChangeset: (subjectId: string, next: ClinicalChangesetView | null) => {
+      if (next === null) bySubject.delete(subjectId)
+      else bySubject.set(subjectId, next)
+    },
+    handle,
+  }
 }
 
 export function createMediaQueryList(media: string): MediaQueryList {
@@ -986,138 +1400,63 @@ export function stubDoctorCompletedCaseLibrary(options: {
   }))
 }
 
-export function stubRecordingWorkspace(action: 'activate' | 'pause' | 'resume' | 'backfill' | 'retry', additionalCase = false) {
-  const initialVersion = action === 'backfill' || action === 'activate' ? 0 : 2
-  let caseStatus: DoctorCaseDetail['status'] = 'first-visit'
-  let recording: NonNullable<DoctorCaseDetail['consultationRecording']> = {
-    hasSavedDraft: true, failures: [], version: initialVersion, paused: action === 'resume', processedCount: 0,
-    remainingCount: action === 'pause' ? 0 : 1, failedCount: action === 'retry' ? 1 : 0,
-    status: action === 'activate' ? 'idle' : action === 'pause' ? 'updated' : action === 'resume' ? 'paused' : action === 'retry' ? 'failed' : 'backfill',
-    additions: [],
+export function stubDoctorDocumentWorkspace() {
+  const patient = {
+    birthDate: '1988-03-16',
+    gender: 'female',
+    id: 'patient-doc',
+    identifier: 'CM-SYN-DOC',
+    name: '合成病史患者',
+    synthetic: true,
+    versionId: '1',
   }
-  let readFailure: number | undefined
-  let failedReads = 0
-  let readInterceptor: ((response: Response, signal: AbortSignal | null | undefined) => Promise<Response>) | undefined
-  let controlInterceptor: ((response: Response) => Promise<Response>) | undefined
-  let signingInterceptor: ((action: 'preview' | 'cancel', response: Response) => Promise<Response>) | undefined
-  const cancellations: string[] = []
-  const cancellationReceipts = new Map<string, string>()
-  let document: ClinicalDocumentContent = { ...structuredClinicalDocument }
-  let draftVersion = 1
-  const savedDocuments: ClinicalDocumentContent[] = []
-  const savedDraftInputs: Array<ReturnType<typeof saveClinicalDocumentDraftRequestSchema.parse>['input']> = []
-  const controls: Array<{ action: string; expectedRecordingVersion: number }> = []
-  let turns: NonNullable<DoctorCaseDetail['consultation']>['turns'] = []
-  const patient = { birthDate: '1988-03-16', gender: 'female', id: 'patient-recording',
-    identifier: 'CM-SYN-RECORDING', name: '合成病史患者', synthetic: true, versionId: '1' }
   const detail = () => ({
     registrationNumber: null,
-    allergies: [], caseId: 'case-recording', consultation: { turns, version: 1 },
-    consultationRecording: action === 'activate' && recording.version === 0 ? undefined : recording,
-    clinicalDocument: { draft: { ...document, version: draftVersion, updatedAt: '2026-10-08T09:00:00+08:00' }, signed: [] },
-    encounter: { id: 'encounter-recording', status: 'in-progress', versionId: '1' },
-    patient, presentation: doctorPresentation, priorFacts: [], status: caseStatus,
-    taskId: 'task-recording', taskVersion: '1',
+    allergies: [],
+    caseId: 'case-doc',
+    consultation: { turns: [], version: 1 },
+    clinicalDocument: { draft: { ...structuredClinicalDocument, version: 1, updatedAt: '2026-10-08T09:00:00+08:00' }, signed: [] },
+    encounter: { id: 'encounter-doc', status: 'in-progress', versionId: '1' },
+    patient,
+    presentation: doctorPresentation,
+    priorFacts: [],
+    status: 'first-visit' as const,
+    taskId: 'task-doc',
+    taskVersion: '1',
   })
-  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const path = new URL(String(input), 'http://localhost').pathname
     if (path === '/api/auth/context') return Response.json(doctorSession)
-    if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [],
-      prescriptionConclusionSupported: true })
-    if (path === '/api/his/v1/doctor/queue') return Response.json({
-      items: [{ registrationNumber: null, caseId: 'case-recording', encounterId: 'encounter-recording', encounterVersion: '1',
-        patient, presentation: doctorPresentation, status: caseStatus, taskId: 'task-recording', taskVersion: '1' },
-        ...(additionalCase ? [{ registrationNumber: null, caseId: 'case-other', encounterId: 'encounter-other', encounterVersion: '1',
-          patient: { ...patient, id: 'patient-other', name: '合成其他患者' }, presentation: doctorPresentation,
-          status: 'first-visit', taskId: 'task-other', taskVersion: '1' }] : [])],
-      ...pagination(additionalCase ? 2 : 1),
+    if (path === '/api/his/v1/catalogs/clinical') return Response.json({
+      diagnoses: [],
+      laboratory: [],
+      medications: [],
+      prescriptionConclusionSupported: true,
     })
-    if (path === '/api/his/v1/doctor/cases/case-other') return Response.json({ ...detail(), caseId: 'case-other',
-      patient: { ...patient, id: 'patient-other', name: '合成其他患者' },
-      encounter: { id: 'encounter-other', status: 'in-progress', versionId: '1' }, consultationRecording: undefined,
-      taskId: 'task-other' })
-    if (path === '/api/his/v1/encounters/encounter-other/completion') return Response.json(completionPreview('encounter-other'))
-    if (path === '/api/his/v1/doctor/cases/case-recording') {
-      if (readInterceptor !== undefined) {
-        const intercept = readInterceptor
-        readInterceptor = undefined
-        return intercept(Response.json(detail()), init?.signal)
-      }
-      if (readFailure !== undefined) {
-        failedReads += 1
-        return Response.json({ error: { code: readFailure === 403 ? 'ROLE_NOT_ALLOWED' : 'SERVICE_UNAVAILABLE',
-          message: 'Synthetic read failure' } }, { status: readFailure })
-      }
-      return Response.json(detail())
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/draft') {
-      const request = saveClinicalDocumentDraftRequestSchema.parse(JSON.parse(String(init?.body)))
-      savedDraftInputs.push(request.input)
-      expect(request.expectedVersions).toEqual({ 'Encounter/encounter-recording': '1' })
-      expect(request.input.expectedDraftVersion).toBe(draftVersion)
-      document = request.input.document
-      savedDocuments.push(document)
-      draftVersion += 1
-      recording = { ...recording, hasSavedDraft: true }
-      return Response.json(commandResponse({ caseId: 'case-recording', draftVersion }))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/completion') {
-      return Response.json(completionPreview('encounter-recording'))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/actions/start-first-visit') {
-      caseStatus = 'first-visit'
-      return Response.json(commandResponse({ encounterVersion: '1', status: caseStatus, taskVersion: '1' }))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/actions/preview-sign') {
-      const previewId = 'sign-recording-preview'
-      const expiresAt = new Date(Date.now() + 300_000).toISOString()
-      recording = { ...recording, signingPreparation: { active: true, expiresAt, previewId } }
-      const response = Response.json(commandResponse({ previewId, expiresAt,
-        document: { content: document, version: draftVersion }, commitToken: 'synthetic-sign-commit-token' }))
-      return signingInterceptor === undefined ? response : signingInterceptor('preview', response)
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/actions/cancel-sign') {
-      const request = cancelClinicalDocumentSignRequestSchema.parse(JSON.parse(String(init?.body)))
-      cancellations.push(request.input.previewId)
-      const key = new Headers(init?.headers).get('idempotency-key')!
-      if (cancellationReceipts.get(key) !== request.input.previewId) {
-        if (recording.signingPreparation?.previewId !== request.input.previewId) {
-          return Response.json({ error: { code: 'WORKFLOW_CONFLICT',
-            message: 'The signing preparation is no longer available' } }, { status: 409 })
-        }
-        const { signingPreparation: _preparation, ...remaining } = recording
-        recording = remaining
-        cancellationReceipts.set(key, request.input.previewId)
-      }
-      const response = Response.json(commandResponse({ previewId: request.input.previewId }))
-      return signingInterceptor === undefined ? response : signingInterceptor('cancel', response)
-    }
+    if (path === '/api/his/v1/doctor/queue') return Response.json({
+      items: [{
+        registrationNumber: null,
+        caseId: 'case-doc',
+        encounterId: 'encounter-doc',
+        encounterVersion: '1',
+        patient,
+        presentation: doctorPresentation,
+        status: 'first-visit',
+        taskId: 'task-doc',
+        taskVersion: '1',
+      }],
+      ...pagination(1),
+    })
+    if (path === '/api/his/v1/doctor/cases/case-doc') return Response.json(detail())
+    if (path === '/api/his/v1/encounters/encounter-doc/completion') return Response.json(completionPreview('encounter-doc'))
     throw new Error(`Unexpected request: ${path}`)
   }))
-  return {
-    controls, initialVersion, savedDocuments, savedDraftInputs, cancellations,
-    setCaseStatus: (status: DoctorCaseDetail['status']) => { caseStatus = status },
-    recordAddition: (text: string) => {
-      document = { ...document, historyOfPresentIllness: `${document.historyOfPresentIllness}\n${text}` }
-      draftVersion += 1
-      recording = { ...recording, status: 'updated', additions: [...recording.additions, {
-        id: 'recorded-append', field: 'historyOfPresentIllness', sourceTurnId: 'patient-turn-append',
-        quote: '夜间也会头晕。', relation: 'addition', status: 'applied',
-        ownership: 'automatic', currentText: text,
-      }] }
-    },
-    interceptSigning: (intercept: NonNullable<typeof signingInterceptor>) => { signingInterceptor = intercept },
-    interceptControl: (intercept: NonNullable<typeof controlInterceptor>) => { controlInterceptor = intercept },
-    updateRecording: (facts: Partial<NonNullable<DoctorCaseDetail['consultationRecording']>>) => { recording = { ...recording, ...facts } },
-    updateDraft: (content: ClinicalDocumentContent) => { document = content; draftVersion += 1 },
-    addHistoricalTurn: () => { turns = [{ id: 'legacy-patient-turn', kind: 'text', messageText: '头晕三天。',
-      actorId: null, practitionerId: null, personaRevision: 1, recordedAt: '2026-10-08T09:00:00+08:00',
-      reportReference: null, sequence: 1, source: 'patient-agent', speaker: 'patient' }] },
-    failedReads: () => failedReads,
-    interceptNextRead: (intercept: NonNullable<typeof readInterceptor>) => { readInterceptor = intercept },
-    failReads: (status: number | undefined) => { readFailure = status },
-    finish: () => { readFailure = undefined; recording = { ...recording, status: 'updated', processedCount: 1, remainingCount: 0 } },
-  }
+}
+
+export async function waitForRoleWorkspace() {
+  // The shell mounts before the selected role's lazy workspace can render its content.
+  await screen.findByRole('navigation', { name: /^(应用顶层空间导航|Primary space navigation)$/ })
+  await act(async () => { await vi.dynamicImportSettled() })
 }
 
 export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.setup>, name: string) {
@@ -1125,10 +1464,12 @@ export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.set
   const tab = screen.queryByRole('tab', { name })
   if (tab !== null) {
     await user.click(tab)
-    return
+  } else {
+    await user.click(screen.getByRole('button', { name: /^(更多|More)$/ }))
+    await user.click(within(await screen.findByRole('menu')).getByText(name, { exact: true }))
   }
-  await user.click(screen.getByRole('button', { name: /^(更多|More)$/ }))
-  await user.click(within(await screen.findByRole('menu')).getByText(name, { exact: true }))
+  // A tab can be selected while its editor module is still loading.
+  await act(async () => { await vi.dynamicImportSettled() })
 }
 
 export async function openRoleConsultationWindow(user: ReturnType<typeof userEvent.setup>) {

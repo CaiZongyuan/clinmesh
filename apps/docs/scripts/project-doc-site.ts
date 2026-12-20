@@ -33,6 +33,7 @@ import type { AgentSurfaceStats } from '../src/components/agent-surface-overview
 import type { LandingMetrics } from '../src/components/landing-page.tsx'
 import { validateLandingFixtures } from '../src/components/landing/landing-fixtures.ts'
 import type { PortalBuildMeta } from '../src/components/source-link.tsx'
+import { compactDecisions } from '../src/lib/decisions-projection.ts'
 import {
   extractAllPortalProjections,
   extractArchitectureProjection,
@@ -69,6 +70,56 @@ function isExternalOrSiteAbsolute(url: string): boolean {
     || url.startsWith('//')
     || url.startsWith('/')
     || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
+}
+
+/**
+ * 通用公开 Markdown 投影中严禁对外生成链接的非公开目标前缀（尤其阻断 `proposed/` 与 `rejected/` 提案外泄）。
+ * Zone 1 已入库且有意由公开文档指向 GitHub 源码／清单的路径（如 `packages/`、`apps/`、`data/`）不受此限。
+ */
+const FORBIDDEN_PUBLIC_LINK_PREFIXES: readonly string[] = [
+  'docs/decisions/proposed/',
+  'docs/decisions/rejected/',
+  'docs/postmortem/',
+  'docs/benchmarks/',
+  'imaging-assets/',
+  'pathology-assets/',
+  'references/',
+  '.data/',
+  '.env',
+  '.agents/',
+  '.claude/',
+  '.prototypes/',
+]
+
+const FORBIDDEN_PUBLIC_URL_PATH_PATTERN = /(?:^|\/)(?:docs\/decisions|architecture\/decisions|decisions)\/(?:proposed|rejected)(?:\/|$)/i
+
+function decodeUrlSafely(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function isForbiddenPublicLinkTarget(repoRelativePath: string): boolean {
+  const normalized = repoRelativePath.replaceAll('\\', '/').replace(/^\.\//, '')
+  return FORBIDDEN_PUBLIC_LINK_PREFIXES.some((prefix) => {
+    const cleanPrefix = prefix.replace(/\/$/, '')
+    if (cleanPrefix === '.env') {
+      return normalized === '.env'
+        || normalized.startsWith('.env.')
+        || normalized.startsWith('.env/')
+        || normalized.includes('/.env')
+    }
+    return normalized === cleanPrefix || normalized.startsWith(prefix)
+  })
+}
+
+function isForbiddenExternalOrSiteAbsoluteUrl(rawUrl: string): boolean {
+  const { path } = splitTarget(rawUrl)
+  if (path === '') return false
+  const decoded = decodeUrlSafely(path).replaceAll('\\', '/')
+  return FORBIDDEN_PUBLIC_URL_PATH_PATTERN.test(decoded)
 }
 
 function skipWhitespace(source: string, start: number): number {
@@ -249,16 +300,42 @@ export interface RewriteOptions {
 
 export function rewriteMarkdownLinks(source: string, options: RewriteOptions): string {
   const sourceAbs = resolve(options.rootDir, options.sourcePath)
+  const repoRealRoot = realpathSync(options.rootDir)
   const lookup = buildSourceLookup(options.pages)
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
   const replacements: { start: number; end: number; value: string }[] = []
 
   const rewriteNode = (node: Extract<Nodes, { type: 'link' | 'image' | 'definition' }>): void => {
-    if (isExternalOrSiteAbsolute(node.url)) return
+    if (isExternalOrSiteAbsolute(node.url)) {
+      if (isForbiddenExternalOrSiteAbsoluteUrl(node.url)) {
+        throw new Error(
+          `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(node.url)}`,
+        )
+      }
+      return
+    }
     const { path, suffix } = splitTarget(node.url)
     if (path === '') return
+    const decodedPath = decodeUrlSafely(path).replace(/:\d+$/, '')
+    const candidateRel = repoRelative(resolve(dirname(sourceAbs), decodedPath), options.rootDir)
+    if (isForbiddenPublicLinkTarget(candidateRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(candidateRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
     const { absPath, line } = resolveRepositoryTarget(sourceAbs, path, options.rootDir)
     const targetRel = repoRelative(absPath, options.rootDir)
+    if (isForbiddenPublicLinkTarget(targetRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(targetRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
+    const resolvedRealRel = repoRelative(realpathSync(absPath), repoRealRoot)
+    if (isForbiddenPublicLinkTarget(resolvedRealRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(resolvedRealRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
     const published = lookup.get(targetRel)
 
     const nextUrl = published !== undefined
@@ -305,6 +382,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
   let query = 0
   let draft = 0
   let preview = 0
+  let propose = 0
   let command = 0
   const skillCounts = new Map<string, number>()
 
@@ -316,6 +394,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
     if (op.mode === 'query') query += 1
     else if (op.mode === 'draft') draft += 1
     else if (op.mode === 'preview') preview += 1
+    else if (op.mode === 'propose') propose += 1
     else command += 1
 
     skillCounts.set(op.skill, (skillCounts.get(op.skill) ?? 0) + 1)
@@ -324,7 +403,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
   return {
     totalOperations: hisOperationCatalog.length,
     byRisk: { read, write, highRiskWrite },
-    byMode: { query, draft, preview, command },
+    byMode: { query, draft, preview, propose, command },
     skills: [...skillCounts.entries()]
       .sort((a, b) => b[1] - a[1] || compareCodePoints(a[0], b[0]))
       .map(([skill, count]) => ({ skill, count })),
@@ -626,7 +705,7 @@ export function projectDocSite(options?: {
   writeUtf8Lf(resolve(generatedDataRoot, 'architecture.json'), JSON.stringify(projections.architecture))
   writeUtf8Lf(resolve(generatedDataRoot, 'agent-surface.json'), JSON.stringify(agentSurfaceStats))
   writeUtf8Lf(resolve(generatedDataRoot, 'glossaries.json'), JSON.stringify(projections.glossaries))
-  writeUtf8Lf(resolve(generatedDataRoot, 'decisions.json'), JSON.stringify(projections.decisions))
+  writeUtf8Lf(resolve(generatedDataRoot, 'decisions.json'), JSON.stringify(compactDecisions(projections.decisions)))
   writeUtf8Lf(resolve(generatedDataRoot, 'operations.json'), JSON.stringify(projections.operations))
   writeUtf8Lf(resolve(generatedDataRoot, 'mechanism-command.json'), JSON.stringify(projections.commandMechanism))
   writeUtf8Lf(resolve(generatedDataRoot, 'design-system.json'), JSON.stringify(projections.designSystem))

@@ -15,6 +15,7 @@ import { persona, startConsultationCase, StubSyntheaProvider } from '../../serve
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 
@@ -89,8 +90,8 @@ export async function prepareInvestigationSendBatchPatient(page: Page, app: Awai
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
   const get = (path: string) => page.request.get(app.origin + path)
-  const post = (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
+  const post = async (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
   })
   const register = async (patient: { id: string; version: string }, bedId: string) => {
     const session = sessionContextSchema.parse(await (await get('/api/auth/context')).json())
@@ -104,9 +105,7 @@ export async function prepareInvestigationSendBatchPatient(page: Page, app: Awai
     return { name: admission.patientName, admissionId: admission.id, path }
   }
   await login('registrar')
-  const encounter = fhirResourceSchema.parse(await (await get(`/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const reference = z.object({ reference: z.string() }).parse(encounter.subject).reference
-  const patient = fhirResourceSchema.parse(await (await get(`/fhir/R5/${reference}`)).json())
+  const patient = fhirResourceSchema.parse(await (await get(`/fhir/R5/Patient/${source.patientId}`)).json())
   const s = await register({ id: patient.id!, version: patient.meta!.versionId! }, 'bed-general-1')
   const read = async () => inpatientInvestigationsSchema.parse(await (await get(`${s.path}/investigations`)).json())
   await login('inpatient-doctor')

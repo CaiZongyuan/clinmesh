@@ -1,5 +1,6 @@
 import {
   bedsideQuestionnaireStateSchema,
+  clinicalRiskAssessmentFieldsInputSchema,
   outpatientRiskAssessmentResponseSchema,
   type BedsideQuestionnaireItemState,
   type BedsidePackMissing,
@@ -24,13 +25,17 @@ import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
-import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode, transcribeBedsideQuestionnaireFacts } from '@clinmesh/core/clinical-fact-ledger'
 import { PUBLIC_CONCEPT_VOCABULARY, resolvePharmacologyClassesFromVocabulary } from '@clinmesh/core/concept-vocabulary'
 import {
   calculateCkdEpi2021Egfr,
   evaluateClinicalScores,
   type ClinicalScoreObjectiveFacts,
 } from '@clinmesh/core/clinical-scores'
+import {
+  clinicalScoreDiagnosisCodes, clinicalScoreLabCode, clinicalScorePresentation, matchesCoronaryStent, matchesCoronaryRevascularization, evaluateTroponinElevation,
+  isReportedRiskInSubjectScope, qualifiesClinicalScoreMeasurement,
+} from '@clinmesh/core/clinical-score-input-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -62,6 +67,7 @@ import {
   isExplicitNormalStLead,
   mergeQuestionnaireAnswersIntoLegacyFields,
   mergeRiskValues,
+  riskFieldsToQuestionnaireAnswers,
   normalizeCutoffIso,
   parseResourceTimestampMs,
   resolveMedicationBoundsDurationMs,
@@ -329,8 +335,35 @@ export class ClinicalScoreService {
     caseId: string,
     cutoffIso?: string,
   ): ClinicalRiskAssessmentRecord {
-    const row = this.#repository.findLatestRiskAssessment(context, caseId, cutoffIso)
-    const values = row === undefined ? { ...EMPTY_RISK_VALUES } : row.values
+    return this.#readRiskAssessment(context, caseId, cutoffIso).assessment
+  }
+
+  #readRiskAssessment(context: RepositoryContext, caseId: string, cutoffIso?: string) {
+    const history = this.#repository.readBedsideHistory(context, caseId, cutoffIso)
+    const row = history.risks.at(-1)
+    const answers = history.questionnaires.at(-1)
+    const revisions = [
+      ...history.risks.map(risk => ({
+        revisionId: risk.observationId, revisionNumber: risk.revision, recordedAt: risk.recordedAt,
+        observationId: risk.observationId, observationVersion: risk.observationVersion, values: risk.values,
+      })),
+      ...history.questionnaires.map(questionnaire => ({
+        revisionId: `questionnaire-${caseId}-rev-${questionnaire.revision}`, revisionNumber: questionnaire.revision, recordedAt: questionnaire.recordedAt,
+        ...(questionnaire.changedCodes === undefined ? {} : { changedCodes: questionnaire.changedCodes }),
+        ...(questionnaire.riskObservationId === undefined ? {} : { riskObservationId: questionnaire.riskObservationId, ...(questionnaire.riskWritten === undefined ? {} : { riskWritten: questionnaire.riskWritten }) }),
+        extraAnswers: questionnaire.answers.map(answer => ({ code: normalizeBedsideItemCode(answer.code), ...(answer.presence === undefined ? {} : { presence: answer.presence }), value: answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null })),
+      })),
+    ]
+    const facts = new Map(transcribeBedsideQuestionnaireFacts({ revisions }).map(fact => [fact.itemCode.code, fact]))
+    const questionnaireAnswers: BedsideQuestionnaireValueInput[] = [...facts.values()].map(fact => {
+      const code = fact.itemCode.code
+      const value = fact.value.normalizedValue
+      if (fact.presence === 'unknown') return { code, presence: 'unknown' }
+      if (typeof value === 'boolean') return { code, booleanValue: value }
+      if (typeof value === 'number') return { code, numberValue: value }
+      return { code, textValue: typeof value === 'string' ? value : null }
+    })
+    const values = mergeRiskValues({ ...EMPTY_RISK_VALUES }, mergeQuestionnaireAnswersIntoLegacyFields({}, questionnaireAnswers))
     const effectiveStSegmentDeviation = this.#resolveEffectiveStDeviation(
       context,
       caseId,
@@ -338,16 +371,23 @@ export class ClinicalScoreService {
       row === undefined ? null : { observationId: row.observationId, observationVersion: row.observationVersion },
       cutoffIso,
     )
-    return {
+    const assessment: ClinicalRiskAssessmentRecord = {
       effectiveStSegmentDeviation,
       observationId: row?.observationId ?? null,
       observationVersion: row?.observationVersion ?? null,
       provenanceId: row?.provenanceId ?? null,
+      ...(row === undefined && answers === undefined ? {} : { questionnaireAnswers }),
       recordedAt: row?.recordedAt ?? null,
       recordedBy: row?.recordedBy ?? null,
-      revision: row?.revision ?? 0,
+      revision: Math.max(row?.revision ?? 0, answers?.revision ?? 0),
       values,
     }
+    const sources = new Map([...facts].map(([code, fact]) => {
+      const risk = history.risks.find(item => item.observationId === fact.provenance.recordId)
+      const questionnaire = history.questionnaires.find(item => `questionnaire-${caseId}-rev-${item.revision}` === fact.provenance.recordId)
+      return [code, { recordedAt: risk?.recordedAt ?? questionnaire?.recordedAt ?? null, recordedBy: risk?.recordedBy ?? questionnaire?.recordedByActorId ?? null }]
+    }))
+    return { assessment, sources, answerRow: answers }
   }
 
   recordOutpatientRiskAssessment(input: {
@@ -359,6 +399,11 @@ export class ClinicalScoreService {
   }) {
     const parsedInput = input.payload
     return this.#commands.execute({
+      authorize: () => {
+        this.#outpatientData.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatientData.caseByEncounter(input.context, input.encounterId)
+        this.#outpatientData.assertCaseResponsibility(input.context, outpatientCase.caseId)
+      },
       context: input.context,
       dataSchema: outpatientRiskAssessmentResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -374,7 +419,9 @@ export class ClinicalScoreService {
         throw this.#outpatientConflict('当前门诊就诊不可修改专病风险评估')
       }
       this.#outpatientData.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
+      this.#assertLegacyAnswerTypes(parsedInput.questionnaireAnswers)
       const now = this.#outpatientData.virtualTime(input.context)
+      const previousAnswers = this.latestRiskAssessment(input.context, outpatientCase.caseId).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, input.context, {
         caseId: outpatientCase.caseId,
         encounterId: outpatientCase.encounterId,
@@ -386,20 +433,21 @@ export class ClinicalScoreService {
         },
         patientId: outpatientCase.patientId,
       })
-      if (parsedInput.questionnaireAnswers !== undefined && parsedInput.questionnaireAnswers.length > 0) {
-        this.#persistBedsideAnswersSync(input.context, {
-          answers: parsedInput.questionnaireAnswers,
-          nextRevision: record.revision,
-          now,
-          patientId: outpatientCase.patientId,
-          subjectId: outpatientCase.caseId,
-          subjectKind: 'outpatient',
-        })
-      }
+      const answers = riskFieldsToQuestionnaireAnswers(parsedInput.fields, parsedInput.questionnaireAnswers)
+      this.#persistBedsideAnswersSync(input.context, {
+        answers,
+        previousAnswers,
+        nextRevision: record.revision,
+        riskWritten: true,
+        now,
+        patientId: outpatientCase.patientId,
+        subjectId: outpatientCase.caseId,
+        subjectKind: 'outpatient',
+      })
       return {
         data: {
           encounterVersion: encounter.meta?.versionId ?? '1',
-          riskAssessment: record,
+          riskAssessment: this.latestRiskAssessment(input.context, outpatientCase.caseId),
         },
         effects,
       }
@@ -520,7 +568,9 @@ export class ClinicalScoreService {
       if (!['admitted', 'discharge-pending'].includes(admission.status)) {
         throw this.#inpatientConflict(inpatient, 'INPATIENT_STATE_CONFLICT', '患者当前状态不能修改住院专病风险评估')
       }
+      this.#assertLegacyAnswerTypes(input.questionnaireAnswers)
       const now = inpatient.virtualTime(context)
+      const previousAnswers = this.latestRiskAssessment(context, admission.id).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, context, {
         caseId: admission.id,
         encounterId: admission.id,
@@ -532,16 +582,17 @@ export class ClinicalScoreService {
         },
         patientId: admission.patientId,
       })
-      if (input.questionnaireAnswers !== undefined && input.questionnaireAnswers.length > 0) {
-        this.#persistBedsideAnswersSync(context, {
-          answers: input.questionnaireAnswers,
-          nextRevision: record.revision,
-          now,
-          patientId: admission.patientId,
-          subjectId: admission.id,
-          subjectKind: 'inpatient',
-        })
-      }
+      const answers = riskFieldsToQuestionnaireAnswers(input.fields, input.questionnaireAnswers)
+      this.#persistBedsideAnswersSync(context, {
+        answers,
+        previousAnswers,
+        nextRevision: record.revision,
+        riskWritten: true,
+        now,
+        patientId: admission.patientId,
+        subjectId: admission.id,
+        subjectKind: 'inpatient',
+      })
       return { data: inpatient.readFullClinical(context, admission.id), effects }
     })
   }
@@ -614,7 +665,11 @@ export class ClinicalScoreService {
     let bundle: GuidelineTopicBundle
     try {
       this.#outpatientData.requireDoctorCase(context, caseId)
-      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (this.#outpatientData.assertCaseReadable !== undefined) {
+        this.#outpatientData.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatientData.assertCaseResponsibility(context, caseId)
+      }
       const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
       if (caseFacts === undefined) {
         throw this.#outpatientConflict('The outpatient case was not found')
@@ -646,7 +701,7 @@ export class ClinicalScoreService {
         patientId: caseFacts.patientId,
         populationReferenceIso: encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now),
         referenceCutoffIso,
-        registry: this.#diseasePacks?.registry,
+        registry: activeRuntime?.registry,
         scores,
         topicId,
       })
@@ -661,7 +716,11 @@ export class ClinicalScoreService {
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {
     try {
       this.#outpatientData.requireDoctorCase(context, caseId)
-      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (this.#outpatientData.assertCaseReadable !== undefined) {
+        this.#outpatientData.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatientData.assertCaseResponsibility(context, caseId)
+      }
       const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
       if (caseFacts === undefined) {
         throw this.#outpatientConflict('The outpatient case was not found')
@@ -811,11 +870,25 @@ export class ClinicalScoreService {
     return this.#repository.findLatestBedsideAnswers(context, subjectKind, subjectId)
   }
 
+  #assertLegacyAnswerTypes(answers: readonly BedsideQuestionnaireValueInput[] = []): void {
+    for (const answer of answers) {
+      const code = normalizeBedsideItemCode(answer.code)
+      const descriptor = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.find(field => field.code === code)
+      if (descriptor === undefined) continue
+      const values = [answer.booleanValue, answer.numberValue, answer.textValue].filter(value => value != null)
+      if (values.length > 1 || !clinicalRiskAssessmentFieldsInputSchema.shape[descriptor.key].safeParse(values[0] ?? null).success) {
+        throw new CdsDomainError('INVALID_INPUT', `${descriptor.display}的答案类型或取值无效`, 400)
+      }
+    }
+  }
+
   #persistBedsideAnswersSync(
     context: ActorContext,
     options: {
       answers: readonly BedsideQuestionnaireValueInput[]
+      previousAnswers: readonly BedsideQuestionnaireValueInput[]
       nextRevision: number
+      riskWritten: boolean
       now: string
       patientId: string
       subjectId: string
@@ -824,10 +897,8 @@ export class ClinicalScoreService {
   ): number {
     const existingRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
     const mergedByCode = new Map<string, BedsideQuestionnaireValueInput>()
-    if (existingRow !== undefined) {
-      for (const prev of existingRow.answers) {
-        mergedByCode.set(normalizeBedsideItemCode(prev.code), { ...prev, code: normalizeBedsideItemCode(prev.code) })
-      }
+    for (const prev of options.previousAnswers) {
+      mergedByCode.set(normalizeBedsideItemCode(prev.code), { ...prev, code: normalizeBedsideItemCode(prev.code) })
     }
     for (const ans of options.answers) {
       const code = normalizeBedsideItemCode(ans.code)
@@ -835,6 +906,9 @@ export class ClinicalScoreService {
     }
     const revision = Math.max(options.nextRevision, (existingRow?.revision ?? 0) + 1)
     this.#repository.insertBedsideAnswers(context, {
+      changedCodes: options.answers.map(answer => normalizeBedsideItemCode(answer.code)),
+      riskWritten: options.riskWritten,
+      riskObservationId: this.#repository.findLatestRiskAssessment(context, options.subjectId)?.observationId ?? null,
       answers: [...mergedByCode.values()],
       patientId: options.patientId,
       recordedAt: options.now,
@@ -861,6 +935,7 @@ export class ClinicalScoreService {
       subjectKind: 'outpatient' | 'inpatient'
     },
   ) {
+    this.#assertLegacyAnswerTypes(options.answers)
     const latestRisk = this.latestRiskAssessment(context, options.subjectId)
     const latestAnswersRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
     const currentRevision = Math.max(latestRisk.revision, latestAnswersRow?.revision ?? 0)
@@ -886,7 +961,9 @@ export class ClinicalScoreService {
 
     const answerRev = this.#persistBedsideAnswersSync(context, {
       answers: options.answers,
+      previousAnswers: latestRisk.questionnaireAnswers ?? [],
       nextRevision,
+      riskWritten: Object.keys(legacyFieldsPatch).length > 0,
       now: options.now,
       patientId: options.patientId,
       subjectId: options.subjectId,
@@ -920,18 +997,15 @@ export class ClinicalScoreService {
       subjectKind: 'outpatient' | 'inpatient'
     },
   ): BedsideQuestionnaireState {
-    const legacyRiskAssessment = this.latestRiskAssessment(context, options.subjectId)
-    const answerRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
+    const { assessment: legacyRiskAssessment, sources, answerRow } = this.#readRiskAssessment(context, options.subjectId)
     const activeSummary = this.#diseasePacks?.activeRuntimeSummaryForSubject(
       context,
       { id: options.subjectId, kind: options.subjectKind, patientId: options.patientId },
       options.asOf,
     )
     const storedByCode = new Map<string, BedsideQuestionnaireValueInput>()
-    if (answerRow !== undefined) {
-      for (const ans of answerRow.answers) {
-        storedByCode.set(normalizeBedsideItemCode(ans.code), ans)
-      }
+    for (const ans of legacyRiskAssessment.questionnaireAnswers ?? []) {
+      storedByCode.set(normalizeBedsideItemCode(ans.code), ans)
     }
 
     const legacyValueByCode = new Map<string, ClinicalRiskAssessmentValues[keyof ClinicalRiskAssessmentValues]>()
@@ -955,7 +1029,7 @@ export class ClinicalScoreService {
       const rawVal: boolean | number | string | null | undefined = stored !== undefined
         ? (stored.booleanValue ?? stored.numberValue ?? stored.textValue ?? null)
         : legacyVal
-      const presence: 'present' | 'absent' | 'not-asked' =
+      const presence = stored?.presence === 'unknown' ? 'unknown' :
         rawVal === null || rawVal === undefined
           ? 'not-asked'
           : typeof rawVal === 'boolean'
@@ -963,7 +1037,7 @@ export class ClinicalScoreService {
             : typeof rawVal === 'number'
               ? (code === 'angina-episodes-24h' && rawVal === 0 ? 'absent' : 'present')
               : (['never', 'none', 'negative'].includes(String(rawVal)) ? 'absent' : 'present')
-      const valueText =
+      const valueText = presence === 'unknown' ? '不详（患者答不清）' :
         rawVal === null || rawVal === undefined
           ? '没问到'
           : typeof rawVal === 'boolean'
@@ -971,12 +1045,9 @@ export class ClinicalScoreService {
             : typeof rawVal === 'number' && spec.unit
               ? `${rawVal} ${spec.unit}`
               : String(rawVal)
-      const recordedAt = presence === 'not-asked'
-        ? null
-        : (stored !== undefined ? answerRow?.recordedAt : legacyRiskAssessment.recordedAt) ?? null
-      const recordedBy = presence === 'not-asked'
-        ? null
-        : (stored !== undefined ? answerRow?.recordedByActorId : legacyRiskAssessment.recordedBy) ?? null
+      const source = sources.get(code)
+      const recordedAt = presence === 'not-asked' ? null : source?.recordedAt ?? null
+      const recordedBy = presence === 'not-asked' ? null : source?.recordedBy ?? null
 
       itemsByCode.set(code, {
         ...(typeof rawVal === 'boolean' ? { booleanValue: rawVal } : {}),
@@ -1039,8 +1110,8 @@ export class ClinicalScoreService {
         const missingItems = (effective.pack.questionnaireItems ?? [])
           .filter(item => stageCodes === undefined || stageCodes.length === 0 || stageCodes.includes(item.code))
           .filter(item => !satisfiedCodes.includes(item.code))
-          .filter(item => itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence === 'not-asked')
-          .map(item => ({ code: item.code, labelZh: item.labelZh }))
+          .filter(item => ['not-asked', 'unknown'].includes(itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence ?? 'not-asked'))
+          .map(item => ({ code: item.code, labelZh: item.labelZh, presence: itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence === 'unknown' ? 'unknown' as const : 'not-asked' as const }))
         if (missingItems.length > 0) {
           packMissing.push({
             missingCount: missingItems.length,
@@ -1074,7 +1145,11 @@ export class ClinicalScoreService {
     enforceAsOfCutoff?: boolean,
   ): ClinicalScoreBundle {
     this.#outpatientData.requireDoctorCase(context, caseId)
-    this.#outpatientData.assertCaseResponsibility(context, caseId)
+    if (this.#outpatientData.assertCaseReadable !== undefined) {
+      this.#outpatientData.assertCaseReadable(context, caseId)
+    } else {
+      this.#outpatientData.assertCaseResponsibility(context, caseId)
+    }
     const row = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
     if (row === undefined) throw this.#outpatientConflict('The outpatient case was not found')
     const encounter = this.#fhir.read(context, 'Encounter', row.encounterId)
@@ -1186,29 +1261,17 @@ export class ClinicalScoreService {
       }
     }
 
-    const ADMISSION_VITALS_MAX_DELAY_MS = 6 * 60 * 60 * 1000
-    const BASELINE_MAX_DELAY_MS = 24 * 60 * 60 * 1000
     const initialVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'ASC', undefined, inpatient)
     const latestVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'DESC', undefined, inpatient)
     const initialVitalsRecordedMs = parseResourceTimestampMs(initialVitals?.recordedAt)
-    const qualifiesAsAdmissionVitals =
-      initialVitals !== undefined
-      && initialVitalsRecordedMs !== undefined
-      && (admissionAnchorMs === undefined || initialVitalsRecordedMs - admissionAnchorMs <= ADMISSION_VITALS_MAX_DELAY_MS)
-      && (earliestSurgeryMs === undefined || initialVitalsRecordedMs <= earliestSurgeryMs)
-      && (earliestMedExecMs === undefined || initialVitalsRecordedMs <= earliestMedExecMs)
+    const timingGate = { admissionAnchorMs, earliestSurgeryMs, earliestMedExecMs }
+    const qualifiesAsAdmissionVitals = initialVitals !== undefined
+      && qualifiesClinicalScoreMeasurement(initialVitalsRecordedMs, timingGate, 'admission-vital')
 
     const initialWeightedVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'ASC', 'weightKg', inpatient)
     const initialWeightRecordedMs = parseResourceTimestampMs(initialWeightedVitals?.recordedAt)
-    const qualifiesAsBaselineWeight =
-      initialWeightedVitals !== undefined
-      && initialWeightRecordedMs !== undefined
-      && (
-        earliestSurgeryMs !== undefined
-          ? initialWeightRecordedMs <= earliestSurgeryMs
-          : (admissionAnchorMs === undefined || initialWeightRecordedMs - admissionAnchorMs <= BASELINE_MAX_DELAY_MS)
-      )
-      && (earliestMedExecMs === undefined || initialWeightRecordedMs <= earliestMedExecMs)
+    const qualifiesAsBaselineWeight = initialWeightedVitals !== undefined
+      && qualifiesClinicalScoreMeasurement(initialWeightRecordedMs, timingGate, 'baseline')
 
     const toVitalSummary = (v: InpatientVitalSignsRecord | undefined): ClinicalScoreVitalSummary | null =>
       v === undefined
@@ -1271,9 +1334,9 @@ export class ClinicalScoreService {
     },
   ): { effects: CommandEffect[]; record: ClinicalRiskAssessmentRecord } {
     const existingRow = this.#repository.findLatestRiskAssessment(context, options.caseId)
-    const currentRevision = existingRow?.revision ?? 0
+    const currentRevision = this.latestRiskAssessment(context, options.caseId).revision
     if (currentRevision !== options.expectedRevision) options.onConflict()
-    const previousValues = existingRow === undefined ? { ...EMPTY_RISK_VALUES } : existingRow.values
+    const previousValues = this.latestRiskAssessment(context, options.caseId).values
     const nextValues = mergeRiskValues(previousValues, options.fields)
 
     const effects: CommandEffect[] = []
@@ -1712,7 +1775,7 @@ export class ClinicalScoreService {
     const admissionAge = completedAgeYears(birthDateRaw, businessDate(options.presentationIso ?? options.now))
     const sex = patient.gender === 'male' ? 'male' : patient.gender === 'female' ? 'female' : undefined
 
-    const riskAssessment = this.latestRiskAssessment(context, options.caseId)
+    const riskAssessment = this.latestRiskAssessment(context, options.caseId, options.isArchivedCutoff ? options.now : undefined)
     const riskRef: ClinicalScoreSourceReference | undefined = riskAssessment.observationId !== null && riskAssessment.observationVersion !== null
       ? {
           label: '专病风险评估',
@@ -1785,8 +1848,9 @@ export class ClinicalScoreService {
         ))
         .map(f => f.provenance.recordId) ?? [],
     )
-    const verifiedExternalFacts = evaluatedLedger?.facts.filter(
-      f => f.institutionScope === 'external' && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
+    const verifiedSupplementalFacts = evaluatedLedger?.facts.filter(
+      f => (f.institutionScope === 'external' || f.provenance.recordType === 'ClinicalReportedFact')
+        && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
     ) ?? []
     const eligibleIngestedLocalFacts = evaluatedLedger?.facts.filter(
       f =>
@@ -1797,7 +1861,7 @@ export class ClinicalScoreService {
     ) ?? []
     const factGate = {
       ineligibleObservationIds,
-      verifiedExternalFacts,
+      verifiedSupplementalFacts,
       eligibleIngestedLocalFacts,
       eligibleIngestedByObsId,
       ...(options.isArchivedCutoff ? { historicalCutoffMs: cutoffMs } : {}),
@@ -1877,6 +1941,34 @@ export class ClinicalScoreService {
       options.isArchivedCutoff,
       ineligibleObservationIds,
     )
+    const readReportedRisk = <T>(code: string, schema: z.ZodType<T>): { source: ClinicalScoreSourceReference; value: T } | undefined => {
+      if (riskAssessment.questionnaireAnswers?.some(answer => normalizeBedsideItemCode(answer.code) === code && answer.presence === 'unknown')) return undefined
+      const fact = evaluatedLedger?.facts
+        .filter(fact => fact.provenance.recordType === 'ClinicalReportedFact'
+          && fact.category === 'bedside-questionnaire' && normalizeBedsideItemCode(fact.itemCode.code) === code
+          && isReportedRiskInSubjectScope(fact, { kind: options.inpatient ? 'inpatient' : 'outpatient', id: options.caseId }))
+        .sort((a, b) => (b.effectiveAt ?? b.reportedAt ?? b.ingestedAt).localeCompare(a.effectiveAt ?? a.reportedAt ?? a.ingestedAt)
+          || b.ingestedAt.localeCompare(a.ingestedAt) || a.factId.localeCompare(b.factId))[0]
+      if (fact === undefined || !fact.eligibleForScoringAndRedLine || !fact.clinicianVerification.verified) return undefined
+      const parsed = schema.safeParse(fact.value.normalizedValue)
+      if (!parsed.success) return undefined
+      return { value: parsed.data, source: {
+        label: `已采信自报 ${fact.itemCode.display}`.slice(0, 120),
+        reference: fact.provenance.recordId, versionId: fact.provenance.recordVersion,
+      } }
+    }
+    const fields = clinicalRiskAssessmentFieldsInputSchema.shape
+    const reportedRisk = {
+      anginaEpisodes24h: readReportedRisk('angina-episodes-24h', fields.anginaEpisodes24h.unwrap().unwrap()),
+      aspirinUsedLast7Days: readReportedRisk('aspirin-used-last-7-days', fields.aspirinUsedLast7Days.unwrap().unwrap()),
+      cardiacArrestOnAdmission: readReportedRisk('cardiac-arrest-on-admission', fields.cardiacArrestOnAdmission.unwrap().unwrap()),
+      familyHistoryPrematureCad: readReportedRisk('family-history-premature-cad', fields.familyHistoryPrematureCad.unwrap().unwrap()),
+      killipClass: readReportedRisk('killip-class', fields.killipClass.unwrap().unwrap()),
+      knownCoronaryStenosisGe50: readReportedRisk('known-coronary-stenosis-ge-50', fields.knownCoronaryStenosisGe50.unwrap().unwrap()),
+      priorBleedingHistory: readReportedRisk('prior-bleeding-history', fields.priorBleedingHistory.unwrap().unwrap()),
+      smokingStatus: readReportedRisk('smoking-status', fields.smokingStatus.unwrap().unwrap()),
+      stSegmentDeviation: readReportedRisk('st-segment-deviation', fields.stSegmentDeviation.unwrap().unwrap()),
+    }
     const bedsideKnownStenosis =
       riskRef !== undefined && riskAssessment.values.knownCoronaryStenosisGe50 !== null
         ? { source: riskRef, value: riskAssessment.values.knownCoronaryStenosisGe50 }
@@ -1886,9 +1978,16 @@ export class ClinicalScoreService {
         ? history.knownCoronaryRevascularizationOrStenosisGe50
         : bedsideKnownStenosis?.value === true
           ? bedsideKnownStenosis
-          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis)
-
+          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis ?? reportedRisk.knownCoronaryStenosisGe50)
     const facts: ClinicalScoreObjectiveFacts = {
+      ...(reportedRisk.anginaEpisodes24h === undefined ? {} : { anginaEpisodes24h: reportedRisk.anginaEpisodes24h }),
+      ...(reportedRisk.cardiacArrestOnAdmission === undefined ? {} : { cardiacArrestOnAdmission: reportedRisk.cardiacArrestOnAdmission }),
+      ...(reportedRisk.killipClass === undefined ? {} : { killipClass: reportedRisk.killipClass }),
+      ...(reportedRisk.stSegmentDeviation === undefined ? {} : { stSegmentDeviation: reportedRisk.stSegmentDeviation }),
+      ...(reportedRisk.smokingStatus === undefined ? {} : { smokingStatus: reportedRisk.smokingStatus }),
+      ...(reportedRisk.aspirinUsedLast7Days === undefined ? {} : { aspirinUsedLast7Days: reportedRisk.aspirinUsedLast7Days }),
+      ...(reportedRisk.priorBleedingHistory === undefined ? {} : { priorBleedingHistory: reportedRisk.priorBleedingHistory }),
+      ...(reportedRisk.familyHistoryPrematureCad === undefined ? {} : { familyHistoryPrematureCad: reportedRisk.familyHistoryPrematureCad }),
       acsPresentation: encounterApplicability.acsPresentation,
       pciDaptIndication: encounterApplicability.pciDaptIndication,
       uaNstemiPresentation: encounterApplicability.uaNstemiPresentation,
@@ -2119,25 +2218,10 @@ export class ClinicalScoreService {
           reference: `Condition/${parsed.data.id}`,
           versionId: parsed.data.meta?.versionId ?? '1',
         }
-        const isStemi =
-          codes.some(code => /^(?:I21\.[0123]|I22\.[0189])/.test(code))
-          || (
-            /ST\s*段?抬高型心肌梗死|急性透壁.*心肌梗死|\bSTEMI\b/i.test(text)
-            && !/非\s*ST\s*段?抬高|non[- ]?ST/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:ST|急性|STEMI)/i.test(text)
-          )
-        const isUaNstemi =
-          codes.some(code => /^(?:I20\.0|I21\.4|I22\.2|I24\.[089])/.test(code))
-          || (
-            /不稳定型心绞痛|非\s*ST\s*段?抬高|心内膜下心肌梗死|\bNSTEMI\b|\bUA\b/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:不稳定|非\s*ST|心内膜下|NSTEMI|UA)/i.test(text)
-          )
-        const isGenericAcs =
-          codes.some(code => /^(?:I21(?:\.9|$)|I22$|I23|I24\.1|394659003|22298006)/.test(code))
-          || (
-            /急性冠脉综合征|急性心肌梗死|acute coronary syndrome/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:急性冠脉|急性心肌梗死|acute coronary)/i.test(text)
-          )
+        const subtype = clinicalScorePresentation(codes, text)
+        const isStemi = subtype === 'stemi'
+        const isUaNstemi = subtype === 'ua-nstemi'
+        const isGenericAcs = subtype === 'acs'
         if (isStemi) {
           stemiSource ??= ref
           acsSource ??= ref
@@ -2166,13 +2250,6 @@ export class ClinicalScoreService {
     let hasActiveP2y12 = false
     let hasActiveAspirin = false
     let activeP2y12Source: ClinicalScoreSourceReference | undefined
-
-    const matchesCoronaryStent = (codes: readonly string[], text: string) =>
-      codes.some(code => /^(?:36\.0[67]|00\.66)/.test(code))
-      || (
-        /冠脉支架|冠状动脉.*支架|药物洗脱支架|经皮冠状动脉介入|\bPCI\b|coronary stent/i.test(text)
-        && !/(?:无|否认|排除)/i.test(text)
-      )
 
     if (inpatient !== undefined) {
       const surgery = inpatient.readSurgerySummary(context, caseId)
@@ -2421,7 +2498,7 @@ export class ClinicalScoreService {
         if (
           quantity === undefined
           || unit === undefined
-          || !(codes.has('1700404A') || codes.has('2160-0') || codes.has('14682-9') || /^(?:血?肌酐|血清肌酐)/i.test(display))
+          || clinicalScoreLabCode([...codes], display) !== '2160-0'
         ) {
           continue
         }
@@ -2513,7 +2590,7 @@ export class ClinicalScoreService {
       | undefined,
     factGate?: {
       ineligibleObservationIds: ReadonlySet<string>
-      verifiedExternalFacts: readonly ClinicalFact[]
+      verifiedSupplementalFacts: readonly ClinicalFact[]
       eligibleIngestedLocalFacts?: readonly ClinicalFact[]
       eligibleIngestedByObsId?: ReadonlyMap<string, unknown>
       historicalCutoffMs?: number | undefined
@@ -2616,7 +2693,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('1700404A') || codes.has('2160-0') || codes.has('14682-9') || /^(?:血?肌酐|血清肌酐)/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2160-0'
         ) {
           creatinineHitsDesc.push({
             source,
@@ -2625,10 +2702,7 @@ export class ClinicalScoreService {
           })
         }
         if (
-          codes.has('2100404B') || codes.has('2100404A') || codes.has('2100504A')
-          || codes.has('89579-7') || codes.has('49563-0') || codes.has('10839-9')
-          || codes.has('6598-7') || codes.has('6597-9') || codes.has('67151-1') || codes.has('42757-5')
-          || /肌钙蛋白|troponin/i.test(display)
+          ['89579-7', '10839-9', '6597-9'].includes(clinicalScoreLabCode([...codes], display) ?? '')
         ) {
           const elevated = this.#evaluateTroponinElevation(obs.data)
           if (elevated !== undefined) {
@@ -2642,7 +2716,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('0100101A') || codes.has('6690-2') || codes.has('26464-8') || /白细胞计数/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '6690-2'
         ) {
           wbcHitsDesc.push({
             source,
@@ -2653,7 +2727,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('0100401A') || codes.has('718-7') || /^(?:血红蛋白|hemoglobin)$/i.test(display.trim()))
+          && clinicalScoreLabCode([...codes], display) === '718-7'
         ) {
           hemoglobinHitsDesc.push({
             source,
@@ -2664,7 +2738,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000104A') || codes.has('2093-3') || codes.has('14647-2') || /^(?:总胆固醇|total cholesterol)/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2093-3'
         ) {
           tcHitsDesc.push({
             source,
@@ -2676,7 +2750,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000304A') || codes.has('2085-9') || codes.has('14646-4') || /高密度脂蛋白胆固醇|HDL/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2085-9'
         ) {
           hdlHitsDesc.push({
             source,
@@ -2688,7 +2762,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000404A') || codes.has('2089-1') || codes.has('13457-7') || codes.has('18262-6') || /低密度脂蛋白胆固醇|LDL/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '13457-7'
         ) {
           ldlHitsDesc.push({
             source,
@@ -2704,15 +2778,15 @@ export class ClinicalScoreService {
       source: ClinicalScoreSourceReference,
       ingestedObs?: unknown,
     ): void => {
-      if (fact.category !== 'laboratory' || fact.presence === 'not-asked') return
+      if (fact.category !== 'laboratory' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) return
       const timestampMs = parseResourceTimestampMs(fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt)
       const val = fact.value.normalizedValue
       if (typeof val === 'object' && val !== null && 'value' in val && 'unit' in val) {
         if (fact.itemCode.code === '2160-0' && fact.presence === 'present') creatinineHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '6690-2' && fact.presence === 'present') wbcHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '718-7' && fact.presence === 'present') hemoglobinHitsDesc.push({ source, timestampMs, value: val })
-        else if (fact.itemCode.code === '2093-3' && fact.presence === 'present') tcHitsDesc.push({ source, specimenKey: fact.provenance.recordId, timestampMs, value: val })
-        else if (fact.itemCode.code === '2085-9' && fact.presence === 'present') hdlHitsDesc.push({ source, specimenKey: fact.provenance.recordId, timestampMs, value: val })
+        else if (fact.itemCode.code === '2093-3' && fact.presence === 'present') tcHitsDesc.push({ source, specimenKey: fact.specimenOrSite?.specimenId ?? fact.sourceContext?.specimenGroup ?? fact.provenance.recordId, timestampMs, value: val })
+        else if (fact.itemCode.code === '2085-9' && fact.presence === 'present') hdlHitsDesc.push({ source, specimenKey: fact.specimenOrSite?.specimenId ?? fact.sourceContext?.specimenGroup ?? fact.provenance.recordId, timestampMs, value: val })
         else if (fact.itemCode.code === '13457-7' && fact.presence === 'present') ldlHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '89579-7' || fact.itemCode.code === '6597-9' || fact.itemCode.code === '10839-9') {
           const parsedObs = ingestedObs !== undefined ? observationResourceSchema.safeParse(ingestedObs) : undefined
@@ -2742,10 +2816,10 @@ export class ClinicalScoreService {
       )
     }
 
-    for (const fact of factGate?.verifiedExternalFacts ?? []) {
+    for (const fact of factGate?.verifiedSupplementalFacts ?? []) {
       appendFactToAnalyteHits(fact, {
-        label: `外院已核实 ${fact.itemCode.display}`.slice(0, 120),
-        reference: fact.provenance.recordId.slice(0, 200),
+        label: `${fact.provenance.recordType === 'ClinicalReportedFact' ? '已采信自报' : '外院已核实'} ${fact.itemCode.display}`.slice(0, 120),
+        reference: fact.provenance.recordId,
         versionId: fact.provenance.recordVersion,
       })
     }
@@ -2759,40 +2833,10 @@ export class ClinicalScoreService {
         }
         return a.seq - b.seq
       })
-    const ADMISSION_LAB_MAX_DELAY_MS = 24 * 60 * 60 * 1000
-    const qualifiesAsInpatientAdmissionLab = (timestampMs: number | undefined): boolean => {
-      if (inpatientTimingGate === undefined) return true
-      if (timestampMs === undefined) return false
-      if (
-        inpatientTimingGate.admissionAnchorMs !== undefined
-        && timestampMs - inpatientTimingGate.admissionAnchorMs > ADMISSION_LAB_MAX_DELAY_MS
-      ) {
-        return false
-      }
-      if (inpatientTimingGate.earliestSurgeryMs !== undefined && timestampMs > inpatientTimingGate.earliestSurgeryMs) {
-        return false
-      }
-      if (inpatientTimingGate.earliestMedExecMs !== undefined && timestampMs > inpatientTimingGate.earliestMedExecMs) {
-        return false
-      }
-      return true
-    }
-    const qualifiesAsInpatientBaselineLab = (timestampMs: number | undefined): boolean => {
-      if (inpatientTimingGate === undefined) return true
-      if (timestampMs === undefined) return false
-      if (inpatientTimingGate.earliestSurgeryMs !== undefined) {
-        if (timestampMs > inpatientTimingGate.earliestSurgeryMs) return false
-      } else if (
-        inpatientTimingGate.admissionAnchorMs !== undefined
-        && timestampMs - inpatientTimingGate.admissionAnchorMs > ADMISSION_LAB_MAX_DELAY_MS
-      ) {
-        return false
-      }
-      if (inpatientTimingGate.earliestMedExecMs !== undefined && timestampMs > inpatientTimingGate.earliestMedExecMs) {
-        return false
-      }
-      return true
-    }
+    const qualifiesAsInpatientAdmissionLab = (timestampMs: number | undefined): boolean =>
+      qualifiesClinicalScoreMeasurement(timestampMs, inpatientTimingGate, 'admission-lab')
+    const qualifiesAsInpatientBaselineLab = (timestampMs: number | undefined): boolean =>
+      qualifiesClinicalScoreMeasurement(timestampMs, inpatientTimingGate, 'baseline')
 
     const initialTroponin = troponinChronological[0]
     let elevatedCardiacBiomarker: ClinicalScoreObjectiveFacts['elevatedCardiacBiomarker']
@@ -2910,21 +2954,7 @@ export class ClinicalScoreService {
   }
 
   #evaluateTroponinElevation(obs: z.infer<typeof observationResourceSchema>): boolean | undefined {
-    if (obs.valueBoolean !== undefined) return obs.valueBoolean
-    const interpCodes = (obs.interpretation ?? [])
-      .flatMap(item => [item.text, ...(item.coding ?? []).map(coding => coding.code)])
-      .filter((item): item is string => Boolean(item))
-      .map(item => item.trim().toUpperCase())
-    if (interpCodes.some(code => ['H', 'HH', 'HU', 'A', 'AA', 'POS', 'POSITIVE', 'HIGH', 'CRITICAL', 'ABNORMAL'].includes(code))) {
-      return true
-    }
-    if (interpCodes.some(code => ['N', 'NORMAL', 'NEG', 'NEGATIVE', 'L', 'LL', 'LOW'].includes(code))) {
-      return false
-    }
-    const quantity = obs.valueQuantity?.value
-    const high = obs.referenceRange?.[0]?.high?.value
-    if (quantity !== undefined && high !== undefined) return quantity > high
-    return undefined
+    return evaluateTroponinElevation(obs)
   }
 
   #extractClinicalHistoryFlags(
@@ -3015,43 +3045,7 @@ export class ClinicalScoreService {
           reference: `Condition/${parsed.data.id}`,
           versionId: parsed.data.meta?.versionId ?? '1',
         }
-        const conditionEffectiveCodes = [...codes]
-        if (!codes.some(code => /^[A-Z]\d/i.test(code))) {
-          if (codes.includes('44054006') || codes.includes('73211009') || /糖尿病|diabetes/i.test(text)) {
-            conditionEffectiveCodes.push('E11')
-          }
-          if (
-            codes.includes('709044004')
-            || (
-              /慢性肾脏病|慢性肾功能不全|慢性肾衰竭|糖尿病肾病|chronic kidney disease/i.test(text)
-              && !/(?:无|否认|排除|非)\s*(?:慢性肾|糖尿病肾|chronic kidney)/i.test(text)
-            )
-          ) {
-            conditionEffectiveCodes.push('N18')
-          }
-          if (
-            codes.includes('14669001')
-            || (
-              /急性肾损伤|急性肾衰竭|acute kidney (?:injury|failure)/i.test(text)
-              && !/(?:无|否认|排除|非)\s*(?:急性肾|acute kidney)/i.test(text)
-            )
-          ) {
-            conditionEffectiveCodes.push('N17')
-          }
-          if (codes.includes('38341003') || codes.includes('59621000') || /高血压|hypertension/i.test(text)) {
-            conditionEffectiveCodes.push('I10')
-          }
-          if (codes.includes('370992007') || codes.includes('13644009') || /高脂血症|血脂异常|高胆固醇血症|dyslipidemia|hyperlipidemia/i.test(text)) {
-            conditionEffectiveCodes.push('E78')
-          }
-          if (codes.includes('22298006') || /急性冠脉|急性心肌梗死|不稳定型心绞痛|STEMI|NSTEMI|myocardial infarction/i.test(text)) {
-            conditionEffectiveCodes.push('I21')
-          } else if (codes.includes('230690007') || /脑梗死|缺血性卒中|ischemic stroke/i.test(text)) {
-            conditionEffectiveCodes.push('I63')
-          } else if (codes.includes('53741008') || /冠心病|冠状动脉粥样硬化|心绞痛|coronary/i.test(text)) {
-            conditionEffectiveCodes.push('I25')
-          }
-        }
+        const conditionEffectiveCodes = clinicalScoreDiagnosisCodes(codes, text)
         for (const code of conditionEffectiveCodes) {
           confirmedDiagnoses.push({ code, source: ref })
           if (/^I1[0-5]/i.test(code)) hypertensionConditionRefs.add(ref.reference)
@@ -3140,10 +3134,7 @@ export class ClinicalScoreService {
         }
         const codes = (parsed.data.code?.coding ?? []).map(item => item.code ?? '').filter(Boolean)
         const text = [parsed.data.code?.text, ...(parsed.data.code?.coding ?? []).map(item => item.display)].filter(Boolean).join(' ')
-        if (
-          codes.some(code => /^(?:00\.66|36\.0[67]|36\.1)/i.test(code))
-          || /经皮冠状动脉|冠脉支架|冠状动脉旁路|PCI|CABG|coronary stent|coronary angioplasty/i.test(text)
-        ) {
+        if (matchesCoronaryRevascularization(codes, text)) {
           const ref: ClinicalScoreSourceReference = {
             label: parsed.data.code?.coding?.[0]?.display ?? parsed.data.code?.text ?? `操作 ${parsed.data.id}`,
             reference: `Procedure/${parsed.data.id}`,
@@ -3791,13 +3782,13 @@ export class ClinicalScoreService {
         const specimenKey =
           obs.data.specimen?.reference
           ?? (reportMeta === undefined ? `Observation/${obs.data.id}` : `DiagnosticReport/${reportMeta.rootReportId}`)
-        if (codes.has('2000104A') || codes.has('2093-3') || codes.has('14647-2') || /^(?:总胆固醇|total cholesterol)/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '2093-3') {
           untreatedTc.push({ seq: seq++, source, specimenKey, timestampMs, value: { unit, value: quantity } })
         }
-        if (codes.has('2000304A') || codes.has('2085-9') || codes.has('14646-4') || /高密度脂蛋白胆固醇|HDL/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '2085-9') {
           untreatedHdl.push({ seq: seq++, source, specimenKey, timestampMs, value: { unit, value: quantity } })
         }
-        if (codes.has('2000404A') || codes.has('2089-1') || codes.has('13457-7') || codes.has('18262-6') || /低密度脂蛋白胆固醇|LDL/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '13457-7') {
           untreatedLdl.push({ seq: seq++, source, timestampMs, value: { unit, value: quantity } })
         }
       }

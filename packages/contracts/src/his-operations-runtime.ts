@@ -1,6 +1,93 @@
+import { planListInput, planListOutput, planReadInput, planReadOutput } from './care-plan.ts'
+import {
+  workItemClaimInput, workItemEscalateInput, workItemListInput, workItemListOutput,
+  workItemMutationOutput, workItemOutreachListInput, workItemOutreachListOutput,
+  workItemReadInput, workItemReadOutput,
+  workItemRecordContactInput, workItemResolveInput,
+} from './care-work-item.ts'
+import {
+  actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
+  abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
+  closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
+} from './longitudinal-care.ts'
+import { clinicianParticipationInputSchema, consultationModeInputSchema, consultationModeResponseSchema, issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
+import { previsitSummarySchema } from './previsit-summary.ts'
+import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
+import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
+import {
+  dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
+  revokeDutyRosterInputSchema, setDutyRosterInputSchema,
+} from './duty-roster.ts'
+import {
+  agentActionApproveInputSchema,
+  agentActionApproveResponseSchema,
+  agentActionListQuerySchema,
+  agentActionListResponseSchema,
+  agentActionProposeInputSchema,
+  agentActionProposeResponseSchema,
+  agentActionRejectInputSchema,
+  agentActionRejectResponseSchema,
+  agentWriteApprovalReadResponseSchema,
+  agentWriteApprovalUpdateInputSchema,
+  agentWriteApprovalUpdateResponseSchema,
+} from './agent-actions.ts'
+import {
+  inboundBackfillTriggerInputSchema,
+  inboundBackfillTriggerResponseSchema,
+  inboundDeadLetterDiscardInputSchema,
+  inboundDeadLetterDiscardResponseSchema,
+  inboundDeadLetterRetryInputSchema,
+  inboundDeadLetterRetryResponseSchema,
+  inboundDeadLettersListInputSchema,
+  inboundDeadLettersListResponseSchema,
+  inboundSourcesListInputSchema,
+  inboundSourcesListResponseSchema,
+} from './inbound-reliability.ts'
+import {
+  modelUsageFeatureQuotaUpdateInputSchema,
+  modelUsageFeatureQuotaUpdateResponseSchema,
+  modelUsageFeatureQuotasResponseSchema,
+} from './model-usage.ts'
+import {
+  deploymentPolicyResponseSchema,
+  updateDeploymentPolicyRequestSchema,
+  updateDeploymentPolicyResponseSchema,
+} from './runtime-assembly.ts'
+import {
+  confirmIntegrationAssessmentInputSchema,
+  confirmIntegrationAssessmentResponseSchema,
+  integrationAssessmentStateResponseSchema,
+  probeIntegrationEndpointInputSchema,
+  probeIntegrationEndpointResponseSchema,
+  proposeIntegrationAssessmentInputSchema,
+  proposeIntegrationAssessmentResponseSchema,
+} from './integration-assessment.ts'
+import {
+  acknowledgeClinicalDirectiveInputSchema,
+  acknowledgeClinicalDirectiveResponseSchema,
+  adoptClinicalChangesetInputSchema,
+  adoptClinicalChangesetResponseSchema,
+  dismissClinicalChangesetInputSchema,
+  dismissClinicalChangesetResponseSchema,
+  editClinicalChangesetInputSchema,
+  editClinicalChangesetResponseSchema,
+  previewClinicalChangesetSignInputSchema,
+  previewClinicalChangesetSignResponseSchema,
+  proposeClinicalChangesetInputSchema,
+  proposeClinicalChangesetResponseSchema,
+  readClinicalChangesetQuerySchema,
+  personalItemsQuerySchema,
+  personalItemsResponseSchema,
+  readClinicalChangesetResponseSchema,
+  recoverClinicalChangesetInputSchema,
+  recoverClinicalChangesetResponseSchema,
+  signClinicalChangesetInputSchema,
+  signClinicalChangesetResponseSchema,
+} from './clinical-proposal.ts'
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
+  encodeClinicalPromptReadQuery,
   inpatientClinicalPromptDismissInputSchema,
   inpatientClinicalPromptReadInputSchema,
   outpatientClinicalPromptDismissInputSchema,
@@ -25,6 +112,7 @@ import {
   outpatientRiskAssessmentOperationInputSchema,
   outpatientRiskAssessmentResponseSchema,
 } from './clinical-scores.ts'
+import { patientClinicalFactVerificationInputSchema } from './clinical-reported-fact.ts'
 import {
   clinicalFactLedgerSchema,
   clinicalFactVerificationResponseSchema,
@@ -32,16 +120,41 @@ import {
   inpatientClinicalFactVerificationInputSchema,
   outpatientClinicalFactLedgerQuerySchema,
   outpatientClinicalFactVerificationInputSchema,
+  patientClinicalFactLedgerQuerySchema,
 } from './clinical-fact-ledger.ts'
+import {
+  ingestExternalReportInputSchema,
+  ingestExternalReportResponseSchema,
+  listClinicalFindingLinksInputSchema,
+  listClinicalFindingLinksResponseSchema,
+  listExternalReportReceiptsQuerySchema,
+  listExternalReportReceiptsResponseSchema,
+  recordClinicalFindingLinkInputSchema,
+  recordClinicalFindingLinkResponseSchema,
+  revokeClinicalFindingLinkInputSchema,
+  revokeClinicalFindingLinkResponseSchema,
+} from './external-reports.ts'
 import {
   confirmIdentityQuarantineMergeInputSchema,
   confirmIdentityQuarantineMergeResponseSchema,
+  ingestLocalSourceBatchRequestSchema,
+  ingestLocalSourceBatchResponseSchema,
   listIdentityQuarantineQuerySchema,
   listIdentityQuarantineResponseSchema,
 } from './local-source-ingestion.ts'
 import {
+  approveHospitalConceptMappingsInputSchema,
+  approveHospitalConceptMappingsResponseSchema,
   conceptVocabularyCatalogQuerySchema,
   conceptVocabularyCatalogResponseSchema,
+  deprecateHospitalConceptMappingsInputSchema,
+  deprecateHospitalConceptMappingsResponseSchema,
+  hospitalConceptMappingListQuerySchema,
+  hospitalConceptMappingListResponseSchema,
+  proposeHospitalConceptMappingsInputSchema,
+  proposeHospitalConceptMappingsResponseSchema,
+  rejectHospitalConceptMappingsInputSchema,
+  rejectHospitalConceptMappingsResponseSchema,
 } from './concept-vocabulary.ts'
 import {
   diseasePackKnowledgeEvaluationSchema,
@@ -49,12 +162,20 @@ import {
   outpatientDiseasePackKnowledgeInputSchema,
 } from './knowledge-claims.ts'
 import {
-  adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackCatalogQuerySchema,
+  adminDiseasePackEnableInputSchema,
+  adminDiseasePackDisableInputSchema,
+  adminDiseasePackEnablementResponseSchema,
+  adminDiseasePackDevReloadInputSchema,
+  adminDiseasePackInstallInputSchema,
+  adminDiseasePackInstallResponseSchema,
+  adminDiseasePackVersionsQuerySchema,
+  adminDiseasePackVersionsResponseSchema,
+  diseasePackTrustedPublishersResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
@@ -100,7 +221,7 @@ import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpa
 import { inpatientSurgeryCatalogSchema, inpatientSurgerySchema, inpatientSurgeryResponseSchema, inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from './inpatient-surgery.ts'
 import { inpatientInvestigationCatalogSchema,inpatientInvestigationsSchema,inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema,inpatientInvestigationResponseSchema } from './inpatient-investigations.ts'
 import { inpatientTransferCatalogSchema,inpatientIncomingTransfersSchema,inpatientTransfersSchema,inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema,inpatientTransferResponseSchema } from './inpatient-transfer.ts'
-import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
+import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderReturnInputSchema, inpatientDispenseReturnInputSchema, inpatientOrderReturnResponseSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
 import {
   inpatientCatalogSchema, inpatientListSchema, inpatientDetailSchema, inpatientCommandResponseSchema,
   inpatientRegistrationInputSchema, inpatientBedInputSchema, inpatientSwapInputSchema, inpatientSwapResponseSchema,
@@ -113,6 +234,18 @@ import { inpatientDrgPayerReviewListSchema, inpatientDrgPayerReviewCreateInputSc
 import { inpatientPciDataSchema, inpatientPciDataPrepareRequestSchema, inpatientPciDataResponseSchema, pciCaseSourcePrepareRequestSchema, pciCaseSourceResponseSchema, authoredCasePackPrepareRequestSchema, authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema, startSyntheticInpatientCaseRequestSchema, startSyntheticInpatientCaseResponseSchema } from './inpatient-pci-data.ts'
 import { inpatientAngiographyReportsSchema } from './inpatient-angiography.ts'
 import { doctorCaseHistoryInputSchema, doctorCaseHistoryDetailInputSchema, doctorCaseHistorySchema, doctorCaseHistoryDetailSchema } from './doctor-history.ts'
+import {
+  createStaffAccountInputSchema,
+  createStaffAccountResponseSchema,
+  staffAccountListQuerySchema,
+  staffAccountListResponseSchema,
+} from './staff-accounts.ts'
+import {
+  listCareTeamAssignmentsQuerySchema,
+  listCareTeamAssignmentsResponseSchema,
+  transferCareTeamInputSchema,
+  transferCareTeamResponseSchema,
+} from './care-team.ts'
 import { z } from 'zod'
 
 const admIdInput = z.object({ admissionId: z.string().min(1) }).strict()
@@ -144,8 +277,6 @@ import {
   supportedFhirResourceTypeSchema,
 } from './fhir.ts'
 import {
-  acknowledgeExaminationReportRequestSchema,
-  acknowledgeExaminationReportResponseSchema,
   cancelExaminationRequestRequestSchema,
   deleteExaminationRequestDraftRequestSchema,
   issueExaminationRequestRequestSchema,
@@ -155,14 +286,12 @@ import {
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
   issueExaminationRequestResponseSchema,
-  acknowledgeImagingReportRequestSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgePathologyReportRequestSchema,
-  acknowledgePathologyReportResponseSchema,
   cancelImagingRequestRequestSchema,
   cancelPathologyRequestRequestSchema,
   caseImagingServiceCatalogSchema,
   casePathologyServiceCatalogSchema,
+  correctExaminationReportRequestSchema,
+  correctExaminationReportResponseSchema,
   correctImagingReportRequestSchema,
   correctImagingReportResponseSchema,
   correctPathologyReportRequestSchema,
@@ -181,10 +310,8 @@ import {
   retryPathologyRequestRequestSchema,
   saveImagingRequestDraftRequestSchema,
   savePathologyRequestDraftRequestSchema,
-  acknowledgeLaboratoryReportRequestSchema,
-  acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
   billingQueueSchema,
   billingCaseSchema,
   cancelLaboratoryRequestRequestSchema,
@@ -197,15 +324,20 @@ import {
   clinicalDocumentSignResponseSchema,
   cancelClinicalDocumentSignRequestSchema,
   cancelClinicalDocumentSignResponseSchema,
+  commandReceiptLookupSchema,
   commandResponseSchema,
   completeHospitalServiceResponseSchema,
   confirmDiagnosisRequestSchema,
   confirmDiagnosisResponseSchema,
   confirmNoMedicationRequestSchema,
   confirmNoMedicationResponseSchema,
+  withdrawNoMedicationRequestSchema,
+  withdrawNoMedicationResponseSchema,
   correctLaboratoryReportRequestSchema,
   correctLaboratoryReportResponseSchema,
   createPatientResponseSchema,
+  directIntakeInputSchema,
+  directIntakeResponseSchema,
   deletePrescriptionDraftRequestSchema,
   deleteLaboratoryRequestDraftRequestSchema,
   diagnosisDraftResponseSchema,
@@ -254,10 +386,16 @@ import {
   triageQueueSchema,
   triageResponseSchema,
   prescriptionDraftResponseSchema,
+  returnPrescriptionRequestSchema,
+  returnPrescriptionResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceEventFrameSchema,
+  workspaceClockSchema,
 } from './his.ts'
 import {
+  offlineReferenceInventoryListSchema,
+  referenceDataReleaseListSchema,
   referenceDiagnosisCatalogSearchSchema,
   referenceDataItemIdSchema,
   referenceLaboratoryCatalogSearchSchema,
@@ -286,8 +424,18 @@ const referenceCatalogSearchInputSchema = z.object({
   query: z.string().trim().min(3).max(100).optional(),
 }).strict()
 
+const referenceDiagnosisCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  conceptId: z.string().trim().min(1).max(256).optional(),
+}).strict()
+
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  productId: z.string().trim().min(1).max(256).optional(),
   query: z.string().trim().min(1).max(100).optional(),
+}).strict()
+
+const referenceOfflineInventoriesInputSchema = z.object({
+  page: z.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.number().int().min(1).max(50).default(20),
 }).strict()
 
 const serviceCatalogSearchInputSchema = z.object({
@@ -334,6 +482,10 @@ const registrationCreateInputSchema = z.object({
   visitTypeId: z.string().min(1),
 }).strict()
 
+const directIntakeOperationInputSchema = directIntakeInputSchema.extend({
+  patientVersion: z.string().regex(/^\d+$/),
+}).strict()
+
 const startSyntheticCaseOperationInputSchema = startSyntheticCaseRequestSchema.extend({
   caseId: z.string().min(1).max(128),
 }).strict()
@@ -363,6 +515,8 @@ const triageRecordInputSchema = z.object({
   temperatureC: z.number(),
   weightKg: z.number().finite().min(1).max(400).optional(),
 }).strict()
+
+import { documentReviewInputSchema, documentReviewResponseSchema, archiveDocumentInputSchema, archiveDocumentResponseSchema, externalDocumentsSchema } from './external-documents.ts'
 
 const caseIdInputSchema = z.object({
   caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/),
@@ -460,6 +614,11 @@ const confirmNoMedicationOperationInputSchema = confirmNoMedicationRequestSchema
   encounterVersion: z.string().regex(/^\d+$/),
 }).strict()
 
+const withdrawNoMedicationOperationInputSchema = withdrawNoMedicationRequestSchema.shape.input.extend({
+  encounterId: z.string().min(1),
+  encounterVersion: z.string().regex(/^\d+$/),
+}).strict()
+
 const withdrawPrescriptionOperationInputSchema = z.object({
   expectedPrescriptionVersion: z.number().int().positive(),
   medicationRequests: z.array(z.object({
@@ -528,12 +687,6 @@ const retryLaboratoryResultGenerationOperationInputSchema
     taskVersion: z.string().regex(/^\d+$/),
   }).strict()
 
-const acknowledgeLaboratoryReportOperationInputSchema = acknowledgeLaboratoryReportRequestSchema.shape.input.extend({
-  diagnosticReportId: z.string().min(1),
-  diagnosticReportVersion: z.string().regex(/^\d+$/),
-  requestId: z.string().min(1),
-}).strict()
-
 const correctLaboratoryReportOperationInputSchema = correctLaboratoryReportRequestSchema.shape.input.extend({
   diagnosticReportId: z.string().min(1),
   diagnosticReportVersion: z.string().regex(/^\d+$/),
@@ -574,9 +727,6 @@ const imagingReportVersionInputShape = {
   requestId: z.string().min(1),
 }
 
-const acknowledgeImagingReportOperationInputSchema = acknowledgeImagingReportRequestSchema.shape.input
-  .extend(imagingReportVersionInputShape).strict()
-
 const correctImagingReportOperationInputSchema = correctImagingReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
 
@@ -603,7 +753,7 @@ const retryExaminationRequestOperationInputSchema = retryExaminationRequestReque
   taskVersion: z.string().regex(/^\d+$/),
 }).strict()
 
-const acknowledgeExaminationReportOperationInputSchema = acknowledgeExaminationReportRequestSchema.shape.input
+const correctExaminationReportOperationInputSchema = correctExaminationReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
 
 const savePathologyRequestDraftOperationInputSchema = savePathologyRequestDraftRequestSchema.shape.input
@@ -628,9 +778,6 @@ const retryPathologyRequestOperationInputSchema = retryPathologyRequestRequestSc
   taskId: z.string().min(1),
   taskVersion: z.string().regex(/^\d+$/),
 }).strict()
-
-const acknowledgePathologyReportOperationInputSchema = acknowledgePathologyReportRequestSchema.shape.input
-  .extend(imagingReportVersionInputShape).strict()
 
 const correctPathologyReportOperationInputSchema = correctPathologyReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
@@ -704,6 +851,8 @@ const medicationVersionInputSchema = z.object({
   medicationRequestVersion: z.string().regex(/^\d+$/),
 }).strict()
 
+const returnPrescriptionOperationInputSchema = returnPrescriptionRequestSchema.shape.input.extend({ prescriptionId: z.string().min(1) }).strict()
+
 const prescriptionReviewOperationInputSchema = z.object({
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
@@ -772,12 +921,7 @@ export const commandReceiptLookupInputSchema = z.object({
   operationId: z.string().min(1).max(128),
 }).strict()
 
-export const commandReceiptLookupSchema = z.object({
-  idempotencyKey: z.string().min(8).max(128),
-  operationId: z.string().min(1).max(128),
-  response: z.unknown().optional(),
-  status: z.enum(['completed', 'executing']),
-}).strict()
+export { commandReceiptLookupSchema }
 
 function encodeFhirSearchQuery(rawInput: unknown): Record<string, string | string[]> {
   return fhirSearchInputSchema.parse(rawInput).parameters
@@ -794,12 +938,28 @@ const bodyEncoders = {
   'admin.laboratory-services.publish': (rawInput: unknown) => ({
     input: publishLaboratoryServicesOperationInputSchema.parse(rawInput),
   }),
+  'catalog.concept-mappings.approve': (rawInput: unknown) => ({
+    input: approveHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.deprecate': (rawInput: unknown) => ({
+    input: deprecateHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.propose': (rawInput: unknown) => ({
+    input: proposeHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.reject': (rawInput: unknown) => ({
+    input: rejectHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
   'patient.create': (rawInput: unknown) => commandBody(
     {},
     patientCreateInputSchema.parse(rawInput),
   ),
   'registration.create': (rawInput: unknown) => {
     const { patientVersion, ...input } = registrationCreateInputSchema.parse(rawInput)
+    return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
+  },
+  'outpatient.case.direct-intake': (rawInput: unknown) => {
+    const { patientVersion, ...input } = directIntakeOperationInputSchema.parse(rawInput)
     return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
   },
   'registration.synthetic-case.start': (rawInput: unknown) => {
@@ -862,6 +1022,10 @@ const bodyEncoders = {
   },
   'encounter.medication-conclusion.confirm-none': (rawInput: unknown) => {
     const { encounterId, encounterVersion, ...input } = confirmNoMedicationOperationInputSchema.parse(rawInput)
+    return commandBody({ [`Encounter/${encounterId}`]: encounterVersion }, input)
+  },
+  'encounter.medication-conclusion.withdraw-none': (rawInput: unknown) => {
+    const { encounterId, encounterVersion, ...input } = withdrawNoMedicationOperationInputSchema.parse(rawInput)
     return commandBody({ [`Encounter/${encounterId}`]: encounterVersion }, input)
   },
   'prescription.withdraw': (rawInput: unknown) => {
@@ -938,16 +1102,9 @@ const bodyEncoders = {
       = retryLaboratoryResultGenerationOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
-  'laboratory-report.acknowledge': (rawInput: unknown) => {
-    const {
-      diagnosticReportId: _diagnosticReportId,
-      diagnosticReportVersion,
-      requestId: _requestId,
-      ...input
-    } = acknowledgeLaboratoryReportOperationInputSchema.parse(rawInput)
-    return commandBody({
-      [`DiagnosticReport/${_diagnosticReportId}`]: diagnosticReportVersion,
-    }, input)
+  'longitudinal.closure.review': (rawInput: unknown) => {
+    const { closureId: _closureId, ...input } = reviewOperationSchema.parse(rawInput)
+    return commandBody({ [`DiagnosticReport/${input.reportId}`]: String(input.reportVersion) }, input)
   },
   'laboratory-report.correct': (rawInput: unknown) => {
     const {
@@ -991,11 +1148,6 @@ const bodyEncoders = {
       = retryImagingRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
-  'imaging-report.acknowledge': (rawInput: unknown) => {
-    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgeImagingReportOperationInputSchema.parse(rawInput)
-    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
-  },
   'imaging-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
       = correctImagingReportOperationInputSchema.parse(rawInput)
@@ -1032,9 +1184,9 @@ const bodyEncoders = {
       = retryExaminationRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
-  'examination-report.acknowledge': (rawInput: unknown) => {
+  'examination-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgeExaminationReportOperationInputSchema.parse(rawInput)
+      = correctExaminationReportOperationInputSchema.parse(rawInput)
     return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
   },
   'encounter.pathology-request.draft.set': (rawInput: unknown) => {
@@ -1067,11 +1219,6 @@ const bodyEncoders = {
     const { requestId: _requestId, taskId, taskVersion, ...input }
       = retryPathologyRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
-  },
-  'pathology-report.acknowledge': (rawInput: unknown) => {
-    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgePathologyReportOperationInputSchema.parse(rawInput)
-    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
   },
   'pathology-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
@@ -1159,7 +1306,50 @@ export interface HisOperationRuntimeDefinition {
   output: z.ZodType
 }
 
+import { ambientActions, ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
+import { ambientTriggerActionResponseSchema, ambientTriggerPauseRequestSchema, encounterReviewResponseSchema } from './encounter-review.ts'
+
+const encounterReviewCaseIdInputSchema = z.object({ caseId: z.string().min(1).max(128) }).strict()
+const ambientTriggerPauseOperationInputSchema = z.object({
+  caseId: z.string().min(1).max(128),
+  paused: ambientTriggerPauseRequestSchema.shape.paused,
+}).strict()
+
 const rawOperationRuntimeDefinitions = [
+  { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
+  ...ambientActions.map(action => ({
+    id: `voice.ambient-scribe.${action}`,
+    http: { method: 'POST' as const, path: `/api/his/v1/voice/ambient-scribe/${action}`, encodeBody: (raw: unknown) => ({ input: ambientControls[action].parse(raw) }) },
+    input: ambientControls[action], output: commandResponseSchema(ambientSessionSchema),
+  })),
+  {
+    id: 'voice.ambient-scribe.manual-segment',
+    http: { method: 'POST' as const, path: '/api/his/v1/voice/ambient-scribe/manual-segment', encodeBody: (raw: unknown) => ({ input: ambientManualSegmentInputSchema.parse(raw) }) },
+    input: ambientManualSegmentInputSchema,
+    output: commandResponseSchema(ambientViewSchema),
+  },
+  {
+    id: 'doctor.case.encounter-review.read',
+    http: { method: 'GET' as const, path: '/api/his/v1/doctor/cases/:caseId/encounter-review' },
+    input: encounterReviewCaseIdInputSchema,
+    output: encounterReviewResponseSchema,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.retry',
+    http: { method: 'POST' as const, path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', encodeBody: () => ({}) },
+    input: encounterReviewCaseIdInputSchema,
+    output: ambientTriggerActionResponseSchema,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.pause',
+    http: {
+      method: 'POST' as const,
+      path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/pause',
+      encodeBody: (raw: unknown) => ({ paused: ambientTriggerPauseOperationInputSchema.parse(raw).paused }),
+    },
+    input: ambientTriggerPauseOperationInputSchema,
+    output: ambientTriggerActionResponseSchema,
+  },
   {
     id: 'payment.multi-charge.confirm',
     http: { method: 'POST', path: '/api/his/v1/payments/:previewId/actions/confirm-multi-charge' },
@@ -1256,10 +1446,28 @@ const rawOperationRuntimeDefinitions = [
   {
     http: {
       method: 'GET',
+      path: '/api/his/v1/reference-data/releases',
+    },
+    id: 'reference.releases.list',
+    input: emptyInputSchema,
+    output: referenceDataReleaseListSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/reference-data/offline-inventories',
+    },
+    id: 'reference.offline-inventories.list',
+    input: referenceOfflineInventoriesInputSchema,
+    output: offlineReferenceInventoryListSchema,
+  },
+  {
+    http: {
+      method: 'GET',
       path: '/api/his/v1/reference-catalogs/diagnoses',
     },
     id: 'reference.diagnoses.search',
-    input: referenceCatalogSearchInputSchema,
+    input: referenceDiagnosisCatalogSearchInputSchema,
     output: referenceDiagnosisCatalogSearchSchema,
   },
   {
@@ -1322,7 +1530,7 @@ const rawOperationRuntimeDefinitions = [
       path: '/api/his/v1/catalogs/disease-packs',
     },
     id: 'catalog.disease-packs.list',
-    input: emptyInputSchema,
+    input: diseasePackCatalogQuerySchema,
     output: diseasePackCatalogListSchema,
   },
   {
@@ -1333,6 +1541,51 @@ const rawOperationRuntimeDefinitions = [
     id: 'catalog.concept-vocabulary.read',
     input: conceptVocabularyCatalogQuerySchema,
     output: conceptVocabularyCatalogResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/catalogs/concept-mappings',
+    },
+    id: 'catalog.concept-mappings.list',
+    input: hospitalConceptMappingListQuerySchema,
+    output: hospitalConceptMappingListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/proposals',
+    },
+    id: 'catalog.concept-mappings.propose',
+    input: proposeHospitalConceptMappingsInputSchema,
+    output: proposeHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/approve',
+    },
+    id: 'catalog.concept-mappings.approve',
+    input: approveHospitalConceptMappingsInputSchema,
+    output: approveHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/reject',
+    },
+    id: 'catalog.concept-mappings.reject',
+    input: rejectHospitalConceptMappingsInputSchema,
+    output: rejectHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/deprecate',
+    },
+    id: 'catalog.concept-mappings.deprecate',
+    input: deprecateHospitalConceptMappingsInputSchema,
+    output: deprecateHospitalConceptMappingsResponseSchema,
   },
   {
     http: {
@@ -1372,6 +1625,15 @@ const rawOperationRuntimeDefinitions = [
   },
   {
     http: {
+      method: 'POST',
+      path: '/api/his/v1/outpatient/cases/actions/direct-intake',
+    },
+    id: 'outpatient.case.direct-intake',
+    input: directIntakeOperationInputSchema,
+    output: directIntakeResponseSchema,
+  },
+  {
+    http: {
       method: 'GET',
       path: '/api/his/v1/registration/synthetic-cases',
     },
@@ -1387,6 +1649,23 @@ const rawOperationRuntimeDefinitions = [
     id: 'registration.synthetic-case.start',
     input: startSyntheticCaseOperationInputSchema,
     output: commandResponseSchema(startSyntheticCaseResultSchema),
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/local-ingestion/batches',
+      encodeBody: (raw) => {
+        const parsed = z.object({
+          batch: ingestLocalSourceBatchRequestSchema,
+        }).strict().parse(raw)
+        return { input: parsed.batch }
+      },
+    },
+    id: 'local-ingestion.batch.ingest',
+    input: z.object({
+      batch: ingestLocalSourceBatchRequestSchema,
+    }).strict(),
+    output: ingestLocalSourceBatchResponseSchema,
   },
   {
     http: {
@@ -1409,6 +1688,354 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity-quarantine.confirm-merge',
     input: confirmIdentityQuarantineMergeInputSchema,
     output: confirmIdentityQuarantineMergeResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/evidence/external-reports/ingest',
+      encodeBody: (raw) => {
+        const input = ingestExternalReportInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.external-report.ingest',
+    input: ingestExternalReportInputSchema,
+    output: ingestExternalReportResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/evidence/external-reports',
+    },
+    id: 'evidence.external-report.list',
+    input: listExternalReportReceiptsQuerySchema,
+    output: listExternalReportReceiptsResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/patients/:patientId/clinical-fact-ledger',
+    },
+    id: 'evidence.patient.clinical-fact-ledger.read',
+    input: patientClinicalFactLedgerQuerySchema,
+    output: clinicalFactLedgerSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/patients/:patientId/finding-links',
+    },
+    id: 'evidence.finding-link.list',
+    input: listClinicalFindingLinksInputSchema,
+    output: listClinicalFindingLinksResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/patients/:patientId/finding-links',
+      encodeBody: (raw) => {
+        const { patientId: _patientId, ...input } = recordClinicalFindingLinkInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.finding-link.record',
+    input: recordClinicalFindingLinkInputSchema,
+    output: recordClinicalFindingLinkResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/patients/:patientId/finding-links/:linkId/revoke',
+      encodeBody: (raw) => {
+        const { patientId: _patientId, linkId: _linkId, ...input } = revokeClinicalFindingLinkInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.finding-link.revoke',
+    input: revokeClinicalFindingLinkInputSchema,
+    output: revokeClinicalFindingLinkResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/identity/staff-accounts',
+    },
+    id: 'identity.staff-account.list',
+    input: staffAccountListQuerySchema,
+    output: staffAccountListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/identity/staff-accounts',
+      encodeBody: raw => ({ input: createStaffAccountInputSchema.parse(raw) }),
+    },
+    id: 'identity.staff-account.create',
+    input: createStaffAccountInputSchema,
+    output: createStaffAccountResponseSchema,
+  },
+  {
+    id: 'evidence.document.list',
+    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/external-documents' },
+    input: caseIdInputSchema, output: externalDocumentsSchema,
+  },
+  {
+    id: 'evidence.document.review',
+    http: { method: 'POST', path: '/api/his/v1/doctor/cases/:caseId/external-documents/review', encodeBody: raw => {
+      const { caseId: _caseId, ...input } = documentReviewInputSchema.parse(raw)
+      return { input }
+    } },
+    input: documentReviewInputSchema, output: documentReviewResponseSchema,
+  },
+  {
+    id: 'evidence.document.archive',
+    http: { method: 'POST', path: '/api/his/v1/doctor/cases/:caseId/external-documents/archive', encodeBody: raw => {
+      const { documentId, version } = archiveDocumentInputSchema.parse(raw)
+      return { input: { documentId, version } }
+    } },
+    input: archiveDocumentInputSchema, output: archiveDocumentResponseSchema,
+  },
+  {
+    id: 'doctor.consultation.participate',
+    http: { method: 'POST', path: '/api/his/v1/doctor/consultation-participation', encodeBody: raw => ({ input: clinicianParticipationInputSchema.parse(raw) }) },
+    input: clinicianParticipationInputSchema,
+    output: consultationModeResponseSchema,
+  },
+  {
+    id: 'admin.consultation-mode.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/consultation-mode', encodeBody: raw => ({ input: consultationModeInputSchema.parse(raw) }) },
+    input: consultationModeInputSchema,
+    output: consultationModeResponseSchema,
+  },
+  {
+    id: 'identity.patient-channel.entry.issue',
+    http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
+    input: issueEntryInputSchema,
+    output: issueEntryResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/duty-roster' },
+    input: listDutyRosterQuerySchema,
+    output: listDutyRosterResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/duty-roster', encodeBody: raw => ({ input: setDutyRosterInputSchema.parse(raw) }) },
+    input: setDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.revoke',
+    http: {
+      method: 'POST', path: '/api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
+      encodeBody: raw => ({ input: { reason: revokeDutyRosterInputSchema.parse(raw).reason } }),
+    },
+    input: revokeDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/care-team/assignments',
+    },
+    id: 'care-team.list',
+    input: listCareTeamAssignmentsQuerySchema,
+    output: listCareTeamAssignmentsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/care-team/actions/transfer',
+      encodeBody: raw => ({ input: transferCareTeamInputSchema.parse(raw) }),
+    },
+    id: 'care-team.transfer',
+    input: transferCareTeamInputSchema,
+    output: transferCareTeamResponseSchema,
+  },
+  hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  ...(['edit', 'preview', 'apply'] as const).map(action => ({
+    id: `longitudinal.action.${action}`, input: actionOperations[action], output: closureCommandResponseSchema,
+    http: { method: 'POST' as const, path: `/api/his/v1/longitudinal/closures/:closureId/actions/${action}`,
+      encodeBody(raw: unknown) {
+        const { closureId: _closureId, ...input } = actionOperations[action].parse(raw)
+        return input
+      } },
+  })),
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/abnormal-followup', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.abnormal-followup', input: abnormalFollowupSchema, output: commandResponseSchema(closureCreatedSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/issue-external', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.issue-external', input: issueExternalSchema, output: commandResponseSchema(externalIssuedSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/return-visit', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.return-visit', input: returnVisitSchema, output: commandResponseSchema(returnVisitDataSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/claim-orphan', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.claim-orphan', input: claimOrphanSchema, output: commandResponseSchema(closureCreatedSchema),
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans' },
+    id: 'longitudinal.care-plan.list', input: planListInput, output: planListOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans/:planId' },
+    id: 'longitudinal.care-plan.read', input: planReadInput, output: planReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items' },
+    id: 'longitudinal.work-item.list', input: workItemListInput, output: workItemListOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId' },
+    id: 'longitudinal.work-item.read', input: workItemReadInput, output: workItemReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts' },
+    id: 'longitudinal.work-item.outreach.list', input: workItemOutreachListInput, output: workItemOutreachListOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/claim',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemClaimInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.claim', input: workItemClaimInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/record-contact',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemRecordContactInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.record-contact', input: workItemRecordContactInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/escalate',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemEscalateInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.escalate', input: workItemEscalateInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/resolve',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemResolveInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.resolve', input: workItemResolveInput, output: workItemMutationOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
+    id: 'longitudinal.closure.list',
+    input: closureListQuerySchema,
+    output: closureListResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures/:closureId' },
+    id: 'longitudinal.closure.read',
+    input: closureReadQuerySchema,
+    output: closureReadResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/clinical-changesets/my-items' },
+    id: 'personal-item.list',
+    input: personalItemsQuerySchema,
+    output: personalItemsResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/clinical-changesets',
+    },
+    id: 'clinical-changeset.read',
+    input: readClinicalChangesetQuerySchema,
+    output: readClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/propose',
+      encodeBody: raw => ({ input: proposeClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.propose',
+    input: proposeClinicalChangesetInputSchema,
+    output: proposeClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/edit',
+      encodeBody: raw => ({ input: editClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.edit',
+    input: editClinicalChangesetInputSchema,
+    output: editClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/adopt',
+      encodeBody: raw => ({ input: adoptClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.adopt',
+    input: adoptClinicalChangesetInputSchema,
+    output: adoptClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/dismiss',
+      encodeBody: raw => ({ input: dismissClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.dismiss',
+    input: dismissClinicalChangesetInputSchema,
+    output: dismissClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/preview-sign',
+      encodeBody: raw => ({ input: previewClinicalChangesetSignInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.sign.preview',
+    input: previewClinicalChangesetSignInputSchema,
+    output: previewClinicalChangesetSignResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/sign',
+      encodeBody: raw => ({ input: signClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.sign',
+    input: signClinicalChangesetInputSchema,
+    output: signClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/recover',
+      encodeBody: raw => ({ input: recoverClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.recover',
+    input: recoverClinicalChangesetInputSchema,
+    output: recoverClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/directives/actions/acknowledge',
+      encodeBody: raw => ({ input: acknowledgeClinicalDirectiveInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.directive.acknowledge',
+    input: acknowledgeClinicalDirectiveInputSchema,
+    output: acknowledgeClinicalDirectiveResponseSchema,
   },
   {
     http: {
@@ -1477,6 +2104,10 @@ const rawOperationRuntimeDefinitions = [
     output: doctorCaseDetailSchema,
   },
   {
+    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/previsit' },
+    id: 'outpatient.previsit.read', input: caseIdInputSchema, output: previsitSummarySchema,
+  },
+  {
     http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-scores' },
     id: 'doctor.case.clinical-scores.read',
     input: caseIdInputSchema,
@@ -1500,6 +2131,17 @@ const rawOperationRuntimeDefinitions = [
     id: 'doctor.case.bedside-questionnaire.record',
     input: outpatientBedsideQuestionnaireRecordInputSchema,
     output: bedsideQuestionnaireResponseSchema,
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _id, ...input } = patientClinicalFactVerificationInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.patient.clinical-fact-verification.record',
+    input: patientClinicalFactVerificationInputSchema,
+    output: clinicalFactVerificationResponseSchema,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/clinical-fact-ledger' },
@@ -1532,6 +2174,56 @@ const rawOperationRuntimeDefinitions = [
     input: outpatientOrderSetDraftsInputSchema,
     output: orderSetDraftBundleSchema,
   },
+  {
+    id: 'doctor.patient.disease-pack-binding.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings' },
+    input: readPatientPackBindingsInputSchema,
+    output: readPatientPackBindingsResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.exit-impact.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact' },
+    input: exitImpactInputSchema, output: exitImpactResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.exit',
+    http: {
+      method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/exit',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = exitPatientPackBindingInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: exitPatientPackBindingInputSchema, output: confirmPatientPackBindingResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.confirm',
+    http: {
+      method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = confirmPatientPackBindingInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: confirmPatientPackBindingInputSchema,
+    output: confirmPatientPackBindingResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.subject.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId' },
+    input: subjectPackKeySchema, output: subjectPackReadResponseSchema,
+  },
+  ...(['adopt', 'disable'] as const).map(action => ({
+    id: `doctor.patient.disease-pack-binding.${action}` as const,
+    http: {
+      method: 'POST' as const, path: `/api/his/v1/patients/:patientId/disease-pack-bindings/${action}` as const,
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = subjectPackWriteInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: subjectPackWriteInputSchema, output: subjectPackWriteResponseSchema,
+  })),
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/disease-packs' },
     id: 'doctor.case.disease-packs.read',
@@ -1583,7 +2275,13 @@ const rawOperationRuntimeDefinitions = [
     output: diseasePackKnowledgeEvaluationSchema,
   },
   {
-    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts' },
+    http: {
+      method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { caseId: _caseId, ...query } = outpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
     id: 'doctor.case.clinical-prompts.read',
     input: outpatientClinicalPromptReadInputSchema,
     output: clinicalPromptBundleSchema,
@@ -1623,7 +2321,7 @@ const rawOperationRuntimeDefinitions = [
     },
     id: 'encounter.consultation.ask',
     input: consultationMessageInputSchema,
-    output: sendConsultationMessageResponseSchema,
+    output: consultationQuestionResponseSchema,
   },
   {
     http: {
@@ -1719,6 +2417,15 @@ const rawOperationRuntimeDefinitions = [
   {
     http: {
       method: 'POST',
+      path: '/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication',
+    },
+    id: 'encounter.medication-conclusion.withdraw-none',
+    input: withdrawNoMedicationOperationInputSchema,
+    output: withdrawNoMedicationResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
       path: '/api/his/v1/prescriptions/:prescriptionId/actions/withdraw',
     },
     id: 'prescription.withdraw',
@@ -1772,7 +2479,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.laboratory-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/laboratory-request/actions/issue', issueLaboratoryRequestOperationInputSchema, issueLaboratoryRequestResponseSchema),
   hisOp('laboratory-request.cancel', 'POST', '/api/his/v1/laboratory-requests/:requestId/actions/cancel', cancelLaboratoryRequestOperationInputSchema, laboratoryRequestActionResponseSchema),
   hisOp('laboratory-request.retry-generation', 'POST', '/api/his/v1/laboratory-requests/:requestId/actions/retry-generation', retryLaboratoryResultGenerationOperationInputSchema, laboratoryRequestActionResponseSchema),
-  hisOp('laboratory-report.acknowledge', 'POST', '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeLaboratoryReportOperationInputSchema, acknowledgeLaboratoryReportResponseSchema),
   hisOp('laboratory-report.correct', 'POST', '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctLaboratoryReportOperationInputSchema, correctLaboratoryReportResponseSchema),
   hisOp('doctor.case.examination-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/examination-services', caseIdInputSchema, caseExaminationServiceCatalogSchema),
   hisOp('encounter.examination-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/examination-request/draft', saveExaminationRequestDraftOperationInputSchema, examinationRequestDraftResponseSchema),
@@ -1780,14 +2486,13 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.examination-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/examination-request/actions/issue', issueExaminationRequestOperationInputSchema, issueExaminationRequestResponseSchema),
   hisOp('examination-request.cancel', 'POST', '/api/his/v1/examination-requests/:requestId/actions/cancel', cancelExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
   hisOp('examination-request.retry', 'POST', '/api/his/v1/examination-requests/:requestId/actions/retry', retryExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
-  hisOp('examination-report.acknowledge', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeExaminationReportOperationInputSchema, acknowledgeExaminationReportResponseSchema),
+  hisOp('examination-report.correct', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctExaminationReportOperationInputSchema, correctExaminationReportResponseSchema),
   hisOp('doctor.case.imaging-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/imaging-services', caseIdInputSchema, caseImagingServiceCatalogSchema),
   hisOp('encounter.imaging-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/imaging-request/draft', saveImagingRequestDraftOperationInputSchema, imagingRequestDraftResponseSchema),
   hisOp('encounter.imaging-request.draft.delete', 'DELETE', '/api/his/v1/encounters/:encounterId/imaging-request/draft', deleteImagingRequestDraftOperationInputSchema, imagingRequestDraftResponseSchema),
   hisOp('encounter.imaging-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/imaging-request/actions/issue', issueImagingRequestOperationInputSchema, issueImagingRequestResponseSchema),
   hisOp('imaging-request.cancel', 'POST', '/api/his/v1/imaging-requests/:requestId/actions/cancel', cancelImagingRequestOperationInputSchema, imagingRequestActionResponseSchema),
   hisOp('imaging-request.retry', 'POST', '/api/his/v1/imaging-requests/:requestId/actions/retry', retryImagingRequestOperationInputSchema, imagingRequestActionResponseSchema),
-  hisOp('imaging-report.acknowledge', 'POST', '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeImagingReportOperationInputSchema, acknowledgeImagingReportResponseSchema),
   hisOp('imaging-report.correct', 'POST', '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctImagingReportOperationInputSchema, correctImagingReportResponseSchema),
   hisOp('doctor.case.pathology-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/pathology-services', caseIdInputSchema, casePathologyServiceCatalogSchema),
   hisOp('encounter.pathology-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/pathology-request/draft', savePathologyRequestDraftOperationInputSchema, pathologyRequestDraftResponseSchema),
@@ -1795,7 +2500,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.pathology-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/pathology-request/actions/issue', issuePathologyRequestOperationInputSchema, issuePathologyRequestResponseSchema),
   hisOp('pathology-request.cancel', 'POST', '/api/his/v1/pathology-requests/:requestId/actions/cancel', cancelPathologyRequestOperationInputSchema, pathologyRequestActionResponseSchema),
   hisOp('pathology-request.retry', 'POST', '/api/his/v1/pathology-requests/:requestId/actions/retry', retryPathologyRequestOperationInputSchema, pathologyRequestActionResponseSchema),
-  hisOp('pathology-report.acknowledge', 'POST', '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgePathologyReportOperationInputSchema, acknowledgePathologyReportResponseSchema),
   hisOp('pathology-report.correct', 'POST', '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctPathologyReportOperationInputSchema, correctPathologyReportResponseSchema),
   hisOp('service.order', 'POST', '/api/his/v1/encounters/:encounterId/services/:serviceId/actions/order', orderHospitalServiceOperationInputSchema, orderHospitalServiceResponseSchema),
   hisOp('service.complete', 'POST', '/api/his/v1/service-requests/:serviceRequestId/actions/complete', completeHospitalServiceOperationInputSchema, completeHospitalServiceResponseSchema),
@@ -1913,6 +2617,13 @@ const rawOperationRuntimeDefinitions = [
     output: pharmacyQueueSchema,
   },
   {
+    id: 'prescription.return',
+    http: { method: 'POST', path: '/api/his/v1/prescriptions/:prescriptionId/actions/return',
+      encodeBody: raw => { const { prescriptionId: _prescriptionId, ...input } = returnPrescriptionOperationInputSchema.parse(raw); return { expectedVersions: {}, input } } },
+    input: returnPrescriptionOperationInputSchema,
+    output: returnPrescriptionResponseSchema,
+  },
+  {
     http: {
       method: 'POST',
       path: '/api/his/v1/prescriptions/:prescriptionId/actions/review',
@@ -1929,6 +2640,24 @@ const rawOperationRuntimeDefinitions = [
     id: 'prescription.dispense',
     input: prescriptionDispenseOperationInputSchema,
     output: dispenseResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/events',
+    },
+    id: 'workspace.events',
+    input: emptyInputSchema,
+    output: workspaceEventFrameSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/clock',
+    },
+    id: 'workspace.clock.read',
+    input: emptyInputSchema,
+    output: workspaceClockSchema,
   },
   {
     http: {
@@ -2016,7 +2745,7 @@ const rawOperationRuntimeDefinitions = [
   admOp('inpatient.material-estimate.cancel', '/material-estimates/cancel', inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateResponseSchema),
   admOp('inpatient.material-estimate.save', '/material-estimates/save', inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateResponseSchema),
   admOp('inpatient.material-estimate.confirm', '/material-estimates/confirm', inpatientMaterialEstimateConfirmInputSchema, inpatientMaterialEstimateResponseSchema),
-  admOp('inpatient.drg.reservation.replace-batch', '/drg/reservations/replace-batch', inpatientMaterialReservationBatchInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
+  admOp('inpatient.drg.reservation.replace-batch', '/material-reservations/replace-batch', inpatientMaterialReservationBatchInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
   admQuery('inpatient.drg.record-checks.read', '/drg/record-checks', inpatientDrgRecordChecksSchema),
   admQuery('inpatient.drg.record-checks.explanation.read', '/drg/record-checks/explanation', inpatientDrgExplanationSchema),
   admOp('inpatient.drg.record-checks.explain', '/drg/record-checks/explain', inpatientDrgExplainInputSchema, inpatientDrgExplanationResponseSchema),
@@ -2030,11 +2759,11 @@ const rawOperationRuntimeDefinitions = [
     input:inpatientDrgSimulationRequestSchema,
     output:inpatientDrgSimulationSchema,
   },
-  admQuery('inpatient.drg.reservation.read', '/drg/reservations', inpatientMaterialReservationListSchema),
-  admOp('inpatient.drg.reservation.create', '/drg/reservations', inpatientMaterialReservationCreateInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
+  admQuery('inpatient.drg.reservation.read', '/material-reservations', inpatientMaterialReservationListSchema),
+  admOp('inpatient.drg.reservation.create', '/material-reservations', inpatientMaterialReservationCreateInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
   {
     id:'inpatient.drg.reservation.release',
-    http:{method:'POST',path:'/api/his/v1/inpatient/admissions/:admissionId/drg/reservations/:reservationId/release',encodeBody:raw=>{const {admissionId:_id,reservationId:_rid,...input}=inpatientMaterialReservationReleaseInputSchema.parse(raw);return {input}}},
+    http:{method:'POST',path:'/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release',encodeBody:raw=>{const {admissionId:_id,reservationId:_rid,...input}=inpatientMaterialReservationReleaseInputSchema.parse(raw);return {input}}},
     input:inpatientMaterialReservationReleaseInputSchema,
     output:commandResponseSchema(inpatientMaterialReservationListSchema),
   },
@@ -2148,6 +2877,48 @@ const rawOperationRuntimeDefinitions = [
     output: authoredCasePackPrepareResponseSchema,
   },
   {
+    id: 'admin.disease-packs.enable',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/:packId/enable', encodeBody: raw => {
+      const { packId: _packId, ...body } = adminDiseasePackEnableInputSchema.parse(raw)
+      return body
+    } },
+    input: adminDiseasePackEnableInputSchema,
+    output: adminDiseasePackEnablementResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.disable',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/:packId/disable', encodeBody: raw => {
+      const { packId: _packId, ...body } = adminDiseasePackDisableInputSchema.parse(raw)
+      return body
+    } },
+    input: adminDiseasePackDisableInputSchema,
+    output: adminDiseasePackEnablementResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.dev-reload',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/dev-reload', encodeBody: raw => adminDiseasePackDevReloadInputSchema.parse(raw) },
+    input: adminDiseasePackDevReloadInputSchema,
+    output: adminDiseasePackInstallResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.install',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/install', encodeBody: raw => adminDiseasePackInstallInputSchema.parse(raw) },
+    input: adminDiseasePackInstallInputSchema,
+    output: adminDiseasePackInstallResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.versions.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/disease-packs/versions' },
+    input: adminDiseasePackVersionsQuerySchema,
+    output: adminDiseasePackVersionsResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.trusted-publishers.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/disease-packs/trusted-publishers' },
+    input: emptyInputSchema,
+    output: diseasePackTrustedPublishersResponseSchema,
+  },
+  {
     id: 'admin.disease-packs.exam.run',
     http: {
       method: 'POST',
@@ -2158,17 +2929,84 @@ const rawOperationRuntimeDefinitions = [
     output: dsapExamRunResponseSchema,
   },
   {
-    id: 'admin.disease-packs.activate',
+    id: 'admin.deployment-policy.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/deployment-policy',
+    },
+    input: emptyInputSchema,
+    output: deploymentPolicyResponseSchema,
+  },
+  {
+    id: 'admin.deployment-policy.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/deployment-policy',
+      encodeBody: (raw: unknown) => updateDeploymentPolicyRequestSchema.parse(raw),
+    },
+    input: updateDeploymentPolicyRequestSchema,
+    output: updateDeploymentPolicyResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/integration-assessment',
+    },
+    input: emptyInputSchema,
+    output: integrationAssessmentStateResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.propose',
     http: {
       method: 'POST',
-      path: '/api/his/v1/admin/disease-packs/:packId/activate',
+      path: '/api/his/v1/admin/integration-assessment/proposals',
+      encodeBody: (raw: unknown) => proposeIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: proposeIntegrationAssessmentInputSchema,
+    output: proposeIntegrationAssessmentResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.probe',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/probe',
+      encodeBody: (raw: unknown) => probeIntegrationEndpointInputSchema.parse(raw),
+    },
+    input: probeIntegrationEndpointInputSchema,
+    output: probeIntegrationEndpointResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.confirm',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/actions/confirm',
+      encodeBody: (raw: unknown) => confirmIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: confirmIntegrationAssessmentInputSchema,
+    output: confirmIntegrationAssessmentResponseSchema,
+  },
+  {
+    id: 'admin.model-usage.feature-quotas.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/model-usage/feature-quotas',
+    },
+    input: emptyInputSchema,
+    output: modelUsageFeatureQuotasResponseSchema,
+  },
+  {
+    id: 'admin.model-usage.feature-quotas.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/model-usage/feature-quotas/:feature',
       encodeBody: (raw: unknown) => {
-        const { packId: _packId, ...rest } = adminDiseasePackActivateInputSchema.parse(raw)
-        return rest
+        const { feature: _feature, ...body } = modelUsageFeatureQuotaUpdateInputSchema.parse(raw)
+        return body
       },
     },
-    input: adminDiseasePackActivateInputSchema,
-    output: diseasePackActivationGateResponseSchema,
+    input: modelUsageFeatureQuotaUpdateInputSchema,
+    output: modelUsageFeatureQuotaUpdateResponseSchema,
   },
   {
     id: 'registration.synthetic-case.start-inpatient',
@@ -2217,7 +3055,16 @@ const rawOperationRuntimeDefinitions = [
   admQuery('inpatient.clinical-quality.read', '/clinical-quality', clinicalQualityCheckSchema, inpatientClinicalQualityInputSchema),
   admQuery('inpatient.order-set-drafts.read', '/order-set-drafts', orderSetDraftBundleSchema, inpatientOrderSetDraftsInputSchema),
   admQuery('inpatient.disease-packs.read', '/disease-packs', diseasePackRuntimeBundleSchema, inpatientDiseasePackReadQuerySchema),
-  admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+  {
+    ...admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+    http: {
+      method: 'GET', path: '/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { admissionId: _admissionId, ...query } = inpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
+  },
   {
     id: 'inpatient.clinical-prompts.dismiss',
     http: {
@@ -2277,6 +3124,8 @@ const rawOperationRuntimeDefinitions = [
   },
   admOp('inpatient.diagnosis.confirm', '/diagnoses/confirm', inpatientDiagnosisConfirmInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.issue', '/orders/issue', inpatientOrderIssueInputSchema, inpatientFullClinicalResponseSchema),
+  admOp('inpatient.order.return', '/orders/return', inpatientOrderReturnInputSchema, inpatientOrderReturnResponseSchema),
+  admOp('inpatient.dispense.return', '/executions/return', inpatientDispenseReturnInputSchema, inpatientOrderReturnResponseSchema),
   admOp('inpatient.order.verify', '/orders/verify', inpatientOrderActionInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.request-stop', '/orders/request-stop', inpatientOrderReasonInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.verify-stop', '/orders/verify-stop', inpatientOrderActionInputSchema, inpatientFullClinicalResponseSchema),
@@ -2318,6 +3167,115 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST', path: '/api/his/v1/inpatient/referrals', encodeBody: raw => ({ input: inpatientReferralInputSchema.parse(raw) }) },
     input: inpatientReferralInputSchema,
     output: inpatientReferralResponseSchema,
+  },
+  {
+    id: 'inbound.sources.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/sources' },
+    input: inboundSourcesListInputSchema,
+    output: inboundSourcesListResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letters.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/dead-letters' },
+    input: inboundDeadLettersListInputSchema,
+    output: inboundDeadLettersListResponseSchema,
+  },
+  {
+    id: 'inbound.backfill.trigger',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/sources/actions/backfill',
+      encodeBody: (raw: unknown) => ({ input: inboundBackfillTriggerInputSchema.parse(raw) }),
+    },
+    input: inboundBackfillTriggerInputSchema,
+    output: inboundBackfillTriggerResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.retry',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterRetryInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterRetryInputSchema,
+    output: inboundDeadLetterRetryResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.discard',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterDiscardInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterDiscardInputSchema,
+    output: inboundDeadLetterDiscardResponseSchema,
+  },
+  {
+    id: 'agent-action.propose',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals',
+      encodeBody: (raw: unknown) => ({ input: agentActionProposeInputSchema.parse(raw) }),
+    },
+    input: agentActionProposeInputSchema,
+    output: agentActionProposeResponseSchema,
+  },
+  {
+    id: 'agent-action.list',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/agent-actions/proposals',
+    },
+    input: agentActionListQuerySchema,
+    output: agentActionListResponseSchema,
+  },
+  {
+    id: 'agent-action.approve',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals/actions/approve',
+      encodeBody: (raw: unknown) => ({ input: agentActionApproveInputSchema.parse(raw) }),
+    },
+    input: agentActionApproveInputSchema,
+    output: agentActionApproveResponseSchema,
+  },
+  {
+    id: 'agent-action.reject',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      encodeBody: (raw: unknown) => {
+        const { proposalId: _proposalId, ...input } = agentActionRejectInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: agentActionRejectInputSchema,
+    output: agentActionRejectResponseSchema,
+  },
+  {
+    id: 'agent-write-approval.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/agent-write-approval',
+    },
+    input: emptyInputSchema,
+    output: agentWriteApprovalReadResponseSchema,
+  },
+  {
+    id: 'agent-write-approval.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/agent-write-approval',
+      encodeBody: (raw: unknown) => agentWriteApprovalUpdateInputSchema.parse(raw),
+    },
+    input: agentWriteApprovalUpdateInputSchema,
+    output: agentWriteApprovalUpdateResponseSchema,
   },
 ] as const satisfies readonly HisOperationRuntimeDefinition[]
 

@@ -175,9 +175,13 @@ export function OperationDetailPanel({
                     : '默认允许自动调用'}
               </div>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                {op.risk === 'high-risk-write'
-                  ? 'hisOperationCatalog 高危临床/财务写统一门禁（排除出 codemode）'
-                  : '遵循当前岗位受信上下文'}
+                {op.agentTier === 'deny'
+                  ? '硬黑名单边界：内置助手永久禁止调用（不可经模型或代码执行调用）'
+                  : op.risk === 'high-risk-write'
+                    ? 'hisOperationCatalog 高危临床/财务写统一门禁（模型直调确认，不可经代码执行调用）'
+                    : op.mode === 'query' && op.risk === 'read'
+                      ? '遵循当前岗位受信上下文（工作区开启可选代码执行后允许只读编排）'
+                      : '遵循当前岗位受信上下文（仅允许模型直接调用）'}
               </p>
             </div>
           </div>

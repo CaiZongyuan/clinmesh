@@ -373,11 +373,9 @@ export function AssistantModelPicker({
                     </span>
                   </span>
                   <span className="shrink-0 text-[0.625rem] text-muted-foreground">
-                    {settings.apiKey.trim().length > 0
-                      ? settings.provider
-                      : catalog?.serverDefault.serverDefaultConfigured
-                        ? (zh ? '服务端 .env' : 'Server .env')
-                        : (zh ? '未填密钥' : 'No key')}
+                    {catalog?.serverDefault.serverDefaultConfigured
+                      ? (zh ? '服务端配置' : 'Server / BYOK')
+                      : settings.provider}
                   </span>
                 </Button>
 

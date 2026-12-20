@@ -4,6 +4,10 @@
 
 ## 认证与参与
 
+**Patient Channel Session**:
+院外患者经一次性入口兑换的受限访问会话，作用域锁定到特定工作区与轮次中一位患者的单一事项（如诊前预问诊、诊中真人参与或随访），不是 **User Account** 或职工会话；经它发起的行为由代表该会话的系统 **Actor** 记录审计。
+_Avoid_: User Account, Agent Capability Grant, patient login
+
 **User Account**:
 可登录 ClinMesh 的人类认证身份。一个 **User Account** 可以加入多个工作空间，但不等于医院工作人员、岗位或权限。
 _Avoid_: User, Practitioner, role
@@ -20,6 +24,10 @@ _Avoid_: User Account, Practitioner, Agent Capability Grant
 把一个 **Agent Client** 在单次任务中约束到特定工作空间、数据世代、场景运行、单一医院岗位和允许行动集合的短期授权。它不等同于岗位、浏览器会话或人类确认。
 _Avoid_: Agent Client, Practitioner Role, User Session, confirmation
 
+**Evaluation Grant**:
+只能在 `sandbox` **World Mode** 的工作空间发放的 **Agent Capability Grant**，允许评测智能体在单次评测中代替被测医生执行原本只允许人类主体的行动；这些行动仍以该 **Agent Client** 的 **Actor** 留痕，不冒用医生身份。
+_Avoid_: test mode, impersonation, password sharing
+
 **Workspace Membership**:
 **Actor** 参与特定工作空间的资格及其可承担岗位范围。**Workspace Membership** 不表示 **Actor** 当前正以哪个岗位行动。
 _Avoid_: Tenant user, account role
@@ -27,6 +35,7 @@ _Avoid_: Tenant user, account role
 **Acting Practitioner Context**:
 超级管理员在不改变登录身份的前提下选择的当前岗位和工作人员行动上下文。审计同时保留超级管理员 **Actor** 与被选择的工作人员。
 _Avoid_: Login identity, account switch, unrestricted impersonation
+
 
 ## 行动与结果
 
@@ -66,6 +75,10 @@ _Avoid_: Provenance, application log
 
 ## 智能体协作与操作面
 
+**Previsit Assistant**:
+挂号后经 **Patient Channel Session** 直接服务患者的诊前智能体，负责自然对话、多意图理解、按需呈现受控交互组件、生成患者可核对摘要与带来源的诊前事实。它不向患者输出诊断猜测或治疗建议，不读取 **Case Truth** 或医生私有对话。
+_Avoid_: Clinician Assistant, Virtual Patient, static questionnaire
+
 **Clinician Assistant**:
 与当前登录人类共享同一岗位授权与可见事实边界的内置临床智能体，既可在医院工作台右侧抽屉执行快速诊疗协同与草稿起草，也可在全屏聊天与个人智能体空间开展分析与生成式展示。它按运行入口与会话能力配置启用或关闭 **Generative Widget** 与 **Assistant Artifact** 能力，始终受限于 **Clinical Read View** 且不拥有越过人类提交正式临床决策的权限。
 _Avoid_: Copilot, AI sidebar, Agent Client, independent personal bot
@@ -83,8 +96,12 @@ _Avoid_: DOM, backend state, Command
 _Avoid_: Committed record, Command, Proposal receipt
 
 **UI Confirmation**:
-人类在 **Workspace Surface** 的目标临床控件原位对 **Clinician Assistant** 发起的高风险界面动作作出的显式批准。拒绝可在侧栏或原位触发，但批准必须在原位核对业务内容后点击；它保护界面到正式业务提交的人机交接边界，不等同于后端签发给受限客户端的一次性 **Approval Grant**。
-_Avoid_: Approval Grant, auto-submit, silent click, chat-box blind approve
+人类在 **Workspace Surface** 核对内容后亲自激活责任控件的行为。**Clinician Assistant** 只能定位与说明，不能在收到批准后代点。非临床审批同样由人操作，它不等同于后端 **Approval Grant**。
+_Avoid_: auto-submit, silent click, chat-box clinical approve
+
+**Responsibility Control**:
+需要人类承担提交、签署、确认、作废、发送或检查取消／重试责任的页面控件。设计系统声明标记，桥接层检查实际目标及祖先并拒绝智能体激活；它不创建另一套 **Clinical Risk Tier**，也不限制导航、搜索或打开入口。
+_Avoid_: risk level, approvable agent click
 
 **Clinical Risk Tier**:
 跨越 **Workspace Surface** 与后端 **Command** 的唯一业务风险分级标准，区分只读观察（`read`）、常规可逆或草稿写入（`write`）与产生正式临床责任、不可逆状态跃迁或资金变动的高风险提交（`high-risk-write`）。前后端所有人工确认门禁均以同一风险分级为单一依据。
@@ -103,8 +120,12 @@ _Avoid_: Monolithic manual, system prompt dump, Guideline Topic, Data Ingestion 
 _Avoid_: Ad-hoc script, automatic order execution, Command
 
 **Ambient Trigger**:
-在用户显式开启伴随模式后，由高价值临床事件（如新问诊终态轮次或新报告签发）自动触发的后台草稿更新回合。它严格限于只读分析与 **Staged Draft** 更新，不得抢占人类主动对话，也不得主动发起 **UI Confirmation**。
+在用户显式开启伴随模式后，由高价值临床事件（如新问诊终态轮次、外院资料采信、必要报告已查看或诊断修订）自动触发的后台智能体回合。它严格限于只读分析、**Staged Draft** 增量更新与版本化诊疗建议刷新，不得抢占人类主动对话，不得覆盖医生手改，也不得主动发起 **UI Confirmation**。
 _Avoid_: Background auto-commit, silent write, keystroke watcher
+
+**Encounter Review**:
+面向临床医生的只读白盒复核视图，同时适用于 `sandbox` 与 `live` 世界，从诊疗时间线、病历变化对照、智能体工作记录与建议版本依据四个视角追溯本次就诊的临床事实、出处与责任。它不等同于仿真回放用的 **Action Trace** 或模型原始推理文本。
+_Avoid_: Action Trace, chain-of-thought log, debug console
 
 **Operation Surface**:
 从同一权威医院业务能力集合与 **Clinical Risk Tier** 投影出的受控访问接口形态，面向不同运行环境的参与者（如院内嵌入式交互、远程协议或命令行）暴露一致的业务语义、权限与审计边界。它不是第二套业务逻辑。

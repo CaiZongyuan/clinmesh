@@ -52,7 +52,7 @@ function queuePage(overrides?: {
       arrivedAt: overrides?.arrivedAt ?? '2026-08-24T09:05:00+08:00',
       encounterId: detail.encounter.id,
       encounterVersion: '1',
-      payerType: overrides?.payerType ?? 'social-insurance',
+      ...(overrides?.payerType === undefined ? {} : { payerType: overrides.payerType }),
     }],
     page: 1, pageSize: 20, total: 1, hasNextPage: false,
   })
@@ -79,6 +79,13 @@ function renderQueue(
 }
 
 describe('DoctorQueueModule 简化患者卡片', () => {
+  it('付费类型未知时不显示社保或自费标签', () => {
+    renderQueue()
+    expect(screen.queryByText('社保')).toBeNull()
+    expect(screen.queryByText('自费')).toBeNull()
+    expect(screen.getByText('首诊')).toBeTruthy()
+  })
+
   it('不再有独立的「在诊 + 计数」标题行', () => {
     renderQueue()
     expect(screen.queryByRole('heading', { name: '在诊', level: 2 })).toBeNull()
@@ -102,7 +109,7 @@ describe('DoctorQueueModule 简化患者卡片', () => {
 
   it('首行右侧展示日期时间，第二行展示性别年龄与右侧社保／自费及精简状态「首诊」且不展示急诊分级', () => {
     renderQueue(() => {}, { arrivedAt: '2026-08-24T09:05:00+08:00', payerType: 'social-insurance' })
-    const time = screen.getByText('08-24 09:05')
+    const time = screen.getByText('到诊 08-24 09:05')
     expect(time.tagName).toBe('TIME')
     expect(time.getAttribute('dateTime')).toBe('2026-08-24T09:05:00+08:00')
     expect(time.getAttribute('title')).toBe('2026-08-24 09:05')
@@ -124,7 +131,7 @@ describe('DoctorQueueModule 简化患者卡片', () => {
 
     cleanup()
     renderQueue(() => {}, { arrivedAt: '2026-08-24T14:30:00+08:00', payerType: 'self-pay' })
-    expect(screen.getByText('08-24 14:30')).toBeTruthy()
+    expect(screen.getByText('到诊 08-24 14:30')).toBeTruthy()
     expect(screen.getByText('自费')).toBeTruthy()
   })
 
@@ -142,4 +149,18 @@ describe('DoctorQueueModule 简化患者卡片', () => {
     await user.click(summary)
     expect(select).toHaveBeenCalledWith('queue-compact-0')
   })
+})
+
+it('队列隐藏合成分诊占位，检查筛选只切换列表', async () => {
+  const onFilter = vi.fn()
+  const select = vi.fn()
+  const data = queuePage({ chiefComplaint: '详见本次患者预问诊自述（合成分诊体征）' })
+  render(<DoctorQueueModule activeCaseId={data.items[0]!.caseId} messages={messages}
+    navigation={null} onQueuePageChange={() => {}} onSelectCase={select} queueData={data}
+    queueError={null} queuePending={false} queueView="active" onFilter={onFilter} />)
+  expect(screen.queryByText(/合成分诊体征/)).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: '等检查' }))
+  await userEvent.click(screen.getByRole('button', { name: '报告已回' }))
+  expect(onFilter.mock.calls).toEqual([['testing'], ['reports-ready']])
+  expect(select).not.toHaveBeenCalled()
 })

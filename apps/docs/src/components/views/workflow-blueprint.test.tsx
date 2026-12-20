@@ -110,9 +110,13 @@ describe('extractWorkflowBlueprintProjection', () => {
     expect(stage8?.automations.some(auto => auto.id === 'AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE')).toBe(true)
 
     // Full ontology coverage across the 8 blueprint stages
-    expect(blueprintData.counts.fixtures).toBe(8)
+    expect(blueprintData.counts.fixtures).toBe(10)
     expect(blueprintData.counts.automations).toBe(3)
-    expect(blueprintData.counts.rules).toBe(11)
+    expect(blueprintData.counts.rules).toBe(13)
+    expect(blueprintData.stages[5]?.rules.find(rule => rule.id === 'RULE-REPORT-ACK-AUTHORIZATION')).toMatchObject({
+      id: 'RULE-REPORT-ACK-AUTHORIZATION',
+      errorCodes: ['ROLE_NOT_ALLOWED', 'WORKFLOW_CONFLICT'],
+    })
     expect(blueprintData.mermaidChart.startsWith('flowchart TD')).toBe(true)
     expect(blueprintData.mermaidChart).toContain('ACT_DOC_COMPLETE_ENCOUNTER')
     expect(blueprintData.mermaidChart).toContain('ACT_END_SCENARIO_CONVERGED')

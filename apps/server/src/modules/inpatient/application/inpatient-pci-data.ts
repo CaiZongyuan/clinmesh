@@ -435,7 +435,7 @@ export class InpatientPciDataService {
           expiry: expiresOn,
           location: { reference: 'Location/location-pharmacist' },
         },
-      })
+      }, { sourceModule: 'pharmacy' })
       effects.push({ kind: 'created', reference: `InventoryItem/${lotId}`, versionId: '1' })
     }
   }

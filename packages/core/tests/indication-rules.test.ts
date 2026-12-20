@@ -4,9 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import { PUBLIC_CONCEPT_VOCABULARY } from '../src/concept-vocabulary.ts'
 import { DiseasePackValidationError, validateAndParseDiseasePack } from '../src/disease-pack.ts'
-import { evaluateOrderIndicationRules } from '../src/indication-rules.ts'
-
-const SHA_A = 'a'.repeat(64)
+import { evaluateOrderIndicationRules, hasPotentialOrderIndicationRules } from '../src/indication-rules.ts'
 
 function makeFact(overrides: Partial<ClinicalFact> = {}): ClinicalFact {
   return {
@@ -75,6 +73,7 @@ function makeLedger(facts: ClinicalFact[]): ClinicalFactLedger {
       expiredCount: 0,
       externalUnverifiedCount: facts.filter(f => f.institutionScope === 'external' && !f.clinicianVerification.verified).length,
       notAskedCount: facts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: facts.filter(f => f.presence === 'unknown').length,
       supersededCount: facts.filter(f => f.relation.supersededByFactId !== null).length,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -147,12 +146,18 @@ function makeIndicationPack(overrides: Record<string, unknown> = {}) {
     knowledgeSnapshots: [],
     manifest: {
       dependencies: [],
-      fingerprint: SHA_A,
+      formatVersion: 2,
       id: 'synthetic-indication-pack',
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'synthetic',
       status: 'active',
       supportedTasks: ['pci-preop-guideline-advice'],
+      terminologyDependencies: [],
       titleEn: 'Synthetic Indication Pack',
       titleZh: '合成适应症核验包',
       version: '1.0.0',
@@ -203,6 +208,48 @@ function makeIndicationPack(overrides: Record<string, unknown> = {}) {
 }
 
 describe('evaluateOrderIndicationRules', () => {
+  it('同一规则的匹配条件改变后立即使用新正则，不沿用之前的编译结果', () => {
+    const pack = makeIndicationPack()
+    const evaluate = () => evaluateOrderIndicationRules({
+      itemCode: 'CT-CORONARY-CTA', orderKind: 'imaging', ledger: makeLedger([makeFact()]), packs: [pack],
+    })
+    expect(hasPotentialOrderIndicationRules({ itemCode: 'CT-CORONARY-CTA', orderKind: 'imaging', packs: [pack] })).toBe(true)
+    expect(evaluate()).toMatchObject({ status: 'missing-inputs', matchedRuleIds: ['cta-indication-rule'] })
+    pack.indicationRules![0]!.itemCodePattern = '^DIFFERENT-ORDER$'
+    expect(hasPotentialOrderIndicationRules({ itemCode: 'CT-CORONARY-CTA', orderKind: 'imaging', packs: [pack] })).toBe(false)
+    expect(evaluate()).toMatchObject({ status: 'not-applicable', matchedRuleIds: [] })
+  })
+
+  it('同名包的两个规则版本和显式词表保持各自的指征匹配', () => {
+    const first = makeIndicationPack()
+    const second = makeIndicationPack()
+    second.manifest.version = '2.0.0'
+    second.indicationRules![0]!.itemCodePattern = '^NEXT-ORDER$'
+    const evaluate = (itemCode: string, pack: typeof first) => evaluateOrderIndicationRules({
+      itemCode, orderKind: 'imaging', ledger: makeLedger([makeFact()]),
+      packs: [{ pack, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+    })
+    expect(evaluate('CT-CORONARY-CTA', first)).toMatchObject({ status: 'missing-inputs', sourcePacks: [expect.objectContaining({ packVersion: '1.0.0' })] })
+    expect(evaluate('CT-CORONARY-CTA', second)).toMatchObject({ status: 'not-applicable', matchedRuleIds: [] })
+    expect(evaluate('NEXT-ORDER', second)).toMatchObject({ status: 'missing-inputs', sourcePacks: [expect.objectContaining({ packVersion: '2.0.0' })] })
+    expect(evaluate('CT-CORONARY-CTA', first)).toMatchObject({ status: 'missing-inputs' })
+  })
+
+  it('候选编码和所有声明规则均纳入保守匹配，不依据当前患者事实或激活状态提前排除', () => {
+    const pack = makeIndicationPack()
+    pack.manifest.status = 'retired'
+    expect(hasPotentialOrderIndicationRules({ itemCode: 'unrelated', candidateCodes: ['CT-CORONARY-CTA'], orderKind: 'imaging', packs: [pack] })).toBe(true)
+    expect(hasPotentialOrderIndicationRules({ itemCode: 'CT-CORONARY-CTA', orderKind: 'laboratory', packs: [pack] })).toBe(false)
+    expect(hasPotentialOrderIndicationRules({ itemCode: 'unrelated', orderKind: 'imaging', packs: [pack] })).toBe(false)
+  })
+
+  it.each(['not-asked', 'unknown'] as const)('%s 不满足指征所需的已知检查输入', presence => {
+    const facts = ['11524-6', '2100404B'].map(code => makeFact({ factId: code, category: code === '11524-6' ? 'examination' : 'laboratory', itemCode: { code, display: '合成缺项', system: 'http://loinc.org' }, presence, value: { rawText: '患者答不清', normalizedValue: null } }))
+    const result = evaluateOrderIndicationRules({ itemCode: 'CT-CORONARY-CTA', orderDisplay: '冠状动脉 CTA', orderKind: 'imaging', ledger: makeLedger([makeFact(), ...facts]), packs: [makeIndicationPack()] })
+    expect(result.status).toBe('missing-inputs')
+    expect(result.missingInputs).toHaveLength(2)
+    expect(result.alerts).toEqual([])
+  })
   it('returns missing-inputs instead of firing no-indication when required tests are incomplete, ordered-only, or ineligible', () => {
     const pack = makeIndicationPack()
     const orderedOnlyEcg = makeFact({
@@ -323,12 +370,18 @@ describe('evaluateOrderIndicationRules', () => {
     const retiredPack = makeIndicationPack({
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'retired-pack',
+        operators: [],
         packType: 'full',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'retired',
         supportedTasks: ['pci-preop-guideline-advice'],
+        terminologyDependencies: [],
         titleEn: 'Retired Pack',
         titleZh: '退役包',
         version: '1.0.0',

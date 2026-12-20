@@ -1,65 +1,11 @@
 import { createHash } from 'node:crypto'
 import type { ApiConflict } from '@clinmesh/contracts/his'
-import type { DomainEventBus, DomainEventDescriptor, DomainEventMetadata } from '../../../kernel/index.ts'
 import {
   DiagnosticsError,
   type DiagnosticsContextPort,
   type DiagnosticsErrorStatus,
   type DiagnosticsWorkflowErrorCode,
 } from '../ports.ts'
-
-export interface PendingDiagnosticsEvent {
-  readonly descriptor: DomainEventDescriptor<string, unknown>
-  readonly payload: unknown
-  readonly metadata: DomainEventMetadata
-}
-
-/**
- * Shared typed domain event publisher for the `diagnostics` module.
- *
- * All sub-services buffer pending events inside `CommandExecutor.execute(...)` callbacks
- * and call `flush(pending)` only after the SQLite transaction commits (never on rollback
- * and never on idempotent replay, since replayed commands skip the transaction callback).
- */
-export class DiagnosticsEventPublisher {
-  #eventBus: DomainEventBus | undefined
-
-  attach(eventBus: DomainEventBus): void {
-    this.#eventBus = eventBus
-  }
-
-  detach(): void {
-    this.#eventBus = undefined
-  }
-
-  get attached(): boolean {
-    return this.#eventBus !== undefined
-  }
-
-  record<Kind extends string, Payload>(
-    bucket: PendingDiagnosticsEvent[] | undefined,
-    descriptor: DomainEventDescriptor<Kind, Payload>,
-    payload: Payload,
-    metadata: DomainEventMetadata,
-  ): void {
-    if (bucket === undefined) return
-    bucket.push({
-      descriptor: descriptor as DomainEventDescriptor<string, unknown>,
-      payload,
-      metadata,
-    })
-  }
-
-  flush(events: readonly PendingDiagnosticsEvent[]): void {
-    if (this.#eventBus === undefined || events.length === 0) return
-    for (const event of events) {
-      void this.#eventBus.emit(event.descriptor, event.payload, {
-        metadata: event.metadata,
-        isolateErrors: true,
-      }).catch(() => undefined)
-    }
-  }
-}
 
 export function createDiagnosticsWorkflowError(
   contextPort: DiagnosticsContextPort,

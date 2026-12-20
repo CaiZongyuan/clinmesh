@@ -7,7 +7,7 @@ import {
   type ConceptVocabulary,
 } from '@clinmesh/contracts/concept-vocabulary'
 import type { GuidelineSearchExpandedTerm } from '@clinmesh/contracts/knowledge-pipeline'
-import { toShanghaiCalendarDate } from './as-of-cutoff.ts'
+import { parseIsoTimestampMs, toShanghaiCalendarDate } from './as-of-cutoff.ts'
 
 export type ConceptVocabularyErrorCode = 'CONCEPT_VOCABULARY_INVALID'
 
@@ -680,6 +680,12 @@ export function validateAndNormalizeVocabularyOverride(override: ConceptVocabula
   })
 }
 
+const ISO_DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+function isDateOnlyToken(raw: string): boolean {
+  return ISO_DATE_ONLY_PATTERN.test(raw.trim())
+}
+
 function normalizeDateToken(rawDate: string | undefined): string | undefined {
   if (rawDate === undefined) return undefined
   const calendarDate = toShanghaiCalendarDate(rawDate)
@@ -687,14 +693,52 @@ function normalizeDateToken(rawDate: string | undefined): string | undefined {
 }
 
 /**
+ * 比较映射审批/废止时间点与评估截点 `asOf`：
+ * - 当两者均为完整 ISO 时间戳时，按精确纪元毫秒比较（避免同日截断导致未来批准映射提前生效）；
+ * - 当任一方为纯日历日期（`YYYY-MM-DD`）时，保持按东八区业务日历日期比较语义；
+ * - 任一方无法解析时 fail-closed 返回 `null`。
+ */
+function compareLifecycleTimestampAgainstAsOf(
+  eventTime: string,
+  rawAsOf: string,
+): -1 | 0 | 1 | null {
+  const trimmedEvent = eventTime.trim()
+  const trimmedAsOf = rawAsOf.trim()
+  if (!isDateOnlyToken(trimmedEvent) && !isDateOnlyToken(trimmedAsOf)) {
+    const eventMs = parseIsoTimestampMs(trimmedEvent)
+    const asOfMs = parseIsoTimestampMs(trimmedAsOf)
+    if (eventMs === null || asOfMs === null) return null
+    if (eventMs < asOfMs) return -1
+    if (eventMs > asOfMs) return 1
+    return 0
+  }
+  const eventDate = toShanghaiCalendarDate(trimmedEvent)
+  const asOfDate = toShanghaiCalendarDate(trimmedAsOf)
+  if (eventDate.length === 0 || asOfDate.length === 0) return null
+  if (eventDate < asOfDate) return -1
+  if (eventDate > asOfDate) return 1
+  return 0
+}
+
+/**
  * Evaluate runtime eligibility of a SKOS concept mapping.
- * Only `approved` + `exact` mappings within `effectiveDate` participate in scoring or red-line gates.
+ * Only `approved` + `exact` mappings within `effectiveDate` participate in scoring, red-line gates,
+ * fact ledger canonicalization, or formal coding pass-through.
+ * When `approvedAt` / `deprecatedAt` are supplied alongside `asOfDate` / `asOf`, historical eligibility is
+ * evaluated over `[max(effectiveDate, approvedAt), deprecatedAt)` with exact ISO timestamp precision
+ * for approval/deprecation instants and calendar-date precision for `effectiveDate`.
  */
 export function evaluateConceptMappingEligibility(
   mapping: ConceptMapping,
-  options?: { asOfDate?: string },
+  options?: { asOfDate?: string; asOf?: string },
 ): ConceptMappingEligibility {
-  const asOfDate = normalizeDateToken(options?.asOfDate)
+  const rawAsOf = (options?.asOf ?? options?.asOfDate)?.trim()
+  const asOfCalendarDate = rawAsOf === undefined ? undefined : toShanghaiCalendarDate(rawAsOf)
+  const hasInvalidAsOf = rawAsOf !== undefined && (
+    asOfCalendarDate === undefined
+    || asOfCalendarDate.length === 0
+    || (!isDateOnlyToken(rawAsOf) && parseIsoTimestampMs(rawAsOf) === null)
+  )
   const base = {
     effectiveDate: mapping.effectiveDate,
     mappingId: mapping.id,
@@ -704,17 +748,44 @@ export function evaluateConceptMappingEligibility(
     targetConceptCode: mapping.targetConceptCode,
   }
 
-  if (asOfDate !== undefined && mapping.effectiveDate > asOfDate) {
+  if (mapping.reviewStatus === 'rejected') {
     return {
       ...base,
       eligibleForScoreAndRedLine: false,
-      explanationZh: `映射尚未生效（生效日期 ${mapping.effectiveDate} 晚于评估日期 ${asOfDate}），不可使用`,
+      explanationZh: '映射已驳回（rejected），不参与临床算分、红线拦截或提示',
+      reasonCode: 'MAPPING_REJECTED',
+      usableForHint: false,
+    }
+  }
+
+  if (hasInvalidAsOf) {
+    return {
+      ...base,
+      eligibleForScoreAndRedLine: false,
+      explanationZh: `评估截点 "${rawAsOf}" 格式非法，按安全闭合策略拒绝使用该映射`,
       reasonCode: 'MAPPING_NOT_EFFECTIVE',
       usableForHint: false,
     }
   }
 
-  if (mapping.reviewStatus === 'deprecated') {
+  if (asOfCalendarDate !== undefined && mapping.effectiveDate > asOfCalendarDate) {
+    return {
+      ...base,
+      eligibleForScoreAndRedLine: false,
+      explanationZh: `映射尚未生效（生效日期 ${mapping.effectiveDate} 晚于评估日期 ${asOfCalendarDate}），不可使用`,
+      reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      usableForHint: false,
+    }
+  }
+
+  const deprecatedCmp = rawAsOf !== undefined && mapping.deprecatedAt !== undefined
+    ? compareLifecycleTimestampAgainstAsOf(mapping.deprecatedAt, rawAsOf)
+    : null
+  const historicallyActiveWhileDeprecated = mapping.reviewStatus === 'deprecated'
+    && deprecatedCmp === 1
+    && mapping.approvedAt !== undefined
+
+  if (mapping.reviewStatus === 'deprecated' && !historicallyActiveWhileDeprecated) {
     return {
       ...base,
       eligibleForScoreAndRedLine: false,
@@ -724,13 +795,30 @@ export function evaluateConceptMappingEligibility(
     }
   }
 
-  if (mapping.reviewStatus !== 'approved' || mapping.reviewerId === null || mapping.reviewerId.trim().length === 0) {
+  if (
+    (mapping.reviewStatus !== 'approved' && !historicallyActiveWhileDeprecated)
+    || mapping.reviewerId === null
+    || mapping.reviewerId.trim().length === 0
+  ) {
     return {
       ...base,
       eligibleForScoreAndRedLine: false,
       explanationZh: `映射状态为 ${mapping.reviewStatus}，未获临床审核批准（approved），不可参与算分、红线拦截或提示`,
       reasonCode: 'MAPPING_NOT_APPROVED',
       usableForHint: false,
+    }
+  }
+
+  if (rawAsOf !== undefined && mapping.approvedAt !== undefined) {
+    const approvedCmp = compareLifecycleTimestampAgainstAsOf(mapping.approvedAt, rawAsOf)
+    if (approvedCmp === null || approvedCmp === 1) {
+      return {
+        ...base,
+        eligibleForScoreAndRedLine: false,
+        explanationZh: `映射在评估时点 ${rawAsOf} 尚未获临床审核批准（批准时间 ${mapping.approvedAt}），不可参与算分、红线拦截或提示`,
+        reasonCode: 'MAPPING_NOT_APPROVED',
+        usableForHint: false,
+      }
     }
   }
 
@@ -780,6 +868,7 @@ export function evaluateConceptMappingEligibility(
 export function resolvePharmacologyClassesFromVocabulary(
   codes: readonly string[],
   vocab: ConceptVocabulary = PUBLIC_CONCEPT_VOCABULARY,
+  asOf?: string,
 ): string[] {
   const medNodesByCode = new Map(
     vocab.nodes.filter(node => node.domain === 'medication-class').map(node => [node.code, node]),
@@ -794,13 +883,14 @@ export function resolvePharmacologyClassesFromVocabulary(
     if (medNodesByCode.has(code)) {
       targetCode = code
     } else {
-      const exactMapping = vocab.mappings.find(mapping => (
+      const exactMappings = vocab.mappings.filter(mapping => (
         mapping.sourceCode === code
         && medNodesByCode.has(mapping.targetConceptCode)
-        && evaluateConceptMappingEligibility(mapping).eligibleForScoreAndRedLine
+        && evaluateConceptMappingEligibility(mapping, asOf === undefined ? undefined : { asOf }).eligibleForScoreAndRedLine
       ))
-      if (exactMapping !== undefined) {
-        targetCode = exactMapping.targetConceptCode
+      const distinctTargets = [...new Set(exactMappings.map(mapping => mapping.targetConceptCode))]
+      if (distinctTargets.length === 1) {
+        targetCode = distinctTargets[0]
       }
     }
 
@@ -853,7 +943,8 @@ export function resolveLedgerFactsForConcept(input: {
   asOfDate?: string
   mode: 'scoring-or-redline' | 'hint'
 }): ResolveLedgerFactsResult {
-  const asOfDate = normalizeDateToken(input.asOfDate) ?? toShanghaiCalendarDate(input.ledger.trace.evaluatedAsOf)
+  const rawAsOf = input.asOfDate ?? input.ledger.trace.evaluatedAsOf
+  const asOfDate = normalizeDateToken(rawAsOf) ?? toShanghaiCalendarDate(input.ledger.trace.evaluatedAsOf)
   const descendants = new Set(getConceptDescendants(input.targetConceptCode, input.vocabulary))
   const acceptedConceptTargets = new Set([input.targetConceptCode, ...descendants])
 
@@ -862,7 +953,7 @@ export function resolveLedgerFactsForConcept(input: {
   const excludedMatches: RejectedConceptLedgerMatch[] = []
 
   for (const fact of input.ledger.facts) {
-    if (fact.recordStatus === 'entered-in-error' || fact.presence === 'not-asked') continue
+    if (fact.recordStatus === 'entered-in-error' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) continue
 
     const code = fact.itemCode.code
     if (acceptedConceptTargets.has(code)) {
@@ -883,7 +974,7 @@ export function resolveLedgerFactsForConcept(input: {
     if (candidateMappings.length === 0) continue
 
     const evaluated = candidateMappings.map(mapping => ({
-      eligibility: evaluateConceptMappingEligibility(mapping, { asOfDate }),
+      eligibility: evaluateConceptMappingEligibility(mapping, { asOfDate: rawAsOf }),
       mapping,
     }))
 

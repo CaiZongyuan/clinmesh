@@ -11,6 +11,7 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { afterEach, expect, it, vi } from 'vitest'
 import { InpatientDrgPanel } from '../billing-drg/inpatient-drg.tsx'
 import { InpatientRecord } from './inpatient-record.tsx'
+import { cleanupSingleTrack, mountSingleTrack as mountChangeset } from './inpatient-single-track.fixture.tsx'
 import { InpatientDischarge, InpatientSettlement } from './inpatient-discharge.tsx'
 import { InpatientNumber } from '../../shell/inpatient-number.tsx'
 import { InpatientFinancialAdjustments } from '../billing-drg/inpatient-financial-adjustments.tsx'
@@ -112,6 +113,7 @@ it('在院已有实际操作时可保存主操作供预分组使用，来源冲�
   expect(submit.hasAttribute('disabled')).toBe(true)
   const inStaySection = screen.getByRole('region', { name: '在院主操作与预分组' })
   const save = within(inStaySection).getByRole('button', { name: '保存主操作，更新预分组' })
+  expect(save.getAttribute('data-agent-confirm')).toBe('保存主操作，更新预分组')
   expect(save.hasAttribute('disabled')).toBe(true)
   const pciRadio = within(inStaySection).getByRole('radio', { name: '36.0700 合成支架置入' })
   await user.click(pciRadio)
@@ -181,26 +183,8 @@ it('被退回时退回理由置顶，可重新提交病案首页', async () => {
   expect(screen.queryByText(/修订 1/)).toBeNull()
 })
 
-it('医生出院页先说明真实办理状态，保留原开立输入且不代护士填写离院方式', async () => {
-  const writes: unknown[] = []
-  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path.endsWith('/api/auth/context')) return Response.json(session)
-    if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
-    if (path.endsWith('/discharge/issue')) {
-      writes.push(JSON.parse(String(init?.body)))
-      return Response.json({ auditId: 'audit-1', requestId: 'request-1', effects: [], warnings: [], data: { admission: { ...admission, status: 'discharge-pending', versionId: '3' } } })
-    }
-    throw new Error(`Unexpected discharge read ${path}`)
-  }))
-  mount(write => <InpatientDischarge admission={admission} session={session} locale="zh-CN" write={write} />)
-  await screen.findByRole('region', { name: '开出院医嘱前' })
-  expect(screen.queryByRole('region', { name: '出院办理状态' })).toBeNull()
-  expect(screen.queryByRole('combobox', { name: '离院方式' })).toBeNull()
-  expect(screen.queryByText(/计划手术将取消/)).toBeNull()
-  const user = userEvent.setup()
-  await user.type(screen.getByRole('textbox', { name: '出院处理说明' }), '合成出院复诊说明')
-  await user.click(screen.getByRole('button', { name: '开出院医嘱' }))
-  await waitFor(() => expect(writes).toEqual([{ input: { encounterVersion: '2', reason: '合成出院复诊说明' } }]))
+it("医生出院页先说明真实办理状态，保留原开立输入且不代护士填写离院方式", async () => {
+  const s = mountChangeset('discharge'), user = userEvent.setup(); await screen.findByRole('region', { name: '开出院医嘱前' }); expect(screen.queryByRole('combobox', { name: '离院方式' })).toBeNull(); expect(screen.queryByText(/计划手术将取消/)).toBeNull(); const note = screen.getByRole('textbox', { name: '出院处理说明' }); await waitFor(() => expect(note).toHaveProperty('disabled', false)); await user.type(note, '合成出院复诊说明'); await user.tab(); await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成出院复诊说明')); expect(screen.getByRole('button', { name: '签批 (1)' })).toBeDefined(); expect(s.requests.some(request => request.path.endsWith('/discharge/issue'))).toBe(false);
 })
 
 it('真实长病案号显示摘要、可查看全文并复制原始号码', async () => {
@@ -220,20 +204,18 @@ it('已知未收口手术按原出院门禁提示先处理，填写说明后也�
     { id: 'request-1', admissionId: admission.id, version: 1, status: 'requested', plannedFor: admission.registeredAt, preopOrderPolicy: 'continue-active', requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成未实施手术', plannedProcedure: procedure },
     { id: 'request-2', admissionId: admission.id, version: 1, status: 'ready', plannedFor: admission.registeredAt, preopOrderPolicy: 'continue-active', requestedAt: admission.registeredAt, requestedBy: 'doctor', organizationId: admission.organizationId, reason: '合成第二台待实施手术', plannedProcedure: { ...procedure, id: 'procedure-2', coding: { ...procedure.coding, code: '00.6600', display: '合成冠脉造影' } } },
   ] })
-  const writes: string[] = [], open = vi.fn()
-  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (init?.method === 'POST') writes.push(path)
-    return Response.json({ admissionId: admission.id, events: [] })
-  }))
-  mount(write => <InpatientDischarge admission={admission} session={session} locale="zh-CN" write={write} activity={{ admission, role: 'inpatient-doctor', surgery }} onOpenStage={open} />)
+  const open = vi.fn()
+  const s = mountChangeset('discharge', { activity: { admission, role: 'inpatient-doctor', surgery }, onOpenStage: open })
   const user = userEvent.setup()
-  await user.type(screen.getByRole('textbox', { name: '出院处理说明' }), '合成出院说明草稿')
+  const note = screen.getByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  await user.type(note, '合成出院说明草稿')
   const checklist = screen.getByRole('region', { name: '开出院医嘱前' })
   expect(checklist.textContent).toContain('合成胆囊切除术（51.2300）、合成冠脉造影（00.6600）尚未实施或取消')
   expect(checklist.textContent).toContain('2 项未收口')
-  expect(screen.getByRole('button', { name: '开出院医嘱' }).hasAttribute('disabled')).toBe(true)
-  await user.click(screen.getByRole('button', { name: '开出院医嘱' }))
-  expect(writes).toEqual([])
+  expect(screen.queryByRole('button', { name: '开出院医嘱' })).toBeNull()
+  expect(s.requests.some(request => request.path.endsWith('/discharge/issue') || request.path.endsWith('/actions/sign'))).toBe(false)
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成出院说明草稿'))
   await user.click(screen.getByRole('button', { name: '去手术' }))
   expect(open).toHaveBeenCalledWith('surgery')
   expect(screen.getByRole('textbox', { name: '出院处理说明' })).toHaveProperty('value', '合成出院说明草稿')
@@ -257,18 +239,22 @@ it('在院护士出院清单同时说明医生出院医嘱和真实给药执行�
   expect(screen.getByRole('button', { name: '办理出院' }).hasAttribute('disabled')).toBe(true)
 })
 
-it('医生开出院医嘱的说明提示不混入护士实际离院的停嘱给药门禁', async () => {
+it('退回终态及已取消任务不阻断护士出院页面，填写说明和离院方式后可办理', async () => {
+  const pending = { ...admission, status: 'discharge-pending' as const }
+  const nurse: SessionContext = { ...session, actor: { ...session.actor, roleCode: 'ward-nurse', practitionerRoleId: 'role-nurse' } }
+  const returned = inpatientFullClinicalSchema.parse({ ...nursingClinical, orders: nursingClinical.orders.map(order => ({ ...order, state: 'returned' })), executions: nursingClinical.executions.map(execution => ({ ...execution, status: 'cancelled' })) })
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ admissionId: admission.id, events: [] })))
-  mount(write => <InpatientDischarge admission={admission} session={session} locale="zh-CN" write={write} activity={{ admission, role: 'inpatient-doctor', clinical: nursingClinical }} />)
-  expect(screen.getByRole('status').textContent).toBe('还差：出院处理说明')
-  expect(screen.queryByText(/请住院医生停嘱/)).toBeNull()
-  // 在用医嘱只提醒，不阻止开出院医嘱。
-  const active = screen.getByRole('region', { name: '开出院医嘱前' }).textContent
-  expect(active).toContain('合成护理待办0 1次 每日一次（QD） 口服（po） · 长期')
-  expect(active).toContain('合成护理待办1 1次 每日一次（QD） · 长期 未停')
-  expect(active).not.toContain('项未收口')
-  await userEvent.setup().type(screen.getByRole('textbox', { name: '出院处理说明' }), '合成医生出院说明')
-  expect(screen.getByRole('button', { name: '开出院医嘱' }).hasAttribute('disabled')).toBe(false)
+  mount(write => <InpatientDischarge admission={pending} session={nurse} locale="zh-CN" write={write} activity={{ admission: pending, role: 'ward-nurse', clinical: returned }} />, nurse)
+  const user = userEvent.setup()
+  await user.type(await screen.findByRole('textbox', { name: '出院处理说明' }), '已核对退回医嘱，无待执行任务')
+  await user.click(screen.getByRole('combobox', { name: '离院方式' }))
+  await user.click(screen.getByRole('option', { name: '医嘱离院' }))
+  expect(screen.getByRole('button', { name: '办理出院' })).toHaveProperty('disabled', false)
+  expect(screen.queryByRole('region', { name: '办理出院还差' })).toBeNull()
+})
+
+it("医生开出院医嘱的说明提示不混入护士实际离院的停嘱给药门禁", async () => {
+  const s = mountChangeset('discharge', { activity: { admission, role: 'inpatient-doctor', clinical: nursingClinical } }); const user = userEvent.setup(); expect(screen.queryByText(/请住院医生停嘱/)).toBeNull(); const active = screen.getByRole('region', { name: '开出院医嘱前' }).textContent; expect(active).toContain('合成护理待办0 1次 每日一次（QD） 口服（po） · 长期'); expect(active).toContain('合成护理待办1 1次 每日一次（QD） · 长期 未停'); expect(active).not.toContain('项未收口'); const note = screen.getByRole('textbox', { name: '出院处理说明' }); await waitFor(() => expect(note).toHaveProperty('disabled', false)); await user.type(note, '合成医生出院说明'); await user.tab(); expect(screen.getByRole('button', { name: '签批 (1)' })).toHaveProperty('disabled', false); expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成医生出院说明');
 })
 
 it('出院医嘱开立后医嘱未停时提示轮到医生停嘱，并能回到诊断医嘱', async () => {
@@ -276,9 +262,9 @@ it('出院医嘱开立后医嘱未停时提示轮到医生停嘱，并能回到�
   const open = vi.fn()
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ admissionId: admission.id, events: [{ id: 'event-1', kind: 'issue', reason: '合成治疗完成', virtualTime: '2026-11-03T10:05:00+08:00', actorId: 'doctor', practitionerRoleId: 'role-doctor', bedId: 'bed-1' }] })))
   mount(write => <InpatientDischarge admission={pending} session={session} locale="zh-CN" write={write} activity={{ admission: pending, role: 'inpatient-doctor', clinical: nursingClinical }} onOpenStage={open} />)
-  const blockers = screen.getByRole('region', { name: '病区护士办理出院还差' })
-  expect(blockers.textContent).toContain('2 条医嘱')
-  expect(screen.getByText(/出院医嘱开立后不能撤回/)).toBeDefined()
+  expect(screen.getByText('还有 2 条医嘱需要停嘱')).toBeDefined()
+  expect(screen.queryByRole('region', { name: '病区护士办理出院还差' })).toBeNull()
+  expect(screen.queryByText(/出院医嘱开立后不能撤回/)).toBeNull()
   expect(screen.queryByRole('textbox', { name: '出院处理说明' })).toBeNull()
   const history = await screen.findByRole('region', { name: '出院办理记录' })
   expect(history.textContent).toContain('合成治疗完成')
@@ -337,7 +323,9 @@ it('结算后按需发起更正，收起保留输入且审阅后仍绑定原费�
   expect(screen.getByRole('textbox', { name: '更正金额（元）' })).toHaveProperty('value', '10')
   await user.click(screen.getByRole('button', { name: '审阅财务更正' }))
   expect(writes).toEqual([])
-  await user.click(screen.getByRole('button', { name: '提交财务更正' }))
+  const submitAdjust = screen.getByRole('button', { name: '提交财务更正' })
+  expect(submitAdjust.getAttribute('data-agent-confirm')).toBe('提交财务更正')
+  await user.click(submitAdjust)
   await waitFor(() => expect(writes).toEqual([{ input: { chargeId: 'charge-1', direction: 'decrease', amountFen: 1000, expectedFingerprint: bill.fingerprint, reason: '合成重复计费更正' } }]))
 })
 
@@ -356,12 +344,41 @@ it('未知后续退款不藏入历史，并按原退款版本查询', async () =
   }))
   mount(write => <InpatientFinancialAdjustments admission={settledAdmission} session={cashier} locale="zh-CN" write={write} />, cashier)
   const recover = await screen.findByRole('button', { name: '查询原后续退款结果' })
+  expect(recover.getAttribute('data-agent-confirm')).toBe('查询原后续退款结果')
   expect(recover.closest('details')).toBeNull()
   expect(screen.getByRole('region', { name: '财务更正状态' }).textContent).toContain('资金结果未知')
   expect(screen.getByText('查看更正与收退款记录', { selector: 'summary' }).closest('details')?.open).toBe(false)
   expect(screen.queryByText('当前无待收退金额，可按需发起财务更正。')).toBeNull()
   await userEvent.setup().click(recover)
   await waitFor(() => expect(writes).toEqual([{ input: { refundId: 'refund-1', expectedRefundVersion: 3 } }]))
+})
+
+it('未知后续补收的恢复按钮标记 data-agent-confirm', async () => {
+  const unknownPaymentBill = inpatientFinancialSchema.parse({
+    ...bill,
+    payments: [{
+      paymentId: 'pay-adj-1',
+      admissionId: admission.id,
+      adjustmentId: 'adjustment-1',
+      kind: 'supplement',
+      amountFen: 1000,
+      tenders: [{ method: 'cash', amountFen: 1000 }],
+      initialOutcome: 'ambiguous',
+      outcome: 'ambiguous',
+      correlationId: 'synthetic-pay-correlation',
+      createdAt: '2026-11-03T10:05:00+08:00',
+      resolvedAt: null,
+      version: 2,
+    }],
+  })
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.endsWith('/api/auth/context')) return Response.json(cashier)
+    if (path.endsWith('/financial-adjustments')) return Response.json(unknownPaymentBill)
+    throw new Error(`Unexpected recovery read ${path}`)
+  }))
+  mount(write => <InpatientFinancialAdjustments admission={settledAdmission} session={cashier} locale="zh-CN" write={write} />, cashier)
+  const recoverPayment = await screen.findByRole('button', { name: '查询原补收结果' })
+  expect(recoverPayment.getAttribute('data-agent-confirm')).toBe('查询原补收结果')
 })
 
 it('无须补交时只展示实际结算步骤，不重复提示或把收款标为完成', async () => {
@@ -378,3 +395,5 @@ it('无须补交时只展示实际结算步骤，不重复提示或把收款标�
   expect(steps.some(step => step.textContent?.includes('收款') || step.getAttribute('data-status') === 'completed')).toBe(false)
   expect(screen.getAllByText(/无需补交/)).toHaveLength(1)
 })
+
+afterEach(cleanupSingleTrack)

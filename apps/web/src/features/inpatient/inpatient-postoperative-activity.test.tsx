@@ -12,7 +12,7 @@ import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 
 const time = '2026-11-14T09:00:00+08:00'
 const session: SessionContext = { actor: { actorId: 'doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'run-1', practitionerRoleId: 'role-doctor', roleCode: 'inpatient-doctor' }, user: { id: 'doctor', name: '合成医生', email: 'synthetic@example.test' }, availableRoles: [] }
-const admission = inpatientAdmissionSchema.parse({ id: 'admission-1', patientId: 'patient-1', patientName: '合成术后患者', inpatientNumber: 'ZY-001', admissionRoute: 'direct', wardId: 'ward-1', organizationId: 'org-1', status: 'admitted', financialStatus: 'open', recordStatus: 'open', registeredAt: time, admittedAt: time, depositFen: 0, chargesFen: 0, versionId: '1' })
+const admission = inpatientAdmissionSchema.parse({ id: 'admission-1', patientId: 'patient-1', patientName: '合成术后患者', patientGender: 'male', inpatientNumber: 'ZY-001', admissionRoute: 'direct', wardId: 'ward-1', organizationId: 'org-1', status: 'admitted', financialStatus: 'open', recordStatus: 'open', registeredAt: time, admittedAt: time, depositFen: 0, chargesFen: 0, versionId: '1' })
 const procedure = { id: 'procedure-1', version: 1, coding: { system: 'urn:clinmesh:classification:icd-9-cm-3-clinical', version: '3.0', code: '36.0700', display: '合成冠脉支架植入', category: '介入治疗', releaseId: 'clinmesh-surgery-subset-2026-10-20', sourceUrl: 'https://synthetic.example.test/procedures', sourceSha256: 'a'.repeat(64), sourceLocator: 'synthetic:procedure' }, chargeDefinition: { id: 'charge-1', priceFen: 180000, unit: '次', synthetic: true, trigger: 'execution' } }
 const surgeries = inpatientSurgerySchema.parse({ admissionId: admission.id, encounterVersion: '1', virtualTime: time,
   requests: [{ id: 'request-1', admissionId: admission.id, version: 4, status: 'completed', plannedProcedure: procedure, plannedFor: time, preopOrderPolicy: 'continue-active', reason: '合成术后核查', requestedAt: time, requestedBy: 'doctor', organizationId: 'org-1' }], inProgress: [],
@@ -38,10 +38,9 @@ function mount(readReview: () => Promise<Response>) {
     if (path.endsWith('/clinical')) return Response.json({ admissionId: admission.id, encounterVersion: '1', diagnosis: { revision: 1, entries: [{ conditionId: 'condition-1', role: 'primary', admissionCondition: '1', ordinal: 1, coding: { id: 'diagnosis-1', code: 'I25.103', display: '合成冠心病', system: 'https://synthetic.example.test/icd', version: '1', sourceLocator: 'synthetic' } }] }, orders: [], executions: [], dispenses: [], charges: [], chargesFen: 0 })
     if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: [], reservationSets: [] })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: [], reservationSets: [] })
     if (path.endsWith('/clinical-catalog')) return Response.json({ diagnoses: [], medications: [], services: [] })
-    if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'male' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json({ clinicalReview: null, epoch: 'epoch-1', initialStateHash: 'synthetic-hash', kind: 'candidate', scenarioId: 'scenario-1', scenarioRunId: 'run-1', seed: 1, status: 'active', virtualTime: time, workspaceId: 'workspace-demo' })
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: time, revision: 1 })
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成次级资料暂不可用' } }, { status: 503 })
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client)
@@ -68,7 +67,10 @@ it.each([false, true])('冷缓存读取术后待办再决定默认落点，保�
     await act(async () => { release(); await wait })
     await waitFor(() => expect(screen.getByRole('tab', { name: '手术', hidden: true }).textContent).toContain('待办 1 项'))
     expect(screen.getByRole('tab', { name: manual ? '检查检验' : '手术', selected: true })).toBeDefined()
-    if (!manual) expect(screen.getByText('轮到你：确认术后核查差异')).toBeDefined()
+    if (!manual) {
+      expect(screen.queryByText('轮到你：确认术后核查差异')).toBeNull()
+      expect(screen.getByRole('region', { name: '术后核查与责任交接' })).toBeDefined()
+    }
   } finally { release() }
 })
 

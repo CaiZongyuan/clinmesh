@@ -6,6 +6,7 @@ import { stubOutpatientQualityChatPayload } from './outpatient-order-gate.fixtur
 export const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
   browserApp: async ({ webRoot }, use) => {
     const app = await startBrowserServer(webRoot, {
+      extraEnabledModules: ['clinical-proposal'],
       patientPersonaModel: 'synthetic-persona', syntheaProvider: new StubSyntheaProvider(),
       chatCompletionsProvider: { completeJson: async input => {
         const quality = stubOutpatientQualityChatPayload(input)

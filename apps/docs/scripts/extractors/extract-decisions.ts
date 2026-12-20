@@ -20,10 +20,8 @@ export type DecisionModuleGroup = 'code' | 'contract' | 'docs'
 export interface DecisionSection {
   /** Plain-text summary for collapsed previews, search, roadmap excerpts, and entity hub. */
   readonly summary: string
-  /** Concise plain-text bullet/paragraph breakdown for inline expansion (empty when summary covers full text). */
+  /** Concise plain-text points for inline expansion, excluding text already covered by the summary. */
   readonly points: readonly string[]
-  /** Original plain-text character count of this section. */
-  readonly chars: number
 }
 
 export interface DecisionSections {
@@ -73,8 +71,6 @@ export interface DecisionRecord {
   readonly issues: readonly number[]
   /** Outgoing cross-ADR references (strictly targeting implemented decisions). */
   readonly refs: readonly DecisionRef[]
-  /** Incoming cross-ADR references (strictly from implemented decisions). */
-  readonly refBy: readonly DecisionRef[]
   /** Total plain-text character count across the four sections. */
   readonly chars: number
 }
@@ -144,10 +140,10 @@ const SECTION_SLOT_BY_HEADING: Readonly<Record<string, SectionSlot>> = {
 const SECTION_BUDGET: Readonly<
   Record<SectionSlot, { readonly summaryMax: number; readonly maxPoints: number; readonly pointMax: number }>
 > = {
-  problem: { summaryMax: 240, maxPoints: 2, pointMax: 145 },
-  decision: { summaryMax: 160, maxPoints: 4, pointMax: 140 },
-  alternatives: { summaryMax: 130, maxPoints: 3, pointMax: 125 },
-  consequences: { summaryMax: 170, maxPoints: 3, pointMax: 125 },
+  problem: { summaryMax: 200, maxPoints: 2, pointMax: 120 },
+  decision: { summaryMax: 140, maxPoints: 3, pointMax: 120 },
+  alternatives: { summaryMax: 110, maxPoints: 2, pointMax: 105 },
+  consequences: { summaryMax: 140, maxPoints: 2, pointMax: 105 },
 }
 
 interface ModuleCatalogEntry {
@@ -302,10 +298,6 @@ interface RawImplementedFile {
   readonly category: DecisionCategory
 }
 
-interface MutableDecisionRecord extends Omit<DecisionRecord, 'refBy'> {
-  readonly refBy: DecisionRef[]
-}
-
 /**
  * Extracts strictly public, implemented-only Agent Notes (`docs/decisions/implemented/**\/*.md`)
  * into a compact, deterministic projection consumed by the Decisions Timeline (9A), Roadmap (12B),
@@ -348,8 +340,7 @@ export function extractDecisionsProjection(rootDir: string): DecisionsProjection
   const implementedIdSet = new Set(fileInfos.map(info => info.id))
 
   // Pass 2: parse each implemented ADR into compact structured metadata & four sections
-  const parsedRecords: MutableDecisionRecord[] = []
-  const recordById = new Map<string, MutableDecisionRecord>()
+  const parsedRecords: DecisionRecord[] = []
 
   for (const info of fileInfos) {
     const rawContent = sanitizeText(readFileSync(info.filePath, 'utf8')).replace(/\r\n/g, '\n')
@@ -564,10 +555,12 @@ export function extractDecisionsProjection(rootDir: string): DecisionsProjection
 
       // Populate concise structured points only when real list items exist (no paragraph duplication)
       const points = hasStructuredList
-        ? listItems.slice(0, budget.maxPoints).map(item => truncateText(item, budget.pointMax))
+        ? listItems.slice(0, budget.maxPoints)
+          .map(item => truncateText(item, budget.pointMax))
+          .filter(point => !summary.includes(point))
         : []
 
-      sectionsMutable[slot] = { summary, points, chars }
+      sectionsMutable[slot] = { summary, points }
     }
 
     // Scan backtick repo paths, brace paths, workspace names, and @clinmesh/* packages
@@ -662,7 +655,7 @@ export function extractDecisionsProjection(rootDir: string): DecisionsProjection
       ...(sectionsMutable.consequences !== undefined ? { consequences: sectionsMutable.consequences } : {}),
     }
 
-    const record: MutableDecisionRecord = {
+    const record: DecisionRecord = {
       id: info.id,
       path: info.repoRelPath,
       date,
@@ -678,30 +671,21 @@ export function extractDecisionsProjection(rootDir: string): DecisionsProjection
       githubRefs,
       issues,
       refs,
-      refBy: [],
       chars: totalChars,
     }
 
     parsedRecords.push(record)
-    recordById.set(record.id, record)
   }
 
-  // Pass 3: populate reverse citations (refBy) strictly among implemented decisions
+  // Count the implemented-only citation graph; reverse citations are derived by the view.
   let totalEdges = 0
   const connectedIds = new Set<string>()
   for (const rec of parsedRecords) {
     for (const ref of rec.refs) {
-      const target = recordById.get(ref.to)
-      if (target === undefined) continue
       totalEdges += 1
       connectedIds.add(rec.id)
-      connectedIds.add(target.id)
-      target.refBy.push({ to: rec.id, section: ref.section })
+      connectedIds.add(ref.to)
     }
-  }
-
-  for (const rec of parsedRecords) {
-    rec.refBy.sort((a, b) => compareText(b.to, a.to))
   }
 
   // Sort decisions newest first (`date DESC`, `id ASC`)

@@ -22,9 +22,11 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `GET /fhir/R5/{ResourceType}/{id}/_history`
 - `GET /fhir/R5/{ResourceType}?search-params`
 
-资源能力注册表中的每种资源只声明 `read`、`vread`、`history-instance` 和 `search-type`。当前注册 Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition、Bundle、Provenance、InventoryItem、AuditEvent 和 ImagingStudy。逐资源 SearchParameter 白名单见[FHIR Search 最小实现](fhir-and-commands.md#55-fhir-search-最小实现)；所有资源共享 `_count`、`_cursor` 和 `_total=none|accurate`。
+资源能力注册表中的每种资源只声明 `read`、`vread`、`history-instance` 和 `search-type`。`sandbox × full-hospital` 全院装配为保持全院仿真工作流与端到端（E2E）回归套件的向后兼容，保留并对外开放全部 **28** 类 FHIR R5 资源（包含 `Task` 与 `Account`）：`Patient`、`AllergyIntolerance`、`Organization`、`Location`、`Practitioner`、`PractitionerRole`、`Encounter`、`CarePlan`、`Task`、`Account`、`ChargeItem`、`Observation`、`ServiceRequest`、`Specimen`、`DiagnosticReport`、`DocumentReference`、`Condition`、`Medication`、`MedicationRequest`、`MedicationDispense`、`MedicationAdministration`、`Procedure`、`Composition`、`Bundle`、`Provenance`、`InventoryItem`、`AuditEvent` 和 `ImagingStudy`。相反，`specialist-lite` 及进院预设（P-01 / P-02 / P-03）严格将 `Task` 与 `Account` 视为内部持久化存储，永不纳入对外 FHIR 暴露白名单（具体切片裁剪矩阵见下段）。逐资源 SearchParameter 白名单见[FHIR Search 最小实现](fhir-and-commands.md#55-fhir-search-最小实现)；所有资源共享 `_count`、`_cursor` 和 `_total=none|accurate`。
 
-首期不声明也不实现 FHIR `POST`、通用 `PUT`、`PATCH`、`DELETE`、自定义 FHIR Operation、conditional create/update、`HEAD`、`_format`、`Prefer: return=`、system history、Bulk Data export、GraphQL、transaction Bundle、任意条件 delete、`_include:iterate`、无限 chained search 或 XML。`CapabilityStatement` 从资源能力注册表动态生成，尚未实现的 profile、terminology、custom operation 或 reference target 约束不进入 metadata。
+关闭可选插件 `fhir-interop` 时，所有 `/fhir/R5/*` 端点统一返回 `503 MODULE_DISABLED`。启用 `fhir-interop` 时，对外可读资源、`CapabilityStatement` 与各资源 `searchParam`（含引用参数的 `target` 白名单）按当前装配切片严格裁剪，关闭模块或未授权切片的资源一律以 `400 OperationOutcome`（`code: 'not-supported'`）拒绝：`sandbox × full-hospital` 为向后兼容全院仿真工作流与 E2E 套件保留全部 **28** 类资源（含 `Task` 与 `Account`）；`specialist-lite`（含 P-01 / P-02 / P-03）严格将 `Task` 与 `Account` 限定为内部存储且永不进入对外 FHIR 白名单，其中 **P-01**（诊前与诊中协作）仅开放 **10** 类资源（`Patient`、`Practitioner`、`PractitionerRole`、`Organization`、`Encounter`、`Condition`、`AllergyIntolerance`、`Observation`、`DocumentReference` 与仅已签署状态 `final`/`amended` 的 `Composition`，未签署草稿不得暴露），**P-02**（检查结果闭环）仅开放 **7** 类资源（`Patient`、`Practitioner`、`CarePlan`、`ServiceRequest`、`DiagnosticReport`、`Observation`、`DocumentReference`，同步裁剪未开放的 `encounter` 搜索参数），**P-03**（智能随访）未启用 `outpatient` 时沿用 P-02（**7** 类）、启用 `outpatient` 时并入 P-01 资源（**13** 类，`P-01 ∪ P-02`）；`Provenance.target` 等多目标引用参数同步裁剪至当前已开放资源集合。应用层持久化写入经 `FhirRepository.forModule()` 与 `fhir_resource.source_module` 列执行跨模块写守卫（零 SQLite 触发器），跨模块覆写或伪造属主统一拒绝并返回 `403 CROSS_MODULE_WRITE_FORBIDDEN`。
+
+首期不声明也不实现 FHIR `POST`、通用 `PUT`、`PATCH`、`DELETE`、自定义 FHIR Operation、conditional create/update、`HEAD`、`_format`、`Prefer: return=`、system history、Bulk Data export、GraphQL、transaction Bundle、任意条件 delete、`_include:iterate`、无限 chained search 或 XML。`CapabilityStatement` 从资源能力注册表与当前装配切片动态生成，尚未实现或当前切片未开放的资源、profile、terminology、custom operation 或 reference target 约束不进入 metadata。
 
 <a id="53-资源映射"></a>
 
@@ -42,6 +44,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 | 门诊／住院就诊 | `Encounter` | 门诊和住院由 `class`、`type`、`serviceType` 与业务上下文区分 |
 | 诊断与过敏 | `Condition`、`AllergyIntolerance` | `Encounter.diagnosis` 引用 `Condition`；过敏独立建模，不作为普通 `Observation` |
 | 体征、检验检查结果与报告 | `Observation`、`Specimen`、`DiagnosticReport` | 数值、UCUM 单位和参考范围结构化；`DiagnosticReport.result` 引用 `Observation` |
+| 外部报告原件与附件引用 | `DocumentReference` | 院外上传或诊断报告流附带的原件元数据与安全协议（`https:`/`urn:`）附件引用，由 `clinical-evidence` 经外部报告入账 Command 维护，仅声明 `patient`/`encounter`（经 `context`）Search，不存储源像素 |
 | 操作／治疗执行 | `Procedure` | 本次住院实际实施事实的只读 domain projection，`basedOn` 引用 `ServiceRequest`，仅声明 patient/encounter Search，不混入来源 R4 既往操作 |
 | 检查检验、治疗与药品医嘱 | `ServiceRequest`、`Medication`、`MedicationRequest` | 一种药一个 `MedicationRequest`；护士校对与停嘱由受控 Command 与领域状态表达 |
 | 发药与给药执行 | `MedicationDispense`、`MedicationAdministration` | 实际批次在调剂时确定，部分／多批次发药形成多个 `MedicationDispense`；`MedicationAdministration` 记录单次实际给药并经 `partOf` 引用本次 `MedicationDispense` |
@@ -77,6 +80,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - 目录查询与 FHIR 绑定使用稳定的 `system + version + code + display`，外部编码映射键必须包含 `system + version + code` 三元组，禁止以显示文本 fallback 或跨 system 碰撞相同 code。
 - 诊断、处方、医嘱和申请在创建时保存所选 coding/display 快照，切换全局 Reference Release 不改写既有病历；Synthea R4 来源 coding 仅用于展示 Visible Source History 和解析同编码隐藏 Observation，不建设到本院疾病或药品目录的通用映射。
 - 数值单位转换由审核映射显式保存源 UCUM code、目标 UCUM code 与换算因子，禁止只替换单位标签而不转换数值；院内码、国家码、医保码仅在表达同一语义概念时才并列于同一 `CodeableConcept.coding`。
+- 院内本地编码映射通过 `hospital-catalog` 独占表 `hospital_concept_mapping` 与 5 项目录操作治理（`catalog.concept-mappings.{list,propose,approve,reject,deprecate}`）：人类与智能体均可通过 `mode: 'propose'` 批量提议映射（含外部同步 `external-sync`），审核通过、驳回（终态 `rejected`）与作废（终态 `deprecated`）仅允许人类管理员执行且由网关与数据库约束双重禁止自审（`reviewer_actor_id != proposed_by_actor_id`）；仅 `review_status = 'approved'`、`relation = 'exact'` 且生效日期不晚于判断日期（支持按 `approved_at` / `deprecated_at` 历史回看）的映射参与事实总账规范化、专病评分、红线拦截与住院诊断编码放行（已解除住院诊断编码前缀硬锁），详见[propose 模式与院内术语映射工作流决策](../decisions/implemented/architecture/2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)。
 - 当前不发布 `CodeSystem`、`ValueSet`、`ConceptMap` 或 `$validate-code`／`$expand`／`$lookup`／`$translate` terminology operation；仓库只提交合法的最小演示子集或合成术语。
 
 <a id="55-fhir-search-最小实现"></a>
@@ -88,38 +92,55 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 当前业务 SearchParameter 白名单：
 
 - `Patient` `name`（NFKC 归一化、小写化前缀匹配）与 `identifier`（归一化精确匹配）。
-- `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `Task` `focus`：接受 Encounter、ServiceRequest 或 MedicationRequest 引用。
+- `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、CarePlan、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
+- `encounter` 精确引用匹配：Condition、CarePlan、ChargeItem、Observation、ServiceRequest、DiagnosticReport、DocumentReference（经 `context` 索引）、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
+- `Task` `focus`：接受 Encounter、ServiceRequest、MedicationRequest 或 DiagnosticReport 引用。检查结果闭环跟踪在途申请时指向 `ServiceRequest`，回报后指向 `DiagnosticReport`，`output` 保留版本引用。本人首次核对该版本时，在同一事务递增闭环修订号，向 `Task.note` 追加执业岗位、业务时间和报告历史引用。重复核对不新增 Task 版本。搜索、实例、历史与版本读取均按[闭环主体访问规则](security-and-reliability.md#认证授权与审计)裁决。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
-- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、Encounter、Observation、ServiceRequest、Specimen 或 Task 引用。
+- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、MedicationRequest、Observation、ServiceRequest、Specimen 或 Task 引用。
 
 reference 参数只索引本地相对引用，写入时按注册表校验引用格式、目标资源类型及当前 Workspace/Epoch 存在性，任一失败整笔 Command 回滚。keyset cursor 绑定 Workspace、Epoch、resource type、规范化查询 hash、`lastUpdated`、resource ID tie-breaker 与五分钟有效期（弱一致分页语义，客户端按 `id + versionId` 去重，禁止跨上下文重放）。服务器固定采用严格搜索处理：未知参数、未知 modifier、不支持组合及未实现的 chain、`_include`、`_revinclude`、`_has`、`_sort`、`_summary`、`_elements`、FHIRPath filter 或 `Prefer: handling=lenient` 均返回 `400 OperationOutcome`；授权过滤下推 SQL，`Bundle.link` 返回完整同源 `self` 与 `next`。
 
 ### 版本与并发
 
-每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自虚拟时钟的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
+每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自内核 `BusinessClock`（`sandbox` 为虚拟时钟、`live` 为墙钟）的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
 
 ## 接口设计
+
+### 检查闭环命令与投影
+
+`POST /api/his/v1/longitudinal/closures/` 下的 `claim-orphan`、`abnormal-followup`、`issue-external`、`return-visit` 接收 `{ input }` 和 `Idempotency-Key`，仅限人类门诊医生。命令返回持久回执、审计编号和资源变更。权限与时限见[报告追踪](examinations-and-reports.md#医生认领异常随访与外送追踪)与[闭环回诊](outpatient-workflows.md#闭环回诊)。
+
+FHIR R5 `Task.basedOn` 保留原 `ServiceRequest`，`focus` 指向待回申请或已回 `DiagnosticReport`，`output.valueReference` 指向具体报告历史版本，`requestedPeriod.end` 表达有期限的追踪。新回诊 `Encounter` 的 `return-origin` 扩展引用原就诊，`payment-gate-policy` 扩展记录挂号免收。
+
+`identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
+全院预设启用 FHIR 时，身份模块按患者 ID 投影只读 R5 `Consent`。首次显式变更建立资源，`subject` 指向 Patient，支持 `patient` 搜索。读取、搜索和历史均按患者权限裁决。待确认、已同意、已退订、死亡关闭分别编码为 `pending`、`consented`、`opted-out`、`death-closed`，保存在 `channel-consent-status` 扩展。仅已同意映射为 `active/permit`，待确认为 `draft/deny`，其余为 `inactive/deny`。依据标识保存在 `sourceReference.identifier`。
+
+自动外发复核仅接受有效授权。退订返回 `409 PATIENT_CHANNEL_OPTED_OUT`，死亡关闭返回 `409 PATIENT_CHANNEL_DEATH_CLOSED`，缺少授权返回 `409 PATIENT_CHANNEL_CONSENT_REQUIRED`。受信变更的版本冲突返回 `409 PATIENT_CHANNEL_CONSENT_CONFLICT`。
 
 ### 路径规划与 FHIR 写入策略
 
 | 路径 | 职责与边界 |
 | --- | --- |
-| `/fhir/R5/*` | 只读 FHIR R5 互操作面（`Command-owned FHIR native`、`Read-only projection` 与不可变已签文书均拒绝 HTTP FHIR 直接写入，`Hidden` 仿真资产与内部回执不暴露） |
-| `/api/his/v1/*` | 非 FHIR 领域查询与显式业务 Command |
-| `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进与管理员 reset/replay |
-| `/api/auth/*` | Web 登录、注销、会话和岗位上下文切换 |
-| `/api/agents/*` | 内置 `pi-durable` 双智能体会话、SSE 快照流、黑名单默认放行能力清单、审批门禁、UI 桥接回传、Context Inspector、Provider 探测与临床记忆 |
-| `/api/voice/*` | 阿里云百炼 Paraformer 实时 STT（`WS /api/voice/stt`）、Sambert TTS（`POST /api/voice/tts`）与语音配置查询 |
-| `/api/agent/v1/clients*`、`/api/agent/v1/grants*`、`/api/agent/v1/context` | 管理员管理 Agent Client/Grant，以及任务 Agent CLI 读取受信 context |
+| `/fhir/R5/*` | 只读 FHIR R5 互操作面（可选插件 `fhir-interop`，按装配切片裁剪资源与搜索目标；`Command-owned FHIR native`、`Read-only projection` 与不可变已签文书均拒绝 HTTP FHIR 直接写入，`Hidden` 仿真资产与内部回执不暴露） |
+| `/api/his/v1/*` | 非 FHIR 领域查询、非生效 `propose` 提案与显式业务 Command（含 `/api/his/v1/workspace/clock` 统一业务时钟、`/api/his/v1/reference-data/*` 参考数据、`/api/his/v1/catalogs/concept-mappings*`、`/api/his/v1/evidence/*`、`/api/his/v1/local-ingestion/*`、`/api/his/v1/admin/{deployment-policy,integration-assessment}`、`/api/his/v1/inbound/*`、`/api/his/v1/identity/staff-accounts` 与 `/api/his/v1/launch/context-exchange` 诊间拉起） |
+| `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进、管理员 reset/replay 与仅 `sandbox` 挂载的影像／病理素材预览 |
+| `/api/data/v1/*`、`/api/assembly/v1/*`、`/api/settings/v1/credentials/*` | 统一数据目录与 Pack 生命周期、可选 `remote-distribution`（`/api/data/v1/remotes*`）与 `lakehouse`（`/api/data/v1/lakehouse/*`）、Runtime Assembly Profile v2、全员只读能力矩阵（`/api/assembly/v1/capabilities`）及服务端加密凭据管理 |
+| `/api/auth/*` | Web 登录、注销、会话、岗位上下文切换与职工一次性激活（`/api/auth/staff-activation/complete`） |
+| `/api/agents/*`、`/api/open-artifact/*` | 内置 `pi-durable` 双智能体会话、SSE 快照流、按切片收缩的能力清单、审批门禁、UI 桥接回传、Context Inspector、Provider 探测、临床记忆与可选插件 `collaboration-canvas` 代理 |
+| `/api/voice/*` | 可选插件 `voice` 提供的阿里云百炼 Paraformer 实时 STT（`WS /api/voice/stt`）、Sambert TTS（`POST /api/voice/tts`）与语音配置查询 |
+| `/api/agent/v1/clients*`、`/api/agent/v1/grants*`、`/api/agent/v1/context` | 管理员管理 Agent Client/Grant（受 `external-agent-grants` 部署策略约束），以及任务 Agent CLI 读取受信 context |
 
 当前路由表不发布通用 `/api/tools/v1`、`/mcp`、SMART discovery、Agent OAuth 或自定义 FHIR `$operation`；未来若为单一 FHIR 资源定义 `OperationDefinition`，必须仅限 `POST`、明确 `system/type/instance` 层级与 `Parameters` 输入输出并立即转换为强类型 Command，跨多账户、多费用、医保与收款的结算继续保留在 HIS Command API。
 
 ### HIS Command API
 
-全部可执行 HIS 与仿真操作的 canonical operation ID、HTTP 方法与路径、`cliPath`、输入／输出 Zod schema、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖测试校验。
+医生直接修改待签批草稿时，若 `adoptedFromDraftId` 在目标组内找不到唯一草稿，或草稿与目标字段、列表或行号不匹配，整次编辑返回 `409 CHANGESET_REV_CONFLICT`。重新读取待签批变更，核对最新修订号、草稿编号和编辑目标后再提交。采纳与事实采信规则见[待签批变更与工作面](clinical-workflows.md#待签批变更与工作面)。
+
+正式专病包安装是人类管理员高危 Command，安装重放及公开 `command receipt get` 查询均使用工作区级幂等恢复，跨 Epoch 仍按原工作区、操作者与岗位读取，先恢复既有回执再校验可变资产；版本查询只读并按工作区隔离。输入、错误与不可变证据合同归[临床决策支持](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，操作路径与 DTO 归同一 Operation Catalog。
+
+全部可执行 HIS 与仿真操作的 canonical operation ID、归属模块 `ownerModule`、版本、`cliPath`、`query` / `draft` / `preview` / `propose` / `command` 模式、HTTP 方法与路径、输入／输出 Zod schema、适用世界（`worlds`）、允许主体身份（`identities`）、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖与跨包世界一致性测试校验。其中 `mode: 'propose'`（`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`）经 `CommandExecutor` 仅创建待人工审核的待审项而不改动已生效业务状态；`GET /api/his/v1/operations` 依据 `listActiveHisOperations` 按当前启用模块与 `worldMode` 实时收缩暴露操作集。
 
 普通挂号、合成病例开始（`GET /api/his/v1/registration/synthetic-cases` 仅允许挂号员分页读取同 Workspace `brief-ready` 且未开始病例的安全人口学与版本投影，不含 `Case Truth` 或来源历史）及 Epoch 重放共用门诊发号边界，发行状态、Registration、`Encounter.identifier` 与回执原子提交；异常返回 `REGISTRATION_NUMBER_*` 并保留原意图，持久性见[存储与事务](storage.md#94-标识符)。
 
@@ -155,7 +176,11 @@ FHIR 端点错误返回 `OperationOutcome`，HIS 端点返回带稳定错误码�
 
 ### Idempotency
 
-CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)` 唯一识别业务请求，在同一个 `BEGIN IMMEDIATE` 事务内插入 `executing` 回执、执行业务写并在提交前转为 `completed`。规范化请求 hash 同时绑定 `expectedVersions`、业务输入以及服务端解析的 Practitioner、Practitioner Role、role code、Organization 和 Location；相同 Actor 切换岗位后重用同一 key 返回稳定冲突，公开 receipt 查询也要求当前岗位与原 Command 一致。相同 key 且相同 hash 无写返回首次完整响应；相同 key 但 hash 不同返回冲突；事务失败时业务事实、FHIR、receipt、审计、Action Trace 和 outbox 一起回滚，另写不含请求正文的失败审计。
+患者长期入组使用医生本人高危确认及按责任范围的查询，线协议归 `@clinmesh/contracts/patient-pack-binding`。确认采用工作区级原键恢复，以便 Epoch 关闭后使用原操作者及原医生岗位恢复首次回执；新请求仍须通过当前责任、患者归属、范围启用和修订检查。状态、错误与计划影响合同见[患者长期入组与主体绑定](clinical-decision-support.md#患者长期入组与主体绑定)。
+
+无就诊事实采信操作 `evidence.patient.clinical-fact-verification.record` 使用 `POST /api/his/v1/patients/:patientId/clinical-fact-verifications`、医生本人高危写策略与必需的来源期望版本。主体归属错误返回 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，版本漂移返回 `409 CLINICAL_FACT_VERSION_CONFLICT`；登记端口不暴露 HTTP。原位草稿的独立事实引用和同事务采信见[临床证据合同](clinical-decision-support.md#患者自报事实与草稿采纳)。
+
+CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)` 唯一识别业务请求，在同一个 `BEGIN IMMEDIATE` 事务内插入 `executing` 回执、执行业务写并在提交前转为 `completed`。规范化请求 hash 同时绑定 `expectedVersions`、业务输入以及服务端解析的 Practitioner、Practitioner Role、role code、Organization 和 Location；相同 Actor 切换岗位后重用同一 key 返回稳定冲突，公开 receipt 查询也要求当前岗位与原 Command 一致。相同 key 且相同 hash 默认无写返回首次完整响应；需持续裁决的命令可通过事务内 `beforeReplay` 在返回回执前校验当前授权和业务状态：报告已阅重放须仍获访问写权限或复核授权，且目标仍为当前报告，否则分别返回 `403 ROLE_NOT_ALLOWED` 或 `409 WORKFLOW_CONFLICT`，详见[报告已阅与修订](examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。相同 key 但 hash 不同返回冲突；事务失败时业务事实、FHIR、receipt、审计、Action Trace 和 outbox 一起回滚，另写不含请求正文的失败审计。
 
 住院登记额外校验原意图的 `expectedEpoch` 乐观前置断言：防止跨 Epoch 重放复用同一 `Patient` 版本时让旧人类会话请求误在新 Epoch 登记收款，不匹配返回 `INPATIENT_EPOCH_CONFLICT`。外部模拟任务不复用 Command receipt，而是通过独立持久 outbox（`queued`、`claimed`、`completed`、`failed`、`ambiguous`、`abandoned`）按租约与 `next_attempt_at` 调度；结果未知保持 `ambiguous`，严禁当作普通失败盲目重做。
 

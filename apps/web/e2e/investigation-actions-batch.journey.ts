@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import { assertAssistantCannotActivate } from './ui-agent.fixture.ts'
 import type { Page } from '@playwright/test'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
@@ -9,6 +10,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientChargesSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationCatalogSchema, inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -40,7 +42,7 @@ export async function openOutpatientInvestigationActions(page: Page, subject: Ou
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: `选择病例 ${subject.before.patient.name}`, exact: true }).click()
   await openWorkspaceTab(page, '检验检查')
-  await page.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await page.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
 }
 
 /** 未完成清单逐项取消；第二项真实提交后丢响应时，刷新只查原回执，余项须另行核对确认。 */
@@ -66,6 +68,8 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
   const outcomes = page.getByRole('region', { name: '取消申请结果', exact: true })
   const recover = page.getByRole('button', { name: '恢复原取消', exact: true })
   const first = cancelButtons.first()
+  await assertAssistantCannotActivate(page, (await first.getAttribute('aria-label'))!)
+  expect(attempts).toEqual([])
   await first.click()
   await expect(dialog.getByRole('article')).toHaveCount(1)
   await expect(dialog).toContainText('取消原因：不再需要')
@@ -77,6 +81,11 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
   await step('逐项核对申请与“不再需要”理由；取消申请不等于退款')
   for (let index = 0; index < total; index++) {
     await cancelButtons.first().click()
+    await expect(dialog.getByRole('button', { name: '确认取消申请', exact: true })).toBeVisible()
+    if (index === 0) {
+      await assertAssistantCannotActivate(page, '确认取消申请')
+      expect(attempts).toEqual([])
+    }
     await dialog.getByRole('button', { name: '确认取消申请', exact: true }).click()
     if (loseSecondResponse && index === 1) {
       await expect(recover).toBeEnabled()
@@ -122,8 +131,8 @@ async function signIn(page: Page, app: InvestigationActionsApp, role: string) {
   })).status()).toBe(200)
 }
 
-function post(page: Page, app: InvestigationActionsApp, path: string, input: unknown) {
-  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input } })
+async function post(page: Page, app: InvestigationActionsApp, path: string, input: unknown) {
+  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input } })
 }
 
 /** 通过公开岗位创建两项待送检，保留真实来源、目录和就诊边界。 */
@@ -197,62 +206,41 @@ export async function prepareInpatientInvestigationActions(page: Page, app: Inve
   return { app, path, admission, before, priorCharges }
 }
 
-/** 真实岗位刷新、搜索、清空、动作隔离、确认丢弃与退出清除。 */
+export async function openInpatientInvestigationSelection(page: Page, action: 'cancel' | 'retry') {
+  const batch = page.getByRole('region', { name: '检查申请', exact: true })
+  await batch.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: action === 'cancel' ? '多选取消申请' : '多选失败重试', exact: true }).click()
+  return batch
+}
+
 export async function runInpatientInvestigationSelectionJourney(page: Page, subject: InpatientInvestigationActionsPatient,
   open = async () => { await page.goto(subject.app.origin + '/inpatient') }) {
-  await open()
-  await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click()
-  await selectInpatientStage(page, '检查检验')
-  const batch = page.getByRole('region', { name: '检查申请集中办理', exact: true })
-  const drafts = batch.getByRole('region', { name: '取消申请待处理清单', exact: true })
-  const choices = batch.getByRole('checkbox', { name: /^选择取消申请：/ })
+  await open(); await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click(); await selectInpatientStage(page, '检查检验')
+  const batch = await openInpatientInvestigationSelection(page, 'cancel'), choices = batch.getByRole('checkbox', { name: /^选择取消申请：/ })
   await expect(choices).toHaveCount(2)
+  await expect(batch.getByRole('region', { name: '集中取消申请操作', exact: true })).toHaveCount(0)
   await batch.getByRole('button', { name: '全选本页可取消申请', exact: true }).click()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(2)
+  const actions = batch.getByRole('region', { name: '集中取消申请操作', exact: true })
+  await expect(actions).toContainText('已选 2 项')
   await batch.getByRole('textbox', { name: '搜索待处理检查申请', exact: true }).fill('无匹配的合成项目')
-  await expect(choices).toHaveCount(0)
-  await expect(drafts.getByRole('checkbox')).toHaveCount(2)
-  const trigger = page.getByRole('button', { name: '集中取消申请', exact: true })
-  await trigger.click()
+  await expect(choices).toHaveCount(0); await expect(actions).toContainText('已选 2 项')
+  const trigger = actions.getByRole('button', { name: '集中取消申请', exact: true }); await trigger.click()
   const dialog = page.getByRole('dialog', { name: '集中取消检查申请', exact: true })
-  await expect(dialog.getByRole('article')).toHaveCount(2)
-  await page.keyboard.press('Escape')
-  await expect(dialog).toBeHidden()
-  await expect(trigger).toBeFocused()
-  await page.reload()
-  await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click()
-  await selectInpatientStage(page, '检查检验')
-  await expect(drafts.getByRole('checkbox')).toHaveCount(2)
-  for (const choice of await drafts.getByRole('checkbox').all()) await expect(choice).toBeChecked()
-  await batch.getByRole('button', { name: '失败重试', exact: true }).click()
-  await expect(page.getByRole('region', { name: '重新生成待处理清单', exact: true })).toHaveCount(0)
-  await batch.getByRole('button', { name: '取消申请', exact: true }).click()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(2)
-  await batch.getByRole('button', { name: '清空选择', exact: true }).click()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(2)
-  for (const choice of await drafts.getByRole('checkbox').all()) await expect(choice).not.toBeChecked()
-  await drafts.getByRole('button', { name: /^移除：/ }).first().click()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(1)
-  await drafts.getByRole('button', { name: '丢弃待处理清单', exact: true }).click()
-  const discard = page.getByRole('dialog', { name: '丢弃待处理清单', exact: true })
-  await discard.getByRole('button', { name: '保留待处理清单', exact: true }).click()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(1)
-  await drafts.getByRole('button', { name: '丢弃待处理清单', exact: true }).click()
-  await discard.getByRole('button', { name: '确认丢弃', exact: true }).click()
-  await expect(drafts).toHaveCount(0)
-  await choices.first().check()
-  await expect(drafts.getByRole('checkbox')).toHaveCount(1)
-  await page.getByRole('button', { name: '用户菜单', exact: true }).click()
-  await page.getByRole('menuitem', { name: '退出登录', exact: true }).click()
-  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible()
-  await signIn(page, subject.app, 'inpatient-doctor')
-  await open()
-  await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click()
-  await selectInpatientStage(page, '检查检验')
-  await expect(drafts).toHaveCount(0)
+  await expect(dialog.getByRole('article')).toHaveCount(2); await page.keyboard.press('Escape'); await expect(dialog).toBeHidden(); await expect(trigger).toBeFocused()
+  await page.reload(); await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click(); await selectInpatientStage(page, '检查检验')
+  await expect(choices).toHaveCount(0); await expect(actions).toHaveCount(0)
+  await openInpatientInvestigationSelection(page, 'cancel')
+  for (const choice of await choices.all()) await expect(choice).not.toBeChecked()
+  await batch.getByRole('button', { name: '全选本页可取消申请', exact: true }).click(); await actions.getByRole('button', { name: '清空选择', exact: true }).click()
+  await expect(actions).toHaveCount(0)
+  await choices.first().check(); await expect(actions).toContainText('已选 1 项')
+  await batch.getByRole('button', { name: '退出多选', exact: true }).click(); await expect(choices).toHaveCount(0); await expect(actions).toHaveCount(0)
+  await page.getByRole('button', { name: '用户菜单', exact: true }).click(); await page.getByRole('menuitem', { name: '退出登录', exact: true }).click()
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible(); await signIn(page, subject.app, 'inpatient-doctor')
+  await open(); await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click(); await selectInpatientStage(page, '检查检验')
+  await expect(choices).toHaveCount(0); await expect(actions).toHaveCount(0)
   const after = inpatientInvestigationsSchema.parse(await (await page.request.get(subject.app.origin + subject.path + '/investigations')).json())
-  expect(after.laboratoryRequests).toEqual(subject.before.laboratoryRequests)
-  expect(after.sent).toHaveLength(0)
+  expect(after.laboratoryRequests).toEqual(subject.before.laboratoryRequests); expect(after.sent).toHaveLength(0)
 }
 
 export async function runInpatientInvestigationRetryJourney(page: Page, subject: InpatientInvestigationActionsPatient,
@@ -260,8 +248,7 @@ export async function runInpatientInvestigationRetryJourney(page: Page, subject:
   await open()
   await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click()
   await selectInpatientStage(page, '检查检验')
-  const batch = page.getByRole('region', { name: '检查申请集中办理', exact: true })
-  await batch.getByRole('button', { name: '失败重试', exact: true }).click()
+  const batch = await openInpatientInvestigationSelection(page, 'retry')
   const choices = batch.getByRole('checkbox', { name: /^选择重新生成：/ })
   await expect(choices).toHaveCount(2)
   await batch.getByRole('button', { name: '全选本页可重新生成', exact: true }).click()
@@ -275,7 +262,7 @@ export async function runInpatientInvestigationRetryJourney(page: Page, subject:
   await expect(dialog.getByRole('article')).toHaveCount(2)
   await expect(dialog).toContainText('胸片')
   await expect(dialog).toContainText('胸部 CT 平扫')
-  await expect(dialog).toContainText('不将重试视为报告已签发')
+  await expect(dialog).toContainText('等待报告签发')
   await step('核对两项原申请与失败状态，明确提交重新生成；重试不等于报告已签发')
   await dialog.getByRole('button', { name: '确认重新生成', exact: true }).click()
   const outcomes = page.getByRole('region', { name: '重新生成逐项结果', exact: true })
@@ -311,7 +298,7 @@ export async function runInpatientInvestigationCancelJourney(page: Page, subject
   await open()
   await page.getByRole('button', { name: `查看${subject.admission.patientName}`, exact: true }).click()
   await selectInpatientStage(page, '检查检验')
-  const batch = page.getByRole('region', { name: '检查申请集中办理', exact: true })
+  const batch = await openInpatientInvestigationSelection(page, 'cancel')
   const choices = batch.getByRole('checkbox', { name: /^选择取消申请：/ })
   await expect(choices).toHaveCount(2)
   await batch.getByRole('button', { name: '全选本页可取消申请', exact: true }).click()
@@ -325,7 +312,7 @@ export async function runInpatientInvestigationCancelJourney(page: Page, subject
   await expect(dialog.getByRole('article')).toHaveCount(2)
   await expect(dialog).toContainText('合成白细胞计数')
   await expect(dialog).toContainText('合成血红蛋白')
-  await expect(dialog).toContainText('不撤销已有记录或自动退款')
+  await expect(dialog).toContainText('既有费用和记录保留，不自动退款')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
   expect(keys).toEqual([])

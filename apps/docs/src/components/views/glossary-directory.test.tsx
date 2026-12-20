@@ -54,6 +54,46 @@ const outpatientProjection = projectClinMeshOntology(
   loadedOntology.actionFixtures,
 )
 const glossaryProjection = extractGlossariesProjection(repoRoot, outpatientProjection)
+const viewSeeds = glossaryProjection.terms.filter(term =>
+  ['encounter', 'encounter-completion', 'case-truth'].includes(term.id)
+  || glossaryProjection.contexts.some(context =>
+    glossaryProjection.terms.find(candidate => candidate.context === context.id)?.id === term.id,
+  ),
+)
+const viewIds = new Set(viewSeeds.flatMap(term => [
+  term.id, ...term.refs, ...term.avoid.flatMap(item => item.termId === undefined ? [] : [item.termId]),
+]))
+const viewTerms = glossaryProjection.terms.filter(term => viewIds.has(term.id))
+const viewEdges = glossaryProjection.edges.filter(edge => viewIds.has(edge.source) && viewIds.has(edge.target))
+const viewContextById = new Map(viewTerms.map(term => [term.id, term.context]))
+const viewProjection: typeof glossaryProjection = {
+  ...glossaryProjection,
+  terms: viewTerms,
+  edges: viewEdges,
+  contexts: glossaryProjection.contexts.map(context => ({
+    ...context,
+    termCount: viewTerms.filter(term => term.context === context.id).length,
+    sections: context.sections.map(section => ({
+      ...section, termIds: section.termIds.filter(id => viewIds.has(id)),
+    })).filter(section => section.termIds.length > 0),
+  })),
+  relations: glossaryProjection.relations.map(relation => ({
+    ...relation, termIds: relation.termIds.filter(id => viewIds.has(id)),
+  })).filter(relation => relation.termIds.length > 1),
+  stats: {
+    ...glossaryProjection.stats,
+    totalTerms: viewTerms.length,
+    totalEdges: viewEdges.length,
+    crossContextTermCount: new Set(viewEdges.filter(edge =>
+      viewContextById.get(edge.source) !== viewContextById.get(edge.target),
+    ).flatMap(edge => [edge.source, edge.target])).size,
+    confusableTermCount: viewTerms.filter(term => term.avoid.some(item =>
+      item.termId !== undefined && viewIds.has(item.termId),
+    )).length,
+    avoidTermCount: viewTerms.filter(term => term.avoid.length > 0).length,
+    ontologyBoundCount: viewTerms.filter(term => term.ontology !== undefined).length,
+  },
+}
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -136,7 +176,7 @@ describe('GlossaryDirectory', () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter>
-        <GlossaryDirectory data={glossaryProjection} meta={TEST_META} />
+        <GlossaryDirectory data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 
@@ -152,7 +192,7 @@ describe('GlossaryDirectory', () => {
     expect(within(topNav).getByRole('link', { name: '系统智能体' }).getAttribute('href')).toBe('/docs/glossary-system-agent')
 
     const toolbar = document.querySelector<HTMLElement>('[data-slot="glossary-toolbar"]')!
-    expect(within(toolbar).getByText(`${glossaryProjection.terms.length} / ${glossaryProjection.terms.length} 词条`)).toBeTruthy()
+    expect(within(toolbar).getByText(`${viewProjection.terms.length} / ${viewProjection.terms.length} 词条`)).toBeTruthy()
 
     const filters = document.querySelector<HTMLElement>('[data-slot="glossary-filters"]')!
 
@@ -194,16 +234,18 @@ describe('GlossaryDirectory', () => {
     expect(window.location.search).toBe('?term=encounter-completion')
 
     // Toggle "已映射业务本体" filter switch narrows list to ontology-bound terms only
+    expect(viewProjection.stats.ontologyBoundCount).toBeGreaterThan(0)
+    expect(viewProjection.stats.ontologyBoundCount).toBeLessThan(viewProjection.terms.length)
     const ontologySwitch = within(filters).getByRole('switch', { name: '已映射业务本体' })
     await user.click(ontologySwitch)
     expect(
-      within(toolbar).getByText(`${glossaryProjection.stats.ontologyBoundCount} / ${glossaryProjection.terms.length} 词条`),
+      within(toolbar).getByText(`${viewProjection.stats.ontologyBoundCount} / ${viewProjection.terms.length} 词条`),
     ).toBeTruthy()
 
     // Reset restores full list & clears ?term=
     const resetBtn = document.querySelector<HTMLButtonElement>('button[aria-label="重置全部筛选"]')!
     await user.click(resetBtn)
-    expect(within(toolbar).getByText(`${glossaryProjection.terms.length} / ${glossaryProjection.terms.length} 词条`)).toBeTruthy()
+    expect(within(toolbar).getByText(`${viewProjection.terms.length} / ${viewProjection.terms.length} 词条`)).toBeTruthy()
     expect(window.location.search).toBe('')
   }, 60_000)
 
@@ -212,7 +254,7 @@ describe('GlossaryDirectory', () => {
 
     render(
       <MemoryRouter>
-        <GlossaryDirectory data={glossaryProjection} meta={TEST_META} />
+        <GlossaryDirectory data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 

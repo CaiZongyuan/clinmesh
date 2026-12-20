@@ -62,11 +62,13 @@ export function RiskBadge({
 export function ModeBadge({ mode }: { readonly mode: OperationMode }): React.JSX.Element {
   const variant = mode === 'command'
     ? 'secondary'
-    : mode === 'preview'
-      ? 'info'
-      : mode === 'draft'
-        ? 'outline'
-        : 'ghost'
+    : mode === 'propose'
+      ? 'warning'
+      : mode === 'preview'
+        ? 'info'
+        : mode === 'draft'
+          ? 'outline'
+          : 'ghost'
   return (
     <Badge variant={variant} className="border border-border/60 font-mono text-[11px]">
       {mode}
@@ -80,7 +82,7 @@ export function AgentTierBadge({ op }: { readonly op: OperationCatalogEntry }): 
       <Badge
         variant="destructive"
         className="gap-1"
-        title="高危写操作（high-risk-write），Agent 必须征得人工 1-click 确认且排除出 codemode"
+        title="高危写操作（high-risk-write），Agent 必须征得人工 1-click 确认；可选只读代码执行仅编排只读 query 查询，不可调用"
       >
         <LockIcon className="size-3" aria-hidden="true" />
         需人工确认

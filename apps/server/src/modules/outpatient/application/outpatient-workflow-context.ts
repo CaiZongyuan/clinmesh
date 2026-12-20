@@ -1,20 +1,29 @@
+import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { createHmac } from 'node:crypto'
 import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
 import type {
   ActorContext,
+  AgentActionProposalSubjectLifecyclePort,
   CommandEffect,
   CommandExecutor,
   ExpectedVersionConflictError,
   FhirRepository,
+  PaymentGatePolicy,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type { BillingPort } from '../../billing/ports.ts'
 import type { CdsPort } from '../../cds/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
+import type {
+  AccessJudgmentPort,
+  CareTeamWritePort,
+  SubjectAccessDecision,
+} from '../../identity/ports.ts'
 import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
+  primaryDiagnosisState,
   consultationTurnDto,
   extractAllergyCodes,
   extractAllergyWarnings,
@@ -30,13 +39,25 @@ import type { OutpatientDocumentRepository } from '../infra/outpatient-document-
 import type {
   OutpatientCatalogItemRow,
   OutpatientCatalogPort,
+  OutpatientClinicalEventPayload,
+  OutpatientEncounterCompletionExtension,
   OutpatientExternalContextPort,
+  OutpatientLegacyDraftGroupKind,
+  OutpatientLegacyDraftOwnershipGuard,
+  OutpatientMedicationConclusionExtensionPort,
+  OutpatientMedicationConclusionPort,
+  OutpatientReportClosureExtensionPort,
+  OutpatientReportClosurePort,
 } from '../ports.ts'
 import { consultationReplyProjectionFromRepo } from './consultation-reply-attempts.ts'
-import type { OutpatientEventPublisher } from './outpatient-events.ts'
 
 export interface OutpatientWorkflowContextOptions {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
+  readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly billing: BillingPort
+  readonly previsitTasks?: () => PrevisitTaskPort | undefined
+  readonly bindPrevisit?: ((context: ActorContext, caseId: string, now: string) => void) | undefined
+  readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
   readonly cds: CdsPort
@@ -45,7 +66,7 @@ export interface OutpatientWorkflowContextOptions {
   readonly diagnoses: OutpatientDiagnosisRepository
   readonly diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
-  readonly events: OutpatientEventPublisher
+  readonly effectivePaymentGatePolicy?: PaymentGatePolicy | undefined
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   readonly now: () => Date
@@ -59,7 +80,12 @@ export interface OutpatientWorkflowContextOptions {
  * kernel `FhirRepository`, and L1/L2 dependency ports.
  */
 export class OutpatientWorkflowContext {
+  #accessJudgment: AccessJudgmentPort | undefined
+  #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
   #billing: BillingPort
+  readonly previsitTasks: () => PrevisitTaskPort | undefined
+  readonly #bindPrevisit: ((context: ActorContext, caseId: string, now: string) => void) | undefined
+  #careTeamWrite: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
   #cds: CdsPort
@@ -68,15 +94,31 @@ export class OutpatientWorkflowContext {
   readonly diagnoses: OutpatientDiagnosisRepository
   #diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
-  readonly events: OutpatientEventPublisher
+  readonly #effectivePaymentGatePolicy: PaymentGatePolicy
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
+  #hasBilling = true
+  readonly #clinicalEventListeners = new Set<(event: OutpatientClinicalEventPayload) => void>()
+  #hasCds = true
+  #hasDiagnostics = true
+  #hasPharmacy = true
+  #encounterCompletionExtension: OutpatientEncounterCompletionExtension | undefined
+  #legacyDraftOwnershipGuard: OutpatientLegacyDraftOwnershipGuard | undefined
+  #medicationConclusionExtension: OutpatientMedicationConclusionExtensionPort | undefined
   readonly now: () => Date
   #pharmacy: PharmacyPort
+  #reportClosureExtension: OutpatientReportClosureExtensionPort | undefined
   readonly #tokenSecret: string
+  readonly medicationConclusion: OutpatientMedicationConclusionPort
+  readonly reportClosure: OutpatientReportClosurePort
 
   constructor(options: OutpatientWorkflowContextOptions) {
+    this.#accessJudgment = options.accessJudgment
+    this.#agentActionProposalLifecycle = options.agentActionProposalLifecycle
     this.#billing = options.billing
+    this.previsitTasks = options.previsitTasks ?? (() => undefined)
+    this.#bindPrevisit = options.bindPrevisit
+    this.#careTeamWrite = options.careTeamWrite
     this.catalog = options.catalog
     this.cases = options.cases
     this.#cds = options.cds
@@ -85,16 +127,123 @@ export class OutpatientWorkflowContext {
     this.diagnoses = options.diagnoses
     this.#diagnostics = options.diagnostics
     this.documents = options.documents
-    this.events = options.events
+    this.#effectivePaymentGatePolicy = options.effectivePaymentGatePolicy ?? 'required'
     this.externalContext = options.externalContext
     this.fhir = options.fhir
     this.now = options.now
     this.#pharmacy = options.pharmacy
     this.#tokenSecret = options.tokenSecret
+
+    this.medicationConclusion = {
+      evaluate: (context, caseId) => {
+        const extension = this.#medicationConclusionExtension?.evaluate(context, caseId)
+        if (this.#hasPharmacy) {
+          const status = this.#pharmacy.medicationCompletionStatus(context, caseId)
+          return {
+            enforced: status.prescriptionConclusionSupported || extension?.recorded === true,
+            hasPendingDraft: status.hasDraft || extension?.hasPendingDraft === true,
+            recorded: status.hasIssuedPrescription
+              || status.hasNoMedicationConclusion
+              || extension?.recorded === true,
+            source: extension?.recorded === true
+              ? (extension.source ?? 'external-approved-order')
+              : 'pharmacy-internal',
+          }
+        }
+        if (extension !== undefined) {
+          return {
+            enforced: extension.enforceWhenPharmacyDisabled ?? true,
+            hasPendingDraft: extension.hasPendingDraft ?? false,
+            recorded: extension.recorded,
+            source: extension.source ?? 'external-approved-order',
+          }
+        }
+        return {
+          enforced: false,
+          hasPendingDraft: false,
+          recorded: true,
+          source: 'pharmacy-disabled',
+        }
+      },
+    }
+
+    this.reportClosure = {
+      evaluate: (context, caseId, signing = false) => {
+        const extension = this.#reportClosureExtension?.evaluate(context, caseId)
+        const sameVisit = this.requiresSameVisitReview(context, caseId)
+        if (this.#hasDiagnostics) {
+          const statuses = this.#diagnostics.openRequestStatuses(context, caseId)
+          const canReview = signing && statuses.includes('reported')
+            && this.#diagnostics.pendingSameVisitReview(context, caseId) !== undefined
+          const allBuiltInClosed = (!sameVisit || statuses.length > 0)
+            && statuses.every(status => status === 'acknowledged' || (canReview && status === 'reported'))
+          const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
+          const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
+          if (extension?.hasUnclosedClosureTask === true) {
+            return {
+              allClosed: false,
+              firstUnclosedKind: extension.firstUnclosedKind ?? firstUnacknowledged ?? 'laboratory',
+              ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+              source: extension.source ?? 'closure-task-extension',
+            }
+          }
+          if (!sameVisit && !allBuiltInClosed && (canReview || !statuses.includes('reported')) && extension?.inFlightClosureSatisfied === true) {
+            return {
+              allClosed: true,
+              handoffCount: extension.handoffCount,
+              ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+              source: extension.source ?? 'closure-task-extension',
+            }
+          }
+          return {
+            allClosed: allBuiltInClosed,
+            ...(allBuiltInClosed ? {} : { firstUnclosedKind: firstUnacknowledged ?? 'laboratory' }),
+            ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+            source: 'diagnostics-internal',
+          }
+        }
+        if (extension?.hasUnclosedClosureTask === true) {
+          return {
+            allClosed: false,
+            firstUnclosedKind: extension.firstUnclosedKind ?? 'laboratory',
+            source: extension.source ?? 'closure-task-extension',
+          }
+        }
+        return {
+          allClosed: !sameVisit,
+          source: 'diagnostics-disabled',
+        }
+      },
+    }
+  }
+
+  get accessJudgment(): AccessJudgmentPort | undefined {
+    return this.#accessJudgment
+  }
+
+  get agentActionProposalLifecycle(): AgentActionProposalSubjectLifecyclePort | undefined {
+    return this.#agentActionProposalLifecycle
   }
 
   get billing(): BillingPort {
     return this.#billing
+  }
+
+  bindPrevisit(context: ActorContext, caseId: string, now: string): void {
+    const tasks = this.previsitTasks()
+    if (tasks) {
+      const visit = this.cases.findCaseInScenarioRun(context, caseId)
+      if (visit) tasks.receive(context, { visitId: visit.registration_id, patientId: visit.patient_id }, now)
+    }
+    if (this.#bindPrevisit !== undefined) {
+      this.#bindPrevisit(context, caseId, now)
+      return
+    }
+    this.cases.bindPrevisit(context, caseId, now)
+  }
+
+  get careTeamWrite(): CareTeamWritePort | undefined {
+    return this.#careTeamWrite
   }
 
   get cds(): CdsPort {
@@ -105,20 +254,137 @@ export class OutpatientWorkflowContext {
     return this.#diagnostics
   }
 
+  get hasBilling(): boolean {
+    return this.#hasBilling
+  }
+
+  get hasCds(): boolean {
+    return this.#hasCds
+  }
+
+  get hasDiagnostics(): boolean {
+    return this.#hasDiagnostics
+  }
+
+  visitInvestigations(context: ActorContext, caseId: string, includeExaminations = true) {
+    const laboratoryRequests = this.hasDiagnostics ? this.diagnostics.laboratoryState(context, caseId) : undefined
+    return {
+      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...(!this.hasDiagnostics || !includeExaminations ? {} : {
+        examinationRequests: this.diagnostics.examinationState(context, caseId),
+        imagingRequests: this.diagnostics.imagingState(context, caseId),
+        pathologyRequests: this.diagnostics.pathologyState(context, caseId),
+      }),
+    }
+  }
+
+  requiresReportUpdate(
+    context: ActorContext,
+    compositionId: string,
+    investigations: ReturnType<OutpatientWorkflowContext['visitInvestigations']>,
+  ) {
+    const requests = [
+      ...(investigations.laboratoryRequests?.requests ?? []),
+      ...(investigations.examinationRequests?.requests ?? []),
+      ...(investigations.imagingRequests?.requests ?? []),
+      ...(investigations.pathologyRequests?.requests ?? []),
+    ]
+    const reportIds = requests.flatMap(request => {
+      if (!request.report || request.status === 'cancelled') return []
+      return [request.report, ...request.previousReports].map(report => report.diagnosticReportId)
+    })
+    return this.fhir.compositionPrecedesFirstReport(context, compositionId, reportIds)
+  }
+
+  get hasPharmacy(): boolean {
+    return this.#hasPharmacy
+  }
+
+  get effectivePaymentGatePolicy(): PaymentGatePolicy {
+    return this.#effectivePaymentGatePolicy
+  }
+
+  get requiresLocalPayment(): boolean {
+    return this.#hasBilling && this.#effectivePaymentGatePolicy === 'required'
+  }
+
   get pharmacy(): PharmacyPort {
     return this.#pharmacy
   }
 
+  get encounterCompletionExtension(): OutpatientEncounterCompletionExtension | undefined {
+    return this.#encounterCompletionExtension
+  }
+
+  setEncounterCompletionExtension(extension: OutpatientEncounterCompletionExtension | undefined): void {
+    this.#encounterCompletionExtension = extension
+  }
+
+  setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  assertLegacyDraftWritable(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    groupKind: OutpatientLegacyDraftGroupKind,
+    operationId: string,
+    bypass?: boolean,
+  ): void {
+    if (bypass === true) return
+    this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+      context,
+      caseId,
+      groupKind,
+      operationId,
+    })
+  }
+
+  factLedger: import('../../clinical-evidence/ports.ts').ClinicalEvidenceFactLedgerPort | undefined
+  packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
+
   attachPorts(ports: {
+    readonly factLedger?: OutpatientWorkflowContext['factLedger']
+    readonly packSelection?: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
+    readonly accessJudgment?: AccessJudgmentPort | undefined
+    readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
     readonly billing?: BillingPort
+    readonly careTeamWrite?: CareTeamWritePort | undefined
     readonly cds?: CdsPort
     readonly diagnostics?: DiagnosticsPort
+    readonly hasBilling?: boolean
+    readonly hasCds?: boolean
+    readonly hasDiagnostics?: boolean
+    readonly hasPharmacy?: boolean
+    readonly medicationConclusionExtension?: OutpatientMedicationConclusionExtensionPort | undefined
     readonly pharmacy?: PharmacyPort
+    readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
+    if ('factLedger' in ports) this.factLedger = ports.factLedger
+    if ('packSelection' in ports) this.packSelection = ports.packSelection
+    if ('accessJudgment' in ports) {
+      this.#accessJudgment = ports.accessJudgment
+    }
+    if ('agentActionProposalLifecycle' in ports) {
+      this.#agentActionProposalLifecycle = ports.agentActionProposalLifecycle
+    }
     if (ports.billing !== undefined) this.#billing = ports.billing
+    if ('careTeamWrite' in ports) {
+      this.#careTeamWrite = ports.careTeamWrite
+    }
     if (ports.cds !== undefined) this.#cds = ports.cds
     if (ports.diagnostics !== undefined) this.#diagnostics = ports.diagnostics
+    if (ports.hasBilling !== undefined) this.#hasBilling = ports.hasBilling
+    if (ports.hasCds !== undefined) this.#hasCds = ports.hasCds
+    if (ports.hasDiagnostics !== undefined) this.#hasDiagnostics = ports.hasDiagnostics
+    if (ports.hasPharmacy !== undefined) this.#hasPharmacy = ports.hasPharmacy
     if (ports.pharmacy !== undefined) this.#pharmacy = ports.pharmacy
+    if ('medicationConclusionExtension' in ports) {
+      this.#medicationConclusionExtension = ports.medicationConclusionExtension
+    }
+    if ('reportClosureExtension' in ports) {
+      this.#reportClosureExtension = ports.reportClosureExtension
+    }
   }
 
   hashToken(value: string): string {
@@ -191,11 +457,14 @@ export class OutpatientWorkflowContext {
     const encounters = this.fhir.readBatch(context, 'Encounter', candidates.map(item => item.encounter_id))
     for (const candidate of candidates) {
       const encounter = encounters.get(candidate.encounter_id)
+      if (encounter?.status === 'completed' && this.#reportClosureExtension?.wasHandedOff?.(context, candidate.encounter_id)) continue
       const isEffectivelyFinished = encounter?.status === 'completed'
         && !['awaiting-medication-payment', 'awaiting-dispense'].includes(candidate.status)
-        && this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
-        && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
-        && !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id)
+        && (!this.#hasPharmacy || (
+          this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
+          && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+        ))
+        && (!this.requiresLocalPayment || !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id))
       if (!isEffectivelyFinished) {
         return candidate
       }
@@ -240,24 +509,140 @@ export class OutpatientWorkflowContext {
       practitionerRoleId,
       assignedAt,
     })
-    this.assertCaseResponsibility(context, caseId)
-  }
-
-  hasCaseResponsibility(context: ActorContext, caseId: string): boolean {
-    if (context.practitionerRoleId === undefined) return false
-    const owner = this.cases.findCaseResponsibility(context, caseId)
-    return owner !== undefined && owner.practitioner_role_id === context.practitionerRoleId
-  }
-
-  assertCaseResponsibility(context: ActorContext, caseId: string): void {
-    const practitionerRoleId = this.requiredPractitionerRoleId(context)
     const owner = this.cases.findCaseResponsibility(context, caseId)
     if (owner?.practitioner_role_id !== practitionerRoleId) {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
     }
   }
 
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void {
+  evaluateCaseAccess(
+    context: ActorContext,
+    caseId: string,
+    patientId?: string,
+  ): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.evaluateSubjectAccess(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const owner = this.cases.findCaseResponsibility(context, caseId)
+    if (owner === undefined) {
+      return {
+        canRead: context.roleCode === 'outpatient-doctor',
+        canWrite: false,
+        canClaim: context.roleCode === 'outpatient-doctor',
+        handoffReadonly: false,
+        source: context.roleCode === 'outpatient-doctor' ? 'unit-pool' : 'denied',
+      }
+    }
+    const owns = context.practitionerRoleId !== undefined && owner.practitioner_role_id === context.practitionerRoleId
+    return {
+      canRead: owns,
+      canWrite: owns,
+      canClaim: false,
+      handoffReadonly: false,
+      source: owns ? 'personal-responsibility' : 'denied',
+    }
+  }
+
+  hasCaseResponsibility(context: ActorContext, caseId: string): boolean {
+    return this.evaluateCaseAccess(context, caseId).canWrite
+  }
+
+  assertCaseResponsibility(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertSubjectWrite(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const practitionerRoleId = this.requiredPractitionerRoleId(context)
+    const owner = this.cases.findCaseResponsibility(context, caseId)
+    if (owner?.practitioner_role_id !== practitionerRoleId) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+    return {
+      canRead: true,
+      canWrite: true,
+      canClaim: false,
+      handoffReadonly: false,
+      source: 'personal-responsibility',
+    }
+  }
+
+  assertCasePersonalOwner(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      const decision = this.#accessJudgment.evaluateSubjectAccess(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+      if (decision.source !== 'personal-responsibility' || decision.handoffReadonly) {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', '当前执业岗位无权修改该病例或住院记录')
+      }
+      return decision
+    }
+    return this.assertCaseResponsibility(context, caseId, patientId)
+  }
+
+  assertCaseReadable(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertSubjectRead(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const decision = this.evaluateCaseAccess(context, caseId, patientId)
+    if (!decision.canRead) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+    return decision
+  }
+
+  assertCaseClaimableOrWritable(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertOutpatientClaimOrWrite(context, {
+        caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const decision = this.evaluateCaseAccess(context, caseId, patientId)
+    if (!decision.canWrite && !decision.canClaim) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+    return decision
+  }
+
+  assertCaseResponsibilityIfAssigned(context: ActorContext, caseId: string): void {
+    this.assertCaseReadable(context, caseId)
+  }
+
+  onClinicalEvent(listener: (event: OutpatientClinicalEventPayload) => void): () => void {
+    this.#clinicalEventListeners.add(listener)
+    return () => {
+      this.#clinicalEventListeners.delete(listener)
+    }
+  }
+
+  emitClinicalEvent(event: OutpatientClinicalEventPayload): void {
+    for (const listener of this.#clinicalEventListeners) {
+      try {
+        listener(event)
+      } catch {
+        // Non-blocking clinical event listeners never fail the owning command.
+      }
+    }
+  }
+
+  requiresSameVisitReview(context: ActorContext, caseId: string): boolean {
+    return this.cases.findSubjectBinding(context, caseId)?.visit_type_id === 'visit-specialist-cad'
+  }
+
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string, purpose: 'investigation' | 'medication'): void {
     if (!this.consultations.hasConsultation(context, caseId)) return
     if (this.documents.findSignedDocumentRoot(context, caseId) === undefined) {
       throw new WorkflowError(
@@ -265,11 +650,17 @@ export class OutpatientWorkflowContext {
         '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
       )
     }
-    if (!this.diagnoses.hasConfirmedPrimaryDiagnosis(context, caseId)) {
+    const primary = primaryDiagnosisState(this.confirmedDiagnoses(context, caseId)?.entries)
+    if (primary === 'missing' || (purpose === 'medication' && primary !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        '正式开立医嘱或确认用药结论前，须先确认至少一条有效主诊断。',
+        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。'
+          : primary === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
       )
+    }
+    if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
+      && !this.reportClosure.evaluate(context, caseId).allClosed) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', '本次就诊的必要报告尚未全部回报并确认已阅，请复核每份报告的最新版本。')
     }
   }
 
@@ -328,7 +719,7 @@ export class OutpatientWorkflowContext {
   }
 
   assertNoIndependentPrescriptionOwner(context: ActorContext, caseId: string): void {
-    if (this.pharmacy.hasPrescriptionDraftState(context, caseId)) {
+    if (this.#hasPharmacy && this.pharmacy.hasPrescriptionDraftState(context, caseId)) {
       throw new WorkflowError(
         'WORKFLOW_CONFLICT',
         'The independent prescription state already owns prescription editing',
@@ -355,7 +746,7 @@ export class OutpatientWorkflowContext {
     return row
   }
 
-  consultationState(context: ActorContext, caseId: string): { version: number } | undefined {
+  consultationState(context: ActorContext, caseId: string) {
     return this.consultations.findConsultationState(context, caseId)
   }
 
@@ -368,12 +759,15 @@ export class OutpatientWorkflowContext {
     if (consultation === undefined) return undefined
     const turns = this.consultations.listConsultationTurns(context, caseId).map(consultationTurnDto)
     const lastDoctorTurn = turns.findLast(turn => turn.kind === 'text' && turn.speaker === 'doctor')
-    const replyAttempt = lastDoctorTurn === undefined
+    const human = consultation.mode !== 'simulated-agent'
+    const replyAttempt = human || lastDoctorTurn === undefined
       ? undefined
       : consultationReplyProjectionFromRepo(this.consultations, context, lastDoctorTurn.id)
     return {
       turns,
       version: consultation.version,
+      mode: consultation.mode,
+      ...(human ? { awaitingHuman: true as const } : {}),
       ...(replyAttempt === undefined ? {} : { replyAttempt }),
     }
   }
@@ -400,7 +794,9 @@ export class OutpatientWorkflowContext {
           conditionVersion: resource.meta?.versionId ?? '1',
           display: coding.display,
           ...(note === undefined ? {} : { note }),
+          evidence: row.coding_snapshot_json.evidence,
           role: row.role,
+          verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,
         }
       }),
@@ -429,6 +825,27 @@ export class OutpatientWorkflowContext {
     return extractAllergyWarnings(this.#patientAllergies(context, patientId))
   }
 
+  /** 解析当前工作区根医院 Organization 引用（sandbox 优先 organization-clinmesh，live 取根医院机构）。 */
+  resolveHospitalOrganizationReference(
+    fhir: Pick<FhirRepository, 'exists' | 'listActiveByType'>,
+    context: ActorContext,
+  ): string {
+    if (fhir.exists(context, 'Organization', 'organization-clinmesh')) {
+      return 'Organization/organization-clinmesh'
+    }
+    const organizations = fhir.listActiveByType(context, 'Organization')
+    const rootOrg = organizations.find(resource => (
+      resource.active !== false && resource.partOf === undefined
+    )) ?? organizations.find(resource => resource.active !== false)
+    if (rootOrg !== undefined) {
+      return `Organization/${rootOrg.id}`
+    }
+    if (context.organizationId !== undefined && fhir.exists(context, 'Organization', context.organizationId)) {
+      return `Organization/${context.organizationId}`
+    }
+    throw new WorkflowError('CATALOG_CONFLICT', 'The active workspace does not have a configured hospital organization')
+  }
+
   resolvePractitionerRoleDisplayName(context: RepositoryContext, practitionerRoleId: string): string | undefined {
     const roleMap = this.fhir.readBatch(context, 'PractitionerRole', [practitionerRoleId])
     const roleResource = roleMap.get(practitionerRoleId)
@@ -445,6 +862,8 @@ export class OutpatientWorkflowContext {
     return extractPractitionerDisplayName(roleResource, pracResource)
   }
 
+  get reportClosureExtension() { return this.#reportClosureExtension }
+
   completeScenarioIfReady(
     context: ActorContext,
     now?: string,
@@ -452,8 +871,9 @@ export class OutpatientWorkflowContext {
     const remaining = this.cases.countIncompleteCasesInScenarioRun(context)
     if (
       remaining > 0
+      || this.#reportClosureExtension?.hasOpenWork?.(context)
       || this.externalContext.hasActiveInpatientWork(context)
-      || this.billing.hasPendingCancellationRefunds(context)
+      || (this.#hasBilling && this.billing.hasPendingCancellationRefunds(context))
     ) {
       return { status: 'active', effects: [] }
     }

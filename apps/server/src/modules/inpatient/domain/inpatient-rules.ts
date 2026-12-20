@@ -68,7 +68,7 @@ export function assertInpatientWardScope(
     (INPATIENT_CLINICAL_ROLES as readonly string[]).includes(roleCode)
     && (actorOrganizationId !== admission.organization_id || actorLocationId !== admission.ward_id)
   ) {
-    throw new InpatientError('INPATIENT_SCOPE_FORBIDDEN', '当前科室或病区不负责本次住院', 403)
+    throw new InpatientError('ROLE_NOT_ALLOWED', '当前科室或病区不负责本次住院', 403)
   }
 }
 

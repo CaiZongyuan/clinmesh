@@ -27,13 +27,19 @@ export function resolveRepoRoot(startDirectory = dirname(fileURLToPath(import.me
 
 export const DEFAULT_HOSPITAL_PACK_ID = 'cn-renhe-general'
 
-export function defaultHospitalPacksRootDir(repoRoot = resolveRepoRoot()): string {
-  return join(repoRoot, 'data', 'hospital-packs')
+export function defaultHospitalPacksRootDir(repoRoot?: string): string {
+  if (repoRoot !== undefined) return join(repoRoot, 'data', 'hospital-packs')
+  const moduleDir = dirname(fileURLToPath(import.meta.url))
+  for (const directory of [moduleDir, dirname(moduleDir)]) {
+    const shipped = join(directory, 'data', 'hospital-packs')
+    if (existsSync(shipped)) return shipped
+  }
+  return join(resolveRepoRoot(), 'data', 'hospital-packs')
 }
 
 export function resolveHospitalPackDir(
   packId: string,
-  repoRoot = resolveRepoRoot(),
+  repoRoot?: string,
 ): string {
   const safePackId = safeSingleSegmentIdSchema.parse(packId)
   return join(defaultHospitalPacksRootDir(repoRoot), safePackId)
@@ -41,7 +47,7 @@ export function resolveHospitalPackDir(
 
 export function defaultHospitalPackDir(
   packId = DEFAULT_HOSPITAL_PACK_ID,
-  repoRoot = resolveRepoRoot(),
+  repoRoot?: string,
 ): string {
   return resolveHospitalPackDir(packId, repoRoot)
 }

@@ -160,22 +160,6 @@ export class DrgCnService implements DrgCnPort {
     return this.drg.paymentReference(result)
   }
 
-  readReservations(context: ActorContext, admissionId: string) {
-    return this.drg.readReservations(context, admissionId)
-  }
-
-  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.createReservation(context, raw, idempotencyKey)
-  }
-
-  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.batchReservations(context, raw, idempotencyKey)
-  }
-
-  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.releaseReservation(context, raw, idempotencyKey)
-  }
-
   readPayerReviewPreview(context: ActorContext, admissionId: string) {
     return this.drg.readPayerReviewPreview(context, admissionId)
   }
@@ -339,6 +323,10 @@ export class DrgCnService implements DrgCnPort {
     this.followup.refreshPending(workspaceId, epoch, activeFollowups)
     this.drgReview.refreshPending(workspaceId, epoch, taskIds)
     this.drgAgent.refreshPending(workspaceId, epoch, taskIds)
+  }
+
+  refreshPendingReviews(workspaceId?: string, epoch?: string): void {
+    this.drgReview.refreshPending(workspaceId, epoch)
   }
 
   close(): void {

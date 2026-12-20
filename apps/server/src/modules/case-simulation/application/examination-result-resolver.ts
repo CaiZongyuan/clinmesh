@@ -46,11 +46,12 @@ type Definition = {
   high?: number
   unit?: string
   sourceCodes?: string[]
+  requiresInterpretation?: boolean
 }
 
 const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
   'ecg-12-lead': [
-    { code: 'rhythm', display: '心律', value: '窦性心律' },
+    { code: 'rhythm', requiresInterpretation: true, display: '心律', value: '窦性心律' },
     {
       code: 'ventricular-rate',
       display: '心室率',
@@ -63,9 +64,9 @@ const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
     { code: 'pr-interval', display: 'PR 间期', value: 160, low: 120, high: 200, unit: 'ms', sourceCodes: ['8625-6'] },
     { code: 'qrs-duration', display: 'QRS 时限', value: 90, low: 60, high: 110, unit: 'ms', sourceCodes: ['8633-0'] },
     { code: 'qtc-interval', display: 'QTc 间期', value: 410, low: 350, high: 450, unit: 'ms', sourceCodes: ['8636-3'] },
-    { code: 'st-t-anterior', display: '前壁导联组 ST-T', value: '未见明显异常' },
-    { code: 'st-t-inferior', display: '下壁导联组 ST-T', value: '未见明显异常' },
-    { code: 'st-t-lateral', display: '侧壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-anterior', requiresInterpretation: true, display: '前壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-inferior', requiresInterpretation: true, display: '下壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-lateral', requiresInterpretation: true, display: '侧壁导联组 ST-T', value: '未见明显异常' },
   ],
   tte: [
     { code: 'lvef', display: '左室射血分数 LVEF', value: 62, low: 50, high: 75, unit: '%', sourceCodes: ['10230-1'] },
@@ -74,6 +75,19 @@ const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
     { code: 'valves', display: '瓣膜', value: '瓣膜结构及启闭未见明显异常' },
     { code: 'diastolic-function', display: '舒张功能', value: '左室舒张功能未见明显异常' },
   ],
+}
+
+const findingInterpretation = z.tuple([z.object({
+  coding: z.tuple([z.object({
+    system: z.literal('http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation'),
+    code: z.enum(['N', 'A']),
+  })]),
+})])
+
+function interpretFinding(raw: unknown) {
+  const result = findingInterpretation.safeParse(raw)
+  if (!result.success) throw new InvestigationGenerationError('INVESTIGATION_TRUTH_INCOMPATIBLE', '功能检查定性结果缺少有效判读标记')
+  return result.data[0].coding[0].code === 'N' ? 'normal' : 'abnormal'
 }
 
 const measurementSchema = z
@@ -282,6 +296,7 @@ function matchesExamConclusion(
 }
 
 export interface ExaminationResultResolverDeps {
+  readonly examinationCatalog?: ReadonlyMap<string, ReadonlyMap<string, unknown>>
   readonly cases?: SyntheticCaseRepository
   readonly caseSources?: CaseSourceResolutionService
   readonly diagnostics?: DiagnosticsRepository
@@ -292,6 +307,7 @@ export interface ExaminationResultResolverDeps {
 
 /** Simulator-only boundary: private truth is consumed here and only validated result values leave it. */
 export class ExaminationResultResolver {
+  readonly #examinationCatalog: ExaminationResultResolverDeps['examinationCatalog']
   readonly #cases: SyntheticCaseRepository
   readonly #caseSources: CaseSourceResolutionService
   readonly #diagnostics: DiagnosticsRepository
@@ -302,6 +318,7 @@ export class ExaminationResultResolver {
   constructor(database: ClinMeshDatabase, deps: ExaminationResultResolverDeps = {}) {
     this.#diagnostics = deps.diagnostics ?? new DiagnosticsRepository(database)
     this.#fhir = deps.fhir ?? new FhirRepository(database)
+    this.#examinationCatalog = deps.examinationCatalog
     this.#cases = deps.cases ?? new SyntheticCaseRepository(database)
     this.#profiles = deps.profiles ?? new SyntheticPatientProfileRepository(database)
     this.#snapshots = deps.snapshots ?? new InvestigationResultRepository(database)
@@ -334,6 +351,10 @@ export class ExaminationResultResolver {
       throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少固定合成病例来源')
     }
     const service = examinationServiceSnapshotSchema.parse(JSON.parse(requestRow.service_snapshot_json))
+    const { examCode } = service
+    if (examCode === 'thyroid-neck-ultrasound') {
+      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+    }
     const source = this.#cases.get(workspaceId, sourceCtx.syntheticCaseId)
     const truth = this.#cases.getTruthForSimulator(workspaceId, sourceCtx.syntheticCaseId)
     if (source === undefined || truth === undefined) {
@@ -347,7 +368,10 @@ export class ExaminationResultResolver {
     if (profile === undefined) {
       throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查人口学来源缺失')
     }
-    const hidden = truth.hiddenResources.map(item => resourceSchema.parse(item.resource))
+    const panels = this.#examinationCatalog?.get(source.sourceHash)
+    const hidden = truth.hiddenResources.map(({ resource }) =>
+      resourceSchema.parse(panels?.get(canonicalJsonHash(resource)) ?? resource),
+    )
     const history = this.#cases
       .listVisibleResourceJsons(workspaceId, sourceCtx.syntheticCaseId)
       .map(json => resourceSchema.parse(JSON.parse(json)))
@@ -358,7 +382,7 @@ export class ExaminationResultResolver {
     const hasPriorSigned = this.#diagnostics.hasPriorSignedExaminationReport(
       scope,
       requestRow.case_id,
-      service.examCode,
+      examCode,
       requestId,
     )
     const stagePriority = buildTruthStagePriority({
@@ -366,7 +390,7 @@ export class ExaminationResultResolver {
       isRepeat: hasPriorSigned,
       isRevisit: sourceCtx.isRevisit,
     })
-    const requested = definitions[service.examCode]
+    const requested = definitions[examCode]
     const finalizedHidden = hidden.filter(finalizedObservation)
     const allTaggedMeasurements = finalizedHidden.flatMap((item) => {
       const parentStage = readTruthStage(item)
@@ -381,9 +405,9 @@ export class ExaminationResultResolver {
     const isSpecificExamMeasurement = (measurement: z.infer<typeof measurementSchema>) =>
       requested.some(definition => matchesExamMetric(
         measurement,
-        service.examCode,
+        examCode,
         definition,
-        !(service.examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate'),
+        !(examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate'),
       ))
     const examSpecificBucket = selectStageBucket(
       allTaggedMeasurements.filter(entry => isSpecificExamMeasurement(entry.measurement)),
@@ -392,7 +416,7 @@ export class ExaminationResultResolver {
     )
     const selectedMetricStage: CaseTruthStage | undefined = examSpecificBucket?.stage
     const conclusionCandidates = finalizedHidden
-      .filter(item => matchesExamConclusion(item, service.examCode))
+      .filter(item => matchesExamConclusion(item, examCode))
       .map(item => ({ resource: item, stage: readTruthStage(item) }))
     const conclusionBucket = selectStageBucket(conclusionCandidates, entry => entry.stage, stagePriority)
     const resolvedStage = selectedMetricStage ?? conclusionBucket?.stage
@@ -425,12 +449,12 @@ export class ExaminationResultResolver {
         : rawUnit
     )
     const exact = requested.map((definition) => {
-      if (service.examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate' && !hasEcgSpecificTruth) {
+      if (examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate' && !hasEcgSpecificTruth) {
         return undefined
       }
       const directMatches = stageMeasurements.filter(measurement => matchesExamMetric(
         measurement,
-        service.examCode,
+        examCode,
         definition,
         false,
       ))
@@ -438,12 +462,12 @@ export class ExaminationResultResolver {
         ? directMatches
         : stageMeasurements.filter(measurement => matchesExamMetric(
             measurement,
-            service.examCode,
+            examCode,
             definition,
             true,
           ))
       const values = matches.map((item) => {
-        if (typeof definition.value !== 'number') return { value: item.valueString }
+        if (typeof definition.value !== 'number') return { value: item.valueString, interpretation: item.interpretation }
         const quantity = z.object({
           value: z.number().finite(),
           code: z.string().optional(),
@@ -526,7 +550,7 @@ export class ExaminationResultResolver {
     const content: InvestigationResultContent = investigationResultContentSchema.parse({
       conclusion: hasExact
         ? (exactConclusion ?? '功能检查结果见结构化指标，请结合临床判断。')
-        : service.examCode === 'ecg-12-lead'
+        : examCode === 'ecg-12-lead'
           ? '窦性心律，未见明显 ST-T 异常（确定性合成成人基线）。'
           : '心脏结构及左室收缩、舒张功能未见明显异常（确定性合成成人基线）。',
       results: requested.map((definition, index) => {
@@ -569,9 +593,9 @@ export class ExaminationResultResolver {
               : value > (definition.high ?? 1000)
                 ? 'high'
                 : 'normal'
-            : value === definition.value
-              ? 'normal'
-              : 'abnormal',
+            : definition.requiresInterpretation
+              ? observation ? interpretFinding(observation.interpretation) : 'normal'
+              : value === definition.value ? 'normal' : 'abnormal',
           referenceRange: {
             text: typeof definition.value === 'string' ? definition.value : `${definition.low}–${definition.high}`,
             ...(definition.low === undefined ? {} : { low: definition.low }),

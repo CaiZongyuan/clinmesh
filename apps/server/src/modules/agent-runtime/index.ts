@@ -1,4 +1,5 @@
 export {
+  AGENT_OUTPUT_TELEMETRY_PORT,
   AGENT_RUNTIME_PORT,
   AgentSessionError,
   ArtifactServiceError,
@@ -10,9 +11,16 @@ export {
   createOperationClient,
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
+  type AgentActiveAssemblyFilter,
+  type AgentCollaborationCanvasBridgePort,
+  type AgentCollaborationCanvasServicePort,
+  type AgentCollaborationCanvasSessionContext,
+  type AgentCollaborationCanvasToolsBundle,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
+  type AgentOutputTelemetryEvent,
+  type AgentOutputTelemetryPort,
   type AgentRuntimePort,
   type AgentScopeResolverPort,
   type AgentSessionActor,
@@ -26,7 +34,7 @@ export {
   type ClinicalReadPort,
   type ConsultationDialogueErrorCode,
   type ConsultationDialoguePort,
-  type EphemeralHisAuthContext,
+  type AssistantSessionScope,
   type InProcessHisDispatcher,
   type ModelTaskWaitingReadPort,
   type ModelUsageRecorder,
@@ -75,14 +83,6 @@ export {
   type VerifiedArtifactReceipt,
   type VerifiedWidgetReceipt,
 } from './domain/agent-presentation-tools.ts'
-export {
-  assertSafeOpenArtifactToolArgs,
-  createOpenArtifactToolsBundle,
-  parseVerifiedOpenArtifactReceipt,
-  type OpenArtifactSessionContext,
-  type OpenArtifactToolsBundle,
-  type VerifiedOpenArtifactReceipt,
-} from './domain/open-artifact-tools.ts'
 
 // ── Infra Exports ───────────────────────────────────────────────────────────
 export {
@@ -108,41 +108,16 @@ export {
   createVisibleCaseReader,
   type ReadableDoctorCaseDetail,
 } from './application/agent-clinical-reader.ts'
-export {
-  ClinMeshDevReflectionConfigDoc,
-  ClinMeshDevReflectionsDoc,
-  DEFAULT_ALLOW_MODEL_SELF_REFLECTION,
-  DEFAULT_CONSECUTIVE_ERROR_THRESHOLD,
-  DEFAULT_COOLDOWN_MINUTES,
-  DEFAULT_MAX_INDEX_BYTES,
-  DEFAULT_MAX_INDEX_LINES,
-  DEFAULT_MAX_REFLECTION_FILE_BYTES,
-  DEFAULT_MAX_REFLECTION_FILES,
-  DEFAULT_MAX_TURN_APPROVALS,
-  DEFAULT_MAX_TURN_DURATION_SEC,
-  DEFAULT_MAX_TURN_TOOL_CALLS,
-  DEFAULT_MIN_TOOL_CALLS_FOR_SLOW_TRIGGER,
-  buildDefaultDevReflectionSettings,
-  createDevReflectionRuntime,
-  extractErrorCodeFromText,
-  formatDevReflectionMarkdown,
-  isDevReflectionDiskWriteAllowed,
-  isDevReflectionEnabled,
-  persistDevReflectionToDisk,
-  redactDevReflection,
-  redactSensitiveDevText,
-  resolveDevReflectionDir,
-  type DevReflectionConfig,
-  type DevReflectionDiskWriteOptions,
-  type DevReflectionDiskWritePolicyOptions,
-  type DevReflectionRuntime,
-  type StoredDevReflection,
-  type StoredDevReflectionConfigDoc,
-  type StoredDevReflectionsDoc,
+export type {
+  DevReflectionConfig,
+  DevReflectionDiskWriteOptions,
+  DevReflectionDiskWritePolicyOptions,
+  DevReflectionRuntime,
+  StoredDevReflection,
+  StoredDevReflectionConfigDoc,
+  StoredDevReflectionsDoc,
 } from './application/agent-dev-reflection.ts'
 export {
-  APPROVAL_SUMMARY_MAP,
-  APPROVAL_TITLE_MAP,
   ClinMeshPendingApprovalsDoc,
   ClinMeshUiBridgeDoc,
   ClinicianApprovalSignal,
@@ -150,15 +125,12 @@ export {
   canonicalIdempotencyInputHash,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
-  formatApprovalSummary,
-  formatApprovalTitle,
   hisOpToToolName,
   stripDynamicVersionFields,
   type ExecuteHisOperationOptions,
   type HisToolsBundleOptions,
   type ProductionHisToolsBundle,
   type StoredApprovalDetailItem,
-  type StoredCompletedBatchResult,
   type StoredPendingApproval,
   type StoredPendingApprovalsDoc,
   type StoredUiBridgeDoc,
@@ -166,15 +138,33 @@ export {
 export {
   AgentOutputScorerService,
   AgentOutputScorerServiceError,
+  type AgentOutputScorerOutpatientContext,
   type AgentOutputScorerReadPort,
   type AgentOutputScorerServiceOptions,
 } from './application/agent-output-scorer-service.ts'
 export {
+  BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS,
+  createAgentScopeResolverFromPorts,
+  createMinimalAgentScopeResolver,
+  type AgentScopeLookupPorts,
+} from './application/agent-scope-resolver.ts'
+export {
   AgentDoc,
   AgentSessionService,
+  ClinMeshExecutionPolicyConfigDoc,
+  ClinMeshOpenArtifactConfigDoc,
+  ClinMeshOpenArtifactPendingWakesDoc,
   SESSION_HISTORY_WINDOW_LIMIT,
+  loadDefaultCodemodeRuntime,
   type AgentSessionServiceOptions,
+  type CodemodeRuntimeLoader,
+  type LoadedCodemodeRuntime,
+  type StoredExecutionPolicyConfigDoc,
+  type StoredOpenArtifactConfigDoc,
+  type StoredOpenArtifactPendingWakesDoc,
+  type StoredWorkspaceExecutionPolicy,
 } from './application/agent-session-service.ts'
+export { respondAsSimulatedPatient } from './application/simulated-patient.ts'
 export { ArtifactService } from './application/artifact-service.ts'
 export {
   ConsultationDialogueService,
@@ -188,18 +178,6 @@ export {
 export { ModelUsageControl } from './application/model-usage-control.ts'
 export { ModelUsageRetention } from './application/model-usage-retention.ts'
 export { ModelUsageService } from './application/model-usage-service.ts'
-export {
-  ClinMeshOpenArtifactConfigDoc,
-  ClinMeshOpenArtifactPendingWakesDoc,
-  OpenArtifactService,
-  buildDefaultOpenArtifactConfig,
-  bundledOpenArtifactPackageSchema,
-  discoverBundledOpenArtifactRuntime,
-  type BundledOpenArtifactRuntime,
-  type OpenArtifactServiceOptions,
-  type StoredOpenArtifactConfigDoc,
-  type StoredOpenArtifactPendingWakesDoc,
-} from './application/open-artifact-service.ts'
 export {
   AgentRuntimeService,
   type AgentRuntimeServiceOptions,

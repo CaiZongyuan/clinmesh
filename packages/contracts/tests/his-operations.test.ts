@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assertHisOperationIdentityInvariants,
+  assertHisOperationPreviewableInvariants,
   excludedHisRoutes,
   getHisOperation,
   type HisOperationDefinition,
+  hisOperationIdentitySchema,
+  hisOperationWorldSchema,
+  isHisOperationPreviewable,
+  isPreviewableForbiddenOperation,
   listHisOperations,
+  listActiveHisOperations,
   matchHisOperation,
 } from '@clinmesh/contracts/his-operations'
 import { createAgentCapabilityGrantInputSchema } from '@clinmesh/contracts/agent'
@@ -20,6 +27,17 @@ const clinicalDocumentOperationIds = {
 } as const
 
 describe('HIS operation catalog', () => {
+  it('闭环动作组需要两个模块同时启用，签批不可注入动作或伪造患者确认', () => {
+    const actions = (enabledModules: string[]) => listActiveHisOperations({ enabledModules }).map(item => item.id).filter(id => id.startsWith('longitudinal.action.')).sort()
+    expect(actions(['longitudinal-care'])).toEqual([])
+    expect(actions(['clinical-proposal'])).toEqual([])
+    expect(actions(['clinical-proposal', 'longitudinal-care'])).toEqual(['longitudinal.action.apply', 'longitudinal.action.edit', 'longitudinal.action.preview'])
+    const target = { closureId: 'closure', changesetId: 'set', patientId: 'patient', revision: 2, rev: 4 }
+    const input = { ...target, actions: [{ kind: 'contact', releaseId: 'release', contact: 'patient-confirmed', note: '合成' }] }
+    expect(getHisOperation('longitudinal.action.edit').input.safeParse(input).success).toBe(false)
+    expect(getHisOperation('longitudinal.action.apply').input.safeParse(input).success).toBe(false)
+    expect(getHisOperation('longitudinal.action.apply').http.encodeBody?.(target)).toEqual({ changesetId: 'set', patientId: 'patient', revision: 2, rev: 4 })
+  })
   it('手工释放保留旧调用兼容，编码审阅版本并限制为正整数', () => {
     const operation = getHisOperation('inpatient.drg.reservation.release')
     const original = { admissionId: 'synthetic-admission', encounterVersion: '2',
@@ -33,6 +51,21 @@ describe('HIS operation catalog', () => {
     for (const expectedReservationVersion of [0, -1, 1.5, '2'])
       expect(operation.input.safeParse({ ...original, expectedReservationVersion }).success).toBe(false)
     expect(operation.version).toBe(7)
+    for (const [id, method, path] of [
+      ['inpatient.drg.reservation.read', 'GET', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.create', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.replace-batch', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch'],
+      ['inpatient.drg.reservation.release', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release'],
+    ] as const) {
+      const op = getHisOperation(id)
+      expect(op.ownerModule, id).toBe('billing')
+      expect(op.http.method, id).toBe(method)
+      expect(op.http.path, id).toBe(path)
+    }
+    expect(matchHisOperation('GET', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/replace-batch')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/res-1/release')).toBeUndefined()
   })
   it('结算后收退确认声明原预览token，恢复只接受原尝试及版本', () => {
     for (const kind of ['refund', 'payment']) {
@@ -102,8 +135,10 @@ describe('HIS operation catalog', () => {
       id: 'reference.diagnoses.search',
       mode: 'query',
       roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-      version: 2,
+      version: 3,
     })
+    expect(operation.input.parse({ conceptId: 'diagnosis:hypertension' })).toEqual({ conceptId: 'diagnosis:hypertension', page: 1, pageSize: 20 })
+    expect(operation.input.safeParse({ conceptId: '' }).success).toBe(false)
     expect(operation.input.parse({ page: 1, pageSize: 20, query: '糖尿病' })).toEqual({
       page: 1,
       pageSize: 20,
@@ -111,7 +146,8 @@ describe('HIS operation catalog', () => {
     })
     expect(operation.input.safeParse({ page: 1, pageSize: 20, query: '血' }).success).toBe(false)
     const medicationOperation = getHisOperation('reference.medications.search')
-    expect(medicationOperation.version).toBe(4)
+    expect(medicationOperation.version).toBe(5)
+    expect(medicationOperation.input.parse({ productId: 'reference-product-12' })).toEqual({ productId: 'reference-product-12', page: 1, pageSize: 20 })
     expect(medicationOperation.input.parse({ page: 1, pageSize: 20, query: '氯' })).toEqual({
       page: 1,
       pageSize: 20,
@@ -130,6 +166,16 @@ describe('HIS operation catalog', () => {
         id: operation.id,
         roles: operation.roles,
       }))).toEqual([
+      {
+        cliPath: 'reference releases list',
+        id: 'reference.releases.list',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'reference offline-inventories list',
+        id: 'reference.offline-inventories.list',
+        roles: ['administrator'],
+      },
       {
         cliPath: 'reference diagnoses search',
         id: 'reference.diagnoses.search',
@@ -175,6 +221,31 @@ describe('HIS operation catalog', () => {
         id: 'catalog.concept-vocabulary.read',
         roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
       },
+      {
+        cliPath: 'catalog concept-mappings list',
+        id: 'catalog.concept-mappings.list',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings propose',
+        id: 'catalog.concept-mappings.propose',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings approve',
+        id: 'catalog.concept-mappings.approve',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings reject',
+        id: 'catalog.concept-mappings.reject',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings deprecate',
+        id: 'catalog.concept-mappings.deprecate',
+        roles: ['administrator'],
+      },
     ])
   })
 
@@ -195,13 +266,24 @@ describe('HIS operation catalog', () => {
         mode: 'query',
         requirements: { expectedVersions: false, idempotency: 'none' },
         risk: 'read',
-        roles: ['cashier', 'outpatient-doctor', 'pharmacist', 'registrar', 'triage-nurse'],
+        roles: [
+          'cashier',
+          'followup-nurse',
+          'inpatient-doctor',
+          'medical-insurance',
+          'medical-records',
+          'outpatient-doctor',
+          'pharmacist',
+          'registrar',
+          'triage-nurse',
+          'ward-nurse',
+        ],
       },
       {
         id: 'patient.create',
         mode: 'command',
         requirements: { expectedVersions: false, idempotency: 'required' },
-        risk: 'write',
+        risk: 'high-risk-write',
         roles: ['registrar'],
       },
       {
@@ -215,7 +297,7 @@ describe('HIS operation catalog', () => {
         id: 'registration.create',
         mode: 'command',
         requirements: { expectedVersions: true, idempotency: 'required' },
-        risk: 'write',
+        risk: 'high-risk-write',
         roles: ['registrar'],
       },
       {
@@ -431,7 +513,8 @@ describe('HIS operation catalog', () => {
         risk: 'high-risk-write',
       },
     ])
-    expect(listHisOperations().some(operation => operation.id.includes('revisit'))).toBe(false)
+    expect(listHisOperations().filter(operation => operation.id.includes('revisit')).map(operation => operation.id))
+      .toEqual(['outpatient.previsit.read'])
   })
 
   it('publishes the independent prescription and medication conclusion lifecycle', () => {
@@ -440,6 +523,7 @@ describe('HIS operation catalog', () => {
       ['encounter.prescription.draft.delete', 'draft', 'write'],
       ['encounter.prescription.issue', 'command', 'high-risk-write'],
       ['encounter.medication-conclusion.confirm-none', 'command', 'high-risk-write'],
+      ['encounter.medication-conclusion.withdraw-none', 'command', 'high-risk-write'],
       ['prescription.withdraw', 'command', 'high-risk-write'],
     ]
     expect(expected.map(([id]) => {
@@ -475,7 +559,6 @@ describe('HIS operation catalog', () => {
       ['encounter.imaging-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['imaging-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
       ['imaging-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -509,7 +592,6 @@ describe('HIS operation catalog', () => {
       ['encounter.pathology-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['pathology-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
       ['pathology-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -550,7 +632,6 @@ describe('HIS operation catalog', () => {
       ['encounter.laboratory-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.retry-generation', 'command', 'write', ['outpatient-doctor']],
-      ['laboratory-report.acknowledge', 'command', 'write', ['outpatient-doctor']],
       ['laboratory-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -787,6 +868,7 @@ describe('HIS operation catalog', () => {
       'encounter.laboratory-request.draft.set': 'laboratory-request.save-draft',
       'encounter.laboratory-request.issue': 'laboratory-request.issue',
       'encounter.medication-conclusion.confirm-none': 'encounter.confirm-no-medication',
+      'encounter.medication-conclusion.withdraw-none': 'encounter.withdraw-no-medication',
       'encounter.pathology-request.draft.delete': 'pathology-request.delete-draft',
       'encounter.pathology-request.draft.set': 'pathology-request.save-draft',
       'encounter.pathology-request.issue': 'pathology-request.issue',
@@ -810,22 +892,50 @@ describe('HIS operation catalog', () => {
       counts[skill] = (counts[skill] ?? 0) + 1
     }
 
+    for (const command of ['claim-orphan', 'return-visit', 'issue-external', 'abnormal-followup']) {
+      expect(getHisOperation(`longitudinal.closure.${command}`)).toMatchObject({
+        skill: 'clinmesh-doctor', roles: ['outpatient-doctor'], identities: ['human'],
+        cliPath: ['longitudinal', 'closure', command], mode: 'command',
+      })
+    }
+    for (const query of ['list', 'read']) {
+      expect(getHisOperation(`longitudinal.care-plan.${query}`)).toMatchObject({
+        skill: 'clinmesh-doctor', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+        cliPath: ['longitudinal', 'care-plan', query], mode: 'query', risk: 'read',
+      })
+      expect(getHisOperation(`longitudinal.work-item.${query}`)).toMatchObject({
+        skill: 'clinmesh-followup', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+        cliPath: ['longitudinal', 'work-item', query], mode: 'query', risk: 'read',
+      })
+    }
+    expect(getHisOperation('longitudinal.work-item.outreach.list')).toMatchObject({
+      skill: 'clinmesh-followup', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+      cliPath: ['longitudinal', 'work-item', 'outreach', 'list'], mode: 'query', risk: 'read',
+    })
+    for (const command of ['claim', 'record-contact', 'escalate', 'resolve']) {
+      expect(getHisOperation(`longitudinal.work-item.${command}`)).toMatchObject({
+        skill: 'clinmesh-followup', roles: ['followup-nurse', 'outpatient-doctor'], identities: ['human'],
+        cliPath: ['longitudinal', 'work-item', command], mode: 'command', risk: 'write',
+      })
+    }
     expect(counts).toEqual({
-      'clinmesh-administrator': 8,
+      'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 80,
+      'clinmesh-doctor': 133,
       'clinmesh-fhir': 5,
-      'clinmesh-inpatient': 128,
-      'clinmesh-pharmacy': 3,
-      'clinmesh-registration': 10,
-      'clinmesh-shared': 1,
+      'clinmesh-followup': 7,
+      'clinmesh-inpatient': 130,
+      'clinmesh-pharmacy': 4,
+      'clinmesh-registration': 11,
+      'clinmesh-shared': 7,
       'clinmesh-triage': 2,
     })
   })
 
   it('publishes identity, error, preview, and server handler ownership metadata', () => {
     expect(listHisOperations().every(operation => (
-      operation.identities.join(',') === 'agent,human'
+      operation.identities.length > 0
+      && operation.identities.every(identity => hisOperationIdentitySchema.safeParse(identity).success)
       && operation.error.safeParse({
         code: 'example',
         message: 'Example error',
@@ -857,9 +967,296 @@ describe('HIS operation catalog', () => {
     expect(getHisOperation('fhir.resource.search').handlerOwner).toBe('FhirRepository')
     expect(getHisOperation('patient.create').handlerOwner).toBe('WorkflowService')
   })
+
+  it('publishes system identity enum, single-list identity invariants, sandbox-only worlds, 12 high-risk upgrades, and 3 financial preview corrections', () => {
+    expect(hisOperationIdentitySchema.options).toEqual(['agent', 'human', 'system'])
+    expect(hisOperationWorldSchema.options).toEqual(['sandbox', 'live'])
+
+    const operations = listHisOperations()
+
+    // W0-3c: tighten all existing command & draft writes to ['human'] except the single registered
+    // recovery exception clinicalDocumentOperationIds.cancelSign (['agent', 'human']), keep all
+    // query & preview operations at ['agent', 'human'], satisfy permanent identity invariants,
+    // and never declare a second per-world identity list.
+    const systemAllowedQueryIds = new Set([
+      'inbound.sources.list',
+      'inbound.dead-letters.list',
+    ])
+    const humanOnlyQueryIds = new Set([
+      'evidence.document.list',
+      'personal-item.list',
+      'voice.ambient-scribe.read',
+      'workspace.events',
+      'admin.duty-roster.list',
+      'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
+    ])
+    const systemAllowedWriteIds = new Set([
+      'inbound.backfill.trigger',
+      'inbound.dead-letter.retry',
+    ])
+
+    for (const operation of operations) {
+      expect(operation.identities.length, operation.id).toBeGreaterThan(0)
+      expect([...new Set(operation.identities)], operation.id).toEqual(operation.identities)
+      for (const identity of operation.identities) {
+        expect(hisOperationIdentitySchema.safeParse(identity).success, `${operation.id}: ${identity}`).toBe(true)
+      }
+      if (systemAllowedQueryIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human', 'system'])
+      } else if (humanOnlyQueryIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['human'])
+      } else if (systemAllowedWriteIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['human', 'system'])
+      } else if (operation.id === 'clinical-changeset.propose' || operation.id === 'agent-action.propose') {
+        expect(operation.identities, operation.id).toEqual(['agent'])
+      } else if (operation.id === 'agent-write-approval.read' || operation.id === 'clinical-changeset.sign.preview') {
+        expect(operation.identities, operation.id).toEqual(['human'])
+      } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+      } else if (operation.id === 'outpatient.case.direct-intake' || operation.id === 'evidence.external-report.ingest') {
+        expect(operation.identities, operation.id).toEqual(['human', 'system'])
+      } else {
+        expect(operation.identities, operation.id).toEqual(['human'])
+      }
+      expect(() => assertHisOperationIdentityInvariants(operation), operation.id).not.toThrow()
+      const identityLikeKeys = Object.keys(operation).filter(key => /identit/i.test(key))
+      expect(identityLikeKeys, operation.id).toEqual(['identities'])
+      expect(operation.worlds.length, operation.id).toBeGreaterThan(0)
+      expect([...new Set(operation.worlds)], operation.id).toEqual(operation.worlds)
+      for (const world of operation.worlds) {
+        expect(hisOperationWorldSchema.safeParse(world).success, `${operation.id}: ${world}`).toBe(true)
+      }
+    }
+
+    expect(
+      operations
+        .filter(operation => (operation.mode === 'command' || operation.mode === 'draft') && operation.identities.includes('agent'))
+        .map(operation => operation.id),
+    ).toEqual([clinicalDocumentOperationIds.cancelSign])
+    expect(
+      operations
+        .filter(operation => (
+          (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose')
+          && !operation.identities.includes('agent')
+        ))
+        .map(operation => operation.id)
+        .sort(),
+    ).toEqual([
+      'admin.duty-roster.list',
+      'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
+      'clinical-changeset.sign.preview',
+      'evidence.document.list',
+      'personal-item.list',
+      'voice.ambient-scribe.read',
+      'workspace.events',
+    ])
+    expect(getHisOperation('clinical-changeset.sign.preview').identities).toEqual(['human'])
+
+    const expectedSandboxOnlyIds = [
+      'admin.authored-case-pack.prepare',
+      'admin.authored-case-pack.read',
+      'admin.consultation-mode.set',
+      'admin.disease-packs.dev-reload',
+      'admin.pci-case.prepare',
+      'doctor.consultation.participate',
+      'encounter.consultation.ask',
+      'encounter.consultation.reply.retry',
+      'registration.synthetic-case.list',
+      'registration.synthetic-case.start',
+      'registration.synthetic-case.start-inpatient',
+    ] as const
+    const actualSandboxOnlyIds = operations
+      .filter(operation => operation.worlds.length === 1 && operation.worlds[0] === 'sandbox')
+      .map(operation => operation.id)
+      .toSorted()
+    expect(actualSandboxOnlyIds).toEqual([...expectedSandboxOnlyIds])
+    for (const operation of operations) {
+      if ((expectedSandboxOnlyIds as readonly string[]).includes(operation.id)) {
+        expect(operation.worlds, operation.id).toEqual(['sandbox'])
+      } else {
+        expect(operation.worlds, operation.id).toEqual(['sandbox', 'live'])
+      }
+    }
+
+    // 12 clinical/identity write operations upgraded to high-risk-write
+    const upgradedHighRiskIds = [
+      'patient.create',
+      'registration.create',
+      'doctor.case.bedside-questionnaire.record',
+      'encounter.risk-assessment.record',
+      'inpatient.investigation.acknowledge',
+      'inpatient.vital-signs.record',
+      'inpatient.risk-assessment.record',
+      'inpatient.bedside-questionnaire.record',
+    ] as const
+    for (const id of upgradedHighRiskIds) {
+      expect(getHisOperation(id).risk, id).toBe('high-risk-write')
+    }
+
+    // sign.cancel stays write (withdraws an unconsumed signing preparation only)
+    expect(getHisOperation(clinicalDocumentOperationIds.cancelSign)).toMatchObject({
+      identities: ['agent', 'human'],
+      mode: 'command',
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })
+
+    // 3 inpatient post-settlement financial preview operations corrected from command to preview (risk stays write)
+    for (const id of [
+      'inpatient.financial.payment.preview',
+      'inpatient.financial.refund.preview',
+      'inpatient.financial.insurance.preview',
+    ] as const) {
+      expect(getHisOperation(id), id).toMatchObject({
+        mode: 'preview',
+        risk: 'write',
+        worlds: ['sandbox', 'live'],
+      })
+    }
+    expect(getHisOperation('inbound.dead-letter.discard')).toMatchObject({
+      cliPath: ['admin', 'inbound', 'dead-letters', 'discard'],
+      commandOperation: 'inbound.dead-letter.discard',
+      handlerOwner: 'InboundReliabilityService',
+      http: { method: 'POST', path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard' },
+      identities: ['human'],
+      mode: 'command',
+      ownerModule: 'kernel',
+      requirements: { expectedVersions: false, idempotency: 'required' },
+      risk: 'high-risk-write',
+      roles: ['administrator'],
+      skill: 'clinmesh-administrator',
+      worlds: ['sandbox', 'live'],
+    })
+    for (const [id, mode, risk, identities] of [
+      ['inbound.sources.list', 'query', 'read', ['agent', 'human', 'system']],
+      ['inbound.dead-letters.list', 'query', 'read', ['agent', 'human', 'system']],
+      ['inbound.backfill.trigger', 'command', 'write', ['human', 'system']],
+      ['inbound.dead-letter.retry', 'command', 'write', ['human', 'system']],
+    ] as const) {
+      expect(getHisOperation(id), id).toMatchObject({
+        handlerOwner: 'InboundReliabilityService',
+        identities: [...identities],
+        mode,
+        ownerModule: 'kernel',
+        risk,
+        roles: ['administrator'],
+        skill: 'clinmesh-administrator',
+        worlds: ['sandbox', 'live'],
+      })
+    }
+  })
+
+  it('enforces that system identity is rejected on draft and high-risk-write operations while allowed on non-draft read/write operations', () => {
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.save',
+      identities: ['human', 'system'],
+      mode: 'draft',
+      risk: 'write',
+    })).toThrow(/cannot allow system identity: synthetic\.draft\.save/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.commit.high-risk',
+      identities: ['system'],
+      mode: 'command',
+      risk: 'high-risk-write',
+    })).toThrow(/cannot allow system identity: synthetic\.commit\.high-risk/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.high-risk',
+      identities: ['agent', 'system'],
+      mode: 'draft',
+      risk: 'high-risk-write',
+    })).toThrow(/cannot allow system identity: synthetic\.draft\.high-risk/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.inbound.sync',
+      identities: ['system'],
+      mode: 'command',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.catalog.read',
+      identities: ['agent', 'human', 'system'],
+      mode: 'query',
+      risk: 'read',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.preview.write',
+      identities: ['human', 'system'],
+      mode: 'preview',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.draft.human-only',
+      identities: ['human'],
+      mode: 'draft',
+      risk: 'write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.commit.human-only',
+      identities: ['human'],
+      mode: 'command',
+      risk: 'high-risk-write',
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'required' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-bad-risk',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'high-risk-write',
+    })).toThrow(/must declare risk 'write'/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-agent',
+      identities: ['human'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/must allow agent identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-system',
+      identities: ['agent', 'human', 'system'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/cannot allow system identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-single-world',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'write',
+      worlds: ['sandbox'],
+    })).toThrow(/must allow both sandbox and live worlds/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-idempotency',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'none' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).toThrow(/must require idempotency/)
+  })
 })
 
-it('keeps functional examinations narrow and encodes versioned report acknowledgement', () => {
+it('功能检查开单与修订保留版本校验，门诊无逐份复核命令', () => {
   const draft = getHisOperation('encounter.examination-request.draft.set')
   const input = { encounterId: 'encounter-1', encounterVersion: '3', expectedDraftVersion: 0,
     serviceId: 'examination-ecg-12-lead', indication: '活动后心悸' }
@@ -867,12 +1264,45 @@ it('keeps functional examinations narrow and encodes versioned report acknowledg
     input: { expectedDraftVersion: 0, serviceId: 'examination-ecg-12-lead', indication: '活动后心悸' } })
   expect(draft.input.safeParse({ ...input, findings: '窦性心律' }).success).toBe(false)
   expect(draft.input.safeParse({ ...input, assetId: 'asset-1' }).success).toBe(false)
-  const acknowledge = getHisOperation('examination-report.acknowledge')
-  expect(acknowledge.http.encodeBody?.({ requestId: 'request-1', expectedRequestVersion: 4,
-    diagnosticReportId: 'report-1', diagnosticReportVersion: '2' })).toEqual({
-    expectedVersions: { 'DiagnosticReport/report-1': '2' }, input: { expectedRequestVersion: 4 } })
-  expect(acknowledge.roles).toEqual(['outpatient-doctor'])
-  expect(acknowledge.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  expect(listHisOperations().filter(op => op.id.endsWith('-report.acknowledge'))).toEqual([])
+  const correct = getHisOperation('examination-report.correct')
+  expect(correct).toMatchObject({
+    cliPath: ['examination-report', 'correct'],
+    http: { method: 'POST', path: '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct' },
+    identities: ['human'],
+    mode: 'command',
+    ownerModule: 'diagnostics',
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    skill: 'clinmesh-doctor',
+  })
+  expect(correct.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  const correctInput = {
+    conclusion: '窦性心律，未见明显 ST-T 改变。',
+    diagnosticReportId: 'report-1',
+    diagnosticReportVersion: '1',
+    expectedRequestVersion: 4,
+    reason: '复核心电图波形更正心室率',
+    requestId: 'request-1',
+    results: [{
+      code: 'ventricular-rate',
+      display: '心室率',
+      interpretation: 'normal' as const,
+      referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+      unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' as const },
+      value: 76,
+    }],
+  }
+  expect(correct.input.safeParse(correctInput).success).toBe(true)
+  expect(correct.http.encodeBody?.(correctInput)).toEqual({
+    expectedVersions: { 'DiagnosticReport/report-1': '1' },
+    input: {
+      conclusion: correctInput.conclusion,
+      expectedRequestVersion: 4,
+      reason: correctInput.reason,
+      results: correctInput.results,
+    },
+  })
   for (const id of ['doctor.case.history.search', 'doctor.case.history.read']) {
     const operation = getHisOperation(id)
     expect(operation.roles).toEqual(['outpatient-doctor'])
@@ -1243,6 +1673,21 @@ it('publishes narrow read-only order set template and draft operations without r
   })
   expect(packPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
+  const localBatchIngest = getHisOperation('local-ingestion.batch.ingest')
+  expect(localBatchIngest).toMatchObject({
+    cliPath: ['local-ingestion', 'batch', 'ingest'],
+    commandOperation: 'local-ingestion.batch.ingest',
+    handlerOwner: 'LocalSourceIngestionService',
+    http: { method: 'POST', path: '/api/his/v1/local-ingestion/batches' },
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    skill: 'clinmesh-administrator',
+    version: 1,
+    worlds: ['sandbox', 'live'],
+  })
 })
 
 it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss operations with expectedVersions false', () => {
@@ -1257,4 +1702,91 @@ it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss o
       idempotency: 'required',
     })
   }
+})
+
+it('marks exactly the initial clinical-changeset step operations as previewable and forbids cache-mutating operations', () => {
+  const expectedPreviewableIds = [
+    clinicalDocumentOperationIds.draftSet,
+    clinicalDocumentOperationIds.previewSign,
+    clinicalDocumentOperationIds.sign,
+    clinicalDocumentOperationIds.revise,
+    'encounter.diagnosis.draft.set',
+    'encounter.diagnosis.confirm',
+    'encounter.laboratory-request.issue',
+    'encounter.imaging-request.issue',
+    'encounter.pathology-request.issue',
+    'encounter.examination-request.issue',
+    'encounter.prescription.draft.set',
+    'encounter.prescription.issue',
+    'encounter.medication-conclusion.confirm-none',
+    'inpatient.order.issue',
+    'inpatient.order.request-stop',
+    'inpatient.investigation.issue',
+    'inpatient.discharge.issue',
+  ] as const
+
+  const actualPreviewableIds = listHisOperations()
+    .filter(operation => operation.previewable)
+    .map(operation => operation.id)
+    .toSorted()
+
+  expect(actualPreviewableIds).toEqual([...expectedPreviewableIds].toSorted())
+
+  for (const operation of listHisOperations()) {
+    expect(typeof operation.previewable, operation.id).toBe('boolean')
+    expect(() => assertHisOperationPreviewableInvariants(operation), operation.id).not.toThrow()
+  }
+
+  for (const id of expectedPreviewableIds) {
+    const op = getHisOperation(id)
+    expect(op.previewable, id).toBe(true)
+    expect(isHisOperationPreviewable(op.id), id).toBe(true)
+    if (op.commandOperation !== undefined) {
+      expect(isHisOperationPreviewable(op.commandOperation), op.commandOperation).toBe(true)
+    }
+  }
+
+  // 默认不可预演：非首批范围写操作、读操作与未知操作均不可预演
+  for (const nonPreviewable of [
+    'patient.create',
+    'patient.create-synthetic',
+    'patient.search',
+    'encounter.complete',
+    'unknown.non-existent.operation',
+  ]) {
+    expect(isHisOperationPreviewable(nonPreviewable), nonPreviewable).toBe(false)
+  }
+
+  // 带进程内缓存写入或医院配置包／手术目录相关的操作严禁标记为可预演
+  const forbiddenIds = [
+    'inpatient.surgery.request',
+    'inpatient.surgery.record-material',
+    'inpatient.surgery.complete',
+    'inpatient.surgery.convert-to-pci',
+    'admin.laboratory-services.publish',
+    'admin.deployment-policy.update',
+    'admin.disease-packs.disable',
+      'admin.disease-packs.enable',
+    'admin.integration-assessment.confirm',
+    'catalog.concept-mappings.approve',
+    'catalog.concept-mappings.deprecate',
+  ] as const
+  for (const id of forbiddenIds) {
+    const op = getHisOperation(id)
+    expect(op.previewable, id).toBe(false)
+    expect(isPreviewableForbiddenOperation(op), id).toBe(true)
+    expect(() => assertHisOperationPreviewableInvariants({ ...op, previewable: true }), id).toThrow(
+      /cannot be marked previewable/i,
+    )
+  }
+
+  // 查询与提议模式操作也不允许标记为可预演
+  const queryOp = getHisOperation('patient.search')
+  expect(() => assertHisOperationPreviewableInvariants({ ...queryOp, previewable: true })).toThrow(
+    /cannot be marked previewable/i,
+  )
+  const proposeOp = getHisOperation('catalog.concept-mappings.propose')
+  expect(() => assertHisOperationPreviewableInvariants({ ...proposeOp, previewable: true })).toThrow(
+    /cannot be marked previewable/i,
+  )
 })

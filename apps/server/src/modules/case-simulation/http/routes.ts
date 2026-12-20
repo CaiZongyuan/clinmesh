@@ -4,6 +4,9 @@ import { prepareImagingCasesRequestSchema } from '@clinmesh/contracts/imaging'
 import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
 import {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackEndRequestSchema,
+  goldenCasePackPrepareRequestSchema,
+  coronarySelectionSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -76,6 +79,7 @@ function caseSimulationErrorResponse(
       error instanceof WorkflowError ? error.conflict : undefined,
       error instanceof WorkflowError || error instanceof InpatientError ? error.reason : undefined,
       error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
+      error instanceof AuthoredCasePackError ? error.details : undefined,
     ), error.status)
   }
   if (
@@ -203,7 +207,57 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     try {
       const actor = await resolveActor(context)
       context.header('cache-control', 'private, no-store')
-      return context.json(caseSimulation.readGoldenCasePack(actor))
+      const query = context.req.query()
+      return context.json(caseSimulation.readGoldenCasePack(actor, Object.keys(query).length ? coronarySelectionSchema.parse(query) : undefined))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/unfinished', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.unfinishedGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.unfinishedGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/active', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.activeGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.activeGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/archived', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.archivedGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.archivedGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/sim/v1/synthetic-cases/golden-pack/end', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const { input } = goldenCasePackEndRequestSchema.parse(await context.req.json())
+      const key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
+      if (!caseSimulation.endGoldenCase) return invalidInputResponse(context)
+      return context.json(caseSimulation.endGoldenCase(actor, input.selection, input.expectedEpoch, key, {
+        archiveOtherCaseIds: input.archiveOtherCaseIds,
+        confirmPending: input.confirmPending,
+      }))
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }
@@ -213,9 +267,29 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
-      const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
+      const body = goldenCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-      return context.json(caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey))
+      const result = caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
+      const caseId = result.data.cases[0]?.case?.caseId
+      const effectivePrevisitMode = body.input.selection?.previsitMode ?? body.input.selection?.participation
+      if (caseId && effectivePrevisitMode === 'ai' && caseSimulation.waitForPrevisit) {
+        // Bound synchronous wait well below the 30s browser request timeout so multi-turn real-LLM previsit
+        // never times out the HTTP response; remaining rounds continue asynchronously in the background.
+        let waitTimer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            caseSimulation.waitForPrevisit(caseId),
+            new Promise<void>((resolve) => {
+              waitTimer = setTimeout(resolve, 10_000)
+              waitTimer.unref?.()
+            }),
+          ])
+        } finally {
+          if (waitTimer !== undefined) clearTimeout(waitTimer)
+        }
+      }
+      context.header('cache-control', 'private, no-store')
+      return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }
@@ -512,12 +586,14 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
-      return context.json(caseSimulation.startOutpatientVisit({
+      const result = caseSimulation.startOutpatientVisit({
         caseId: context.req.param('caseId'),
         context: actor,
         idempotencyKey,
         request,
-      }))
+      })
+      await caseSimulation.waitForPrevisit?.(context.req.param('caseId'))
+      return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error, 'The Synthetic Case visit request is invalid')
     }

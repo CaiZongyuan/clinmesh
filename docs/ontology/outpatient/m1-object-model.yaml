@@ -73,7 +73,7 @@ data_dictionaries:
             enabled: true
             sortOrder: 10
           - code: examination
-            label: 无像素功能检查（ECG/TTE）
+            label: 无像素功能检查
             enabled: true
             sortOrder: 20
           - code: imaging
@@ -144,6 +144,50 @@ data_dictionaries:
             label: 随访完整
             enabled: true
             sortOrder: 70
+          - code: no-unsigned-adopted-changeset
+            label: 无已采纳未签批变更
+            enabled: true
+            sortOrder: 80
+          - code: structured-directives-acknowledged
+            label: 结构化指令已确认录入
+            enabled: true
+            sortOrder: 90
+      - typeCode: REGISTRATION_INTAKE_SOURCE
+        typeName: 门诊接诊受理来源
+        description: 挂号记录写入的受控接诊来源编码，区分窗口挂号、医生直入接诊、外部系统入站同步与复诊窗口直入。
+        items:
+          - code: registrar
+            label: 窗口挂号受理
+            enabled: true
+            sortOrder: 10
+          - code: direct-intake
+            label: 门诊医生直入接诊
+            enabled: true
+            sortOrder: 20
+          - code: external-sync
+            label: 入站数据流系统同步
+            enabled: true
+            sortOrder: 30
+          - code: return-window
+            label: 复诊窗口直入接诊
+            enabled: true
+            sortOrder: 40
+      - typeCode: PAYMENT_GATE_POLICY
+        typeName: 收费门禁策略
+        description: 门诊与医技执行收费放行策略；内置本地缴费状态仅在全院范围且收费模块启用并配置为 required 时生效，与世界模式无关。
+        items:
+          - code: required
+            label: 本院强制先缴费后放行
+            enabled: true
+            sortOrder: 10
+          - code: external
+            label: 院外收费系统把关直放行
+            enabled: true
+            sortOrder: 20
+          - code: waived
+            label: 免收费用直接放行
+            enabled: true
+            sortOrder: 30
 
 aggregates:
   - id: AGG-PATIENT
@@ -210,7 +254,7 @@ aggregates:
     name: Registration
     alias: 门诊挂号记录
     aggregateType: AGGREGATE_ROOT
-    description: 现场普通门诊接诊受理事实。通过共享持久发号器生成 CM-OP-YYYYMMDD-流水号，不含预约（Appointment）与号源时段（Slot）。
+    description: 现场普通门诊接诊受理与门诊直入接诊事实。通过共享持久发号器生成 CM-OP-YYYYMMDD-流水号，记录受控 intakeSource（窗口挂号、直入接诊、外部同步或复诊窗口），不含预约（Appointment）与号源时段（Slot）。
     lifecycle:
       - registered
       - checked-in
@@ -257,6 +301,15 @@ aggregates:
         type: String
         required: false
         description: 若由就绪合成病例发起现场挂号，记录所绑定的 Synthetic Case Instance ID。
+      - name: intakeSource
+        label: 接诊受理来源
+        type: DictionaryRef
+        required: true
+        defaultValue: registrar
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: REGISTRATION_INTAKE_SOURCE
+        description: 区分窗口挂号（registrar）、门诊医生直入（direct-intake）、入站数据流同步（external-sync）与复诊窗口直入（return-window）。
       - name: status
         label: 挂号状态
         type: Enum
@@ -309,7 +362,7 @@ aggregates:
         label: 主接诊责任医生岗位
         type: String
         required: false
-        description: 首次接诊写入 outpatient_case_responsibility，单一主接诊医生负责本次就诊临床写入与完诊后纠错。
+        description: 首次接诊写入 outpatient_case_responsibility 并同步维护 identity 域 care_team_assignment（结束科室 unit-pool、写入 active outpatient-attending），单一主接诊医生负责本次就诊临床写入与完诊后纠错，仅可通过受控 care-team.transfer 在同科室单元池或医院本级门诊医生间转交。
       - name: visitKind
         label: 临床初复诊分类
         type: Enum
@@ -348,8 +401,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: singleResponsibleDoctor
-        expression: responsiblePractitionerRoleId == null || isImmutableAfterAssignment(responsiblePractitionerRoleId)
-        violationMessage: 普通门诊同一就诊同时只能绑定一名主接诊责任医生，禁止他人抢占接管。
+        expression: responsiblePractitionerRoleId == null || matchesActiveOutpatientAttending(responsiblePractitionerRoleId)
+        violationMessage: 普通门诊同一就诊同时只能绑定一名主接诊责任医生且须与生效中的 outpatient-attending 照护团队记录一致，禁止非责任医生抢占接管，仅允许经 care-team.transfer 受控转交。
         enforcedAt: ON_UPDATE
 
   - id: AGG-QUEUE-TASK
@@ -502,6 +555,42 @@ aggregates:
         expression: vitalSigns.systolicMmHg > vitalSigns.diastolicMmHg
         violationMessage: 分诊血压记录中收缩压必须严格大于舒张压。
         enforcedAt: ALWAYS
+
+  - id: AGG-AMBIENT-SCRIBE
+    name: AmbientScribeSession
+    alias: 环境听写会话
+    aggregateType: AGGREGATE_ROOT
+    description: 同诊次同业务日仅一个未结束会话。接诊医生明确记录患者同意才能采集；隐私暂停停发并计次，恢复需本人操作。拒绝立即停麦并跨日锁定，记录撤回拒绝仅回到待知情，重新同意后才能开启。医生主动按住口述独立于此授权。
+    lifecycle: [pending, recording, paused, declined, ended]
+    tags: [clinical-business, domain-native, outpatient-core]
+    attributes:
+      - { name: caseId, label: 门诊病例, type: String, required: true }
+      - { name: businessDate, label: 业务日期, type: Date, required: true }
+      - name: status
+        label: 知情状态
+        type: Enum
+        required: true
+        defaultValue: pending
+        enumValues: [pending, recording, paused, declined, ended]
+      - { name: pauseCount, label: 隐私暂停次数, type: Integer, required: true }
+      - { name: declinedAt, label: 拒绝时间, type: DateTime, required: false }
+      - { name: examActive, label: 口述查体专道开启, type: Boolean, required: true }
+    entities:
+      - name: AmbientScribeSegment
+        alias: 环境听写句段
+        description: 保留转写、来源状态与待核实事实引用，流内同句修订不重复。只有定稿且时间明确的句段可作为原位草稿出处，普通听写仅用于主诉、现病史、既往史、家族史和过敏史。说话人默认待定，由医生标记；仅在已确认的专道采集区间内、已定稿且时间已知的完整句段可带查体标记。查体事实仅在医生逐条采纳或指定草稿修改采纳时核验所引版本，不得单独或批量采信。
+        localId: seq
+        cardinality: ZERO_OR_MORE
+        cascadeDelete: false
+        attributes:
+          - { name: seq, label: 会话句序, type: Integer, required: true }
+          - { name: streamId, label: 采集流标识, type: String, required: true }
+          - { name: segmentId, label: 流内句段标识, type: String, required: true }
+          - { name: transcript, label: 转写, type: String, required: true }
+          - { name: finalized, label: 上游定稿, type: Boolean, required: true }
+          - { name: timing, label: 声学时间状态, type: Enum, enumValues: [known, unknown], required: true }
+          - { name: speakerHint, label: 说话人, type: String, required: false }
+          - { name: examLane, label: 口述查体, type: Boolean, required: true }
 
   - id: AGG-CONSULTATION
     name: Consultation
@@ -749,7 +838,7 @@ aggregates:
     name: InvestigationRequest
     alias: 门诊医技申请
     aggregateType: AGGREGATE_ROOT
-    description: 检验、无像素功能检查（ECG/TTE）、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。采用 prepaid-v1 预付费策略，收齐确定资金后冻结首次放行快照进入执行。
+    description: 检验、无像素功能检查、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。按生效收费门禁策略支持 prepaid-v1 预付费放行、external-v1/waived-v1 无收费项放行以及收费模块关闭时经 payment-gate-policy 端口直接放行。
     lifecycle:
       - draft
       - issued
@@ -791,6 +880,8 @@ aggregates:
         defaultValue: prepaid-v1
         enumValues:
           - prepaid-v1
+          - external-v1
+          - waived-v1
           - legacy-unbilled
       - name: chargeItemId
         label: 关联唯一原费用项
@@ -800,8 +891,7 @@ aggregates:
       - name: billingStatus
         label: 正交财务放行状态
         type: Enum
-        required: true
-        defaultValue: pending
+        required: false
         enumValues:
           - pending
           - partial
@@ -826,15 +916,101 @@ aggregates:
     valueObjects: []
     invariants:
       - name: prepaidFirstReleaseRequired
-        expression: status == "draft" || status == "issued" || status == "cancelled" || billingStatus == "paid" || paymentPolicy == "legacy-unbilled"
-        violationMessage: prepaid-v1 门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金，方可冻结首次放行快照进入受理。
+        expression: status == "draft" || status == "issued" || status == "cancelled" || billingStatus == "paid" || paymentPolicy == "external-v1" || paymentPolicy == "waived-v1" || paymentPolicy == "legacy-unbilled"
+        violationMessage: 仅 prepaid-v1 策略下的门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金后方可放行；external-v1、waived-v1 或关闭收费模块经 payment-gate-policy 放行时无内置缴费状态。
         enforcedAt: ON_UPDATE
+
+  - id: AGG-EXTERNAL-DOCUMENT
+    name: ExternalDocument
+    alias: 患者上传的外院资料
+    aggregateType: AGGREGATE_ROOT
+    description: 患者经诊前入口提交的未核对原件。补件独立登记并引用原件历史版本。保留期届满只影响原件可用性，忽略归档追加版本。
+    lifecycle: [current, superseded]
+    tags: [clinical-business, fhir-native]
+    attributes:
+      - { name: documentId, label: 外院资料标识, type: String, required: true }
+      - { name: patientId, label: 所属患者, type: AggregateRootRef, targetAggregate: AGG-PATIENT, required: true }
+      - { name: registrationId, label: 提交时挂号, type: AggregateRootRef, targetAggregate: AGG-REGISTRATION, required: true }
+      - { name: version, label: 资源版本, type: Integer, required: true }
+      - { name: supplements, label: 被补充的原件, type: AggregateRootRef, targetAggregate: AGG-EXTERNAL-DOCUMENT, required: false }
+      - { name: source, label: 患者上传来源, type: String, required: true }
+
+  - id: AGG-CARE-PLAN
+    name: CarePlan
+    alias: 照护计划
+    aggregateType: AGGREGATE_ROOT
+    description: 责任医生按患者或本次门诊采用的专病包锁定方案和个体目标。计划拥有独立照护团队和不可变版本。
+    lifecycle: [draft, active, on-hold, completed, revoked]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: version
+        label: 计划版本
+        type: Integer
+        required: true
+
+  - id: AGG-CARE-WORK-ITEM
+    name: CareWorkItem
+    alias: 随访工作项
+    aggregateType: AGGREGATE_ROOT
+    description: 按业务时钟与生效照护计划时点幂等生成的院后随访工作项，独立记录生成、首次人工交付计时、联系记录、回复分档与人类处置。
+    lifecycle: [scheduled, pending-contact, dispatched, awaiting-patient, auto-completed, pending-escalation, in-progress, resolved, cancelled-opt-out, superseded-by-revision, cancelled]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: carePlanId
+        label: 所属照护计划
+        type: AggregateRootRef
+        targetAggregate: AGG-CARE-PLAN
+        required: false
+      - name: tier
+        label: 分档
+        type: String
+        required: true
+      - name: status
+        label: 状态
+        type: String
+        required: true
+      - name: dueAt
+        label: 到期时间
+        type: DateTime
+        required: true
+      - name: revision
+        label: 修订版本
+        type: Integer
+        required: true
+
+  - id: AGG-DIAGNOSTIC-CLOSURE
+    name: DiagnosticClosure
+    alias: 检查结果闭环
+    aggregateType: AGGREGATE_ROOT
+    description: 责任医生追踪院内与外部申请、报告版本和每次放行的告知与处置。更正撤回受影响的说明，已触达的说明须追回。闭环在 FHIR R5 投影为 Task。
+    lifecycle: [awaiting-report, partial-reported, pending-review, communicating-patient, action-scheduled, closed, reopened-by-amendment, cancelled]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: revision
+        label: 闭环修订号
+        type: Integer
+        required: true
 
   - id: AGG-DIAGNOSTIC-REPORT
     name: DiagnosticReport
     alias: 门诊诊断报告
     aggregateType: AGGREGATE_ROOT
-    description: 由受控系统执行者（如 lis-system）原子签发的不可变 FHIR DiagnosticReport 与关联 Observation/Specimen。已阅事实独立保存于 Report Acknowledgement，更正通过新 logical ID 与 Provenance.entity.role=revision 实现。
+    description: 由受控系统执行者（如 lis-system）原子签发的不可变 FHIR DiagnosticReport 与关联 Observation/Specimen。已阅事实独立保存于 Report Acknowledgement，管理员更正以 administrator 角色通过新 logical ID 与 Provenance.entity.role=revision 实现。
     lifecycle:
       - final
       - acknowledged
@@ -888,7 +1064,7 @@ aggregates:
     name: Prescription
     alias: 门诊处方与用药结论
     aggregateType: AGGREGATE_ROOT
-    description: 门诊处方聚合及互斥的「无需用药」结论。强制单一来源分轨（本院药房 vs 国家参考目录外延处方），受受控给药途径与共享声明式药事安全校验保护，撤回通过追加不可变 prescription_withdrawal 表达。
+    description: 门诊处方聚合及互斥的「无需用药」结论。同次就诊最多一张未撤回、未退回的有效处方；被退回原处方及支付历史保留，医生另建新组重签。强制单一目录来源与受控给药途径，撤回通过不可变事实表达。
     lifecycle:
       - draft
       - signed
@@ -896,6 +1072,7 @@ aggregates:
       - reviewed
       - dispensed
       - withdrawn
+      - returned
       - no-medication-confirmed
     tags:
       - clinical-business
@@ -941,6 +1118,7 @@ aggregates:
           - reviewed
           - dispensed
           - withdrawn
+          - returned
           - no-medication-confirmed
     entities:
       - name: PrescriptionItem
@@ -983,6 +1161,10 @@ aggregates:
             required: true
     valueObjects: []
     invariants:
+      - name: oneActivePrescriptionPerEncounter
+        expression: activePrescriptionCount <= 1
+        violationMessage: 同次就诊同一时刻最多一张未撤回且未退回的有效处方；历史原件保留。
+        enforcedAt: ALWAYS
       - name: singleSourceNoMixedPrescription
         expression: catalogSource == "hospital-pharmacy" || totalAmountFen == 0
         violationMessage: 国家参考目录外延处方不产生本院 ChargeItem，也不得与本院药房药品混开在同一张处方内。
@@ -1186,8 +1368,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: dispenseRequiresCompletedEncounterAndPaidRx
-        expression: status != "dispensed" || (encounterCompleted == true && prescriptionPaid == true && prescriptionWithdrawn == false)
-        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回且费用已收齐的本院处方开放审方与发药。
+        expression: status != "dispensed" || (encounterCompleted == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false)
+        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回、未退回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
         enforcedAt: ON_UPDATE
 
 aggregate_associations:

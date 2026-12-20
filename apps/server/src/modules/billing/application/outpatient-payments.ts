@@ -25,6 +25,7 @@ import type {
 } from '../../../kernel/index.ts'
 import type { BillingRepository } from '../infra/billing-repository.ts'
 import {
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BillingError,
   InsuranceError,
   type BillingContextPort,
@@ -140,6 +141,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
   }
 
   #assertCashier(context: ActorContext): void {
+    if (context.actorKind === 'system' && context.actorId === 'system:simulation-cashier' && context.systemScope?.subjectKind === 'outpatient' && context.systemScope.subjectId) return
     if (context.roleCode !== 'cashier') {
       throw new BillingError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action', 403)
     }
@@ -228,8 +230,13 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (binding === undefined) {
       throw new BillingError('WORKFLOW_CONFLICT', 'The billing case is unavailable')
     }
+    this.#contextPort.assertSubjectAccess?.(
+      input.context,
+      { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+      'read',
+    )
     const patient = this.#fhir.read(input.context, 'Patient', binding.patientId)
-    const withdrawnPrescriptionIds = this.#outpatientContext.listWithdrawnPrescriptionIds(input.context)
+    const withdrawnPrescriptionIds = this.#outpatientContext.listInactivePrescriptionIds(input.context)
     const insurance = this.#getInsurance()
     const charges = this.#repository.listBillingCaseCharges(input.context, input.caseId)
       .filter(charge => {
@@ -283,7 +290,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     this.#assertCashier(input.context)
     const statuses = [input.status === 'pending' ? 'billable' : input.status]
     const excludedWithdrawnSourceRefs = input.category === 'medication' && input.status === 'pending'
-      ? [...this.#outpatientContext.listWithdrawnPrescriptionIds(input.context)].map(id => `Prescription/${id}`)
+      ? [...this.#outpatientContext.listInactivePrescriptionIds(input.context)].map(id => `Prescription/${id}`)
       : []
     const cancelledRequestIds = this.#outpatientContext.listCancelledInvestigationRequestIds(input.context)
     const excludedCancelledChargeItemIds = this.#repository.listInvestigationBillingChargeMappings(input.context)
@@ -298,6 +305,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       refundChargeIds,
       excludedWithdrawnSourceRefs,
       excludedCancelledChargeItemIds,
+      excludedCaseIds: this.#outpatientContext.listArchivedCaseIds?.(input.context) ?? [],
       page: input.page,
       pageSize: input.pageSize,
     })
@@ -384,6 +392,17 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: input.input,
       operation: 'payment.multi-charge.preview',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const parsed = multiChargePaymentPreviewInputSchema.safeParse(input.input)
+        if (parsed.success && this.#outpatientContext.readCaseBinding(input.context, parsed.data.caseId) !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: parsed.data.caseId },
+            'write',
+          )
+        }
+      },
     }, () => {
       this.#assertCashier(input.context)
       const requested = multiChargePaymentPreviewInputSchema.parse(input.input)
@@ -543,6 +562,17 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { previewId: input.previewId, commitToken: input.commitToken },
       operation: 'payment.multi-charge.confirm',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const previewScope = this.#repository.findMultiChargePaymentPreviewScope(input.context, input.previewId)
+        if (previewScope !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: previewScope.caseId, patientId: previewScope.patientId },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const preview = this.#readMultiChargePreview(input.context, input.previewId)
@@ -608,6 +638,20 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { paymentId: input.paymentId, expectedPaymentVersion: input.expectedPaymentVersion },
       operation: 'payment.multi-charge.recover',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const txScope = this.#repository.findCollectionTransactionScope(input.context, input.paymentId)
+        if (txScope !== undefined) {
+          const subjectKind = 'ownerKind' in txScope && txScope.ownerKind === 'inpatient' ? 'inpatient' : 'outpatient'
+          const subjectId = 'ownerId' in txScope ? txScope.ownerId : txScope.allocatedCaseId
+          const patientId = 'patientId' in txScope ? txScope.patientId : undefined
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind, subjectId, ...(patientId === undefined ? {} : { patientId }) },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const attempt = this.#ledger.attempt(input.context, input.paymentId)
@@ -688,9 +732,32 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
         simulatorRule: input.simulatorRule,
         tenders: input.tenders,
       },
-      operation: 'payment.preview',
+      operation: input.context.actorKind === 'system' ? 'simulation.investigation-payment.preview' : 'payment.preview',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        if (input.context.actorKind === 'system' && (input.context.systemScope?.subjectId !== input.caseId
+          || !input.chargeItemId || input.tenders || !['laboratory', 'examination', 'imaging', 'pathology'].includes(input.category))) {
+          throw new BillingError('ROLE_NOT_ALLOWED', 'Simulation is limited to this encounter’s investigation charge', 403)
+        }
+        const binding = this.#outpatientContext.readCaseBinding(input.context, input.caseId)
+        if (binding !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+            'write',
+          )
+        }
+      },
     }, () => {
       this.#assertCashier(input.context)
+      const binding = this.#outpatientContext.readCaseBinding(input.context, input.caseId)
+      if (binding !== undefined) {
+        this.#contextPort.assertSubjectAccess?.(
+          input.context,
+          { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+          'write',
+        )
+      }
       const targets = Object.keys(input.expectedVersions).filter(reference => reference.startsWith('ChargeItem/'))
       const chargeItemId = input.chargeItemId ?? targets[0]?.slice('ChargeItem/'.length)
       if (targets.length !== 1 || chargeItemId === undefined || targets[0] !== `ChargeItem/${chargeItemId}`) {
@@ -791,13 +858,32 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
       input: { commitToken: input.commitToken, previewId: input.previewId },
-      operation: 'payment.confirm',
+      operation: input.context.actorKind === 'system' ? 'simulation.investigation-payment.confirm' : 'payment.confirm',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const caseId = this.#repository.findPaymentPreviewCaseId(input.context, input.previewId)
+        if (input.context.actorKind === 'system' && (!caseId || caseId !== input.context.systemScope?.subjectId)) {
+          throw new BillingError('ROLE_NOT_ALLOWED', 'Mismatched simulation payment', 403)
+        }
+        if (caseId !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: caseId },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const preview = this.#readPaymentPreview(input.context, input.previewId)
       if (preview === undefined || preview.consumed_at !== null) {
         throw new BillingError('WORKFLOW_CONFLICT', 'The payment preview is unavailable')
       }
+      this.#contextPort.assertSubjectAccess?.(
+        input.context,
+        { subjectKind: 'outpatient', subjectId: preview.case_id, patientId: preview.patient_id },
+        'write',
+      )
       this.#assertExpectedVersions(input.expectedVersions, [`ChargeItem/${preview.charge_item_id}`])
       if (preview.token_hash !== this.#hashToken(input.commitToken)
         || preview.actor_context_hash !== this.#actorContextHash(input.context)) {
@@ -874,6 +960,20 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { paymentId: input.paymentId, expectedPaymentVersion: input.expectedPaymentVersion },
       operation: 'payment.recover',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const txScope = this.#repository.findCollectionTransactionScope(input.context, input.paymentId)
+        if (txScope !== undefined) {
+          const subjectKind = 'ownerKind' in txScope && txScope.ownerKind === 'inpatient' ? 'inpatient' : 'outpatient'
+          const subjectId = 'ownerId' in txScope ? txScope.ownerId : txScope.allocatedCaseId
+          const patientId = 'patientId' in txScope ? txScope.patientId : undefined
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind, subjectId, ...(patientId === undefined ? {} : { patientId }) },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const attempt = this.#ledger.attempt(input.context, input.paymentId)
@@ -885,6 +985,11 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       if (preview === undefined || attempt.version !== input.expectedPaymentVersion) {
         throw new BillingError('WORKFLOW_CONFLICT', 'The original payment version has changed; refresh the bill')
       }
+      this.#contextPort.assertSubjectAccess?.(
+        input.context,
+        { subjectKind: 'outpatient', subjectId: preview.case_id, patientId: preview.patient_id },
+        'write',
+      )
       this.#assertExpectedVersions(input.expectedVersions, [`ChargeItem/${chargeItemId}`])
       if (attempt.outcome === 'ambiguous' && preview.charge_status !== 'ambiguous') {
         throw new BillingError('WORKFLOW_CONFLICT', 'The original receivable is no longer recoverable')
@@ -993,11 +1098,14 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (charge.category === 'medication' && ['awaiting-dispense', 'completed'].includes(charge.case_status)) return charge.case_status
     const status = charge.category === 'laboratory' ? 'awaiting-lis' : 'awaiting-dispense'
     const now = this.#contextPort.virtualTime(context)
-    this.#outpatientContext.markCaseAwaitingPaymentFollowUp?.(context, {
+    transaction.publishHook(BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK, {
+      context,
       caseId: charge.case_id,
-      status,
+      category: charge.category === 'laboratory' ? 'laboratory' : 'medication',
+      nextStatus: status,
       updatedAt: now,
       prescriptionId: charge.category === 'medication' ? charge.prescription_id : null,
+      chargeItemId: charge.charge_item_id,
     })
     if (charge.category === 'laboratory') {
       transaction.enqueue({
