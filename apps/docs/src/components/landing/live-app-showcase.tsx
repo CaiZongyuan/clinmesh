@@ -224,8 +224,8 @@ export function LiveAppShowcase(): React.JSX.Element {
       </div>
 
       <p className="cm-liveapp-caption">
-        上方嵌入的是<strong>真实运行的 ClinMesh Web 工作台</strong>（零后端 · 全合成数据）：可直接输入 <code>hi</code> 或
-        「<code>请为林建国开立双抗处方并提交审批</code>」、点击临床简报预览，或点右上角<strong>播放演示</strong>观看自动审批闭环。
+        上方嵌入的是<strong>真实运行的 ClinMesh Web 工作台</strong>（零后端 · 全合成数据）：可输入
+        「<code>请为林建国提出双抗处方建议</code>」后前往<strong>门诊工作台 → 处方</strong>采纳并核对签批；点右上角<strong>播放演示</strong>会代为演示采纳并打开「签署前核对」，最终签署留给你本人点击。
       </p>
     </div>
   )

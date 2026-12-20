@@ -1,4 +1,16 @@
+import { agentActionListResponseSchema } from '@clinmesh/contracts/agent-actions'
 import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
+import {
+  adoptClinicalChangesetResponseSchema,
+  dismissClinicalChangesetResponseSchema,
+  editClinicalChangesetResponseSchema,
+  personalItemsResponseSchema,
+  previewClinicalChangesetSignResponseSchema,
+  proposeClinicalChangesetRequestSchema,
+  proposeClinicalChangesetResponseSchema,
+  readClinicalChangesetResponseSchema,
+  signClinicalChangesetResponseSchema,
+} from '@clinmesh/contracts/clinical-proposal'
 import {
   agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
@@ -18,14 +30,17 @@ import {
   listArtifactsResponseSchema,
 } from '@clinmesh/contracts/artifacts'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import {
   PRACTITIONER_ROLE_HEADER,
+  billingQueueSchema,
   clinicalCatalogSchema,
   doctorCaseDetailSchema,
   doctorCompletedCaseListSchema,
   doctorQueueSchema,
   encounterCompletionPreviewSchema,
   patientSearchSchema,
+  pharmacyQueueSchema,
   scenarioStateSchema,
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
@@ -90,6 +105,12 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
       clinicalScoreBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/clinical-scores')),
       orderSetDraftBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001/order-set-drafts')),
       patientSearchSchema.parse(await fetchJson(runtime, '/api/his/v1/patients')),
+      billingQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/billing/queue')),
+      pharmacyQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/pharmacy/queue')),
+      readClinicalChangesetResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=case-landing-001')),
+      personalItemsResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/clinical-changesets/my-items')),
+      agentActionListResponseSchema.parse(await fetchJson(runtime, '/api/his/v1/agent-actions/proposals?subjectKind=outpatient&subjectId=case-landing-001&status=pending&limit=100&offset=0')),
+      diseasePackRuntimeBundleSchema.parse(await fetchJson(runtime, '/api/his/v1/outpatient/cases/case-landing-001/disease-packs')),
     ]
 
     const serialized = JSON.stringify(payloads)
@@ -136,20 +157,20 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     }
   })
 
-  it('streams interactive messages, triggers high-risk approval, approves cleanly, and supports mid-turn stop', async () => {
+  it('proposes DAPT into changeset draft layer with zero prescription/billing/pharmacy until clinician signs, and supports mid-turn stop', async () => {
     runtime = createDemoApiRuntime({ stepDelayMs: 5 })
     const events: AgentSessionSseEvent[] = []
     const unsub = runtime.subscribeSession(SANDBOX_PRIMARY_SESSION_ID, ev => {
       events.push(agentSessionSseEventSchema.parse(ev))
     })
 
-    // 1. Send prescription request -> pauses with pending approval
+    // 1. Send prescription proposal request -> writes into draft layer, zero clinical approval cards
     const started = agentSessionDetailSchema.parse(await fetchJson(
       runtime,
       `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/messages`,
       {
         method: 'POST',
-        body: JSON.stringify({ content: '请为林建国开立双抗处方并提交审批' }),
+        body: JSON.stringify({ content: '请为林建国提出双抗处方建议' }),
       },
     ))
     expect(started.session.status).toBe('running')
@@ -164,23 +185,154 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     }
     const latestSnap = events[events.length - 1]
     expect(latestSnap?.type).toBe('snapshot')
-    const approvalId = latestSnap?.type === 'snapshot' ? latestSnap.detail.pendingApprovals?.[0]?.approvalId : undefined
-    expect(approvalId).toBeTruthy()
+    expect(latestSnap?.type === 'snapshot' ? latestSnap.detail.session.status : undefined).toBe('idle')
+    expect(latestSnap?.type === 'snapshot' ? latestSnap.detail.pendingApprovals : undefined).toHaveLength(0)
 
-    // 2. Approve pending clinical order
-    const approved = agentSessionDetailSchema.parse(await fetchJson(
+    const lastMessage = latestSnap?.type === 'snapshot'
+      ? latestSnap.detail.messages[latestSnap.detail.messages.length - 1]
+      : undefined
+    const serializedLast = JSON.stringify(lastMessage)
+    expect(serializedLast).toContain('clinical_changeset_propose')
+    expect(serializedLast).not.toContain('batch_confirm_clinical_orders')
+    expect(serializedLast).not.toContain('医生已原位批准')
+
+    const proposeBlock = lastMessage?.blocks.find(
+      block => block.type === 'tool-call' && block.name === 'clinical_changeset_propose',
+    )
+    expect(proposeBlock?.type === 'tool-call' ? proposeBlock.status : undefined).toBe('done')
+    if (proposeBlock?.type === 'tool-call') {
+      proposeClinicalChangesetRequestSchema.parse(JSON.parse(proposeBlock.argumentsJson))
+      proposeClinicalChangesetResponseSchema.parse(JSON.parse(proposeBlock.output ?? '{}'))
+    }
+
+    // 2. Before clinician signs: draft layer holds 2 drafts, formal records & queues stay empty
+    const draftRead = readClinicalChangesetResponseSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=case-landing-001'),
+    )
+    const rxGroup = draftRead.changeset?.groups.find(group => group.groupKind === 'prescription-sheet')
+    expect(draftRead.changeset?.rev).toBe(1)
+    expect(rxGroup?.status).toBe('draft')
+    expect(rxGroup?.agentDrafts).toHaveLength(2)
+    expect(rxGroup?.payload.items).toEqual([])
+
+    const preSignCase = doctorCaseDetailSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001'),
+    )
+    expect(preSignCase.medicationConclusion).toBeUndefined()
+    const preSignBilling = billingQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/billing/queue'))
+    const preSignPharmacy = pharmacyQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/pharmacy/queue'))
+    expect(preSignBilling.total).toBe(0)
+    expect(preSignPharmacy.total).toBe(0)
+
+    const preSignCompletion = encounterCompletionPreviewSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/encounters/enc-landing-001/completion'),
+    )
+    expect(preSignCompletion.items.find(item => item.code === 'no-pending-drafts')?.status).toBe('incomplete')
+
+    // 3. Retired clinical approval endpoint fails closed with 404 AGENT_APPROVAL_NOT_FOUND
+    const retiredApproval = await runtime.handleFetch(
+      `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/approvals/appr-retired-1`,
+      { method: 'POST', body: JSON.stringify({ approved: true }) },
+    )
+    expect(retiredApproval?.status).toBe(404)
+    expect(await retiredApproval?.json()).toMatchObject({
+      error: { code: 'AGENT_APPROVAL_NOT_FOUND' },
+    })
+
+    // 4. Clinician adopts both drafts -> preview-sign -> sign commits prescription, bill, and pharmacy queue
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await fetchJson(
       runtime,
-      `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/approvals/${approvalId}`,
+      '/api/his/v1/clinical-changesets/actions/adopt',
       {
         method: 'POST',
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: draftRead.changeset!.rev,
+            scope: 'section',
+            groupId: rxGroup!.groupId,
+            draftIds: rxGroup!.agentDrafts.map(draft => draft.draftId),
+          },
+        }),
       },
     ))
-    expect(approved.session.status).toBe('idle')
-    expect(approved.pendingApprovals).toHaveLength(0)
-    expect(JSON.stringify(approved.messages[approved.messages.length - 1])).toContain('医生已原位批准')
+    expect(adopted.data.adoptedEntries).toHaveLength(2)
+    const adoptedGroup = adopted.data.changeset.groups.find(group => group.groupId === rxGroup!.groupId)
+    expect(adoptedGroup?.agentDrafts).toHaveLength(0)
+    expect(adoptedGroup?.payload.items).toHaveLength(2)
 
-    // 3. Start another turn and interrupt it immediately via /stop
+    // Still zero formal prescription/bill/pharmacy after adopt, before sign
+    expect(doctorCaseDetailSchema.parse(await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001')).medicationConclusion).toBeUndefined()
+    expect(billingQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/billing/queue')).total).toBe(0)
+    expect(pharmacyQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/pharmacy/queue')).total).toBe(0)
+
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await fetchJson(
+      runtime,
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: adopted.data.changeset.rev,
+            selectedGroupIds: [rxGroup!.groupId],
+          },
+        }),
+      },
+    ))
+    expect(preview.canSign).toBe(true)
+    expect(preview.requiresSummaryConfirmation).toBe(true)
+
+    const afterPreviewRead = readClinicalChangesetResponseSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=case-landing-001'),
+    )
+    expect(afterPreviewRead.changeset?.lastPreview?.payloadDigest).toBe(preview.payloadDigest)
+    expect(afterPreviewRead.changeset?.lastPreviewAt).toBe(preview.checkedAt)
+
+    const signed = signClinicalChangesetResponseSchema.parse(await fetchJson(
+      runtime,
+      '/api/his/v1/clinical-changesets/actions/sign',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: preview.rev,
+            selectedGroupIds: preview.selectedGroupIds,
+            previewDigest: preview.payloadDigest,
+            expectedVersions: preview.expectedVersions,
+          },
+        }),
+      },
+    ))
+    expect(signed.data.outcome).toBe('committed')
+    expect(signed.data.groups[0]?.status).toBe('committed')
+
+    const postSignCase = doctorCaseDetailSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001'),
+    )
+    expect(postSignCase.medicationConclusion?.prescription?.status).toBe('signed')
+    expect(postSignCase.medicationConclusion?.prescription?.items).toHaveLength(2)
+
+    const postSignBilling = billingQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/billing/queue'))
+    expect(postSignBilling.total).toBe(1)
+    expect(postSignBilling.items[0]?.amountFen).toBe(1820)
+    expect(postSignBilling.items[0]?.category).toBe('medication')
+
+    const postSignPharmacy = pharmacyQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/pharmacy/queue'))
+    expect(postSignPharmacy.total).toBe(1)
+    expect(postSignPharmacy.items[0]?.status).toBe('awaiting-review')
+    expect(postSignPharmacy.items[0]?.medications).toHaveLength(2)
+
+    const postSignCompletion = encounterCompletionPreviewSchema.parse(
+      await fetchJson(runtime, '/api/his/v1/encounters/enc-landing-001/completion'),
+    )
+    expect(postSignCompletion.canComplete).toBe(true)
+
+    // 5. Start another turn and interrupt it immediately via /stop
     await fetchJson(
       runtime,
       `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/messages`,
@@ -198,6 +350,133 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     expect(JSON.stringify(stopped.messages[stopped.messages.length - 1])).toContain('[已中断]: 用户中断')
 
     unsub()
+  })
+
+  it('supports clinical-changeset propose, edit, dismiss, and rejects stale previews with schema-valid responses', async () => {
+    runtime = createDemoApiRuntime({ stepDelayMs: 5 })
+
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await fetchJson(
+      runtime,
+      '/api/his/v1/clinical-changesets/actions/propose',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: 0,
+            turnId: 'turn-test-edit-1',
+            proposals: [{
+              groupKind: 'prescription-sheet',
+              entries: [{
+                draftId: 'draft-test-1',
+                fieldPath: 'prescription.items[rx-med-aspirin-100]',
+                operation: 'list-add',
+                rowId: 'rx-med-aspirin-100',
+                value: {
+                  rowId: 'rx-med-aspirin-100',
+                  catalogItemId: 'med-aspirin-100',
+                  doseText: '100 mg',
+                  frequencyCode: 'qd',
+                  routeCode: 'PO',
+                  quantity: 1,
+                  courseDays: 14,
+                },
+                sourceReferences: [{ reference: 'Encounter/enc-landing-001', versionId: '3' }],
+              }],
+            }],
+          },
+        }),
+      },
+    ))
+    const groupId = proposed.data.changeset.groups[0]!.groupId
+
+    const dismissed = dismissClinicalChangesetResponseSchema.parse(await fetchJson(
+      runtime,
+      '/api/his/v1/clinical-changesets/actions/dismiss',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: proposed.data.changeset.rev,
+            mode: 'entries',
+            groupId,
+            draftIds: ['draft-test-1'],
+          },
+        }),
+      },
+    ))
+    expect(dismissed.data.dismissedDraftIds).toStrictEqual(['draft-test-1'])
+
+    const edited = editClinicalChangesetResponseSchema.parse(await fetchJson(
+      runtime,
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: 'case-landing-001',
+            expectedRev: dismissed.data.changeset.rev,
+            edits: [{
+              groupKind: 'prescription-sheet',
+              groupId,
+              action: 'patch',
+              operations: [{
+                kind: 'upsert-row',
+                fieldPath: 'prescription.items',
+                rowId: 'rx-med-aspirin-100',
+                value: {
+                  rowId: 'rx-med-aspirin-100',
+                  catalogItemId: 'med-aspirin-100',
+                  doseText: '100 mg',
+                  frequencyCode: 'qd',
+                  routeCode: 'PO',
+                  quantity: 2,
+                  courseDays: 14,
+                },
+              }],
+            }],
+          },
+        }),
+      },
+    ))
+    expect(edited.data.changeset.groups[0]?.payload.items).toHaveLength(1)
+
+    const staleSign = await runtime.handleFetch('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: 'case-landing-001',
+          expectedRev: edited.data.changeset.rev,
+          selectedGroupIds: [groupId],
+          previewDigest: '0'.repeat(64),
+        },
+      }),
+    })
+    expect(staleSign?.status).toBe(409)
+    expect(await staleSign?.json()).toMatchObject({
+      error: { code: 'CHANGESET_PREVIEW_STALE' },
+    })
+
+    const conflictEdit = await runtime.handleFetch('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: 'case-landing-001',
+          expectedRev: 1,
+          edits: [{ groupKind: 'prescription-sheet', groupId, action: 'discard-group' }],
+        },
+      }),
+    })
+    expect(conflictEdit?.status).toBe(409)
+    expect(await conflictEdit?.json()).toMatchObject({
+      error: { code: 'CHANGESET_REV_CONFLICT' },
+    })
   })
 
   it('tracks in-memory navigation cleanly via createSandboxMemoryHistory', () => {

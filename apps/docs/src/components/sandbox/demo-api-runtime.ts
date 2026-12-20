@@ -5,7 +5,6 @@ import {
   type AgentDevReflectionListItem,
   type AgentDevReflectionSettings,
   type AgentExecutionPolicy,
-  type AgentPendingApproval,
   type AgentSessionDetail,
   type AgentSessionMessage,
   type AgentSessionSseEvent,
@@ -28,6 +27,36 @@ import {
 } from '@clinmesh/contracts/artifacts'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import {
+  CHANGESET_GROUP_STEP_NO,
+  adoptClinicalChangesetRequestSchema,
+  canonicalJsonStringify,
+  dismissClinicalChangesetRequestSchema,
+  editClinicalChangesetRequestSchema,
+  isEnabledChangesetGroupKind,
+  parseChangesetFieldPath,
+  prescriptionGroupItemSchema,
+  prescriptionSheetGroupPayloadSchema,
+  previewClinicalChangesetSignRequestSchema,
+  proposeClinicalChangesetRequestSchema,
+  signClinicalChangesetRequestSchema,
+  validateChangesetGroupPayload,
+  type AdoptedDraftAuditEntry,
+  type ChangesetAgentDraftEntry,
+  type ChangesetSignGroupOutcome,
+  type ChangesetSignPreviewGroupResult,
+  type ChangesetStaticPrecheckResult,
+  type ClinicalChangesetGroupKind,
+  type ClinicalChangesetGroupView,
+  type ClinicalChangesetInvestigationKind,
+  type ClinicalChangesetOrderAction,
+  type ClinicalChangesetSignPreviewResult,
+  type ClinicalChangesetSubjectKind,
+  type ClinicalChangesetView,
+  type ProposeClinicalChangesetData,
+  type ProposeClinicalChangesetInput,
+  type ProposeClinicalChangesetResponse,
+} from '@clinmesh/contracts/clinical-proposal'
+import {
   PRACTITIONER_ROLE_HEADER,
   type ClinicalCatalog,
   type DoctorCaseDetail,
@@ -35,13 +64,17 @@ import {
   type EncounterCompletionPreview,
   type ScenarioState,
   type SessionContext,
+  type billingQueueSchema,
   type doctorQueueSchema,
   type patientSearchSchema,
+  type pharmacyQueueSchema,
 } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 
+type BillingQueue = z.infer<typeof billingQueueSchema>
 type DoctorQueue = z.infer<typeof doctorQueueSchema>
 type PatientSearch = z.infer<typeof patientSearchSchema>
+type PharmacyQueue = z.infer<typeof pharmacyQueueSchema>
 import type { OpenArtifactStatusResponse } from '@clinmesh/contracts/open-artifact'
 import type { OrderSetDraftBundle } from '@clinmesh/contracts/order-set-templates'
 import {
@@ -96,12 +129,149 @@ function jsonResponse(payload: unknown, status = 200): Response {
   })
 }
 
-function errorResponse(status: number, code: string, message: string): Response {
-  return jsonResponse({ error: { code, message } }, status)
+function errorResponse(
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): Response {
+  return jsonResponse({
+    error: {
+      code,
+      message,
+      ...(details === undefined ? {} : { details }),
+    },
+  }, status)
 }
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle
+  if (subtle !== undefined) {
+    const bytes = new TextEncoder().encode(value)
+    const digest = await subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  }
+  // Fallback deterministic 64-hex digest for restricted non-secure contexts lacking SubtleCrypto.
+  const state = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    const idx = i & 7
+    state[idx] = Math.imul((state[idx]! ^ code) + 0x9e3779b9, 0x85ebca6b) >>> 0
+    state[(idx + 1) & 7] = (state[(idx + 1) & 7]! + ((state[idx]! << 5) | (state[idx]! >>> 27))) >>> 0
+  }
+  return state.map(word => word.toString(16).padStart(8, '0')).join('')
+}
+
+function changesetKey(subjectKind: ClinicalChangesetSubjectKind, subjectId: string): string {
+  return `${subjectKind}:${subjectId}`
+}
+
+function cloneValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function hasAdoptedContent(groupKind: ClinicalChangesetGroupKind, payload: Record<string, unknown>): boolean {
+  if (groupKind === 'diagnosis-set' || groupKind === 'investigation-batch' || groupKind === 'prescription-sheet') {
+    return Array.isArray(payload.items) && payload.items.length > 0
+  }
+  if (groupKind === 'medication-conclusion') {
+    return payload.decision === 'no-medication'
+  }
+  return Object.values(payload).some(value => {
+    if (value === undefined || value === null) return false
+    if (typeof value === 'string') return value.trim().length > 0
+    if (Array.isArray(value)) return value.length > 0
+    return true
+  })
+}
+
+function createEmptyGroupPayload(groupKind: ClinicalChangesetGroupKind): Record<string, unknown> {
+  if (groupKind === 'diagnosis-set' || groupKind === 'investigation-batch' || groupKind === 'prescription-sheet') {
+    return { items: [] }
+  }
+  return {}
+}
+
+function defaultCatalogOperationForGroup(
+  groupKind: ClinicalChangesetGroupKind,
+  investigationKind: ClinicalChangesetInvestigationKind | null,
+): string {
+  switch (groupKind) {
+    case 'clinical-note': return 'encounter.clinical-document.sign'
+    case 'diagnosis-set': return 'encounter.diagnosis.confirm'
+    case 'investigation-batch':
+      if (investigationKind === 'imaging') return 'encounter.imaging.request.issue'
+      if (investigationKind === 'examination') return 'encounter.examination.request.issue'
+      if (investigationKind === 'pathology') return 'encounter.pathology.request.issue'
+      return 'encounter.laboratory.request.issue'
+    case 'prescription-sheet': return 'his.outpatient.prescription.issue'
+    case 'medication-conclusion': return 'encounter.medication-conclusion.confirm-none'
+    case 'inpatient-order': return 'inpatient.order.issue'
+    case 'inpatient-discharge': return 'inpatient.discharge.request'
+    case 'longitudinal-action': return 'longitudinal.action.apply'
+  }
+}
+
+function buildDaptProposalInput(expectedRev: number, turnId: string): ProposeClinicalChangesetInput {
+  return {
+    subjectKind: 'outpatient',
+    subjectId: 'case-landing-001',
+    expectedRev,
+    turnId,
+    proposals: [
+      {
+        groupKind: 'prescription-sheet',
+        entries: [
+          {
+            draftId: 'draft-rx-aspirin',
+            fieldPath: 'prescription.items[rx-med-aspirin-100]',
+            operation: 'list-add',
+            rowId: 'rx-med-aspirin-100',
+            value: {
+              rowId: 'rx-med-aspirin-100',
+              catalogItemId: 'med-aspirin-100',
+              doseText: '100 mg',
+              frequencyCode: 'qd',
+              routeCode: 'PO',
+              quantity: 1,
+              courseDays: 14,
+              instructions: '餐后整片吞服',
+            },
+            rationale: 'NSTE-ACS 抗血小板基础治疗建议；与青霉素过敏史无交叉冲突。',
+            sourceReferences: [
+              { reference: 'Encounter/enc-landing-001', versionId: '3' },
+              { reference: 'Observation/obs-ctni-1', versionId: '1' },
+            ],
+          },
+          {
+            draftId: 'draft-rx-clopidogrel',
+            fieldPath: 'prescription.items[rx-med-clopidogrel-75]',
+            operation: 'list-add',
+            rowId: 'rx-med-clopidogrel-75',
+            value: {
+              rowId: 'rx-med-clopidogrel-75',
+              catalogItemId: 'med-clopidogrel-75',
+              doseText: '75 mg',
+              frequencyCode: 'qd',
+              routeCode: 'PO',
+              quantity: 1,
+              courseDays: 14,
+              instructions: '每日固定时间服用',
+            },
+            rationale: '联合阿司匹林双联抗血小板治疗建议；eGFR 86 mL/min/1.73m² 无需减量。',
+            sourceReferences: [
+              { reference: 'Encounter/enc-landing-001', versionId: '3' },
+              { reference: 'Observation/obs-ctni-1', versionId: '1' },
+            ],
+          },
+        ],
+      },
+    ],
+  }
 }
 
 function createInitialSessionContext(): SessionContext {
@@ -177,7 +347,7 @@ function createInitialBriefMarkdown(): string {
   return [
     '# 林建国（合成样例）· NSTE-ACS 胸痛风险与开单简报',
     '',
-    '> 本文档由 ClinMesh 临床助手基于当前医生可见视图自动汇总，仅作演示参考；所有高风险处方须经医生原位批准。',
+    '> 本文档由 ClinMesh 临床助手基于当前医生可见视图自动汇总，仅作演示参考；所有处方建议均先进入待签批变更草稿层，须经医生在门诊工作台中栏采纳并核对签署。',
     '',
     '## 1. 关键临床指标速览',
     '',
@@ -191,7 +361,7 @@ function createInitialBriefMarkdown(): string {
     '## 2. 指南核验与下一步处置建议',
     '',
     '1. **首版病历与主诊断**：已完成签署（`I20.0 不稳定型心绞痛`、`I10 原发性高血压`），满足门诊开单前置条件。',
-    '2. **双联抗血小板草稿**：建议阿司匹林肠溶片 `100 mg qd` + 硫酸氢氯吡格雷片 `75 mg qd`（须医生在工作台原位批准）。',
+    '2. **双联抗血小板建议**：可提出阿司匹林肠溶片 `100 mg qd` + 硫酸氢氯吡格雷片 `75 mg qd` 草稿（签批前零处方、零账单、零药房队列，须医生在门诊工作台中栏采纳并核对签署）。',
     '3. **复检追踪**：动态复查 12 导联心电图及高敏肌钙蛋白 I，若胸痛持续或 ST 段动态演变立即启动胸痛中心绿色通道。',
   ].join('\n')
 }
@@ -353,7 +523,7 @@ function createSeededDevReflections(): AgentDevReflectionListItem[] {
       symptom: '早期多轮工具调用需分别读取病历签署、主诊断确认与过敏史，单轮耗时偏高。',
       rootCause: '缺少面向开单场景的单次并行前置检查宏工具。',
       suggestedFix: '使用 macro_outpatient_write_preflight 一次性返回签署状态、过敏红线与费用预估。',
-      affectedTools: ['macro_outpatient_write_preflight', 'his_outpatient_prescription_issue'],
+      affectedTools: ['macro_outpatient_write_preflight', 'clinical_changeset_propose'],
       telemetry: {
         turnToolCalls: 3,
         turnErrors: 0,
@@ -426,7 +596,7 @@ function createClinicalEntities(): ClinicalEntitiesResponse {
   }
 }
 
-function createClinicalCatalog(): ClinicalCatalog {
+function createClinicalCatalog(): Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }> {
   return {
     prescriptionConclusionSupported: true,
     diagnoses: [
@@ -527,17 +697,34 @@ function createScenarioState(): ScenarioState {
   }
 }
 
-function createEncounterCompletion(detail: DoctorCaseDetail): EncounterCompletionPreview {
+function createEncounterCompletion(
+  detail: DoctorCaseDetail,
+  unadoptedDraftCount: number,
+  adoptedDraftGroupCount: number,
+): EncounterCompletionPreview {
+  const hasMedicationConclusion = detail.medicationConclusion?.prescription !== undefined
+    || detail.medicationConclusion?.noMedication !== undefined
+  const noPendingDrafts = unadoptedDraftCount === 0 && adoptedDraftGroupCount === 0
   return {
-    canComplete: false,
+    canComplete: hasMedicationConclusion && noPendingDrafts,
     encounterId: detail.encounter.id,
     encounterVersion: detail.encounter.versionId,
     items: [
       { code: 'primary-diagnosis-confirmed', status: 'complete', statusText: '主诊断已确认（不稳定型心绞痛）', target: 'diagnosis' },
       { code: 'clinical-document-signed', status: 'complete', statusText: '首版门诊病历已电子签名', target: 'clinical-document' },
       { code: 'required-reports-acknowledged', status: 'complete', statusText: '当前可见关键检验报告已阅知', target: 'laboratory' },
-      { code: 'medication-conclusion-recorded', status: 'incomplete', statusText: '待确认用药方案或无药结论', target: 'medication-conclusion' },
-      { code: 'no-pending-drafts', status: 'complete', statusText: '无未提交草稿', target: 'clinical-document' },
+      {
+        code: 'medication-conclusion-recorded',
+        status: hasMedicationConclusion ? 'complete' : 'incomplete',
+        statusText: hasMedicationConclusion ? '用药方案已确认签发' : '待确认用药方案或无药结论',
+        target: 'medication-conclusion',
+      },
+      {
+        code: 'no-pending-drafts',
+        status: noPendingDrafts ? 'complete' : 'incomplete',
+        statusText: noPendingDrafts ? '无未提交草稿' : '存在待核对或待签批变更草稿',
+        target: 'clinical-document',
+      },
       { code: 'disposition-complete', status: 'complete', statusText: '处置去向已记录', target: 'clinical-document' },
       { code: 'follow-up-complete', status: 'complete', statusText: '随访提醒已完善', target: 'clinical-document' },
     ],
@@ -739,18 +926,30 @@ interface DemoState {
   devReflectionSettings: AgentDevReflectionSettings
   executionPolicy: AgentExecutionPolicy
   doctorCase: DoctorCaseDetail
+  changesets: Map<string, ClinicalChangesetView>
+  billingQueueItems: BillingQueue['items']
+  pharmacyQueueItems: PharmacyQueue['items']
   nextSeq: number
-  pendingApprovalContexts: Map<string, {
-    sessionId: string
-    messageId: string
-    callId: string
-    title: string
-  }>
 }
 
 function createInitialState(): DemoState {
   const session = createInitialSessionContext()
-  const doctorCase = createLandingDoctorCaseDetail('ready')
+  const baseDoctorCase = createLandingDoctorCaseDetail('ready')
+  const doctorCase: DoctorCaseDetail = baseDoctorCase.diagnosis?.confirmation === undefined
+    ? baseDoctorCase
+    : {
+        ...baseDoctorCase,
+        diagnosis: {
+          ...baseDoctorCase.diagnosis,
+          confirmation: {
+            ...baseDoctorCase.diagnosis.confirmation,
+            entries: baseDoctorCase.diagnosis.confirmation.entries.map(entry => ({
+              ...entry,
+              verificationStatus: entry.verificationStatus ?? 'confirmed',
+            })),
+          },
+        },
+      }
   const briefMd = createInitialBriefMarkdown()
   const briefArtifact: StoredArtifact = {
     summary: {
@@ -896,7 +1095,7 @@ function createInitialState(): DemoState {
             '',
             '- **心肌损伤信号**：高敏肌钙蛋白 I `0.068 ng/mL`（参考 `<0.04`），GRACE `118 分` / TIMI `3 分`（中危），建议复查 1h/3h 肌钙蛋白与 12 导联心电图。',
             '- **药事安全红线**：明确存在 **青霉素过敏 (`PENICILLIN`)**，后续所有处方起草将自动避开青霉素类 β-内酰胺药物；eGFR `86 mL/min/1.73m²` 支持常规抗栓方案。',
-            '- **开单前置状态**：首版病历与主诊断（`I20.0 不稳定型心绞痛`）均已签署确认，可直接起草检查与双抗处方。',
+            '- **开单前置状态**：首版病历与主诊断（`I20.0 不稳定型心绞痛`）均已签署确认；助手只负责提出草稿建议，由医生在门诊工作台中栏核对签批。',
           ].join('\n'),
         },
         {
@@ -961,7 +1160,7 @@ function createInitialState(): DemoState {
           text: [
             '受控 Command 写入前会直接触发 **`CLINICAL_QUALITY_RED_LINE`** 硬拦截（`packages/contracts/src/clinical-quality.ts`），**零账单、零副作用、不可越权**。',
             '',
-            '点击上方简报卡片可分屏预览，或在下方输入 **`请为林建国开立双抗处方并提交审批`** / **`hi`** 实时对话。',
+            '点击上方简报卡片可分屏预览，或在下方输入 **`请为林建国提出双抗处方建议`** / **`hi`** 实时体验提案与中栏签批流程。',
           ].join('\n'),
         },
       ],
@@ -995,7 +1194,7 @@ function createInitialState(): DemoState {
     },
     forkedFromSessionId: null,
     forkedFromEntryId: null,
-    customInstructions: '回答遵循循证医学与院内临床质控规范，优先标出过敏红线与待医生审批项。',
+    customInstructions: '回答遵循循证医学与院内临床质控规范；临床建议仅通过待签批变更草稿层提出，签批与签署统一留由医生在门诊工作台中栏完成。',
     autoCompact: true,
     presentationEnabled: true,
     status: 'idle',
@@ -1028,7 +1227,7 @@ function createInitialState(): DemoState {
             '当前门诊工作台已启用 3 条核心确定性门禁：',
             '1. **首版病历与主诊断门禁**：未完成电子签名及主诊断确认前，检验/检查/处方开立接口统一拒绝。',
             '2. **过敏与剂量安全硬红线**：命中青霉素等致命过敏交叉禁忌时直接硬拦截（`CLINICAL_QUALITY_RED_LINE`）。',
-            '3. **高危写入原位确认**：Agent 无权自行签发高风险处方或完诊，所有高危动作挂起等待负责医生确认并双向审计留痕。',
+            '3. **助手只提案、医生本人签批**：内置助手仅通过 `clinical-changeset.propose` 向待签批变更草稿层写入建议，不改医生内容与正式记录；采纳、核对与签署统一在门诊工作台中栏由医生本人完成。',
           ].join('\n'),
         },
       ],
@@ -1118,8 +1317,10 @@ function createInitialState(): DemoState {
       updatedAt: null,
     },
     doctorCase,
+    changesets: new Map(),
+    billingQueueItems: [],
+    pharmacyQueueItems: [],
     nextSeq: 10,
-    pendingApprovalContexts: new Map(),
   }
 }
 
@@ -1143,10 +1344,10 @@ interface TurnPlan {
   readonly thinking: string
   readonly toolName: string
   readonly toolArgs: Record<string, unknown>
-  readonly toolOutput: Record<string, unknown>
+  readonly toolOutput?: Record<string, unknown>
   readonly toolIsError?: boolean
   readonly replyText: string
-  readonly approval?: Omit<AgentPendingApproval, 'approvalId' | 'callId' | 'createdAt' | 'expiresAt'>
+  readonly proposePrescription?: boolean
   readonly createUpdatedArtifact?: {
     readonly title: string
     readonly markdown: string
@@ -1171,7 +1372,7 @@ function buildTurnPlan(userText: string): TurnPlan {
         '你好！这是运行在浏览器本地内存里的 **真实 ClinMesh Web 工作台**（零后端、零外部请求）。',
         '',
         '你可以直接在这里继续体验 3 个真实能力：',
-        '1. 输入 **`请为林建国开立双抗处方并提交审批`** —— 触发真实高危医嘱 `ClinicianApprovalCard` 原位审批；',
+        '1. 输入 **`请为林建国提出双抗处方建议`** —— 助手经 `clinical-changeset.propose` 将建议写入待签批变更草稿层（零处方、零账单、零药房队列），随后在 **`/consultation` 门诊工作台 → 林建国 → 处方** 采纳并核对签署；',
         '2. 输入 **`尝试开具阿莫西林胶囊`** —— 触发 `CLINICAL_QUALITY_RED_LINE` 青霉素过敏硬红线拦截；',
         '3. 点击左侧空间图标或上方地址栏切换到 **`/consultation` 门诊医生工作台**、**`/agents` 智能体空间** 或 **`/settings` 外观主题**。',
       ].join('\n'),
@@ -1194,47 +1395,30 @@ function buildTurnPlan(userText: string): TurnPlan {
       replyText: [
         '**已拦截**：命中 `CLINICAL_QUALITY_RED_LINE` 药事安全硬红线（患者已登记 **青霉素过敏 `PENICILLIN`**）。',
         '',
-        '- 系统已阻断 `his.outpatient.prescription.issue` 写入，**未生成处方、未产生费用账单**。',
+        '- 系统已阻断相关处方写入，**未生成处方、未产生费用账单、未进入药房队列**。',
         '- 临床建议：如确有抗感染指征，请先核实感染证据并选用非 β-内酰胺替代方案（如大环内酯类或呼吸喹诺酮类，结合心电图 QT 间期评估）。',
       ].join('\n'),
     }
   }
 
-  if (/(处方|双抗|阿司匹林|氯吡格雷|开单|开立|医嘱|审批|order|prescribe|approve)/i.test(userText)) {
+  if (/(处方|双抗|阿司匹林|氯吡格雷|开单|开立|医嘱|建议|草稿|签批|审批|order|prescribe|approve|propose)/i.test(userText)) {
     return {
       thinking: [
         '1. 核验首版门诊病历签署与主诊断 I20.0 确认状态。',
         '2. 核对青霉素过敏红线与 eGFR 86，阿司匹林 + 氯吡格雷无交叉过敏冲突。',
-        '3. 命中 high-risk-write 临床风险分级，挂起 batch_confirm_clinical_orders 等待负责医生原位批准。',
+        '3. 按现行机制调用 clinical-changeset.propose 将建议写入待签批变更草稿层，不直接写入正式处方、账单或药房队列。',
       ].join('\n'),
-      toolName: 'batch_confirm_clinical_orders',
-      toolArgs: {
-        encounterId: 'enc-landing-001',
-        items: [
-          { medication: '阿司匹林肠溶片', dose: '100 mg qd', days: 14, priceFen: 620 },
-          { medication: '硫酸氢氯吡格雷片', dose: '75 mg qd', days: 14, priceFen: 1200 },
-        ],
-      },
-      toolOutput: { status: 'awaiting-clinician-approval' },
-      replyText: '已起草双联抗血小板处方并完成过敏与肾功能前置校验；因属于高风险临床写入，请在下方卡片中点击 **批准** 或 **驳回**。',
-      approval: {
-        taskId: 401,
-        operationId: 'his.outpatient.prescription.issue',
-        toolName: 'batch_confirm_clinical_orders',
-        title: '签发门诊双联抗血小板处方（高风险医嘱）',
-        summary: '患者林建国（合成样例）· 主诊断 I20.0 不稳定型心绞痛 · 无青霉素类药物冲突 · 预计药费 ¥18.20',
-        risk: 'high-risk-write',
-        details: [
-          { label: '药品 1', value: '阿司匹林肠溶片 100 mg 口服 qd × 14 天', badge: '¥6.20' },
-          { label: '药品 2', value: '硫酸氢氯吡格雷片 75 mg 口服 qd × 14 天', badge: '¥12.00' },
-          { label: '安全核验', value: '已避开青霉素过敏红线 · eGFR 86 mL/min/1.73m²', badge: '通过' },
-        ],
-        argumentsPreview: JSON.stringify({
-          encounterId: 'enc-landing-001',
-          expectedVersions: { 'Encounter/enc-landing-001': '3' },
-          items: ['阿司匹林肠溶片 100mg qd', '硫酸氢氯吡格雷片 75mg qd'],
-        }, null, 2),
-      },
+      toolName: 'clinical_changeset_propose',
+      toolArgs: { input: buildDaptProposalInput(0, 'turn-pending') },
+      proposePrescription: true,
+      replyText: [
+        '已将双联抗血小板处方建议写入 **待签批变更的草稿层**（**未生成正式处方、未产生费用账单、未进入药房队列**）：',
+        '',
+        '- 阿司匹林肠溶片 `100 mg` · `qd` · `PO` × `14 天`（预计 `¥6.20`）',
+        '- 硫酸氢氯吡格雷片 `75 mg` · `qd` · `PO` × `14 天`（预计 `¥12.00`）',
+        '',
+        '内置助手无权签发临床医嘱。请切换到上方 **门诊工作台** → 选择 **林建国（合成样例）** → 打开 **处方** 页签，在中栏采纳草稿后点击底部签批栏 **核对 → 签署前核对 → 签发处方**。',
+      ].join('\n'),
     }
   }
 
@@ -1275,7 +1459,7 @@ function buildTurnPlan(userText: string): TurnPlan {
       `已结合当前绑定病例 **林建国（合成样例 · 不稳定型心绞痛）** 检索临床上下文：`,
       '',
       `- 针对你的问题「${userText.slice(0, 80)}」，当前已确认首版病历已签署、主诊断已锁定、青霉素过敏红线持续生效。`,
-      '- 你也可以输入 **`请为林建国开立双抗处方并提交审批`** 触发高危医嘱原位审批，或输入 **`更新胸痛风险评分简报`** 生成新版可预览临床产物。',
+      '- 你也可以输入 **`请为林建国提出双抗处方建议`** 将处方建议写入待签批变更草稿层，再到 **门诊工作台** 核对签批；或输入 **`更新胸痛风险评分简报`** 生成新版可预览临床产物。',
     ].join('\n'),
   }
 }
@@ -1319,6 +1503,197 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
   const nextId = (prefix: string): string => {
     state.nextSeq += 1
     return `${prefix}-${state.nextSeq}`
+  }
+
+  const countChangesetDraftTotals = (changeset: ClinicalChangesetView | undefined): {
+    unadopted: number
+    adoptedGroups: number
+  } => {
+    if (!changeset || changeset.status === 'closed') return { unadopted: 0, adoptedGroups: 0 }
+    let unadopted = 0
+    let adoptedGroups = 0
+    for (const group of changeset.groups) {
+      if (group.status !== 'draft') continue
+      unadopted += group.agentDrafts.length
+      if (hasAdoptedContent(group.groupKind, group.payload)) adoptedGroups += 1
+    }
+    return { unadopted, adoptedGroups }
+  }
+
+  const applyProposal = (
+    rawInput: ProposeClinicalChangesetInput,
+    actorId: string,
+    practitionerRoleId: string | null,
+  ): { ok: true; response: ProposeClinicalChangesetResponse } | { ok: false; status: number; code: string; message: string } => {
+    const key = changesetKey(rawInput.subjectKind, rawInput.subjectId)
+    const existing = state.changesets.get(key)
+    const currentRev = existing?.rev ?? 0
+    if (rawInput.expectedRev !== currentRev) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CHANGESET_REV_CONFLICT',
+        message: '待签批变更修订号已变化，请重新读取后再提议。',
+      }
+    }
+
+    const ts = nowIso()
+    const base: ClinicalChangesetView = existing === undefined
+      ? {
+          changesetId: nextId('cs-landing'),
+          patientId: state.doctorCase.patient.id,
+          subjectKind: rawInput.subjectKind,
+          subjectId: rawInput.subjectId,
+          rev: 1,
+          status: 'open',
+          attentionReason: null,
+          lastPreviewRev: null,
+          lastPreviewAt: null,
+          lastPreview: null,
+          openedByActorId: actorId,
+          closedReason: null,
+          createdAt: ts,
+          updatedAt: ts,
+          closedAt: null,
+          groups: [],
+        }
+      : {
+          ...cloneValue(existing),
+          rev: existing.rev + 1,
+          lastPreview: null,
+          lastPreviewRev: null,
+          lastPreviewAt: null,
+          updatedAt: ts,
+        }
+
+    const appliedDraftIds: string[] = []
+    const precheckByGroup: Record<string, ChangesetStaticPrecheckResult> = {}
+    const effects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = []
+
+    for (const proposal of rawInput.proposals) {
+      if (!isEnabledChangesetGroupKind(proposal.groupKind)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'CHANGESET_GROUP_KIND_NOT_ENABLED',
+          message: `暂不支持的变更组类型：${proposal.groupKind}`,
+        }
+      }
+
+      const investigationKind: ClinicalChangesetInvestigationKind | null = proposal.investigationKind ?? null
+      const orderAction: ClinicalChangesetOrderAction | null = proposal.orderAction ?? null
+      let group = base.groups.find(item => (
+        item.status === 'draft'
+        && (proposal.groupId !== undefined
+          ? item.groupId === proposal.groupId
+          : item.groupKind === proposal.groupKind
+            && item.investigationKind === investigationKind
+            && item.orderAction === orderAction)
+      ))
+
+      if (group === undefined) {
+        const createdSeq = base.groups.reduce((max, item) => Math.max(max, item.createdSeq), 0) + 1
+        group = {
+          groupId: proposal.groupId ?? nextId(`grp-${proposal.groupKind}`),
+          groupKind: proposal.groupKind,
+          investigationKind,
+          orderAction,
+          stepNo: CHANGESET_GROUP_STEP_NO[proposal.groupKind],
+          createdSeq,
+          status: 'draft',
+          payload: createEmptyGroupPayload(proposal.groupKind),
+          lockedFieldPaths: [],
+          agentDrafts: [],
+          executionBinding: null,
+          downstreamStatus: null,
+          downstreamSource: null,
+          downstreamReason: null,
+          returnResolution: null,
+          createdAt: ts,
+          updatedAt: ts,
+        }
+        base.groups.push(group)
+      }
+
+      const precheck: ChangesetStaticPrecheckResult = {
+        status: 'passed',
+        cdsEvaluated: true,
+        checkedAt: ts,
+        issues: [],
+      }
+      precheckByGroup[group.groupId] = precheck
+
+      for (const entry of proposal.entries) {
+        const parsedPath = parseChangesetFieldPath(proposal.groupKind, entry.fieldPath, {
+          investigationKind,
+          orderAction,
+        })
+        if (parsedPath === undefined) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'CHANGESET_INVALID_FIELD_PATH',
+            message: `非法字段路径：${entry.fieldPath}`,
+          }
+        }
+        const draftId = entry.draftId ?? nextId('draft-demo')
+        if (group.agentDrafts.some(item => item.draftId === draftId)) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'CHANGESET_REV_CONFLICT',
+            message: `草稿编号 ${draftId} 已存在`,
+          }
+        }
+        const draftEntry: ChangesetAgentDraftEntry = {
+          draftId,
+          turnId: rawInput.turnId,
+          fieldPath: parsedPath.canonicalPath,
+          ...(entry.rowId === undefined ? {} : { rowId: entry.rowId }),
+          kind: entry.operation === 'list-add'
+            ? 'list-add'
+            : entry.operation === 'list-remove'
+              ? 'list-remove'
+              : 'fill',
+          ...(entry.value === undefined ? {} : { value: cloneValue(entry.value) }),
+          ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+          proposedByActorId: actorId,
+          proposedByPractitionerRoleId: practitionerRoleId,
+          proposedAt: ts,
+          sourceReferences: entry.sourceReferences.map(ref => ({ ...ref })),
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck,
+        }
+        group.agentDrafts.push(draftEntry)
+        appliedDraftIds.push(draftId)
+      }
+      group.updatedAt = ts
+    }
+
+    state.changesets.set(key, base)
+    effects.push({
+      kind: existing === undefined ? 'created' : 'updated',
+      reference: `ClinicalChangeset/${base.changesetId}`,
+      versionId: String(base.rev),
+    })
+
+    const data: ProposeClinicalChangesetData = {
+      changeset: cloneValue(base),
+      appliedDraftIds,
+      precheckByGroup,
+    }
+    return {
+      ok: true,
+      response: {
+        auditId: nextId('aud-sandbox'),
+        data,
+        effects,
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      },
+    }
   }
 
   const startAssistantTurn = (sessionId: string, userText: string): AgentSessionDetail | null => {
@@ -1388,46 +1763,76 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       emitSnapshot(sessionId)
     })
 
-    // Phase 2: Tool completes OR pauses for high-risk approval
+    // Phase 2: Tool completes (proposals land in changeset draft layer; zero clinical approvals)
     scheduleForSession(sessionId, stepDelayMs * 2, () => {
       const current = state.sessions.get(sessionId)
       if (!current || current.session.status !== 'running') return
       const target = current.messages.find(m => m.id === assistantMsgId)
       if (!target) return
 
-      if (plan.approval) {
-        const approvalId = nextId('appr-demo')
-        const createdAt = nowIso()
-        const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
-        target.blocks = [
-          { type: 'thinking', thinking: plan.thinking },
-          {
-            type: 'tool-call',
-            callId,
-            name: plan.toolName,
-            argumentsJson: JSON.stringify(plan.toolArgs),
-            status: 'pending',
-          },
-          { type: 'text', text: plan.replyText },
-        ]
-        current.pendingApprovals = [
-          {
-            ...plan.approval,
-            approvalId,
-            callId,
-            createdAt,
-            expiresAt,
-          },
-        ]
-        state.pendingApprovalContexts.set(approvalId, {
-          sessionId,
-          messageId: assistantMsgId,
-          callId,
-          title: plan.approval.title,
-        })
-        current.mutationVersion = (current.mutationVersion ?? 1) + 1
-        emitSnapshot(sessionId)
-        return
+      let resolvedArgs: Record<string, unknown> = plan.toolArgs
+      let resolvedOutput: Record<string, unknown> = plan.toolOutput ?? {}
+      let resolvedReplyText = plan.replyText
+      let resolvedIsError = plan.toolIsError === true
+
+      if (plan.proposePrescription) {
+        const activePrescription = state.doctorCase.medicationConclusion?.prescription
+        if (activePrescription !== undefined && !['withdrawn', 'returned'].includes(activePrescription.status)) {
+          resolvedOutput = {
+            skipped: true,
+            reason: 'PRESCRIPTION_ALREADY_SIGNED',
+            prescriptionNumber: activePrescription.number,
+          }
+          resolvedReplyText = [
+            `当前就诊已签发有效处方 **${activePrescription.number}**（共 ${activePrescription.items.length} 味药），助手不再重复写入待签批草稿。`,
+            '',
+            '如需变更用药，请医生在 **门诊工作台 → 处方** 页签本人撤回后再行起草。',
+          ].join('\n')
+        } else {
+          const existingChangeset = state.changesets.get(changesetKey('outpatient', state.doctorCase.caseId))
+          const openRxGroup = existingChangeset?.groups.find(
+            group => group.status === 'draft' && group.groupKind === 'prescription-sheet',
+          )
+          const hasAllProposed = openRxGroup !== undefined
+            && ['rx-med-aspirin-100', 'rx-med-clopidogrel-75'].every(rowId => (
+              openRxGroup.agentDrafts.some(draft => draft.rowId === rowId)
+              || (Array.isArray(openRxGroup.payload.items)
+                && openRxGroup.payload.items.some(item => (
+                  typeof item === 'object' && item !== null && 'rowId' in item && item.rowId === rowId
+                )))
+            ))
+          if (hasAllProposed && existingChangeset !== undefined) {
+            resolvedArgs = { input: buildDaptProposalInput(Math.max(0, existingChangeset.rev - 1), nextId('turn-demo')) }
+            resolvedOutput = {
+              auditId: nextId('aud-sandbox'),
+              data: {
+                changeset: cloneValue(existingChangeset),
+                appliedDraftIds: [],
+                precheckByGroup: {},
+              },
+              effects: [],
+              requestId: nextId('req-sandbox'),
+              warnings: [],
+            }
+            resolvedReplyText = [
+              '双联抗血小板处方建议已存在于当前就诊的 **待签批变更草稿层**，未重复新增。',
+              '',
+              '请切换到上方 **门诊工作台** → 选择 **林建国（合成样例）** → **处方** 页签核对、采纳并由医生本人签署（签批前零正式处方、零账单、零药房队列）。',
+            ].join('\n')
+          } else {
+            const turnId = nextId('turn-demo')
+            const proposalInput = buildDaptProposalInput(existingChangeset?.rev ?? 0, turnId)
+            const applied = applyProposal(proposalInput, 'actor-clinician-assistant', state.session.actor.practitionerRoleId ?? 'role-outpatient-doctor')
+            resolvedArgs = { input: proposalInput }
+            if (applied.ok) {
+              resolvedOutput = applied.response as unknown as Record<string, unknown>
+            } else {
+              resolvedIsError = true
+              resolvedOutput = { error: { code: applied.code, message: applied.message } }
+              resolvedReplyText = `草稿提议未完成：${applied.message}`
+            }
+          }
+        }
       }
 
       const finalBlocks: AgentContentBlock[] = [
@@ -1436,12 +1841,12 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
           type: 'tool-call',
           callId,
           name: plan.toolName,
-          argumentsJson: JSON.stringify(plan.toolArgs),
-          status: plan.toolIsError ? 'error' : 'done',
-          output: JSON.stringify(plan.toolOutput),
-          ...(plan.toolIsError ? { isError: true } : {}),
+          argumentsJson: JSON.stringify(resolvedArgs),
+          status: resolvedIsError ? 'error' : 'done',
+          output: JSON.stringify(resolvedOutput),
+          ...(resolvedIsError ? { isError: true } : {}),
         },
-        { type: 'text', text: plan.replyText },
+        { type: 'text', text: resolvedReplyText },
       ]
 
       if (plan.createUpdatedArtifact) {
@@ -1909,7 +2314,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
               kind: 'INSTRUCTIONS',
               blobId: 'blob-sys-1',
               label: 'ClinMesh 门诊医生助手系统指令',
-              content: '严禁编造检验结果或绕过临床红线；所有高风险医嘱须经医生原位批准。',
+              content: '严禁编造检验结果或绕过临床红线；临床建议只能经 clinical-changeset.propose 写入待签批变更草稿层，正式签批仅由医生在中栏完成。',
               tokens: 2_240,
             },
             {
@@ -1971,58 +2376,11 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       }
       const approvalMatch = /^approvals\/([^/]+)$/.exec(subPath)
       if (approvalMatch?.[1] && method === 'POST') {
-        const approvalId = decodeURIComponent(approvalMatch[1])
-        const approved = body.approved === true
-        const ctx = state.pendingApprovalContexts.get(approvalId)
-        state.pendingApprovalContexts.delete(approvalId)
-        detail.pendingApprovals = (detail.pendingApprovals ?? []).filter(item => item.approvalId !== approvalId)
-        const target = ctx ? detail.messages.find(m => m.id === ctx.messageId) : detail.messages[detail.messages.length - 1]
-        if (target && target.role === 'assistant') {
-          target.streaming = false
-          target.stopReason = 'stop'
-          target.blocks = [
-            ...target.blocks
-              .filter(b => b.type !== 'text')
-              .map(b => (b.type === 'tool-call' && (ctx === undefined || b.callId === ctx.callId)
-                ? {
-                    ...b,
-                    status: approved ? ('done' as const) : ('error' as const),
-                    ...(approved ? {} : { isError: true }),
-                    output: JSON.stringify(approved
-                      ? {
-                          approved: true,
-                          auditId: `aud-sandbox-${state.nextSeq + 1}`,
-                          prescriptionId: 'rx-sandbox-001',
-                          billingChargeFen: 1820,
-                          downstreamDispatched: ['收费处待缴 ¥18.20', '门诊药房审方队列'],
-                        }
-                      : {
-                          approved: false,
-                          auditId: `aud-sandbox-${state.nextSeq + 1}`,
-                          billingChargeFen: 0,
-                          sideEffects: 0,
-                        }),
-                  }
-                : b)),
-            {
-              type: 'text',
-              text: approved
-                ? [
-                    '**医生已原位批准**，双联抗血小板处方已通过受控 Command 签发（`Prescription/rx-sandbox-001`）：',
-                    '- **收费处**：新增待缴药费 `¥18.20`；',
-                    '- **门诊药房**：处方进入药师审方队列；',
-                    '- **审计留痕**：起草人（ClinMesh 助手）与批准人（陈明 · 门诊医生）已分别记录。',
-                  ].join('\n')
-                : '**医生已驳回**：高风险处方已取消提交，**零账单写入、零药房派单**，驳回记录已写入审计日志。',
-            },
-          ]
-          target.durationMs = 1_140
-          target.ttftMs = 170
-        }
-        detail.session = { ...detail.session, status: 'idle', updatedAt: nowIso() }
-        detail.mutationVersion = (detail.mutationVersion ?? 1) + 1
-        emitSnapshot(sessionId)
-        return jsonResponse(cloneDetail(detail))
+        return errorResponse(
+          404,
+          'AGENT_APPROVAL_NOT_FOUND',
+          'Approval not found; clinical approvals have been retired in favor of middle-pane clinical changeset review.',
+        )
       }
       if (subPath.startsWith('ui-bridge/') && method === 'POST') {
         return jsonResponse({ delivered: true })
@@ -2094,6 +2452,811 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       return jsonResponse({ artifact: stored.summary, latestVersion: stored.versions[0] })
     }
 
+    // ── Clinical Changesets & Action Proposals (Unified Middle-Pane Review) ──
+    if (pathname === '/api/his/v1/agent-actions/proposals' && method === 'GET') {
+      const rawLimit = Number(parsedUrl.searchParams.get('limit') ?? '50')
+      const rawOffset = Number(parsedUrl.searchParams.get('offset') ?? '0')
+      const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(100, rawLimit) : 50
+      const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
+      return jsonResponse({ items: [], total: 0, limit, offset })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/my-items' && method === 'GET') {
+      return jsonResponse({ items: [] })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets' && method === 'GET') {
+      const subjectKind = (parsedUrl.searchParams.get('subjectKind') ?? 'outpatient') as ClinicalChangesetSubjectKind
+      const subjectId = parsedUrl.searchParams.get('subjectId') ?? ''
+      const found = state.changesets.get(changesetKey(subjectKind, subjectId)) ?? null
+      return jsonResponse({
+        subjectKind,
+        subjectId,
+        changeset: found === null ? null : cloneValue(found),
+      })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/propose' && method === 'POST') {
+      const parsed = proposeClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const result = applyProposal(
+        parsed.data.input,
+        requestSession.actor.actorId,
+        requestSession.actor.practitionerRoleId ?? null,
+      )
+      if (!result.ok) return errorResponse(result.status, result.code, result.message)
+      return jsonResponse(result.response)
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/edit' && method === 'POST') {
+      const parsed = editClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      const currentRev = existing?.rev ?? 0
+      if (input.expectedRev !== currentRev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请核对后重试。')
+      }
+      const ts = nowIso()
+      const next: ClinicalChangesetView = existing === undefined
+        ? {
+            changesetId: nextId('cs-landing'),
+            patientId: state.doctorCase.patient.id,
+            subjectKind: input.subjectKind,
+            subjectId: input.subjectId,
+            rev: 1,
+            status: 'open',
+            attentionReason: null,
+            lastPreviewRev: null,
+            lastPreviewAt: null,
+            lastPreview: null,
+            openedByActorId: requestSession.actor.actorId,
+            closedReason: null,
+            createdAt: ts,
+            updatedAt: ts,
+            closedAt: null,
+            groups: [],
+          }
+        : {
+            ...cloneValue(existing),
+            rev: existing.rev + 1,
+            lastPreview: null,
+            lastPreviewRev: null,
+            lastPreviewAt: null,
+            updatedAt: ts,
+          }
+      const adoptedEntries: AdoptedDraftAuditEntry[] = []
+
+      for (const edit of input.edits) {
+        if (!isEnabledChangesetGroupKind(edit.groupKind)) {
+          return errorResponse(400, 'CHANGESET_GROUP_KIND_NOT_ENABLED', `暂不支持的变更组类型：${edit.groupKind}`)
+        }
+        const investigationKind = edit.investigationKind ?? null
+        const orderAction = edit.orderAction ?? null
+        const idx = next.groups.findIndex(group => (
+          group.status === 'draft'
+          && (edit.groupId !== undefined
+            ? group.groupId === edit.groupId
+            : group.groupKind === edit.groupKind
+              && group.investigationKind === investigationKind
+              && group.orderAction === orderAction)
+        ))
+        if (edit.action === 'discard-group') {
+          if (idx >= 0) next.groups.splice(idx, 1)
+          continue
+        }
+        let group: ClinicalChangesetGroupView
+        if (idx >= 0) {
+          group = next.groups[idx]!
+        } else {
+          const createdSeq = next.groups.reduce((max, item) => Math.max(max, item.createdSeq), 0) + 1
+          group = {
+            groupId: edit.groupId ?? nextId(`grp-${edit.groupKind}`),
+            groupKind: edit.groupKind,
+            investigationKind,
+            orderAction,
+            stepNo: CHANGESET_GROUP_STEP_NO[edit.groupKind],
+            createdSeq,
+            status: 'draft',
+            payload: createEmptyGroupPayload(edit.groupKind),
+            lockedFieldPaths: [],
+            agentDrafts: [],
+            executionBinding: null,
+            downstreamStatus: null,
+            downstreamSource: null,
+            downstreamReason: null,
+            returnResolution: null,
+            createdAt: ts,
+            updatedAt: ts,
+          }
+          next.groups.push(group)
+        }
+        const payload = cloneValue(group.payload)
+        const locked = new Set(group.lockedFieldPaths)
+        let drafts = [...group.agentDrafts]
+
+        for (const op of edit.operations ?? []) {
+          const parsedPath = parseChangesetFieldPath(edit.groupKind, op.fieldPath, {
+            investigationKind: group.investigationKind,
+            orderAction: group.orderAction,
+          })
+          if (parsedPath === undefined) {
+            return errorResponse(400, 'CHANGESET_INVALID_FIELD_PATH', `非法字段路径：${op.fieldPath}`)
+          }
+          if ((op.kind === 'set' || op.kind === 'clear') && parsedPath.kind === 'list-row-field') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            payload.items = items.map(item => {
+              if (item.rowId !== parsedPath.rowId) return item
+              const updated = { ...item }
+              if (op.kind === 'set') updated[parsedPath.subField] = op.value
+              else delete updated[parsedPath.subField]
+              return updated
+            })
+            locked.add(parsedPath.canonicalPath)
+          } else if (op.kind === 'set' && parsedPath.kind === 'scalar') {
+            payload[parsedPath.field] = op.value
+            locked.add(parsedPath.canonicalPath)
+          } else if (op.kind === 'clear' && parsedPath.kind === 'scalar') {
+            delete payload[parsedPath.field]
+            locked.add(parsedPath.canonicalPath)
+          } else if (op.kind === 'upsert-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            const row = { ...op.value, rowId: op.rowId }
+            const rowIdx = items.findIndex(item => item.rowId === op.rowId)
+            if (rowIdx >= 0) items[rowIdx] = row
+            else items.push(row)
+            payload.items = items
+            locked.add(`${parsedPath.canonicalPath}[${op.rowId}]`)
+          } else if (op.kind === 'delete-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            payload.items = items.filter(item => item.rowId !== op.rowId)
+            locked.add(`${parsedPath.canonicalPath}[${op.rowId}]`)
+          }
+
+          if ('adoptedFromDraftId' in op && op.adoptedFromDraftId !== undefined) {
+            const targetDraft = drafts.find(item => item.draftId === op.adoptedFromDraftId)
+            if (targetDraft === undefined) {
+              return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待采纳草稿不存在或已处理。')
+            }
+            if (targetDraft.stale && op.confirmStale !== true) {
+              return errorResponse(409, 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', '资料已更新，请核对后确认。', { draftId: targetDraft.draftId })
+            }
+            drafts = drafts.filter(item => item.draftId !== targetDraft.draftId)
+            adoptedEntries.push({
+              draftId: targetDraft.draftId,
+              groupId: group.groupId,
+              fieldPath: targetDraft.fieldPath,
+              kind: targetDraft.kind,
+              proposedByActorId: targetDraft.proposedByActorId,
+              proposedByPractitionerRoleId: targetDraft.proposedByPractitionerRoleId,
+              adoptedByActorId: requestSession.actor.actorId,
+              adoptedByPractitionerRoleId: requestSession.actor.practitionerRoleId ?? null,
+              mode: 'direct-edit',
+              staleConfirmed: targetDraft.stale && op.confirmStale === true,
+            })
+          }
+        }
+
+        const validation = validateChangesetGroupPayload(edit.groupKind, payload, {
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+        })
+        if (!validation.success) {
+          return errorResponse(400, 'CHANGESET_INVALID_FIELD_PATH', validation.issues.join('；'))
+        }
+        group.payload = validation.data
+        group.lockedFieldPaths = [...locked]
+        group.agentDrafts = drafts
+        group.updatedAt = ts
+      }
+
+      state.changesets.set(key, next)
+      return jsonResponse({
+        auditId: nextId('aud-sandbox'),
+        data: {
+          changeset: cloneValue(next),
+          importedLegacyGroupKinds: [],
+          adoptedEntries,
+        },
+        effects: [{
+          kind: existing === undefined ? 'created' : 'updated',
+          reference: `ClinicalChangeset/${next.changesetId}`,
+          versionId: String(next.rev),
+        }],
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/adopt' && method === 'POST') {
+      const parsed = adoptClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      if (existing === undefined) {
+        return errorResponse(404, 'CHANGESET_NOT_FOUND', '未找到待签批变更。')
+      }
+      if (input.expectedRev !== existing.rev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请重新读取后再采纳。')
+      }
+      const ts = nowIso()
+      const next: ClinicalChangesetView = {
+        ...cloneValue(existing),
+        rev: existing.rev + 1,
+        lastPreview: null,
+        lastPreviewRev: null,
+        lastPreviewAt: null,
+        updatedAt: ts,
+      }
+      const targets: Array<{ group: ClinicalChangesetGroupView; draft: ChangesetAgentDraftEntry }> = []
+
+      if (input.scope === 'section') {
+        const group = next.groups.find(item => item.groupId === input.groupId && item.status === 'draft')
+        if (group === undefined) {
+          return errorResponse(409, 'CHANGESET_REV_CONFLICT', '目标草稿组不存在或已签批。')
+        }
+        for (const draftId of input.draftIds ?? []) {
+          const draft = group.agentDrafts.find(item => item.draftId === draftId)
+          if (draft === undefined) {
+            return errorResponse(409, 'CHANGESET_REV_CONFLICT', '所选草稿已变动，请刷新后重试。')
+          }
+          targets.push({ group, draft })
+        }
+      } else if (input.scope === 'entry') {
+        const candidates = next.groups.filter(item => item.status === 'draft' && (input.groupId === undefined || item.groupId === input.groupId))
+        for (const group of candidates) {
+          const draft = group.agentDrafts.find(item => item.draftId === input.draftId)
+          if (draft !== undefined) targets.push({ group, draft })
+        }
+        if (targets.length === 0) {
+          return errorResponse(404, 'CHANGESET_DRAFT_NOT_FOUND', '未找到目标草稿条目。')
+        }
+        if (targets.length > 1) {
+          return errorResponse(409, 'CHANGESET_REV_CONFLICT', '草稿编号跨组重号，请指定组号。')
+        }
+      } else {
+        for (const group of next.groups) {
+          if (group.status !== 'draft') continue
+          if (input.groupId !== undefined && group.groupId !== input.groupId) continue
+          for (const draft of group.agentDrafts) {
+            if (input.scope === 'field' && draft.fieldPath !== input.fieldPath) continue
+            if (input.scope === 'row' && draft.rowId !== input.rowId) continue
+            targets.push({ group, draft })
+          }
+        }
+      }
+
+      const adoptedEntries: AdoptedDraftAuditEntry[] = []
+      const skippedStaleDraftIds: string[] = []
+      const adoptedIdsByGroup = new Map<string, Set<string>>()
+
+      for (const { group, draft } of targets) {
+        if (draft.stale && input.confirmStale !== true) {
+          skippedStaleDraftIds.push(draft.draftId)
+          continue
+        }
+        const payload = cloneValue(group.payload)
+        const locked = new Set(group.lockedFieldPaths)
+        if (!isEnabledChangesetGroupKind(group.groupKind)) continue
+        const parsedPath = parseChangesetFieldPath(group.groupKind, draft.fieldPath, {
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+        })
+        if (parsedPath === undefined) {
+          return errorResponse(400, 'CHANGESET_INVALID_FIELD_PATH', `非法字段路径：${draft.fieldPath}`)
+        }
+
+        if (group.groupKind === 'diagnosis-set' || group.groupKind === 'investigation-batch' || group.groupKind === 'prescription-sheet') {
+          const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+          if (draft.kind === 'list-remove') {
+            const targetRowId = draft.rowId ?? (parsedPath.kind === 'list-row' ? parsedPath.rowId : undefined)
+            payload.items = items.filter(item => item.rowId !== targetRowId)
+          } else if (draft.value !== null && typeof draft.value === 'object' && !Array.isArray(draft.value)) {
+            const rawRow = draft.value as Record<string, unknown>
+            const rowId = typeof rawRow.rowId === 'string' && rawRow.rowId.trim().length > 0
+              ? rawRow.rowId.trim()
+              : draft.rowId ?? (parsedPath.kind === 'list-row' ? parsedPath.rowId : undefined)
+            if (rowId === undefined) {
+              return errorResponse(400, 'CHANGESET_INVALID_FIELD_PATH', '列表草稿缺少 rowId')
+            }
+            const nextRow = { ...rawRow, rowId }
+            const rowIdx = items.findIndex(item => item.rowId === rowId)
+            if (rowIdx >= 0) items[rowIdx] = nextRow
+            else items.push(nextRow)
+            payload.items = items
+          }
+          locked.add(parsedPath.canonicalPath)
+        } else if (parsedPath.kind === 'scalar') {
+          payload[parsedPath.field] = draft.value
+          locked.add(parsedPath.canonicalPath)
+        }
+
+        const validation = validateChangesetGroupPayload(group.groupKind, payload, {
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+        })
+        if (!validation.success) {
+          return errorResponse(400, 'CHANGESET_INVALID_FIELD_PATH', validation.issues.join('；'))
+        }
+        group.payload = validation.data
+        group.lockedFieldPaths = [...locked]
+        group.updatedAt = ts
+
+        let consumed = adoptedIdsByGroup.get(group.groupId)
+        if (consumed === undefined) {
+          consumed = new Set()
+          adoptedIdsByGroup.set(group.groupId, consumed)
+        }
+        consumed.add(draft.draftId)
+        adoptedEntries.push({
+          draftId: draft.draftId,
+          groupId: group.groupId,
+          fieldPath: draft.fieldPath,
+          kind: draft.kind,
+          proposedByActorId: draft.proposedByActorId,
+          proposedByPractitionerRoleId: draft.proposedByPractitionerRoleId,
+          adoptedByActorId: requestSession.actor.actorId,
+          adoptedByPractitionerRoleId: requestSession.actor.practitionerRoleId ?? null,
+          mode: 'explicit-adopt',
+          staleConfirmed: draft.stale && input.confirmStale === true,
+        })
+      }
+
+      for (const group of next.groups) {
+        const consumed = adoptedIdsByGroup.get(group.groupId)
+        if (consumed !== undefined) {
+          group.agentDrafts = group.agentDrafts.filter(item => !consumed.has(item.draftId))
+        }
+      }
+
+      state.changesets.set(key, next)
+      return jsonResponse({
+        auditId: nextId('aud-sandbox'),
+        data: {
+          changeset: cloneValue(next),
+          adoptedEntries,
+          skippedStaleDraftIds,
+        },
+        effects: [{
+          kind: 'updated',
+          reference: `ClinicalChangeset/${next.changesetId}`,
+          versionId: String(next.rev),
+        }],
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/dismiss' && method === 'POST') {
+      const parsed = dismissClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      if (existing === undefined) {
+        return errorResponse(404, 'CHANGESET_NOT_FOUND', '未找到待签批变更。')
+      }
+      if (input.expectedRev !== existing.rev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请重新读取后再丢弃。')
+      }
+      const ts = nowIso()
+      const next: ClinicalChangesetView = {
+        ...cloneValue(existing),
+        rev: existing.rev + 1,
+        lastPreview: null,
+        lastPreviewRev: null,
+        lastPreviewAt: null,
+        updatedAt: ts,
+      }
+      const dismissedDraftIds: string[] = []
+
+      if (input.mode === 'entries') {
+        const requested = input.draftIds ?? []
+        const candidates = next.groups.filter(group => group.status === 'draft' && (input.groupId === undefined || group.groupId === input.groupId))
+        for (const draftId of requested) {
+          const matches = candidates.filter(group => group.agentDrafts.some(item => item.draftId === draftId))
+          if (matches.length === 0) {
+            return errorResponse(404, 'CHANGESET_DRAFT_NOT_FOUND', `未找到待丢弃草稿：${draftId}`)
+          }
+          if (matches.length > 1) {
+            return errorResponse(409, 'CHANGESET_REV_CONFLICT', '草稿编号跨组重号，请指定组号。')
+          }
+          const targetGroup = matches[0]!
+          targetGroup.agentDrafts = targetGroup.agentDrafts.filter(item => item.draftId !== draftId)
+          targetGroup.updatedAt = ts
+          dismissedDraftIds.push(draftId)
+        }
+      } else {
+        for (const group of next.groups) {
+          if (group.status !== 'draft') continue
+          const kept = group.agentDrafts.filter(item => {
+            if (item.turnId === input.turnId) {
+              dismissedDraftIds.push(item.draftId)
+              return false
+            }
+            return true
+          })
+          if (kept.length !== group.agentDrafts.length) {
+            group.agentDrafts = kept
+            group.updatedAt = ts
+          }
+        }
+      }
+
+      state.changesets.set(key, next)
+      return jsonResponse({
+        auditId: nextId('aud-sandbox'),
+        data: {
+          changeset: cloneValue(next),
+          dismissedDraftIds,
+        },
+        effects: [{
+          kind: 'updated',
+          reference: `ClinicalChangeset/${next.changesetId}`,
+          versionId: String(next.rev),
+        }],
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/preview-sign' && method === 'POST') {
+      const parsed = previewClinicalChangesetSignRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      if (existing === undefined) {
+        return errorResponse(404, 'CHANGESET_NOT_FOUND', '未找到待签批变更。')
+      }
+      if (input.expectedRev !== existing.rev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请刷新后再核对。')
+      }
+
+      const selectedGroups: ClinicalChangesetGroupView[] = []
+      for (const groupId of input.selectedGroupIds) {
+        const group = existing.groups.find(item => item.groupId === groupId && item.status === 'draft')
+        if (group === undefined || !hasAdoptedContent(group.groupKind, group.payload)) {
+          return errorResponse(409, 'CHANGESET_NO_ADOPTED_CONTENT', '所选变更组缺少已采纳内容。')
+        }
+        selectedGroups.push(group)
+      }
+
+      const needsPrerequisites = selectedGroups.some(group => (
+        group.groupKind === 'prescription-sheet' || group.groupKind === 'investigation-batch'
+      ))
+      const clinicalNoteSigned = (state.doctorCase.clinicalDocument?.signed.length ?? 0) > 0
+      const primaryDiagnosisConfirmed = state.doctorCase.diagnosis?.confirmation?.entries.some(
+        entry => entry.role === 'primary',
+      ) === true
+      if (needsPrerequisites && (!clinicalNoteSigned || !primaryDiagnosisConfirmed)) {
+        return errorResponse(409, 'CHANGESET_PREREQUISITE_UNSIGNED', '开立检查或处方前需先签署病历并确认主诊断。', {
+          clinicalNoteSigned,
+          primaryDiagnosisConfirmed,
+        })
+      }
+
+      const expectedVersions: Record<string, string> = {
+        ...(input.expectedVersions ?? {}),
+        [`Encounter/${state.doctorCase.encounter.id}`]: state.doctorCase.encounter.versionId,
+      }
+      const previewGroups: ChangesetSignPreviewGroupResult[] = []
+      let canSign = true
+      for (const group of selectedGroups) {
+        const payloadSha256 = await sha256Hex(canonicalJsonStringify(group.payload))
+        const opId = defaultCatalogOperationForGroup(group.groupKind, group.investigationKind)
+        previewGroups.push({
+          groupId: group.groupId,
+          groupKind: group.groupKind,
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+          stepNo: group.stepNo,
+          executionBinding: 'internal-command',
+          catalogOperationId: opId,
+          commandOperation: opId,
+          payloadSha256,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: group.agentDrafts.length,
+        })
+      }
+
+      const totalUnadopted = existing.groups
+        .filter(group => group.status === 'draft')
+        .reduce((sum, group) => sum + group.agentDrafts.length, 0)
+      const payloadDigest = await sha256Hex(canonicalJsonStringify({
+        changesetId: existing.changesetId,
+        rev: existing.rev,
+        selectedGroupIds: input.selectedGroupIds,
+        expectedVersions,
+        groups: previewGroups.map(group => ({
+          groupId: group.groupId,
+          payloadSha256: group.payloadSha256,
+          status: group.status,
+          issues: group.issues,
+        })),
+      }))
+      const checkedAt = nowIso()
+      const preview: ClinicalChangesetSignPreviewResult = {
+        changesetId: existing.changesetId,
+        subjectKind: existing.subjectKind,
+        subjectId: existing.subjectId,
+        rev: existing.rev,
+        selectedGroupIds: [...input.selectedGroupIds],
+        payloadDigest,
+        expectedVersions,
+        canSign,
+        degraded: false,
+        degradedMessage: null,
+        requiresSummaryConfirmation: input.subjectKind === 'outpatient' || selectedGroups.length > 1,
+        unadoptedAgentDraftCount: totalUnadopted,
+        checkedAt,
+        groups: previewGroups,
+      }
+
+      existing.lastPreview = cloneValue(preview)
+      existing.lastPreviewRev = preview.rev
+      existing.lastPreviewAt = preview.checkedAt
+      existing.updatedAt = checkedAt
+      return jsonResponse(preview)
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/sign' && method === 'POST') {
+      const parsed = signClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      if (existing === undefined) {
+        return errorResponse(404, 'CHANGESET_NOT_FOUND', '未找到待签批变更。')
+      }
+      if (input.expectedRev !== existing.rev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请重新核对后再签批。')
+      }
+      const activePreview = existing.lastPreview
+      const selectionMatches = activePreview !== null
+        && activePreview !== undefined
+        && existing.lastPreviewRev === existing.rev
+        && activePreview.payloadDigest === input.previewDigest
+        && activePreview.selectedGroupIds.length === input.selectedGroupIds.length
+        && activePreview.selectedGroupIds.every((id, index) => id === input.selectedGroupIds[index])
+      if (!selectionMatches || activePreview === null || activePreview === undefined) {
+        return errorResponse(409, 'CHANGESET_PREVIEW_STALE', '预演快照已失效，请重新预演后再签署。')
+      }
+      if (!activePreview.canSign) {
+        return errorResponse(409, 'CLINICAL_QUALITY_RED_LINE', '存在不可放行的硬拦截项，无法签署。')
+      }
+
+      const ts = nowIso()
+      const idemKey = requestHeaders.get('idempotency-key')?.trim() || nextId('idem-sandbox')
+      const next: ClinicalChangesetView = {
+        ...cloneValue(existing),
+        rev: existing.rev + 1,
+        lastPreview: null,
+        lastPreviewRev: null,
+        lastPreviewAt: null,
+        updatedAt: ts,
+      }
+      const orderedGroups = input.selectedGroupIds
+        .map(id => next.groups.find(item => item.groupId === id && item.status === 'draft'))
+        .filter((group): group is ClinicalChangesetGroupView => group !== undefined)
+        .toSorted((left, right) => left.stepNo - right.stepNo || left.createdSeq - right.createdSeq)
+      if (orderedGroups.length !== input.selectedGroupIds.length) {
+        return errorResponse(409, 'CHANGESET_PREVIEW_STALE', '待签批组状态已变更，请重新核对。')
+      }
+
+      const catalog = createClinicalCatalog()
+      const outcomes: ChangesetSignGroupOutcome[] = []
+      const effects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = []
+      let nextEncounterVersion = Number(state.doctorCase.encounter.versionId) + 1
+
+      for (const group of orderedGroups) {
+        const opId = defaultCatalogOperationForGroup(group.groupKind, group.investigationKind)
+        const payloadSha256 = await sha256Hex(canonicalJsonStringify(group.payload))
+        let receipt: Record<string, unknown> = {}
+
+        if (group.groupKind === 'prescription-sheet') {
+          const parsedPayload = prescriptionSheetGroupPayloadSchema.safeParse(group.payload)
+          if (!parsedPayload.success || parsedPayload.data.items.length === 0) {
+            return errorResponse(409, 'CHANGESET_NO_ADOPTED_CONTENT', '处方草稿为空，无法签发。')
+          }
+          const rxId = 'rx-sandbox-001'
+          const rxNumber = 'RX-20261130-001'
+          const activeRole = requestSession.availableRoles.find(role => role.id === requestSession.actor.practitionerRoleId)
+          const authoredByName = activeRole?.practitionerName ?? requestSession.user.name
+          const authoredByRoleId = requestSession.actor.practitionerRoleId ?? 'role-outpatient-doctor'
+          const items = parsedPayload.data.items.map((item, idx) => {
+            const parsedItem = prescriptionGroupItemSchema.parse(item)
+            const med = catalog.medications.find(entry => entry.id === parsedItem.catalogItemId)
+            return {
+              item: parsedItem,
+              med,
+              medReqId: `medreq-sandbox-${idx + 1}`,
+              unitPriceFen: med?.priceFen ?? 0,
+            }
+          })
+          const totalFen = items.reduce((sum, entry) => sum + entry.unitPriceFen * entry.item.quantity, 0)
+          const issuedPrescription = {
+            authoredAt: ts,
+            authoredByName,
+            authoredByPractitionerRoleId: authoredByRoleId,
+            id: rxId,
+            number: rxNumber,
+            status: 'signed' as const,
+            version: 1,
+            items: items.map(({ item, med, medReqId }) => ({
+              catalogItemId: item.catalogItemId,
+              courseDays: item.courseDays ?? med?.defaultCourseDays ?? 14,
+              display: med?.nameZh ?? item.catalogItemId,
+              doseText: item.doseText,
+              frequencyCode: item.frequencyCode,
+              ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
+              medicationRequestId: medReqId,
+              medicationRequestVersion: '1',
+              quantity: item.quantity,
+              routeCode: item.routeCode,
+              ...(med?.strength === undefined ? {} : { strength: med.strength }),
+              ...(med?.unit === undefined ? {} : { unit: med.unit }),
+            })),
+          }
+
+          state.doctorCase = {
+            ...state.doctorCase,
+            encounter: {
+              ...state.doctorCase.encounter,
+              versionId: String(nextEncounterVersion),
+            },
+            medicationConclusion: {
+              draftVersion: (state.doctorCase.medicationConclusion?.draftVersion ?? 0) + 1,
+              prescription: issuedPrescription,
+            },
+          }
+          state.billingQueueItems = [
+            {
+              accountId: 'acc-landing-001',
+              amountFen: totalFen,
+              caseId: state.doctorCase.caseId,
+              category: 'medication',
+              chargeItemId: 'chg-sandbox-001',
+              chargeVersion: 1,
+              descriptionEn: `Outpatient prescription (${items.length} medications)`,
+              descriptionZh: `门诊处方（${items.length} 味药）`,
+              encounterId: state.doctorCase.encounter.id,
+              sourceReference: `Prescription/${rxId}`,
+              lines: items.map(({ item, med, medReqId, unitPriceFen }) => ({
+                descriptionEn: med?.nameEn ?? item.catalogItemId,
+                descriptionZh: med?.nameZh ?? item.catalogItemId,
+                quantity: item.quantity,
+                sourceReference: `MedicationRequest/${medReqId}`,
+                subtotalFen: unitPriceFen * item.quantity,
+                unitPriceFen,
+              })),
+              patient: state.doctorCase.patient,
+              status: 'unpaid',
+            },
+            ...state.billingQueueItems.filter(entry => entry.chargeItemId !== 'chg-sandbox-001'),
+          ]
+          state.pharmacyQueueItems = [
+            {
+              allergyWarnings: [],
+              authoredBy: authoredByName,
+              caseId: state.doctorCase.caseId,
+              encounterId: state.doctorCase.encounter.id,
+              encounterStatus: state.doctorCase.encounter.status,
+              encounterVersion: String(nextEncounterVersion),
+              medications: items.map(({ item, med, medReqId, unitPriceFen }, idx) => ({
+                doseText: item.doseText,
+                dispensedQuantity: 0,
+                frequencyCode: item.frequencyCode,
+                lots: [{
+                  expiresOn: '2028-06-30',
+                  id: `lot-sandbox-${idx + 1}`,
+                  locationId: 'loc-outpatient-pharmacy',
+                  lotNumber: `Y202611${idx + 1}A`,
+                  quantityOnHand: 200,
+                  version: 1,
+                }],
+                medicationId: item.catalogItemId,
+                medicationRequestId: medReqId,
+                medicationRequestVersion: '1',
+                nameEn: med?.nameEn ?? item.catalogItemId,
+                nameZh: med?.nameZh ?? item.catalogItemId,
+                quantity: item.quantity,
+                remainingQuantity: item.quantity,
+                routeCode: item.routeCode,
+                unitPriceFen,
+              })),
+              patient: state.doctorCase.patient,
+              prescriptionId: rxId,
+              prescriptionNumber: rxNumber,
+              prescriptionStatus: 'signed',
+              prescriptionVersion: 1,
+              status: 'awaiting-review',
+            },
+            ...state.pharmacyQueueItems.filter(entry => entry.prescriptionId !== rxId),
+          ]
+          receipt = {
+            prescriptionId: rxId,
+            prescriptionNumber: rxNumber,
+            billingChargeFen: totalFen,
+          }
+          effects.push(
+            { kind: 'created', reference: `Prescription/${rxId}`, versionId: '1' },
+            { kind: 'created', reference: 'ChargeItem/chg-sandbox-001', versionId: '1' },
+            { kind: 'updated', reference: `Encounter/${state.doctorCase.encounter.id}`, versionId: String(nextEncounterVersion) },
+          )
+          nextEncounterVersion += 1
+        } else if (group.groupKind === 'medication-conclusion') {
+          state.doctorCase = {
+            ...state.doctorCase,
+            encounter: {
+              ...state.doctorCase.encounter,
+              versionId: String(nextEncounterVersion),
+            },
+            medicationConclusion: {
+              draftVersion: (state.doctorCase.medicationConclusion?.draftVersion ?? 0) + 1,
+              noMedication: {
+                authoredAt: ts,
+                authoredByActorId: requestSession.actor.actorId,
+                authoredByPractitionerRoleId: requestSession.actor.practitionerRoleId ?? 'role-outpatient-doctor',
+                id: 'nomed-sandbox-001',
+                version: 1,
+              },
+            },
+          }
+          receipt = { conclusionId: 'nomed-sandbox-001' }
+          nextEncounterVersion += 1
+        }
+
+        group.status = 'committed'
+        group.executionBinding = 'internal-command'
+        group.executionIdempotencyKey = idemKey
+        group.attemptActorId = requestSession.actor.actorId
+        group.attemptPractitionerRoleId = requestSession.actor.practitionerRoleId ?? null
+        group.updatedAt = ts
+        outcomes.push({
+          groupId: group.groupId,
+          groupKind: group.groupKind,
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+          stepNo: group.stepNo,
+          status: 'committed',
+          executionBinding: 'internal-command',
+          catalogOperationId: opId,
+          commandOperation: opId,
+          executionIdempotencyKey: idemKey,
+          frozenPayloadSha256: payloadSha256,
+          receipt,
+          error: null,
+        })
+      }
+
+      effects.push({
+        kind: 'updated',
+        reference: `ClinicalChangeset/${next.changesetId}`,
+        versionId: String(next.rev),
+      })
+      state.changesets.set(key, next)
+      return jsonResponse({
+        auditId: nextId('aud-sandbox'),
+        data: {
+          runId: nextId('run-sign'),
+          outcome: 'committed',
+          changeset: cloneValue(next),
+          groups: outcomes,
+        },
+        effects,
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      })
+    }
+
     // ── Doctor Workbench & Clinical HIS ──
     if (pathname === '/api/sim/v1/scenario-runs/current' && method === 'GET') {
       return jsonResponse(createScenarioState())
@@ -2143,7 +3306,17 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       return jsonResponse(state.doctorCase)
     }
     if (/^\/api\/his\/v1\/encounters\/[^/]+\/completion$/.test(pathname) && method === 'GET') {
-      return jsonResponse(createEncounterCompletion(state.doctorCase))
+      const counts = countChangesetDraftTotals(state.changesets.get(changesetKey('outpatient', state.doctorCase.caseId)))
+      return jsonResponse(createEncounterCompletion(state.doctorCase, counts.unadopted, counts.adoptedGroups))
+    }
+    if (/^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.test(pathname) && method === 'GET') {
+      const match = /^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.exec(pathname)
+      return jsonResponse({
+        evaluatedAt: BASE_TIMESTAMP,
+        packs: [],
+        subjectId: decodeURIComponent(match?.[1] ?? state.doctorCase.caseId),
+        subjectKind: 'outpatient',
+      })
     }
     if (/^\/api\/his\/v1\/doctor\/cases\/[^/]+\/clinical-scores$/.test(pathname) && method === 'GET') {
       return jsonResponse(createClinicalScores(state.doctorCase))
@@ -2172,10 +3345,12 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
     }
     if (pathname === '/api/his/v1/billing/queue' && method === 'GET') {
-      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+      const items = cloneValue(state.billingQueueItems)
+      return jsonResponse({ items, page: 1, pageSize: 20, total: items.length })
     }
     if (pathname === '/api/his/v1/pharmacy/queue' && method === 'GET') {
-      return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
+      const items = cloneValue(state.pharmacyQueueItems)
+      return jsonResponse({ items, page: 1, pageSize: 20, total: items.length })
     }
     if (pathname === '/api/his/v1/inpatient/admissions' && method === 'GET') {
       return jsonResponse({ items: [], page: 1, pageSize: 20, total: 0 })
