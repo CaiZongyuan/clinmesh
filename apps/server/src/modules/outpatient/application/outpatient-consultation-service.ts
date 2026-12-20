@@ -461,6 +461,9 @@ export class OutpatientConsultationService {
     const encounters = fhirBatch.resources.get('Encounter') ?? new Map()
     const patients = fhirBatch.resources.get('Patient') ?? new Map()
     const taskVersions = fhirBatch.versionIds.get('Task') ?? new Map()
+    const previsit = context.agentGrantId === undefined ? this.#context.previsitTasks()?.progressByVisit(context,
+      paged.flatMap(row => row.status === 'awaiting-doctor' ? [{ visitId: row.registration_id, patientId: row.patient_id }] : []),
+    ) : undefined
     const intakeByCase = new Map<string, ReturnType<typeof rowSchema.parse> | null>()
     if (context.agentGrantId === undefined) {
       const started = paged.filter(row => encounters.get(row.encounter_id)?.status === 'in-progress')
@@ -501,6 +504,7 @@ export class OutpatientConsultationService {
         return [{
           arrivedAt: row.arrived_at,
           investigationProgress: progress.get(row.case_id),
+          previsitProgress: previsit?.get(row.registration_id),
           caseId: row.case_id,
           ...(departmentRow === undefined ? {} : {
             department: {

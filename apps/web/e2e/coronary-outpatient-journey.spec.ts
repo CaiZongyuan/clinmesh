@@ -897,7 +897,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     const finished = doctor.waitForResponse(r => r.url().endsWith('/actions/complete'))
     await doctor.getByRole('button', { name: '签署并完诊', exact: true }).click()
     expect(encounterCompletionResponseSchema.parse(await (await finished).json()).data).toMatchObject({ encounterId: handoff?.encounterId, status: 'completed' })
-    await expect(doctor.getByText('下一步：可在完诊列表回看病例。')).toBeVisible()
+    await expect(doctor.getByText('完诊列表可查')).toBeVisible()
     await expect(doctor.getByRole('tab', { name: '病历记录', exact: true })).toBeVisible()
     await expect(doctor.getByRole('tablist').filter({ hasText: '病历记录' })).not.toContainText(/待办 \d+ 项/)
     await doctor.screenshot({ path: test.info().outputPath('W20.png'), animations: 'disabled' })

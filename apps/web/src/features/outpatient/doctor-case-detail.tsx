@@ -111,6 +111,7 @@ export function CaseDetail({
   investigationActionContext,
   patientActions,
   previsit,
+  previsitProgress,
   clinicalDocumentUpdates,
   onCompletionNavigateChange,
   agentDraftHydrationRevisions,
@@ -171,6 +172,7 @@ export function CaseDetail({
   demoPresetNoiseReduction?: boolean | undefined
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
   previsit?: ReactNode
+  previsitProgress?: ReactNode
   patientActions: ReactNode
   clinicalDocumentUpdates: ClinicalDocumentUpdates
   agentDraftHydrationRevisions: DoctorAgentDraftHydrationRevisions
@@ -918,10 +920,10 @@ export function CaseDetail({
                   <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium">{locale === 'zh-CN' ? '待接诊患者摘要' : 'Awaiting visit summary'}</span>
-                      <Badge variant="outline">{messages.status_awaitingDoctor}</Badge>
+                      {previsitProgress}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {detail.presentation?.summary ?? detail.triage?.chiefComplaint ?? (locale === 'zh-CN' ? '已完成分诊登记，点击底部「开始首诊」进入问诊与病历书写。' : 'Triage recorded. Click Start first visit in the bottom action bar to begin.')}
+                      {detail.presentation?.summary ?? detail.triage?.chiefComplaint}
                     </p>
                   </div>
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (

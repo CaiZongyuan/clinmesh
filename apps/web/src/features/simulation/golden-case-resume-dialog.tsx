@@ -99,7 +99,7 @@ export function GoldenCaseResumeContent({
       </DialogHeader>
 
       <div className="px-4 pb-3.5">
-        {isConfirm ? (
+        {isConfirm && run.pendingItems.length > 0 ? (
           <>
             <div className="mb-1.5 text-xs font-semibold text-muted-foreground">
               {zh ? '这次体验还有未完成事项' : 'Unfinished items in this exercise'}

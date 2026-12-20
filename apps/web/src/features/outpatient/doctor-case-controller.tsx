@@ -31,7 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { InpatientReferral } from '../inpatient/index.ts'
-import { WorkspaceActionBar, WorkspaceHeaderPatient, announceHandoff } from '../../shell/workspace-card-layout.tsx'
+import { WorkspaceActionBar, WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
 import {
   getWorkspaceErrorMessage,
   getWorkspaceErrorTitle,
@@ -48,7 +48,7 @@ import { useExternalDocuments } from './use-external-documents.ts'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
-import { DoctorQueueModule } from './doctor-queue-module.tsx'
+import { DoctorQueueModule, PrevisitProgressBadge } from './doctor-queue-module.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
@@ -166,7 +166,8 @@ function DoctorWorkspaceScope({
   useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, () => activeCaseId.current),
     [queryClient, session.user.id, session.actor])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
-  const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
+  const waitingKey = ['doctor-queue', ...scope, 'waiting', 1] as const
+  const waitingQueue = useQuery({ queryKey: waitingKey, queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
   useEffect(() => {
     if (launchCaseId !== undefined && launchCaseId !== lastAppliedLaunchCaseIdRef.current) {
@@ -270,7 +271,9 @@ function DoctorWorkspaceScope({
               setChoosing(false)
               setCompactGoldenDialog(false)
               setGoldenDialogPending(false)
-              setActiveTab(waitingQueue.data?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
+              // 挂号完成时，打开对话框时捕获的队列仍可能是旧快照。
+              const waiting = queryClient.getQueryData<typeof waitingQueue.data>(waitingKey)
+              setActiveTab(waiting?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
               handleSelectedCaseIdChange(caseId)
             }}
           />
@@ -496,9 +499,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
       if (activeCaseId === undefined) return
-      const name = detail.data?.patient.name ?? ''
-      completeCaseEncounter.mutate({ caseId: activeCaseId, clinicalOverride }, { onSuccess: () => announceHandoff(
-        `${locale === 'zh-CN' ? '已完诊' : 'Encounter completed'} · ${name}`, locale === 'zh-CN' ? '已交给收费处缴费' : 'Handed to the cashier for payment') })
+      completeCaseEncounter.mutate({ caseId: activeCaseId, clinicalOverride })
     },
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
@@ -538,8 +539,8 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
       <DoctorWorkspaceLayout locale={locale} flowState={detailUnavailable || detail.data === undefined ? {}
         : outpatientCaseFlowState(detail.data.encounter.status === 'completed' ? 'completed' : detail.data.status)}
         action={completionAction.success ? <section aria-label={locale === 'zh-CN' ? '完诊操作' : 'Encounter completion action'}>
-          <WorkspaceActionBar tone="complete" summary={messages.encounterCompleted}
-            reason={locale === 'zh-CN' ? '下一步：可在完诊列表回看病例。' : 'Next: review the case in Completed visits.'} />
+          <WorkspaceActionBar tone="complete" summary={<span role="status">{messages.encounterCompleted} · {locale === 'zh-CN' ? '已交给收费处缴费' : 'Handed to the cashier for payment'}</span>}
+            reason={locale === 'zh-CN' ? '完诊列表可查' : 'Available in Completed visits'} />
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
           detail={detail.data} documents={external.data?.documents}
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
@@ -608,7 +609,9 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
         : !detailUnavailable && !handoffReadonly && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' && (canClaim || canWrite) ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}
-            reason={locale === 'zh-CN' ? '轮到你：查看分诊摘要与主诉，点击开始首诊进入问诊与病历书写' : 'Next: review triage summary and start the first visit'}
+            reason={model.previsitProgress?.handedOff === false ? <span className="font-medium text-warning">
+              {locale === 'zh-CN' ? '接诊时自动交出 · 患者未核对' : 'Auto-handoff on start · Unreviewed by patient'}
+            </span> : null}
             action={<Button agentResponsibility disabled={start.isPending && start.variables?.caseId === detail.data.caseId} onClick={() => start.mutate({ caseId: detail.data.caseId })} type="button">
               <StethoscopeIcon data-icon="inline-start" />
               {messages.startFirstVisit}
@@ -690,6 +693,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           ) : (
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
+              previsitProgress={<PrevisitProgressBadge progress={model.previsitProgress} messages={messages} />}
               previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} completed={detail.data.encounter.status === 'completed'} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),

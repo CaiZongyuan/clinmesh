@@ -236,12 +236,17 @@ async function createConstructedHandoffViaHttp(
   return { caseId: queueItem!.caseId, patientName: spec.patientName, sessionId }
 }
 
-async function openAndStartConsultation(page: Page, origin: string, password: string, patientName: string) {
+async function openAndStartConsultation(page: Page, origin: string, password: string, patientName: string, pending = false) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await loginStaffPage(page, origin, '/consultation', 'doctor@demo.clinmesh.local', password)
   await openQueue(page)
   await page.getByRole('tab', { name: '待诊', exact: true }).click()
   await page.getByRole('button', { name: `选择病例 ${patientName}`, exact: true }).click()
+  if (pending) {
+    await expect(page.getByText(/预问诊进行中 · 已完成/)).toHaveCount(2)
+    await expect(page.getByText('接诊时自动交出 · 患者未核对')).toBeVisible()
+    await maybeShot(page, 'progress')
+  }
   await page.getByRole('button', { name: '开始首诊', exact: true }).click()
   await expectConsultationStarted(page)
 }
@@ -405,7 +410,7 @@ test('PF-12 医生端诊前交接区：患者未提交即接诊，自动交出�
       uploadCta: true,
     })
 
-    await openAndStartConsultation(page, app.origin, app.password, '林婉清')
+    await openAndStartConsultation(page, app.origin, app.password, '林婉清', true)
 
     const handoffRegion = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(handoffRegion).toBeVisible()
