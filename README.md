@@ -22,7 +22,7 @@
 </div>
 
 > [!IMPORTANT]
-> ClinMesh 是面向 Agent 评测、产品验证与医疗信息系统研究的**合成医院仿真系统**。`live` 模式仅支持 `specialist-lite` 用于部署演练与院内接入联调，**不接真实患者、不用于真实临床诊疗或真实医保结算**；完整数据隔离边界与公开去标识影像／病理素材例外见 [数据架构与素材边界](docs/DATA.md)。
+> ClinMesh 是面向 Agent 评测、产品验证与医疗信息系统研究的**合成医院仿真系统**。项目仅处理虚构、合成或受控去标识的演示数据，**不用于真实临床诊疗、真实医保结算或真实患者信息存储**；`live` 模式仅支持 `specialist-lite` 用于部署演练与院内接入联调，**不接真实患者**；完整数据隔离边界与公开去标识影像／病理素材例外见 [数据架构与素材边界](docs/DATA.md)。
 
 ## 核心能力
 
@@ -136,7 +136,7 @@ pnpm pathology:sync                 # 拉取公开去标识乳腺病理切片（
 
 ## 系统架构
 
-ClinMesh 是“一套代码、两轴装配（`capabilityScope × worldMode`）”的单进程 TypeScript 模块化单体：支持 `full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03`、`previsit-only` 6 套预设（`live × full-hospital` 拒绝启动，`live` 仅限 `specialist-lite` 部署演练与联调，不接真实患者），并由 `ModuleHost` 装配 L1–L4 共 23 个规范模块（3 `core` + 12 `domain` + 8 个可独立删除的 `optional` 插件）、11 个院内集成窄端口与 8 项部署策略。同一个 Hono 服务托管 Web 静态资源、患者端 `/p/`、认证、业务 API、内置 `pi-durable` 智能体 SSE、可选语音代理以及按切片裁剪的 FHIR R5 只读接口，核心运行状态持久化于单写者 file-backed SQLite。
+ClinMesh 是“一套代码、两轴装配（`capabilityScope × worldMode`）”的单进程 TypeScript 模块化单体：支持 `full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03`、`previsit-only` 6 套预设（`live × full-hospital` 拒绝启动，`live` 仅限 `specialist-lite` 部署演练与联调，不接真实患者），并由 `ModuleHost` 装配 L1–L4 共 23 个规范模块（3 `core` + 12 `domain` + 8 个可独立删除的 `optional` 插件）、11 个院内集成窄端口与 8 项部署策略。同一个 Hono 服务托管 Web 静态资源、患者端 `/p/`、认证、业务 API、内置 `pi-durable` 智能体 SSE、可选语音代理以及按切片裁剪的 FHIR R5 只读接口，核心运行状态持久化于单写者 file-backed SQLite（`pi-durable` 会话在 `sandbox` 下同库存表，在 `live` 下拆分为独立 `.sessions.sqlite`）。
 
 ```mermaid
 flowchart TB
@@ -154,7 +154,7 @@ flowchart TB
     end
 
     subgraph storage["持久化与异步模拟"]
-        sqlite["Operational SQLite (FHIR + HIS 领域表 + 用量账本)"]
+        sqlite["Operational SQLite (FHIR + HIS 领域表 + 用量账本；会话在 sandbox 同库，live 拆分独立 .sessions.sqlite)"]
         catalog["Data Catalog SQLite (可选 DuckLake / BlobStore)"]
         outbox["持久 Outbox Dispatcher (LIS / 放射 / 病理 / 支付模拟)"]
     end

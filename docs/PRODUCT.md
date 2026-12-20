@@ -62,7 +62,7 @@ clinmesh CLI ─────────────┘                         
                                                                 ┌──────────────────────┬──────────────────────────────┬───────────────────────┐
                                                                 v                      v                              v                       v
                                                         FHIR Resource Store      HIS 领域表（一表一主）         持久 outbox        Data Catalog SQLite
-                                                                └──────── Operational SQLite ────────┘     → 模拟器/异步联动      可选 DuckLake / BlobStore
+                                                  └─ Operational SQLite（sandbox 同库含 pi_* 会话；live 拆分 .sessions.sqlite）─┘  → 模拟器/异步联动  可选 DuckLake / BlobStore
 
         只读参考与素材边界：Reference SQLite（疾病/药品/检验） · Guideline SQLite（58 份指南） · 本地影像与病理素材目录
 ```
