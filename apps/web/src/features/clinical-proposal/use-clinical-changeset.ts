@@ -178,9 +178,12 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
   if (changeset !== null && changeset.rev > latestRevRef.current) latestRevRef.current = changeset.rev
 
   const syncChangesetCache = useCallback((nextChangeset: ClinicalChangesetView) => {
+    const queryKey = clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId)
+    // 写入回执前取消先前启动的轮询，避免旧快照覆盖医生刚保存的修订。
+    void queryClient.cancelQueries({ queryKey, exact: true })
     latestRevRef.current = nextChangeset.rev
     queryClient.setQueryData<ReadClinicalChangesetResponse>(
-      clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId),
+      queryKey,
       {
         subjectKind,
         subjectId: safeSubjectId,

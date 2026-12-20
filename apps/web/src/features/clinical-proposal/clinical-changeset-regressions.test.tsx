@@ -247,3 +247,36 @@ it.each(['SAVE_FAILED', 'CHANGESET_REV_CONFLICT'])('真实病历页面在 %s 时
   fireEvent.click(screen.getByRole('button', { name: '预演签批测试入口' }))
   await waitFor(() => expect(previews).toBe(1))
 })
+
+it('失焦保存回执之后才到的旧轮询不能让门诊病历核对回退到旧修订', async () => {
+  const state = setup()
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const controller = state.result.current
+  const groupId = controller.changeset!.groups[0]!.groupId
+  const send = globalThis.fetch
+  let notify!: () => void
+  let release!: () => void
+  const arrived = new Promise<void>(resolve => { notify = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    const response = await send(...args)
+    if (String(args[0]).includes('/clinical-changesets?')) {
+      notify()
+      await held
+    }
+    return response
+  })
+  await act(async () => {
+    const poll = controller.changesetQuery.refetch()
+    await arrived
+    const saved = await controller.enqueueEdit([{
+      groupKind: 'clinical-note', groupId, action: 'patch',
+      operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生补录' }],
+    }])
+    release()
+    await poll
+    await expect(controller.flushPendingEdits()).resolves.toMatchObject({ rev: saved.rev })
+    const preview = await controller.previewSignMutation.mutateAsync({ selectedGroupIds: [groupId] })
+    expect(preview.rev).toBe(saved.rev)
+  })
+})
