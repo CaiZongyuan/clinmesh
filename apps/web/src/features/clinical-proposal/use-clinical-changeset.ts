@@ -14,7 +14,7 @@ import {
   type RecoverClinicalChangesetInput,
   type SignClinicalChangesetInput,
 } from '@clinmesh/contracts/clinical-proposal'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiClientError, newIdempotencyKey } from '../../shell/api-client.ts'
 import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
@@ -196,10 +196,23 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     if (!active) return null
     const queryKey = clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId)
     await queryClient.cancelQueries({ queryKey, exact: true })
-    const fresh = await queryClient.fetchQuery({
+    let pending = queryClient.fetchQuery({
       queryKey, staleTime: 0, retry: false,
       queryFn: ({ signal }) => readClinicalChangeset(subjectKind, safeSubjectId, signal),
     })
+    // 连续工作区刷新可能再次替换 TanStack Query 接续的读取。只跟随同键已启动的请求。
+    let fresh: ReadClinicalChangesetResponse
+    for (;;) {
+      try {
+        fresh = await pending
+        break
+      } catch (error) {
+        if (!(error instanceof CancelledError) || !error.silent) throw error
+        const replacement = queryClient.getQueryCache().find<ReadClinicalChangesetResponse>({ queryKey, exact: true })?.promise
+        if (!replacement || replacement === pending) throw error
+        pending = replacement
+      }
+    }
     latestRevRef.current = fresh.changeset?.rev ?? 0
     return fresh.changeset
   }, [active, queryClient, safeSubjectId, subjectKind, latestRevRef])

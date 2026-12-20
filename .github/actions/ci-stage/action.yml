@@ -42,6 +42,22 @@ runs:
         CI_SHARD: ${{ inputs.shard }}
         CI_SUCCESS_DIR: ${{ runner.temp }}/ci-success
         CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+    # 构件名不能含“/”，只取分片序号。
+    - id: failure-evidence
+      if: failure() && steps.run.outcome == 'failure' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
+      run: echo "shard=${CI_SHARD%/*}" >> "$GITHUB_OUTPUT"
+      shell: bash
+      env:
+        CI_SHARD: ${{ inputs.shard }}
+    - if: failure() && steps.failure-evidence.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: playwright-${{ inputs.stage }}-${{ steps.failure-evidence.outputs.shard }}-${{ github.run_attempt }}
+        path: |
+          test-results/**/error-context.md
+          test-results/**/test-failed-*.png
+        retention-days: 7
+        if-no-files-found: ignore
     - if: inputs.stage != 'boot-matrix' && steps.run.outputs.saved == 'true'
       uses: actions/cache/save@v4
       with:
