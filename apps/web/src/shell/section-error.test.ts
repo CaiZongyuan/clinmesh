@@ -30,3 +30,17 @@ it('普通异常只保留构建指纹与同源代码位置，不回显消息、�
     vi.unstubAllGlobals()
   }
 })
+
+it('开发者页面只按未知路由上报', async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response())
+  vi.stubGlobal('fetch', fetch)
+  try {
+    for (const page of ['components', 'reflections', 'canvas', 'open-artifact']) {
+      vi.stubGlobal('location', { origin: window.location.origin, pathname: '/settings/developer/' + page })
+      await reportSectionError(new Error())
+      expect(JSON.parse(fetch.mock.lastCall![1].body).route).toBe('unknown')
+    }
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -159,9 +159,16 @@ function retryFailedImports(): Plugin {
         code: `const __cmFailures = new Map()
 function __cmLoadChunk(path, load) {
   const attempt = __cmFailures.get(path) ?? 0
-  const pending = attempt ? import(path + '?retry=' + attempt) : load()
+  const url = attempt ? path + '?retry=' + attempt : path
+  const pending = attempt ? import(url) : load()
   return pending.catch(error => {
     __cmFailures.set(path, attempt + 1)
+    // Only a missing chunk warrants discarding the current page.
+    const href = new URL(url, import.meta.url).href
+    const status = performance.getEntriesByName(href, 'resource').at(-1)?.responseStatus
+    if ((status === 404 || status === 410) && error instanceof Error && Object.isExtensible(error)) {
+      error[Symbol.for('clinmesh.missingChunk')] = true
+    }
     throw error
   })
 }

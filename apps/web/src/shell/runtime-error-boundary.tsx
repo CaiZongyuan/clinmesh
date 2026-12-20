@@ -3,7 +3,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { CircleAlertIcon, RefreshCwIcon } from 'lucide-react'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { moduleFailure, reloadOnce, reportSectionError } from './section-error.ts'
+import { reloadOnce, reportSectionError } from './section-error.ts'
 import { readWebPreferences } from './preferences.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -76,7 +76,7 @@ export class SectionErrorBoundary extends Component<
   override state: SectionErrorBoundaryState = { failed: false, reload: false }
 
   static getDerivedStateFromError(error: unknown): SectionErrorBoundaryState {
-    return { failed: true, reload: moduleFailure(error) !== null }
+    return { failed: true, reload: error instanceof Error && Reflect.get(error, Symbol.for('clinmesh.missingChunk')) === true }
   }
 
   override componentDidCatch(error: unknown, info: ErrorInfo): void {
