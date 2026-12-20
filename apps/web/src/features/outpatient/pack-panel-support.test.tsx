@@ -2,7 +2,7 @@
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import { createMockChangesetGroup } from '../../shell/role-workspaces.fixture.ts'
 import { examinationFixture } from './examination.test-support.ts'
-import { OutpatientTestChangesetProvider } from './outpatient-changeset.test-support.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
@@ -158,6 +158,7 @@ describe('usePackPanelSupport', () => {
     expect(calls.toSorted()).toEqual([
       'GET /api/his/v1/doctor/cases/case-1/clinical-prompts?timing=encounter-open&includeDismissed=true',
       'GET /api/his/v1/doctor/cases/case-1/clinical-prompts?timing=report-arrived',
+      'GET /api/his/v1/outpatient/cases/case-1/clinical-fact-ledger',
       'GET /api/his/v1/outpatient/cases/case-1/disease-packs',
     ])
   })
@@ -170,10 +171,10 @@ describe('usePackPanelSupport', () => {
     expect(verifyBtn.getAttribute('data-agent-confirm')).toBe('核实外院结果')
     await user.click(verifyBtn)
     await waitFor(() => expect(calls.some(call => call === 'POST /api/his/v1/outpatient/cases/case-1/clinical-fact-verifications')).toBe(true))
-    // 超过 128 字的事实 ID 直接取自提示卡，不读总账。
+    // 总账只用于显示日期，核实仍严格使用提示卡给出的完整编号和版本。
     expect(bodies[0]!.body).toEqual({ input: { expectedSourceVersion: '3', factId: fullFactId } })
     expect(bodies[0]!.key).toBeTruthy()
-    expect(calls.some(call => call.includes('clinical-fact-ledger'))).toBe(false)
+    expect(calls.filter(call => call.includes('clinical-fact-ledger'))).toEqual(['GET /api/his/v1/outpatient/cases/case-1/clinical-fact-ledger'])
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: '核实外院结果' })).toBeTruthy()
   })
@@ -313,7 +314,8 @@ it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，加
   expect(await screen.findByText('已加入')).toBeTruthy()
 })
 
-function renderAdvice(first: object) {
+function renderAdvice(first: object, changeset = withDrafts()) {
+  const recorder: { current: OutpatientChangesetTestRecorder | null } = { current: null }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const edited = vi.fn()
@@ -327,13 +329,13 @@ function renderAdvice(first: object) {
     return Response.json({ ...bundle([]), adviceHistory: [current], adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at } })
   }))
   const display = (version: number) => <QueryClientProvider client={client}>
-    <OutpatientTestChangesetProvider subjectId="case-1" initialChangeset={withDrafts()} onEdit={edited}>
+    <OutpatientTestChangesetProvider subjectId="case-1" recorder={recorder} initialChangeset={changeset} onEdit={edited}>
       <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision={String(version)} turns={[]} detail={visit} />
     </OutpatientTestChangesetProvider>
   </QueryClientProvider>
   const view = render(display(1))
   return {
-    edited,
+    edited, recorder,
     update(version: number, judgment: string, candidates: object[]) {
       current = { ...withPack(...candidates), general: { ...generalAdvice.general, judgment }, revision: version, updatedSections: ['judgment'] }
       view.rerender(display(version))
@@ -406,7 +408,7 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
         id: 'ldl', catalogItemId: '血脂', indicationCode: 'clinical-evaluation', status: 'reported', previousReports: [],
         serviceRequestId: 'sr', serviceRequestVersion: '1', taskId: 'task', taskVersion: '1', version: revision,
         report: { diagnosticReportId: 'lab-' + revision, diagnosticReportVersion: String(revision), revisionNumber: revision,
-          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '合成', issuedAt: at, specimenId: 's', status: 'final',
+          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。', issuedAt: at, specimenId: 's', status: 'final',
           results: [{ code: '13457-7', display: 'LDL-C', interpretation: 'high', observationId: 'o',
             referenceRange: { text: '合成范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
       }] : [] } }} />
@@ -418,6 +420,7 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
   expect(screen.queryByText('查看病历建议')).toBeNull()
   expect(screen.queryByText('诊断建议')).toBeNull()
   view.rerender(display(1))
+  expect(screen.queryByText(/仅用于仿真/)).toBeNull()
   expect(screen.getByText('综合评估')).toBeTruthy()
   expect(screen.getByText('待医生判断')).toBeTruthy()
   expect(screen.getByText('已更新 · 0 份待查看')).toBeTruthy()
@@ -814,7 +817,7 @@ it('建议未选项目和检验指征时，医生逐项补选后才加入', asyn
   const add = await screen.findByRole('button', { name: '加入' })
   expect(add.hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('combobox', { name: '选择项目' }))
-  await user.click(await screen.findByRole('option', { name: '肌钙蛋白 · ¥12.00 · two' }))
+  await user.click(await screen.findByRole('option', { name: '肌钙蛋白 · ¥12.00' }))
   expect(add.hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('combobox', { name: '选择检验指征' }))
   await user.click(await screen.findByRole('option', { name: 'A' }))
@@ -859,4 +862,52 @@ it('启用被拒时显示服务端原因，可刷新恢复操作', async () => {
   expect(await screen.findByText(message)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '刷新专病包' }))
   await waitFor(() => expect(screen.queryByText(message)).toBeNull())
+})
+
+it('补齐的两条检查一次加入，不提交未选项目', async () => {
+  const { edited } = renderAdvice(withPack(...['a', 'b', 'c'].map(id => ({
+    id, kind: 'investigation', label: '检查' + id, source: 'p-1@1#' + id, rowId: id,
+    optionId: id === 'c' ? undefined : id,
+    options: [{ kind: 'examination', optionId: id, code: id, serviceId: 'exam-' + id, indication: '临床评估' }],
+  }))))
+  await userEvent.setup().click(await screen.findByRole('button', { name: '全部加入 2' }))
+  await waitFor(() => expect(edited.mock.calls[0]?.[0]).toMatchObject([
+    { investigationKind: 'examination', operations: [{ rowId: 'a' }, { rowId: 'b' }] },
+  ]))
+})
+
+it('右栏按同组可见且单条可加入的草稿采纳，跳过未显示和已失效项', async () => {
+  const changeset = withDrafts()
+  const group = changeset.groups[1]!
+  const first = group.agentDrafts[0]!
+  group.agentDrafts = [first, ...['b', 'c', 'd'].map(id => ({
+    ...first, draftId: id, rowId: id, stale: id === 'c',
+    value: { rowId: id, serviceId: 'exam-' + id, indication: '临床评估' },
+  }))]
+  const { recorder } = renderAdvice(withPack(examCandidate, ...['b', 'c'].map(id => ({
+    ...examCandidate, id, rowId: id, draftId: id, source: 'p-1@1#' + id, label: '检查' + id,
+  }))), changeset)
+  const button = await screen.findByRole('button', { name: '全部加入 2' })
+  expect(screen.getAllByRole('button', { name: '加入' })).toHaveLength(2)
+  expect(screen.getByText('资料已变化')).toBeTruthy()
+  await userEvent.setup().click(button)
+  await waitFor(() => expect(recorder.current?.adoptions).toMatchObject([
+    { scope: 'section', groupId: group.groupId, draftIds: [first.draftId, 'b'] },
+  ]))
+})
+
+it('同一项目同日只显示一行，不同日期分列并保留每条核实动作', async () => {
+  const ledger = reportedLedger()
+  const records = ['a', 'b', 'c']
+  ledger.facts = records.map((factId, i) => ({
+    ...ledger.facts[0]!, factId, effectiveAt: i === 2 ? '2026-11-29T08:00:00+08:00' : at,
+  }))
+  stub(undefined, records.map(factId => card({
+    ...reportCards[0], cardId: factId, basedOnFactVersions: [{ factId, itemCode: '2160-0', recordId: factId, recordType: 'Observation', recordVersion: '2' }],
+  })), ledger)
+  wrap(<Probe />)
+  expect(await screen.findByText('2026-11-30')).toBeTruthy()
+  expect(screen.getByText('2026-11-29')).toBeTruthy()
+  expect(screen.getAllByText('外院血清肌酐待形式核实')).toHaveLength(2)
+  expect(screen.getAllByRole('button', { name: /核实外院结果/ })).toHaveLength(3)
 })

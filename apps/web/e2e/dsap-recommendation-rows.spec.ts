@@ -126,6 +126,12 @@ test('识别包：待签批诊断清单出“待排”只提示行（无操作�
   expect(workup.length).toBeGreaterThan(0)
   await openWorkspaceTab(page, '检验检查')
   const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
+  const unavailable = workup.filter(item => !item.catalogItemId && item.catalogItemKind !== 'examination')
+  expect(unavailable.length).toBeGreaterThan(0)
+  for (const item of unavailable) {
+    await expect(labPanel.getByRole('group', { name: item.labelZh })).toHaveCount(0)
+  }
+  await labPanel.getByText('本院未开展 · ' + unavailable.length, { exact: true }).click()
   for (const suggestion of workup) {
     const workupRow = labPanel.getByRole('group', { name: suggestion.labelZh })
     await expect(workupRow).toContainText(`${packTitle} · 只提示`)

@@ -1,3 +1,4 @@
+import { clinicalConclusion } from './report-conclusion.ts'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { investigationProgress } from '../diagnostics/index.ts'
@@ -917,7 +918,7 @@ function LaboratoryReportCorrectionForm({ action, itemName, messages, report, re
               {messages.laboratoryReportCorrectionConclusion}
             </FieldLabel>
             <Textarea
-              defaultValue={report.conclusion}
+              defaultValue={clinicalConclusion(report.conclusion)}
               id={`laboratory-report-correction-conclusion-${request.id}`}
               maxLength={2_000}
               minLength={2}
@@ -1067,7 +1068,7 @@ export function LaboratoryReportVersion({ current, locale, messages, report, sho
           )}
         </div>
         <p className="text-xs text-muted-foreground tabular-nums">
-          {locale === 'zh-CN' ? '报告时间：' : 'Issued: '}{formatClinicalDateTime(report.issuedAt, locale)}
+          {locale === 'zh-CN' ? '签发：' : 'Issued: '}{formatClinicalDateTime(report.issuedAt, locale)}
           {report.acknowledgement === undefined ? '' : `${locale === 'zh-CN' ? ' · 已复核 ' : ' · Acknowledged: '}${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
         </p>
       </>}
@@ -1079,7 +1080,7 @@ export function LaboratoryReportVersion({ current, locale, messages, report, sho
       )}
       <p className="text-sm">
         <span className="font-medium">{messages.laboratoryReportConclusion}: </span>
-        {report.conclusion}
+        {clinicalConclusion(report.conclusion)}
       </p>
       {current ? (
         <ToggleGroup data-view-switch="" aria-label={locale === 'zh-CN' ? '检验指标显示范围' : 'Laboratory indicator filter'}

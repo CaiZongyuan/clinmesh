@@ -1,3 +1,4 @@
+import { clinicalConclusion } from './report-conclusion.ts'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
@@ -269,8 +270,7 @@ export function DoctorCompletedCaseLibrary({
                       </span>
                       <span className="truncate text-xs text-muted-foreground">{item.primaryDiagnosis?.display ?? '-'}</span>
                       <span className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{item.patient.identifier}</span>
-                        <span>{formatDateTime(item.completedAt, locale)}</span>
+                        <span>{messages.completedAt} {formatDateTime(item.completedAt, locale)}</span>
                       </span>
                     </Button>
                   </li>
@@ -438,6 +438,9 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
     ['record', zh ? '病历' : 'Record'], ['reports', messages.laboratoryAndExamination],
     ['consultation', zh ? '问诊' : 'Consultation'], ['timeline', zh ? '时间线' : 'Timeline'],
   ] as const
+  const [selectedVersion, setSelectedVersion] = useState<string>()
+  const versions = detail.clinicalDocuments.toSorted((a, b) => b.revisionNumber - a.revisionNumber)
+  const printVersion = versions.find(doc => doc.compositionId === selectedVersion) ?? versions[0]
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(
     document => document.correctionSupported,
   )
@@ -457,7 +460,6 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
       <DownstreamReturnPanel groups={downstream.data?.changeset?.groups ?? []} locale={locale} readOnly />
       <dl className="grid gap-x-6 gap-y-3 text-sm @sm:grid-cols-2 @2xl:grid-cols-3">
         <Fact label={messages.patient} value={detail.patient.name} />
-        <Fact label={messages.syntheticIdentifier} value={detail.patient.identifier} />
         <Fact label={messages.birthDate} value={detail.patient.birthDate ?? '—'} />
         <Fact label={messages.completedAt} value={formatDateTime(detail.completedAt, locale)} />
         <Fact label={messages.status} value={messages.encounterCompleted} />
@@ -471,7 +473,10 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
           locale={locale} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
       </div>
 
-      <div className="flex flex-wrap justify-end gap-2">
+      {(hasCorrectableClinicalDocument || (hasCorrectableLaboratoryReport && canCorrectReports) || hasWithdrawablePrescription) &&
+        <details className="ml-auto" key={detail.caseId}>
+          <summary className="cursor-pointer text-sm text-muted-foreground">{zh ? '后续操作' : 'Follow-up actions'}</summary>
+          <div className="mt-2 flex flex-wrap justify-end gap-2">
         {hasCorrectableClinicalDocument ? (
           <Button
             onClick={() => onOpenCorrection(detail.caseId, 'clinical-document')}
@@ -505,7 +510,8 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
             {messages.withdrawPrescription}
           </Button>
         ) : null}
-      </div>
+          </div>
+        </details>}
 
       <Separator />
 
@@ -519,7 +525,6 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                 <TableHeader>
                   <TableRow>
                     <TableHead>{messages.diagnosisRole}</TableHead>
-                    <TableHead>{messages.diagnosisCode}</TableHead>
                     <TableHead>{messages.diagnosisDisplay}</TableHead>
                     <TableHead>{messages.diagnosisNote}</TableHead>
                   </TableRow>
@@ -528,7 +533,6 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                   {detail.diagnosis.entries.map(entry => (
                     <TableRow key={entry.conditionId}>
                       <TableCell>{entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</TableCell>
-                      <TableCell className="font-mono text-xs">{entry.code}</TableCell>
                       <TableCell className="whitespace-normal break-words">{entry.display}</TableCell>
                       <TableCell className="whitespace-normal break-words">{entry.note ?? '—'}</TableCell>
                     </TableRow>
@@ -552,7 +556,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
           <p className="text-sm text-muted-foreground">{messages.noSignedClinicalDocuments}</p>
         ) : (
           <ol className="flex flex-col gap-5">
-            {detail.clinicalDocuments.toSorted((a, b) => b.revisionNumber - a.revisionNumber).map(document => (
+            {versions.map(document => (
               <li className="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-b-0 last:pb-0" data-composition-id={document.compositionId} key={document.compositionId}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Badge variant="secondary">
@@ -568,7 +572,13 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                     {document.revisionReason}
                   </p>
                 )}
-                <ClinicalDocumentPaper locale={locale}>
+                {versions.length > 1 && <div className="flex justify-end">
+                  <Button type="button" size="xs" variant="ghost" aria-pressed={printVersion === document}
+                    onClick={() => setSelectedVersion(document.compositionId)}>
+                    {printVersion === document ? (zh ? '已选打印版次' : 'Selected version') : (zh ? '选择此版' : 'Select version')}
+                  </Button>
+                </div>}
+                <ClinicalDocumentPaper locale={locale} printable={printVersion === document}>
                   <div className="mb-3 hidden flex-wrap justify-between gap-2 border-b pb-2 font-medium print:flex">
                     <span>{detail.patient.name} · {messages.structuredClinicalDocument}</span>
                     <span>{zh ? `第 ${document.revisionNumber} 版` : `v${document.revisionNumber}`} · {formatDateTime(document.signedAt, locale)}</span>
@@ -675,7 +685,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-sm font-medium">{record.speaker === 'doctor' ? messages.doctorQuestion : detail.patient.name}</span>
                   <span className="text-xs text-muted-foreground">
-                    {formatDateTime(record.recordedAt, locale)}
+                    {zh ? '记录 ' : 'Recorded '}{formatDateTime(record.recordedAt, locale)}
                   </span>
                 </div>
                 <p className="mt-2 whitespace-pre-wrap break-words text-sm">{record.messageText}</p>
@@ -750,8 +760,8 @@ function ClinicalDocumentFacts({ content, messages }: {
       [messages.historyOfPresentIllness, content.historyOfPresentIllness],
       [messages.familyHistory, content.familyHistory],
       [messages.allergyHistory, content.allergyHistory],
-      [messages.menstrualHistory, content.menstrualHistory],
-      [messages.obstetricHistory, content.obstetricHistory],
+      [messages.menstrualHistory, content.menstrualHistory || undefined],
+      [messages.obstetricHistory, content.obstetricHistory || undefined],
       [messages.physicalExamination, content.physicalExamination],
       [messages.assessment, content.assessment],
       [messages.disposition, content.disposition],
@@ -801,7 +811,7 @@ function LaboratoryReportView({ current, locale, report }: {
       )}
       <p className="whitespace-pre-wrap break-words text-sm">
         <span className="font-medium">{messages.laboratoryReportConclusion}: </span>
-        {report.conclusion}
+        {clinicalConclusion(report.conclusion)}
       </p>
       <div className="min-w-0 overflow-x-auto">
         <Table className="min-w-[34rem]">

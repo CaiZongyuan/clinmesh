@@ -1,7 +1,9 @@
+import { getDoctorCase } from '../../shell/api-client.ts'
+import { patientAge } from '../../shell/workspace-format.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, FileText, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, FileText } from 'lucide-react'
 import type { z } from 'zod'
 import {
   archiveDocumentResponseSchema,
@@ -30,13 +32,18 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
   caseId: string; item: Item; path: string; canWrite: boolean; refresh: () => Promise<void>
 }) {
   const { documentId, version, patientId } = item
+  const visit = useQuery({
+    queryKey: ['external-visit', caseId, patientId], retry: false, gcTime: 0,
+    queryFn: ({ signal }) => getDoctorCase(caseId, signal),
+    select: detail => detail.patient.id === patientId ? detail.patient : undefined,
+  })
   const original = useQuery({
     queryKey: ['external-original', caseId, patientId, documentId, version], retry: false, gcTime: 0, staleTime: Infinity,
     queryFn: async ({ signal }) => {
       const bytes = await apiGetBinary(`/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/originals/${documentId}/${version}`, signal)
       if (bytes.length !== item.size) throw new Error('Size mismatch')
       const data = originalMaterialSchema.parse(JSON.parse(new TextDecoder().decode(bytes)))
-      if (data.patientId !== patientId || data.date !== item.date || data.institution !== item.institution) throw new Error('Source mismatch')
+      if (data.patientId !== patientId) throw new Error('Source mismatch')
       return data
     },
   })
@@ -64,6 +71,17 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
   const report = original.data
   if (!report) return <p role="status" className="text-muted-foreground">正在读取原件…</p>
 
+  const gender = (value?: string) => value === 'male' ? '男' : value === 'female' ? '女' : undefined
+  const age = (birthDate?: string) => birthDate ? patientAge(birthDate, new Date(report.date)) + ' 岁' : undefined
+  const patient = visit.data
+  const comparison = [
+    ['姓名', patient?.name, report.identity?.name],
+    ['性别', gender(patient?.gender), gender(report.identity?.gender)],
+    ['检查时年龄', age(patient?.birthDate), age(report.identity?.birthDate)],
+    ['检查日期', item.date, report.date],
+    ['机构', item.institution, report.institution],
+  ].map(([label, left, right]) => ({ label, left, right, mismatch: left && right && left !== right }))
+  const mismatch = comparison.some(row => row.mismatch)
   const missing = report.finding === null
   const allChecked = checks.identity && checks.origin && checks.integrity && checks.finding
   const adopted = (item.accepted?.length ?? 0) > 0
@@ -75,38 +93,19 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
       aria-label="外院检查报告单"
       className="overflow-hidden rounded-lg border border-border bg-card shadow-sm"
     >
-      <header className="space-y-1.5 border-b-2 border-border px-5 py-4 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <Badge variant="secondary">患者上传 · 外院原件</Badge>
-          <Badge variant="outline">第 {item.edition ?? item.version} 版</Badge>
-          <Badge variant="info">原件已查看</Badge>
-          {adopted && !item.hasSupplement && <Badge variant="success">已核实采信</Badge>}
-          {item.hasSupplement && <Badge variant="warning">已被替换失效</Badge>}
-        </div>
-        <h3 className="text-lg font-semibold tracking-wide text-foreground">{report.institution}</h3>
-        <p className="text-sm font-medium tracking-widest text-muted-foreground">外院检查报告单</p>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <h3 className="font-semibold">{report.title}</h3>
+        <span className="text-xs text-muted-foreground">患者上传 · 第 {item.edition ?? item.version} 版 · 上传于 {formatClinicalDateTime(item.uploadedAt, 'zh-CN')}</span>
       </header>
-
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-border/80 bg-muted/30 px-5 py-3 text-xs sm:grid-cols-4">
-        <div>
-          <dt className="text-muted-foreground">患者编号</dt>
-          <dd className="mt-0.5 font-mono font-medium text-foreground">{patientId}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">检查项目</dt>
-          <dd className="mt-0.5 font-medium text-foreground">{report.title}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">报告日期</dt>
-          <dd className="mt-0.5 font-medium tabular-nums text-foreground">{report.date}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">原件页码</dt>
-          <dd className="mt-0.5 font-medium tabular-nums text-foreground">第 {report.page} 页</dd>
-        </div>
-      </dl>
-
-      <div className="space-y-4 px-5 py-4">
+      <table aria-label="核对外院资料" className="w-full table-fixed border-b text-left text-xs [&_td]:px-3 [&_th]:px-3 [&_tr]:h-7">
+        <thead className="bg-muted"><tr><th>核对项</th><th>本次就诊与填报</th><th>外院原件</th></tr></thead>
+        <tbody>{comparison.map(({ label, left, right, mismatch }) =>
+          <tr key={label} className={mismatch ? 'bg-destructive/10 text-destructive' : undefined}>
+            <th scope="row">{label}{mismatch && ' · 不一致'}</th>
+            <td>{left ?? '未提供'}</td><td>{right ?? '未提供'}</td>
+          </tr>)}</tbody>
+      </table>
+      <div className="space-y-2 px-3 py-2">
         <section className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">检查所见</h4>
@@ -127,10 +126,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
         </section>
       </div>
 
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 bg-muted/20 px-5 py-2.5 text-xs text-muted-foreground">
-        <span>审核署名：外院报告审核医师（外院纸面原件，无本院电子签章）</span>
-        <span className="font-mono">单据号 {item.documentId.slice(0, 8)}</span>
-      </footer>
+      <footer className="border-t px-5 py-2 text-xs text-muted-foreground">审核署名：外院报告审核医师</footer>
     </article>
 
     {/* 第二步：同屏核对清单 + 单次确认核实并采信 / 忽略 */}
@@ -138,22 +134,14 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
       aria-label="核验并采信外院所见"
       className="grid gap-3 rounded-lg border border-info/30 bg-info/5 p-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-semibold text-foreground">
-          <ShieldCheck className="size-4 text-info" aria-hidden="true" />
-          <span>核对原件信息并确认采信</span>
-        </div>
-        <span className="text-xs text-muted-foreground">确认后在同一事务内独立留痕查看、核实与采信 3 项审计事实</span>
-      </div>
-
-      <div className="grid gap-2 text-sm">
+      <div className="grid gap-2 text-sm md:grid-cols-2">
         <label className="flex cursor-pointer items-start gap-2.5">
           <Checkbox
             checked={checks.identity}
             disabled={save.isPending}
             onCheckedChange={checked => setChecks(prev => ({ ...prev, identity: checked }))}
           />
-          <span>患者身份一致（患者编号 <span className="font-mono">{patientId}</span>）</span>
+          <span>患者身份一致</span>
         </label>
         <label className="flex cursor-pointer items-start gap-2.5">
           <Checkbox
@@ -161,7 +149,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
             disabled={save.isPending}
             onCheckedChange={checked => setChecks(prev => ({ ...prev, origin: checked }))}
           />
-          <span>出具机构与报告日期一致（{report.institution} · {report.date}）</span>
+          <span>出具机构与报告日期一致</span>
         </label>
         <label className="flex cursor-pointer items-start gap-2.5">
           <Checkbox
@@ -185,7 +173,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
         <Button
           agentResponsibility
           data-agent-confirm="核实并采信外院报告所见"
-          disabled={!allChecked || save.isPending}
+          disabled={!allChecked || mismatch || (!!report.identity && !patient) || save.isPending}
           onClick={() => save.mutate('verify-and-adopt')}
         >
           核实并采信所见
@@ -295,7 +283,6 @@ function Review({ item, caseId, patientId, path, refresh, checks, origin }: {
       <h3 className="font-semibold text-foreground">对照原件逐项核对</h3>
       <Badge variant="info">原件已查看</Badge>
     </div>
-    <p className="text-xs text-muted-foreground">请先核对患者身份、机构、日期与页码。确认后同事务记录查看、核实与采信。</p>
     <label className="grid gap-1 text-xs font-medium">报告机构<Input value={institution} maxLength={120} placeholder="机构不详" disabled={!!pending} onChange={e => setInstitution(e.target.value)} /></label>
     <div className="grid grid-cols-[2fr_1fr] gap-2">
       <label className="grid gap-1 text-xs font-medium">报告日期<Input type="date" value={date} disabled={!!pending} onChange={e => setDate(e.target.value)} /></label>
@@ -522,6 +509,7 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
         const mediaLabel = item.mediaType === 'application/json' ? '文字报告' : item.mediaType === 'image/jpeg' ? '图片' : 'PDF'
         const destination = item.hasSupplement ? latestReplacement(items, item.documentId) : undefined
         return <section key={item.documentId + ':' + item.version} className="grid gap-3 border-b border-border p-4 text-sm last:border-b-0">
+          {(!active || item.mediaType !== 'application/json') && <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <FileText className="size-4 text-info" aria-hidden="true" />
@@ -538,9 +526,10 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>患者填写 · {item.institution ?? '机构不详'} · {item.date ?? '报告日期不详'}</span>
-            <span>{zh ? '上传于' : 'Uploaded'} {formatClinicalDateTime(item.uploadedAt, zh ? 'zh-CN' : 'en-US')} · {item.documentId.slice(0, 8)}{item.supplements && ` · 替换自 ${item.supplements.slice(0, 8)}`}</span>
+            <span>{zh ? '上传于' : 'Uploaded'} {formatClinicalDateTime(item.uploadedAt, zh ? 'zh-CN' : 'en-US')}</span>
           </div>
 
+          </>}
           {item.hasSupplement ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />

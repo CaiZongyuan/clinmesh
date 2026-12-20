@@ -42,7 +42,7 @@ export function useAmbientRecordControls(caseId: string, options: {
           {status === 'failed' ? <CircleAlertIcon className="text-warning" /> :
             <SparklesIcon className={status === 'running' ? 'animate-pulse text-info motion-reduce:animate-none' : 'text-info'} />}
           {timestamp ? <time aria-label={stateLabel} dateTime={timestamp}>
-            {formatClinicalTime(timestamp, zh ? 'zh-CN' : 'en-US', now)}
+            {completed?.finishedAt ? (zh ? '整理更新 ' : 'Updated ') : (zh ? '整理开始 ' : 'Started ')}{formatClinicalTime(timestamp, zh ? 'zh-CN' : 'en-US', now)}
           </time> : <span className="sr-only">{stateLabel}</span>}
         </PopoverTrigger>
         <PopoverContent className="flex w-auto items-center gap-2 p-2 text-xs">

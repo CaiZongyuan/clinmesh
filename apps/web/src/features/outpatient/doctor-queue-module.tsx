@@ -59,8 +59,8 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
       ? <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="secondary">{messages.payerSelfPay}</Badge>
       : null
   const topRight = arrivedShortDateTime === undefined || item.arrivedAt === undefined ? undefined : (
-    <time className="shrink-0 font-mono text-[11px] leading-none font-normal tabular-nums text-muted-foreground" dateTime={item.arrivedAt} title={arrivedDateTime}>
-      {arrivedShortDateTime}
+    <time className="shrink-0 text-[11px] leading-none font-normal tabular-nums text-muted-foreground" dateTime={item.arrivedAt} title={arrivedDateTime}>
+      {messages.queueArrival} {arrivedShortDateTime}
     </time>
   )
   const statusBadge = (

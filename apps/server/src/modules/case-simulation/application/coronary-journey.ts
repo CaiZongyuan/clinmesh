@@ -31,7 +31,9 @@ export function isSimulatedPrevisitCoronaryPackage(packageId: string | undefined
 export function coronaryMaterial(source?: { visitDate: string; packageId: string; packageVersion: string; draftId: string }) {
   if (!source || !allCoronaryPackageIds.includes(source.packageId) || source.packageVersion !== coronaryVersion) return undefined
   const draft = coronarySelectionSchema.shape.draftId.parse(source.draftId)
-  return { ...coronaryGoldenCases(source.visitDate)[draft].outsideMaterial }
+  const { authoredCase, outsideMaterial } = coronaryGoldenCases(source.visitDate)[draft]
+  const { name, gender, birthDate } = authoredCase.patient
+  return { ...outsideMaterial, identity: { name, gender, birthDate } }
 }
 
 export function coronaryScope(actor: ActorContext, selection?: CoronarySelection) {

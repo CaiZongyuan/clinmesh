@@ -463,7 +463,7 @@ export function PrevisitHandoffPanel({
   }
 
   const degraded = !handoff.organized
-  const handedTime = formatClinicalTime(handoff.handedAt, locale, now)
+  const handedTime = (zh ? '交接 ' : 'Handoff ') + formatClinicalTime(handoff.handedAt, locale, now)
   const respondent = formatRespondent(handoff, zh)
 
   const attachmentsStrip = (activeDocuments.length > 0 || pendingClues.length > 0) ? (

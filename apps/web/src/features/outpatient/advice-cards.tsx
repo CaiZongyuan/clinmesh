@@ -1,3 +1,5 @@
+import { filterSafeAgentDrafts } from '../clinical-proposal/index.ts'
+import { clinicalConclusion } from './report-conclusion.ts'
 import { formatFen } from '../../shell/workspace-format.ts'
 import { useExaminationServices, useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { adviceCategories, adviceCitation } from './advice-citation.ts'
@@ -9,7 +11,7 @@ import { adviceInvestigationRow, type OutpatientAdviceCandidate, type Outpatient
 import { Button } from '@clinmesh/ui/components/button'
 import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
+import { formatClinicalDateTime, formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
@@ -32,14 +34,28 @@ interface InvestigationCatalog {
   examinations: ReturnType<typeof useExaminationServices>['data']
 }
 
-function CompleteInvestigation({ item, zh, disabled, catalog }: { catalog: InvestigationCatalog; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
+type Choice = Pick<OutpatientAdviceCandidate, 'optionId' | 'indicationCode'>
+type InvestigationRow = NonNullable<ReturnType<typeof adviceInvestigationRow>>
+type Controller = NonNullable<NonNullable<ReturnType<typeof useOutpatientChangeset>>['controller']>
+
+function addInvestigations(controller: Controller, rows: InvestigationRow[]) {
+  const groups = new Map<InvestigationRow['kind'], InvestigationRow[]>()
+  for (const row of rows) groups.set(row.kind, [...(groups.get(row.kind) ?? []), row])
+  return controller.enqueueEdit(Array.from(groups, ([investigationKind, items]) => ({
+    groupKind: 'investigation-batch', investigationKind, action: 'patch',
+    operations: items.map(({ value }) => ({ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: value.rowId, value })),
+  })))
+}
+
+function CompleteInvestigation({ item, zh, disabled, catalog, choose }: {
+  catalog: InvestigationCatalog; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean; choose: (value: Choice) => void
+}) {
   const controller = useOutpatientChangeset()?.controller
-  const [optionId, setOption] = useState(item.optionId)
-  const [indicationCode, setIndication] = useState<string>()
   const [failed, setFailed] = useState(false)
   if (!controller || !item.options) return null
+  const { optionId, indicationCode } = item
   const option = item.options.find(choice => choice.optionId === optionId)
-  const row = adviceInvestigationRow({ ...item, optionId, indicationCode })
+  const row = adviceInvestigationRow(item)
   const project = zh ? '选择项目' : 'Select item'
   const indication = zh ? '选择检验指征' : 'Select indication'
   return <div className="grid gap-1.5 py-1">
@@ -50,28 +66,24 @@ function CompleteInvestigation({ item, zh, disabled, catalog }: { catalog: Inves
         const name = exam?.name ?? (zh ? lab?.nameZh : lab?.nameEn) ?? item.label
         const price = (exam ?? lab)?.outpatientBilling?.priceFen
         const amount = price === undefined ? undefined : formatFen(price, zh ? 'zh-CN' : 'en-US')
-        return { value: choice.optionId, label: [name, amount, choice.code].filter(Boolean).join(' · ') }
+        return { value: choice.optionId, label: [name, amount].filter(Boolean).join(' · ') }
       })}
-      value={optionId ?? null} onValueChange={value => { setOption(value ?? undefined); setIndication(undefined) }} />
+      value={optionId ?? null} onValueChange={value => { choose({ optionId: value ?? undefined, indicationCode: undefined }) }} />
     {option?.kind === 'laboratory' && <WorkspaceSelect id={item.rowId + '-indication'} ariaLabel={indication} placeholder={indication}
       disabled={disabled} items={option.allowedIndicationCodes.map(value => ({
         value, label: indicationLabel(value, getWorkspaceMessages(zh ? 'zh-CN' : 'en-US')),
-      }))} value={indicationCode ?? null} onValueChange={value => setIndication(value ?? undefined)} />}
+      }))} value={indicationCode ?? null} onValueChange={value => choose({ optionId, indicationCode: value ?? undefined })} />}
+    {!row && <span className="text-xs text-warning">{option ? indication : project}</span>}
     <Button agentResponsibility size="xs" variant="outline" disabled={disabled || !row} onClick={() => {
       if (!row) return
       setFailed(false)
-      void controller.enqueueEdit([{
-        groupKind: 'investigation-batch', investigationKind: row.kind, action: 'patch',
-        operations: [{ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: row.value.rowId, value: row.value }],
-      }]).catch(() => setFailed(true))
+      void addInvestigations(controller, [row]).catch(() => setFailed(true))
     }}>{zh ? '加入' : 'Add'}</Button>
     {failed && <p role="alert" className="text-xs text-destructive">{zh ? '加入失败，请核对当前申请' : 'Unable to add. Check current orders.'}</p>}
   </div>
 }
 
-function Candidate({ item, zh, disabled, citation, catalog, detail }: { catalog: InvestigationCatalog; detail: DoctorCaseDetail | undefined; citation: string; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
-  const context = useOutpatientChangeset()
-  const controller = context?.clinicalProposalEnabled ? context.controller : undefined
+function candidateState(item: OutpatientAdviceCandidate, detail: DoctorCaseDetail | undefined, controller?: Controller) {
   const group = controller?.changeset?.groups.find(group => group.groupId === item.groupId)
   const draft = group?.agentDrafts.find(entry => entry.draftId === item.draftId)
   const ordered = item.options?.some(option => option.kind === 'laboratory'
@@ -83,14 +95,65 @@ function Candidate({ item, zh, disabled, citation, catalog, detail }: { catalog:
         ? row?.catalogItemId === option.catalogItemId : row?.serviceId === option.serviceId)))
   const added = ordered || manuallyAdded || item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
     || (item.rowId && Array.isArray(group?.payload.items) && group.payload.items.some(row => row?.rowId === item.rowId)))
-  if (group && item.draftId && !draft && !added) return null
+  const blocked = draft && (draft.stale || draft.committedRow || draft.precheck.status === 'blocked'
+    || !group || !filterSafeAgentDrafts(group.groupKind, [draft]).length)
+  const eligible = !added && group?.status === 'draft' && draft && !blocked
+  return { item, added, ordered, draft, group, eligible }
+}
+
+function Candidates({ items, zh, disabled, catalog, detail, citation }: {
+  items: OutpatientAdviceCandidate[]; zh: boolean; disabled: boolean; catalog: InvestigationCatalog
+  detail: DoctorCaseDetail | undefined; citation: (item: OutpatientAdviceCandidate) => string
+}) {
+  const context = useOutpatientChangeset()
+  const controller = context?.clinicalProposalEnabled ? context.controller : undefined
+  const [choices, setChoices] = useState<Record<string, Choice>>({})
+  const [failed, setFailed] = useState(false)
+  const states = items.map(item => {
+    const key = JSON.stringify(item)
+    return { ...candidateState({ ...item, ...choices[key] }, detail, controller), key }
+  })
   const pending = disabled || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending || controller?.editMutation.isPending
+  const groups = new Map<string, Set<string>>()
+  const rows: InvestigationRow[] = []
+  for (const { item, group, eligible, draft, added } of states) {
+    if (item.kind !== 'investigation' || added) continue
+    if (eligible && group && draft) {
+      const ids = groups.get(group.groupId) ?? new Set<string>()
+      groups.set(group.groupId, ids.add(draft.draftId))
+    } else if (!item.draftId) {
+      const row = adviceInvestigationRow(item)
+      if (row) rows.push(row)
+    }
+  }
+  return <div className="divide-y">
+    {controller && rows.length > 1 && <Button agentResponsibility size="xs" variant="outline" disabled={pending}
+      onClick={() => {
+        setFailed(false)
+        void addInvestigations(controller, rows).catch(() => setFailed(true))
+      }}>{zh ? '全部加入' : 'Add all'} {rows.length}</Button>}
+    {failed && <p role="alert" className="text-xs text-destructive">{zh ? '加入失败，请核对当前申请' : 'Check current orders'}</p>}
+    {controller && Array.from(groups, ([groupId, ids]) => ids.size > 1 &&
+      <Button key={groupId} agentResponsibility size="xs" variant="outline" disabled={pending}
+        onClick={() => controller.adoptMutation.mutate({ scope: 'section', groupId, draftIds: [...ids] })}>
+        {zh ? '全部加入' : 'Add all'} {ids.size}
+      </Button>)}
+    {states.map(({ key, ...state }) => <Candidate key={key} {...state} controller={controller}
+      choose={value => setChoices(previous => ({ ...previous, [key]: value }))}
+      zh={zh} pending={Boolean(pending)} catalog={catalog} citation={citation(state.item)} />)}
+  </div>
+}
+
+function Candidate({ item, group, draft, eligible, added, ordered, controller, zh, pending, citation, catalog, choose }:
+  ReturnType<typeof candidateState> & { controller: Controller | undefined; catalog: InvestigationCatalog
+    citation: string; zh: boolean; pending: boolean; choose: (value: Choice) => void }) {
+  if (group && item.draftId && !draft && !added) return null
   const action = draft?.value === 'refuted' ? (zh ? '标为已排除' : 'Rule out') : (zh ? '加入' : 'Add')
   return <article className="group py-[7px] first:pt-0.5">
     <div className="flex items-baseline gap-2 text-[13.5px] leading-[1.55]">
       <span>{item.label}</span>
       {added ? <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><CheckIcon className="size-3" />{ordered ? (zh ? '已开立' : 'Ordered') : (zh ? '已加入' : 'Added')}</span>
-        : controller && group?.status === 'draft' && draft && !draft.stale && <div className="ml-auto flex shrink-0 items-center">
+        : controller && group && draft && eligible && <div className="ml-auto flex shrink-0 items-center">
           <Button agentResponsibility size="xs" variant="ghost" disabled={pending}
             onClick={() => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId })}>
             {action}
@@ -100,8 +163,11 @@ function Candidate({ item, zh, disabled, citation, catalog, detail }: { catalog:
             onClick={() => controller.dismissDraft(group.groupId, draft.draftId)}><XIcon aria-hidden="true" /></Button>
         </div>}
     </div>
+    {item.draftId && !added && !eligible && <span className="text-xs text-warning">
+      {draft?.stale ? (zh ? '资料已变化' : 'Outdated') : (zh ? '待核对申请' : 'Review required')}
+    </span>}
     {controller && item.options && !item.draftId && !added &&
-      <CompleteInvestigation catalog={catalog} key={JSON.stringify(item)} item={item} zh={zh} disabled={Boolean(pending)} />}
+      <CompleteInvestigation catalog={catalog} choose={choose} item={item} zh={zh} disabled={Boolean(pending)} />}
     <div className="mt-[3px] flex items-baseline gap-1 text-xs text-muted-foreground">
       <BookOpenIcon className="size-3 shrink-0" />
       <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={citation}>
@@ -136,7 +202,8 @@ export function AdviceReports({ detail, locale, onRead, onReview }: {
           <p role="status" className={status === '待查看' ? 'text-warning' : status === '已复核' ? 'text-success' : 'text-info'}>
             {title} · {zh ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber} · `}{reportStatusLabel(status, locale)}
           </p>
-          <p className="line-clamp-2 text-xs">{'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : report.conclusion}</p>
+          <p className="text-xs text-muted-foreground">{zh ? '签发' : 'Issued'} {formatClinicalDateTime(report.issuedAt, locale)}</p>
+          <p className="line-clamp-2 text-xs">{'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : clinicalConclusion(report.conclusion)}</p>
         </div>
         {onRead && <Button size="xs" variant="link" aria-label={zh ? `阅读本院报告：${title}` : `Read local report: ${title}`}
           onClick={() => onRead(report.diagnosticReportId)}>{zh ? '阅读' : 'Read'}</Button>}
@@ -278,9 +345,9 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
           ? revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : (zh ? '新增' : 'New')
           : undefined
         return <AdviceCard key={kind} title={headings[kind]} update={update}>
-          <div className="divide-y">{items.map(item => <Candidate key={item.id} item={item} zh={zh}
-            detail={detail} catalog={{ laboratory: labs.data?.items, examinations: exams.data }} citation={adviceCitation(active, item, zh)}
-            disabled={updating || refreshError || toggle.isPending} />)}</div>
+          <Candidates key={caseId} items={items} zh={zh} detail={detail}
+            catalog={{ laboratory: labs.data?.items, examinations: exams.data }} citation={item => adviceCitation(active, item, zh)}
+            disabled={updating || refreshError || toggle.isPending} />
         </AdviceCard>
       })}
       {(toggle.isError || packs.isError) && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">

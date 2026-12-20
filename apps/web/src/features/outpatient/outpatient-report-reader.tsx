@@ -262,7 +262,7 @@ export function ReportPreview({ record, locale, onReady, status }: {
   if (!report) return null
   return <article aria-label={locale === 'zh-CN' ? '当前报告全文' : 'Current full report'} className="min-w-0 space-y-3">
     <h3 className="font-semibold">{record.title}</h3>
-    <p className="text-xs text-muted-foreground">{formatClinicalDateTime(report.issuedAt, locale)} · {locale === 'zh-CN' ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber}`}{status && ` · ${status}`}</p>
+    <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '签发 ' : 'Issued '}{formatClinicalDateTime(report.issuedAt, locale)} · {locale === 'zh-CN' ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber}`}{status && ` · ${status}`}</p>
     {'technique' in report && 'results' in report ? <ExaminationReportText outpatient report={report} locale={locale} /> : 'results' in report ? <LaboratoryReportVersion current showHeader={false} locale={locale} messages={getWorkspaceMessages(locale)} report={report} />
       : 'microscopy' in report ? <PathologyReportText locale={locale} report={report} /> : <ImagingReportText locale={locale} report={report} />}
     {studyId === undefined ? null : study.isPending ? <p role="status">{locale === 'zh-CN' ? '正在读取影像或切片' : 'Loading images or slides'}</p>

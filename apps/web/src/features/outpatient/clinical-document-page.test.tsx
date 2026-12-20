@@ -190,6 +190,13 @@ it('病历按需独立展开家族史、月经史、孕产史，收起恢复焦�
   const { rerender } = render(<ClinicalDocumentPage {...props} detail={maleDetail} workingDocument={blankReproductive} />)
   const form = screen.getByRole('form', { name: '结构化病历' })
   expect(form.querySelectorAll('summary').length).toBe(0)
+  for (const reason of ['non-female', 'under-ten'] as const) {
+    rerender(<ClinicalDocumentPage {...props} detail={{ ...maleDetail, clinicalHistory: { ...maleDetail.clinicalHistory!, reason } }} workingDocument={blankReproductive} />)
+    for (const label of ['月经史', '孕产史']) expect(within(form).queryByText(label)).toBeNull()
+  }
+  const applicable = { ...maleDetail, patient: { ...maleDetail.patient, gender: 'female' as const },
+    clinicalHistory: { ...maleDetail.clinicalHistory!, reason: 'general-outpatient' as const } }
+  rerender(<ClinicalDocumentPage {...props} detail={applicable} workingDocument={blankReproductive} />)
   expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
   expect(form.querySelector('[data-clinical-document-field="chiefComplaint"] [data-required-indicator]')?.textContent).toBe('*')
   expect(form.querySelector('[data-clinical-document-field="familyHistory"] [data-required-indicator]')).toBeNull()
@@ -217,7 +224,7 @@ it('病历按需独立展开家族史、月经史、孕产史，收起恢复焦�
   expect(within(form).queryByRole('button', { name: '收起月经史' })).toBeNull()
 
   const signedBlank = { ...signed(1), content: blankReproductive }
-  rerender(<ClinicalDocumentPage {...props} detail={{ ...maleDetail, encounter: { ...detail.encounter, status: 'completed' }, clinicalDocument: { signed: [signedBlank] } }} workingDocument={blankReproductive} />)
+  rerender(<ClinicalDocumentPage {...props} detail={{ ...applicable, encounter: { ...detail.encounter, status: 'completed' }, clinicalDocument: { signed: [signedBlank] } }} workingDocument={blankReproductive} />)
   const revisionForm = screen.getByRole('form', { name: '修订病历版本' })
   expect(within(revisionForm).queryByText(/可留空|默认免填/)).toBeNull()
   expect(within(revisionForm).getByLabelText('修订原因').closest('[data-slot="field"]')!.querySelector('[data-required-indicator]')?.textContent).toBe('*')

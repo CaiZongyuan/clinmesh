@@ -1,3 +1,4 @@
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { useAdviceCitations } from './advice-citation.ts'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { PrevisitEntry } from './previsit-entry.tsx'
@@ -39,7 +40,7 @@ import {
 import { formatFen, stableViewKey } from '../../shell/workspace-format.ts'
 import { outpatientCaseFlowState } from '../../shell/workspace-flow.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import { formatClinicalDateTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
@@ -223,8 +224,12 @@ function DoctorWorkspaceScope({
   )
   const queueLabelClassName = locale === 'en-US' ? 'min-w-0 max-w-full wrap-anywhere whitespace-normal' : undefined
   const simulation = useModuleEnabled('case-simulation', session)
+  const now = useClinicalNow()
   const navigation = (
     <>
+    {now && <time className="mb-2 block text-center text-xs font-medium tabular-nums text-muted-foreground" dateTime={now}>
+      {locale === 'zh-CN' ? '当前 ' : 'Now '}{formatShanghaiMinute(now)}
+    </time>}
     <TabsList data-view-switch="" aria-label={messages.consultation} className="grid h-auto! w-full grid-cols-3">
       <TabsTrigger aria-describedby={(activeQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-active' : undefined} aria-label={messages.doctorActiveQueue} className={queueTabClassName} value="active"><span className={queueLabelClassName}>{messages.doctorActiveQueue}</span>{(activeQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(activeQueue.data?.total ?? '—'))} id="doctor-queue-count-active" className="px-1 tabular-nums" variant="secondary">{activeQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(waitingQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-waiting' : undefined} aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span>{(waitingQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>

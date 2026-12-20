@@ -1,3 +1,4 @@
+import { workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { PRACTITIONER_ROLE_HEADER, workspaceCursorPosition, workspaceEventFrameSchema, type SessionContext } from '@clinmesh/contracts/his'
 import type { QueryClient } from '@tanstack/react-query'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
@@ -28,6 +29,7 @@ export function subscribeDoctorEvents(
     cursor = frame.cursor
     delay = 500
     if (frame.type === 'heartbeat') return
+    if (frame.type === 'gap' || (frame.type === 'invalidate' && frame.event.family === 'clock')) void client.invalidateQueries({ queryKey: workspaceClockQueryKey })
     for (const family of ['doctor-queue', 'doctor-completed-cases', 'personal-items']) {
       void client.invalidateQueries({ queryKey: [family, ...scope] })
     }

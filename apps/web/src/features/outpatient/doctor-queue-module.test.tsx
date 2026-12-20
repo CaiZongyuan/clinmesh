@@ -109,7 +109,7 @@ describe('DoctorQueueModule 简化患者卡片', () => {
 
   it('首行右侧展示日期时间，第二行展示性别年龄与右侧社保／自费及精简状态「首诊」且不展示急诊分级', () => {
     renderQueue(() => {}, { arrivedAt: '2026-08-24T09:05:00+08:00', payerType: 'social-insurance' })
-    const time = screen.getByText('08-24 09:05')
+    const time = screen.getByText('到诊 08-24 09:05')
     expect(time.tagName).toBe('TIME')
     expect(time.getAttribute('dateTime')).toBe('2026-08-24T09:05:00+08:00')
     expect(time.getAttribute('title')).toBe('2026-08-24 09:05')
@@ -131,7 +131,7 @@ describe('DoctorQueueModule 简化患者卡片', () => {
 
     cleanup()
     renderQueue(() => {}, { arrivedAt: '2026-08-24T14:30:00+08:00', payerType: 'self-pay' })
-    expect(screen.getByText('08-24 14:30')).toBeTruthy()
+    expect(screen.getByText('到诊 08-24 14:30')).toBeTruthy()
     expect(screen.getByText('自费')).toBeTruthy()
   })
 

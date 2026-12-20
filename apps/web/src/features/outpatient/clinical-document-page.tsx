@@ -677,7 +677,7 @@ function ClinicalDocumentPageContent({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
-          <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
+          <time className="tabular-nums">{messages.signedAt} {formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
         </div>
       </header>
       <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
@@ -1031,6 +1031,10 @@ function ClinicalDocumentPageContent({
 const editorGridClassName = 'grid grid-cols-1 gap-0 divide-y'
 const revisionGridClassName = 'grid grid-cols-1 gap-3'
 
+function applicableHistory(policy: ClinicalHistoryRequirements | undefined) {
+  return policy?.reason !== 'non-female' && policy?.reason !== 'under-ten'
+}
+
 function hasReproductiveHistoryContent(content: Pick<ClinicalDocumentContent, 'menstrualHistory' | 'obstetricHistory'>): boolean {
   return Boolean(content.menstrualHistory?.trim() || content.obstetricHistory?.trim())
 }
@@ -1220,10 +1224,10 @@ function ClinicalRecordEditor({
     { field: 'familyHistory', label: messages.familyHistory, multiline: true },
     { field: 'allergyHistory', label: messages.allergyHistory, multiline: true },
   ]
-  const reproductiveFields: EditorFieldSpec[] = [
+  const reproductiveFields: EditorFieldSpec[] = applicableHistory(historyRequirements) || hasReproductiveHistoryContent(content) ? [
     { field: 'menstrualHistory', label: messages.menstrualHistory, multiline: true },
     { field: 'obstetricHistory', label: messages.obstetricHistory, multiline: true },
-  ]
+  ] : []
   const trailingFields: EditorFieldSpec[] = [
     { field: 'physicalExamination', label: messages.physicalExamination, multiline: true },
     { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, multiline: true },
@@ -1470,7 +1474,7 @@ function ClinicalDocumentForm({
             <Textarea defaultValue={content[field] ?? ''} id={`${idPrefix}-${field}`} maxLength={4_000} name={field} />
           </Field>
         ))}
-        <ReproductiveHistoryGroup
+        {(applicableHistory(historyRequirements) || hasReproductiveHistoryContent(content)) && <ReproductiveHistoryGroup
           key={`${idPrefix}-reproductive`}
           collapsible={historyRequirements?.showByDefault === false}
           disabled={pending}
@@ -1506,7 +1510,7 @@ function ClinicalDocumentForm({
               </Field>
             )
           })}
-        </ReproductiveHistoryGroup>
+        </ReproductiveHistoryGroup>}
         <Field className="flex flex-col gap-1.5">
           <ClinicalFieldLabel htmlFor={`${idPrefix}-examination`} label={messages.physicalExamination} required />
           <Textarea
@@ -1602,7 +1606,7 @@ export function ClinicalDocumentContentView({ content, messages }: {
   return (
     <dl className="grid grid-cols-1 gap-3 text-sm @min-[768px]/case-content:grid-cols-2">
       {fields.map(field => {
-        if (content[field] === undefined) return null
+        if (content[field] === undefined || ((field === 'menstrualHistory' || field === 'obstetricHistory') && !content[field])) return null
         return <div key={field} data-clinical-document-field={field}>
           <dt className="text-muted-foreground">{messages[field]}</dt>
           <dd className="whitespace-pre-wrap break-words font-medium">{content[field] || messages.clinicalHistoryNotRecorded}</dd>

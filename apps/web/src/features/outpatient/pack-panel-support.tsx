@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { newIdempotencyKey, verifyClinicalFact } from '../../shell/api-client.ts'
 import { clinicalFactLedgerQueryOptions, invalidateReportedFactQueries, packSourceLabel, useClinicalPrompts, useDiseasePacks, verifyLedgerFact } from '../cds/index.ts'
@@ -52,6 +53,12 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
     },
   })
   const facts = externalUnverifiedFacts(reported.data?.cards ?? []).filter(fact => !verified.some(done => done.factId === fact.factId))
+  const ledger = useQuery({ ...clinicalFactLedgerQueryOptions(scope, target), enabled: enabled && facts.some(fact => fact.recordType === 'Observation') })
+  for (const fact of facts) {
+    const entry = ledger.data?.facts.find(row => row.factId === fact.factId && row.provenance.recordVersion === fact.recordVersion)
+    const at = entry?.effectiveAt ?? entry?.reportedAt
+    if (at) fact.date = formatShanghaiMinute(at).slice(0, 10)
+  }
   const covers = (fact: ExternalUnverifiedFact, codes: readonly string[]) => fact.itemCodes.some(code => codes.includes(code))
   return {
     externalFactsFor: codes => ({ done: verified.filter(fact => covers(fact, codes)), pending: facts.filter(fact => covers(fact, codes)) }),

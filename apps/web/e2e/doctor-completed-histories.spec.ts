@@ -19,7 +19,7 @@ test('shows family and allergy history from signed originals and revisions in th
       bundleId: 'history-bundle-revised', compositionId: 'history-revised', compositionVersion: '1',
       content: { ...originalContent, familyHistory: '', allergyHistory: '过敏药物待进一步核实。' },
       documentId: 'history-document-revised', provenanceId: 'history-provenance-revised',
-      revisionNumber: 2, revisionOfCompositionId: 'history-original', revisionReason: '核实病史并清空未确认的家族史。',
+      correctionSupported: true, revisionNumber: 2, revisionOfCompositionId: 'history-original', revisionReason: '核实病史并清空未确认的家族史。',
       signedAt: '2026-10-14T08:45:00+08:00',
     }],
     laboratoryRequests: [], timeline: [],
@@ -66,6 +66,14 @@ test('shows family and allergy history from signed originals and revisions in th
     await region.getByRole('navigation', { name: '病例目录' }).getByRole('button', { name: '病历', exact: true }).click()
     await expect(revised).toBeInViewport()
   }
+  await expect(region.getByRole('button', { name: '打印病历', exact: true })).toHaveCount(1)
+  await expect(region.getByRole('button', { name: '更正病历' })).toHaveCount(0)
+  await region.getByText('后续操作', { exact: true }).click()
+  await expect(region.getByRole('button', { name: '更正病历' })).toBeVisible()
+  await region.getByText('后续操作', { exact: true }).click()
+  await original.getByRole('button', { name: '选择此版' }).click()
+  await expect(original.getByRole('button', { name: '打印病历' })).toBeVisible()
+  await revised.getByRole('button', { name: '选择此版' }).click()
   const paper = revised.getByRole('article')
   const scale = revised.getByRole('combobox', { name: '病历缩放比例' })
   for (const percent of [70, 80, 90, 100, 110, 125, 150]) {
