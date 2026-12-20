@@ -29,13 +29,22 @@
 
 ### 共享指南专题注册表
 
-门诊与住院共用经逐字核对且版本固定的 `Guideline Topic` 注册表，专题定义全部由已激活的纯数据 `Disease Pack` 动态装配（其中心血管五项专题归属 `coronary-cad`，`t2dm-renal-medication` 专题归属独立合入的 `t2dm-renal-care`），按专题标识与内容指纹校验注册专题（未注册返回 `404`），并与医院层（ClinMesh 通用检验组合等全科室能力）隔离。
+门诊与住院共用经逐字核对且版本固定的 `Guideline Topic` 注册表，专题定义全部由已激活的纯数据 `Disease Pack` 动态装配（其中心血管五项专题归属 `coronary-cad`，`t2dm-renal-medication` 专题归属 `t2dm-renal-care`），按专题标识与内容指纹校验注册专题（未注册返回 `404`），并与医院层（ClinMesh 通用检验组合等全科室能力）隔离。
 
-每个注册专题绑定来源身份、版本、SHA-256、物理页码、必须完整保留的原文条款与限定语片段（兼容 PDF 软连字符与断行连字符规范化校验）及适用限制说明，同样受最多 8 段、48 KiB 预算约束。门诊（`doctor.case.guideline-topics.read`）与住院（`inpatient.guideline-topics.read`）提供零模型调用的同步专题依据读取，直接返回核验通过的原文段落、限定语、当前患者已落库客观指标（复用六项确定性临床评分及已签发心电图、心超 LVEF、冠脉造影狭窄率／FFR、糖化血红蛋白与有效 PCI 选型计划）与具体缺项清单；一旦来源缺失、撤回、人群隔离不匹配或页码限定语残缺，立即明确降级为 `unavailable` 并说明原因，严禁截断限定语输出残缺依据。门诊诊疗建议在可见病例命中注册专题时优先并入已核验专题段落并按正文去重，剩余预算再补充常规全文检索。专题注册表与手术单解耦见[共享指南专题注册表决策](../decisions/implemented/architecture/2026-11-17-shared-guideline-topic-registry.md)。
+每个注册专题绑定来源身份、版本、SHA-256、物理页码、必须完整保留的原文条款与限定语片段（兼容 PDF 软连字符与断行连字符规范化校验）及适用限制说明，同样受最多 8 段、48 KiB 预算约束。门诊（`doctor.case.guideline-topics.read`）与住院（`inpatient.guideline-topics.read`）提供零模型调用的同步专题依据读取，直接返回核验通过的原文段落、限定语、当前患者已落库客观指标（复用六项确定性临床评分及已签发心电图、心超 LVEF、冠脉造影狭窄率／FFR、糖化血红蛋白与有效 PCI 选型计划）与具体缺项清单；一旦来源缺失、撤回、人群隔离不匹配或页码限定语残缺，立即明确降级为 `unavailable` 并说明原因，严禁截断限定语输出残缺依据。门诊诊疗建议在命中当前启用专病包时读取其绑定专题（经指南库按来源、版本与物理页码核验原文，缺失或未命中时回退专病包声明片段或知识快照引文，最多 6 条）。专题注册表与手术单解耦见[共享指南专题注册表决策](../decisions/implemented/architecture/2026-11-17-shared-guideline-topic-registry.md)。
 
 ## 循证核查与内置临床助手协同
 
-旧版后台异步门诊 AI 诊疗建议与住院后台指南生成流水线已在主干清理中剥离；当前循证决策支持统一以**确定性临床算子 + 专病组套预筛 + 同步 `Guideline Topic` 原文核验**为权威只读底座，并与工作台内置 `Clinician Assistant`（经 `hisOperationCatalog` 只读查询与 `macro_clinical_briefing` / `macro_outpatient_write_preflight` 协同）衔接，绝不直接绕过医生创建任何正式临床资源。
+住院后台指南生成流水线不保留，住院侧统一使用零模型的同步 `Guideline Topic` 核验。跨门诊与住院的权威循证只读底座是**确定性临床算子 + 专病组套预筛 + 同步 `Guideline Topic` 原文核验**，并与工作台内置 `Clinician Assistant`（经 `hisOperationCatalog` 只读查询与 `macro_clinical_briefing` / `macro_outpatient_write_preflight` 协同）衔接；门诊另提供按就诊事实版本后台生成的诊疗建议（见下节）。所有循证与助手输出均不直接绕过医生创建正式临床资源。
+
+### 门诊诊疗建议（按就诊事实版本后台生成）
+
+门诊诊疗建议由 `cds` 模块拥有，运行与修订合同如下（UI 呈现归[门诊右栏诊疗建议](../DESIGN.md#门诊右栏诊疗建议)，就诊事实采集与报告复核流程归[门诊业务流程](outpatient-workflows.md#已阅报告与同诊修订)，长期取舍见[门诊建议按就诊事实版本生成](../decisions/implemented/architecture/2026-12-18-outpatient-advice.md)）：
+
+- **触发与输入**：`doctor.case.clinical-prompts.read` 在人类医生会话（无 `agentGrantId`）、`timing = 'encounter-open'`、非历史 `asOf` 查询、非系统后台自动刷新且允许持久化快照时读取当前 `visitFacts` 并触发后台生成，由 `pi-durable` 无工具单轮受控流执行（仅使用问诊模型通道，且提供方须支持用量记账）。输入摘要（`input_hash`）包含 `clinicalContext`（按 `asOf` 日期计算的年龄、性别、分诊生命体征、最新已签署病历临床字段与已复核报告结论）、医生已保存主诉（未签病历优先草稿主诉，否则回退门诊上下文主诉）、现行 `visitFacts`、从权威事实总账提取且已核实的 `verifiedEvidence`（覆盖本院本次检验／检查／诊断、可比本院既往检验与本病例已采信外院资料，按短编号 `E1..En` 分组并标单次／可比／不可比）、当前启用专病包与本地指南条款 `localGuidelines`、可选 `availablePacks` 与候选项 `candidates`。接口立即返回已持久化的运行状态与最近最多 30 条不可变修订（诊疗回顾读取全量历史）；同工作区、世代、病例与输入摘要的在途运行合并去重，输入未变且已完成时不重复推理。
+- **通用层与专病层边界**：通用层（`general`）仅输出当前判断（`judgment`）、建议补问（`questions`）与缺失信息（`missing`），不给出疾病诊断、鉴别、检查建议、用药或处置。专病层仅在当前病例启用专病包时产出，由模型从服务端装配的候选项（`differential` 取自包 `autoActivateOn.confirmedDiagnosisCodePrefixes`，`investigation` 取自适用门诊且无解锁条件的 `orderSets`，`management` 取自 `ruleOutChecklist`）中按编号选择，服务端从原条目还原显示名、出处与提案内容。`management` 排危条目经 `checklist` 逐项判定 `ask`／`applicable`／`excluded`／`completed`（缺资料不得视为排除；`ask` 与 `applicable` 仅保留核实提醒与补问，不生成提案草稿）。每条包提示与选中候选独立引用 `visitFacts` 中 `kind = 'patient'` 来源里的连续逐字原话（医生主诉不作患者原话，无依据保持为空）；检查／检验候选的 `optionId` 与检验 `indicationCode` 按本轮候选允许集合枚举校验（未选选项时指征必须为空，已选检验允许留空指征供医生补选）。非 `management` 的诊断与完整检查候选经 `clinical-proposal` 写入待签批草稿层（委托身份为内置临床助手），已从变更组处理的来源跨刷新记入 `ignoredCandidateSources`；采纳、补选与签发始终由医生完成。
+- **运行记录与失败处理**：`cds` 独占 `outpatient_advice_run`（记录工作区、世代、病例、`input_hash`、触发原因、事实版本、状态 `running`／`completed`／`failed`、失败原因与修订号）和 `outpatient_advice_revision`（按 `(workspace_id, epoch, case_id, encounter_id, patient_id, revision)` 仅在内容摘要变化时追加不可变快照，同时参与沙盒启动时钟校准水位）。写入修订前复核仍为最新运行序号，晚到的旧运行不覆盖新版。失败不新增修订、不覆盖最近一次成功快照；同一失败输入重复读取不自动重试，须显式传 `retryAdvice=true` 或输入变化才发起新运行。校验失败诊断仅保留首项问题的类别、受控字段路径、问题码与本轮候选编号（未知编号只保留数组位置），不含患者原话、模型自由文本或异常消息，也不进入患者端。
+- **与确定性算子及指南核验的关系**：门诊诊疗建议不替代确定性临床评分、医嘱组套预筛、双层事中质控或同步 `Guideline Topic` 原文核验，也不绕过各自命令门禁。指南引文优先经指南库按来源、版本和物理页码定位原文，本机指南库缺失或未命中时保留专病包内声明片段，不以常规全文检索结果凑数。
 
 ## 双层事中临床质控与受审计 Clinical Override
 
@@ -117,7 +126,7 @@
 
 `doctor.patient.disease-pack-binding.read` 按患者读取权限返回入组；`confirm` 仅允许请求级人类医生岗位，携带当前门诊／住院或已建立的患者责任主体、`expectedRevision`、理由和封闭依据。命令先校验真实患者归属与该主体当前写权，无当前就诊时还须存在当前岗位的生效患者责任，不能从患者可读、其他就诊或历史责任推导；科室和包启用由受信主体解析及医院范围目录决定；患者责任按既有责任记录中的组织解析全院或科室范围，科室明确停用同样优先。当前确认来源为 `clinician-confirm`，已有 `trigger-suggestion` 建议复用封闭候选 schema，确认后原候选版本、内容身份及依据仍保留；本模块不在读取时创建建议。确认依据为医生判断或总账中的确切事实／来源版本，未采信、非明确存在或版本漂移的事实返回 `422 PACK_BINDING_EVIDENCE_INVALID`；不接受客户端自报确诊、信任、科室或状态。创建期望修订为 0，更新带已读修订，冲突为 `409 PACK_BINDING_REV_CONFLICT`，主体归属不符为 `422 PACK_BINDING_SUBJECT_MISMATCH`。退出后仅医生明确 `confirm` 可重新入组，重新核验责任、范围与依据，更新生效署名和时间，历史退出回执与审计不变。
 
-`exit-impact.read` 按患者和包核验当前岗位生效患者责任及所有计划写权，不分页、不过滤。仅生效入组可退出（否则 `409 PACK_BINDING_NOT_ACTIVE`），预览返回患者、包、入组修订、完整计划状态／版本／责任范围与指纹。无权拒绝且不泄露计划详情，普通入组查询对未通过核验者省略非空 `affectedPlans`。无法核验集合返回 `503 PACK_BINDING_IMPACT_UNAVAILABLE`。`exit` 仅人类责任医生提交 `packId`、`expectedRevision`、`fingerprint` 和非空 `reason`，事务内重查且提交前复核，集合漂移返回 `409 PACK_BINDING_IMPACT_CHANGED`。退出仅递增 enrollment 修订并保存退出人、业务时间、理由和已确认快照；原键原输入先恢复原回执。就诊采用与计划均不改变。当前纵向模块未安装，受控提供方仅验证合同。
+`exit-impact.read` 按患者和包核验当前岗位生效患者责任及所有计划写权，不分页、不过滤。仅生效入组可退出（否则 `409 PACK_BINDING_NOT_ACTIVE`），预览返回患者、包、入组修订、完整计划状态／版本／责任范围与指纹。无权拒绝且不泄露计划详情，普通入组查询对未通过核验者省略非空 `affectedPlans`。无法核验集合返回 `503 PACK_BINDING_IMPACT_UNAVAILABLE`。`exit` 仅人类责任医生提交 `packId`、`expectedRevision`、`fingerprint` 和非空 `reason`，事务内重查且提交前复核，集合漂移返回 `409 PACK_BINDING_IMPACT_CHANGED`。退出仅递增 enrollment 修订并保存退出人、业务时间、理由和已确认快照；原键原输入先恢复原回执。就诊采用与计划均不改变。未启用 `longitudinal-care` 时运行时显式注入 `not-installed`，启用后由纵向模块注册 `PACK_BINDING_PLAN_IMPACT_PORT` 返回完整计划集合。
 
 同组 `subject.read` 仅读取指定主体；`adopt` 与 `disable` 要求人类责任医生明确患者、主体、包、版本、期望修订和理由。首次按真实科室范围启用版本建立锁定；已有记录不随医院启停或换版变化，缺版本报 `DISEASE_PACK_NOT_FOUND`。门诊与住院 toggle 复用相同写入逻辑和原回执合同；`auto` 解除本次手工选择，保留锁版，修订递增。已绑定的包以主体记录为准，建议未确认时不开放阶段与组套；尚无主体绑定时检查当前患者入组，未确认和已退出入组不开放临床消费；无入组时仍按范围内触发条件求值，不在读取中补建绑定。长期入组仍按当前启用范围确认，不继承病例锁版。
 

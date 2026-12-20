@@ -45,7 +45,7 @@ const NODE_IDS: readonly ArchNodeId[] = LANDING_FIXTURES.archNodes.map(n => n.id
 function nodeStat(id: ArchNodeId, catalogOperationCount: number): { value: string; label: string } {
   switch (id) {
     case 'patient': return { value: '1 + 5', label: '黄金病例 + 专病病例包' }
-    case 'environment': return { value: '10', label: '类医院岗位' }
+    case 'environment': return { value: '11', label: '类医院岗位' }
     case 'agent': return { value: String(catalogOperationCount), label: '项 Operation Catalog 操作' }
     case 'feedback': return { value: '4', label: '道临床责任关口' }
     case 'evaluation': return { value: '1 键', label: '重置同一病例到一致起点' }
@@ -287,7 +287,7 @@ export function CartesiaLabSection({
               tone="bad"
             />
           </div>
-          <p className="cm-eval-foot">合成示意，非真实模型跑分。洁净世代重置与 Action Trace 已交付；自动化评测 Runner 与评分体系在路线图中演进。</p>
+          <p className="cm-eval-foot">合成示意，非真实模型跑分。洁净世代重置、Action Trace 与 72 条冻结验收用例运行器（pnpm acceptance:run）已交付；面向多轮评测的无头 Runner 与评分体系在路线图中演进。</p>
         </div>
       </div>
     </section>

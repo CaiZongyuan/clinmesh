@@ -46,7 +46,7 @@ const CASE_SCENARIOS: readonly CaseScenario[] = [
     id: 'voice',
     badge: '原位协同 · 实时语音与手改保护',
     title: '内置临床助手：实时语音问诊与高危审批',
-    summary: '门诊问诊与临床助手接入阿里云百炼 Paraformer 听写与 Sambert 患者朗读（无密钥自动回退浏览器语音）；助手读屏起草时保护医生未保存手改，高危写入经 data-agent-confirm 原位审批。',
+    summary: '门诊问诊与临床助手接入阿里云百炼 Paraformer 听写与 Sambert 患者朗读（支持院内 FunASR / CosyVoice，或策略允许时回退浏览器语音）；助手只向草稿层提出建议并保护医生未保存手改，责任控件（data-agent-responsibility）仅由医生本人点击。',
     metrics: [
       { k: '实时语音', v: 'Paraformer v2 + Sambert' },
       { k: '手改保护', v: '零覆写 + 级联撤销隔离' },
@@ -163,7 +163,7 @@ function ScenarioVectorVisual({ id }: { readonly id: CaseScenario['id'] }): Reac
   }
   if (id === 'voice') {
     return (
-      <svg aria-label="实时语音问诊与临床助手原位审批矢量示意" className="cm-case-svg" role="img" viewBox="0 0 420 250">
+      <svg aria-label="实时语音问诊与临床助手人工签批矢量示意" className="cm-case-svg" role="img" viewBox="0 0 420 250">
         <rect fill="#141024" height="250" rx="16" width="420" />
         <text fill="#c4b5fd" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="600" x="26" y="34">VOICE CONSULTATION · UI-SDK BRIDGE</text>
         {[18, 34, 52, 28, 62, 46, 22, 56, 38, 66, 30, 48, 24, 42, 20].map((h, i) => (
@@ -178,7 +178,7 @@ function ScenarioVectorVisual({ id }: { readonly id: CaseScenario['id'] }): Reac
           />
         ))}
         <rect fill="#1e1b33" height="74" rx="12" stroke="#8b5cf6" strokeOpacity="0.5" width="368" x="26" y="150" />
-        <text fill="#f8fafc" fontSize="12.5" fontWeight="650" x="44" y="178">data-agent-confirm 高危原位审批</text>
+        <text fill="#f8fafc" fontSize="12.5" fontWeight="650" x="44" y="178">data-agent-responsibility 仅限人工操作</text>
         <text fill="#cbd5e1" fontSize="11" x="44" y="200">医生手改字段自动锁定 · Agent 写入可一键级联撤销</text>
       </svg>
     )
