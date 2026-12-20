@@ -2,35 +2,46 @@
 
 本文拥有 ClinMesh Web 工作台与共享前端包的代码归属、依赖拓扑、多空间壳层、状态所有权与阅片器渲染架构。系统业务与接口合同见[系统架构](../ARCHITECTURE.md)，视觉 Token 与组件规范见[临床 UI 设计合同](../DESIGN.md)。
 
-当前交付的运行前端为基于 React 19 + Vite + `@ui-sdk/react` + Tailwind CSS 4 的单实例 Web 工作台（`apps/web`），交互式文档门户为基于 Rspress 的 `apps/docs`（复用 `@clinmesh/ui` 与 `@clinmesh/ontology`）。多端原生客户端不在当前交付范围，远期方向见[演进路线图](../ROADMAP.md)。
+当前交付的运行前端为基于 React 19 + Vite + `@ui-sdk/react` + Tailwind CSS 4 的单实例 Web 工作台（`apps/web`）以及同样基于 React 19 + `@clinmesh/ui` 的独立患者端（`apps/patient-h5`），两者经 `@clinmesh/openui` 共享生成式界面组件；交互式文档门户为基于 Rspress 的 `apps/docs`（复用 `@clinmesh/ui` 与 `@clinmesh/ontology`）。多端原生客户端不在当前交付范围，远期方向见[演进路线图](../ROADMAP.md)。
 
 ## 包拓扑与依赖方向
 
 ```text
-apps/web    (Vite + React 19: shell/ + 13 features/* + 4 lazy plugins/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
-                                                                            ├──> packages/core            (无平台领域纯函数与 API client)
-                                                                            └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
+apps/web        (Vite + React 19: shell/ + 13 features/* + 4 lazy plugins/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
+                                                                                ├──> packages/openui/clinical (医生助手生成式视图与懒加载 chart.js)
+                                                                                ├──> packages/core            (无平台领域纯函数与 API client)
+                                                                                └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
 
-apps/server (Hono 模块化单体: kernel/ + modules/*) ────────────────────+──> packages/contracts
-                                                        ├──> packages/core
-                                                        ├──> packages/data-foundation (统一数据底座与湖仓治理)
-                                                        └──> packages/agent-mirage    (可选 Mirage 只读 VFS + 虚拟 CLI，懒加载)
+apps/patient-h5 (Vite + React 19: /p/* 独立患者端) ──────────────────────────+──> packages/ui              (语义 Token 与基础组件)
+                                                                                ├──> packages/openui/patient  (预问诊白名单与纯 SVG 交互，零 chart.js)
+                                                                                └──> packages/contracts       (patient-channel / visit-fact-display)
 
-apps/docs   (Rspress 交互式文档门户) ───────────────────+──> packages/ui              (真实 UI 组件复用)
-                                                        ├──> packages/ontology        (自包含业务本体解析与校验)
-                                                        └──> packages/contracts       (Operation Catalog 投影)
+apps/server     (Hono 模块化单体: kernel/ + modules/*) ────────────────────+──> packages/contracts
+                                                            ├──> packages/core
+                                                            ├──> packages/openui/validator (纯运行时校验，无 React/DOM)
+                                                            ├──> packages/data-foundation  (统一数据底座与湖仓治理)
+                                                            └──> packages/agent-mirage     (可选 Mirage 只读 VFS + 虚拟 CLI，懒加载)
+
+apps/docs       (Rspress 交互式文档门户) ───────────────────+──> packages/ui              (真实 UI 组件复用)
+                                                            ├──> packages/ontology        (自包含业务本体解析与校验)
+                                                            └──> packages/contracts       (Operation Catalog 投影)
 
 packages/core            ──> packages/contracts
 packages/ontology        ──> packages/contracts
+packages/openui          ──> packages/contracts, packages/ui (仅 clinical/patient 渲染层使用 UI 与 React)
 packages/data-foundation ──> packages/contracts (零 Mirage / Hono / React 依赖)
 packages/agent-mirage    ──> packages/contracts
 ```
 
-依赖约束由基于 TypeScript AST 的 `pnpm verify:boundaries` 强制检查：
+依赖约束由基于 TypeScript AST 的 `pnpm verify:boundaries`（[`scripts/verify/verify-package-boundaries.ts`](../../scripts/verify/verify-package-boundaries.ts)）强制检查：
 
 - `packages/contracts`：所有运行时共享的 wire 定义（Zod schema、DTO、HIS Operation Catalog、数据治理契约、Agent 能力清单与会话契约、语音契约、FHIR 辅助类型与错误码）。不得放入 React hook、fetch 实现、DOM 类型或平台配置。
 - `packages/core`：无平台领域纯函数（临床风险评分、专病组套禁忌预筛、药事安全、剂量换算、影像／切片几何显示规则、Query key 规则与无平台 API client 基础）。禁止读取 DOM、`localStorage` 或 `process.env`。
 - `packages/ui`：基于 `@ui-sdk/react` 与 `@ui-sdk/core` 的通用交互原语（24+ 项高密度临床与科研组件）、语义 Token 与外观主题引擎（`packages/ui/src/appearance/`）。不导入 `core`、`ontology`、`data-foundation` 或 `agent-mirage`，也不出现 Patient、Encounter、Medication 等医院业务概念。
+- `packages/openui`：医患共用的声明式生成式界面包，通过三个子路径导出物理隔离（全包禁止依赖 `core`、`ontology`、`data-foundation`、`agent-mirage`、`@clinmesh/server` 及 `apps/*`）：
+  - `@clinmesh/openui/validator`（`src/validator/`）：纯运行时校验与守卫，禁止导入 React、`chart.js`、`@openuidev/react-lang`、`@clinmesh/ui` 以及 `src/clinical/` 或 `src/patient/`；`apps/server/src/` 非测试源码仅允许导入该子路径，禁止引入 `clinical`、`patient` 或包根入口。
+  - `@clinmesh/openui/clinical`（`src/clinical/`）：供 `apps/web` 临床助手使用（含懒加载 `chart.js` 渲染器），禁止导入 `src/patient/`。
+  - `@clinmesh/openui/patient`（`src/patient/`）：供 `apps/patient-h5` 预问诊白名单渲染与纯 JSX `<svg>` 身体部位交互使用，禁止导入 `chart.js` 与 `src/clinical/`。
 - `packages/ontology`：自包含的业务本体解析、跨模型引用校验与只读图谱查询包，供 `pnpm verify:ontology` 与 `apps/docs` 使用，不依赖服务端或数据库运行时。
 - `packages/data-foundation`：独立数据治理底座（`clinmesh.asset.v1`/`contract.v1`/`pack.v1`、Data Catalog SQLite、`BlobStorePort`、Local/S3/R2/HF/HTTPS 分发、SQL on FHIR v2、可选 DuckLake 与外部 Recipe Runner 协议），仅依赖 `contracts` 与 Node 基础设施库，禁止导入 React、Hono、`ui`、`agent-mirage` 或 `apps/server`。
 - `packages/agent-mirage`：可选 Mirage 只读 VFS 探索与虚拟 `clinmesh` CLI 适配包，仅依赖 `contracts` 与 Mirage / `pi-durable` 包，禁依赖 `data-foundation`，不反向侵入核心包或 Web 工作台。
@@ -47,7 +58,7 @@ packages/agent-mirage    ──> packages/contracts
 - **内置语音交互（`features/voice/`）**：封装 16 kHz PCM 采音、阿里云百炼 Paraformer 实时 STT WebSocket 客户端、Sambert WAV 播放与浏览器 Web Speech 自动回退，接入患者问诊栏（`consultation-voice-bar.tsx`）与助手输入栏（`assistant-voice-dictate-button.tsx`）。
 - **HTTP 适配与错误恢复（`shell/api-client.ts`）**：Web HTTP adapter 为 fetch、完整响应体读取和 schema 校验设置 30 秒统一期限，将网络、超时、取消、非 JSON 与 schema 失配转换为 `ApiClientError`。岗位页面只从受控错误 code 与 conflict 字段生成本地化反馈；住院与批量写入遵循[绑定原意图的恢复](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)，根 Error Boundary 捕获渲染异常而不自动重放写请求。
 
-岗位与空间在会话、岗位、世界模式及模块可用性裁决后按需加载：岗位工作区映射采用“默认工作区 + 允许进入工作区集合”（`roleWorkspaceAccess`），随访护士默认且仅允许 `/care-operations`（仍严格隔离门诊、住院与临床签批），门诊医生默认 `/consultation` 且在 `longitudinal-care` 启用时允许跨工作区进入 `/care-operations` 只读查看并返回接诊台；`longitudinal-care` 关闭（如 `P-01`）时导航、角色切换器、职工创建下拉与路由守卫自动隐藏或拦截随访入口。工作面加载失败时由局部错误边界重试，助手复用侧栏边界，收起时静默。常驻外壳登记全部业务私稿命名空间，退出先作废再由各模块清理；未装入模块在下次读写前按原业务规则清理，并保留未知结果恢复所需的原尝试与关联证据。清理失败不得回显旧私稿，也不得阻止退出。首屏计量见[测试合同](../TESTING.md#性能合同)与[随访运营台与多工作区路由决策](../decisions/implemented/architecture/2026-12-13-care-operations-multi-workspace-entry.md)。
+岗位与空间在会话、岗位、世界模式、演示配置（`demoProfile`）及模块可用性裁决后按需加载：岗位工作区映射采用“默认工作区 + 允许进入工作区集合”（`roleWorkspaceAccess`），随访护士默认且仅允许 `/care-operations`（仍严格隔离门诊、住院与临床签批），门诊医生默认 `/consultation` 且在 `longitudinal-care` 启用时允许跨工作区进入 `/care-operations` 只读查看并返回接诊台；`longitudinal-care` 关闭（如 `P-01`）时导航、角色切换器、职工创建下拉与路由守卫自动隐藏或拦截随访入口；`sandbox × full-hospital` 默认演示配置 `m1-outpatient` 下同样隐藏并拦截随访护士、住院相关岗位、照护计划、病理会诊以及长期入组与多包操作入口（见[首期门诊演示配置决策](../decisions/implemented/architecture/2026-12-17-m1-demo-profile-configuration.md)）。工作面加载失败时由局部错误边界重试，助手复用侧栏边界，收起时静默。常驻外壳登记全部业务私稿命名空间，退出先作废再由各模块清理；未装入模块在下次读写前按原业务规则清理，并保留未知结果恢复所需的原尝试与关联证据。清理失败不得回显旧私稿，也不得阻止退出。首屏计量见[测试合同](../TESTING.md#性能合同)与[随访运营台与多工作区路由决策](../decisions/implemented/architecture/2026-12-13-care-operations-multi-workspace-entry.md)。
 
 ### Server（`apps/server`）
 
@@ -86,11 +97,11 @@ packages/agent-mirage    ──> packages/contracts
 
 ## 患者检查结果页
 
-`apps/patient-h5` 独立挂载在 `/p/`。Preact 与 Signals 只渲染通过 `@clinmesh/contracts/patient-channel` 的 Zod Mini 校验的固定卡片。同一标签切换入口时清空内容，取消旧请求和轮询，移除令牌片段并重新核验。前进和后退均按各自历史项的页面标识重查，后台或离页清空未提交的出生日期。会话与更正见[患者通道认证](security-and-reliability.md#患者通道认证)。
+`apps/patient-h5` 独立挂载在 `/p/`，统一采用 React 19 + `@clinmesh/ui`（`z.config({ jitless: true })` 适配无 `'unsafe-eval'` 严格 CSP），并按子路径接入 `@clinmesh/openui/patient` 渲染预问诊白名单与纯 JSX `<svg>` 交互控件（详见[患者端 H5 统一 React 19 与三子路径共享 OpenUI 决策](../decisions/implemented/architecture/2026-12-15-patient-h5-react19-and-shared-openui.md)）。同一外壳承载三个患者应用——检查结果查看（`/p/results`）、诊前补充病史（`/p/previsit`）与院后随访登记（`/p/followup`），以及仅在沙盒允许时挂载的独立设备问诊对讲（`/p/roleplay`）；在默认演示配置 `m1-outpatient` 下，`/p/results` 与 `/p/followup` 返回 `404` 仅保留 `/p/previsit`。请求响应经 `@clinmesh/contracts/patient-channel` 的 Zod Mini 校验；`packages/contracts/src/visit-fact-display.ts` 仅供患者端与医生端共用展示，且边界门禁限制其仅对 `visit-facts.ts` 做类型引用。同一标签切换入口时清空内容，取消旧请求和轮询，移除令牌片段并重新核验。前进和后退均按各自历史项的页面标识重查，后台或离页清空未提交的出生日期。会话与更正见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
 同一外壳的 `/p/previsit` 提供中文诊前上传和复诊核对。浏览器把可解码图片按长边最多 2400 像素重绘到画布，编码为 JPEG 并剥离原始元数据。PDF 直接上传。页面按会话、补件目标及版本、文件类型和提交内容分别记住未确认的幂等键，收到有效回执后只清除对应意图。切换或取消补件时清空文件选择器。原件和重试意图仅驻留当前页面内存，整页重载后无法恢复。页面重新可见时校验会话。医生在接诊页按需打开[外院资料浮窗](examinations-and-reports.md#外院资料原件)。
 
-生产验收通过 `pnpm verify:patient-entry` 分别合并结果和诊前任务的入口静态依赖和实际加载脚本，按资源去重并逐份 gzip 后求和，每项最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
+生产验收通过 `pnpm verify:patient-entry`（[`scripts/verify/patient-entry.ts`](../../scripts/verify/patient-entry.ts)）分别合并入口静态依赖和实际加载脚本，按资源去重并逐份 gzip 后求和，每项最多 1,000,000 字节；源码边界由 `verify-package-boundaries.ts` 强制限定 `apps/patient-h5/src` 仅可导入 `react`、`react-dom`、`react-dom/client`、`lucide-react`、`zod/mini`、`@clinmesh/contracts/{patient-channel,visit-fact-display}`、`@clinmesh/openui/patient`、`@clinmesh/ui/styles.css` 与 `@clinmesh/ui/{components,hooks,lib}/*`（动态导入须为字面量）。产物校验放行上述依赖及 `@clinmesh/openui/{patient,validator}`（懒加载的 `patient-renderer.tsx` 异步 chunk 额外放行 `@openuidev/observability` 与 `zod/v4/classic`），严禁引入 `apps/web`、职工 HIS 契约、`@clinmesh/core`、`chart.js` 与 `@clinmesh/openui/clinical`。
 
 ## 构建和发布
 
