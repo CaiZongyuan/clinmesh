@@ -7,7 +7,7 @@
 | 目标 | 需要的工具 |
 | --- | --- |
 | 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；配置完整参考库后的初次同步需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
-| 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包无需外部模型即可跑通完整门诊与住院闭环） |
+| 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包在 `CLINMESH_DEMO_PROFILE=full-hospital` 下无需外部模型即可跑通完整门诊与住院闭环） |
 | 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY` 和 `bailian_api_key`，未配置时自动降级为浏览器 Web Speech API） |
 
 ## 1. 获取代码与安装依赖
@@ -34,7 +34,7 @@ cp .env.example .env
 
 显式配置 `sandbox` 时，`CLINMESH_DEMO_PASSWORD` 用于初始化全部合成岗位账号，`.env.example` 提供的默认值为 `ClinMesh-demo-password-2026!`。绕过开发自举启动 `sandbox` 时，须通过 `.env` 或 shell 环境变量设置此变量。
 
-在 `sandbox × full-hospital` 下，可通过环境变量 `CLINMESH_DEMO_PROFILE` 或 `runtime-assembly.json` 的 `demoProfile` 字段切换演示配置（`CLINMESH_DEMO_PROFILE` 优先级更高）：`m1-outpatient`（本地源码开发启动默认）统一收口首期门诊演示范围，关闭照护计划、随访工作项与运营台、随访护士岗、患者随访与结果页、长期入组与多包并行、病理会诊与住院能力；设为 `full-hospital` 则开放完整医院全能力。`m1-outpatient` 仅允许用于 `sandbox × full-hospital`，在 `live` 或其他预设组合下启动将直接拒绝。详见[首期门诊演示配置决策](../decisions/implemented/architecture/2026-12-17-m1-demo-profile-configuration.md)。
+在 `sandbox × full-hospital` 下，可通过环境变量 `CLINMESH_DEMO_PROFILE` 或 `runtime-assembly.json` 的 `demoProfile` 字段切换演示配置（`CLINMESH_DEMO_PROFILE` 优先级更高）：`m1-outpatient`（本地源码开发启动默认）统一收口首期门诊演示范围，关闭照护计划、随访工作项与运营台、随访护士岗、患者随访与结果页、长期入组与多包操作、病理会诊与住院岗位（同时禁用住院医生、病区护士、病案人员与医保办角色切换）；设为 `full-hospital` 则开放完整医院全能力。`m1-outpatient` 仅允许用于 `sandbox × full-hospital`，在 `live` 或其他预设组合下启动将直接拒绝。详见[首期门诊演示配置决策](../decisions/implemented/architecture/2026-12-17-m1-demo-profile-configuration.md)。
 
 ## 3. 参考目录、DRG 与指南同步
 
@@ -200,21 +200,21 @@ pnpm dev
 
 启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。下表列出合成岗位账号。口令读取方式见[开发或部署环境配置](#2-配置开发或部署环境)。
 
-| 岗位 | 账户邮箱 |
-| --- | --- |
-| 挂号员 | `registrar@demo.clinmesh.local` |
-| 分诊护士 | `triage@demo.clinmesh.local` |
-| 门诊医生 | `doctor@demo.clinmesh.local` |
-| 收费员 | `cashier@demo.clinmesh.local` |
-| 药师 | `pharmacist@demo.clinmesh.local` |
-| 住院医生 | `inpatient-doctor@demo.clinmesh.local` |
-| 病区护士 | `ward-nurse@demo.clinmesh.local` |
-| 病案人员 | `medical-records@demo.clinmesh.local` |
-| 医保办 | `medical-insurance@demo.clinmesh.local` |
-| 随访护士 | `followup@demo.clinmesh.local` |
-| 管理员 | `admin@demo.clinmesh.local` |
+| 岗位 | 账户邮箱 | 默认配置（`m1-outpatient`） |
+| --- | --- | --- |
+| 挂号员 | `registrar@demo.clinmesh.local` | 可用 |
+| 分诊护士 | `triage@demo.clinmesh.local` | 可用 |
+| 门诊医生 | `doctor@demo.clinmesh.local` | 可用 |
+| 收费员 | `cashier@demo.clinmesh.local` | 可用 |
+| 药师 | `pharmacist@demo.clinmesh.local` | 可用 |
+| 住院医生 | `inpatient-doctor@demo.clinmesh.local` | 关闭（需 `full-hospital`） |
+| 病区护士 | `ward-nurse@demo.clinmesh.local` | 关闭（需 `full-hospital`） |
+| 病案人员 | `medical-records@demo.clinmesh.local` | 关闭（需 `full-hospital`） |
+| 医保办 | `medical-insurance@demo.clinmesh.local` | 关闭（需 `full-hospital`） |
+| 随访护士 | `followup@demo.clinmesh.local` | 关闭（需 `full-hospital`） |
+| 管理员 | `admin@demo.clinmesh.local` | 可用 |
 
-全新数据库初始不包含待诊患者，推荐首次体验按以下顺序上手：先以 `admin@demo.clinmesh.local` 登录并进入“模拟数据”一键准备固定 PCI 病例或心肾专病病例包（无需外部 AI 模型即可走通完整闭环）；再切换门诊医生等岗位（可搜索 ICD-10 目录即表示参考库生效）；如需体验内置临床助手或语音问诊，在页面“设置 → 模型与服务商”选择 `mock` 或配置 BYOK 密钥与语音交互。住院跨科室交接与药耗目录准备分别见[住院与手术流程](../architecture/inpatient-workflows.md)、[处方、医嘱与药事](../architecture/orders-and-pharmacy.md)及[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
+全新数据库初始不包含待诊患者。本地源码开发默认启用 `m1-outpatient` 演示配置（见[步骤 2](#2-配置开发或部署环境)），默认首次体验路径如下：以门诊医生 `doctor@demo.clinmesh.local` 登录，在工作台点击**“选择黄金案例”**发起两例冠心病评估演练之一（自动交接并默认亲自体验预问诊 `/p/previsit` 与 AI 患者，等待检查期间自动快进虚拟时钟，见[仿真、病例与素材](../architecture/simulation.md#103-场景定义)；可搜索 ICD-10 目录即表示参考库生效）。如需体验固定 PCI 病例、住院、心肾专病病例包、病理会诊、照护计划、随访工作项与随访护士、患者随访与结果页或长期入组与多包操作，请先设置 `CLINMESH_DEMO_PROFILE=full-hospital`（或在 `runtime-assembly.json` 将 `demoProfile` 设为 `"full-hospital"`，见[步骤 2](#2-配置开发或部署环境)）并重启 Server，再以 `admin@demo.clinmesh.local` 登录“模拟数据”准备固定 PCI 病例或心肾专病病例包（无需外部 AI 模型即可走通完整闭环）。如需体验内置临床助手或语音问诊，在页面“设置 → 模型与服务商”选择 `mock` 或配置 BYOK 密钥与语音交互。住院跨科室交接与药耗目录准备分别见[住院与手术流程](../architecture/inpatient-workflows.md)、[处方、医嘱与药事](../architecture/orders-and-pharmacy.md)及[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
 
 <a id="6-synthea-患者生成"></a>
 
@@ -222,7 +222,7 @@ pnpm dev
 
 ### 专病病例包与固定 PCI 准备
 
-管理端“模拟数据 → PCI 演示准备”与 `clinmesh admin authored-case-pack prepare` 提供零模型依赖的固定 PCI 病例与五例心肾专病 `Authored Case Pack` 准备，覆盖门诊、住院、手术与出院随访完整闭环（详见 [PCI 黄金病例演示](pci-demo.md)与[仿真、病例与素材](../architecture/simulation.md#103-场景定义)）。
+需先按[步骤 2](#2-配置开发或部署环境)切至 `CLINMESH_DEMO_PROFILE=full-hospital` 并重启 Server。管理端“模拟数据 → PCI 演示准备”与 `clinmesh admin authored-case-pack prepare` 提供零模型依赖的固定 PCI 病例与五例心肾专病 `Authored Case Pack` 准备，覆盖门诊、住院、手术与出院随访完整闭环（详见 [PCI 黄金病例演示](pci-demo.md)与[仿真、病例与素材](../architecture/simulation.md#103-场景定义)）。
 
 ### 影像素材
 
@@ -284,7 +284,7 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 
 ### 患者通道公网边界
 
-`pnpm build` 包含独立的 `apps/patient-h5/dist`，单独构建用 `pnpm --filter @clinmesh/patient-h5 build`。服务端默认从该目录挂载 `/p/`，可用 `CLINMESH_PATIENT_ROOT` 指定独立绝对路径。缺包或资源缺失时返回 404。职工签发检查结果取得的 `entryPath` 需拼接受信患者站点的 HTTPS 源，完整链接只交给本次患者，不写入日志。重放签发回执无法恢复链接。
+`pnpm build` 包含独立的 `apps/patient-h5/dist`，单独构建用 `pnpm --filter @clinmesh/patient-h5 build`。服务端默认从该目录挂载 `/p/`（包含预问诊 `/p/previsit`、检查结果 `/p/results` 与院后随访 `/p/followup`；在默认演示配置 `m1-outpatient` 下，`/p/results` 与 `/p/followup` 返回 `404` 仅保留 `/p/previsit`，核验全部患者页需先切至 `CLINMESH_DEMO_PROFILE=full-hospital`），可用 `CLINMESH_PATIENT_ROOT` 指定独立绝对路径。缺包或资源缺失时返回 404。职工签发检查结果取得的 `entryPath` 需拼接受信患者站点的 HTTPS 源，完整链接只交给本次患者，不写入日志。重放签发回执无法恢复链接。
 
 在安装 Chromium 的构建环境运行 `pnpm verify:patient-entry`，用临时库及合成外部回报验证手机、平板触控视口和微信 UA 模拟。该验收不代表微信真机覆盖。通过代理部署后，在公网侧对 `/p/results` 发起无令牌 GET 检查中文入口、`no-referrer` 和 `no-store`。检查 `/p/assets/missing.js` 为 404、无 Cookie 的 `/api/patient-channel/results` 拒绝访问，并确认 `/`、`/api/auth/context`、`/api/his/v1/identity/patient-channel/entries` 与 `/fhir/R5/metadata` 均由代理直接拒绝。保留患者 API 的 `X-Patient-Page` 请求和响应头。
 

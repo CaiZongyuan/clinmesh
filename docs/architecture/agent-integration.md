@@ -53,7 +53,17 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 临床助手配置对话工具时按委托会话检查授权，仅向已授权的助手提供 `ask_patient`。模型只提交问题文本，服务端绑定就诊和版本，执行和患者回答写入前复核授权。收回后保留已提交的问题，再次授权产生新编号，旧回答不能写入。授权变更和代问均由 Command 审计，代问的问答轮次以 `assistantGrantId` 关联 `audit_log.agent_grant_id`，委托医生由 `delegating_actor_id` 标识。
 
-代问与医生输入共用诊中问答、模型额度、超时、就诊事实和后台整理。患者代理保留独立工具集，只接收人设、亲历和已告知的对话。右栏展示工具返回的原问原答，浮窗按来源标注助手代问。
+代问与医生输入共用诊中问答、模型额度、超时、就诊事实和[后台整理](#后台整理ambient-trigger)。患者代理保留独立工具集，只接收人设、亲历和已告知的对话。右栏展示工具返回的原问原答，浮窗按来源标注助手代问。
+
+### 后台整理（Ambient Trigger）
+
+`agent-runtime` 内的 `AmbientTriggerService`（[`ambient-trigger-service.ts`](../../apps/server/src/modules/agent-runtime/application/ambient-trigger-service.ts)）在门诊接诊期间异步整理可见临床事实并向待签批草稿层提交病历起草建议，不修改正式病历正文或已签文书：
+
+- **触发源**：共 8 类 `AmbientTriggerKind`——`encounter-start`（开始接诊）、`consultation-answer`（医患问诊）、`diagnosis-revised`（诊断修订）由 `outpatient.onClinicalEvent` 触发；`external-document`（外院资料变动）由 `clinical-evidence.onExternalDocumentChanged` 在 `adopted` 或 `replaced` 时触发；`report-published`（本院报告回传）与 `reports-viewed`（本院报告已查看）由 `kernel.inTransactionHooks` 订阅 `diagnostics` 钩子经 `queueMicrotask` 异步调度；`ambient-scribe`（诊间听写定稿保存）在 `voice` 启用时经 `attachAmbientVoiceReader` 触发；`manual-retry` 由医生调用 `POST /api/his/v1/doctor/cases/:caseId/ambient-trigger/retry` 触发（强制执行，绕过暂停态）。另支持 `POST /api/his/v1/doctor/cases/:caseId/ambient-trigger/pause` 暂停或恢复（暂停态驻留内存，服务重启不保留）。
+- **输入与红线**：先校验门诊病例仍为 `in-progress`（已完诊直接结束），采集并读取 `VISIT_FACTS_PORT` 现行 `visitFacts`（记录 `inputFactVersion`），汇集待签批变更当前字段值、本院已发布报告、已采信且未过期／未失效的外院事实（最多 12 条）、已定稿普通诊间听写（最近 20 条）、时间已知且 `endMs > startMs` 的口述查体专道定稿与已确认诊断，并异步刷新临床提示查询。模型回合经 `pi-durable` 独立通道执行（45 秒超时、`ambientModelOutputSchema` 严格 JSON Schema、最多重试一次并计入模型用量账本）。每条提案的 `sourceQuote` 必须在对应唯一来源中逐字命中（多出处须匹配 `sourceReference`，诊前过敏史仅限 `allergy.*` 命名空间），否则丢弃；`physicalExamination` 严禁从患者口述或普通听写推断，仅接受 `ambient-exam` 逐字引用口述查体专道定稿并绑定 `ambientSource`。
+- **产出与来源冻结**：以内置助手委托身份（`BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID`、`actorKind: 'agent'`、`delegatingActorId` 为责任医生）调用 `clinical-proposal.propose`（幂等键 `ambient-trigger:<runId>:rev<expectedRev>`，`turnId: ambient-trigger:<runId>`），写入 `clinical-note` 组的待确认 `agentDrafts`。待签批变更处于签批预演状态（`lastPreviewRev === rev`），或非手动重试且存在非 `clinical-note` 待签草稿时暂缓写入（遇 `CHANGESET_REV_CONFLICT` 刷新重判一次）。医生采纳或基于建议修改时记录 `fieldOrigins`（`sourceKind`、`adoptionMode`、`draftId`、`sourceReferences`、`turnId`），正式签署时冻结写入该版已签文书的不可覆盖 `originSnapshot`；相关入口与来源回放见[门诊病历起草与签署来源](../decisions/implemented/architecture/2026-12-18-outpatient-note-origins.md)与[隔离诊前助手与诊中病历补充](../decisions/implemented/architecture/2026-12-14-consultation-drafts.md)。
+- **运行记录与失败处理**：运行状态持久化于 `agent-runtime` 拥有的 `ambient_trigger_run` 表（`scope_key = workspaceId::epoch::caseId`，单病例保留读取最近 40 条），状态含 `running`、`completed`、`needs-review`、`failed`、`superseded`。同病例新事件会中止旧运行并标为 `superseded`；版本／修订竞态标为 `superseded` 且不可重试；服务停止或重启恢复（`recoverInterrupted`）将遗留 `running` 标为 `failed`（`canRetry: true`）；模型不可用（`MODEL_UNAVAILABLE`）、输出不合规（`AMBIENT_OUTPUT_INVALID`）与上游异常均记录 `failed` 与 `errorMessage`（`canRetry: true`），不阻断医生手动书写、开单与完诊。只读「诊疗回顾」接口 `GET /api/his/v1/doctor/cases/:caseId/encounter-review` 汇总展示时间线、字段变更来源、后台整理与助手对话合并工作记录及门诊诊疗建议历史（`adviceRuns` / `adviceHistory`，建议生成合同见[门诊建议按就诊事实版本生成](../decisions/implemented/architecture/2026-12-18-outpatient-advice.md)与[门诊右栏诊疗建议](../DESIGN.md#门诊右栏诊疗建议)）。
+- **与医生手写及对话稿的冲突规则**：后台整理只写 `agentDrafts` 而不覆盖医生正文；医生编辑、删除或清空均锁定对应字段。同字段同提出者的对话稿与后台整理稿分开保存，二者并存时优先展示与计入对话稿，采纳或按条忽略任一稿时一并清除另一稿（`ambientSource` 查体原句单独处理）。详细锁保护与批量采纳判定由[待签批变更与工作面](clinical-workflows.md#待签批变更与工作面)唯一拥有，取舍见[门诊病历按来源保留对话改写](../decisions/implemented/bug-fix/2026-12-19-record-draft-priority.md)，知情听写与口述查体专道规则见[门诊知情听写与医生口述](outpatient-workflows.md#门诊知情听写与医生口述)。
 
 ### SSE 与 Park + Signal UI 桥接
 
@@ -171,7 +181,7 @@ Agent 高风险 command 不使用 `--yes` 作为授权；`mode: 'propose'` 提�
 
 ### Agent Skills
 
-仓库在 [`apps/cli/skills/`](../../apps/cli/skills) 提供九个 model-invoked 运行时 Skills：`clinmesh-shared`、`clinmesh-administrator`、`clinmesh-registration`、`clinmesh-triage`、`clinmesh-doctor`、`clinmesh-billing`、`clinmesh-pharmacy`、`clinmesh-inpatient` 和 `clinmesh-fhir`，供项目启动后操作 HIS 的 Agent 使用。`clinmesh-shared` 拥有 context、Catalog discovery、幂等、结构化错误和 ambiguous receipt 恢复；领域 Skills 只说明意图路由、前置状态、岗位交接、风险和反例，并在执行前读取 shared Skill。
+仓库在 [`apps/cli/skills/`](../../apps/cli/skills) 提供十个 model-invoked 运行时 Skills：`clinmesh-shared`、`clinmesh-administrator`、`clinmesh-registration`、`clinmesh-triage`、`clinmesh-doctor`、`clinmesh-billing`、`clinmesh-pharmacy`、`clinmesh-inpatient`、`clinmesh-followup` 和 `clinmesh-fhir`，供项目启动后操作 HIS 的 Agent 使用。`clinmesh-shared` 拥有 context、Catalog discovery、幂等、结构化错误和 ambiguous receipt 恢复；领域 Skills 只说明意图路由、前置状态、岗位交接、风险和反例，并在执行前读取 shared Skill。
 
 Skills 不复制 flags、输入 schema 或完整命令目录，Agent 对不熟悉的 operation 使用 `operations schema` 读取当前合同。临床 Skills 不包含 Agent Client/Grant 控制面。测试收集每个 bash 示例并要求其命令路径存在于真实 Catalog 或共享 CLI manifest，从而让命令重命名和文档漂移直接失败。
 
