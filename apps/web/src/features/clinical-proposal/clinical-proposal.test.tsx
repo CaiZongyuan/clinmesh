@@ -939,6 +939,20 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(dialog.querySelector('[data-clinical-sign-paper="true"]')?.textContent).toContain('一周后复查')
   })
 
+  it('核对失败后迟到的同一病历保存回执不会清除重试提示', async () => {
+    const group = makeGroup({ payload: { chiefComplaint: '胸闷' } })
+    const onPreviewSign = vi.fn().mockRejectedValue(new ApiClientError(409, 'CHANGESET_PREVIEW_STALE', '请重新预演'))
+    const view = (rev: number) => <ClinicalSignBar changeset={makeChangeset([group], rev)}
+      locale="zh-CN" pendingActionProposals={[]} onPreviewSign={onPreviewSign}
+      onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    const { rerender } = render(view(1))
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    await screen.findByText('请重新预演')
+    rerender(view(2))
+    expect(screen.getByText('请重新预演')).toBeTruthy()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
   it('同修订重取发现预演失效时撤销原位确认，换患者后不恢复', async () => {
     const source = { ...makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })]), lastPreview: null }
     const preview = makePreview()

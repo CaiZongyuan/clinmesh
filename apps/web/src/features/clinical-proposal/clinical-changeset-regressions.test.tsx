@@ -280,3 +280,40 @@ it('失焦保存回执之后才到的旧轮询不能让门诊病历核对回退�
     expect(preview.rev).toBe(saved.rev)
   })
 })
+
+it('连续两次工作区刷新替换预演后的读取时，核对仍等待最终发布的快照', async () => {
+  const state = setup()
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const controller = state.result.current
+  const selectedGroupIds = [controller.changeset!.groups[0]!.groupId]
+  const send = globalThis.fetch
+  function barrier() {
+    let resolve!: () => void
+    const promise = new Promise<void>(done => { resolve = done })
+    return { promise, resolve }
+  }
+  const first = barrier()
+  const second = barrier()
+  const release = barrier()
+  const reads = [first, second]
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    const response = await send(...args)
+    if (String(args[0]).includes('/clinical-changesets?')) {
+      const read = reads.shift()
+      if (read) {
+        read.resolve()
+        await release.promise
+      }
+    }
+    return response
+  })
+  await act(async () => {
+    const pending = controller.previewSignMutation.mutateAsync({ selectedGroupIds })
+    await first.promise
+    const refresh = controller.changesetQuery.refetch()
+    await second.promise
+    const latest = controller.changesetQuery.refetch()
+    release.resolve()
+    await Promise.all([refresh, latest, expect(pending).resolves.toMatchObject({ rev: 1, selectedGroupIds })])
+  })
+})

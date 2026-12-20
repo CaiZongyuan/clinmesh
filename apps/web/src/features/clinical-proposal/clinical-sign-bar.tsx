@@ -287,7 +287,7 @@ export function ClinicalSignBar({
 
   useEffect(() => {
     setActionError(null)
-  }, [changeset?.changesetId, changeset?.rev])
+  }, [changeset?.changesetId, changeset?.patientId, changeset?.subjectId])
 
   useEffect(() => {
     setUnselectedIds((prev) => {
