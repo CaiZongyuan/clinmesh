@@ -6,7 +6,7 @@ import type { PatientChannelBinding } from '../ports.ts'
 const sessionSchema = z.object({
   ...patientChannelScopeSchema.shape,
   workspaceId: z.string(), epoch: z.string(), sessionId: z.string(), patientId: z.string(),
-  expiresAt: z.iso.datetime(), verifiedAt: z.string().nullable(), lockedAt: z.string().nullable(),
+  revokedAt: z.string().nullable(), expiresAt: z.iso.datetime(), verifiedAt: z.string().nullable(), lockedAt: z.string().nullable(),
 })
 export type StoredSession = z.infer<typeof sessionSchema>
 
@@ -63,8 +63,8 @@ export class PatientChannelRepository {
     return sessionSchema.optional().parse(this.database.driver.prepare(`
       SELECT workspace_id AS workspaceId, epoch, patient_id AS patientId, session_id AS sessionId,
         scope_kind AS scopeKind, scope_id AS scopeId, expires_at AS expiresAt,
-        verified_at AS verifiedAt, locked_at AS lockedAt
-      FROM patient_channel_session WHERE revoked_at IS NULL AND ${predicate}
+        revoked_at AS revokedAt, verified_at AS verifiedAt, locked_at AS lockedAt
+      FROM patient_channel_session WHERE ${predicate}
     `).get(digest))
   }
 

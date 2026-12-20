@@ -38,7 +38,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
     })
     const errors: string[] = []
     page.on('console', (m) => {
-      if (m.type() === 'error') errors.push(m.text())
+      if (m.type() === 'error') errors.push(m.location().url + ' ' + m.text())
     })
     page.on('pageerror', (error) => errors.push(error.message))
     await page.addInitScript(() =>
@@ -276,9 +276,9 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await page.getByText('看一下，交给医生').click()
         const dialog = page.getByRole('dialog')
         await expect(dialog.getByText('已改')).toHaveCount(2)
-        await expect(dialog.getByRole('button', { name: '本人 · 存在 · 腹痛（周六） 已改', exact: true })).toBeVisible()
+        await expect(dialog.getByRole('button', { name: '周六腹痛 已改', exact: true })).toBeVisible()
         await shot('review')
-        await dialog.getByRole('button', { name: '本人 · 存在 · 头晕（周四） 已改', exact: true }).click()
+        await dialog.getByRole('button', { name: '周四头晕 已改', exact: true }).click()
         await expect(dialog.locator('mark')).toHaveText(['周三头晕', '周四头晕'])
         await shot('source')
         await page.getByLabel('更正内容').fill('周日头晕')
@@ -386,7 +386,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         const { doctorCookie, caseId, registration } = await receive()
         const { encounterId } = registration
         await satisfyOutpatientOrderPrerequisites(runtime, doctorCookie, caseId)
-        const closed = page.waitForResponse(res => res.url().endsWith('/previsit/task') && res.status() === 204)
+        const closed = page.waitForResponse(res => res.url().endsWith('/previsit/task') && res.status() === 401)
         for (const [action, input] of [
           ['medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion: 0 }],
           ['actions/complete', {}],
@@ -401,11 +401,15 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
           expect(result.status).toBe(200)
         }
         await expect(page.getByText('本次就诊已结束')).toBeVisible()
-        expect((await closed).request().headers()['x-previsit-wait']).toBeTruthy()
+        const rejection = await closed
+        expect(apiErrorSchema.parse(await rejection.json()).error.code).toBe('PATIENT_CHANNEL_VISIT_ENDED')
+        expect(rejection.request().headers()['x-previsit-wait']).toBeTruthy()
         await expect(button('补充资料')).toHaveCount(0)
+        // Chromium 会为完诊后被拒绝的长轮询记录一次 HTTP 401。
+        expect(errors).toEqual([rejection.url() + ' Failed to load resource: the server responded with a status of 401 (Unauthorized)'])
         await shot('closed')
       }
-      expect(errors).toEqual([])
+      if (group !== '资料和降级') expect(errors).toEqual([])
     } finally {
       await page.close()
       await server.close()

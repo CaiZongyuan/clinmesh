@@ -113,8 +113,9 @@ export function formatFactStatus(status: VisitFact['status'], zh: boolean): stri
   return zh ? STATUS_LABELS_ZH[status] : STATUS_LABELS_EN[status]
 }
 
-export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptName' | 'q' | 'time'>, zh: boolean): string {
-  const baseName = visitFactDisplayName(fact)
+type LabelFact = Pick<VisitFact, 'concept' | 'conceptName' | 'q' | 'time'>
+
+function details(fact: LabelFact, zh: boolean, patient = false) {
   const parts: string[] = []
   const { q, time } = fact
 
@@ -124,6 +125,10 @@ export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptN
   for (const item of [q.trigger, ...q.additionalTriggers ?? []]) {
     if (!item) continue
     const token = translateToken(item, zh)
+    if (patient) {
+      parts.push(item === 'exertion' ? '活动累了会出现' : token + '时会出现')
+      continue
+    }
     parts.push(zh ? (token.includes('诱发') ? token : `${token}诱发`) : token)
   }
   if (q.timing) parts.push(translateToken(q.timing, zh))
@@ -137,7 +142,8 @@ export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptN
   if (q.frequency) parts.push(formatFrequency(q.frequency, zh))
   if (q.relief) {
     const token = translateToken(q.relief, zh)
-    parts.push(zh ? (token.includes('缓解') ? token : `${token}缓解`) : token)
+    if (patient && q.relief === 'rest') parts.push('休息后会好转')
+    else parts.push(zh ? (token.includes('缓解') ? token : `${token}缓解`) : token)
   }
   if (q.severity !== undefined) parts.push(formatSeverity(q.severity, zh))
   if (q.example) parts.push(translateToken(q.example, zh))
@@ -163,6 +169,28 @@ export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptN
     parts.push(zh ? `停药 ${text}` : `Stopped ${text}`)
   }
 
+  return parts
+}
+
+export function formatPatientFact(fact: LabelFact & Pick<VisitFact, 'status'>): string {
+  const name = visitFactDisplayName(fact)
+  const now = fact.concept.endsWith('.now') && name.startsWith('此刻')
+  const topic = now ? name.slice(2) : fact.concept === 'symptom.syncope' ? '晕过去' : name
+  const verb = fact.concept.startsWith('med.') ? '用' : ''
+  const statement = {
+    present: verb + topic,
+    absent: '没有' + verb + topic,
+    unknown: '说不清有没有' + verb + topic,
+    'not-asked': '有没有' + verb + topic,
+  }[fact.status]
+  const time = fact.time ?? (now ? '现在' : '')
+  const parts = details({ ...fact, time: null }, true, fact.status === 'present')
+  return [time + statement, ...parts.filter(part => part !== time)].join('，')
+}
+
+export function formatVisitFactLabel(fact: LabelFact, zh: boolean): string {
+  const baseName = visitFactDisplayName(fact)
+  const parts = details(fact, zh)
   if (parts.length === 0) return baseName
   return zh ? `${baseName}（${parts.join('，')}）` : `${baseName} (${parts.join(', ')})`
 }

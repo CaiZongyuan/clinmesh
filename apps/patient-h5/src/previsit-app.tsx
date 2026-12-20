@@ -1,6 +1,6 @@
 import * as z from 'zod/mini'
 import { Lock } from 'lucide-react'
-import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
+import { patientSessionSchema, previsitEntryErrorSchema, type PrevisitEntryErrorCode } from '@clinmesh/contracts/patient-channel'
 import { Previsit } from './previsit.tsx'
 import { renderTree, unmountTree } from './store.ts'
 import { taskSchema, type Task, type Send } from './task.ts'
@@ -23,6 +23,7 @@ export function createPrevisitController(main: HTMLElement) {
   let watch: AbortController | undefined
   let task: Task | undefined
   let writing = false
+  let opening: AbortSignal | undefined
   function paint(retry = false) {
     main.hidden = document.hidden
     if (task)
@@ -37,7 +38,16 @@ export function createPrevisitController(main: HTMLElement) {
       )
     else renderTree(<p role="status">正在更新…</p>, main)
   }
-  function end() {
+  async function rejectEntry(response: Response, signal: AbortSignal) {
+    const { error } = previsitEntryErrorSchema.parse(await response.json())
+    signal.throwIfAborted()
+    end(error.code)
+    return false
+  }
+  function end(code: PrevisitEntryErrorCode = 'PATIENT_CHANNEL_ENTRY_INVALID') {
+    const title = code === 'PATIENT_CHANNEL_VISIT_ENDED' ? '本次就诊已结束'
+      : code === 'PATIENT_CHANNEL_ENTRY_EXPIRED' ? '入口已过期'
+      : '入口已失效，请用最新的入口或二维码继续'
     life.abort()
     watch?.abort()
     page = token = ''
@@ -50,8 +60,7 @@ export function createPrevisitController(main: HTMLElement) {
           <div className="ico">
             <Lock />
           </div>
-          <h2>本次就诊已结束</h2>
-          <p>还有资料要给医生，请当面交给医生</p>
+          <h2>{title}</h2>
         </div>
       </div>,
       main,
@@ -70,11 +79,7 @@ export function createPrevisitController(main: HTMLElement) {
       ...(input && { method: 'POST', body: JSON.stringify({ ...input, revision: task?.revision }) }),
     })
     signal.throwIfAborted()
-    if ((listener && response.status === 204) || [401, 403, 410].includes(response.status)) {
-      end()
-      return false
-    }
-    if (!response.ok) throw new Error()
+    if (!response.ok) return rejectEntry(response, signal)
     const data = taskSchema.parse(await response.json())
     signal.throwIfAborted()
     if (!task || data.revision >= task.revision) task = data
@@ -125,8 +130,8 @@ export function createPrevisitController(main: HTMLElement) {
         })
         signal.throwIfAborted()
         if (!response.ok) {
-          if (response.status < 500 && response.status !== 429) return end()
-          throw new Error()
+          await rejectEntry(response, signal)
+          return
         }
         const session = patientSessionSchema.parse(await response.json())
         signal.throwIfAborted()
@@ -143,9 +148,17 @@ export function createPrevisitController(main: HTMLElement) {
       }
       if (!page) return end()
       if (!(await request())) return
-      if (task && !task.opened && !task.messages.length && !task.receipt && !(await request({ action: 'open' }))) return
       paint()
       void observe()
+      // 开场与患者输入独立，当前页面的慢请求由长轮询同步，切回页面不重复发起。
+      if (task && !task.opened && !task.messages.length && !task.receipt && opening !== signal) {
+        opening = signal
+        try {
+          if (await request({ action: 'open' })) paint()
+        } catch {
+          if (opening === signal) opening = undefined
+        }
+      }
     } catch {
       if (signal.aborted) return
       main.hidden = document.hidden

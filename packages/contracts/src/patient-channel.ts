@@ -11,6 +11,20 @@ export const patientChannelScopeSchema = z.strictObject({
   scopeId: z.string().check(z.minLength(1), z.maxLength(256)),
 })
 export type PatientChannelScope = z.infer<typeof patientChannelScopeSchema>
+export const previsitEntryErrorSchema = z.object({
+  error: z.object({
+    code: z.enum([
+      'PATIENT_CHANNEL_ENTRY_REPLACED',
+      'PATIENT_CHANNEL_VISIT_ENDED',
+      'PATIENT_CHANNEL_ENTRY_EXPIRED',
+      'PATIENT_CHANNEL_ENTRY_INVALID',
+      'PATIENT_CHANNEL_SCOPE_DENIED',
+      'PATIENT_CHANNEL_VERIFICATION_FAILED',
+    ]),
+  }),
+})
+export type PrevisitEntryErrorCode = z.infer<typeof previsitEntryErrorSchema>['error']['code']
+
 export const exchangeEntrySchema = z.strictObject({
   entryToken: z.string(), birthDate: z.optional(z.string()),
 })

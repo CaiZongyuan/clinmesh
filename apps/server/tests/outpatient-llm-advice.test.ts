@@ -450,6 +450,8 @@ describe('版本化诊疗建议', () => {
             return { model: input.model, content: JSON.stringify({
               summaryZh: '核对病史与外院检查',
               proposals: history && report ? [
+                { field: 'allergyHistory', value: '没有已知药物过敏', sourceKind: 'previsit',
+                  sourceQuote: '没有已知药物过敏', sourceReference: 'VisitFact/' + history.factId, rationale: '同句其他内容' },
                 { field: 'pastHistory', value: '高血压，服降压药，有吸烟史。', sourceKind: 'previsit',
                   sourceQuote: '高血压，服降压药，吸烟', sourceReference: 'VisitFact/' + history.factId, rationale: '患者自述' },
                 { field: 'auxiliaryExamination', value: '外院检查：' + report.value, sourceKind: 'external-document',
@@ -500,7 +502,7 @@ describe('版本化诊疗建议', () => {
       await rm(root, { recursive: true, force: true })
     })
 
-    const sharedComplaint = '高血压，服降压药，吸烟。最近两周快走或上坡时胸口发紧，停下来休息三分钟就缓解了。'
+    const sharedComplaint = '高血压，服降压药，吸烟，没有已知药物过敏。最近两周快走或上坡时胸口发紧，停下来休息三分钟就缓解了。'
     const caseA = await setupConsultedCoronaryCase(runtime, 'chest-a', sharedComplaint, true)
     const caseB = await setupConsultedCoronaryCase(runtime, 'chest-b', sharedComplaint, true)
 
@@ -522,6 +524,10 @@ describe('版本化诊疗建议', () => {
       expect.objectContaining({ fieldPath: 'clinicalNote.pastHistory', stale: false, value: '高血压，服降压药，有吸烟史。' }),
       expect.objectContaining({ fieldPath: 'clinicalNote.auxiliaryExamination', stale: false, value: expect.stringContaining(findingA) }),
     ]))
+    const drafts = readClinicalChangesetResponseSchema.parse(await caseA.get(
+      '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=' + caseA.caseId, caseA.doctor))
+    expect(drafts.changeset?.groups.flatMap(group => group.agentDrafts.map(draft => draft.fieldPath)))
+      .not.toContain('clinicalNote.allergyHistory')
     const adviceA = (await waitForAdvice(() => caseA.get(`/api/his/v1/doctor/cases/${caseA.caseId}/clinical-prompts?timing=encounter-open`, caseA.doctor))).adviceHistory![0]!
     const adviceB = (await waitForAdvice(() => caseB.get(`/api/his/v1/doctor/cases/${caseB.caseId}/clinical-prompts?timing=encounter-open`, caseB.doctor))).adviceHistory![0]!
 

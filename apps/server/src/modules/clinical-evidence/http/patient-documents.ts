@@ -41,7 +41,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const origin = context.req.header('origin')
     if (context.req.method === 'POST' || origin) identity.assertTrustedMutation(new Headers({ origin: origin ?? '' }))
     const cookie = getCookie(context, 'cm_patient') ?? ''
-    const session = channel.authenticate(cookie)
+    const session = channel.authenticate(cookie, context.req.header('x-patient-page') ?? '')
     if (session.scopeKind !== 'previsit' || session.sessionId !== context.req.header('x-patient-page')
       || new URL(context.req.url).search) denied()
     return { cookie, session }

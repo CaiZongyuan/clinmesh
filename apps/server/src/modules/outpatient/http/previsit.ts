@@ -27,7 +27,7 @@ export function previsitRoutes(identity: IdentityPort, channel: PatientChannelPo
   router.get('/api/patient-channel/previsit', context => {
     context.header('Cache-Control', 'no-store')
     rejectScopeOverrides(context.req.query())
-    const session = channel.authenticate(getCookie(context, 'cm_patient') ?? '')
+    const session = channel.authenticate(getCookie(context, 'cm_patient') ?? '', context.req.header('x-patient-page') ?? '')
     if (session.scopeKind !== 'previsit' || context.req.header('x-patient-page') !== session.sessionId) {
       throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
     }
@@ -43,7 +43,7 @@ export function previsitRoutes(identity: IdentityPort, channel: PatientChannelPo
     if (!input.success) return invalidInputResponse(context)
     const cookie = getCookie(context, 'cm_patient') ?? ''
     const page = context.req.header('x-patient-page') ?? ''
-    const session = channel.authenticate(cookie)
+    const session = channel.authenticate(cookie, page)
     if (session.scopeKind !== 'previsit' || page !== session.sessionId) {
       throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
     }

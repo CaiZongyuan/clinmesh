@@ -847,6 +847,7 @@ body:has(main.patient) {
     height: 26px;
   }
   .full-state h2 {
+    text-wrap: balance;
     margin: 0;
     font-size: 20px;
     font-weight: 650;

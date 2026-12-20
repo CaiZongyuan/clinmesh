@@ -164,13 +164,13 @@ it.for(['sandbox', 'live'] as const)('%s 按北京时间挂号、签发和兑换
       expect(patientSessionSchema.parse(await second.json()).scopeId).toBe(intake.registrationId)
       const stale = await post('/api/patient-channel/verify', { birthDate: '1990-05-10' }, { ...json, cookie: yesterday.cookie })
       expect(stale.status).toBe(401)
-      expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('PATIENT_CHANNEL_ENTRY_INVALID')
+      expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('PATIENT_CHANNEL_ENTRY_EXPIRED')
       const denied = await issue(yesterday.scopeId)
       expect(denied.status).toBe(403)
       expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('PATIENT_CHANNEL_SCOPE_DENIED')
       const expired = await exchange(yesterday.entryToken)
       expect(expired.status).toBe(401)
-      expect(apiErrorSchema.parse(await expired.json()).error.code).toBe('PATIENT_CHANNEL_ENTRY_INVALID')
+      expect(apiErrorSchema.parse(await expired.json()).error.code).toBe('PATIENT_CHANNEL_ENTRY_EXPIRED')
     }
   }
 })

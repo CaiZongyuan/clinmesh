@@ -430,7 +430,7 @@ async function controlledRuntime(context: TestContext, generate: ((payload: unkn
           }),
         }
         if (generate instanceof OpenAIChatCompletionsClient) return generate.completeJson(input)
-        const output = generate(input.userPayload)
+        const output = await generate(input.userPayload)
         return { model: input.model, content: JSON.stringify(output) }
       },
     },
@@ -1539,4 +1539,55 @@ it('走查：仅有当下依据的修订不能覆盖发作史', async context =>
   await answer('此刻胸闷明显加重，持续十五分钟了')
   expect((await request()).visitFacts.facts).toEqual([previous, expect.objectContaining({ concept: concept + '.now' })])
   expect(calls[1]!.systemPrompt).toContain('限定不得跨时段借用')
+})
+
+it.for([true, false])('慢开场双开重签只生成一次，患者先说=%s', async (first, context) => {
+  let notify!: () => void
+  const started = new Promise<void>(resolve => { notify = resolve })
+  let release!: (output: typeof controlled) => void
+  const slow = new Promise<typeof controlled>(resolve => { release = resolve })
+  const { runtime, visit, request, calls } = await controlledVisit(context, payload => {
+    if ((payload as { text: string }).text) return controlled
+    notify()
+    return slow
+  })
+  const input = { action: 'open', revision: 0 }
+  const original = request(input)
+  await started
+  const duplicate = request(input)
+  const latest = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  const opening = latest.request(input)
+  try {
+    expect(await (await latest.request()).json()).toMatchObject({ revision: 0, messages: [] })
+    if (first) {
+      const response = await latest.request({ action: 'message', text: '头晕', revision: 0 })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ latestTurn: { reply: controlled.reply, modelUnavailable: false } })
+    }
+  } finally {
+    release({ ...controlled, reply: '今天想聊什么？' })
+    await Promise.all([original, duplicate, opening])
+  }
+  const snapshot = await (await latest.request()).json()
+  if (first) {
+    expect(snapshot).not.toHaveProperty('opened')
+    expect(snapshot).toMatchObject({ messages: [{ text: '头晕' }], revision: 1 })
+  } else expect(snapshot).toMatchObject({ opened: true, opening: { reply: '今天想聊什么？' }, revision: 1 })
+  expect(calls.filter(call => call.schemaName === 'previsit_intake')).toHaveLength(first ? 2 : 1)
+})
+
+it('过敏史独立核对否认和不详，处理诊断与两端事实一致', async context => {
+  const text = '一直吃降压药，没听说自己对药物过敏'
+  const { runtime, request, calls, visit } = await controlledVisit(context, () => ({
+    ...controlled, changes: [historyEvent('med.antihypertensive'), historyEvent('allergy.drug', { conceptName: '药物过敏', status: 'absent' })],
+  }))
+  const view = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 0, text })).json())
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+  const scope = { visitId: visit.registration.registrationId, patientId: visit.patient.id }
+  const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+  expect((await request({ action: 'submit', revision: 1 })).status).toBe(200)
+  expect(tasks.turnDiagnostics(actor, scope).processing.get(1)).toMatchObject({ candidates: 2, accepted: 2, rejected: [] })
+  expect(view.visitFacts.facts[1]).toMatchObject({ status: 'absent', conceptName: '药物过敏' })
+  expect(tasks.handoff(actor, scope)?.visitFacts).toEqual(view.visitFacts)
+  expect(calls[0]!.systemPrompt).toContain('过敏史')
 })

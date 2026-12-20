@@ -69,7 +69,7 @@ export class PatientChannelService implements PatientChannelPort {
     this.#resolvers.set(kind, resolve)
   }
 
-  #subject(target: PatientChannelTarget, issuer?: ActorContext) {
+  #subject(target: PatientChannelTarget, issuer?: ActorContext, session?: StoredSession) {
     const { workspaceId, epoch, scopeKind } = target
     const ws = this.unit.workspaces.getWorkspaceState(workspaceId)
     if (ws?.activeEpoch !== epoch || (scopeKind === 'roleplay' && ws.worldMode !== 'sandbox')) return
@@ -90,7 +90,11 @@ export class PatientChannelService implements PatientChannelPort {
     const expiresAt = scopeKind === 'previsit'
       ? new Date(Date.parse(`${object.visitDate}T00:00:00+08:00`) + 86_400_000).toISOString()
       : new Date(Date.parse(now) + 7 * 86_400_000).toISOString()
-    if (now >= expiresAt) return
+    if (session && scopeKind === 'previsit' && session.patientId === object.patientId) {
+      if (now >= session.expiresAt || now >= expiresAt) throw new IdentityError('PATIENT_CHANNEL_ENTRY_EXPIRED', '入口已过期')
+      if (object.visitEnded) throw new IdentityError('PATIENT_CHANNEL_VISIT_ENDED', '本次就诊已结束')
+    }
+    if (object.visitEnded || now >= expiresAt) return
     return { ...object, now, expiresAt, secure: ws.worldMode === 'live', birthDate: patient.birthDate }
   }
 
@@ -122,9 +126,16 @@ export class PatientChannelService implements PatientChannelPort {
     return { ...receipt, entryToken, ...(entryPath && { entryPath }) }
   }
 
-  #lookup(secret: string, kind: 'entry' | 'cookie') {
+  #lookup(secret: string, kind: 'entry' | 'cookie', page?: string) {
     const session = this.#repository.find(hash(secret), kind) ?? invalid()
-    const subject = this.#subject(session) ?? invalid()
+    if (page !== undefined && session.sessionId !== page) denied()
+    if (session.revokedAt !== null) {
+      if (session.scopeKind === 'previsit' && this.#repository.findActiveSessionId(session, session.revokedAt)) {
+        throw new IdentityError('PATIENT_CHANNEL_ENTRY_REPLACED', '入口已被取代')
+      }
+      invalid()
+    }
+    const subject = this.#subject(session, undefined, session) ?? invalid()
     if (subject.now >= session.expiresAt || subject.patientId !== session.patientId) invalid()
     if (session.lockedAt) failed()
     return { session, subject }
@@ -136,10 +147,10 @@ export class PatientChannelService implements PatientChannelPort {
     return false
   }
 
-  authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload') {
-    const { session, subject } = this.#lookup(cookie, 'cookie')
+  authenticate(cookie: string, expected?: PatientChannelBinding | string, usage?: 'write' | 'upload') {
+    const { session, subject } = this.#lookup(cookie, 'cookie', typeof expected === 'string' ? expected : undefined)
     const { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt } = session
-    if (expected && (expected.workspaceId !== workspaceId || expected.epoch !== epoch || expected.patientId !== patientId
+    if (typeof expected === 'object' && (expected.workspaceId !== workspaceId || expected.epoch !== epoch || expected.patientId !== patientId
       || expected.scopeKind !== scopeKind || expected.scopeId !== scopeId)) denied()
     if (usage) {
       this.#limit(`${usage}:${sessionId}`, usage === 'upload' ? 4 : 30)
@@ -157,7 +168,7 @@ export class PatientChannelService implements PatientChannelPort {
 
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
-      const session = this.authenticate(cookie, undefined, 'write')
+      const session = this.authenticate(cookie, page, 'write')
       if (session.scopeKind !== 'previsit' || page !== session.sessionId) denied()
       return this.#withAnswerActors(session, execute)
     }, { auditFailedCommand: true })
@@ -282,7 +293,7 @@ export class PatientChannelService implements PatientChannelPort {
 
   withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
-      const session = this.authenticate(cookie)
+      const session = this.authenticate(cookie, page)
       if (session.scopeKind !== 'previsit' || session.sessionId !== page) denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
@@ -396,7 +407,7 @@ export class PatientChannelService implements PatientChannelPort {
   verify(cookie: string, birthDate: string, source: string, page?: string) {
     this.#limitVerification(source, cookie)
     const response = this.unit.runInTransaction(() => {
-      const { session, subject } = this.#lookup(cookie, 'cookie')
+      const { session, subject } = this.#lookup(cookie, 'cookie', page)
       const { scopeKind, scopeId, expiresAt } = session
       if (scopeKind !== 'previsit' || !subject.revisit || (page !== undefined && page !== session.sessionId)) denied()
       if (!session.verifiedAt) {

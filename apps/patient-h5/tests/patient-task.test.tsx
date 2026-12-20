@@ -7,6 +7,7 @@ import { Previsit } from '../src/previsit.tsx'
 afterEach(cleanup)
 const initial = {
   revision: 0,
+  opened: true as const,
   messages: [],
   organized: false,
   turns: [],
@@ -107,17 +108,17 @@ it('核对行保留更正后的主体、概念、限定、时间和四态，逐�
   const result = summary(view)
   expect(result.raw).toBe(false)
   expect(result.main).toEqual([
-    { text: '父亲 · 存在 · 头晕（晨起，昨天）', sources: [original, correction], edited: true },
-    { text: '本人 · 否认 · 晕厥', sources: [source(3, '没有晕过去')], edited: false },
-    { text: '本人 · 不详 · 耳鸣', sources: [source(3, '说不清耳鸣')], edited: false },
+    { text: '父亲昨天头晕，晨起', sources: [original, correction], edited: true },
+    { text: '没有晕过去', sources: [source(3, '没有晕过去')], edited: false },
+    { text: '说不清有没有耳鸣', sources: [source(3, '说不清耳鸣')], edited: false },
   ])
-  expect(result.more).toEqual([{ text: '本人 · 未问及 · 气促', sources: [source(3, '还没问')], edited: false }])
+  expect(result.more).toEqual([{ text: '有没有气促', sources: [source(3, '还没问')], edited: false }])
   expect(summary({ ...view, organized: false }).raw).toBe(true)
   const receipt = { method: 'patient' as const, handedAt: new Date().toISOString() }
   const screen = render(<Previsit view={{ ...view, receipt }} page="test" send={async () => true} />)
   fireEvent.click(screen.getByRole('button', { name: '查看' }))
   const dialog = screen.container.querySelector('dialog')!
-  fireEvent.click(within(dialog).getByText('本人 · 未问及 · 气促'))
+  fireEvent.click(within(dialog).getByText('有没有气促'))
   expect(screen.container.querySelector('dialog mark')?.textContent).toBe('还没问')
   expect(screen.queryByLabelText('更正内容')).toBeNull()
 })
@@ -146,7 +147,7 @@ it('多诱因核对展示主项、补充项和两轮原话', () => {
     }] },
   })
   expect(summary(view).main).toEqual([{
-    text: '本人 · 存在 · 胸部不适（发紧，疼痛，劳力诱发，情绪变化诱发，受凉诱发）', sources, edited: true,
+    text: '胸部不适，发紧，疼痛，活动累了会出现，情绪变化时会出现，受凉时会出现', sources, edited: true,
   }])
 })
 
@@ -160,9 +161,9 @@ it('患者核对保留估计病程、具体药名、剂量与每日用量', () =
     sources: [{ sessionId, turn: 1, quote: '合成引文' }], revisions: [] }))
   const view = taskSchema.parse({ ...initial, organized: true, visitFacts: { version: 1, facts, clues: [] } })
   expect(summary(view).main.map(row => row.text)).toEqual([
-    '本人 · 存在 · 高血压（约数年）',
-    '本人 · 存在 · 降压药（氨氯地平，5 毫克，每日一次）',
-    '本人 · 存在 · 吸烟（每天一包，30 年，目前仍在）',
+    '高血压，约数年',
+    '用降压药，氨氯地平，5 毫克，每日一次',
+    '吸烟，每天一包，30 年，目前仍在',
   ])
 })
 

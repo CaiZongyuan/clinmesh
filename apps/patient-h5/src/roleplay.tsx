@@ -44,7 +44,7 @@ export function startRoleplay(main: HTMLElement) {
         page = ''
         history.replaceState(null, '', location.pathname)
         state.value = undefined
-        status.value = '对讲已结束，请重新获取链接。'
+        status.value = '入口已失效，请重新获取链接。'
         return
       }
       if (!response.ok) throw new Error()

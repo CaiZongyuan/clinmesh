@@ -190,17 +190,24 @@ export class PrevisitTasks implements PrevisitTaskPort {
     this.update(actor, scope, content => { content.records = [...records] })
   }
 
-  private readonly pending = new Map<string, { text: string; result: Promise<Suggestion> }>()
+  private readonly pending = new Map<string, {
+    text: string; sessionId: string; verified: boolean; result: Promise<Suggestion>; opening?: AbortController
+  }>()
 
   suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
     const task = this.find(session)
     if (!task) throw new CommandConflictError('预问诊任务不存在')
     const view = this.view(session, task)
     if (view.receipt) throw new CommandConflictError('预问诊任务已关闭')
-    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, session.sessionId, session.verified, view.revision])
+    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, session.patientId, view.revision])
     const current = this.pending.get(key)
-    if (current) {
-      if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
+    if (current?.opening && text) {
+      current.opening.abort()
+    } else if (current) {
+      // 只允许相同核验权限的开场跨入口合并。原话的出处必须绑定提交会话。
+      if (current.text !== text || current.verified !== session.verified || (text && current.sessionId !== session.sessionId)) {
+        throw new CommandConflictError('本轮正在处理其他原话')
+      }
       return current.result
     }
     const { records = [], collections = [], intake } = task.content
@@ -209,16 +216,21 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const revisit = context?.revisit ?? intake?.visit === 'return'
     const { layers, terms } = knowledge(this.declarations, session, { ...context, registration, revisit }, collections)
     const trusted = intake && intakeContext(intake)
+    const opening = text ? undefined : new AbortController()
+    const signal = opening && context?.signal ? AbortSignal.any([opening.signal, context.signal]) : opening?.signal ?? context?.signal
     const result = suggest(this.runtime(), session, view, text, intake?.respondent ?? respondent, {
-      ...trusted, signal: context?.signal, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
+      ...trusted, signal, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
       records: [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []],
       forbiddenTerms: [...terms, ...trusted?.forbiddenTerms ?? [], ...context?.forbiddenTerms ?? []],
+    }).then(suggestion => {
+      if (opening?.signal.aborted) throw new CommandConflictError('患者已开始填写')
+      return suggestion
     })
-    this.pending.set(key, { text, result })
+    this.pending.set(key, { text, result, sessionId: session.sessionId, verified: session.verified, ...(opening && { opening }) })
     try {
       return await result
     } finally {
-      this.pending.delete(key)
+      if (this.pending.get(key)?.result === result) this.pending.delete(key)
     }
   }
 

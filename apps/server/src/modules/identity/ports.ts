@@ -340,6 +340,7 @@ export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: Act
   patientId: string
   canIssue: boolean
   visitDate?: string
+  visitEnded?: boolean
   revisit?: boolean
   canReplaceOwn?: boolean
 } | undefined
@@ -374,7 +375,7 @@ export interface PatientChannelPort {
   changeConsent(patient: ChannelPatient, change: ChannelConsentChange): void
   closeForDeath(patient: ChannelPatient): void
   assertAutomaticOutbound(patient: ChannelPatient): void
-  authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload'): PatientChannelSession
+  authenticate(cookie: string, expected?: PatientChannelBinding | string, usage?: 'write' | 'upload'): PatientChannelSession
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
 
   registerResolver(kind: PatientChannelScope['scopeKind'] | 'closure-result', resolve: PatientChannelResolver): void

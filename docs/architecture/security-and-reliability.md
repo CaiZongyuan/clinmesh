@@ -22,6 +22,8 @@
 
 挂号回执签发 `previsit`，只在首次成功时交付 `/p/previsit` 片段链接。兑换后的 `GET /api/patient-channel/documents` 和同路径 `POST` 都要求独立 Cookie 和 `X-Patient-Page` 对应同一有效诊前会话。写请求必须有可信 Origin，带 Origin 的读取也校验来源。工作区、Epoch、患者和挂号均来自 identity。初诊和未核对复诊只得到上传限制和空列表。复诊核对后可以查看本人资料的提交时间、版本、补件关系和状态。患者端没有原件读取接口。
 
+诊前兑换、读写和长轮询按[患者通道错误合同](../../packages/contracts/src/patient-channel.ts)返回 `error.code`。重签取代原入口返回 401 `PATIENT_CHANNEL_ENTRY_REPLACED`，到期返回 401 `PATIENT_CHANNEL_ENTRY_EXPIRED`，有效期内挂号、门诊病例或 Encounter 已完成或取消返回 401 `PATIENT_CHANNEL_VISIT_ENDED`。已撤销的入口不再查询就诊状态。未知凭证或已兑换票据重放仍返回 401 `PATIENT_CHANNEL_ENTRY_INVALID`，页面与会话不符返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`。拒绝响应不含患者或就诊信息。患者端只按明确错误码切换终态，网络与服务故障保留重试。
+
 上传使用原始 JPEG 或 PDF 请求体和 UUID `Idempotency-Key`。补交完整报告另传 `X-Supplements` 和 `X-Document-Version`。身份由服务端复查，越域返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`，版本或同键内容冲突返回 409，超限返回 413 或 429，类型不符返回 415。仅本次同步命令可使用 `system:patient-channel` 的 `clinical.document.upload` 权限。对象与事务边界见[患者原件](storage.md#患者原件)。
 
 诊前答题由身份模块锁定通道、页面、患者、挂号、工作区和 Epoch，复核后为同步调用签发专用进程内授权。`system:patient-channel` 提交 `outpatient.previsit.answer`，`actor-previsit-intake-system` 通过 `outpatient.previsit.record` 登记轮次和派生内容。两份审计与事实写入一同提交或回滚。命令键按会话、版本、操作区分，重复提交不能覆盖原答。患者页从不接受客户端指定的核对状态。

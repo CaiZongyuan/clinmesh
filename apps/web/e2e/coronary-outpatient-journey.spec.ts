@@ -77,7 +77,7 @@ async function submitPrevisit(phone: Page, correctTime = false) {
   const summary = phone.getByRole('dialog', { name: '整理的情况' })
   const detail = phone.getByRole('dialog', { name: '核对这一条' })
   await expect(summary).not.toContainText('劳力性胸闷')
-  await summary.getByRole('button', { name: '本人 · 否认 · 此刻胸部不适', exact: true }).click()
+  await summary.getByRole('button', { name: '现在没有胸部不适', exact: true }).click()
   await expect(detail.locator('blockquote mark')).toHaveText('现在没有不舒服')
   await detail.getByRole('button', { name: '关闭' }).click()
   if (correctTime) {
@@ -86,7 +86,7 @@ async function submitPrevisit(phone: Page, correctTime = false) {
     await phone.getByRole('button', { name: '发送', exact:true }).click()
     await expect(phone.getByLabel('回复')).toBeEnabled()
     await phone.getByText('查看',{exact:true}).click()
-    await summary.getByRole('button', { name: /本人 · 存在 · 胸部不适（劳力诱发，2 周，休息缓解）.*已改/ }).click()
+    await summary.getByRole('button', { name: /胸部不适，活动累了会出现，2 周，休息后会好转.*已改/ }).click()
     await expect(detail.locator('blockquote mark')).toHaveText([complaint, '两周'])
     await detail.getByRole('button', { name: '关闭' }).click()
   }
@@ -537,7 +537,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await doctor.getByRole('button', { name: '签署并完诊', exact: true }).click()
     expect(encounterCompletionResponseSchema.parse(await (await finished).json()).data).toMatchObject({ encounterId, status: 'completed' })
     await expect(phone.getByRole('heading', { name: '本次就诊已结束' })).toBeVisible()
-    await expect(phone.getByText('还有资料要给医生，请当面交给医生')).toBeVisible()
+    await expect(phone.getByRole('status')).toHaveText('本次就诊已结束')
     await expect(phone.getByRole('button', { name: '补充资料' })).toHaveCount(0)
     await capturePatientState(phone, 'closed')
     const registrations = await desk.request.get(origin + '/api/his/v1/registrations?page=1&pageSize=20')
