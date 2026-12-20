@@ -601,6 +601,39 @@ it('存在性追问后的否认直接写入新事实', async context => {
   expect(turns[1]!.changes).toEqual(visitFacts.facts)
 })
 
+it('范围否认误引主症状编号时独立入账，随后可单独更正范围事实', async context => {
+  const concept = 'symptom.chest-discomfort'
+  const scoped = concept + '.at-rest'
+  const outputs = [
+    historyEvent(concept, { q: { trigger: '日常活动或体力负荷' } }),
+    historyEvent(scoped, { factId: 0, status: 'absent', q: { context: 'sitting' } }),
+    historyEvent(scoped, { factId: 1, status: 'present' }),
+  ]
+  const { answer, request } = await controlledPage(context, () => ({ ...controlled, changes: [outputs.shift()] }))
+  await answer('走快了胸闷。')
+  const original = previsitTaskViewSchema.parse(await request()).visitFacts.facts[0]!
+  expect(original).toMatchObject({ concept, status: 'present', q: { trigger: 'exertion' } })
+  const denial = '坐着时没有。'
+  await answer(denial)
+  const second = previsitTaskViewSchema.parse(await request())
+  expect(second.visitFacts.facts[0]).toEqual(original)
+  const added = second.visitFacts.facts[1]!
+  expect(added).toMatchObject({
+    concept: scoped, status: 'absent', q: { context: 'sitting' }, sources: [{ turn: 2, quote: denial }], revisions: [],
+  })
+  expect(added.factId).not.toBe(original.factId)
+  expect(second.turns[1]!.changes).toEqual([added])
+  const correction = '说错了，坐着时也有过。'
+  await answer(correction)
+  const third = previsitTaskViewSchema.parse(await request())
+  expect(third.visitFacts.facts[0]).toEqual(original)
+  expect(third.visitFacts.facts[1]).toMatchObject({
+    factId: added.factId, concept: scoped, status: 'present', q: { context: 'sitting' },
+    sources: [{ turn: 2, quote: denial }, { turn: 3, quote: correction }],
+    revisions: [{ previousVersion: 2, version: 3 }],
+  })
+})
+
 it.for([
   { name: '局部否认保留体位', text: '我坐在椅子上时没有胸闷。', position: 'sitting' },
   { name: '整体否认不补体位', text: '静息时从来没有胸闷。', position: null },
