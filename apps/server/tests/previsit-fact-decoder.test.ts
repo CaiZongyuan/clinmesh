@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { visitFactWriteSchema, visitFactConceptNames } from '@clinmesh/contracts/visit-facts'
+import { visitFactWriteSchema, visitFactConceptNames, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import { decodeChanges, jsonSchema } from '../src/modules/previsit/turn.ts'
 import { emptyProcessing } from '../src/modules/previsit/diagnostics.ts'
 
@@ -134,4 +134,25 @@ it('保留具体药名、用量和没有数字的估计病程', () => {
     const { changes } = decode({ concept, q, status: 'present', quote: 0, time: null })
     expect(changes).toMatchObject([{ concept, q }])
   }
+})
+
+it('下级概念否认拒绝复用编号，诊断可回查且不影响同轮其他更正', () => {
+  const stats = emptyProcessing()
+  const reject = vi.fn()
+  const concept = 'symptom.dizziness'
+  const original: VisitFact = {
+    concept, status: 'present', subject: 'self', q: {}, time: null, factId: sessionId,
+    version: 1, revisions: [], sources: [{ ...source, kind: 'patient' }],
+  }
+  const changes = decodeChanges([
+    { concept: concept + '.standing', conceptName: '站立时头晕', status: 'absent', time: null, q: {}, factId: 0, quote: 0 },
+    { concept, status: 'present', time: '昨天', q: {}, factId: 0, quote: 0 },
+  ], { sessionId, turn: 2, subject: 'self', text, quotes: [text], facts: [original] }, stats, reject)
+  expect(stats.rejected).toEqual(['scoped-denial-revision'])
+  expect(reject).toHaveBeenCalledWith('change')
+  expect(changes[0]).not.toHaveProperty('factId')
+  expect(changes).toMatchObject([
+    { concept: concept + '.standing', status: 'absent', quote: text },
+    { factId: sessionId, concept, time: '昨天' },
+  ])
 })

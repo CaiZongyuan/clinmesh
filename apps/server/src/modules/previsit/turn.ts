@@ -278,11 +278,18 @@ export function decodeChanges(entries: unknown[],
     const parsed = decodedChange.safeParse(entry)
     if (parsed.success && text.includes(parsed.data.quote)) {
       const { clearQ: cleared = [], ...fact } = parsed.data
-      const previous = facts.find(item => item.factId === fact.factId)
+      let previous = facts.find(item => item.factId === fact.factId)
       if (previous && (previous.concept + '.now' === fact.concept || fact.concept + '.now' === previous.concept)) {
         processing.rejected.push('fact-index')
         reject('change')
         return []
+      }
+      // 下级概念的否认不能覆盖上级概念的肯定。仅拒绝修订引用，新事实独立校验、只取本轮出处。
+      if (previous?.status === 'present' && fact.status === 'absent' && fact.concept.startsWith(previous.concept + '.')) {
+        processing.rejected.push('scoped-denial-revision')
+        reject('change')
+        delete fact.factId
+        previous = undefined
       }
       // 同概念逐字段覆盖，范围整体替换。更正概念时不把旧概念的限定带入新事实。
       const q = previous?.concept === fact.concept ? { ...previous.q, ...fact.q } : fact.q
