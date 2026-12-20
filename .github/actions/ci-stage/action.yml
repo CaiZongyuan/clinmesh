@@ -35,13 +35,24 @@ runs:
       env:
         CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
     - id: run
-      run: node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
+      run: |
+        echo "shard=${CI_SHARD%/*}" >> "$GITHUB_OUTPUT"
+        node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
       shell: bash
       env:
         CI_STAGE: ${{ inputs.stage }}
         CI_SHARD: ${{ inputs.shard }}
         CI_SUCCESS_DIR: ${{ runner.temp }}/ci-success
         CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+    - if: failure() && steps.run.outcome == 'failure' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
+      uses: actions/upload-artifact@v4
+      with:
+        name: playwright-${{ inputs.stage }}-${{ steps.run.outputs.shard }}-${{ github.run_attempt }}
+        path: |
+          test-results/**/error-context.md
+          test-results/**/test-failed-*.png
+        retention-days: 7
+        if-no-files-found: ignore
     - if: inputs.stage != 'boot-matrix' && steps.run.outputs.saved == 'true'
       uses: actions/cache/save@v4
       with:
