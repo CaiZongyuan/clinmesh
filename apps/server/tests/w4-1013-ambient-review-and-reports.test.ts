@@ -849,7 +849,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         subjectKind: 'outpatient',
         subjectId: visit.caseId,
         expectedRev: cs1.rev,
-        scope: 'section',
+        scope: 'section', draftIds: [hpiDraft1.draftId, famDraft1.draftId],
         groupId: group1.groupId,
       },
     }))

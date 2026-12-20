@@ -4,7 +4,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { SparklesIcon, XIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { ClinicalFieldIssueList, type InlineFieldIssue } from '../clinical-proposal/index.ts'
+import { ClinicalFieldIssueList, hasInvalidDraftPayload, type InlineFieldIssue } from '../clinical-proposal/index.ts'
 
 export function OutpatientSuggestionRow({
   draft, action, issues, locale, disabled, pending, onAdopt, onDismiss, children,
@@ -40,7 +40,7 @@ export function OutpatientSuggestionRow({
       </div>
       {disabled ? null : (
         <div className="flex shrink-0 items-center gap-1">
-          <Button agentResponsibility disabled={pending || draft.precheck.issues.some(issue => issue.code === 'CHANGESET_PAYLOAD_SCHEMA_INVALID')} onClick={() => onAdopt(draft.stale)} size="xs" type="button" variant="outline">
+          <Button agentResponsibility disabled={pending || hasInvalidDraftPayload(draft)} onClick={() => onAdopt(draft.stale)} size="xs" type="button" variant="outline">
             {draft.stale ? (zh ? '核对并采纳' : 'Verify and adopt') : action}
           </Button>
           <Button agentResponsibility aria-label={zh ? '忽略' : 'Ignore'} disabled={pending} onClick={onDismiss} size="xs" type="button" variant="ghost">

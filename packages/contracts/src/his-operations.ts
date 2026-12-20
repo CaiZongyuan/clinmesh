@@ -1021,7 +1021,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生采纳草稿并加锁，scope 为 section 时可传 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
+    summary: '医生采纳草稿并加锁，scope 为 section 时须传非空 draftIds 限定采纳项，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
     version: 1,
   },
   {
@@ -4815,6 +4815,8 @@ export interface ExcludedHisRoute {
 }
 
 export const excludedHisRoutes = [
+  { method: 'POST', ownerModule: 'kernel', path: '/api/his/v1/workspace/errors',
+    reason: '工作台登录会话上报脱敏区块异常，不提供 CLI 或 Agent 调用。' },
   { method: 'GET', ownerModule: 'kernel', path: '/api/his/v1/operations',
     reason: '运行时可调用操作目录发现端点；由内核按已启动模块与当前世界动态投影，供 CLI 与能力发现同步，不授予独立 Agent Grant 能力。' },
   { method: 'GET', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',

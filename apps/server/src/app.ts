@@ -16,6 +16,7 @@ import {
 import { createDemoProfileGuardMiddleware } from './http/demo-profile-guard.ts'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
+import { createWorkspaceErrorHandler } from './http/workspace-error-handler.ts'
 import { createWorkspaceEventsHandler } from './http/workspace-events-handler.ts'
 import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
 import type {
@@ -87,6 +88,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   if (options.identity !== undefined) {
     app.get('/api/his/v1/operations', createHisOperationsListHandler(options.identity, options.moduleHost))
+    app.post('/api/his/v1/workspace/errors', createWorkspaceErrorHandler(options.identity))
   }
 
   if (options.identity !== undefined && options.businessClock !== undefined) {

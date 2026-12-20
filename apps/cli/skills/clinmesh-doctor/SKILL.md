@@ -573,7 +573,7 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjectId":"case-demo","expectedRev":0,"turnId":"turn-exam","proposals":[{"groupKind":"clinical-note","entries":[{"fieldPath":"clinicalNote.physicalExamination","operation":"set","value":"双肺呼吸音清","ambientSource":{"sessionId":"session-demo","seq":0,"streamId":"stream-demo","startMs":10,"endMs":200}}]}]}' --idempotency-key <key>
 ```
 - `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改预填草稿时指定草稿标识以采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
-- `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁。按区块时可传 draftIds 限定已核对项，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
+- `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁。按区块（section）时须传非空 draftIds 限定已核对项，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。
 - 新提议与同组其他建议撞号时返回 `409 CHANGESET_REV_CONFLICT`，重读后更换 `draftId`，使用最新修订号和新幂等键重试。`rowId` 与字段路径或行内容不一致时返回 `400 CHANGESET_INVALID_FIELD_PATH`，核对后重新提交。
 - 采纳或编辑旧草稿时若行号冲突，医生核对后逐条丢弃，由助手重新提议。

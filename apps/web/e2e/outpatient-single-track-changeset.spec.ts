@@ -338,15 +338,25 @@ test('W3-30 部分采纳结转 → 药师退回 → 浏览器丢弃剩余建议 
   expect(proposedRes.status(), await proposedRes.text()).toBe(200)
   const proposed = proposeClinicalChangesetResponseSchema.parse(await proposedRes.json()).data.changeset
 
-  // 医生仅采纳第 1 条并签批，第 2 条结转至新的空 payload 草稿组
-  const adoptRes = await post('/api/his/v1/clinical-changesets/actions/adopt', {
-    subjectKind: 'outpatient',
-    subjectId,
-    expectedRev: proposed.rev,
-    scope: 'entry',
-    draftId: 'draft-rx-1',
-  })
+  // 模拟第二条尚未刷新到页面，服务端仍持有两条真实建议。
+  const readPath = '**/clinical-changesets?*'
+  const pending = proposed.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
+  expect(pending.agentDrafts.map(draft => draft.draftId)).toEqual(['draft-rx-1', 'draft-rx-2'])
+  await page.route(readPath, route => route.fulfill({ json: {
+    subjectKind: 'outpatient', subjectId,
+    changeset: { ...proposed, groups: proposed.groups.map(group => group === pending
+      ? { ...group, agentDrafts: group.agentDrafts.slice(0, 1) } : group) },
+  } }))
+  await page.reload()
+  await openWorkspaceTab(page, '处方')
+  const panel = page.getByRole('region', { name: '待签批处方清单', exact: true })
+  await expect(panel.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
+  const adoption = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/adopt'))
+  await panel.getByRole('button', { name: '全部采纳', exact: true }).click()
+  const adoptRes = await adoption
   expect(adoptRes.status(), await adoptRes.text()).toBe(200)
+  expect(adoptRes.request().postDataJSON().input.draftIds).toEqual(['draft-rx-1'])
+  await page.unroute(readPath)
   const afterAdopt = await readCurrent()
   const rxGroup = afterAdopt.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
   const rxPreview = previewClinicalChangesetSignResponseSchema.parse(await (await post('/api/his/v1/clinical-changesets/actions/preview-sign', {
@@ -715,7 +725,11 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await openWorkspaceTab(page, '诊断')
   const dxRegion = page.getByRole('region', { name: '待签批诊断清单', exact: true })
   await expect(dxRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
+  const dxAdoption = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/adopt'))
   await dxRegion.getByRole('button', { name: '全部采纳', exact: true }).click()
+  const adopted = await dxAdoption
+  expect(adopted.status(), await adopted.text()).toBe(200)
+  expect(adopted.request().postDataJSON().input.draftIds).toEqual(['draft-dx-1'])
   await expect(dxRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(0)
   await expect(dxRegion.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
   await expect(signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true })).toBeVisible()

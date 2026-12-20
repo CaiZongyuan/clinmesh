@@ -20,7 +20,7 @@ import { ChangesetRecoveryPanel } from './changeset-recovery-panel.tsx'
 import { useInpatientSignReceipt } from './inpatient-sign-receipt.ts'
 import { ClinicalSignBar } from './clinical-sign-bar.tsx'
 import { InlineDraftFieldWrapper, SectionDraftToolbar } from './inline-draft-controls.tsx'
-import { latestTurnIdInGroup, listAttentionGroups, resolveScalarFieldDraftState } from './merge-layer.ts'
+import { batchDraftIds, latestTurnIdInGroup, listAttentionGroups, resolveScalarFieldDraftState } from './merge-layer.ts'
 import { useClinicalChangeset, type ClinicalEditOptions, type ClinicalChangesetController } from './use-clinical-changeset.ts'
 
 type GroupTarget = Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'orderAction'>
@@ -221,14 +221,19 @@ export function InpatientDraftFields({ group, newGroup, fields, locale, disabled
   const target = group ?? newGroup
   if (!controller || !target) return null
   const locked = disabled || group !== undefined && group.status !== 'draft' || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending || controller.changesetQuery.isError || controller.changesetQuery.isPending
+  const root = target.groupKind === 'inpatient-discharge' ? 'inpatientDischarge' : 'inpatientOrder'
+  const draftIds = batchDraftIds(fields.flatMap(field => {
+    const resolution = resolveScalarFieldDraftState({ group, fieldPath: `${root}.${field.key}` })
+    return resolution.mode === 'fill' ? [resolution.draft] : []
+  }))
   const save = async (key: string, value: unknown, options: ClinicalEditOptions = { expectedRev: controller.changeset?.rev ?? 0, automatic: true }, adoption?: FieldAdoption) => {
     const values = transformEdit?.(key, value) ?? { [key]: value }
     try { const saved = await controller.enqueueEdit([inpatientGroupEdit(target, values, adoption)], options); setError(''); return saved }
     catch (error) { setError(error instanceof Error ? error.message : String(error)); throw error }
   }
   return <div className="flex flex-col gap-2" data-agent-single-track="true" data-changeset-group-id={target.groupId}>
-    {group ? <SectionDraftToolbar unadoptedCount={group.agentDrafts.length} hasNonStaleDrafts={group.agentDrafts.some(draft => !draft.stale)} latestTurnId={latestTurnIdInGroup(group)} locale={locale} disabled={locked}
-      onAdoptAll={() => controller.adoptMutation.mutate({ scope: 'section', groupId: group.groupId })}
+    {group ? <SectionDraftToolbar unadoptedCount={group.agentDrafts.length} hasNonStaleDrafts={draftIds.length > 0} pending={controller.adoptMutation.isPending || controller.editMutation.isPending || controller.dismissMutation.isPending} latestTurnId={latestTurnIdInGroup(group)} locale={locale} disabled={locked}
+      onAdoptAll={() => controller.adoptMutation.mutate({ scope: 'section', groupId: group.groupId, draftIds })}
       onUndoTurn={turnId => controller.dismissMutation.mutate({ mode: 'turn', turnId })} /> : null}
     <FieldGroup className="gap-2">{fields.map(field => <InpatientDraftField key={field.key} id={`${formId}-${field.key}`} field={field} group={group} target={target} preview={preview} locale={locale} disabled={locked} transformEdit={transformEdit}
       onChange={(value, options, adoption) => save(field.key, value, options, adoption)} />)}</FieldGroup>

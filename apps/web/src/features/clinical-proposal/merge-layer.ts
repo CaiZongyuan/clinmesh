@@ -127,6 +127,14 @@ export function filterSafeAgentDrafts(
       && other.fieldPath === entry.fieldPath && other.proposedByActorId === entry.proposedByActorId))
 }
 
+export function hasInvalidDraftPayload(draft: ChangesetAgentDraftEntry): boolean {
+  return draft.precheck.issues.some(issue => issue.code === 'CHANGESET_PAYLOAD_SCHEMA_INVALID')
+}
+
+export function batchDraftIds(drafts: readonly ChangesetAgentDraftEntry[]): string[] {
+  return drafts.filter(draft => !draft.stale && !hasInvalidDraftPayload(draft)).map(draft => draft.draftId)
+}
+
 // 仅供列表行核对。采纳仍提交原 draftId，字段比较和编辑始终读取原始标量。
 export function resolveListRowDisplayDrafts(group: ClinicalChangesetGroupView | undefined): ChangesetAgentDraftEntry[] {
   if (!group || group.groupKind === 'longitudinal-action') return []

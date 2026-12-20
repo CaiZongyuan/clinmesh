@@ -796,6 +796,19 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
       },
     ]
     const initialChangeset = makeChangesetWithGroups([makePrescriptionGroup([], agentDrafts)])
+    const batch = renderPage({}, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup([], [
+      ...agentDrafts, { ...agentDrafts[0]!, draftId: 'invalid-row', value: {} },
+      { ...agentDrafts[0]!, draftId: 'blocked', rowId: 'blocked', value: { ...agentDrafts[0]!.value as Record<string, unknown>, rowId: 'blocked' },
+        precheck: { ...agentDrafts[0]!.precheck, status: 'blocked', issues: [
+          { code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID', source: 'schema', severity: 'hard-block', message: '合成预检失败' },
+        ] } },
+    ])]) })
+    expect(screen.getAllByRole('button', { name: '采纳' }).map(button => button.hasAttribute('disabled'))).toEqual([false, true])
+    await userEvent.click(screen.getByRole('button', { name: '全部采纳' }))
+    await waitFor(() => expect(batch.recorder.current?.adoptions).toEqual([
+      { scope: 'section', groupId: 'grp-rx-1', draftIds: ['draft-rx-add-1'] },
+    ]))
+    batch.unmount()
     const mounted = renderPage({}, { initialChangeset })
     const user = userEvent.setup()
 
@@ -831,6 +844,12 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
         precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
       }]),
     ])
+    const noMedBatch = renderPage({}, { initialChangeset: noMedChangeset })
+    await userEvent.click(screen.getByRole('button', { name: '全部采纳' }))
+    await waitFor(() => expect(noMedBatch.recorder.current?.adoptions).toEqual([
+      { scope: 'section', groupId: 'grp-nomed-1', draftIds: ['draft-nomed-reason'] },
+    ]))
+    noMedBatch.unmount()
     const noMedMounted = renderPage({}, { initialChangeset: noMedChangeset })
     const reasonField = screen.getByRole('textbox', { name: '无需用药说明（选填）' }) as HTMLTextAreaElement
     expect(reasonField.value).toBe('病毒性上感轻症，暂无需抗菌药')

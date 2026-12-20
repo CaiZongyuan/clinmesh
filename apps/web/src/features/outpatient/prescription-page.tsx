@@ -1,4 +1,4 @@
-import { useClinicalEditRevision, useReferenceMedicationProducts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import { useClinicalEditRevision, useReferenceMedicationProducts, batchDraftIds, rowFillDrafts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   prescriptionGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -724,6 +724,10 @@ function PrescriptionPageContent({
     doctorHasWritten: serverNoMedReason !== undefined || localNoMedReason !== undefined,
     previewGroup: noMedPreviewGroup,
   })
+  const noMedDraftIds = batchDraftIds([
+    ...(!hasActivePrescription ? decisionDrafts : []),
+    ...(noMedReasonResolution.mode === 'fill' ? [noMedReasonResolution.draft] : []),
+  ])
   const displayedNoMedReason = localNoMedReason
     ?? serverNoMedReason
     ?? (noMedReasonResolution.mode === 'fill' ? noMedReasonResolution.draftValue : '')
@@ -735,11 +739,11 @@ function PrescriptionPageContent({
         {noMedGroup !== undefined && noMedUnadoptedCount > 0 ? (
           <SectionDraftToolbar
             disabled={readOnly}
-            hasNonStaleDrafts={safeNoMedDrafts.some(draft => !draft.stale)}
+            hasNonStaleDrafts={noMedDraftIds.length > 0}
             latestTurnId={latestTurnIdInGroup(noMedGroup)}
             locale={locale}
             onAdoptAll={() => {
-              controller?.adoptMutation.mutate({ scope: 'section', groupId: noMedGroup.groupId })
+              controller?.adoptMutation.mutate({ scope: 'section', groupId: noMedGroup.groupId, draftIds: noMedDraftIds })
             }}
             onUndoTurn={(turnId) => {
               controller?.dismissMutation.mutate({ mode: 'turn', turnId })
@@ -1012,6 +1016,14 @@ function PrescriptionPageContent({
   const rejectedIndicationCount = adoptedRowIssues.filter(entry => entry.issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')).length
     + agentRowIssues.filter(entry => entry.issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')).length
 
+  const draftIds = batchDraftIds([
+    ...agentAddRxRows.map(({ draft }) => draft),
+    ...adoptedItems.flatMap(({ rowId }) => {
+      const removal = removeDraftByRowId.get(rowId)
+      const fills = rowFillDrafts(rxGroup, rowId)
+      return removal ? [removal, ...fills] : fills
+    }),
+  ])
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined
     || (hasActivePrescription && expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0) ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
@@ -1024,11 +1036,11 @@ function PrescriptionPageContent({
       {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
         <SectionDraftToolbar
           disabled={readOnly}
-          hasNonStaleDrafts={safeRxDrafts.some(draft => !draft.stale)}
+          hasNonStaleDrafts={draftIds.length > 0}
           latestTurnId={latestTurnIdInGroup(rxGroup)}
           locale={locale}
           onAdoptAll={() => {
-            controller?.adoptMutation.mutate({ scope: 'section', groupId: rxGroup.groupId })
+            controller?.adoptMutation.mutate({ scope: 'section', groupId: rxGroup.groupId, draftIds })
           }}
           onUndoTurn={(turnId) => {
             controller?.dismissMutation.mutate({ mode: 'turn', turnId })
@@ -1097,6 +1109,7 @@ function PrescriptionPageContent({
                 issues={issues}
                 key={item.rowId}
                 locale={locale}
+                draft={removeDraft}
                 mode={removeDraft === undefined ? 'adopted' : 'agent-remove'}
                 onAdopt={
                   removeDraft === undefined || rxGroup === undefined
@@ -1142,6 +1155,7 @@ function PrescriptionPageContent({
                 issues={issues}
                 key={draft.draftId}
                 locale={locale}
+                draft={draft}
                 mode="agent-add"
                 onAdopt={(confirmStale) => {
                   if (rxGroup === undefined) return
