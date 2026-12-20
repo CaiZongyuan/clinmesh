@@ -990,6 +990,55 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(overrideRes.status).toBe(403)
   })
 
+  it('模型可主动收尾，空字段不能绕过重复校验，冲突核对不调用模型', async () => {
+    const prompts: string[] = []
+    const validations: boolean[] = []
+    const { runtime } = await createPrevisitRuntime({
+      previsitTrialEntry: true,
+      chatCompletionsProvider: {
+        async completeJson(input) {
+          const text = (input.userPayload as { latestUserMessage: string }).latestUserMessage
+          prompts.push(text)
+          const response = {
+            action: 'ask', questionTool: 'ask_free_text', assistantMessage: '还有其他不适吗？',
+            clinicalFocus: '', capturedNote: '', keepCurrentWidgets: false, widgets: [],
+            interpretation: { intent: 'answer', nextField: '', facts: [] },
+          }
+          if (text === '左耳') {
+            validations.push(Boolean(input.validate?.({ ...response, assistantMessage: '您主要想看哪方面不舒服？' })))
+          }
+          if (text === '今天就聊到这儿吧') {
+            response.action = 'complete'
+            response.questionTool = 'none'
+            response.assistantMessage = '好的，请核对后提交。'
+            response.interpretation.intent = 'finish'
+          }
+          validations.push(Boolean(input.validate?.(response)))
+          return { model: 'synthetic', content: JSON.stringify(response) }
+        },
+      },
+    })
+    const headers = { origin: 'http://localhost', 'content-type': 'application/json' }
+    const issued = await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST', headers, body: JSON.stringify({ profile: 'cardiology' }),
+    })
+    const exchanged = await exchangeEntry(runtime, (await issued.json() as { entryToken: string }).entryToken)
+    const send = async (latestUserMessage: string, turnNumber: number, selectedComplaints: string[] = []) => {
+      const response = await runtime.app.request('/api/patient-channel/previsit/assist', {
+        method: 'POST', headers: { ...headers, cookie: exchanged.headers.get('set-cookie')!.split(';')[0]!, 'x-patient-page': exchanged.headers.get('x-patient-page')! },
+        body: JSON.stringify({ mode: 'turn', respondent: 'self', latestUserMessage, turnNumber, selectedComplaints }),
+      })
+      return previsitAssistResponseSchema.parse(await response.json())
+    }
+    expect((await send('耳鸣', 1)).widgets?.[0]?.title).toBe('本次就诊重点')
+    await send('耳鸣或听力下降', 2)
+    await send('左耳', 3, ['ear_hearing'])
+    expect((await send('右耳', 4)).widgets?.[0]?.id).toBe('verify_fact')
+    expect(await send('今天就聊到这儿吧', 5)).toMatchObject({ action: 'complete', source: 'llm' })
+    expect(prompts).toEqual(['耳鸣或听力下降', '左耳', '今天就聊到这儿吧'])
+    expect(validations).toEqual([true, false, true, true])
+  })
+
   it('Agent 动态轮次 mode="turn" 遵循对话为主克制出组件、支持中途精简问答与离线通俗答疑', async () => {
     const patientOrigin = 'http://192.168.1.92:51888'
     let llmMode: 'off' | 'ok-sputum' | 'pure-chat' | 'ok-interject-q' | 'unsafe' = 'off'

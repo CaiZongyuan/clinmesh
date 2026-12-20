@@ -573,7 +573,7 @@ export function PrevisitContent({
   async function attachmentReply(
     file: PrevisitAttachmentRef, index: number, count: number, signal: AbortSignal,
   ): Promise<StreamMessage> {
-    let title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
+    const title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
     let text = canRecognize(file)
       ? '当前未开启图片识别，附件仅供接诊医生查看。'
       : '该附件仅供接诊医生查看，不参与 AI 识别。'
@@ -586,7 +586,6 @@ export function PrevisitContent({
       if (result?.status === 'recognized') {
         recognized = true
         report = result.report
-        if (file.kind === 'report-or-medication') title = report ? '报告' : '药盒'
         text = report
           ? '报告摘录：' + report.items.map(item => [item.name, item.value, item.flag].filter(Boolean).join(' ')).join('；')
           : result.text
@@ -610,7 +609,7 @@ export function PrevisitContent({
     }
     return {
       id: `m-${++msgSeqRef.current}`, role: 'ai', text,
-      badge: `${title}${count > 1 ? ` ${index + 1}` : ''} · ${recognized ? 'AI 摘录待核对' : '未识别'}`,
+      ...(!recognized ? { badge: `${title}${count > 1 ? ` ${index + 1}` : ''} · 未识别` } : {}),
       sourceAttachment: file.attachmentId, recognized,
       ...(report ? { report } : {}),
       medication: recognized && !report && (file.kind === 'medication-box' || file.kind === 'report-or-medication'),
@@ -805,8 +804,16 @@ export function PrevisitContent({
       const appendNote = Boolean(note && !base.freeNote.includes(note))
       const recordedNote = appendNote || Boolean(params.fromComposer && response.factPatch?.capturedNote && base.freeNote !== draft.freeNote)
       const duration = imageExcerpts.length ? '' : response.factPatch?.inferredDuration?.trim()
+      const safety = response.factPatch?.safety
       setDraft({
         ...base,
+        ...(safety?.allergyStatus ? {
+          allergyStatus: safety.allergyStatus, selectedAllergies: safety.selectedAllergies ?? [],
+        } : {}),
+        ...(safety?.chronicStatus ? {
+          chronicStatus: safety.chronicStatus, selectedChronic: safety.selectedChronic ?? [],
+        } : {}),
+        ...(safety?.preVisitMedication ? { preVisitMedication: safety.preVisitMedication } : {}),
         freeNote: appendNote ? [base.freeNote.trim(), note].filter(Boolean).join('；') : base.freeNote,
         duration: duration || base.duration,
         agentFindings: duration
@@ -2037,15 +2044,12 @@ export function PrevisitContent({
             </div>
           ) : (
             <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
-              {msg.recognized ? (
-                <details className="cm-ai-bubble" open={Boolean(msg.report) || msg.medication}>
-                  <summary>{msg.badge}</summary>
-                  {msg.report ? (
-                    <PrevisitReportCard report={msg.report} onPreview={() => previewSource(msg.sourceAttachment)} />
-                  ) : msg.medication ? (
-                    <PrevisitMedicationCard text={msg.text} onPreview={() => previewSource(msg.sourceAttachment)} />
-                  ) : <div className="cm-ai-text">{msg.text}</div>}
-                </details>
+              {msg.report ? (
+                <PrevisitReportCard report={msg.report} onPreview={() => previewSource(msg.sourceAttachment)} />
+              ) : msg.medication ? (
+                <PrevisitMedicationCard text={msg.text} onPreview={() => previewSource(msg.sourceAttachment)} />
+              ) : msg.recognized ? (
+                <div className="cm-ai-bubble"><div className="cm-ai-text">{msg.text}</div></div>
               ) : (
                 <div className="cm-ai-bubble" role="status">
                   {msg.badge && <span className="cm-msg-caption">{msg.badge}</span>}

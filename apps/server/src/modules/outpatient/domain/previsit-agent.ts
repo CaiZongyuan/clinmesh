@@ -63,6 +63,17 @@ function dedupeStringArray(items: readonly string[]): string[] {
   return out
 }
 
+// Keep provider-facing constraints portable. The runtime Zod schema still enforces all bounds.
+const interpretationJson = z.toJSONSchema(interpretationSchema, {
+  target: 'draft-7',
+  override: ({ jsonSchema }) => {
+    delete jsonSchema.minLength
+    delete jsonSchema.maxLength
+    delete jsonSchema.maxItems
+  },
+})
+delete interpretationJson.$schema
+
 // Flat OpenAI strict-mode compatible JSON schema: every property is explicitly listed in `required`
 // so all OpenRouter / OpenAI / Qwen / DeepSeek / local CLI providers accept it without `oneOf` errors.
 export const PREVISIT_AGENT_TURN_JSON_SCHEMA = {
@@ -81,14 +92,13 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA = {
   properties: {
     action: { type: 'string', enum: ['ask', 'complete'] },
     assistantMessage: { type: 'string' },
-    interpretation: z.toJSONSchema(interpretationSchema, { target: 'draft-7' }),
+    interpretation: interpretationJson,
     clinicalFocus: { type: 'string' },
     questionTool: { type: 'string', enum: questionToolSchema.options },
     keepCurrentWidgets: { type: 'boolean' },
     capturedNote: { type: 'string' },
     widgets: {
       type: 'array',
-      maxItems: 1,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -878,7 +888,8 @@ export function safetyAnswers(
 }
 
 export function requestsCompletion(text: string) {
-  return /^(?:我想|我要|请|麻烦)?(?:结束(?:问诊|预问诊)?|不想再?答了|不问了|先到这里|就到这[里吧了]*|先提交|不想再?回答了|直接提交)[。！!吧了]*$/u.test(text.trim())
+  const request = text.trim().replace(/^(?:好了|好的|谢谢)[，,。\s]*/u, '')
+  return /^(?:我想|我要|请|麻烦)?(?:结束(?:问诊|预问诊)?|不想再?答了|不问了|先到这里|就到这[里吧了]*|先这样|先提交|不想再?回答了|直接提交|不用再问了(?:[，,\s]*直接给医生看)?)[。！!吧了]*$/u.test(request)
 }
 
 export function remainingSafetyTurn(

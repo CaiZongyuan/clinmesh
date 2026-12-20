@@ -1,3 +1,4 @@
+import { applySafetyDraft } from '../domain/previsit-safety-draft.ts'
 import { groundedInterpretation, safetyField, safetyFields } from '../domain/previsit-intent.ts'
 import { bindPrevisitRecognitionTool } from './previsit-recognition-tool.ts'
 import { preparePrevisitTurn, tracePrevisitTurn } from '../domain/previsit-skills.ts'
@@ -647,11 +648,9 @@ export class PrevisitService {
     const finish = isTurn && requestsCompletion(patientText)
     let plan = isTurn ? preparePrevisitTurn(context, input, clinicalContext, prior, patientText) : undefined
     const calls: ModelCallDetail[] = []
-    // Only server-owned transitions may bypass interpretation of a new answer.
-    const fixedChoice = plan?.state.awaiting === '细化起病时间'
-    let result: PrevisitAssistResponse | undefined = finish && isTurn
-      ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
-      : fixedChoice ? plan?.clarification : undefined
+    // Resolve a new conflict locally. A subsequent free reply may correct it or end the interview.
+    const wasVerifying = prior?.focus === 'clarify' || prior?.facts.some(fact => fact.status === 'conflict')
+    let result: PrevisitAssistResponse | undefined = finish || wasVerifying ? undefined : plan?.clarification
     function repeated(message: string) {
       if (!plan || plan.interruption) return false
       const question = message.match(/[^。！!?？]*[？?]/u)?.[0].split(/[，,]/u).at(-1) ?? ''
@@ -669,23 +668,25 @@ export class PrevisitService {
       }
       const interpretation = 'interpretation' in value ? groundedInterpretation(value.interpretation, patientText, prior) : undefined
       if ('interpretation' in value && !interpretation) {
-        feedback = '请重新核对 interpretation。每条 quote 必须逐字来自本轮患者文字，value 取自 quote。无依据时留空。'
+        feedback = '请重新核对 interpretation。每条 quote 必须逐字来自本轮患者文字。value 可作同义归类，药名和数值按原文记录。无依据时留空。'
         return false
       }
       if (interpretation && 'assistantMessage' in value && typeof value.assistantMessage === 'string') {
         const { intent, nextField } = interpretation
-        if ((intent === 'finish' && !finish) || (intent === 'question' && !('keepCurrentWidgets' in value && value.keepCurrentWidgets))
+        if ((intent === 'finish' && (!('action' in value) || value.action !== 'complete' || !patientText || nextField || plan?.interruption)) || (intent === 'question' && !('keepCurrentWidgets' in value && value.keepCurrentWidgets))
           || (safetyFields.has(nextField) && safetyField(value.assistantMessage) !== nextField)) {
           feedback = '意图、下一问字段与患者原话或实际问句不一致。仅患者明确要求结束时使用 finish，纯问题需保留原卡。'
           return false
         }
         const answered = interpretation.facts.some(f => f.field === nextField)
           || prior?.facts.some(f => f.field === nextField && f.status !== 'conflict')
-        if (!answered || !['病程', '患耳侧别', '起病方式', '单次发作时长'].includes(nextField)) return true
-        feedback = '该时间或侧别字段已回答，请改问其他缺失字段。'
-        return false
+        if (answered && ['病程', '患耳侧别', '起病方式', '单次发作时长'].includes(nextField)) {
+          feedback = '该时间或侧别字段已回答，请改问其他缺失字段。'
+          return false
+        }
       }
-      if ('assistantMessage' in value && typeof value.assistantMessage === 'string' && repeated(value.assistantMessage)) {
+      if ('action' in value && value.action === 'ask' && 'keepCurrentWidgets' in value && !value.keepCurrentWidgets
+        && 'assistantMessage' in value && typeof value.assistantMessage === 'string' && repeated(value.assistantMessage)) {
         feedback = '本轮问题重复询问了已核实的字段，请根据 patientFacts 选择尚未回答的内容。'
         return false
       }
@@ -703,7 +704,7 @@ export class PrevisitService {
         const signal = stream ? AbortSignal.any([controller.signal, stream.signal]) : controller.signal
         let previous = ''
         const onPartialJson = (snapshot: unknown) => {
-          if (!stream || !isTurn || signal.aborted) return
+          if (!stream || !isTurn || signal.aborted || finish || plan?.clarification) return
           const text = previsitTurnPreview(snapshot, input)
           if (text === previous || (text.includes('？') && repeated(text))) return
           previous = text
@@ -794,12 +795,14 @@ export class PrevisitService {
     if (plan && (this.chat.latestFacts(session)?.turn ?? 0) !== plan.state.turn - 1) {
       throw new PrevisitConflictError('已有更新的预问诊回答，请重新核对后发送')
     }
-    if (!finish && plan?.clarification) result = plan.clarification
+    const ending = finish || (plan?.interpretation?.intent === 'finish' && result?.action === 'complete')
+    if (finish && isTurn && result?.action !== 'complete') result = buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
+    if (!ending && plan?.clarification) result = plan.clarification
     result ??= isTurn
       ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
       : buildRuleAssistResponse(context, input)
     let safetyOverride = false
-    if (isTurn && plan && !finish && result.action === 'complete') {
+    if (isTurn && plan && !ending && result.action === 'complete') {
       const next = remainingSafetyTurn(input, plan.state, context.visitKind)
       if (next) {
         safetyOverride = true
@@ -841,6 +844,7 @@ export class PrevisitService {
         }
       }
     }
+    if (isTurn && plan && !plan.interruption) result = applySafetyDraft(result, plan.state, prior, input)
     onFinal?.(result)
     if (isTurn && plan) {
       const last = calls.at(-1)

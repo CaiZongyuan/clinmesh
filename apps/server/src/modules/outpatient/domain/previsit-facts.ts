@@ -79,7 +79,7 @@ export function updatePatientFacts(
   const answering = !input.isInterjection && text.length > 0
   const resolving = answering ? facts.find(f => f.status === 'conflict')?.field : undefined
   const pending = resolving ?? previous?.awaiting
-  const corrected = interpretation ? interpretation.intent === 'correction' : correction.test(text)
+  const corrected = interpretation?.facts.length ? interpretation.intent === 'correction' : correction.test(text)
   const refineOnset = answering && text === '更早' && (pending === '病程' || pending === '细化起病时间')
   const choice = confirmation.indexOf(text)
   const answer = answering && (prior === 'clarify' || corrected) ? focusValues[choice] : undefined
@@ -124,7 +124,7 @@ export function updatePatientFacts(
   else if (dizziness) {
     record('头晕', dizziness.dizzy === undefined ? text : '头晕', text, 'record_symptom', dizziness.dizzy === false)
     record('眩晕', dizziness.spinning === undefined ? text : '天旋地转', text, 'record_symptom', dizziness.spinning === false)
-  } else if (answering && interpretation) {
+  } else if (answering && interpretation?.facts.length) {
     for (const fact of interpretation.facts) {
       const tool = fact.field === '诊前用药' ? 'record_medication' : fact.field === '过敏史' ? 'record_allergy'
         : fact.field === '家族史' ? 'record_family_history' : 'record_symptom'

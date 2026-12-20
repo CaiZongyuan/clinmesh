@@ -1,3 +1,4 @@
+import { safetyQuestionScope } from './previsit-safety-draft.ts'
 import { previsitStatement } from '@clinmesh/contracts/patient-channel'
 import { interpretationPrompt, safetyField, type Interpretation } from './previsit-intent.ts'
 import { updatePatientFacts, verificationQuestion } from './previsit-facts.ts'
@@ -121,7 +122,7 @@ export function preparePrevisitTurn(
   const interruption = !input.imageExcerpts && (interpretation ? interpretation.intent === 'question'
     : Boolean(input.isInterjection || (patientText && !statement)))
   const state = updatePatientFacts(context, { ...input, isInterjection: interruption },
-    interpretation ? patientText : statement, previous, clinicalContext?.triageChiefComplaint, interpretation)
+    interpretation?.facts.length ? patientText : statement, previous, clinicalContext?.triageChiefComplaint, interpretation)
   const active: Skill[] = ['previsit-general', 'patient-communication']
   const correctedDuration = state.facts.find(f => f.field === '病程' && f.status === 'confirmed')?.value
   const fields = intakeFields(input, state)
@@ -157,7 +158,9 @@ export function preparePrevisitTurn(
     if (state.focus === 'ent' || state.focus === 'both') {
       active.push('ent-intake')
       need(['患耳侧别', '起病方式', '眩晕'])
-      if (state.facts.some(f => f.field === '耳鸣' && !f.denied && (f.status === 'reported' || f.status === 'confirmed'))) {
+      const tinnitus = state.facts.filter(f => f.field === '耳鸣')
+      const groupedEarComplaint = input.selectedComplaints.includes('ear_hearing') && tinnitus.length === 0
+      if (groupedEarComplaint || tinnitus.some(f => !f.denied && (f.status === 'reported' || f.status === 'confirmed'))) {
         need(['耳鸣性质'])
       }
     }
@@ -189,7 +192,7 @@ export function preparePrevisitTurn(
   }
   return {
     skills: active, reads, pending, interruption, state, clarification, correctedDuration, fields,
-    interpretation,
+    priorScope: previous?.awaitingSafetyScope, interpretation,
     prompt: instructions.join('\n'),
     payload,
   }
@@ -235,10 +238,12 @@ export function tracePrevisitTurn(
     const question = result.assistantMessage?.match(/[^。？！!?]+[?？]/u)?.[0] ?? widget?.title ?? result.clinicalFocus ?? ''
     return safetyField(question)
   }
+  const awaiting = awaitingField()
   return {
     patientState: {
       ...plan.state,
-      ...(!result.keepCurrentWidgets ? { awaiting: awaitingField() } : {}),
+      ...(!result.keepCurrentWidgets ? { awaiting } : {}),
+      awaitingSafetyScope: result.keepCurrentWidgets ? plan.priorScope : safetyQuestionScope(awaiting, result.assistantMessage),
     },
     skills: plan.skills, reads: plan.reads, collected, pending: plan.pending, interaction: interaction(),
     omittedImageContext: Boolean(input.imageExcerpts), callIds,

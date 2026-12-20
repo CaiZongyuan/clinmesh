@@ -978,6 +978,7 @@ export const previsitFactStateSchema = z.strictObject({
   changes: z.array(z.enum(['record_symptom', 'record_denial', 'record_medication', 'record_allergy',
     'record_family_history', 'correct_patient_fact', 'detect_contradiction'])),
   awaiting: z.string().max(48).optional(),
+  awaitingSafetyScope: z.enum(['过敏史', '既往病史', '诊前用药']).optional(),
 })
 export type PrevisitFactState = z.infer<typeof previsitFactStateSchema>
 

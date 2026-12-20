@@ -487,7 +487,16 @@ export const previsitTranscriptEntrySchema = z.strictObject({
 })
 export type PrevisitTranscriptEntry = z.infer<typeof previsitTranscriptEntrySchema>
 
+export const previsitSafetyDraftSchema = previsitVisualContentSchema.pick({
+  allergyStatus: true,
+  selectedAllergies: true,
+  chronicStatus: true,
+  selectedChronic: true,
+  preVisitMedication: true,
+}).partial()
+
 export const previsitAgentFactPatchSchema = z.strictObject({
+  safety: previsitSafetyDraftSchema.optional(),
   capturedNote: z.string().max(200).optional(),
   positiveFindings: z.array(safeText(1, 100)).max(6).default([]),
   deniedFindings: z.array(safeText(1, 120)).max(6).default([]),
@@ -498,9 +507,9 @@ export type PrevisitAgentFactPatch = z.infer<typeof previsitAgentFactPatchSchema
 // Pure questions preserve the current card. A mixed message still carries patient evidence.
 export function previsitStatement(text: string): string {
   return text.split(/(?<=[。！？!?；;，,])/u)
-    .map(part => part.trim().replace(/[，,。；;！!]+$/u, ''))
-    .map(part => part.replace(/(?:严不严重|怎么办|正常吗|要紧吗)[？?]?$/u, ''))
-    .filter(part => part && !/^(?:请问|什么是|什么叫|怎么选|怎么填)|(?:什么意思|是什么|有哪些|是不是[^？?]+|吗)[？?]?$/u.test(part))
+    .map(part => part.trim().replace(/^请问\s*/u, '').replace(/[，,。；;！!？?]+$/u, ''))
+    .map(part => part.replace(/(?:是不是|会不会是|严不严重|怎么办|正常吗|要紧吗|该怎么办).*$/u, '').trim())
+    .filter(part => part && !/^(?:我|这|那)$|^(?:什么是|什么叫|怎么选|怎么填|为什么|为何|(?:大概|还)?要等多久)|(?:什么意思|是什么|有哪些|吗)$/u.test(part))
     .join('，')
 }
 

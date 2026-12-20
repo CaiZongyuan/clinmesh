@@ -69,3 +69,30 @@ describe('预问诊安全项与事实状态', () => {
     expect(tracePrevisitTurn(next, reply, next.clarification!, []).patientState?.awaiting).toBe('患耳侧别')
   })
 })
+
+describe('口语意图和不完整的模型输出', () => {
+  it.each(['请问我左耳耳鸣两天了', '我左耳耳鸣是不是中耳炎？', '请问我左耳耳鸣两天了正常吗？'])('%s 保留患者自述', text => {
+    const plan = preparePrevisitTurn(context, turn(text), undefined, undefined, text, { intent: 'mixed', facts: [], nextField: '' })
+    expect(plan.interruption).toBe(false)
+    expect(plan.state.facts.map(f => f.field)).toEqual(expect.arrayContaining(['患耳侧别', '耳鸣']))
+    expect(plan.state.facts.some(f => f.field === '既往病史')).toBe(false)
+  })
+  it.each(['为什么会耳鸣？', '大概要等多久？', '请问什么是耳鸣？'])('%s 保留原问题', text => {
+    const plan = preparePrevisitTurn(context, turn(text))
+    expect(plan.interruption).toBe(true)
+    expect(plan.state.facts).toHaveLength(0)
+  })
+  it.each([['左耳', '患耳侧别'], ['昨天', '病程'], ['无已知过敏', '过敏史']])('模型漏填也保留%s', (text, field) => {
+    const plan = preparePrevisitTurn(context, turn(text), undefined, undefined, text, { intent: 'answer', facts: [], nextField: '' })
+    expect(plan.state.facts.map(f => f.field)).toContain(field)
+  })
+  it('分组入口允许询问耳鸣性质，明确否认耳鸣后不再问', () => {
+    const opening = preparePrevisitTurn(context, turn('耳鸣 / 听力下降', { selectedComplaints: ['ear_hearing'] }))
+    expect(opening.pending).toContain('耳鸣性质')
+    expect(opening.state.facts.some(f => f.field === '耳鸣')).toBe(false)
+    expect(preparePrevisitTurn(context, turn('没有耳鸣'), undefined, opening.state).pending).not.toContain('耳鸣性质')
+  })
+  it.each(['好了，先这样吧', '不用再问了，直接给医生看吧'])('主动结束：%s', text => {
+    expect(buildSmartRuleAgentTurn(context, turn(text)).action).toBe('complete')
+  })
+})

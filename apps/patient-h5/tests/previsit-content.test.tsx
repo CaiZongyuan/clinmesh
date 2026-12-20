@@ -142,9 +142,10 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     await waitFor(() => expect(onAssist).toHaveBeenCalledOnce())
     expect(recognize).toHaveBeenCalledTimes(2)
     expect(onAssist.mock.calls[0]?.[0].imageExcerpts).toEqual(['报告摘录：血糖 5.4', '药盒摘录：合成片 10 mg'])
-    expect(screen.getByText('报告 1 · AI 摘录待核对')).toBeTruthy()
+    expect(screen.queryByText(/AI 摘录待核对/)).toBeNull()
+    expect(screen.getByRole('region', { name: '检验报告摘录' }).closest('details')).toBeNull()
     const card = screen.getByRole('region', { name: '药盒摘要' })
-    expect(card.closest('details')?.open).toBe(true)
+    expect(card.closest('details')).toBeNull()
     expect(card.textContent).toContain('合成片 10 mg')
     fireEvent.click(card.querySelector('footer button')!)
     expect(screen.getByRole('dialog', { name: /box/ })).toBeTruthy()
@@ -174,8 +175,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     rerender(<PrevisitContent {...props} view={{ ...INITIAL_CARDIO_VIEW, revision: 1, attachments: [report] }} />)
     await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
-    const summary = await screen.findByText(/AI 摘录待核对/)
-    expect(summary.closest('details')?.open).toBe(true)
     expect(await screen.findByRole('region', { name: '检验报告摘录' })).toBeTruthy()
     expect(screen.getByText('整理出 4 项，血红蛋白偏低。')).toBeTruthy()
     expect(screen.getByText('↓ 偏低')).toBeTruthy()
@@ -187,11 +186,9 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(screen.getByText('总胆固醇')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '重点项 1' }))
     expect(screen.queryByText('总胆固醇')).toBeNull()
-    fireEvent.click(summary)
-    expect(summary.closest('details')?.open).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: '重新识别' }))
-    await waitFor(() => expect(screen.getByText(/AI 摘录待核对/).closest('details')?.open).toBe(true))
-    expect(props.onRecognizeAttachment).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(props.onRecognizeAttachment).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('region', { name: '检验报告摘录' }).closest('details')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '核对原图' }))
     expect(screen.getByRole('dialog', { name: /合成报告/ })).toBeTruthy()
     expect(onAssist).toHaveBeenCalledOnce()
@@ -2142,4 +2139,24 @@ describe('医助消息朗读', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('院内朗读服务暂不可用')
     expect(start).not.toHaveBeenCalled()
   })
+})
+
+it('普通问答返回的安全项写入核对摘要和提交草稿', async () => {
+  const safety = {
+    allergyStatus: 'none-known', selectedAllergies: [],
+    chronicStatus: 'reported', selectedChronic: ['高血压'], preVisitMedication: '吃了阿司匹林',
+  }
+  const onSubmit = vi.fn().mockResolvedValue(true)
+  const onAssist = vi.fn().mockResolvedValue({
+    mode: 'turn', action: 'complete', assistantMessage: '请核对。', source: 'llm', redFlags: [],
+    factPatch: { positiveFindings: [], deniedFindings: [], safety },
+  })
+  render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={onSubmit} onAssist={onAssist} />)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '没有药物过敏，我有高血压，吃了阿司匹林' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  const submit = await screen.findByRole('button', { name: '确认提交给医生' })
+  expect(screen.getByText('无已知药物过敏')).toBeTruthy()
+  expect(screen.getByText('高血压')).toBeTruthy()
+  fireEvent.click(submit)
+  expect(onSubmit.mock.calls[0]?.[0].content).toMatchObject(safety)
 })
