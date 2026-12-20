@@ -573,6 +573,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
           expectedRev: proposedCs.rev,
           scope: 'section',
           groupId: 'g-med-agent',
+          draftIds: proposedCs.groups.find(group => group.groupId === 'g-med-agent')!.agentDrafts.map(draft => draft.draftId),
         },
       }),
     })
@@ -1087,6 +1088,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
           expectedRev: csAfterProp.rev,
           scope: 'section',
           groupId: 'g-other-draft',
+          draftIds: csAfterProp.groups.find(group => group.groupId === 'g-other-draft')!.agentDrafts.map(draft => draft.draftId),
         },
       }),
     })
@@ -1723,6 +1725,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
           expectedRev: csProp.rev,
           scope: 'section',
           groupId: 'g-takeover-orig',
+          draftIds: csProp.groups.find(group => group.groupId === 'g-takeover-orig')!.agentDrafts.map(draft => draft.draftId),
         },
       }),
     })

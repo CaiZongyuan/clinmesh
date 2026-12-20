@@ -147,7 +147,7 @@ it.each([
     const promise = action === 'edit'
       ? controller.enqueueEdit([{ groupKind: 'clinical-note', action: 'patch', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '本地未保存内容' }] }])
       : action === 'adopt'
-        ? controller.adoptMutation.mutateAsync({ scope: 'section', groupId: initial.groups[0]!.groupId })
+        ? controller.adoptMutation.mutateAsync({ scope: 'section', draftIds: ['draft-1'], groupId: initial.groups[0]!.groupId })
         : controller.dismissMutation.mutateAsync({ mode: 'turn', turnId: 'turn-1' })
     await expect(promise).rejects.toMatchObject({ code })
   })

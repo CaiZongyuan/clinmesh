@@ -2633,7 +2633,7 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
           subjectKind: 'outpatient',
           subjectId: claimed.caseId,
           expectedRev: proposed.data.changeset.rev,
-          scope: 'section',
+          scope: 'section', draftIds: noteGroup.agentDrafts.map(draft => draft.draftId),
           groupId: noteGroup.groupId,
         },
       }),

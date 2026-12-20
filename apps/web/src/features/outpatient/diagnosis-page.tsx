@@ -1,6 +1,6 @@
 import { DiagnosisEvidenceLinks, type EvidenceOption } from './diagnosis-evidence.tsx'
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
-import { ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
+import { batchDraftIds, rowFillDrafts, ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -146,7 +146,6 @@ export function DiagnosisPage({
     [dxGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(dxGroup)
-  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
   const latestTurnId = latestTurnIdInGroup(dxGroup)
 
   const agentAddRows = useMemo(() => (
@@ -582,16 +581,25 @@ export function DiagnosisPage({
     </section>
   )
 
+  const draftIds = batchDraftIds([
+    ...statusSuggestions.map(({ draft }) => draft),
+    ...agentAddRows.map(({ draft }) => draft),
+    ...adoptedItems.flatMap(({ rowId }) => {
+      const removal = removeDraftByRowId.get(rowId)
+      const fills = rowFillDrafts(otherFieldsGroup, rowId)
+      return removal ? [removal, ...fills] : fills
+    }),
+  ])
   const pendingSection = (
     <section aria-label={zh ? '待签批诊断清单' : 'Pending diagnosis changes'} className="flex min-w-0 flex-col gap-2.5">
       {!readOnly && unadoptedCount > 0 && dxGroup !== undefined ? (
         <SectionDraftToolbar
           disabled={readOnly}
-          hasNonStaleDrafts={hasNonStaleDrafts}
+          hasNonStaleDrafts={draftIds.length > 0}
           latestTurnId={latestTurnId}
           locale={locale}
           onAdoptAll={() => {
-            controller?.adoptMutation.mutate({ scope: 'section', groupId: dxGroup.groupId })
+            controller?.adoptMutation.mutate({ scope: 'section', groupId: dxGroup.groupId, draftIds })
           }}
           onUndoTurn={(turnId) => {
             controller?.dismissMutation.mutate({ mode: 'turn', turnId })
@@ -663,6 +671,7 @@ export function DiagnosisPage({
                 issues={issues}
                 key={entry.rowId}
                 locale={locale}
+                draft={removeDraft}
                 mode={removeDraft === undefined ? 'adopted' : 'agent-remove'}
                 onAdopt={
                   removeDraft === undefined || dxGroup === undefined

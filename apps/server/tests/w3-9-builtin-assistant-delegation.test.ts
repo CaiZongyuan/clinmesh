@@ -514,7 +514,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     const group = changeset!.groups[0]!
     expect(group.agentDrafts).toHaveLength(2)
     const response = await post('/api/his/v1/clinical-changesets/actions/adopt', { input: { subjectKind: 'outpatient', subjectId: caseId,
-      expectedRev: changeset!.rev, scope: 'section', groupId: group.groupId } })
+      expectedRev: changeset!.rev, scope: 'section', draftIds: group.agentDrafts.map(draft => draft.draftId), groupId: group.groupId } })
     expect(response.status).toBe(200)
     expect(adoptClinicalChangesetResponseSchema.parse(await response.json()).data.adoptedEntries).toHaveLength(2)
   })
