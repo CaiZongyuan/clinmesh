@@ -1,3 +1,5 @@
+import { runPrevisitLoop } from './composition/previsit-loop.ts'
+import { runServerPrevisitStep } from './infrastructure/ai/previsit-model.ts'
 import { capturePrevisitCall } from './composition/previsit-snapshot.ts'
 import { buildIncludedItemsFromRequestMessages } from './modules/agent-runtime/index.ts'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
@@ -931,6 +933,16 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       voice?.clearPrevisitVoiceSession?.(sessionId)
     })
     workflow.outpatientService.previsit?.attachAi({
+      bindToolRunner(workspaceId, sessionId) {
+        const target = resolvePrevisitModel(workspaceId, sessionId)
+        if (!target) return undefined
+        if (target.kind === 'active') {
+          return turn => runPrevisitLoop(turn, step => target.registry.runPrevisitStep(target.config, step, modelUsage))
+        }
+        const ai = options.ai
+        if (!ai || options.chatCompletionsProvider) return undefined
+        return turn => runPrevisitLoop(turn, step => runServerPrevisitStep(ai, target.modelId, step, modelUsage))
+      },
       completeJson: async (input) => {
         const target = resolvePrevisitModel(input.usageContext.workspaceId, input.sessionId)
         if (!target) return undefined

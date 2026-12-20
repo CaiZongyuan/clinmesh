@@ -1943,18 +1943,9 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const patientOrigin = 'http://patient.local'
     const secretApiKey = 'sk-previsit-unified-secret-999'
     const upstreamCalls: Array<{ readonly authHeader?: string; readonly model: string }> = []
-    const validPrevisitTurnJson = JSON.stringify({
-      action: 'ask',
-      assistantMessage: '收到您胸口发闷的情况，请问活动或爬楼时症状会更明显吗？直接回复我就行。',
-      clinicalFocus: '自然对话追问',
-      keepCurrentWidgets: false,
-      capturedNote: '偶发胸口发闷两天',
-      positiveFindings: ['偶发胸口发闷'],
-      deniedFindings: [],
-      inferredDuration: '2 天',
-      widgets: [],
-    })
-
+    const patientReply = '收到您胸口发闷的情况，请问活动或爬楼时症状会更明显吗？直接回复我就行。'
+    const receivedTools: string[][] = []
+    const receipts: string[] = []
     let releaseFirstSentence!: () => void
     const hold = new Promise<void>(resolve => { releaseFirstSentence = resolve })
     let unsafe = false
@@ -1963,7 +1954,14 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       req.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
       req.on('end', async () => {
         if ((req.url ?? '').includes('/chat/completions')) {
-          const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown }
+          const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            model?: unknown
+            tools?: { function: { name: string } }[]
+            messages: { role: string; content: string; tool_call_id?: string }[]
+          }
+          const planning = Boolean(parsedBody.tools?.length)
+          if (planning) receivedTools.push(parsedBody.tools!.map(tool => tool.function.name))
+          else receipts.push(parsedBody.messages.at(-1)?.tool_call_id ?? '')
           const requestedModel = typeof parsedBody.model === 'string' ? parsedBody.model : 'unknown'
           upstreamCalls.push({
             ...(typeof req.headers.authorization === 'string' ? { authHeader: req.headers.authorization } : {}),
@@ -1975,22 +1973,28 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
           })}\n\n`)
           if (unsafe) {
-            send('{"action":"ask","assistantMessage":"建议您立即服')
-            send('用阿司匹林。","capturedNote":"内部字段"}')
+            send('{"action":"ask","assistantMessage":"不可发布的旧格式内容。","capturedNote":"内部字段"}')
+          } else if (planning) {
+            send('内部计划不向患者展示。')
+            res.write(`data: ${JSON.stringify({
+              id: 'chatcmpl_previsit_1', object: 'chat.completion.chunk', created: 1, model: requestedModel,
+              choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_activity', type: 'function',
+                function: { name: 'ask_yes_no', arguments: JSON.stringify({ title: '活动后是否加重' }) } }] }, finish_reason: null }],
+            })}\n\n`)
           } else if (requestedModel === 'unified-byok-b') {
-            const end = validPrevisitTurnJson.indexOf('？') + 1
-            send(validPrevisitTurnJson.slice(0, end))
+            const end = patientReply.indexOf('？') + 1
+            send(patientReply.slice(0, end))
             await hold
-            send(validPrevisitTurnJson.slice(end))
+            send(patientReply.slice(end))
           } else {
-            send(validPrevisitTurnJson)
+            send(patientReply)
           }
           res.write(`data: ${JSON.stringify({
             id: 'chatcmpl_previsit_1',
             object: 'chat.completion.chunk',
             created: 1,
             model: requestedModel,
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            choices: [{ index: 0, delta: {}, finish_reason: planning && !unsafe ? 'tool_calls' : 'stop' }],
             usage: { prompt_tokens: 24, completion_tokens: 18, total_tokens: 42 },
           })}\n\n`)
           res.write('data: [DONE]\n\n')
@@ -2065,7 +2069,12 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       const turn1 = previsitAssistResponseSchema.parse(JSON.parse(turn1Text))
       expect(turn1.source).toBe('llm')
       expect(turn1.action).toBe('ask')
+      expect(turn1.assistantMessage).toBe(patientReply)
+      expect(turn1.widgets).toMatchObject([{ kind: 'choice_cards', title: '活动后是否加重' }])
+      expect(receivedTools[0]).toEqual(expect.arrayContaining(['record_facts', 'get_missing_fields', 'ask_yes_no', 'finish_intake']))
+      expect(receipts).toEqual(['call_activity'])
       expect(upstreamCalls).toEqual([
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
       ])
 
@@ -2123,17 +2132,19 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(frames.at(-1)).toEqual({ type: 'final', response: turn1 })
       expect(upstreamCalls).toEqual([
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-b' },
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-b' },
       ])
 
-      // 预览只显示完整句，缺字段的最终结果回退。
+      // 规划阶段的旧格式失败回复不能泄露到患者预览。
       unsafe = true
       const rejected = await postAssistTurn({ latestUserMessage: '我胸闷' }, 'text/event-stream')
       const rejectedText = await rejected.text()
-      expect(rejectedText).toContain('建议您立即服用阿司匹林。')
+      expect(rejectedText).not.toContain('不可发布的旧格式内容')
       expect(rejectedText).not.toContain('内部字段')
       expect(JSON.parse(rejectedText.trim().split('\n').at(-1)!.slice(6))).toMatchObject({ type: 'final', response: { source: 'rules' } })
-      expect(upstreamCalls).toHaveLength(4)
+      expect(upstreamCalls).toHaveLength(5)
 
       // 3. 切换至 Mock 模式 -> 预问诊不请求上游，干净降级至规则引擎 (source: 'rules')
       const switchMockRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2162,7 +2173,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(mockTurnRes.status).toBe(200)
       const mockTurn = previsitAssistResponseSchema.parse(await mockTurnRes.json())
       expect(mockTurn.source).toBe('rules')
-      expect(upstreamCalls).toHaveLength(4)
+      expect(upstreamCalls).toHaveLength(5)
 
       // 4. 清空工作台配置 -> 覆盖旧二维码会话绑定，继续安全走规则引擎
       const clearRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2186,7 +2197,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(unconfiguredTurnRes.status).toBe(200)
       const unconfiguredTurn = previsitAssistResponseSchema.parse(await unconfiguredTurnRes.json())
       expect(unconfiguredTurn.source).toBe('rules')
-      expect(upstreamCalls).toHaveLength(4)
+      expect(upstreamCalls).toHaveLength(5)
 
       // 5. 安全护栏：localProviders 关闭时拒绝 local (403)；SSRF 内网地址拒绝 (400)
       const localForbiddenRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2238,10 +2249,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const upstreamRequests: Array<{ readonly authHeader?: string; readonly model: string; readonly rawBody: string }> = []
     const answer = '{"items":[{"name":"白细胞","value":"6.2 ×10^9/L"}]}'
 
-    const dialogue = JSON.stringify({
-      action: 'ask', assistantMessage: '请问活动或爬楼时症状会更明显吗？', clinicalFocus: '自然对话追问',
-      keepCurrentWidgets: false, capturedNote: '', positiveFindings: [], deniedFindings: [], inferredDuration: '', widgets: [],
-    })
+    const dialogue = '请问活动或爬楼时症状会更明显吗？'
     const fakeUpstream = createServer((req, res) => {
       const chunks: Buffer[] = []
       req.on('data', item => chunks.push(Buffer.isBuffer(item) ? item : Buffer.from(item)))

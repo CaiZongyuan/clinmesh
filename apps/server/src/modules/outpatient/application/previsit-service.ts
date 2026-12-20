@@ -1,3 +1,4 @@
+import { bindPrevisitTools } from './previsit-tool-turn.ts'
 import { applySafetyDraft } from '../domain/previsit-safety-draft.ts'
 import { groundedInterpretation, safetyField, safetyFields } from '../domain/previsit-intent.ts'
 import { bindPrevisitRecognitionTool } from './previsit-recognition-tool.ts'
@@ -645,8 +646,12 @@ export class PrevisitService {
       : undefined
     const prior = isTurn ? this.chat.latestFacts(session) : undefined
     const patientText = isTurn ? redactPrevisitText(input.latestUserMessage) : ''
-    const finish = isTurn && requestsCompletion(patientText)
-    let plan = isTurn ? preparePrevisitTurn(context, input, clinicalContext, prior, patientText) : undefined
+    const runner = isTurn ? this.#ai?.bindToolRunner?.(session.workspaceId, session.sessionId) : undefined
+    const finish = isTurn && !runner && requestsCompletion(patientText)
+    let nativeTool: string | undefined
+    let nativeAnswered = false
+    let exposed = false
+    let plan = isTurn && !runner ? preparePrevisitTurn(context, input, clinicalContext, prior, patientText) : undefined
     const calls: ModelCallDetail[] = []
     // Resolve a new conflict locally. A subsequent free reply may correct it or end the interview.
     const wasVerifying = prior?.focus === 'clarify' || prior?.facts.some(fact => fact.status === 'conflict')
@@ -699,73 +704,100 @@ export class PrevisitService {
       const timeoutMs = isTurn ? this.#turnAiTimeoutMs : this.#aiTimeoutMs
       const timeout = setTimeout(() => controller.abort(), timeoutMs)
       try {
-        const isFollowUps = input.mode === 'followups'
-        const isTurnInterjection = plan?.interruption
         const signal = stream ? AbortSignal.any([controller.signal, stream.signal]) : controller.signal
-        let previous = ''
-        const onPartialJson = (snapshot: unknown) => {
-          if (!stream || !isTurn || signal.aborted || finish || plan?.clarification) return
-          const text = previsitTurnPreview(snapshot, input)
-          if (text === previous || (text.includes('？') && repeated(text))) return
-          previous = text
-          stream.onPreview(text)
-        }
-        const completion = await this.#ai.completeJson({
-          // Image excerpts are transient. Do not persist the model request in chat snapshots.
-          ...(isTurn && input.imageExcerpts ? {} : { onCall: (call: ModelCallDetail) => calls.push(call) }),
-          ...(stream && isTurn ? { onPartialJson } : {}),
-          sessionId: session.sessionId,
-          jsonSchema: isTurnInterjection
-            ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
-            : isTurn
-              ? PREVISIT_AGENT_TURN_JSON_SCHEMA
-              : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
-          schemaName: 'previsit_intake_assist',
-          systemPrompt: plan?.prompt ?? (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
-          userPayload: plan && !plan.interruption ? {
-            ...plan.payload, patientFacts: prior?.facts ?? [], awaiting: prior?.awaiting,
-          } : plan?.payload ?? buildDesensitizedAssistPayload(context, input),
-          validationFeedback: () => feedback,
-          signal,
-          validate: value => (
-            isTurnInterjection
-              ? isValidInterjectTurnLlmOutput(value)
-              : isTurn
-                ? validateTurn(value)
-                : (isFollowUps
-                    ? isValidLlmFollowUpOutput(value)
-                    : isValidLlmInterjectOutput(value))
-          ),
-          usageContext: {
-            workspaceId: session.workspaceId,
-            epoch: session.epoch,
-            taskId: `previsit-assist:${session.sessionId}:${input.mode}${isTurn ? `:${input.turnNumber}` : ''}${isTurnInterjection ? ':q' : ''}:${randomUUID()}`,
-            caseId: visit.caseId,
-            stage: 'previsit',
-            trigger: 'manual',
-            sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
-          },
-        })
-        if (completion !== undefined && !signal.aborted) {
-          if (isTurn && !isTurnInterjection) {
-            const raw: unknown = JSON.parse(completion.content)
-            if (!validateTurn(raw)) {
-              reason = 'validation'
-            } else if (raw && typeof raw === 'object' && 'interpretation' in raw) {
-              const interpretation = groundedInterpretation(raw.interpretation, patientText, prior)
-              plan = preparePrevisitTurn(context, input, clinicalContext, prior, patientText, interpretation)
-            }
+        if (runner && isTurn) {
+          const agent = bindPrevisitTools(context, input, clinicalContext, prior, patientText)
+          const assistantMessage = await runner({
+            systemPrompt: agent.systemPrompt, userPayload: agent.userPayload, tools: agent.tools,
+            execute: agent.execute, signal,
+            onCall: input.imageExcerpts ? undefined : call => calls.push(call),
+            onPreview: stream ? text => {
+              exposed = true
+              stream.onPreview(text)
+            } : undefined,
+            usageContext: {
+              workspaceId: session.workspaceId, epoch: session.epoch,
+              taskId: `previsit-assist:${session.sessionId}:turn:${input.turnNumber}:${randomUUID()}`,
+              caseId: visit.caseId, stage: 'previsit', trigger: 'manual',
+              sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
+            },
+          })
+          signal.throwIfAborted()
+          const completed = agent.finish(assistantMessage)
+          plan = completed.plan
+          result = completed.response
+          nativeTool = completed.selected
+          nativeAnswered = true
+        } else {
+          const isFollowUps = input.mode === 'followups'
+          const isTurnInterjection = plan?.interruption
+          let previous = ''
+          const onPartialJson = (snapshot: unknown) => {
+            if (!stream || !isTurn || signal.aborted || finish || plan?.clarification) return
+            const text = previsitTurnPreview(snapshot, input)
+            if (text === previous || (text.includes('？') && repeated(text))) return
+            previous = text
+            stream.onPreview(text)
           }
-          result = reason === 'validation' ? undefined : isTurnInterjection
-            ? buildLlmInterjectTurnResponse(completion.content)
-            : isTurn
-              ? buildLlmAgentTurnResponse(completion.content, context, input)
-              : (isFollowUps
-                  ? buildLlmFollowUpsResponse(completion.content)
-                  : buildLlmInterjectResponse(completion.content))
+          const completion = await this.#ai.completeJson({
+            // Image excerpts are transient. Do not persist the model request in chat snapshots.
+            ...(isTurn && input.imageExcerpts ? {} : { onCall: (call: ModelCallDetail) => calls.push(call) }),
+            ...(stream && isTurn ? { onPartialJson } : {}),
+            sessionId: session.sessionId,
+            jsonSchema: isTurnInterjection
+              ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
+              : isTurn
+                ? PREVISIT_AGENT_TURN_JSON_SCHEMA
+                : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
+            schemaName: 'previsit_intake_assist',
+            systemPrompt: plan?.prompt ?? (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
+            userPayload: plan && !plan.interruption ? {
+              ...plan.payload, patientFacts: prior?.facts ?? [], awaiting: prior?.awaiting,
+            } : plan?.payload ?? buildDesensitizedAssistPayload(context, input),
+            validationFeedback: () => feedback,
+            signal,
+            validate: value => (
+              isTurnInterjection
+                ? isValidInterjectTurnLlmOutput(value)
+                : isTurn
+                  ? validateTurn(value)
+                  : (isFollowUps
+                      ? isValidLlmFollowUpOutput(value)
+                      : isValidLlmInterjectOutput(value))
+            ),
+            usageContext: {
+              workspaceId: session.workspaceId,
+              epoch: session.epoch,
+              taskId: `previsit-assist:${session.sessionId}:${input.mode}${isTurn ? `:${input.turnNumber}` : ''}${isTurnInterjection ? ':q' : ''}:${randomUUID()}`,
+              caseId: visit.caseId,
+              stage: 'previsit',
+              trigger: 'manual',
+              sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
+            },
+          })
+          if (completion !== undefined && !signal.aborted) {
+            if (isTurn && !isTurnInterjection) {
+              const raw: unknown = JSON.parse(completion.content)
+              if (!validateTurn(raw)) {
+                reason = 'validation'
+              } else if (raw && typeof raw === 'object' && 'interpretation' in raw) {
+                const interpretation = groundedInterpretation(raw.interpretation, patientText, prior)
+                plan = preparePrevisitTurn(context, input, clinicalContext, prior, patientText, interpretation)
+              }
+            }
+            result = reason === 'validation' ? undefined : isTurnInterjection
+              ? buildLlmInterjectTurnResponse(completion.content)
+              : isTurn
+                ? buildLlmAgentTurnResponse(completion.content, context, input)
+                : (isFollowUps
+                    ? buildLlmFollowUpsResponse(completion.content)
+                    : buildLlmInterjectResponse(completion.content))
+          }
         }
       } catch (error) {
         stream?.signal.throwIfAborted()
+        // Once a patient has seen text, terminate a failed stream instead of replacing it with another answer.
+        if (exposed) throw new Error('预问诊回复中断，请重试')
         reason = controller.signal.aborted ? 'timeout' : 'failure'
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
         if (process.env.VITEST === undefined) {
@@ -792,17 +824,18 @@ export class PrevisitService {
     }
 
     stream?.signal.throwIfAborted()
+    if (!plan && isTurn) plan = preparePrevisitTurn(context, input, clinicalContext, prior, patientText)
     if (plan && (this.chat.latestFacts(session)?.turn ?? 0) !== plan.state.turn - 1) {
       throw new PrevisitConflictError('已有更新的预问诊回答，请重新核对后发送')
     }
     const ending = finish || (plan?.interpretation?.intent === 'finish' && result?.action === 'complete')
     if (finish && isTurn && result?.action !== 'complete') result = buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
-    if (!ending && plan?.clarification) result = plan.clarification
+    if (!nativeAnswered && !ending && plan?.clarification) result = plan.clarification
     result ??= isTurn
       ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
       : buildRuleAssistResponse(context, input)
     let safetyOverride = false
-    if (isTurn && plan && !ending && result.action === 'complete') {
+    if (!nativeAnswered && isTurn && plan && !ending && result.action === 'complete') {
       const next = remainingSafetyTurn(input, plan.state, context.visitKind)
       if (next) {
         safetyOverride = true
@@ -856,7 +889,7 @@ export class PrevisitService {
       }
       this.chat.append(session, {
         turn: {
-          trace: tracePrevisitTurn(plan, input, result, calls.map(call => call.id)),
+          trace: tracePrevisitTurn(plan, input, result, calls.map(call => call.id), nativeTool),
           patient: redactPrevisitText(input.latestUserMessage || '上传图片'),
           assistant: redactPrevisitText(result.assistantMessage ?? ''),
           options: (result.widgets ?? []).flatMap(widget => widget.kind === 'choice_cards'

@@ -938,7 +938,22 @@ export interface PrevisitClinicalContextPort {
   }): PrevisitClinicalContextSnapshot
 }
 
+export interface PrevisitToolTurn {
+  readonly systemPrompt: string
+  readonly userPayload: object
+  readonly signal: AbortSignal
+  readonly usageContext: ModelUsageContext
+  readonly tools: readonly { name: string; description: string; parameters: object }[]
+  readonly execute: (name: string, args: unknown) => { result: object; terminal?: boolean; error?: boolean }
+  readonly onPreview?: ((text: string) => void) | undefined
+  readonly onCall?: ((call: import('@clinmesh/contracts/agent-sessions').ModelCallDetail) => void) | undefined
+}
+
+export type PrevisitToolRunner = (turn: PrevisitToolTurn) => Promise<string>
+
 export interface PrevisitAiPort {
+  // Bind one provider for the entire loop. Legacy injected JSON adapters omit this port.
+  bindToolRunner?(workspaceId: string, sessionId: string): PrevisitToolRunner | undefined
   completeJson(input: {
     readonly onCall?: (call: import('@clinmesh/contracts/agent-sessions').ModelCallDetail) => void
     readonly sessionId?: string

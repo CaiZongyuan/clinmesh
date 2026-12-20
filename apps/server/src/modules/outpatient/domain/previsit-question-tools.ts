@@ -89,6 +89,10 @@ export const dizzinessAnswers = [
 export function dizzinessWidget(message: string): PrevisitChoiceCardsWidget | undefined {
   const question = message.match(/[^。！!？?]+[？?]/u)?.[0].trim()
   if (!question || !/(?:有无|有没有|是否有|有|出现|感到|觉得)(?:过|伴随|伴有)?头晕(?:或是|或者|或|、|和|还是)(?:天旋地转|眩晕)(?:的感觉|的情况|感|症状)?(?:吗|呢)?[？?]$/u.test(question)) return undefined
+  return dizzinessChoice()
+}
+
+export function dizzinessChoice(): PrevisitChoiceCardsWidget {
   return {
     id: 'dizziness_type', kind: 'choice_cards', title: '头晕或天旋地转', multi: false, layout: 'capsules',
     options: dizzinessAnswers.map(({ title }, index) => ({
@@ -123,9 +127,13 @@ export function runQuestionTool(
     const focus = question.split(/[，,]?(?:比如|例如)/u)[0]!.split(/[，,]|时(?=有|会|是否)/u).at(-1) ?? question
     if (/描述|说说|说一下|写一下|名字|拍一下|讲讲|介绍|举例|详细|补充|告诉|形容|、|或|以及|还是|哪些|多久|怎么|什么|几次|多少|哪[只侧边]/u.test(focus)) return undefined
   }
+  return presetChoice(selected, question.slice(0, 100))
+}
+
+export function presetChoice(selected: QuestionTool, question = tools[selected].description): PrevisitChoiceCardsWidget | undefined {
   const tool = tools[selected]
   return previsitChoiceCardsWidgetSchema.safeParse({
-    id: selected, kind: 'choice_cards', title: question.slice(0, 100),
+    id: selected, kind: 'choice_cards', title: question,
     multi: false, layout: 'capsules',
     options: tool.answers.map((title, index) => ({
       id: selected + '_' + index, title,

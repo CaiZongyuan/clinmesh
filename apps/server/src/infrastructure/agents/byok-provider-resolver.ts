@@ -1,3 +1,7 @@
+import {
+  mapAssistantUsageToModelTokenUsage, runMeteredPrevisitStep,
+  type PrevisitModelStep, type PrevisitStructuredUsageRecorder,
+} from '../ai/previsit-model.ts'
 import { PrevisitModelBindings, type PrevisitModelStorage } from './previsit-model-bindings.ts'
 import type { PrevisitRecognitionResult, PrevisitRecognized } from '@clinmesh/contracts/patient-channel'
 import { readVisionReply } from '../ai/previsit-vision-result.ts'
@@ -51,7 +55,6 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import {
   unknownModelTokenUsage,
-  type ModelTokenUsage,
   type ModelUsageContext,
   type ModelUsageOutcome,
 } from '@clinmesh/contracts/model-usage'
@@ -228,18 +231,7 @@ export class LocalCliProviderDisabledError extends Error {
   }
 }
 
-export interface PrevisitStructuredUsageRecorder {
-  run<T>(workspaceId: string, signal: AbortSignal | undefined, execute: (signal: AbortSignal) => Promise<T>): Promise<T>
-  begin(input: {
-    context: ModelUsageContext
-    feature: 'previsit_intake_assist'
-    kind: 'initial' | 'format-repair'
-    provider: string
-    model: string
-    outputLimit: number | null
-  }): string
-  settle(attemptId: string, outcome: ModelUsageOutcome): void
-}
+export type { PrevisitStructuredUsageRecorder } from '../ai/previsit-model.ts'
 
 function extractStructuredJson(rawText: string): string | undefined {
   const trimmed = rawText.trim()
@@ -273,37 +265,6 @@ function extractStructuredJson(rawText: string): string | undefined {
     if (fromSlice !== undefined) return fromSlice
   }
   return undefined
-}
-
-function mapAssistantUsageToModelTokenUsage(usage: Usage | undefined): ModelTokenUsage {
-  if (usage === undefined) return unknownModelTokenUsage
-  const uncachedInput = Number.isSafeInteger(usage.input) && usage.input >= 0 ? usage.input : 0
-  const cacheRead = Number.isSafeInteger(usage.cacheRead) && usage.cacheRead >= 0 ? usage.cacheRead : 0
-  const cacheWrite = Number.isSafeInteger(usage.cacheWrite) && usage.cacheWrite >= 0 ? usage.cacheWrite : 0
-  const outputTokens = Number.isSafeInteger(usage.output) && usage.output >= 0 ? usage.output : 0
-  const cachedInputTokens = cacheRead + cacheWrite
-  const inputTokens = uncachedInput + cachedInputTokens
-  const totalTokens = inputTokens + outputTokens
-  if (totalTokens === 0 && (!Number.isSafeInteger(usage.totalTokens) || usage.totalTokens <= 0)) {
-    return unknownModelTokenUsage
-  }
-  return {
-    inputTokens,
-    outputTokens,
-    cachedInputTokens,
-    reasoningOutputTokens: null,
-    totalTokens: Number.isSafeInteger(totalTokens) ? totalTokens : null,
-    mapping: 'dsh-v1',
-    raw: {
-      format: 'dsh',
-      uncachedInputTokens: uncachedInput,
-      outputTokens,
-      cacheReadTokens: cacheRead,
-      cacheWriteTokens: cacheWrite,
-      reasoningTokens: null,
-      totalTokens: Number.isSafeInteger(usage.totalTokens) && usage.totalTokens >= 0 ? usage.totalTokens : totalTokens,
-    },
-  }
 }
 
 /**
@@ -1875,6 +1836,50 @@ export class ClinMeshProviderRegistry {
     }
   }
 
+  #previsitModel(effectiveConfig: ResolvedTurnConfig) {
+    const overrides: DynamicModelOverrides = effectiveConfig.localRuntime !== undefined
+      ? {
+          api: effectiveConfig.localRuntime.api,
+          baseUrl: effectiveConfig.localRuntime.baseUrl,
+          contextWindow: effectiveConfig.localRuntime.model.contextWindow,
+          maxTokens: effectiveConfig.localRuntime.model.maxTokens,
+          reasoning: effectiveConfig.localRuntime.model.reasoning,
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.localRuntime.model.supportsAdaptiveThinking,
+          ...(effectiveConfig.localRuntime.compat === undefined ? {} : { compat: effectiveConfig.localRuntime.compat }),
+          ...(effectiveConfig.localRuntime.thinkingLevelMap === undefined
+            ? {}
+            : { thinkingLevelMap: effectiveConfig.localRuntime.thinkingLevelMap }),
+        }
+      : {
+          ...(effectiveConfig.baseUrl === undefined ? {} : { baseUrl: effectiveConfig.baseUrl }),
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.publicProvider === 'anthropic',
+        }
+    return buildDynamicModel(effectiveConfig.internalProviderId, effectiveConfig.modelId, overrides)
+  }
+
+  async runPrevisitStep(
+    config: ResolvedTurnConfig,
+    step: PrevisitModelStep,
+    usageRecorder: PrevisitStructuredUsageRecorder,
+  ): Promise<AssistantMessage> {
+    if (config.isMock || config.isInjected) throw new Error('Native previsit model unavailable')
+    this.assertSafeByokConfig(config)
+    const effective = { ...config, thinkingLevel: 'off' as const }
+    const model = this.#previsitModel(effective)
+    const sessionId = `previsit:${Date.now()}:${Math.random().toString(36).slice(2)}`
+    const token = this.bindTurn(sessionId, effective)
+    try {
+      return await runMeteredPrevisitStep(step, usageRecorder, config.publicProvider, model.id, signal =>
+        this.#baseModels.streamSimple(model, step.context, {
+          sessionId, signal, maxRetries: 0, cacheRetention: 'none',
+        }))
+    } finally {
+      this.releaseTurn(sessionId, token)
+    }
+  }
+
   async completeStructuredJson(
     config: ResolvedTurnConfig,
     input: {
@@ -1918,26 +1923,7 @@ export class ClinMeshProviderRegistry {
       ? input.userPayload
       : JSON.stringify(input.userPayload)
 
-    const overrides: DynamicModelOverrides = effectiveConfig.localRuntime !== undefined
-      ? {
-          api: effectiveConfig.localRuntime.api,
-          baseUrl: effectiveConfig.localRuntime.baseUrl,
-          contextWindow: effectiveConfig.localRuntime.model.contextWindow,
-          maxTokens: effectiveConfig.localRuntime.model.maxTokens,
-          reasoning: effectiveConfig.localRuntime.model.reasoning,
-          thinkingMode: effectiveConfig.thinkingMode,
-          supportsAdaptiveThinking: effectiveConfig.localRuntime.model.supportsAdaptiveThinking,
-          ...(effectiveConfig.localRuntime.compat === undefined ? {} : { compat: effectiveConfig.localRuntime.compat }),
-          ...(effectiveConfig.localRuntime.thinkingLevelMap === undefined
-            ? {}
-            : { thinkingLevelMap: effectiveConfig.localRuntime.thinkingLevelMap }),
-        }
-      : {
-          ...(effectiveConfig.baseUrl === undefined ? {} : { baseUrl: effectiveConfig.baseUrl }),
-          thinkingMode: effectiveConfig.thinkingMode,
-          supportsAdaptiveThinking: effectiveConfig.publicProvider === 'anthropic',
-        }
-    const model = buildDynamicModel(effectiveConfig.internalProviderId, effectiveConfig.modelId, overrides)
+    const model = this.#previsitModel(effectiveConfig)
 
     const executeAttempts = async (controlledSignal: AbortSignal | undefined) => {
       const now = Date.now()

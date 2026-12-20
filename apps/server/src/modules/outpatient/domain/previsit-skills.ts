@@ -117,6 +117,7 @@ export function preparePrevisitTurn(
   previous?: PrevisitFactState,
   patientText = input.latestUserMessage,
   interpretation?: Interpretation,
+  native = false,
 ) {
   const statement = previsitStatement(patientText)
   const interruption = !input.imageExcerpts && (interpretation ? interpretation.intent === 'question'
@@ -130,15 +131,15 @@ export function preparePrevisitTurn(
     ...input, duration: correctedDuration,
     agentFindings: input.agentFindings.filter(item => !/^(病程|起病时间)$/u.test(item.label)),
   } : input, fields, clinicalContext)
-  const reads: (keyof typeof tools)[] = ['get_patient_context', 'get_visit_context']
-  if (!interruption) reads.push('get_disease_pack', 'get_collected_facts', 'get_missing_fields')
+  const reads: (keyof typeof tools)[] = native ? [] : ['get_patient_context', 'get_visit_context']
+  if (!native && !interruption) reads.push('get_disease_pack', 'get_collected_facts', 'get_missing_fields')
   const payload: Record<string, unknown> = {
     latestUserMessage: input.latestUserMessage,
     recentTranscript: input.transcript.slice(interruption ? -4 : -14),
     ...(!interruption ? { turnNumber: input.turnNumber, askedWidgetKinds: input.askedWidgetKinds } : {}),
     ...(input.imageExcerpts ? { imageExcerpts: input.imageExcerpts } : {}),
   }
-  let pending: string[] = []
+  let pending: string[] = native ? tools.get_missing_fields().pendingFields : []
   for (const name of reads) {
     const output = tools[name]()
     if ('pendingFields' in output) pending = output.pendingFields
@@ -185,14 +186,20 @@ export function preparePrevisitTurn(
     if (input.imageExcerpts) active.push('attachment-review')
     active.push('previsit-completion', 'doctor-handoff')
   }
-  const instructions = active.map(id => `[${id}] ${skills[id]}`)
+  const nativeHints: Partial<Record<Skill, string>> = {
+    'previsit-completion': '正常收尾前按需逐项核对诊前用药、既往病史与过敏史。患者要求结束时尊重意愿。',
+    'medical-history': '分别核对相关既往病史和家族史，院内背景仅供选择问题。',
+    'patient-interruption': '用日常语言解答患者疑问，保留原问题。',
+    'attachment-review': '确认收到资料，图片摘录只供本轮参考，不能当成患者事实。药盒不能证明服药，不照抄报告。图文同发时也回应患者的文字。',
+  }
+  const instructions = active.map(id => `[${id}] ${native ? nativeHints[id] ?? skills[id] : skills[id]}`)
   if (!interruption) {
     instructions.push('patientFacts 为截至本轮的自述。优先采用已核对和纠正的内容，冲突或不确定的字段不作肯定或否认。仅围绕 visitFocus 追问，避免重复已回答的问题。起病时间和起病方式分别采集，不能给起病方式附加天数。时间范围可用天、周、月、年，具体时间优先于模糊回答。')
-    instructions.push(interpretationPrompt, outputInstructions)
+    if (!native) instructions.push(interpretationPrompt, outputInstructions)
   }
   return {
     skills: active, reads, pending, interruption, state, clarification, correctedDuration, fields,
-    priorScope: previous?.awaitingSafetyScope, interpretation,
+    priorScope: previous?.awaitingSafetyScope, interpretation, tools,
     prompt: instructions.join('\n'),
     payload,
   }
@@ -204,6 +211,7 @@ export function tracePrevisitTurn(
   input: PrevisitAgentTurnInput,
   result: PrevisitAssistResponse,
   callIds: string[],
+  selectedTool?: string,
 ): PrevisitTurnTrace {
   const widget = result.widgets?.[0]
   const collected = plan.interruption ? [] : [
@@ -224,7 +232,7 @@ export function tracePrevisitTurn(
     return Object.entries(widgetTools).find(([, kind]) => kind === widget.kind)?.[0] ?? widget.kind
   }
   const nextField: Record<string, string> = {
-    ask_onset: '病程', onset_range: '病程', ear_onset_mode: '起病方式', ask_duration: '单次发作时长',
+    ask_timeline: '病程', ask_onset: '病程', onset_range: '病程', ear_onset_mode: '起病方式', ask_duration: '单次发作时长',
     dizziness_type: '头晕或天旋地转', ask_tinnitus_sound: '耳鸣性质', ask_onset_mode: '起病方式',
     ear_side: '患耳侧别', ask_ear_side: '患耳侧别', tail_pre_med: '诊前用药', tail_chronic: '既往病史', tail_allergy: '过敏史',
   }
@@ -245,7 +253,7 @@ export function tracePrevisitTurn(
       ...(!result.keepCurrentWidgets ? { awaiting } : {}),
       awaitingSafetyScope: result.keepCurrentWidgets ? plan.priorScope : safetyQuestionScope(awaiting, result.assistantMessage),
     },
-    skills: plan.skills, reads: plan.reads, collected, pending: plan.pending, interaction: interaction(),
+    skills: plan.skills, reads: plan.reads, collected, pending: plan.pending, interaction: selectedTool ?? interaction(),
     omittedImageContext: Boolean(input.imageExcerpts), callIds,
   }
 }

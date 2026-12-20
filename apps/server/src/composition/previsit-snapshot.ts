@@ -9,7 +9,7 @@ import type { PrevisitAiPort } from '../modules/outpatient/ports.ts'
 type Snapshot = Parameters<typeof appendModelCallSnapshot>[1]
 
 export function capturePrevisitCall(
-  input: Parameters<PrevisitAiPort['completeJson']>[0],
+  input: Pick<Parameters<PrevisitAiPort['completeJson']>[0], 'onCall'>,
   attempt: Pick<Snapshot, 'provider' | 'model' | 'included' | 'providerUsage'> & {
     started: number
     ended?: number
@@ -17,6 +17,7 @@ export function capturePrevisitCall(
     contextWindow?: number
     maxTokens?: number
     reply?: string | undefined
+    tools?: string[]
   },
 ) {
   if (!input.onCall) return
@@ -39,7 +40,7 @@ export function capturePrevisitCall(
     })),
     excluded: [],
     response: attempt.reply ? [{ kind: 'ASSISTANT_MESSAGE', content: redactPrevisitText(attempt.reply) }] : [],
-    responseToolNames: [],
+    responseToolNames: attempt.tools ?? [],
   })
   const detail = hydrateModelCallDetail(doc, summary.id)
   if (!detail) return

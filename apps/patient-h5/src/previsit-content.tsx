@@ -755,13 +755,13 @@ export function PrevisitContent({
         })).catch(() => undefined)
 
       if (response === undefined) {
-        if (imageOnly) {
+        if (imageOnly && !previewed) {
           setMessages(history => [...history, {
             id: `m-${++msgSeqRef.current}`, role: 'ai', text: '资料已收到，接诊医生可查看原图。',
           }])
           return
         }
-        if (params.fromComposer && !previsitStatement(params.latestMessageForAgent)) {
+        if (!previewed && params.fromComposer && !previsitStatement(params.latestMessageForAgent)) {
           setPhase(phase)
           const fallback = explainPrevisitUserQuestion(params.latestMessageForAgent, subjectPronoun)
           setMessages(prev => [
