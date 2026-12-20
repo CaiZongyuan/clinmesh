@@ -358,12 +358,18 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getAllByText('原发性高血压').length).toBeGreaterThan(0)
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
     expect(confirmed.getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
-    await user.click(confirmed.getByRole('button', { name: '修改签批诊断' }))
+    await user.click(confirmed.getByRole('button', { name: '核实主诊断 · 流感伴其他呼吸道表现' }))
+    const verification = within(await screen.findByRole('dialog'))
+    expect(verification.getByLabelText('诊断备注')).toHaveProperty('value', draftEntries[0].note)
+    await user.click(verification.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const pending = within(await screen.findByRole('region', { name: '待签批诊断清单' }))
     await user.click(await pending.findByRole('button', { name: '移除 原发性高血压' }))
     await waitFor(() => {
       const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
-      expect(Array.isArray(grp?.payload.items) ? grp.payload.items : []).toHaveLength(1)
+      expect(grp?.payload.items).toEqual([
+        expect.objectContaining({ catalogItemId: draftEntries[0].catalogItemId, role: 'primary', note: draftEntries[0].note }),
+      ])
     }, { timeout: 3_000 })
     expect((await currentActions().findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }) as HTMLButtonElement).disabled).toBe(false)
     await openRoleWorkspaceTab(user, '检验检查')

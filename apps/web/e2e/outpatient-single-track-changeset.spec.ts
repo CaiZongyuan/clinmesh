@@ -201,11 +201,25 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   const myItems = '/api/his/v1/clinical-changesets/my-items'
   const openItem = async (entry: import('@playwright/test').Locator) => {
     const request = page.waitForResponse(response => response.url().includes(`${myItems}?key=`) && response.ok())
+    // 每次点击单独记录本组的轻闪，避免读取响应期间动画结束或沿用上一次的标记。
+    const flash = await page.evaluateHandle(groupId => {
+      const state = { seen: false }
+      const observer = new MutationObserver(records => {
+        if (records.some(({ target }) => target instanceof HTMLElement
+          && target.dataset.returnedGroupId === groupId && target.dataset.proposalLocateFlash === 'true')) {
+          state.seen = true
+          observer.disconnect()
+        }
+      })
+      observer.observe(window.document, { subtree: true, attributes: true, attributeFilter: ['data-proposal-locate-flash'] })
+      return state
+    }, original.groupId)
     await entry.click()
     const response = await request
     expect(await response.json()).toMatchObject({ items: [{ target: { subjectId, groupId: original.groupId } }] })
     await expect(returned).toBeVisible()
-    await expect(returned).toHaveAttribute('data-proposal-locate-flash', 'true')
+    await expect.poll(() => flash.evaluate(state => state.seen)).toBe(true)
+    await flash.dispose()
     return new URL(response.url()).search
   }
   await bell.click()

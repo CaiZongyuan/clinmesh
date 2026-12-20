@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test } from './fixtures.ts'
 
 async function login(page: Page, password: string, role: string) {
@@ -48,7 +49,34 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
   }
 })
 
-test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号', async ({ page, browserApp }) => {
+const autoPrevisit = test.extend<{ clinic: Awaited<ReturnType<typeof startBrowserServer>> & { rounds: number } }>({
+  clinic: async ({ webRoot }, use) => {
+    let rounds = 0
+    const app = await startBrowserServer(webRoot, {
+      demoProfile: 'full-hospital',
+      extraEnabledModules: ['clinical-proposal'],
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          if (input.schemaName === 'previsit_patient') {
+            const review = Object.hasOwn(input.userPayload as object, 'reply')
+            return { model: input.model, content: JSON.stringify(review ? { verdict: 'supported' } : { reply: '没有其他补充了。', done: false }) }
+          }
+          if (input.schemaName !== 'previsit_intake') throw new Error(input.schemaName)
+          rounds += 1
+          return { model: input.model, content: JSON.stringify({
+            reply: '还有什么需要补充的吗？', intents: [], changes: [], guides: [], card: null, needsOnsite: false,
+            gap: rounds === 1 ? 'history' : null, closure: rounds === 1 ? null : 'clear',
+          }) }
+        },
+      },
+    })
+    try { await use({ ...app, get rounds() { return rounds } }) }
+    finally { await app.close() }
+  },
+})
+
+autoPrevisit('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号', async ({ page, clinic: browserApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(browserApp.origin + '/consultation')
   await login(page, browserApp.password, 'doctor')
@@ -63,6 +91,8 @@ test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号',
   await entry.getByRole('button', { name: '开始体验' }).click()
   // 医生站在待接诊时跟随服务端交接进度，刷新后继续原挂号。
   await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
+  await expect(page.getByRole('tab', { name: '待诊', exact: true })).toHaveAttribute('aria-selected', 'true')
+  expect(browserApp.rounds).toBe(2)
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
   await page.reload()
   await open.click()
@@ -73,5 +103,6 @@ test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号',
   await expect(page.getByRole('region', { name: '当前患者' })).toContainText('林婉清')
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
   await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
+  await expect(page.getByRole('tab', { name: '待诊', exact: true })).toHaveAttribute('aria-selected', 'true')
   if (process.env.CLINMESH_T06_SHOTS_DIR) await page.screenshot({ path: process.env.CLINMESH_T06_SHOTS_DIR + '/continue.png' })
 })
