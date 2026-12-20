@@ -149,13 +149,13 @@ const THEMES: readonly RoadmapThemeMeta[] = [
     id: 'docs-ontology',
     label: '交互式文档门户与开发者体验',
     shortLabel: '文档门户',
-    description: '基于一期三上下文词汇表、门诊本体与 Rspress 门户，向双语、接口试玩与轨迹视图演进。',
+    description: '基于一期四上下文词汇表、门诊本体、Agent 评测轨迹视图与 Rspress 门户，向中英双语与接口试玩演进。',
   },
   {
     id: 'agent-ops',
     label: 'Agent 协作内核与操作面投影',
     shortLabel: 'Agent 与协议',
-    description: '围绕统一 hisOperationCatalog、Clinician Assistant 原位协同深化、Agent-First CLI 与无状态渐进式 MCP。',
+    description: '围绕统一 hisOperationCatalog、跨语言操作面投影、Agent-First CLI 与无状态渐进式 MCP。',
   },
   {
     id: 'sim-eval-platform',
@@ -243,7 +243,7 @@ const KNOWN_HISTORICAL_ERAS: readonly KnownHistoricalEraSpec[] = [
     rangeLabel: '2026-12',
     dateStart: '2026-12-01',
     dateEnd: '2026-12-31',
-    summary: '确立 6 共享包 + 薄内核 + 16 服务端模块与前端 11 功能模块 AST 边界，落地 @clinmesh/data-foundation、黄金病例体系、DuckLake/离仓分发与可选 Mirage VFS。',
+    summary: '确立 7 共享包 + 薄内核 + 23 服务端模块与前端 13 功能模块及 4 插件边界，落地 @clinmesh/data-foundation、黄金病例体系、DuckLake/离仓分发与可选 Mirage VFS。',
   },
 ]
 
@@ -277,12 +277,6 @@ const TRACK_CLASSIFICATION_RULES: readonly TrackClassificationRule[] = [
     id: 'plan-data-foundation-governance',
     match: /数据底座|数据治理|黄金病例/,
     theme: 'sim-eval-platform',
-    defaultHorizon: 'next',
-  },
-  {
-    id: 'plan-assistant-ambient',
-    match: /临床助手|原位协同|无感伴随/,
-    theme: 'agent-ops',
     defaultHorizon: 'next',
   },
   {
