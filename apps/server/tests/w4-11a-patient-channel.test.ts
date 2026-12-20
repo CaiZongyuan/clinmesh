@@ -431,8 +431,8 @@ it('PF-04 完诊拒绝上传，外院资料归档成功后完诊，同键重放�
     body: JSON.stringify({ expectedVersions: { [encounterRef]: latestEncounterVersion }, input: {} }),
   })
   expect(completeRes.status, JSON.stringify(await completeRes.clone().json())).toBe(200)
-  await rejected(await uploadDoc(), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
-  await rejected(await uploadDoc(supplementHeaders), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
+  await rejected(await uploadDoc(), 401, 'PATIENT_CHANNEL_VISIT_ENDED')
+  await rejected(await uploadDoc(supplementHeaders), 401, 'PATIENT_CHANNEL_VISIT_ENDED')
 
   // 完诊后，用原幂等键重放已成功的归档意图必须原样返回原回执
   const replayArchive = await runtime.app.request(archivePath, {
@@ -1002,7 +1002,7 @@ it('复诊在兑换后可选核对，挂号失效后即使已核对也不能访�
     headers: { origin, cookie, 'x-patient-page': response.headers.get('x-patient-page')!,
       'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() },
     body: new Uint8Array(jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data),
-  }), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
+  }), 401, 'PATIENT_CHANNEL_VISIT_ENDED')
 })
 
 it('业务时间到就诊日结束和七天边界立即失效，切代后旧入口无效', async () => {
@@ -1156,4 +1156,24 @@ it.each(['前降支近段可见斑块', '未见明显斑块', null])('本次挂�
   expect(await facts()).toMatchObject([{ category: 'examination', eligibleForScoringAndRedLine: true,
     provenance: { reportedFact: { subjectId: caseId }, sourceSystemId: 'clinmesh-external-manual-entry' },
     value: { rawText: expect.stringContaining(finding) } }])
+})
+
+it('诊前重签拒绝旧票和旧会话，退号只向匹配页面返回结束原因', async () => {
+  const { runtime, registration, token, post } = await setup()
+  const issue = () => token('previsit', registration.registrationId)
+  const old = await issue()
+  const exchange = async () => {
+    const response = await post('exchange', { entryToken: await issue() })
+    await sessionData(response)
+    return { cookie: response.headers.get('set-cookie')!.split(';')[0]!, 'x-patient-page': response.headers.get('x-patient-page')! }
+  }
+  const read = (headers: Record<string, string>) => runtime.app.request(prefix + '/previsit/task', { headers })
+  const first = await exchange()
+  await rejected(await post('exchange', { entryToken: old }), 401, 'PATIENT_CHANNEL_ENTRY_REPLACED')
+  const current = await exchange()
+  await rejected(await read(first), 401, 'PATIENT_CHANNEL_ENTRY_REPLACED')
+  runtime.database.driver.prepare("UPDATE registration SET status='cancelled' WHERE registration_id=?").run(registration.registrationId)
+  await rejected(await read({ ...first, cookie: current.cookie }), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
+  const body = await rejected(await read(current), 401, 'PATIENT_CHANNEL_VISIT_ENDED')
+  expect(body).not.toContain(registration.registrationId)
 })

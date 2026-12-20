@@ -60,7 +60,7 @@ export const previsitModule: ModuleDefinition = {
       await next()
     })
     router.get(path, async c => {
-      const session = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
+      const session = channel.authenticate(getCookie(c, 'cm_patient') ?? '', c.req.header('x-patient-page') ?? '')
       if (session.scopeKind !== 'previsit' || c.req.header('x-patient-page') !== session.sessionId) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }
@@ -68,7 +68,6 @@ export const previsitModule: ModuleDefinition = {
       const view = tasks.view(session)
       if (wait !== String(view.revision)) return c.json(view)
       // 只传递本会话可见的新快照，事件内容和其他就诊标识不下发。
-      const ended = tasks.visitEnd?.(session)
       const signal = c.req.raw.signal
       await new Promise<void>(resolve => {
         const finish = () => {
@@ -86,15 +85,8 @@ export const previsitModule: ModuleDefinition = {
         else signal.addEventListener('abort', finish, { once: true })
       })
       if (signal.aborted) return c.body(null, 204)
-      try {
-        const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
-        if (current.sessionId !== session.sessionId) throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
-        return c.json(tasks.view(current))
-      } catch (error) {
-        // 订阅期间就诊结束，正常关闭本次等待，不再返回患者快照。
-        if (error instanceof IdentityError && error.code === 'PATIENT_CHANNEL_ENTRY_INVALID' && ended?.()) return c.body(null, 204)
-        throw error
-      }
+      const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '', session.sessionId)
+      return c.json(tasks.view(current))
     })
     if (context.preset === 'previsit-only') {
       channel.registerResolver('previsit', (target, issuer) => {
@@ -110,7 +102,7 @@ export const previsitModule: ModuleDefinition = {
       const input = parsed.data
       const cookie = getCookie(c, 'cm_patient') ?? ''
       const page = c.req.header('x-patient-page') ?? ''
-      const session = channel.authenticate(cookie)
+      const session = channel.authenticate(cookie, page)
       if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }

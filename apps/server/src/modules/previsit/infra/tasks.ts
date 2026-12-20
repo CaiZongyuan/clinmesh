@@ -93,8 +93,6 @@ export class PrevisitTasks implements PrevisitTaskPort {
   bindHospitalRecords: PrevisitTaskPort['bindHospitalRecords'] = read => { this.hospitalRecords = read }
   private waitingRoom?: Parameters<PrevisitTaskPort['bindWaitingRoom']>[0]
   bindWaitingRoom: PrevisitTaskPort['bindWaitingRoom'] = read => { this.waitingRoom = read }
-  visitEnd?: Parameters<PrevisitTaskPort['bindVisitEnd']>[0]
-  bindVisitEnd: PrevisitTaskPort['bindVisitEnd'] = watch => { this.visitEnd = watch }
 
   private auditRejections(actor: ActorContext, sessionId: string, turn: number, suggestion?: Suggestion) {
     const reject = (reason: string) => this.unit.commands.auditRead(actor, 'previsit.reject.' + reason, { sessionId, turn }, 'failed')

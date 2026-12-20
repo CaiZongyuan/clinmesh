@@ -19,7 +19,7 @@ export interface PrevisitTaskPort {
   bindPatientTurn(record: (session: PatientChannelSession, view: PrevisitTaskView, text: string, reply: PrevisitTurn, now: string) => void): void
   bindHospitalRecords(read: (session: PatientChannelSession) => readonly PrevisitRecord[]): void
   bindWaitingRoom(read: (session: PatientChannelSession) => (TurnContext & Pick<PrevisitTaskView, 'waiting'>) | undefined): void
-  bindVisitEnd(watch: (session: PatientChannelSession) => (() => boolean) | undefined): void
+
   create(actor: ActorContext, input: TaskScope & {
     records?: readonly PrevisitRecord[]
     visitDate: string

@@ -148,7 +148,7 @@ it.each(['直达', '扫码', '刷新', '失效'])('预问诊%s不等待开场，
     }
     if (!path.endsWith('/task') || new Headers(init.headers).has('X-Previsit-Wait')) return new Promise<Response>(() => {})
     requests.push(init.method ?? 'GET')
-    if (kind === '失效') return new Response(null, { status: 403 })
+    if (kind === '失效') return Response.json({ error: { code: 'PATIENT_CHANNEL_SCOPE_DENIED', message: '无权处理' } }, { status: 403 })
     if (init.method) return waiting
     return Response.json({
       revision: 0, messages: [], organized: false, turns: [], visitFacts: { version: 0, facts: [], clues: [] },
@@ -170,6 +170,27 @@ it.each(['直达', '扫码', '刷新', '失效'])('预问诊%s不等待开场，
     fireEvent.change(input, { target: { value: '我想先说' } })
     expect(input.value).toBe('我想先说')
     expect(main.textContent).not.toContain('占位问候')
+  } finally {
+    await act(async () => controller.unmount())
+  }
+})
+
+it.each([
+  ['PATIENT_CHANNEL_VISIT_ENDED', '本次就诊已结束'],
+  ['PATIENT_CHANNEL_ENTRY_REPLACED', '入口已失效，请用最新的入口或二维码继续'],
+  ['PATIENT_CHANNEL_ENTRY_EXPIRED', '入口已过期'],
+  ['SERVICE_UNAVAILABLE', '重新加载'],
+])('刷新按错误码 %s 显示状态', async (code, expected) => {
+  const { createPrevisitController } = await import('../src/previsit-app.tsx')
+  sessionStorage.setItem('patient-previsit-page', 'test')
+  history.replaceState({ page, nonce: 'test' }, '', '/p/previsit')
+  const main = document.createElement('main')
+  document.body.append(main)
+  const controller = createPrevisitController(main)
+  vi.stubGlobal('fetch', async () => Response.json({ error: { code, message: '拒绝' } }, { status: 401 }))
+  try {
+    await act(async () => controller.mount())
+    expect(main.textContent).toContain(expected)
   } finally {
     await act(async () => controller.unmount())
   }

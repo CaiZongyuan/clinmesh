@@ -1,6 +1,6 @@
 import * as z from 'zod/mini'
 import { Lock } from 'lucide-react'
-import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
+import { patientSessionSchema, previsitEntryErrorSchema, type PrevisitEntryErrorCode } from '@clinmesh/contracts/patient-channel'
 import { Previsit } from './previsit.tsx'
 import { renderTree, unmountTree } from './store.ts'
 import { taskSchema, type Task, type Send } from './task.ts'
@@ -38,7 +38,16 @@ export function createPrevisitController(main: HTMLElement) {
       )
     else renderTree(<p role="status">正在更新…</p>, main)
   }
-  function end(completed = false) {
+  async function rejectEntry(response: Response, signal: AbortSignal) {
+    const { error } = previsitEntryErrorSchema.parse(await response.json())
+    signal.throwIfAborted()
+    end(error.code)
+    return false
+  }
+  function end(code: PrevisitEntryErrorCode = 'PATIENT_CHANNEL_ENTRY_INVALID') {
+    const title = code === 'PATIENT_CHANNEL_VISIT_ENDED' ? '本次就诊已结束'
+      : code === 'PATIENT_CHANNEL_ENTRY_EXPIRED' ? '入口已过期'
+      : '入口已失效，请用最新的入口或二维码继续'
     life.abort()
     watch?.abort()
     page = token = ''
@@ -51,7 +60,7 @@ export function createPrevisitController(main: HTMLElement) {
           <div className="ico">
             <Lock />
           </div>
-          <h2>{completed ? '本次就诊已结束' : '入口已失效，请用最新的入口或二维码继续'}</h2>
+          <h2>{title}</h2>
         </div>
       </div>,
       main,
@@ -70,11 +79,7 @@ export function createPrevisitController(main: HTMLElement) {
       ...(input && { method: 'POST', body: JSON.stringify({ ...input, revision: task?.revision }) }),
     })
     signal.throwIfAborted()
-    if ((listener && response.status === 204) || [401, 403, 410].includes(response.status)) {
-      end(response.status === 204 || response.status === 410)
-      return false
-    }
-    if (!response.ok) throw new Error()
+    if (!response.ok) return rejectEntry(response, signal)
     const data = taskSchema.parse(await response.json())
     signal.throwIfAborted()
     if (!task || data.revision >= task.revision) task = data
@@ -125,8 +130,8 @@ export function createPrevisitController(main: HTMLElement) {
         })
         signal.throwIfAborted()
         if (!response.ok) {
-          if ([400, 401, 403, 410].includes(response.status)) return end(response.status === 410)
-          throw new Error()
+          await rejectEntry(response, signal)
+          return
         }
         const session = patientSessionSchema.parse(await response.json())
         signal.throwIfAborted()
