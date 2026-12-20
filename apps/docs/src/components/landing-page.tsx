@@ -35,7 +35,7 @@ export function LandingPage({
   readonly summary?: LandingSummaryProjection | undefined
 }): React.JSX.Element {
   const stats = [
-    { value: '10', label: '类医院岗位' },
+    { value: '11', label: '类医院岗位' },
     { value: String(metrics.catalogOperationCount), label: '项 Agent 可调用操作' },
     { value: 'R5', label: 'FHIR 5.0.0 互操作' },
     { value: '100%', label: '合成数据' },
@@ -63,7 +63,7 @@ export function LandingPage({
           虚拟公立医院
         </h1>
         <p className="cm-hero-sub">
-          ClinMesh 是一套可运行的中国公立医院仿真 HIS。合成患者、10 类岗位与真实临床流程，让 Agent 像医生一样接诊、开单、协作——每一步都受医院规则约束，并能在同一病例上反复评测。
+          ClinMesh 是一套可运行的中国公立医院仿真 HIS。合成患者、11 类岗位与真实临床流程，让 Agent 像医生一样接诊、开单、协作——每一步都受医院规则约束，并能在同一病例上反复评测。
         </p>
         <div className="cm-hero-ctas">
           <a className="cm-pill cm-pill--dark cm-pill--lg" href="#try">实时体验工作台</a>

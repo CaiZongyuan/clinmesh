@@ -45,7 +45,7 @@ pnpm dev:server`,
     steps: [
       '运行 pnpm dev:server 自动同步 ICD-10、药品、检验与 58 份离线指南',
       '使用合成岗位账号（如 doctor@demo.clinmesh.local，密码见 .env.example）登录',
-      '以管理员在「模拟数据」一键准备 PCI 黄金病例或 5 例心肾专病包',
+      '以管理员在「模拟数据 → 数据与环境管理」准备 PCI 黄金病例或 5 例心肾专病包（PCI 住院流程须先设 CLINMESH_DEMO_PROFILE=full-hospital）',
     ],
     primaryLink: { label: '完整本地部署指南', to: '/docs/deployment' },
   },
@@ -61,7 +61,7 @@ pnpm clinmesh registration synthetic-case list
 pnpm clinmesh doctor case get --case-id <caseId>`,
     steps: [
       '由管理员签发单岗位短期 Capability Grant，严格限定允许调用的 operation',
-      '参考 apps/cli/skills/clinmesh-* 九个运行时技能获取意图路由与恢复规范',
+      '参考 apps/cli/skills/clinmesh-* 十个运行时技能获取意图路由与恢复规范',
       '遇到结果未知或并发冲突时按原幂等键查询回执，绝不盲目重复写入',
     ],
     primaryLink: { label: '查看 Agent 操作面与 CLI', to: '/agent/operations' },
@@ -75,7 +75,7 @@ pnpm clinmesh doctor case get --case-id <caseId>`,
     codeLabel: '.env · 可选模型、百炼语音与 DRG 规则',
     command: `# 可选：接入 OpenAI 兼容端点或本地 pi/claude/codex CLI
 CLINMESH_AI_BASE_URL=https://provider.example/v1
-# 可选：阿里云百炼实时听写与患者朗读（未配置时回退浏览器语音）
+# 可选：阿里云百炼实时听写与患者朗读（策略允许且未配置时回退浏览器语音，或接入院内 FunASR / CosyVoice）
 BAILIAN_TOKEN=replace-with-local-key
 # 可选：启用核验后的 CHS-DRG 3.0 运行时分组
 CLINMESH_DRG_RULES_DIRECTORY=.data/drg-rules/clinmesh-chs-drg-30-2026-10-25.conditions-v2
@@ -294,7 +294,7 @@ export function QuickstartSection({
               <strong>{`${catalogOperationCount} 项操作与 Skills`}</strong>
               <ArrowUpRight aria-hidden="true" size={15} />
             </div>
-            <p>离线浏览全部受控 HIS Operation 契约与 9 个岗位 CLI Skills。</p>
+            <p>离线浏览全部受控 HIS Operation 契约与 10 个 CLI Skills。</p>
           </PortalLink>
         </div>
       </div>

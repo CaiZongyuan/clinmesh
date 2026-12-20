@@ -120,7 +120,7 @@ export function getRiskTierMeta(tier: BenchmarkToolRiskTier): {
         label: 'high-risk-write · 高危写入',
         badgeVariant: 'destructive',
         boundaryNote:
-          '命中 confirm 红线：生产环境必须经人工 Park 审批或原位 data-agent-confirm 确认；禁止在 QuickJS 沙箱内越权调用。',
+          '命中 high-risk-write 风险分级：内置助手不得直接执行，临床建议经提案草稿层交医生在中栏采纳与签批（页面责任控件标记 data-agent-responsibility，兼容既有 data-agent-confirm，拒绝代点）；人工 CLI 须 --yes 确认，禁止在 QuickJS 沙箱内调用。',
       }
     case 'write':
       return {

@@ -94,18 +94,18 @@ describe('extractRoadmapTimelineProjection', () => {
     expect(roadmapProjection.stats.implementedAdrCount).toBe(decisionsProjection.stats.total)
     expect(roadmapProjection.stats.keyMilestoneCount).toBeGreaterThanOrEqual(15)
 
-    // Strictly parses all 9 planned tracks from docs/ROADMAP.md
-    expect(roadmapProjection.plannedTracks).toHaveLength(9)
-    expect(roadmapProjection.stats.plannedTrackCount).toBe(9)
-    expect(roadmapProjection.stats.plannedNextCount).toBe(7)
-    expect(roadmapProjection.stats.plannedLaterCount).toBe(2)
+    // Strictly parses all 8 planned tracks from docs/ROADMAP.md
+    expect(roadmapProjection.plannedTracks).toHaveLength(8)
+    expect(roadmapProjection.stats.plannedTrackCount).toBe(8)
+    expect(roadmapProjection.stats.plannedNextCount).toBe(5)
+    expect(roadmapProjection.stats.plannedLaterCount).toBe(3)
 
     // Parses ROADMAP boundaries & PRODUCT baseline summary
     expect(roadmapProjection.roadmapBoundaries.length).toBeGreaterThanOrEqual(3)
-    expect(roadmapProjection.productBaseline.capabilities).toHaveLength(6)
-    expect(roadmapProjection.productBaseline.entrySurfaces).toHaveLength(3)
-    expect(roadmapProjection.stats.productCapabilityCount).toBe(6)
-    expect(roadmapProjection.stats.entrySurfaceCount).toBe(3)
+    expect(roadmapProjection.productBaseline.capabilities).toHaveLength(8)
+    expect(roadmapProjection.productBaseline.entrySurfaces).toHaveLength(4)
+    expect(roadmapProjection.stats.productCapabilityCount).toBe(8)
+    expect(roadmapProjection.stats.entrySurfaceCount).toBe(4)
 
     // Clear implemented vs planned separation
     const milestoneIds = new Set<string>()
@@ -218,7 +218,7 @@ describe('extractRoadmapTimelineProjection', () => {
           '',
           '| 入口 | 谁在使用 | 正式业务动作由谁提交 |',
           '| --- | --- | --- |',
-          '| Web 工作台 | 人类医生 | 登录人类 |',
+          '| Web 工作台 | 人类医生（`features/*` + `plugins/*`） | 登录人类 |',
           '',
         ].join('\n'),
         'utf8',
@@ -291,6 +291,7 @@ describe('extractRoadmapTimelineProjection', () => {
       expect(result.plannedTracks[0]?.issues).toEqual([999])
       expect(result.plannedTracks[0]?.docs.map(d => d.path)).toEqual(['docs/architecture/system.md'])
       expect(result.plannedTracks[1]?.horizon).toBe('later')
+      expect(result.productBaseline.entrySurfaces[0]?.consumer).toBe('人类医生（features/* + plugins/*）')
       expect(serialized).not.toContain('secret-plan')
       expect(serialized).not.toContain('private-research')
       expect(serialized).not.toContain('proposed/')

@@ -64,7 +64,7 @@ export function EcosystemSpecsSection({
         { text: '58 份离线指南', to: '/architecture/clinical-decision-support' },
         { text: 'CHS-DRG 3.0', to: '/architecture/drg-grouping' },
         { text: '11 模型门诊本体', to: '/ontology/models' },
-        { text: '9 个岗位 CLI Skills', to: '/agent/operations' },
+        { text: '10 个 CLI Skills', to: '/agent/operations' },
       ],
       moreLabel: '操作目录',
       moreTo: '/agent/operations',
