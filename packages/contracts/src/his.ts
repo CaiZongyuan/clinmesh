@@ -1197,6 +1197,7 @@ export const patientPayerTypeSchema = z.enum(['social-insurance', 'self-pay'])
 export type PatientPayerType = z.infer<typeof patientPayerTypeSchema>
 
 export const doctorQueueItemSchema = z.object({
+  previsitProgress: z.strictObject({ rounds: z.int().nonnegative(), handedOff: z.boolean() }).optional(),
   investigationProgress: z.enum(['awaiting-payment', 'in-progress', 'partial-reports', 'reports-ready']).optional(),
   arrivedAt: z.iso.datetime({ offset: true }).optional(),
   caseId: z.string().min(1),

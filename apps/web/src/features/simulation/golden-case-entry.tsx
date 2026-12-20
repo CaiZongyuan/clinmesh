@@ -33,8 +33,8 @@ const caseCards = {
     ariaEn: 'Case 1 · Three weeks of exertional chest tightness',
     titleZh: '病例一 · 劳力性胸闷三周',
     titleEn: 'Case 1 · Exertional chest tightness (3 wk)',
-    summaryZh: '56 岁男性 · 快走及上坡时胸骨后发紧三周，伴外院冠脉检查文字资料；练习问诊、外院资料核验与综合评估。',
-    summaryEn: '56M · Three weeks of exertional chest tightness with outside coronary record; practice intake, document review and assessment.',
+    summaryZh: '56 岁男性 · 快走及上坡时胸骨后发紧三周，伴外院冠脉检查文字资料。',
+    summaryEn: '56M · Three weeks of exertional chest tightness with outside coronary record.',
     goalZh: '预问诊 · 外院核验 · 检查复核',
     goalEn: 'Intake · Outside review · Testing',
     wavePath: 'M0 28H34L42 25L49 28H74L82 35L90 6L100 48L108 28H126Q138 12 152 28H198L206 33L214 8L224 47L232 28H250Q262 13 276 28H308',
@@ -45,8 +45,8 @@ const caseCards = {
     ariaEn: 'Case 2 · Two weeks of intermittent exertional chest tightness',
     titleZh: '病例二 · 间断活动后胸闷两周',
     titleEn: 'Case 2 · Intermittent chest tightness (2 wk)',
-    summaryZh: '46 岁女性 · 快步走或爬楼后偶感胸闷两周，伴外院冠脉检查文字资料；练习问诊、外院资料核验与鉴别评估。',
-    summaryEn: '46F · Two weeks of intermittent exertional chest tightness with outside coronary record; practice intake, document review and differential evaluation.',
+    summaryZh: '46 岁女性 · 快步走或爬楼后偶感胸闷两周，伴外院冠脉检查文字资料。',
+    summaryEn: '46F · Two weeks of intermittent exertional chest tightness with outside coronary record evaluation.',
     goalZh: '预问诊 · 外院核验 · 鉴别评估',
     goalEn: 'Intake · Outside review · Differential',
     wavePath: 'M0 36Q32 37 52 22T102 22T152 22T202 22T252 22T308 22',
@@ -149,7 +149,6 @@ function CaseSelection({
   const [previsitMode, setPrevisitMode] = useState<NonNullable<CoronarySelection['previsitMode']>>(run?.previsitMode ?? 'human')
   const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
   const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
-  const [aiPrevisitStatus, setAiPrevisitStatus] = useState<string | null>(null)
   const [requestedPrompt, setPrompt] = useState<PromptState | null>(null)
   const [dismissedConflict, setDismissedConflict] = useState(false)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
@@ -227,7 +226,6 @@ function CaseSelection({
         return
       }
       if (effectivePrevisit === 'ai' && handoff?.outpatientCaseId) {
-        setAiPrevisitStatus(zh ? 'AI 后台预问诊已启动（将自动完成多轮对话收束），可随时前往医生站查看进度或抢先接诊。' : 'AI background pre-visit started. You can open the doctor workbench now.')
         onContinue?.(handoff.outpatientCaseId)
       }
     },
@@ -287,7 +285,6 @@ function CaseSelection({
   function choose(next: CoronarySelection) {
     end.reset()
     prepare.reset()
-    setAiPrevisitStatus(null)
     setDraftId(next.draftId)
     try { sessionStorage.setItem(scope, JSON.stringify(next)) } catch { /* The mounted session retains the intent. */ }
     setPrevisitMode(next.previsitMode ?? next.participation)
@@ -330,33 +327,24 @@ function CaseSelection({
   async function handleRequestRestart(target: CoronaryActiveRun) {
     prepare.reset()
     end.reset()
-    let latest = target
-    try {
-      const refreshed = await activeRuns.refetch()
-      const matches = refreshed.data?.filter(item => item.draftId === target.draftId)
-      if (!matches || matches.length !== 1 || matches[0]?.caseId !== target.caseId) return
-      const freshMatch = matches[0]
-      if (freshMatch) latest = freshMatch
-    } catch {
-      // Fall back to the run snapshot already loaded; server still enforces confirmation.
-    }
-    if (latest.pendingItems.length > 0) {
+    const refreshed = await activeRuns.refetch()
+    if (!refreshed.isSuccess) return
+    const matches = refreshed.data.filter(item => item.draftId === target.draftId)
+    const latest = matches[0]
+    if (matches.length === 1 && latest?.caseId === target.caseId) {
       setPrompt({ mode: 'restart-confirm', run: latest })
-      return
     }
-    const next = buildFreshSelection(latest.draftId, latest.selection)
-    prepare.mutate({ selection: next, restart: true })
   }
 
   function handleConfirmRestart(target: CoronaryActiveRun) {
     const next = buildFreshSelection(target.draftId, target.selection)
-    prepare.mutate({ selection: next, restart: true, confirmPending: true })
+    prepare.mutate({ selection: next, restart: true, confirmPending: target.pendingItems.length > 0 })
   }
 
   function start() {
-    setAiPrevisitStatus(null)
     if (activeRunForDraft) {
-      handleSelectCaseCard(draftId)
+      if (duplicates.length > 1) handleSelectCaseCard(draftId)
+      else void handleRequestRestart(activeRunForDraft)
       return
     }
     const next: CoronarySelection = selected && !status ? selected : buildFreshSelection(draftId)
@@ -370,6 +358,8 @@ function CaseSelection({
   const terminal = progress?.stage === 'ended' || progress?.stage === 'finished'
   const error = end.error ?? prepare.error ?? pack.error ?? catalog.error ?? activeRuns.error
   const errorText = error ? getWorkspaceErrorMessage(error, getWorkspaceMessages(locale)) : null
+  const resumable = activeRunForDraft?.outpatientCaseId && duplicates.length === 1
+    && !['ended', 'finished', 'triage', 'registration'].includes(activeRunForDraft.stage) ? activeRunForDraft : undefined
   const stageMeta = stageIndex(progress?.stage)
 
   const stageLabelMap = {
@@ -413,9 +403,6 @@ function CaseSelection({
               <h2 className="text-base font-semibold tracking-tight">{zh ? '黄金案例 · 心血管内科门诊评估' : 'Golden case · Cardiology outpatient assessment'}</h2>
               <Badge variant="secondary">{zh ? '心血管内科' : 'Cardiology'}</Badge>
             </div>
-            <p className="mt-1 text-sm text-muted-foreground">{zh
-              ? '两例独立合成病例，从门诊挂号与预问诊出发，完整演练外院资料核验、检查复核与循证评估。'
-              : 'Two independent synthetic cases for practicing pre-visit intake, outside record verification, local testing and evidence-based assessment.'}</p>
           </div>
         </div>
 
@@ -583,8 +570,8 @@ function CaseSelection({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {onContinue && progress?.outpatientCaseId && !['ended', 'finished', 'triage', 'registration'].includes(progress.stage) ? (
-                <Button type="button" agentResponsibility onClick={start}>
+              {onContinue && resumable ? (
+                <Button type="button" agentResponsibility disabled={prepare.isPending || end.isPending} onClick={() => handleResume(resumable)}>
                   <PlayIcon aria-hidden="true" className="size-3.5" />
                   <span>{zh ? '继续体验' : 'Continue'}</span>
                 </Button>
@@ -593,12 +580,12 @@ function CaseSelection({
               <Button
                 type="button"
                 agentResponsibility
-                variant={onContinue && progress?.outpatientCaseId && !terminal ? 'outline' : 'default'}
-                disabled={activeRuns.isLoading || prepare.isPending || pack.isLoading || pack.isError}
+                variant={onContinue && resumable ? 'outline' : 'default'}
+                disabled={activeRuns.isFetching || end.isPending || prepare.isPending || pack.isLoading || pack.isError}
                 onClick={start}
               >
                 {status ? <RotateCcwIcon aria-hidden="true" className="size-3.5" /> : <HeartPulseIcon aria-hidden="true" className="size-3.5" />}
-                <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
+                <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status || activeRunForDraft ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
               </Button>
 
               {selected && progress && !terminal && duplicates.length < 2 ? (
@@ -621,9 +608,9 @@ function CaseSelection({
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" agentResponsibility disabled={activeRuns.isLoading || prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
+            <Button type="button" agentResponsibility disabled={activeRuns.isFetching || end.isPending || prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
               <HeartPulseIcon aria-hidden="true" />
-              <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
+              <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status || activeRunForDraft ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
             </Button>
             {selected && progress && !terminal && duplicates.length < 2 ? (
               <Button type="button" agentResponsibility variant="outline" data-agent-confirm="" disabled={end.isPending || prepare.isPending}
@@ -667,24 +654,11 @@ function CaseSelection({
           </div>
         ) : null}
 
-        {aiPrevisitStatus ? (
-          <p role="status" className="w-full rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-sm text-info">
-            {aiPrevisitStatus}
-          </p>
+        {!terminal && (started || ready) ? (
+          <Badge role="status" variant="secondary">{started ? (zh ? '已挂号' : 'Registered') : (zh ? '已就绪' : 'Ready')}</Badge>
         ) : null}
-
-        <p role="status" className="w-full text-xs text-muted-foreground">{terminal
-          ? zh ? '保留本次诊疗记录和审计。' : 'Clinical and audit records are retained.'
-          : started
-            ? zh ? '已挂号 · 在本次门诊中继续接诊。' : 'Registered. Continue the current encounter.'
-            : ready ? zh ? '已就绪 · 请挂号员确认专病号。' : 'Ready. Confirm registration.'
-              : zh ? '门诊挂号 → 预问诊 → 外院核验与检查复核 → 完诊' : 'Registration → Intake → Review and testing → Completion'}</p>
-
         {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
-          ? renderPrevisit(progress.registrationId)
-          : (previsitMode === 'human' || participation === 'human') && started && !terminal ? (
-            <p className="text-sm">{zh ? '请有权职工在原挂号上签发诊前入口，患者可独立填写。' : 'Authorized staff can issue the intake link on this registration.'}</p>
-          ) : null}
+          ? renderPrevisit(progress.registrationId) : null}
 
         {bridge ? <JourneyControl zh={zh} /> : null}
         {errorText ? <p role="alert" className="w-full text-sm text-destructive">{errorText}</p> : null}

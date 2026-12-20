@@ -946,11 +946,11 @@ export class OutpatientCaseRepository {
       whereSql += ' AND outpatient_case.case_id IN (SELECT value FROM json_each(?))'
       params.push(JSON.stringify(input.caseIds))
     }
-    const rows = z.array(doctorCaseJoinRowSchema).parse(
+    const rows = z.array(doctorCaseJoinRowSchema.extend({ registration_id: z.string() })).parse(
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
-          outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+          outpatient_case.doctor_task_id, outpatient_case.arrived_at, outpatient_case.registration_id,
           registration.registration_number,
           triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
@@ -994,7 +994,7 @@ export class OutpatientCaseRepository {
       EXPLAIN QUERY PLAN
       SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
         outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
-        outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+        outpatient_case.doctor_task_id, outpatient_case.arrived_at, outpatient_case.registration_id,
         registration.registration_number,
         triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
       FROM outpatient_case

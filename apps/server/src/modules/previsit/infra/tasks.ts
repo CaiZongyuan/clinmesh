@@ -363,6 +363,23 @@ export class PrevisitTasks implements PrevisitTaskPort {
     }
   }
 
+  progressByVisit(actor: ActorContext, scopes: TaskScope[]) {
+    const progress = new Map<string, { rounds: number; handedOff: boolean }>()
+    if (!scopes.length) return progress
+    const patients = new Map(scopes.map(scope => [scope.visitId, scope.patientId]))
+    const rows = z.array(z.object({
+      visitId: z.string(), patientId: z.string(), rounds: z.int().nonnegative(), handedOff: z.union([z.literal(0), z.literal(1)]),
+    })).parse(this.unit.database.driver.prepare(`
+      SELECT visit_id AS visitId, patient_id AS patientId, json_array_length(content, '$.messages') AS rounds,
+        receipt IS NOT NULL AS handedOff
+      FROM previsit_task WHERE workspace_id=? AND epoch=? AND visit_id IN (SELECT value FROM json_each(?))
+    `).all(actor.workspaceId, actor.epoch, JSON.stringify([...patients.keys()])))
+    for (const row of rows) {
+      if (patients.get(row.visitId) === row.patientId) progress.set(row.visitId, { rounds: row.rounds, handedOff: row.handedOff === 1 })
+    }
+    return progress
+  }
+
   simulationTurns(actor: ActorContext, scope: TaskScope) {
     const task = this.find({ ...actor, scopeId: scope.visitId })
     if (!task?.receipt || task.patientId !== scope.patientId || !task.content.simulation) {

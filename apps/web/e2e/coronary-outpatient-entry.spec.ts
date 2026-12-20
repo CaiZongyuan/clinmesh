@@ -39,8 +39,9 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
     await expect(entry.getByRole('button', { name: /病例一/ })).toHaveAttribute('aria-pressed', 'true')
     await entry.getByRole('button', { name: '重新体验', exact: true }).click()
     const prompt = page.getByRole('dialog')
-    await expect(prompt.getByRole('button', { name: '继续上次' })).toBeVisible()
-    await prompt.getByRole('button', { name: '重新开始', exact: true }).click()
+    await expect(prompt.getByRole('button', { name: '继续上次' })).toHaveCount(0)
+    await expect(prompt).toContainText('重新开始')
+    await prompt.getByRole('button', { name: '结束并重新开始', exact: true }).click()
     await expect(entry).toContainText('已就绪')
   } finally {
     await staff.close()
@@ -48,6 +49,7 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
 })
 
 test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号', async ({ page, browserApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(browserApp.origin + '/consultation')
   await login(page, browserApp.password, 'doctor')
   const open = page.getByRole('button', { name: '选择黄金案例' })
@@ -59,12 +61,17 @@ test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号',
   await entry.getByRole('button', { name: 'AI 自动完成预问诊' }).click()
   await entry.getByRole('button', { name: /病例二/ }).click()
   await entry.getByRole('button', { name: '开始体验' }).click()
-  // AI 自动完成预问诊后自动进入医生站待接诊病例，刷新后可从黄金案例抽屉继续本次挂号
+  // 医生站在待接诊时跟随服务端交接进度，刷新后继续原挂号。
+  await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
   await page.reload()
   await open.click()
   await expect(entry.getByRole('button', { name: /病例二/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(entry).toContainText('已挂号')
   await entry.getByRole("button", { name: "继续体验" }).click()
-  await expect(page.getByRole("button", { name: "开始首诊", exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '当前患者' })).toContainText('林婉清')
+  await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toBeVisible()
+  await expect(page.getByText('预问诊已交给医生', { exact: true })).toHaveCount(2)
+  if (process.env.CLINMESH_T06_SHOTS_DIR) await page.screenshot({ path: process.env.CLINMESH_T06_SHOTS_DIR + '/continue.png' })
 })

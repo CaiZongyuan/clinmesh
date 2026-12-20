@@ -614,6 +614,8 @@ const zhCN = {
   doctorQueuePending: '等检查',
   doctorQueueFilter: '检查进度',
   doctorQueueNoMatch: '暂无符合条件的患者',
+  doctorPrevisitActive: '预问诊进行中 · 已完成 {count} 轮',
+  doctorPrevisitHandedOff: '预问诊已交给医生',
   doctorQueueCheckComplaint: '主诉待核对',
   doctorQueueReady: '报告已回',
   doctorActiveQueue: '在诊',

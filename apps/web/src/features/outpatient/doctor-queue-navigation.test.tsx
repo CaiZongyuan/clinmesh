@@ -297,11 +297,9 @@ function buildCaseDetail(caseId: string, patientName: string, status: 'first-vis
     },
     presentation: null,
     status,
-    task: {
-      id: `task-${caseId}`,
-      status: 'in-progress',
-      versionId: '1',
-    },
+    taskId: `task-${caseId}`,
+    taskVersion: '1',
+    priorFacts: [],
   }
 }
 
@@ -424,7 +422,7 @@ it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首�
   const fetchedCaseIds: string[] = []
   const queueA = buildQueueItem('case-first', '队首患者甲', 'first-visit')
   const queueB = buildQueueItem('case-launched', '拉起患者乙', 'first-visit')
-  const queueWait = buildQueueItem('case-waiting', '待诊拉起患者丙', 'awaiting-doctor')
+  const queueWait = { ...buildQueueItem('case-waiting', '待诊拉起患者丙', 'awaiting-doctor'), previsitProgress: { handedOff: false, rounds: 2 } }
   const detailsById: Record<string, ReturnType<typeof buildCaseDetail>> = {
     'case-first': buildCaseDetail('case-first', '队首患者甲', 'first-visit'),
     'case-launched': buildCaseDetail('case-launched', '拉起患者乙', 'first-visit'),
@@ -523,6 +521,13 @@ it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首�
     expect(screen.getByRole('tab', { name: /待诊/ }).getAttribute('aria-selected')).toBe('true')
   })
   expect(fetchedCaseIds).not.toContain('case-first')
+  await waitFor(() => expect(screen.getAllByText('预问诊进行中 · 已完成 2 轮')).toHaveLength(2))
+  expect(screen.getByText('接诊时自动交出 · 患者未核对')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '开始首诊' }).hasAttribute('disabled')).toBe(false)
+  queueWait.previsitProgress.handedOff = true
+  await client2.invalidateQueries({ queryKey: ['doctor-queue'] })
+  await waitFor(() => expect(screen.getAllByText('预问诊已交给医生')).toHaveLength(2))
+  expect(screen.queryByText(/接诊时自动交出/)).toBeNull()
   rendered2.unmount()
 
   // 3. URL 中 practitionerRoleId 与当前会话岗位不匹配时忽略旧 caseId，回落默认队首

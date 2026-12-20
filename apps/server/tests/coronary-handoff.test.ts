@@ -84,6 +84,7 @@ for (const mode of ['success', 'manual', 'ended', 'negative'] as const) it('DR-1
   expect(waiting.items).toContainEqual(expect.objectContaining({ caseId: result.handoff.outpatientCaseId }))
   expect(waiting.items.filter((item: { caseId: string }) => item.caseId === result.handoff.outpatientCaseId)).toHaveLength(1)
   const visit = doctorQueueSchema.parse(waiting).items.find(item => item.caseId === result.handoff.outpatientCaseId)!
+  if (mode === 'ended') expect(visit.previsitProgress).toEqual({ handedOff: false, rounds: 0 })
   const visitDetail = await get('/api/his/v1/doctor/cases/' + visit.caseId, doctor)
   expect(visitDetail.department?.code ?? visitDetail.registration?.departmentCode).toBe('CARD')
   expect(visitDetail.department?.name ?? visitDetail.registration?.departmentName).toBe('心血管内科')
@@ -445,6 +446,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   expect(JSON.stringify(patientInputs)).not.toMatch(/混合斑块|重度狭窄|未见明显狭窄|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId|visitFacts/i)
   const waiting1 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
   const visit1 = waiting1.items.find(item => item.caseId === prepared1.data.handoff?.outpatientCaseId)!
+  expect(visit1.previsitProgress).toEqual({ handedOff: true, rounds: 3 })
   const start1 = await post(`/api/his/v1/encounters/${visit1.encounterId}/actions/start-first-visit`, doctor, {
     expectedVersions: { [`Encounter/${visit1.encounterId}`]: visit1.encounterVersion, [`Task/${visit1.taskId}`]: visit1.taskVersion },
     input: {},
@@ -479,6 +481,7 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   await slowTurnReady
   const waiting2 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
   const visit2 = waiting2.items.find(item => item.patient.name === '林婉清' && item.caseId !== visit1.caseId)!
+  expect(visit2.previsitProgress).toEqual({ handedOff: false, rounds: blocked === "previsit_intake" ? 0 : 1 })
   const preemptStart = await post(`/api/his/v1/encounters/${visit2.encounterId}/actions/start-first-visit`, doctor, {
     expectedVersions: { [`Encounter/${visit2.encounterId}`]: visit2.encounterVersion, [`Task/${visit2.taskId}`]: visit2.taskVersion },
     input: {},

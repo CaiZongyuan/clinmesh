@@ -614,6 +614,8 @@ const enUS = {
   doctorQueuePending: 'Testing',
   doctorQueueFilter: 'Test status',
   doctorQueueNoMatch: 'No matching cases',
+  doctorPrevisitActive: 'Pre-visit in progress · {count} rounds completed',
+  doctorPrevisitHandedOff: 'Pre-visit handed to doctor',
   doctorQueueCheckComplaint: 'Complaint to verify',
   doctorQueueReady: 'Reports ready',
   doctorActiveQueue: 'In care',

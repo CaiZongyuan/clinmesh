@@ -14,6 +14,9 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
     } },
     priorFacts: [], status: 'first-visit', taskId: 'card-task', taskVersion: '1',
   })
+  const next = { ...detail, caseId: 'next-case', patient: { ...detail.patient, id: 'next-patient', name: '下一位患者' },
+    encounter: { ...detail.encounter, id: 'next-encounter' } }
+  await page.route('**/api/his/v1/doctor/cases/next-case', route => route.fulfill({ json: next }))
   let ready = false
   let blocked = false
   let completed = false
@@ -31,7 +34,7 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
     ],
   })
   await page.route('**/api/his/v1/doctor/queue?*', route => route.fulfill({ json: doctorQueueSchema.parse({
-    items: [{ ...detail, encounterId: detail.encounter.id, encounterVersion: '1' }],
+    items: [completed ? next : detail].map(item => ({ ...item, encounterId: item.encounter.id, encounterVersion: '1' })),
     page: 1, pageSize: 20, total: 1, hasNextPage: false,
   }) }))
   await page.route('**/api/his/v1/doctor/cases/card-case', route => {
@@ -101,6 +104,7 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await expect(flow.getByText('发药', { exact: true })).toBeVisible()
   await expect(actions).toContainText('已完诊')
   await expect(actions).toContainText('完诊列表')
+  await expect(actions.getByRole('status')).toHaveText('已完诊 · 已交给收费处缴费')
   await expect(patient.getByText(/体温 .+℃ · 脉搏 /)).toBeVisible()
   const refreshError = page.getByRole('alert').filter({ hasText: '病例刷新失败' })
   await expect(refreshError).toBeVisible()
@@ -108,6 +112,11 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await refreshError.getByRole('button', { name: '重试', exact: true }).click()
   await expect.poll(() => caseReads).toBeGreaterThan(readsBeforeRetry)
   expect(submissions).toBe(1)
+  await page.getByRole('button', { name: '选择病例 下一位患者' }).click()
+  await expect(patient).toContainText('下一位患者')
+  await expect(page.locator('body')).not.toContainText('已完诊 · 卡片测试患者')
+  await expect(page.locator('body')).not.toContainText('已交给收费处缴费')
+  if (process.env.CLINMESH_T06_SHOTS_DIR) await page.screenshot({ path: process.env.CLINMESH_T06_SHOTS_DIR + '/switch.png' })
 })
 
 test('开始首诊的迟到回执不抢回已切换的待诊患者', async ({ page, browserApp }) => {

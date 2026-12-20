@@ -229,7 +229,8 @@ describe('GoldenCaseEntry', () => {
 
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-ai-1'))
     expect(onNavigate).not.toHaveBeenCalled()
-    expect(await screen.findByText(/AI 后台预问诊已启动/)).toBeTruthy()
+    expect(onContinue).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/AI 后台预问诊已启动/)).toBeNull()
   })
 
   it('DR-11 再次选择已有进行中体验的病例时弹出“继续上次 / 重新开始”，点击继续上次直接进入原病例', async () => {
@@ -359,7 +360,7 @@ describe('GoldenCaseEntry', () => {
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b2'))
   })
 
-  it('DR-11 无未完成事项时点重新开始直接带 restart 重开而不弹未完成事项确认', async () => {
+  it('DR-11 无未完成事项时点重新开始单独确认重开且不提示未完成事项', async () => {
     const activeRun = {
       draftId: 'chest-b',
       caseId: 'syn-case-b1',
@@ -429,6 +430,10 @@ describe('GoldenCaseEntry', () => {
     await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
     await user.click(caseBButton)
     await user.click(await screen.findByRole('button', { name: '重新开始' }))
+    await screen.findByRole('button', { name: '结束并重新开始' })
+    expect(prepareBodies).toHaveLength(0)
+    expect(screen.queryByText('这次体验还有未完成事项')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '结束并重新开始' }))
 
     await waitFor(() => expect(prepareBodies).toHaveLength(1))
     expect(prepareBodies[0]).toMatchObject({

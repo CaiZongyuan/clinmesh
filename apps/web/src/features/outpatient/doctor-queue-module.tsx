@@ -38,6 +38,16 @@ function ErrorAlert({ error, fallbackTitle, messages }: {
   )
 }
 
+export function PrevisitProgressBadge({ progress, messages }: {
+  progress: DoctorQueueItem['previsitProgress']
+  messages: WorkspaceMessages
+}) {
+  if (!progress) return null
+  return <Badge variant={progress.handedOff ? 'success' : 'info'} className="text-[11px] tabular-nums">
+    {progress.handedOff ? messages.doctorPrevisitHandedOff : messages.doctorPrevisitActive.replace('{count}', String(progress.rounds))}
+  </Badge>
+}
+
 function DoctorCaseRow({ item, messages, onSelect, selected }: {
   item: DoctorQueueItem
   messages: WorkspaceMessages
@@ -88,14 +98,17 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
           </>
         )}
         description={(
-          <Tooltip>
-            <TooltipTrigger aria-label={chiefComplaint} render={<span className="block min-w-0 truncate" data-chief-complaint-summary="" />}>
-              {chiefComplaint}
-            </TooltipTrigger>
-            <TooltipContent className="max-w-xs whitespace-normal break-words leading-relaxed" role="tooltip" side="right">
-              {chiefComplaint}
-            </TooltipContent>
-          </Tooltip>
+          <>
+            <Tooltip>
+              <TooltipTrigger aria-label={chiefComplaint} render={<span className="block min-w-0 truncate" data-chief-complaint-summary="" />}>
+                {chiefComplaint}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs whitespace-normal break-words leading-relaxed" role="tooltip" side="right">
+                {chiefComplaint}
+              </TooltipContent>
+            </Tooltip>
+            <PrevisitProgressBadge progress={item.previsitProgress} messages={messages} />
+          </>
         )}
       />
     </li>
