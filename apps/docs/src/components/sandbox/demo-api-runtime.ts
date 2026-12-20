@@ -3000,7 +3000,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       }
 
       const expectedVersions: Record<string, string> = {
-        ...(input.expectedVersions ?? {}),
+        ...input.expectedVersions,
         [`Encounter/${state.doctorCase.encounter.id}`]: state.doctorCase.encounter.versionId,
       }
       const previewGroups: ChangesetSignPreviewGroupResult[] = []
