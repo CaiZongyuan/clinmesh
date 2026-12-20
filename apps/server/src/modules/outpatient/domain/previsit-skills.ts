@@ -272,7 +272,7 @@ export function tracePrevisitTurn(
     if (widget) {
       const matched = widgetFieldPatterns.find(([, pattern]) => pattern.test(widget.title))?.[0]
       if (matched) return matched
-      if (widget.id === 'ask_yes_no') return '其他症状'
+      if (widget.id === 'ask_yes_no' || widget.id === 'ask_choice' || widget.id === 'ask_multi_choice') return '其他症状'
     }
     return undefined
   }

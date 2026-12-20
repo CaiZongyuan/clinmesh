@@ -5,7 +5,6 @@ import { executeWidgetTool as run, widgetDefinitions } from '../src/modules/outp
 describe('预问诊原生控件工具', () => {
   it('每个工具均有可执行的窄参数，结果通过患者端合同', () => {
     const samples: Record<string, object> = {
-      ask_yes_no: { title: '休息后缓解' },
       ask_choice: { title: '发作频率', options: ['每天', '每周'] },
       ask_multi_choice: { title: '诱因', options: ['快走', '爬楼'] },
       ask_color: { title: '痰液颜色', options: [{ title: '透明', swatch: 'clear' }, { title: '黄色', swatch: 'yellow' }] },
@@ -13,6 +12,8 @@ describe('预问诊原生控件工具', () => {
       ask_severity: { scale: 'pain' },
     }
     const names = widgetDefinitions.map(d => d.name)
+    expect(names).not.toContain('ask_yes_no')
+    expect(run('ask_yes_no', { title: '休息后缓解' })).toBeUndefined()
     expect(new Set(names).size).toBe(names.length)
     expect(names).toEqual(expect.arrayContaining(Object.keys(samples)))
     for (const { name, parameters } of widgetDefinitions) {

@@ -1979,7 +1979,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             res.write(`data: ${JSON.stringify({
               id: 'chatcmpl_previsit_1', object: 'chat.completion.chunk', created: 1, model: requestedModel,
               choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_activity', type: 'function',
-                function: { name: 'ask_yes_no', arguments: JSON.stringify({ title: '活动后是否加重' }) } }] }, finish_reason: null }],
+                function: { name: 'ask_choice', arguments: JSON.stringify({ title: '活动后是否加重', options: ['活动后加重', '变化不大', '说不清'] }) } }] }, finish_reason: null }],
             })}\n\n`)
           } else if (requestedModel === 'unified-byok-b') {
             const end = patientReply.indexOf('？') + 1
@@ -2071,7 +2071,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(turn1.action).toBe('ask')
       expect(turn1.assistantMessage).toBe(patientReply)
       expect(turn1.widgets).toMatchObject([{ kind: 'choice_cards', title: '活动后是否加重' }])
-      expect(receivedTools[0]).toEqual(expect.arrayContaining(['record_facts', 'get_disease_pack', 'ask_yes_no', 'finish_intake']))
+      expect(receivedTools[0]).toEqual(expect.arrayContaining(['record_facts', 'get_disease_pack', 'ask_choice', 'ask_multi_choice', 'finish_intake']))
+      expect(receivedTools[0]).not.toContain('ask_yes_no')
       expect(receivedTools[0]).not.toContain('get_missing_fields')
       expect(receivedTools[0]).not.toContain('get_patient_context')
       expect(receipts).toEqual(['call_activity'])
@@ -2273,7 +2274,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
           const selecting = Array.isArray((parsedBody as { tools?: unknown }).tools)
           const delta = selecting
             ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_activity', type: 'function',
-                function: { name: 'ask_yes_no', arguments: JSON.stringify({ title: '活动后是否加重' }) } }] }
+                function: { name: 'ask_choice', arguments: JSON.stringify({ title: '活动后是否加重', options: ['活动后加重', '变化不大', '说不清'] }) } }] }
             : { role: 'assistant', content: rawBody.includes('data:image/') ? answer : dialogue }
           res.writeHead(200, { 'content-type': 'text/event-stream' })
           res.write(`data: ${JSON.stringify({

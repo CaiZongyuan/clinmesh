@@ -61,8 +61,6 @@ function customChoice(name: string, description: string, multi: boolean) {
 const tools = [
   ...presets.filter(name => name !== 'ask_yes_no').map(name =>
     tool(name, presetChoice(name)!.title, empty, () => presetChoice(name))),
-  tool('ask_yes_no', '单一是非问题，title 写核对主题，field 可选填对应事实字段。复合症状请用具体选项。', z.strictObject({ title, field }),
-    input => presetChoice('ask_yes_no', display(input.title))),
   tool('ask_dizziness', '区分头晕、天旋地转、两者都有、都没有或不确定', empty, dizzinessChoice),
   tool('ask_allergy', '核对药物或食物过敏史', empty, allergyHistoryWidget),
   tool('ask_chronic', '核对既往慢性病史，具体病名可另行补充', empty, () => ({
@@ -81,8 +79,8 @@ const tools = [
       { id: 'pm_unsure', title: '不确定', findingLabel: '诊前用药', findingValue: '不确定' },
     ],
   })),
-  customChoice('ask_choice', '单选。title 写问题主题，options 写 2 至 6 个不同的简短回答。', false),
-  customChoice('ask_multi_choice', '多选。title 写问题主题，options 写 2 至 6 个可同时成立的回答。', true),
+  customChoice('ask_choice', '单选。title 写问题主题，options 写 2 至 6 个贴合该问题的具体自然中文回答（如“有明显下降”“时好时坏”“没有下降”“说不清”），避免空泛的“是的/不是”；field 可选填对应事实字段。', false),
+  customChoice('ask_multi_choice', '多选。适合一次核对多个同类伴随症状或诱因（如“耳朵发闷/发堵”“耳痛”“耳道流液”“都没有”），title 写问题主题，options 写 2 至 6 个可同时成立的简短回答；field 可选填对应事实字段。', true),
   tool('ask_body_location', '选择不适部位。front 正面，back 背面，abdomen 腹部。',
     z.strictObject({ region: z.enum(['front', 'back', 'abdomen']) }), ({ region }) => ({
       id: 'ask_body_location', kind: 'body_atlas', title: '不适部位', defaultView: region,

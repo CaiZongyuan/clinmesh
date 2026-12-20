@@ -116,27 +116,29 @@ it('记录后显式选择声音工具，保留自然追问并记录下一轮字�
   expect(selected).toBe('ask_tinnitus_sound')
 })
 
-it('ask_yes_no 与 ask_choice 记录待答字段，下轮简答“是的/不是”不再触发报错重试', () => {
+it('原生工具不再提供 ask_yes_no，ask_choice 与 ask_multi_choice 记录待答字段且下轮简答不报错', () => {
   const askShortness = start('胸闷两天')
-  expect(askShortness.execute('ask_yes_no', { title: '是否伴有气短' }).terminal).toBe(true)
+  expect(askShortness.tools.map(t => t.name)).not.toContain('ask_yes_no')
+  expect(askShortness.execute('ask_yes_no', { title: '是否伴有气短' }).error).toBe(true)
+  expect(askShortness.execute('ask_choice', { title: '是否伴有气短', options: ['有气短', '没有', '说不清'] }).terminal).toBe(true)
   const done1 = askShortness.finish('胸闷的时候有没有觉得气短、喘不上气？')
   const state1 = tracePrevisitTurn(done1.plan, askShortness.input, done1.response, [], done1.selected).patientState
   expect(state1?.awaiting).toBe('气短')
 
-  const replyNo = start('不是', state1)
+  const replyNo = start('没有', state1)
   expect(replyNo.execute('record_facts', { intent: 'answer', facts: [
-    { field: '气短', value: '不是', quote: '不是', polarity: 'denied', correction: false },
+    { field: '气短', value: '没有', quote: '没有', polarity: 'denied', correction: false },
   ] }).error).toBeUndefined()
 
   const askDischarge = start('左耳耳鸣', state1)
-  expect(askDischarge.execute('ask_yes_no', { title: '是否伴有耳道流液' }).terminal).toBe(true)
+  expect(askDischarge.execute('ask_choice', { title: '是否伴有耳道流液', options: ['有流液', '没有', '说不清'] }).terminal).toBe(true)
   const done2 = askDischarge.finish('耳朵里有没有流液或分泌物？')
   const state2 = tracePrevisitTurn(done2.plan, askDischarge.input, done2.response, [], done2.selected).patientState
   expect(state2?.awaiting).toBe('其他症状')
 
-  const replyYes = start('是的', state2)
+  const replyYes = start('没有', state2)
   expect(replyYes.execute('record_facts', { intent: 'answer', facts: [
-    { field: '其他症状', value: '是的', quote: '是的', polarity: 'reported', correction: false },
+    { field: '其他症状', value: '没有', quote: '没有', polarity: 'denied', correction: false },
   ] }).error).toBeUndefined()
 
   const askTrigger = start('活动后明显', state2)
