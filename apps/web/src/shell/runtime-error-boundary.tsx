@@ -2,7 +2,8 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { CircleAlertIcon, RefreshCwIcon } from 'lucide-react'
-import { Component, type ReactNode } from 'react'
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { moduleFailure, reloadOnce, reportSectionError } from './section-error.ts'
 import { readWebPreferences } from './preferences.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -60,6 +61,7 @@ export interface SectionErrorBoundaryProps {
 
 interface SectionErrorBoundaryState {
   failed: boolean
+  reload: boolean
 }
 
 /**
@@ -71,15 +73,22 @@ export class SectionErrorBoundary extends Component<
   SectionErrorBoundaryProps,
   SectionErrorBoundaryState
 > {
-  override state: SectionErrorBoundaryState = { failed: false }
+  override state: SectionErrorBoundaryState = { failed: false, reload: false }
 
-  static getDerivedStateFromError(): SectionErrorBoundaryState {
-    return { failed: true }
+  static getDerivedStateFromError(error: unknown): SectionErrorBoundaryState {
+    return { failed: true, reload: moduleFailure(error) !== null }
+  }
+
+  override componentDidCatch(error: unknown, info: ErrorInfo): void {
+    void reportSectionError(error, info.componentStack).catch(() => {
+      // Reporting must never break fault isolation.
+    })
+    if (this.state.reload) reloadOnce()
   }
 
   override componentDidUpdate(prevProps: SectionErrorBoundaryProps): void {
     if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ failed: false })
+      this.setState({ failed: false, reload: false })
     }
   }
 
@@ -94,12 +103,6 @@ export class SectionErrorBoundary extends Component<
     const title = this.props.sectionLabel
       ? (zh ? `${this.props.sectionLabel}发生渲染异常` : `${this.props.sectionLabel} ran into an error`)
       : messages.runtimeErrorTitle
-    const description = this.props.description ?? (
-      zh
-        ? '该区块已自动隔离，不影响主工作台与病历继续操作；可尝试局部重新加载。'
-        : 'This section has been isolated so the rest of the workspace remains usable. You can retry loading it.'
-    )
-
     return (
       <div
         className={cn(
@@ -117,10 +120,10 @@ export class SectionErrorBoundary extends Component<
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{title}</AlertTitle>
           <AlertDescription className="space-y-2 text-xs">
-            <p>{description}</p>
+            {this.props.description && <p>{this.props.description}</p>}
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                onClick={() => this.setState({ failed: false })}
+                onClick={() => this.state.reload ? location.reload() : this.setState({ failed: false, reload: false })}
                 size={variant === 'inline' ? 'xs' : 'sm'}
                 type="button"
                 variant="outline"
@@ -131,7 +134,7 @@ export class SectionErrorBoundary extends Component<
               {this.props.onDismiss ? (
                 <Button
                   onClick={() => {
-                    this.setState({ failed: false })
+                    this.setState({ failed: false, reload: false })
                     this.props.onDismiss?.()
                   }}
                   size={variant === 'inline' ? 'xs' : 'sm'}

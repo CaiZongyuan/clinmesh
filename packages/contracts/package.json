@@ -15,6 +15,7 @@
     "./open-artifact": "./src/open-artifact.ts",
     "./fhir": "./src/fhir.ts",
     "./health": "./src/health.ts",
+    "./workspace-error": "./src/workspace-error.ts",
     "./model-usage": "./src/model-usage.ts",
     "./model-pricing": "./src/model-pricing.ts",
     "./doctor-recommendations": "./src/doctor-recommendations.ts",

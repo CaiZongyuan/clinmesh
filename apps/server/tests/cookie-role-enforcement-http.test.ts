@@ -4,12 +4,41 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PRACTITIONER_ROLE_HEADER, apiErrorSchema } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { IdentityError } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 describe('Cookie session role enforcement and active administrator check', () => {
+  it('只记录通过会话、岗位、来源和脱敏合同校验的区块异常', async () => {
+    const { password, runtime } = await createTestRuntime('clinmesh-section-error-')
+    const cookie = await signIn(runtime, password, 'registrar@demo.clinmesh.local')
+    const report = {
+      type: 'TypeError', message: 'Failed to fetch dynamically imported module',
+      componentStack: [{ chunk: 'Abcd1234', line: 2, column: 83 }],
+      stack: [], route: '/registration', build: 'Abcd1234',
+    }
+    const send = (body: unknown, session = cookie, origin = 'http://localhost', role = 'practitioner-role-registrar') =>
+      runtime.app.request('/api/his/v1/workspace/errors', {
+        method: 'POST', body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', cookie: session, origin, [PRACTITIONER_ROLE_HEADER]: role },
+      })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect((await send(report, '')).status).toBe(401)
+      expect((await send(report, cookie, 'https://example.org')).status).toBe(403)
+      expect((await send(report, cookie, undefined, '')).status).toBe(400)
+      for (const field of ['message', 'route', 'type', 'componentStack', 'stack', 'build', 'patient']) {
+        expect((await send({ ...report, [field]: '患者隐私' })).status).toBe(400)
+      }
+      expect(log).not.toHaveBeenCalled()
+      expect((await send(report)).status).toBe(204)
+      expect(JSON.parse(log.mock.calls[0]![0])).toMatchObject({ event: 'runtime.error', scope: 'workspace', ...report })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
   const temporaryDirectories: string[] = []
 

@@ -4815,6 +4815,8 @@ export interface ExcludedHisRoute {
 }
 
 export const excludedHisRoutes = [
+  { method: 'POST', ownerModule: 'kernel', path: '/api/his/v1/workspace/errors',
+    reason: '工作台登录会话上报脱敏区块异常，不提供 CLI 或 Agent 调用。' },
   { method: 'GET', ownerModule: 'kernel', path: '/api/his/v1/operations',
     reason: '运行时可调用操作目录发现端点；由内核按已启动模块与当前世界动态投影，供 CLI 与能力发现同步，不授予独立 Agent Grant 能力。' },
   { method: 'GET', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',

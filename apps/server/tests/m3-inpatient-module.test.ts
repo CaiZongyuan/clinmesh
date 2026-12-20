@@ -248,6 +248,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       '/api/his/v1/inbound/sources/actions/backfill',
       '/api/his/v1/operations',
       '/api/his/v1/workspace/clock',
+      '/api/his/v1/workspace/errors',
       '/api/his/v1/workspace/events',
     ])
 
