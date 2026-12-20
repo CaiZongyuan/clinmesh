@@ -51,7 +51,7 @@ const CAPABILITY_TILES: readonly CapabilityTile[] = [
     category: 'spaces',
     color: '#2563eb',
     icon: LayoutDashboardIcon,
-    roleTag: '10 类岗位共享主空间',
+    roleTag: '11 类岗位共享主空间',
     prompt: '按当前登录岗位展示候诊/在院队列、诊疗表单与右侧内置临床助手抽屉，跨岗事实实时同步。',
     surfaceBadge: 'apps/web · 默认落点 /',
     docTo: '/architecture/frontend-architecture',
@@ -209,7 +209,7 @@ const CAPABILITY_TILES: readonly CapabilityTile[] = [
     icon: BedIcon,
     roleTag: '住院医生 & 病区护士',
     prompt: '入科分床、三方转科、长临/PRN 医嘱校对与给药执行，严格分离医嘱、校对与发药职责。',
-    surfaceBadge: 'clinmesh-inpatient · 116 项住院操作',
+    surfaceBadge: 'clinmesh-inpatient · 130 项住院操作',
     docTo: '/architecture/inpatient-workflows',
     docLabel: '住院流程',
   },
@@ -251,7 +251,7 @@ const CAPABILITY_TILES: readonly CapabilityTile[] = [
   },
   {
     id: 'ag-cli',
-    name: '9 个岗位 CLI Skills',
+    name: '10 个 CLI Skills',
     category: 'agent',
     color: '#7c3aed',
     icon: ShieldCheckIcon,
@@ -265,7 +265,7 @@ const CAPABILITY_TILES: readonly CapabilityTile[] = [
 
 /**
  * PenguinHarness「应用中心宫格 + 底部指令条」风格的全院能力矩阵：
- * 直观呈现 ClinMesh 的 5 大应用空间、10 类医院岗位能力与 Agent Skills 覆盖面。
+ * 直观呈现 ClinMesh 的 5 大应用空间、11 类医院岗位能力与 Agent Skills 覆盖面。
  */
 export function HospitalOsHubSection(): React.JSX.Element {
   const [category, setCategory] = useState<HubCategory>('all')
@@ -285,7 +285,7 @@ export function HospitalOsHubSection(): React.JSX.Element {
     <section className="cm-section" id="capabilities">
       <header className="cm-section-head">
         <span className="cm-eyebrow">全院能力中心</span>
-        <h2>5 个应用空间，10 类医院岗位，<br />开箱即用的临床 OS</h2>
+        <h2>5 个应用空间，11 类医院岗位，<br />开箱即用的临床 OS</h2>
         <p>
           从挂号分诊、语音问诊到同台 PCI 手术与 CHS-DRG 3.0 医保核定——所有岗位共享同一业务内核，点击任意能力查看对应的操作入口与合同文档。
         </p>

@@ -74,8 +74,8 @@ export function AgentSurfaceOverview({
               <CardDescription>与当前登录人类在同一浏览器工作台观察与草稿协作</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-              <p>后端只读面提供结构化 Clinical Read View（硬隔离 Case Truth）；前端通过 <code>@ui-sdk/react</code> 读写未保存 Staged Draft 与页面导航，严禁绕过界面直接触发正式临床写提交。</p>
-              <p>高风险确认遵循「原位核对确认」原则：命中 <code>[data-agent-confirm]</code> 的动作须由登录医生在左侧临床控件原位核对后点击。</p>
+              <p>后端只读面提供结构化 Clinical Read View（硬隔离 Case Truth）；临床建议经 <code>clinical-changeset.propose</code> 写入提案草稿层，前端通过 <code>@ui-sdk/react</code> 辅助读屏与导航，严禁绕过界面或医生直接触发正式临床写提交。</p>
+              <p>页面责任控件统一标记 <code>data-agent-responsibility</code>（兼容已有 <code>data-agent-confirm</code>，提交与破坏性按钮自动携带）；临床采纳与签批仅由登录医生本人在中栏点击，任何确认策略均不可代点。</p>
               <div className="pt-1">
                 <PortalLink className="font-medium text-info underline" to="/agent/integration">阅读完整接入与能力边界合同 →</PortalLink>
               </div>

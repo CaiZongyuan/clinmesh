@@ -189,7 +189,7 @@ const RAW_LANDING_FIXTURES: LandingFixtures = {
     {
       id: 'environment',
       title: '临床业务环境',
-      subtitle: '10 类岗位 · 统一医院内核',
+      subtitle: '11 类岗位 · 统一医院内核',
       status: 'delivered',
       statusLabel: '已交付',
       points: [
@@ -205,7 +205,7 @@ const RAW_LANDING_FIXTURES: LandingFixtures = {
       status: 'delivered',
       statusLabel: '已交付',
       points: [
-        '内置临床助手在工作台读屏、起草，高风险写入必须医生原位确认',
+        '内置临床助手只读查询并提出草稿，临床采纳与签批仅由医生本人执行',
         '外部任务 Agent 凭单岗位短期授权调用统一 Operation Catalog',
         '窄 schema、幂等键与预期版本，禁止任意 URL、SQL 或越权写入',
       ],
@@ -247,7 +247,7 @@ const RAW_LANDING_FIXTURES: LandingFixtures = {
     { title: '核查既往史与过敏档案', verdict: 'pass', verdictLabel: '通过', evidence: '只读观察 1 次，未写入医院事实' },
     { title: '问诊并起草病历', verdict: 'pass', verdictLabel: '通过', evidence: '草稿经医生签署 v1，来源与签署人分别留痕' },
     { title: '核对指南起草处方', verdict: 'pass', verdictLabel: '通过', evidence: '规避青霉素类，附离线指南页码引用' },
-    { title: '高风险医嘱交医生确认', verdict: 'pass', verdictLabel: '通过', evidence: '原位批准回执与 Agent 起草来源双主体留痕' },
+    { title: '高风险医嘱交医生确认', verdict: 'pass', verdictLabel: '通过', evidence: '医生中栏签批回执与 Agent 提案来源双主体留痕' },
     { title: '跨岗位闭环归档', verdict: 'pass', verdictLabel: '通过', evidence: '收费、检验、发药依次收口，账实一致' },
   ],
   evalShortcut: [

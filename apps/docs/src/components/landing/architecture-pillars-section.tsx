@@ -33,7 +33,7 @@ export function ArchitecturePillarsSection({
   readonly catalogOperationCount: number
   readonly summary?: LandingSummaryProjection | undefined
 }): React.JSX.Element {
-  const highRiskCount = summary?.counts.highRiskOperations ?? 43
+  const highRiskCount = summary?.counts.highRiskOperations ?? 140
   const ontologyObjectCount = summary?.counts.ontologyObjectCount ?? 14
   const fhirVersion = summary?.counts.fhirVersion ?? '5.0.0'
 
@@ -50,7 +50,7 @@ export function ArchitecturePillarsSection({
       id: 'dual-agent',
       nodeLabel: 'Dual Agent Surface',
       title: '双入口受控 Agent 操作面',
-      body: `内置 pi-durable + @ui-sdk/react 原位助手与 clinmesh 单岗位短期 Grant CLI 共用 ${catalogOperationCount} 项操作契约，${highRiskCount} 项高危动作强制人工原位确认。`,
+      body: `内置 pi-durable + @ui-sdk/react 助手只读查询并经提案草稿协作，临床采纳与签批仅由医生在中栏完成；外部 clinmesh 单岗位短期 Grant CLI 共用 ${catalogOperationCount} 项操作契约，${highRiskCount} 项高危写操作按风险分级严格守门。`,
       linkLabel: '浏览 Operation 目录',
       linkTo: '/agent/operations',
     },
@@ -65,10 +65,10 @@ export function ArchitecturePillarsSection({
   ]
 
   const clinmeshPoints: readonly string[] = [
-    '10 类岗位完整 Web 工作台 + 5 大应用空间',
+    '11 类岗位完整 Web 工作台 + 5 大应用空间',
     `${catalogOperationCount} 项受控操作 + 幂等/乐观锁/审计/Outbox`,
     '58 份离线指南、4 关口质控与 CHS-DRG 3.0 核定',
-    '内置临床助手、9 个岗位 Skills 与洁净世代重放',
+    '内置临床助手、10 个 CLI Skills 与洁净世代重放',
   ]
 
   return (
