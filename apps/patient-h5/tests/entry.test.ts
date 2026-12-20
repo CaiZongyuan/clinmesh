@@ -130,3 +130,47 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
   expect(keys[0]).toBeTruthy()
   expect(keys[0] === keys[1]).toBe(true)
 })
+
+it.each(['直达', '扫码', '刷新', '失效'])('预问诊%s不等待开场，入口失效不会显示完诊', async kind => {
+  const { createPrevisitController } = await import('../src/previsit-app.tsx')
+  sessionStorage.setItem('patient-previsit-page', 'test')
+  history.replaceState({ page, nonce: 'test' }, '', '/p/previsit' + (kind === '刷新' ? '' : '#token'))
+  const main = document.createElement('main')
+  document.body.append(main)
+  const controller = createPrevisitController(main)
+  const requests: string[] = []
+  const waiting = new Promise<Response>(() => {})
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (path.endsWith('/exchange')) {
+      requests.push('exchange')
+      return Response.json({ scopeKind: 'previsit', scopeId: 'visit', verified: true, expiresAt: new Date().toISOString() },
+        { headers: { 'x-patient-page': page } })
+    }
+    if (!path.endsWith('/task') || new Headers(init.headers).has('X-Previsit-Wait')) return new Promise<Response>(() => {})
+    requests.push(init.method ?? 'GET')
+    if (kind === '失效') return new Response(null, { status: 403 })
+    if (init.method) return waiting
+    return Response.json({
+      revision: 0, messages: [], organized: false, turns: [], visitFacts: { version: 0, facts: [], clues: [] },
+      registration: { hospital: '市民医院', department: '内科', visitDate: '2026-12-20' },
+      opening: { reply: '占位问候', guides: [], card: null },
+    })
+  })
+  try {
+    await act(async () => controller.mount())
+    if (kind === '失效') {
+      expect(main.textContent).toContain('请用最新的入口或二维码继续')
+      expect(main.textContent).not.toContain('就诊已结束')
+      return
+    }
+    expect(requests).toEqual([...(kind === '刷新' ? [] : ['exchange']), 'GET', 'POST'])
+    expect(main.querySelector('[aria-label="本次挂号"]')).toBeTruthy()
+    const input = main.querySelector<HTMLTextAreaElement>('[aria-label="回复"]')!
+    expect(input.disabled).toBe(false)
+    fireEvent.change(input, { target: { value: '我想先说' } })
+    expect(input.value).toBe('我想先说')
+    expect(main.textContent).not.toContain('占位问候')
+  } finally {
+    await act(async () => controller.unmount())
+  }
+})

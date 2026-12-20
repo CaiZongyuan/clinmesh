@@ -181,7 +181,7 @@ test('诊前入口首次兑换遇网络或服务暂故障可原位重试，失�
 
       await page.unrouteAll({ behavior: 'wait' })
       try { await page.goto(server.origin + '/p/previsit#invalid-previsit-token') } catch { throw new Error('失效诊前入口导航失败') }
-      await expect(page.getByRole('status')).toContainText('本次就诊已结束')
+      await expect(page.getByRole('status')).toContainText('入口已失效，请用最新的入口或二维码继续')
       await expect(retry).toHaveCount(0)
     } finally { await context.close() }
   } finally { await server.close() }

@@ -356,6 +356,7 @@ const framework = [
   '同一事实的 q 按限定逐项修订。本轮明确补充或更正的字段填完整新值，覆盖该字段；未涉及的填 null，系统保留旧值。明确不详的数量用 numeric=false 替换原数值。明确撤回或清空某项限定时，该字段填 null 并把键名列入同一时段的 clearQ。不要因本轮未提就清除，未撤回时 clearQ 填 []。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
   'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。无内容的可空字段（包括补充列表）填 null，必填空列表用 []，不用空串。',
+  '逐句核对安全信息。过敏史单独用 allergy 命名空间和中文 conceptName 记录，即使同句已记录用药或其他事实。明确没有已知过敏记 history.status=absent，保留原话限定；说不清记 unknown，未提及不推断。不得只留在其他事实的引文或摘要中。',
   '先区分事实本身与它的限定。先判断患者是否在回答上轮问题。仅当确实回应了该问题时，才按 last 的问题和目标理解省略。提问的时间和假设都不是患者的陈述。无法描述具体位置、程度、时长等只表示该限定不确定，保留已经明确的事实及其状态。指示词不能自动绑定到最初的主诉部位，含糊时继续核实。只有患者明确纠正或否认事实本身时才改变其状态。',
   '结合上下文理解省略的主体和指代。只有明确排除了其他部位不适时才记 symptom.radiation absent，不能把对某处的指认当作排除。',
   '逐项核对 present 和 absent 的适用范围。若肯定或否认只在特定情境、体位或时段成立，必须把该范围写入该概念支持的对应 q 限定（如情境或体位用 context，时段用 timing），即使概念已概括了更宽的范围，也不能只写在摘要或引文中。不得将局部否认扩大为整体否认，未限定范围时不臆造限定。',
@@ -387,7 +388,8 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     return { ...result, fallbackReason: { category: 'unconfigured' } }
   }
   const { workspaceId, epoch, scopeId, patientId } = session
-  const taskKey = hash([workspaceId, epoch, scopeId, patientId])
+  // 开场可被患者首句抢占，不能占用拒绝并发提交的正式对话会话。
+  const taskKey = hash([workspaceId, epoch, scopeId, patientId, ...(text ? [] : ['opening'])])
   const requestId = hash([taskKey, result, session.sessionId, text])
   const followUp = view.messages.length ? [
     '续轮先按患者本轮实际表达理解，允许答非所问。逐一核对更正、范围限定和独立补充，再作下一问。更正主体时改原事实的 subject，沿用其 index，不拆成一否一肯。明确排他范围时要记录其否认的内容。提交前逐项对照本轮引文检查 q：只读 concept、status 和 q 能否还原患者明确的适用范围？若比原话更宽，补全对应限定。',
@@ -417,7 +419,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       facts: view.visitFacts.facts.map((fact, index) => ({ index, ...fact })),
     }, text,
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply, gap: view.turns[index]?.gap })),
-    last: view.latestTurn,
+    last: view.latestTurn ?? (view.opened ? view.opening : undefined),
   }
   const budget = 2 * (runtime.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS)
   const timeout = runtime.createGenerationSignal?.(budget) ?? AbortSignal.timeout(budget)

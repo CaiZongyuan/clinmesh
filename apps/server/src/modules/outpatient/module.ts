@@ -1313,6 +1313,14 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               },
             }
           })
+          previsitTasks()?.bindVisitEnd(session => {
+            const visit = cases.activePrevisitSessionRegistration(session)
+            if (!visit || visit.patientId !== session.patientId) return
+            return () => {
+              const encounter = fhir.tryRead(session, 'Encounter', visit.encounterId)
+              return encounter?.status === 'completed' || encounter?.status === 'cancelled'
+            }
+          })
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
           unregisterAccessContributor?.()
           unregisterAccessContributor = accessJudgment?.registerTaskContributor(

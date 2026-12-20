@@ -23,6 +23,7 @@ export function createPrevisitController(main: HTMLElement) {
   let watch: AbortController | undefined
   let task: Task | undefined
   let writing = false
+  let opening: AbortSignal | undefined
   function paint(retry = false) {
     main.hidden = document.hidden
     if (task)
@@ -37,7 +38,7 @@ export function createPrevisitController(main: HTMLElement) {
       )
     else renderTree(<p role="status">正在更新…</p>, main)
   }
-  function end() {
+  function end(completed = false) {
     life.abort()
     watch?.abort()
     page = token = ''
@@ -50,8 +51,7 @@ export function createPrevisitController(main: HTMLElement) {
           <div className="ico">
             <Lock />
           </div>
-          <h2>本次就诊已结束</h2>
-          <p>还有资料要给医生，请当面交给医生</p>
+          <h2>{completed ? '本次就诊已结束' : '入口已失效，请用最新的入口或二维码继续'}</h2>
         </div>
       </div>,
       main,
@@ -71,7 +71,7 @@ export function createPrevisitController(main: HTMLElement) {
     })
     signal.throwIfAborted()
     if ((listener && response.status === 204) || [401, 403, 410].includes(response.status)) {
-      end()
+      end(response.status === 204 || response.status === 410)
       return false
     }
     if (!response.ok) throw new Error()
@@ -125,7 +125,7 @@ export function createPrevisitController(main: HTMLElement) {
         })
         signal.throwIfAborted()
         if (!response.ok) {
-          if (response.status < 500 && response.status !== 429) return end()
+          if ([400, 401, 403, 410].includes(response.status)) return end(response.status === 410)
           throw new Error()
         }
         const session = patientSessionSchema.parse(await response.json())
@@ -143,9 +143,17 @@ export function createPrevisitController(main: HTMLElement) {
       }
       if (!page) return end()
       if (!(await request())) return
-      if (task && !task.opened && !task.messages.length && !task.receipt && !(await request({ action: 'open' }))) return
       paint()
       void observe()
+      // 开场与患者输入独立，当前页面的慢请求由长轮询同步，切回页面不重复发起。
+      if (task && !task.opened && !task.messages.length && !task.receipt && opening !== signal) {
+        opening = signal
+        try {
+          if (await request({ action: 'open' })) paint()
+        } catch {
+          if (opening === signal) opening = undefined
+        }
+      }
     } catch {
       if (signal.aborted) return
       main.hidden = document.hidden

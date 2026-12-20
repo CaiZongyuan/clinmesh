@@ -68,6 +68,7 @@ export const previsitModule: ModuleDefinition = {
       const view = tasks.view(session)
       if (wait !== String(view.revision)) return c.json(view)
       // 只传递本会话可见的新快照，事件内容和其他就诊标识不下发。
+      const ended = tasks.visitEnd?.(session)
       const signal = c.req.raw.signal
       await new Promise<void>(resolve => {
         const finish = () => {
@@ -79,7 +80,7 @@ export const previsitModule: ModuleDefinition = {
         const deadline = setTimeout(finish, 25000)
         const unsubscribe = unit.commands.subscribe((scope, effects) => {
           if (session.workspaceId === scope.workspaceId && session.epoch === scope.epoch &&
-            effects.some(({ reference }) => ['PrevisitTask', 'Registration', 'Encounter', 'Task', 'OutpatientCase'].includes(reference.split('/')[0]!))) finish()
+            effects.some(({ reference }) => ['PatientChannelSession', 'PrevisitTask', 'Registration', 'Encounter', 'Task', 'OutpatientCase'].includes(reference.split('/')[0]!))) finish()
         })
         if (signal.aborted) finish()
         else signal.addEventListener('abort', finish, { once: true })
@@ -91,7 +92,7 @@ export const previsitModule: ModuleDefinition = {
         return c.json(tasks.view(current))
       } catch (error) {
         // 订阅期间就诊结束，正常关闭本次等待，不再返回患者快照。
-        if (error instanceof IdentityError && error.code === 'PATIENT_CHANNEL_ENTRY_INVALID') return c.body(null, 204)
+        if (error instanceof IdentityError && error.code === 'PATIENT_CHANNEL_ENTRY_INVALID' && ended?.()) return c.body(null, 204)
         throw error
       }
     })
@@ -132,7 +133,7 @@ export const previsitModule: ModuleDefinition = {
           const now = new Date(unit.businessClock.now(raw)).toISOString()
           if (input.action === 'message') {
             const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source)
-            if (view.opened) tasks.patientTurn?.(currentSession, view, input.text, turn, now)
+            tasks.patientTurn?.(currentSession, view, input.text, turn, now)
           }
           else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion)
           else tasks.submit(raw, { visitId, patientId }, now, { revision: input.revision })

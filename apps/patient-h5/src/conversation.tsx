@@ -129,7 +129,7 @@ export function Conversation({
   const thread = useRef<HTMLDivElement>(null)
   const attachmentCount = attachments.get(view.messages.length + Number(!!view.receipt))?.length
   const last = view.turns.at(-1)
-  const guides = (last ?? view.opening).guides
+  const guides = last?.guides ?? (view.opened ? view.opening.guides : [])
   const interactive = !view.receipt && !pending && !view.turns.some((turn) => turn.needsOnsite)
   useEffect(() => {
     const panel = thread.current
@@ -138,10 +138,12 @@ export function Conversation({
   return (
     <div ref={thread} className="thread" aria-label="诊前对话" role="log">
       {view.messages[0] && <div className="time">{time(view.messages[0].at)}</div>}
-      <div className="msg a">
-        <p>{view.opening.reply}</p>
-        {view.opening.card && <AssistantCard card={view.opening.card} />}
-      </div>
+      {view.opened && (
+        <div className="msg a">
+          <p>{view.opening.reply}</p>
+          {view.opening.card && <AssistantCard card={view.opening.card} />}
+        </div>
+      )}
       {attachments.get(0)}
       {view.messages.map((message, i) => {
         const turn = view.turns[i]

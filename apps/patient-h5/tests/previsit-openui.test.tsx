@@ -20,6 +20,7 @@ const CARDIOLOGY_REGISTRATION = {
 const message = { text: '快走时胸口发紧', sessionId: crypto.randomUUID(), turn: 1, at: new Date().toISOString() }
 const turn = { mode: 'model' as const, reply: '这是什么时候发生的？', guides: [], needsOnsite: false, closure: null }
 const baseView: Task = {
+  opened: true,
   revision: 1,
   registration: CARDIOLOGY_REGISTRATION,
   waiting: { aheadCount: 2, phase: 'waiting', voiceAllowed: false },

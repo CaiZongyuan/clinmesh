@@ -1,4 +1,4 @@
-import { formatFactStatus, formatVisitFactLabel } from '@clinmesh/contracts/visit-fact-display'
+import { formatPatientFact } from '@clinmesh/contracts/visit-fact-display'
 import { ChevronRight, ClipboardList, Pencil, Undo, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { people, time, type Task } from './task.ts'
@@ -108,7 +108,8 @@ export function summary(view: Task) {
     facts
       .filter((f) => (f.status === 'not-asked') === unasked)
       .map((f) => {
-        const text = [people[f.subject], formatFactStatus(f.status, true), formatVisitFactLabel(f, true)].join(' · ')
+        const subject = f.subject === (view.speakingFor ?? 'self') ? '' : f.subject === 'self' ? '我' : people[f.subject]
+        const text = subject + formatPatientFact(f)
         return { text, sources: f.sources, edited: !!f.revisions.length }
       })
   const main = rows(false)
@@ -248,11 +249,11 @@ export function Review({
             main,
           )}
           {section('想问医生', questions)}
-          {documents}
-          {clues.length > 0 && !documents && (
+          {(documents || clues.length > 0) && (
             <div className="sec">
               <h3>资料</h3>
-              <div className="list">
+              {documents}
+              {clues.length > 0 && <div className="list">
                 {clues.map(({ title }, i) => (
                   <button className="item" key={i} disabled={!!view.receipt} onClick={upload}>
                     <span className="txt">
@@ -262,7 +263,7 @@ export function Review({
                     {!view.receipt && '上传'}
                   </button>
                 ))}
-              </div>
+              </div>}
             </div>
           )}
           {section(view.receipt ? '未问及' : '还可以补充', more)}

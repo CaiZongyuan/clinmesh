@@ -109,3 +109,77 @@ test('PF-02 PF-12 PF-06 PF-11 真实入口按回合切换代填、点选并恢�
     await server.close()
   }
 })
+
+test('开场未返回时挂号卡可见、刷新能先说，重签后旧入口不报完诊', async ({ page, webRoot }, info) => {
+  const patientRoot = info.outputPath('patient')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false,
+    logLevel: 'silent', build: { outDir: patientRoot } })
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const calls: string[] = []
+  const server = await startBrowserServer(webRoot, {
+    patientRoot, trustedOrigins: ['http://localhost'], consultationModel: 'controlled-intake',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        const { text } = input.userPayload as { text: string }
+        calls.push(text)
+        if (!text) await slow
+        return { model: input.model, content: JSON.stringify({
+          reply: text ? '还想和医生说什么？' : '今天想聊什么？', gap: 'history', guides: [], card: null,
+          intents: [], closure: null, needsOnsite: false, changes: text ? [
+            historyEvent('symptom.dizziness', { time: '昨天' }),
+            historyEvent('symptom.syncope', { status: 'absent' }),
+            historyEvent('allergy.drug', { conceptName: '药物过敏', status: 'absent' }),
+          ] : [], questions: text ? ['和睡眠有关吗？'] : [],
+          clues: text ? [{ title: '体检单', quote: '体检单' }] : [],
+        }) }
+      },
+    },
+  })
+  const shot = async (id: string) => {
+    if (process.env.CLINMESH_PATIENT_SHOTS) await page.screenshot({
+      path: process.env.CLINMESH_PATIENT_SHOTS + '/' + id + '.png', animations: 'disabled',
+    })
+  }
+  try {
+    const visit = await createTriagedCase(server.runtime, server.password)
+    const issue = async () => {
+      const issued = await server.runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+        method: 'POST', headers: commandHeaders(visit.registrarCookie),
+        body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+      })
+      return server.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(await issue())
+    const reply = page.getByLabel('回复', { exact: true })
+    await expect.poll(() => calls.length).toBe(1)
+    await expect(page.getByLabel('本次挂号')).toBeVisible()
+    await expect(reply).toBeEditable()
+    await shot('opening')
+    await page.reload()
+    const text = '昨天头晕，没晕过去，没有药物过敏。有张体检单，和睡眠有关吗？'
+    await reply.fill(text)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(page.getByText('还想和医生说什么？')).toBeVisible()
+    release()
+    await page.getByText('查看', { exact: true }).click()
+    const review = page.getByRole('dialog')
+    await expect(review.getByText('没有药物过敏')).toBeVisible()
+    await expect(review.getByText('没有晕过去')).toBeVisible()
+    await expect(review).not.toContainText(/本人|存在|否认/)
+    await shot('review')
+    const next = await issue()
+    await expect(page.getByRole('status')).toHaveText('入口已失效，请用最新的入口或二维码继续')
+    await shot('expired')
+    await page.goto(next)
+    await expect(page.getByText('还想和医生说什么？')).toBeVisible()
+    await expect(page.getByText('今天想聊什么？')).toHaveCount(0)
+    expect(calls).toEqual(['', text])
+  } finally {
+    release()
+    await page.close()
+    await server.close()
+  }
+})

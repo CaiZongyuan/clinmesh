@@ -212,8 +212,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     )
   }
   const documents = count ? (
-    <div className="sec">
-      <h3>已上传</h3>
+    <>
       {ready.map(rows => report(rows, false))}
       {submitted && (
         <div className="doc">
@@ -222,7 +221,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
           {badge}
         </div>
       )}
-    </div>
+    </>
   ) : null
   // 以发起上传时已显示的对话轮数定位，避免设备时钟与演练时钟混用。
   const entries = groups.map(rows => {
