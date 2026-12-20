@@ -1,3 +1,4 @@
+import { clinicalConclusion } from './report-conclusion.ts'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -41,7 +42,7 @@ function Summary({ detail, locale, onOpen, facts }: SummaryProps & { facts: Clin
     {reports.map(({ kind, id, title, report }) => (
       <div key={id}>
         <Button variant="link" className="h-auto max-w-full justify-start p-0 text-left whitespace-normal" onClick={() => onOpen(kind, id, report.diagnosticReportId)}>
-          {title} · {zh ? '本院' : 'Local'} · {formatClinicalDateTime(report.issuedAt, locale)} · v{report.revisionNumber} · {reportStatusLabel(outpatientReportStatus(report, detail.sameVisitReportViews), locale)}
+          {title} · {zh ? '本院 · 签发' : 'Local · Issued'} · {formatClinicalDateTime(report.issuedAt, locale)} · v{report.revisionNumber} · {reportStatusLabel(outpatientReportStatus(report, detail.sameVisitReportViews), locale)}
         </Button>
         {'specimenId' in report && 'results' in report && report.results.map(result => 'unit' in result && (
           <div key={result.observationId} className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
@@ -51,7 +52,7 @@ function Summary({ detail, locale, onOpen, facts }: SummaryProps & { facts: Clin
             <MeasurementHistory facts={facts} locale={locale} observationId={result.observationId} value={result.value} unit={result.unit.code} />
           </div>
         ))}
-        <p className="line-clamp-2">{'conclusion' in report ? report.conclusion : 'diagnosis' in report ? report.diagnosis : null}</p>
+        <p className="line-clamp-2">{'conclusion' in report ? clinicalConclusion(report.conclusion) : 'diagnosis' in report ? report.diagnosis : null}</p>
       </div>
     ))}
   </section>
@@ -141,7 +142,7 @@ function FactRow({ fact, reason, locale }: { fact: ClinicalFact; reason: string 
   const status = fact.clinicianVerification.verified ? (zh ? '已采信' : 'Accepted')
     : fact.verificationStatus === 'provisional' ? (zh ? '待医生核对' : 'Unverified') : null
   return <div className="flex w-full flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-    {!outsideReport && fact.effectiveAt && <time dateTime={fact.effectiveAt}>{formatClinicalDateTime(fact.effectiveAt, locale)}</time>}
+    {!outsideReport && fact.effectiveAt && <time dateTime={fact.effectiveAt}>{locale === 'zh-CN' ? '采集 ' : 'Collected '}{formatClinicalDateTime(fact.effectiveAt, locale)}</time>}
     <span className="font-medium text-foreground">{fact.value.rawText}</span>
     <span>{source}{status && ` · ${status}`} · v{fact.provenance.recordVersion}</span>
     {fact.method && <span>{fact.method}</span>}

@@ -528,6 +528,7 @@ const zhCN = {
   registrationNumberCopyFailed: '复制失败，请手动选择门诊号复制',
   patientNumber: '患者号',
   arrivedAt: '到达时间',
+  queueArrival: '到诊',
   status: '状态',
   pendingTriage: '待分诊',
   completedTriage: '已分诊',

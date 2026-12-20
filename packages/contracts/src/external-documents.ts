@@ -6,6 +6,9 @@ export const documentOriginSchema = z.strictObject({
   date: z.iso.date().optional(),
 })
 export const patientMaterialSchema = documentOriginSchema.required().extend({
+  identity: z.strictObject({
+    name: z.string().trim().min(1).max(120), gender: z.string().min(1).max(32), birthDate: z.iso.date(),
+  }).optional(),
   conclusion: z.string().trim().min(1).max(4000).optional(),
   stenosis: z.enum(['severe', 'moderate', 'none-significant']).optional(),
   title: z.string().trim().min(1).max(120), page: z.int().positive().max(9999), finding: z.string().trim().min(1).max(4000).nullable(),

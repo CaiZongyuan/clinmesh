@@ -29,7 +29,7 @@ it('shows the current value, local source and time without an empty trend and op
   const open = vi.fn()
   render(<VisitReportSummary detail={detail} locale="zh-CN" onOpen={open} />)
   expect(screen.queryByText(/趋势|较上次/)).toBeNull()
-  expect(screen.getByText(/本院.*2026/)).toBeTruthy()
+  expect(screen.getByText(/本院.*签发.*2026/)).toBeTruthy()
   await userEvent.setup().click(screen.getByRole('button', { name: /合成指标.*5.1 mg\/L/ }))
   expect(open).toHaveBeenCalledWith('laboratory', 'request-1', 'report-1')
 })

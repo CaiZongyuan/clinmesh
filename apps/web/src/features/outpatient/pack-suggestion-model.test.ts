@@ -29,6 +29,7 @@ describe('packSuggestionRows', () => {
     expect(rows[1]).toMatchObject({ blockedReasonZh: '功能检查项目，请在“功能检查”页开具' })
     expect(rows[1]!.value).toBeUndefined()
     expect(rows[2]).toMatchObject({ blockedReasonZh: '目录中没有对应项目' })
+    expect(rows[2]).toMatchObject({ referral: true })
     expect(rows[3]!.settledText).toBe('已开')
     expect(rows[4]!.settledText).toBe('窦性心律')
   })

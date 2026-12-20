@@ -528,6 +528,7 @@ const enUS = {
   registrationNumberCopyFailed: 'Copy failed. Select and copy the visit number manually.',
   patientNumber: 'Patient number',
   arrivedAt: 'Arrived at',
+  queueArrival: 'Arrived',
   status: 'Status',
   pendingTriage: 'Pending',
   completedTriage: 'Completed',

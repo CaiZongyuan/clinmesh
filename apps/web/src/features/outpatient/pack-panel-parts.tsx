@@ -45,15 +45,24 @@ export function PackExternalVerify({ codes, locale, pack }: { codes: readonly st
   const zh = locale === 'zh-CN'
   const subject = (fact: { recordType: string }) => fact.recordType === 'ClinicalReportedFact' ? zh ? '患者自报' : 'Patient report' : fact.recordType === 'Condition' ? zh ? '外院诊断' : 'Outside diagnosis' : zh ? '外院结果' : 'Outside result'
   const action = (fact: { recordType: string }) => fact.recordType === 'ClinicalReportedFact' ? zh ? '采信患者自报' : 'Verify patient report' : zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`
+  const groups = new Map<string, typeof pending>()
+  for (const fact of pending) {
+    const key = fact.date && fact.itemCode ? JSON.stringify([fact.itemCode, fact.date, fact.recordType]) : fact.factId
+    groups.set(key, [...(groups.get(key) ?? []), fact])
+  }
   return <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-external-verify="">
     {done.map(fact => <p key={fact.factId}>{zh ? `${subject(fact)}已核实` : `${subject(fact)} verified`}</p>)}
-    {pending.map(fact => <p className="flex flex-wrap items-center gap-x-1" key={fact.factId}>
-      <span>{fact.summary}</span>
-      <Button className="h-auto p-0 text-xs text-info" data-agent-confirm={action(fact)} disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
-        {action(fact)}
-      </Button>
-      {pack.verify.failedFactId === fact.factId && pack.verify.error !== null ? <span className="text-destructive" role="alert">{getWorkspaceErrorMessage(pack.verify.error, getWorkspaceMessages(locale))}</span> : null}
-    </p>)}
+    {Array.from(groups, ([key, entries]) =>
+      <div className="flex flex-wrap items-center gap-x-1" key={key}>
+        <span>{entries[0]!.summary}</span>
+        <span>{entries[0]!.date ?? (zh ? '日期不详' : 'Unknown date')}</span>
+        {entries.map((fact, index) => <span key={fact.factId}>
+          <Button className="h-auto p-0 text-xs text-info" data-agent-confirm={action(fact)} disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
+            {action(fact)}{entries.length > 1 && ' ' + (index + 1)}
+          </Button>
+          {pack.verify.failedFactId === fact.factId && pack.verify.error !== null ? <span className="text-destructive" role="alert">{getWorkspaceErrorMessage(pack.verify.error, getWorkspaceMessages(locale))}</span> : null}
+        </span>)}
+      </div>)}
   </div>
 }
 
@@ -112,6 +121,21 @@ export function OutpatientPackSuggestionsSection({
       : null
   )
 
+  const renderPending = (row: PackSuggestionRow) => (
+        <PackPendingRow
+          key={row.key}
+          locale={locale}
+          onDismiss={row.dismiss === undefined ? undefined : () => {
+            packDismiss.reset()
+            setDismissingKey(row.key)
+          }}
+          pack={pack}
+          row={row}
+        >
+          {renderDismissForm(row)}
+        </PackPendingRow>
+  )
+  const referrals = displayPending.filter(row => row.referral)
   return (
     <div className="flex min-w-0 flex-col gap-2" data-pack-suggestions="">
       {orderablePending.map((row) => {
@@ -165,20 +189,11 @@ export function OutpatientPackSuggestionsSection({
           </div>
         )
       })}
-      {displayPending.map(row => (
-        <PackPendingRow
-          key={row.key}
-          locale={locale}
-          onDismiss={row.dismiss === undefined ? undefined : () => {
-            packDismiss.reset()
-            setDismissingKey(row.key)
-          }}
-          pack={pack}
-          row={row}
-        >
-          {renderDismissForm(row)}
-        </PackPendingRow>
-      ))}
+      {displayPending.filter(row => !row.referral).map(renderPending)}
+      {referrals.length > 0 && <details className="space-y-2 text-sm">
+        <summary className="cursor-pointer text-muted-foreground">{zh ? '本院未开展' : 'Unavailable locally'} · {referrals.length}</summary>
+        {referrals.map(renderPending)}
+      </details>}
       <PackSettledRows locale={locale} pack={pack} rows={settledRows} />
       {dismissedItems.map(item => (
         <PackDismissedLine data-pack-dismissed="" key={item.id} label={item.label} locale={locale} note={item.note} />

@@ -126,7 +126,7 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
 
     const reportSheet = await screen.findByRole('article', { name: '外院检查报告单' })
     expect(reportSheet.textContent).toContain('青川市第二医院（合成）')
-    expect(reportSheet.textContent).toContain('patient-962')
+    expect(reportSheet.textContent).not.toContain('patient-962')
     expect(reportSheet.textContent).toContain('冠脉 CTA 文字报告')
     expect(reportSheet.textContent).toContain('2026-08-20')
     expect(reportSheet.textContent).toContain('第 2 页')
@@ -221,6 +221,8 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
 
     fireEvent.click(await screen.findByRole('button', { name: '查看原件' }))
     await screen.findByRole('article', { name: '外院检查报告单' })
+    expect(screen.queryByText(/患者编号|同一事务|审计/)).toBeNull()
+    expect(screen.getByRole('table', { name: '核对外院资料' })).toBeTruthy()
 
     const confirmBtn = screen.getByRole('button', { name: '核实并采信所见' }) as HTMLButtonElement
     expect(confirmBtn.disabled).toBe(true)
@@ -409,4 +411,29 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
     expect(recordEditor.selectionEnd).toBe(10)
     expect(assistantDraft.value).toBe('请结合外院冠脉 CTA 评估心绞痛风险')
   })
+})
+
+it('外院原件与就诊患者分别按检查日计算年龄，差异突出且禁止采信', async () => {
+  const bytes = encodeJsonBytes({ ...ctaReportPayload, identity: { name: '合成甲', gender: 'female', birthDate: '1980-08-21' } })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith('/case-962')) return Response.json({
+      registrationNumber: null, allergies: [], caseId: 'case-962', encounter: { id: 'encounter', versionId: '1' },
+      patient: { id: 'patient-962', identifier: 'SYN-1', name: '合成乙', gender: 'male', birthDate: '1980-08-20', synthetic: true, versionId: '1' },
+      presentation: null, priorFacts: [], status: 'first-visit', taskId: 'case-task', taskVersion: '1',
+    })
+    if (String(input).endsWith('/external-documents')) return Response.json({ documents: [{
+      documentId: DOC_ID, version: 1, patientId: 'patient-962', institution: '另一机构', date: '2026-08-21',
+      mediaType: 'application/json', source: 'patient-upload', uploadedAt: UPLOADED_AT, supplements: null, size: bytes.length, available: true,
+    }] })
+    return new Response(bytes)
+  }))
+  render(<QueryClientProvider client={new QueryClient()}>
+    <ExternalDocuments caseId="case-962" patientId="patient-962" scope="scope" close={() => {}} />
+  </QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: '查看原件' }))
+  expect(await screen.findByText('46 岁')).toBeTruthy()
+  expect(screen.getByText('45 岁')).toBeTruthy()
+  expect(screen.getAllByText(/· 不一致/)).toHaveLength(5)
+  for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box)
+  expect(screen.getByRole('button', { name: '核实并采信所见' }).hasAttribute('disabled')).toBe(true)
 })

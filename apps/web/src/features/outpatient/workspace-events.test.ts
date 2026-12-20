@@ -125,3 +125,19 @@ it('refreshes only the selected completed detail on events and gaps', async () =
     client.clear()
   }
 })
+
+it('候诊时未选择患者也立即刷新快进后的业务时钟', async () => {
+  const client = new QueryClient()
+  const key = ['workspace', 'clock']
+  client.setQueryData(key, { now: '2026-12-20T08:00:00+08:00' })
+  const frame = { type: 'invalidate', cursor: '1.token', event: { family: 'clock', subjectId: 'ws', revision: 1 } }
+  vi.stubGlobal('fetch', () => new Response(JSON.stringify(frame) + '\n'))
+  const stop = subscribeDoctorEvents(client, 'user', actor, () => undefined)
+  try {
+    await vi.waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
+})

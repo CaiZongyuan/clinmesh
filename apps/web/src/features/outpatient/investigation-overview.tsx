@@ -56,7 +56,7 @@ export function InvestigationOverview({ context, detail, locale, onRead, readOnl
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="min-w-0 font-medium break-words">{record.title}</span>
             {severity && <span className={severity.rank === 0 ? 'text-xs text-destructive' : severity.rank === 1 ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}>{text(severity.label)}</span>}
-            <span className="sr-only">{text(categoryLabels[record.kind])} · {formatClinicalDateTime(record.request.report!.issuedAt, locale)}</span>
+            <span className="text-xs text-muted-foreground">{text(categoryLabels[record.kind])} · {locale === 'zh-CN' ? '签发' : 'Issued'} {formatClinicalDateTime(record.request.report!.issuedAt, locale)}</span>
           </div>
           <Badge variant={isUnread ? 'warning' : record.request.report?.acknowledgement ? 'success' : 'info'}>
             {reportStatusLabel(status, locale)}

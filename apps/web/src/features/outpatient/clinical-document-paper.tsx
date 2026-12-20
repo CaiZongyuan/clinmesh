@@ -6,7 +6,7 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 const zoomLevels = [70, 80, 90, 100, 110, 125, 150]
 
-export function ClinicalDocumentPaper({ children, locale }: { children: ReactNode; locale: WorkspaceLocale }) {
+export function ClinicalDocumentPaper({ children, locale, printable = true }: { printable?: boolean; children: ReactNode; locale: WorkspaceLocale }) {
   const [percent, setPercent] = useState(100)
   const paper = useRef<HTMLElement>(null)
   const zh = locale === 'zh-CN'
@@ -28,9 +28,9 @@ export function ClinicalDocumentPaper({ children, locale }: { children: ReactNod
         </SelectTrigger>
         <SelectContent>{zoomLevels.map(level => <SelectItem key={level} value={String(level)}>{level}%</SelectItem>)}</SelectContent>
       </Select>
-      <Button type="button" size="sm" variant="outline" onClick={print}>
+      {printable && <Button type="button" size="sm" variant="outline" onClick={print}>
         <PrinterIcon data-icon="inline-start" />{zh ? '打印病历' : 'Print record'}
-      </Button>
+      </Button>}
     </div>
     <article className="min-w-0 rounded-lg border bg-card p-4 break-words shadow-xs" ref={paper}
       data-clinical-document-signed-paper="" style={{ zoom: percent / 100 }}>
