@@ -152,7 +152,7 @@ function DoctorWorkspaceScope({
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
-  const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
+  const [pendingQueueCaseId, setPendingQueueCaseId] = useState(launchCaseId)
   const userSelectedTabRef = useRef(false)
   const autoSwitchedEmptyActiveRef = useRef(false)
   const [correctionNavigation, setCorrectionNavigation] = useState<
@@ -173,28 +173,23 @@ function DoctorWorkspaceScope({
   useEffect(() => {
     if (launchCaseId !== undefined && launchCaseId !== lastAppliedLaunchCaseIdRef.current) {
       lastAppliedLaunchCaseIdRef.current = launchCaseId
-      autoSwitchedLaunchTabRef.current = undefined
+      setPendingQueueCaseId(launchCaseId)
       setSelectedCaseId(launchCaseId)
       setActiveTab('active')
     }
   }, [launchCaseId])
+  // 工作区事件可在挂号刷新途中再次使队列失效。等目标实际出现在队列后再完成一次性定位。
   useEffect(() => {
-    if (
-      launchCaseId === undefined
-      || selectedCaseId !== launchCaseId
-      || autoSwitchedLaunchTabRef.current === launchCaseId
-      || activeQueue.data === undefined
-      || waitingQueue.data === undefined
-    ) {
+    if (!pendingQueueCaseId || selectedCaseId !== pendingQueueCaseId) return
+    if (activeQueue.data?.items.some(item => item.caseId === pendingQueueCaseId)) {
+      setActiveTab('active')
+    } else if (waitingQueue.data?.items.some(item => item.caseId === pendingQueueCaseId)) {
+      setActiveTab('waiting')
+    } else {
       return
     }
-    const inActive = activeQueue.data.items.some(item => item.caseId === launchCaseId)
-    const inWaiting = waitingQueue.data.items.some(item => item.caseId === launchCaseId)
-    if (!inActive && inWaiting) {
-      autoSwitchedLaunchTabRef.current = launchCaseId
-      setActiveTab('waiting')
-    }
-  }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
+    setPendingQueueCaseId(undefined)
+  }, [activeQueue.data, pendingQueueCaseId, selectedCaseId, waitingQueue.data])
   useEffect(() => {
     if (
       launchCaseId !== undefined
@@ -213,6 +208,7 @@ function DoctorWorkspaceScope({
     }
   }, [activeQueue.data, activeTab, launchCaseId, selectedCaseId, waitingQueue.data])
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
+    setPendingQueueCaseId(undefined)
     setReturnTarget(undefined)
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
       clearConsumedLaunchCaseParams()
@@ -276,10 +272,9 @@ function DoctorWorkspaceScope({
               setChoosing(false)
               setCompactGoldenDialog(false)
               setGoldenDialogPending(false)
-              // 挂号完成时，打开对话框时捕获的队列仍可能是旧快照。
-              const waiting = queryClient.getQueryData<typeof waitingQueue.data>(waitingKey)
-              setActiveTab(waiting?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
               handleSelectedCaseIdChange(caseId)
+              setPendingQueueCaseId(caseId)
+              setActiveTab('active')
             }}
           />
         </DialogContent>
@@ -302,6 +297,7 @@ function DoctorWorkspaceScope({
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
       setReturnTarget(undefined)
+      setPendingQueueCaseId(undefined)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
     }} value={activeTab === 'testing' || activeTab === 'reports-ready' ? 'active' : activeTab}>
