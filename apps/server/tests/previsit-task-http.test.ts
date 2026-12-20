@@ -847,6 +847,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   }
   expect(input.systemPrompt).toContain('当前的否认不能抹去过去发作的性质或诱因')
   expect(input.systemPrompt).toContain('已戒除仍记 present，另填 current=false')
+  expect(input.systemPrompt).toContain('直接否认某项病史或习惯记 absent，只有明确表示不确定才记 unknown')
   expect(input.systemPrompt).toContain('估计的单值、相邻数字连读或估计范围都标 approx=true')
   expect(JSON.stringify(input.jsonSchema)).toContain('约数即使上下限相等也填 true')
   expect(input.systemPrompt).toContain('仅明确此刻已无不适才记 .now absent')
@@ -1590,4 +1591,5 @@ it('过敏史独立核对否认和不详，处理诊断与两端事实一致', a
   expect(view.visitFacts.facts[1]).toMatchObject({ status: 'absent', conceptName: '药物过敏' })
   expect(tasks.handoff(actor, scope)?.visitFacts).toEqual(view.visitFacts)
   expect(calls[0]!.systemPrompt).toContain('过敏史')
+  expect(calls[0]!.systemPrompt).toContain('否认已知过敏记 history.status=absent')
 })
