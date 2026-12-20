@@ -658,11 +658,11 @@ function ClinicalDocumentPageContent({
 
   const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
   const [revisionOpen, setRevisionOpen] = useState(
-    defaultRevisionOpen || hasPendingInProgressRevision || openRevisionRequest > 0,
+    defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision || openRevisionRequest > 0,
   )
   useEffect(() => {
-    if (defaultRevisionOpen || hasPendingInProgressRevision) setRevisionOpen(true)
-  }, [defaultRevisionOpen, hasPendingInProgressRevision])
+    if (defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) setRevisionOpen(true)
+  }, [defaultRevisionOpen, detail.clinicalDocument?.requiresReportUpdate, hasPendingInProgressRevision])
   useEffect(() => {
     if (openRevisionRequest > 0) setRevisionOpen(true)
   }, [openRevisionRequest])
@@ -699,6 +699,7 @@ function ClinicalDocumentPageContent({
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">
       <ClinicalRecordEditor
+        reportBaseline={detail.clinicalDocument?.requiresReportUpdate ? latestSignedDocument?.content : undefined}
         initial={!latestSignedDocument}
         content={mergedDocument}
         recordChanges={ambient.recordChanges}
@@ -828,6 +829,9 @@ function ClinicalDocumentPageContent({
             const value = noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]]
             return typeof value !== 'string' ? [] : [<div key={field}><dt className="font-medium">{messages[field]}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>]
           })}</dl></details>}
+          {review && <p className="whitespace-pre-wrap text-sm text-muted-foreground">
+            {locale === 'zh-CN' ? '原稿' : 'Original'} · {String(review[1].baseGroup?.agentDrafts.find(draft => draft.draftId === staleId)?.value ?? baseDocument[review[0]] ?? '')}
+          </p>}
           {review && <p className="whitespace-pre-wrap">{messages[review[0]]} · {review[1].value}</p>}
           <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={readOnly || mutationPending || controller?.editMutation.isPending} onClick={retrySave}>{locale === 'zh-CN' ? (conflictErrorRef.current === null ? '重试保存' : '核对后重试保存') : 'Retry save'}</Button>
         </div>
@@ -864,7 +868,7 @@ function ClinicalDocumentPageContent({
                       {locale === 'zh-CN' ? '放弃修订草稿' : 'Discard revision draft'}
                     </Button>
                   ) : null}
-                  {defaultRevisionOpen || hasPendingInProgressRevision ? null : (
+                  {defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision ? null : (
                     <Button
                       onClick={() => setRevisionOpen(current => !current)}
                       size="sm"
@@ -879,13 +883,6 @@ function ClinicalDocumentPageContent({
                 </div>
               </div>
 
-              {isInProgress && detail.clinicalDocument?.requiresReportUpdate ? (
-                <p className="text-sm" role="status">
-                  {locale === 'zh-CN'
-                    ? `报告已回传。首次复签时，请对照第 ${latestSignedDocument.revisionNumber} 版，逐项更新评估、处置和随访。`
-                    : `Reports are available. For the first revision after their return, update assessment, disposition and follow-up from version ${latestSignedDocument.revisionNumber}.`}
-                </p>
-              ) : null}
               {!revisionOpen ? (
                 signedPaper
               ) : isInProgress && !formalCorrectionMode ? (
@@ -1153,6 +1150,7 @@ interface EditorFieldSpec {
 }
 
 function ClinicalRecordEditor({
+  reportBaseline,
   initial,
   origins, group, edits, review, recordChanges,
   fieldSource,
@@ -1173,6 +1171,7 @@ function ClinicalRecordEditor({
   updates,
   historyRequirements,
 }: {
+  reportBaseline: ClinicalDocumentContent | undefined
   initial: boolean
   group: ClinicalChangesetGroupView | undefined
   recordChanges: ReturnType<typeof useAmbientRecordControls>['recordChanges']
@@ -1241,8 +1240,10 @@ function ClinicalRecordEditor({
     const trailing = collapseAction
     const fieldPath = clinicalDocumentFieldToChangesetPath(field)
     const fieldReview = review(field)
-    const maxLength = noteFieldLimit(fieldPath)
     const resolution = resolutions.get(field)!
+    const needsUpdate = reportBaseline && (field === 'assessment' || field === 'disposition' || field === 'followUp')
+      && (resolution.mode === 'fill' || !value.trim() || reportBaseline[field].trim() === value.trim())
+    const maxLength = noteFieldLimit(fieldPath)
     const origin = origins?.[fieldPath]
     const assistant = origin && origin.adoptionMode !== 'manual'
     const edited = origin?.adoptionMode === 'ai-edited'
@@ -1261,6 +1262,11 @@ function ClinicalRecordEditor({
             muted={reproductiveHistory && historyRequirements?.showByDefault === false}
             required={!optional}
           />
+          {needsUpdate && <Button size="xs" variant="link" type="button" className="h-auto p-0 text-warning"
+            aria-label={locale === 'zh-CN' ? `${label}复签需更新` : `Update ${label} to sign`}
+            onClick={() => document.getElementById(id)?.focus()}>
+            {locale === 'zh-CN' ? '复签需更新' : 'Update to sign'}
+          </Button>}
           {updates?.fields[field] !== undefined || trailing != null ? (
             <div className="flex items-center gap-1.5">
               {updates?.fields[field] === undefined ? null : <span className="clinical-document-update-label" role="status">{messages.clinicalDocumentFieldUpdated}</span>}

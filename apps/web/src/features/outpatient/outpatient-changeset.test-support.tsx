@@ -18,6 +18,7 @@ export interface OutpatientChangesetTestRecorder {
   readonly adoptions: unknown[]
   readonly dismissals: unknown[]
   readonly getChangeset: () => ClinicalChangesetView | null
+  readonly advanceRevision: () => void
   readonly failNextEdit: (response: Response | Promise<Response>) => void
 }
 
@@ -102,7 +103,10 @@ export function OutpatientTestChangesetProvider({
       }
       return await router.handle(url, init) ?? upstream(input, init)
     }))
-    return { edits, adoptions, dismissals, getChangeset: () => router.getChangeset(subjectId), failNextEdit: (response: Response | Promise<Response>) => { nextEdit = response } }
+    return { advanceRevision: () => {
+      const current = router.getChangeset(subjectId)!
+      router.setChangeset(subjectId, { ...current, rev: current.rev + 1 })
+    }, edits, adoptions, dismissals, getChangeset: () => router.getChangeset(subjectId), failNextEdit: (response: Response | Promise<Response>) => { nextEdit = response } }
   })
   if (recorder !== undefined) recorder.current = server
   const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId, enabled: clinicalProposalEnabled, pollIntervalMs: 60_000 })

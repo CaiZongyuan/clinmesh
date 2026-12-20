@@ -354,6 +354,19 @@ export function getWorkspaceErrorMessage(
       ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
       : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
   }
+  if (error.code === 'CHANGESET_REV_CONFLICT') {
+    const { currentRev, expectedRev } = error.details ?? {}
+    const versions = typeof currentRev === 'number' && typeof expectedRev === 'number' ? ` (${expectedRev} → ${currentRev})` : ''
+    return messages === getWorkspaceMessages('zh-CN')
+      ? `待签批内容已更新${versions}，请核对最新内容后重试。`
+      : `Pending changes updated${versions}. Review the latest content and retry.`
+  }
+  if (error.code === 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN') ? '引用资料已更新，请核对修改并确认。' : 'Review changes to the source and confirm.'
+  }
+  if (error.code === 'CLINICAL_FACT_VERSION_CONFLICT') {
+    return messages === getWorkspaceMessages('zh-CN') ? '就诊资料已更新，请重新核对所选依据。' : 'Clinical information changed. Review the evidence again.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }

@@ -353,6 +353,19 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(recorder.current!.dismissals).toEqual([])
   })
 
+  it('选药期间版本前进，首次加入提示版本，核对后双击只新增一行', async () => {
+    const mounted = renderPage({}, { initialChangeset: makeChangesetWithGroups([]) })
+    const user = userEvent.setup(), dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /选择 合成对乙酰氨基酚/ }))
+    mounted.recorder.current!.advanceRevision()
+    const add = dialog.getByRole('button', { name: '加入处方' })
+    await user.click(add)
+    expect(await dialog.findByText(/待签批内容已更新/)).toBeTruthy()
+    await user.dblClick(add)
+    await waitFor(() => expect(mounted.recorder.current!.getChangeset()?.groups[0]?.payload.items).toHaveLength(1))
+    expect(mounted.recorder.current!.edits).toHaveLength(1)
+  })
+
   it('先通过添加药品建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
       groupId: 'original-rx', status: 'committed' as const, downstreamStatusSeq: 1, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
@@ -732,7 +745,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 
     await user.click(screen.getByRole('button', { name: '无需用药' }))
     const noMedPanel = within(screen.getByRole('region', { name: '确认无需用药' }))
-    expect(noMedPanel.getByText(/已纳入待签批变更/)).toBeTruthy()
+    expect(noMedPanel.queryByText(/已纳入待签批变更/)).toBeNull()
     expect(screen.queryByRole('region', { name: '填写处方' })).toBeNull()
     expect(mounted.recorder.current?.getChangeset()?.groups.map(g => g.groupKind)).toEqual(['medication-conclusion'])
 

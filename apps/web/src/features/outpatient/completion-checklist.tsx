@@ -111,9 +111,10 @@ export function EncounterCompletionChecklist({ completion, detail, documents, lo
     rows.push({ label, complete: current !== undefined && current.every(doc => doc.verifiedByMe || doc.accepted?.length),
       value: documents === undefined ? '—' : value || (zh ? '无' : 'None') })
   }
+  const reviewed = reports.filter(report => report.status === '已复核').length
   append('required-reports-acknowledged', zh ? '报告' : 'Reports', reports.length === 0 ? undefined
     : unread ? (zh ? `${unread} 份未查看` : `${unread} unread`)
-      : (zh ? `${reports.length} 份已查看` : `${reports.length} viewed`))
+    : zh ? `已复核 ${reviewed}/${reports.length}` : `Reviewed ${reviewed}/${reports.length}`)
   for (const item of completion.items) {
     if (rows.some(row => row.item === item) || (detail && item.status === 'complete')) continue
     append(item.code, encounterCompletionItemLabel(item.code, locale))

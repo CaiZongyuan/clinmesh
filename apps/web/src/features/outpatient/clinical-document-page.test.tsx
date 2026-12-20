@@ -80,10 +80,16 @@ function setup() {
 it('报告回传后提示对照勘误后的签署版本，复签后提示消失', () => {
   const { props } = setup()
   const before = { ...inProgressDetail, clinicalDocument: { signed: [signed(1), signed(2)], requiresReportUpdate: true } }
-  const view = render(<ClinicalDocumentPage {...props} detail={before} />)
-  expect(screen.getByText('报告已回传。首次复签时，请对照第 2 版，逐项更新评估、处置和随访。')).toBeTruthy()
+  const view = render(<ClinicalDocumentPage {...props} detail={before} workingDocument={signed(2).content} />)
+  const missing = screen.getAllByRole('button', { name: /复签需更新/ })
+  expect(missing).toHaveLength(3)
+  missing[0]!.click()
+  expect(document.activeElement).toBe(screen.getByLabelText('评估'))
+  view.rerender(<ClinicalDocumentPage {...props} detail={before} />)
+  expect(screen.getAllByRole('button', { name: /复签需更新/ })).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: '评估复签需更新' })).toBeNull()
   view.rerender(<ClinicalDocumentPage {...props} detail={inProgressDetail} />)
-  expect(screen.queryByText(/首次复签/)).toBeNull()
+  expect(screen.queryAllByRole('button', { name: /复签需更新/ })).toHaveLength(0)
 })
 
 it('只有一个签署版本时不提供重复签署历史入口', () => {
@@ -377,6 +383,7 @@ it('病历核对后重试只确认被拒的现病史并保留在途修改', asyn
   release(Response.json({ error: {
     code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对', details: { draftId: 'd-fill-hpi' },
   } }, { status: 409 }))
+  expect(await screen.findByText('原稿 · 助手起草现病史。')).toBeTruthy()
   await userEvent.click(await screen.findByRole('button', { name: '核对后重试保存' }))
   await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toContainEqual({
     kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生继续修改', adoptedFromDraftId: 'd-fill-hpi', confirmStale: true,
