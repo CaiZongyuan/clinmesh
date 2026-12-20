@@ -283,7 +283,13 @@ export function CaseDetail({
   useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
   const setActiveSection = useCallback((section: DoctorCaseSection) => sectionView.setTab(section), [sectionView.setTab])
   const [openRecordRevisionNonce, setOpenRecordRevisionNonce] = useState(0)
-  const orderGate = resolveOutpatientOrderPrerequisiteGate(detail, setActiveSection)
+  const [verifyFromPrescription, setVerifyFromPrescription] = useState(false)
+  const orderGate = resolveOutpatientOrderPrerequisiteGate(detail, section => {
+    const primary = detail.diagnosis?.confirmation?.entries.find(item => item.role === 'primary')
+    setVerifyFromPrescription(activeSection === 'prescription' && section === 'diagnosis'
+      && !!primary && primary.verificationStatus !== 'confirmed')
+    setActiveSection(section)
+  })
   const reviseRecordForMedication = useCallback((summaryLine: string) => {
     const trimmedSummary = summaryLine.trim()
     if (trimmedSummary.length > 0 && !workingClinicalDocument.disposition.includes(trimmedSummary)) {
@@ -962,6 +968,12 @@ export function CaseDetail({
               ) : (
                 <DiagnosisPage
                   actions={diagnosisActions}
+                  verifyPrimary={verifyFromPrescription && activeSection === 'diagnosis'}
+                  onVerificationClose={() => {
+                    setVerifyFromPrescription(false)
+                    setActiveSection('prescription')
+                    requestAnimationFrame(() => detailRoot.current?.querySelector<HTMLElement>('[data-agent-section="prescription"] [data-outpatient-order-gate] button:last-child')?.focus())
+                  }}
                   evidenceOptions={diagnosisEvidenceOptions(detail, locale, messages, externalDocsQuery.data, id => {
                     if (investigationActionContext?.onRead) investigationActionContext.onRead(id)
                     else setActiveSection('laboratory')

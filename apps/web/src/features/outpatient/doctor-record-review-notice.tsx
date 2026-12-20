@@ -9,6 +9,16 @@ export function DoctorRecordReviewNotice({ caseId, authoredAt, locale, onReview 
   locale: WorkspaceLocale
   onReview: () => void
 }) {
+  const hasUpdates = useRecordUpdates(caseId, authoredAt)
+  if (!hasUpdates) return null
+  const zh = locale === 'zh-CN'
+  return <Alert><AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+    <span>{zh ? '有新资料，请核对这条记录。' : 'New information is available. Review this record.'}</span>
+    <Button onClick={onReview} size="sm" type="button" variant="link">{zh ? '查看记录' : 'Review record'}</Button>
+  </AlertDescription></Alert>
+}
+
+export function useRecordUpdates(caseId: string, authoredAt?: string) {
   const detail = useDoctorPreparation()?.detail
   if (detail?.caseId !== caseId || authoredAt === undefined) return null
   const recordTime = Date.parse(authoredAt)
@@ -24,10 +34,5 @@ export function DoctorRecordReviewNotice({ caseId, authoredAt, locale, onReview 
     detail.medicationConclusion?.prescription?.authoredAt,
     detail.medicationConclusion?.noMedication?.authoredAt,
   ]
-  if (!Number.isFinite(recordTime) || !sourceTimes.some(time => time !== undefined && Date.parse(time) > recordTime)) return null
-  const zh = locale === 'zh-CN'
-  return <Alert><AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-    <span>{zh ? '有新资料，请核对这条记录。' : 'New information is available. Review this record.'}</span>
-    <Button onClick={onReview} size="sm" type="button" variant="link">{zh ? '查看记录' : 'Review record'}</Button>
-  </AlertDescription></Alert>
+  return Number.isFinite(recordTime) && sourceTimes.some(time => time !== undefined && Date.parse(time) > recordTime)
 }

@@ -1,3 +1,4 @@
+import { signFacts } from '../clinical-proposal/sign-facts.ts'
 // @vitest-environment jsdom
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { DiagnosisState } from '@clinmesh/contracts/his'
@@ -59,7 +60,7 @@ function props(overrides: Partial<ComponentProps<typeof DiagnosisPage>> = {}): C
 }
 
 function makeDiagnosisChangeset(options: {
-  items?: Array<{ rowId: string; catalogItemId: string; role: 'primary' | 'secondary'; verificationStatus?: 'provisional' | 'refuted'; note?: string }>
+  items?: Array<{ rowId: string; catalogItemId: string; role: 'primary' | 'secondary'; verificationStatus?: 'unconfirmed' | 'provisional' | 'refuted'; note?: string }>
   agentDrafts?: ClinicalChangesetView['groups'][number]['agentDrafts']
 } = {}): ClinicalChangesetView {
   return {
@@ -352,7 +353,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(dialog.getByRole('region', { name: '本次待签批诊断' }).textContent).toContain('第一项已核实')
 
     await user.click(dialog.getByRole('button', { name: '选择 合成诊断2 SYN-2' }))
-    expect(dialog.getByRole('button', { name: '次诊断' }).getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.getByRole('button', { name: '鉴别' }).getAttribute('aria-pressed')).toBe('true')
     expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '')
     await user.type(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }), '第二项已核实')
     await user.click(dialog.getByRole('button', { name: '加入诊断' }))
@@ -498,8 +499,9 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.getByText('鉴别 · 初步')).toBeTruthy()
     expect(recorder.current?.edits).toHaveLength(0)
 
-    // 显式点击「修改签批诊断」才将正式记录载入待签批变更
-    await user.click(list.getByRole('button', { name: '修改签批诊断' }))
+    expect(screen.queryByText('修改签批诊断')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /核实主诊断/ })).toHaveLength(1)
+    await user.click(list.getByRole('button', { name: '核实主诊断 · 合成诊断1' }))
     expect(recorder.current?.edits).toHaveLength(1)
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(2)
   })
@@ -517,8 +519,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     const { unmount } = render(<DiagnosisPage {...page} />, { recorder })
     const user = userEvent.setup()
 
-    await user.click(screen.getByRole('button', { name: '修改签批诊断' }))
-    const dialog = await openComposer(user, '编辑 合成诊断1')
+    const dialog = await openComposer(user, '核实主诊断 · 合成诊断1')
     expect(dialog.getByRole('button', { name: '选择 合成诊断2 SYN-2' }).hasAttribute('disabled')).toBe(true)
     await user.click(dialog.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
     expect((dialog.getByRole('textbox', { name: page.messages.diagnosisNote }) as HTMLTextAreaElement).value).toBe('第一条保存备注')
@@ -530,7 +531,7 @@ describe('outpatient single-track diagnosis workspace', () => {
 
     render(<DiagnosisPage {...props({ readOnly: true, state: confirmedDiagnosisState() })} />)
     expect(screen.queryByRole('button', { name: '添加诊断' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '修改签批诊断' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '核实主诊断 · 合成诊断1' })).toBeNull()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
   })
 
@@ -552,4 +553,18 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(screen.getByRole('region', { name: 'Pending diagnosis changes' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Edit Synthetic diagnosis 1' })).toBeTruthy()
   })
+})
+
+it('助手鉴别在签署和编辑时保留角色，排除后仍为鉴别', async () => {
+  const initialChangeset = makeDiagnosisChangeset({ items: [
+    { rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'unconfirmed' },
+  ] })
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
+  const user = userEvent.setup()
+  const dialog = await openComposer(user, '编辑 合成诊断1')
+  expect(dialog.getByRole('button', { name: '鉴别' }).getAttribute('aria-pressed')).toBe('true')
+  await user.click(dialog.getByText('已排除'))
+  await user.click(dialog.getByRole('button', { name: '保存修改' }))
+  await waitFor(() => expect(signFacts(recorder.current!.getChangeset()!.groups[0]!, true, () => '合成诊断1')[0]?.text).toBe('鉴别 · 合成诊断1 · 已排除'))
 })

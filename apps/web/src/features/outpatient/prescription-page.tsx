@@ -463,6 +463,7 @@ function PrescriptionPageContent({
     }
   }
 
+  const addingMedication = useRef(false)
   const upsertMedication = async (selection: MedicationCatalogSelection, fields: MedicationComposerFields, editRowId?: string): Promise<boolean> => {
     if (!canEditDraft || mutationPending) return false
     const catalogItemId = selection.kind === 'reference' ? selection.product.id : selection.medication.id
@@ -493,9 +494,14 @@ function PrescriptionPageContent({
       action: 'patch',
       operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId, value }],
     })
-    const saved = await runEdits(edits, { expectedRev: composerRevision })
-    resetComposerRevision()
-    return saved
+    if (addingMedication.current) return false
+    addingMedication.current = true
+    try {
+      return await runEdits(edits, { expectedRev: composerRevision })
+    } finally {
+      addingMedication.current = false
+      resetComposerRevision()
+    }
   }
 
   const removingLast = useRef(false)
@@ -753,11 +759,6 @@ function PrescriptionPageContent({
           />
         ) : null}
       </div>
-      <p className="text-xs text-muted-foreground">
-        {zh
-          ? '已纳入待签批变更：确认本次就诊无需用药，不生成药品医嘱或处方。请在底部签批栏完成签批。'
-          : 'Staged in pending changeset: confirm no medication is needed for this visit in the bottom sign bar.'}
-      </p>
       <Field className="flex flex-col gap-1.5">
         <FieldLabel htmlFor={`no-medication-reason-${detail.caseId}`}>
           {zh ? '无需用药说明（选填）' : 'No-medication rationale (optional)'}

@@ -23,7 +23,7 @@ export function DoctorCompletionActionBar({ action, basisCurrent, detail, docume
 }) {
   const zh = locale === 'zh-CN'
   const incomplete = preview.items.filter(item => item.status === 'incomplete')
-  const reports = preview.reports?.filter(item => item.status !== '已复核') ?? []
+  const reports = preview.reports ?? []
   const unread = reports.find(item => item.status === '待查看')
   const first = incomplete[0]
   const canComplete = basisCurrent && preview.canComplete
@@ -36,18 +36,27 @@ export function DoctorCompletionActionBar({ action, basisCurrent, detail, docume
       <section aria-label={zh ? '完诊操作' : 'Encounter completion action'} className="flex min-h-0 flex-col gap-2">
         <section aria-label={messages.encounterCompletionChecklist} className="min-h-0 overflow-y-auto">
           <EncounterCompletionChecklist completion={preview} detail={detail} documents={documents} locale={locale} messages={messages} onNavigate={onNavigate} />
-          {reports.length > 0 && <>
-            <h3 className="mt-3 mb-1.5 text-xs font-semibold text-muted-foreground">{zh ? '本次签署一并复核' : 'Review with this signature'}</h3>
+          {(['待查看', '已查看待复核', '已复核'] as const).map(status => {
+            const group = reports.filter(report => report.status === status)
+            if (!group.length) return null
+            return <section key={status} aria-label={reportStatusLabel(status, locale)}>
+            <h3 className="mt-3 mb-1.5 text-xs font-semibold text-muted-foreground">
+              {reportStatusLabel(status, locale)}
+              {status === '已查看待复核' && <span className="ml-2 text-info">{zh ? '本次签署一并复核' : 'Review with this signature'}</span>}
+            </h3>
             <ul className="divide-y rounded-lg border">
-              {reports.map(report => <li key={report.reportId} className="flex items-center gap-2 px-3 py-2 text-sm">
+              {group.map(report => <li key={report.reportId} className="flex items-center gap-2 px-3 py-2 text-sm">
                 <span className="min-w-0 flex-1 break-words font-medium">{report.name}
                   <span className="ml-2 inline-block text-xs font-normal text-muted-foreground">{zh ? `第 ${report.revision} 版` : `v${report.revision}`}</span>
                 </span>
-                <span className={report.status === '待查看' ? 'shrink-0 text-xs text-warning' : 'shrink-0 text-xs text-info'}><span aria-hidden="true" className="mr-1 inline-block size-1.5 rounded-full bg-current" />{reportStatusLabel(report.status, locale)}</span>
-                {report.status === '待查看' && <Button size="sm" variant="outline" onClick={() => read(report.reportId)}>{zh ? '阅读' : 'Read'}</Button>}
+                <Button size="sm" variant="outline" onClick={() => read(report.reportId)}>
+                  {status === '待查看' ? (zh ? '阅读' : 'Read') : (zh ? '回看' : 'Reopen')}
+                  <span className="sr-only"> {report.name}</span>
+                </Button>
               </li>)}
             </ul>
-          </>}
+            </section>
+          })}
         </section>
         <ClinicalQualityBanner error={action.error} locale={locale} onSubmitOverride={override => action.onSubmit(override)} pending={!canComplete || action.pending} />
         {action.error !== null && <p role="alert">{getWorkspaceErrorMessage(action.error, messages)}</p>}
@@ -55,7 +64,7 @@ export function DoctorCompletionActionBar({ action, basisCurrent, detail, docume
           <span className="mr-auto min-w-0 text-xs text-muted-foreground">
             {!basisCurrent ? (zh ? '完诊条件已变化，请重新核对。' : 'Review the changed conditions.')
               : blocked ? (zh ? '暂不能完诊，请重新核对当前病例。' : 'This encounter cannot be completed yet. Review the current case.')
-              : zh ? (preview.reports?.length ? '完诊后病例转为只读' : '本次门诊结束后，病例转为只读。') : messages.confirmEncounterCompletionDescription}
+              : null}
           </span>
           <Button disabled={action.pending} onClick={onBack} size="sm" type="button" variant="outline">
             {blocked ? (zh ? '返回核对' : 'Review again') : (zh ? '返回' : 'Back')}

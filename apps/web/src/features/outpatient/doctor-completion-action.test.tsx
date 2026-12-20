@@ -34,7 +34,7 @@ it('七项完诊清单在中央核对时呈现并可定位缺项，呈现不提�
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
-it('DR-08 完诊列出未复核版本，主按钮定位未查看报告，已复核报告不重复列入', () => {
+it('DR-08 完诊列出未复核版本，主按钮定位未查看报告，已复核报告单独分组并可回看', () => {
   const onRead = vi.fn()
   render(<DoctorCompletionActionBar action={{ error: null, onSubmit: vi.fn(), pending: false }} basisCurrent
     locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onBack={vi.fn()} onNavigate={vi.fn()} onRead={onRead}
@@ -48,7 +48,9 @@ it('DR-08 完诊列出未复核版本，主按钮定位未查看报告，已复�
   expect(screen.getByText('本次签署一并复核')).toBeTruthy()
   expect(screen.getByText('第 2 版')).toBeTruthy()
   expect(screen.getByText('已查看待复核')).toBeTruthy()
-  expect(screen.queryByText('合成检查')).toBeNull()
+  expect(screen.getByText('已复核')).toBeTruthy()
+  screen.getByRole('button', { name: '回看合成检查' }).click()
+  expect(onRead).toHaveBeenCalledWith('exam')
   screen.getByRole('button', { name: '还差：查看合成检验' }).click()
   expect(onRead).toHaveBeenCalledWith('lab')
 })

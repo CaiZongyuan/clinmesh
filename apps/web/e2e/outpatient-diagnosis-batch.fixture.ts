@@ -91,7 +91,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
   for (const [index, diagnosis] of [fever, influenza].entries()) {
     await composer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true }).click()
-    await expect(composer.getByRole('button', { name: index === 0 ? '主诊断' : '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(composer.getByRole('button', { name: index === 0 ? '主诊断' : '鉴别', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(composer.getByLabel('诊断备注', { exact: true })).toHaveValue('')
     await composer.getByLabel('诊断备注', { exact: true }).fill(notes[index]!)
     await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
@@ -99,7 +99,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
     await expect(composer.getByText(`待签批 ${index + 1} 项 · 最多 8 项`, { exact: true })).toBeVisible()
   }
 
-  await step('02 · 同窗回看两条备注，将第二条改为主诊断，原主诊断自动降为次诊断')
+  await step('02 · 同窗回看两条备注，将第二条改为主诊断，原初步主诊断转为鉴别')
   await composer.getByRole('button', { name: `编辑待签批诊断 ${influenza.nameZh}`, exact: true }).click()
   const editor = page.getByRole('dialog', { name: '编辑诊断', exact: true })
   await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[1]!)
@@ -107,7 +107,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   await editor.getByRole('button', { name: '保存修改', exact: true }).click()
   await expect(editor).toHaveCount(0)
   await pending.getByRole('button', { name: `编辑 ${fever.nameZh}`, exact: true }).click()
-  await expect(editor.getByRole('button', { name: '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(editor.getByRole('button', { name: '鉴别', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[0]!)
   await editor.getByRole('button', { name: '完成选择', exact: true }).click()
 

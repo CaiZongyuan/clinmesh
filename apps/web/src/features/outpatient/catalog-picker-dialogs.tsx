@@ -633,7 +633,7 @@ export function DiagnosisComposerDialog({
     if (!choices.has(evidenceKey(ref))) choices.set(evidenceKey(ref), { ref, label: locale === 'zh-CN' ? '依据已失效' : 'Unavailable', text: '' })
   }
   const note = selected?.note ?? ''
-  const setRole = (role: DiagnosisDraftEntry['role']) => composer.save(previous => previous === null ? null : { ...previous, role })
+  const category = role === 'primary' || verificationStatus === 'confirmed' ? role : 'differential'
   const setNote = (note: string) => composer.save(previous => previous === null ? null : { ...previous, note })
   // latest-ref：打开瞬间读取当时的编辑目标，避免把易变 target 写进重置副作用的依赖。
   const targetRef = useRef(target)
@@ -689,18 +689,18 @@ export function DiagnosisComposerDialog({
                   <FieldTitle>{messages.diagnosisRole}</FieldTitle>
                   <ToggleGroup aria-label={messages.diagnosisRole} className="max-w-full flex-wrap" disabled={disabled} onValueChange={value => {
                     const next = value[0]
-                    if (next === 'primary' || next === 'secondary') {
-                      if (next !== role) markEdited('diagnosis-composer-role')
-                      setRole(next)
-                    }
-                  }} size="sm" spacing={1} value={[role]} variant="outline">
+                    if (next !== 'primary' && next !== 'secondary' && next !== 'differential') return
+                    if (next === category) return
+                    markEdited('diagnosis-composer-role')
+                    composer.save(previous => previous && { ...previous,
+                      role: next === 'primary' ? 'primary' : 'secondary',
+                      verificationStatus: next === 'secondary' ? 'confirmed' : next === 'differential' ? 'provisional' : verificationStatus,
+                    })
+                  }} size="sm" spacing={1} value={[category]} variant="outline">
                     <ToggleGroupItem disabled={verificationStatus === 'refuted'} value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                    {/* 与页面编辑器同一保护：主诊断要先让位给其他条目，才能降为次诊断。 */}
-                    <ToggleGroupItem disabled={role === 'primary'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem disabled={role === 'primary' || verificationStatus === 'refuted'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem disabled={role === 'primary'} value="differential">{locale === 'zh-CN' ? '鉴别' : 'Differential'}</ToggleGroupItem>
                   </ToggleGroup>
-                  <FieldDescription>{locale === 'zh-CN'
-                    ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
-                    : 'Keep one primary diagnosis; all other diagnoses are secondary.'}</FieldDescription>
                 </Field>
                 <Field draftKey="diagnosis-composer-verification">
                   <FieldTitle>{locale === 'zh-CN' ? '核实状态' : 'Verification status'}</FieldTitle>
@@ -711,7 +711,7 @@ export function DiagnosisComposerDialog({
                       markEdited('diagnosis-composer-verification')
                       composer.save(previous => previous && { ...previous, verificationStatus: next.data })
                     }} size="sm" spacing={1} value={[verificationStatus]} variant="outline">
-                    {diagnosisVerificationStatusSchema.options.filter(status => status !== 'unconfirmed' && (status !== 'refuted' || role === 'secondary')).map(status => (
+                    {diagnosisVerificationStatusSchema.options.filter(status => category === 'primary' ? status === 'confirmed' || status === 'provisional' : category === 'secondary' ? status === 'confirmed' : status === 'provisional' || status === 'refuted').map(status => (
                       <ToggleGroupItem key={status} value={status}>{diagnosisStatusLabel(locale, status)}</ToggleGroupItem>
                     ))}
                   </ToggleGroup>

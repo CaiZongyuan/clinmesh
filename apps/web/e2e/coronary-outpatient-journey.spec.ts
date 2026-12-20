@@ -114,8 +114,7 @@ async function signFirstAssessment(doctor: Page, coronary = false) {
 
 async function reviseDiagnosis(doctor: Page, coronary = false) {
   await openWorkspaceTab(doctor, '诊断')
-  await doctor.getByRole('button', { name: '修改签批诊断' }).click()
-  await doctor.getByRole('button', { name: coronary ? '编辑 冠状动脉粥样硬化性心脏病' : '编辑 血脂异常', exact: true }).click()
+  await doctor.getByRole('button', { name: coronary ? '核实主诊断 · 冠状动脉粥样硬化性心脏病' : '核实主诊断 · 血脂异常', exact: true }).click()
   const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
   await edit.getByText('已确认', { exact: true }).click()
   await edit.getByLabel('诊断备注').fill(coronary ? '劳力性胸闷休息缓解，核实外院冠脉 CTA 左前降支近中段混合斑块伴重度狭窄，本次 LDL-C 显著升高。' : '既往体检血脂异常，本次 LDL-C 5.2 mmol/L，确认血脂异常。胸闷原因仍待查。')
@@ -649,7 +648,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
     await expect(advice.getByText('有新资料', { exact: true })).toBeVisible()
     await captureAdvice(doctor, 'updated')
     await openWorkspaceTab(doctor, '病历记录')
-    await doctor.getByRole('button', { name: '修改病历', exact: true }).click()
+    await expect(doctor.getByRole('button', { name: '评估复签需更新' })).toBeVisible()
     const field = doctor.getByLabel('辅助检查', { exact: true })
     await field.fill(handwritten)
     await field.blur()
@@ -1155,8 +1154,7 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await doctor.getByLabel('随访', { exact: true }).fill('一周内复诊，胸痛持续或加重立即急诊。')
     await doctor.getByLabel('随访', { exact: true }).blur()
     await openWorkspaceTab(doctor, '诊断')
-    await doctor.getByRole('button', { name: '修改签批诊断' }).click()
-    await doctor.getByRole('button', { name: '编辑 胸痛', exact: true }).click()
+    await doctor.getByRole('button', { name: '核实主诊断 · 胸痛', exact: true }).click()
     const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
     await edit.getByText('已确认', { exact: true }).click()
     await edit.getByRole('button', { name: /现病史 v1/ }).click()
