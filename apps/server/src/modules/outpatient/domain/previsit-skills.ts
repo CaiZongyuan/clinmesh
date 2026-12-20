@@ -236,6 +236,29 @@ export function tracePrevisitTurn(
     dizziness_type: '头晕或天旋地转', ask_tinnitus_sound: '耳鸣性质', ask_onset_mode: '起病方式',
     ear_side: '患耳侧别', ask_ear_side: '患耳侧别', tail_pre_med: '诊前用药', tail_chronic: '既往病史', tail_allergy: '过敏史',
   }
+  const widgetFieldPatterns: readonly (readonly [string, RegExp])[] = [
+    ['听力下降', /听力.*(?:下降|减退|变差|减弱|受损)|听不清|听不见/u],
+    ['单次发作时长', /单次.*(?:时长|时间|多久)|每次.*(?:持续|多久)/u],
+    ['发作频率', /频率|多久一次|发[作生]几?次/u],
+    ['起病方式', /起病方式|突然.*逐渐|逐渐.*突然/u],
+    ['患耳侧别', /患耳|哪[只侧边]耳|左右耳/u],
+    ['耳鸣性质', /耳鸣.*(?:性质|声音)|什么声音/u],
+    ['缓解方式', /缓解|减轻|好转/u],
+    ['诱因', /诱因|诱发|触发|加重因素|(?:活动|运动|劳累|爬楼|走路|快走|进食|饭后|受凉).*加重/u],
+    ['气短', /气短|喘不上气|喘不过气|呼吸困难/u],
+    ['出汗', /出汗|冷汗|冒汗|多汗/u],
+    ['耳痛', /耳痛|耳朵痛|耳朵疼/u],
+    ['耳闷', /耳闷|耳堵|耳朵发堵|闷胀/u],
+    ['耳鸣', /耳鸣/u],
+    ['眩晕', /眩晕|天旋地转/u],
+    ['头晕', /头晕/u],
+    ['胸痛', /胸痛|胸口痛|胸口疼/u],
+    ['胸闷', /胸闷|胸口闷|发紧/u],
+    ['心慌', /心慌/u],
+    ['心悸', /心悸/u],
+    ['病程', /病程|什么时候开始|多久前开始/u],
+    ['诱因', /加重/u],
+  ]
   function awaitingField() {
     if (result.action !== 'ask') return undefined
     const conflict = plan.state.facts.find(f => f.status === 'conflict')
@@ -244,7 +267,14 @@ export function tracePrevisitTurn(
     if (plan.interpretation?.nextField && result.source === 'llm') return plan.interpretation.nextField
     // Legacy responses without a tool-specific field may still ask one focused safety question.
     const question = result.assistantMessage?.match(/[^。？！!?]+[?？]/u)?.[0] ?? widget?.title ?? result.clinicalFocus ?? ''
-    return safetyField(question)
+    const safety = safetyField(question) ?? (widget ? safetyField(widget.title) : undefined)
+    if (safety) return safety
+    if (widget) {
+      const matched = widgetFieldPatterns.find(([, pattern]) => pattern.test(widget.title))?.[0]
+      if (matched) return matched
+      if (widget.id === 'ask_yes_no') return '其他症状'
+    }
+    return undefined
   }
   const awaiting = awaitingField()
   return {

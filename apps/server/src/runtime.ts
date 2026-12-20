@@ -196,6 +196,7 @@ export interface CreateClinMeshRuntimeOptions {
     briefModel: string
     catalogEnrichmentModel?: string
     consultationModel?: string | undefined
+    previsitModel?: string | undefined
     investigationModel: string
     maxResponseBytes: number
     timeoutMs: number
@@ -266,6 +267,7 @@ export interface CreateClinMeshRuntimeOptions {
   investigationModel?: string
   catalogEnrichmentModel?: string
   consultationModel?: string
+  previsitModel?: string
   patientPersonaModel?: string
   now?: () => Date
   outboxRetryDelayMs?: number
@@ -535,6 +537,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const models = new GenerationModelBinding(database, chatCompletions)
     const patientPersonaModel = options.patientPersonaModel ?? options.ai?.briefModel
     const consultationModel = options.consultationModel ?? options.ai?.consultationModel
+    const previsitModel = options.previsitModel ?? options.ai?.previsitModel
     const investigationModel = options.investigationModel ?? options.ai?.investigationModel
     const catalogEnrichmentModel = options.catalogEnrichmentModel ?? options.ai?.catalogEnrichmentModel
 
@@ -908,7 +911,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       if (config?.isMock) return undefined
       if (registry && config) return { kind: 'active', registry, config } as const
       if (options.previsitWorkbenchOnly || !recoverableChatCompletions) return undefined
-      return { kind: 'server', modelId: recommendationModel ?? 'default', chat: recoverableChatCompletions } as const
+      return { kind: 'server', modelId: previsitModel ?? recommendationModel ?? 'default', chat: recoverableChatCompletions } as const
     }
     const resolvedPrevisitVision = options.previsitVision ?? options.ai?.previsitVision
     if (resolvedPrevisitVision?.enabled) {

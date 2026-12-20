@@ -70,3 +70,65 @@ it('已显示的文字和模型终帧不一致时中断，禁止换成其他回�
   })).rejects.toThrow('回复不完整')
   expect(request.onPreview).toHaveBeenCalledOnce()
 })
+
+it('漏选时只让模型补选作答工具，再根据回执自然追问，不发布草稿', async () => {
+  const request = fixture()
+  const reply = '您说两只耳朵都有这种感觉。还记得大约是从什么时候开始的吗？'
+  let n = 0
+  const response = await runPrevisitLoop(request, async ({ context, onText }) => {
+    if (++n === 1) return answer(text('未经选题的内容。'))
+    if (n === 2) {
+      expect(context.tools?.map(t => t.name)).toEqual(['ask_onset'])
+      expect(context.messages.at(-1)?.role).toBe('user')
+      return answer(call('ask_onset', 'onset'))
+    }
+    expect(context.messages.at(-1)).toMatchObject({ role: 'toolResult', toolCallId: 'onset' })
+    onText?.(reply)
+    return answer(text(reply))
+  })
+  expect(n).toBe(3)
+  expect(response).toBe(reply)
+  expect(request.onPreview).toHaveBeenCalledOnce()
+  expect(request.onPreview).toHaveBeenCalledWith(reply)
+})
+
+it('连续遗漏作答工具时不把规划文字作为患者回复', async () => {
+  const request = fixture()
+  const step = vi.fn(async () => answer(text('没有选定作答方式。')))
+  await expect(runPrevisitLoop(request, step)).rejects.toThrow()
+  expect(step).toHaveBeenCalledTimes(2)
+  expect(request.onPreview).not.toHaveBeenCalled()
+})
+
+it('最终回复按片段即时流式预览，同次循环复用会话键并拦截 JSON/代码块前缀', async () => {
+  const request = fixture()
+  const sessionIds: Array<string | undefined> = []
+  const retentions: Array<string | undefined> = []
+  let round = 0
+  const reply = await runPrevisitLoop(request, async ({ sessionId, cacheRetention, onText }) => {
+    sessionIds.push(sessionId)
+    retentions.push(cacheRetention)
+    if (++round === 1) return answer(call('ask_onset', 'c1'))
+    onText?.('  ')
+    onText?.('您说左耳')
+    onText?.('最近嗡嗡响')
+    onText?.('，大概什么时候开始的？')
+    return answer(text('您说左耳最近嗡嗡响，大概什么时候开始的？'))
+  })
+  expect(reply).toBe('您说左耳最近嗡嗡响，大概什么时候开始的？')
+  expect(sessionIds).toHaveLength(2)
+  expect(sessionIds[0]).toMatch(/^previsit:/u)
+  expect(sessionIds[0]).toBe(sessionIds[1])
+  expect(retentions).toEqual(['short', 'short'])
+  expect(request.onPreview).toHaveBeenNthCalledWith(1, '您说左耳')
+  expect(request.onPreview).toHaveBeenNthCalledWith(2, '您说左耳最近嗡嗡响')
+  expect(request.onPreview).toHaveBeenNthCalledWith(3, reply)
+
+  const blocked = fixture()
+  await expect(runPrevisitLoop(blocked, async ({ onText }) => {
+    if (!onText) return answer(call('ask_onset', 'c1'))
+    onText('```json\n{"action":"ask"}')
+    return answer(text('```json\n{"action":"ask"}'))
+  })).rejects.toThrow('回复不完整')
+  expect(blocked.onPreview).not.toHaveBeenCalled()
+})

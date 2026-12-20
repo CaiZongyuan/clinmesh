@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import type { PrevisitFactState } from '@clinmesh/contracts/agent-sessions'
 
-const fields = [
+export const previsitFactFields = [
   '病程', '单次发作时长', '发作频率', '起病方式', '患耳侧别', '耳鸣性质', '诱因', '缓解方式',
   '诊前用药', '既往病史', '过敏史', '家族史', '耳鸣', '耳痛', '耳闷', '听力下降', '耳部不适',
   '头晕', '眩晕', '胸痛', '胸闷', '胸部不适', '心慌', '心悸', '出汗', '气短', '其他症状',
 ] as const
+export const previsitFactFieldSchema = z.enum(['', ...previsitFactFields])
 const factSchema = z.strictObject({
-  field: z.enum(fields),
+  field: z.enum(previsitFactFields),
   value: z.string().trim().min(1).max(160),
   quote: z.string().trim().min(1).max(400),
   polarity: z.enum(['reported', 'denied', 'uncertain']),
@@ -16,7 +17,7 @@ const factSchema = z.strictObject({
 export const interpretationSchema = z.strictObject({
   intent: z.enum(['answer', 'correction', 'supplement', 'question', 'mixed', 'finish']),
   facts: z.array(factSchema).max(12),
-  nextField: z.enum(['', ...fields]),
+  nextField: previsitFactFieldSchema,
 })
 export type Interpretation = z.infer<typeof interpretationSchema>
 

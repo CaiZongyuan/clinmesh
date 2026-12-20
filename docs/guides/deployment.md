@@ -90,7 +90,7 @@ pnpm guidelines:sync -- --check
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
 - **前端直配、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 保存在浏览器本地并通过请求头转发。预问诊绑定由服务端加密保存，不写入数据库或日志。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
-- **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
+- **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` / `CLINMESH_AI_PREVISIT_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
 CLINMESH_AI_BASE_URL=https://provider.example/v1
@@ -98,6 +98,7 @@ CLINMESH_AI_API_KEY=replace-with-local-key
 CLINMESH_AI_BRIEF_MODEL=provider/brief-model
 CLINMESH_AI_INVESTIGATION_MODEL=provider/investigation-model
 CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
+CLINMESH_AI_PREVISIT_MODEL=provider/previsit-model
 ```
 
 缺少 consultation 模型时服务仍正常启动，仅自由问诊返回 `CONSULTATION_REPLY_UNAVAILABLE` 并保留医生提问供恢复后重试。
@@ -116,7 +117,7 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 }
 ```
 
-启用前按[数据边界](../DATA.md#预问诊图片识别)确认模型服务可处理合成或已脱敏的报告和药盒图片。预问诊对话与图片识别共用同一个模型。工作台请选支持图文输入与流式回复的模型（BYOK 或本地 CLI）。图片配置仅控制启用状态，旧配置的 `model` 字段不再生效。配置 `CLINMESH_PREVISIT_WORKBENCH_ONLY=true` 时只使用工作台选择，缺少绑定时对话转入规则问诊且不发送图片。未开启此选项且未绑定工作台模型时，两者依次采用 `CLINMESH_AI_CONSULTATION_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`、`CLINMESH_AI_BRIEF_MODEL` 中首个可用的配置。Mock 模式不外发，模型不支持图片时不切换到其他服务。
+启用前按[数据边界](../DATA.md#预问诊图片识别)确认模型服务可处理合成或已脱敏的报告和药盒图片。预问诊对话与图片识别共用同一个模型。工作台请选支持图文输入与流式回复的模型（BYOK 或本地 CLI）。图片配置仅控制启用状态，旧配置的 `model` 字段不再生效。配置 `CLINMESH_PREVISIT_WORKBENCH_ONLY=true` 时只使用工作台选择，缺少绑定时对话转入规则问诊且不发送图片。未开启此选项且未绑定工作台模型时，两者依次采用 `CLINMESH_AI_PREVISIT_MODEL`、`CLINMESH_AI_CONSULTATION_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`、`CLINMESH_AI_BRIEF_MODEL` 中首个可用的配置。Mock 模式不外发，模型不支持图片时不切换到其他服务。
 
 服务端自动恢复工作区模型和未过期的签发绑定，无需重新打开工作台。首次升级时，原有内存配置无法从历史日志恢复。同账号同工作区保存过的模型可在工作台登录或窗口重新获得焦点时同步。若旧配置没有账号归属，在模型设置页点击一次「保存配置」。主动切换模型或清空配置后，该工作区的历史签发绑定和旧标签页不能覆盖新选择。
 

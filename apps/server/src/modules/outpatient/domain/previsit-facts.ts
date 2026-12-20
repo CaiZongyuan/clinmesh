@@ -86,6 +86,7 @@ export function updatePatientFacts(
 
   function record(field: string, value: string, quote: string, tool: Change = 'record_symptom', denied = false, evidence?: Interpretation['facts'][number]) {
     if (field === '病程') {
+      if (refineOnset) return
       facts = facts.filter(f => f.field !== field || f.value !== '更早')
       if (value.endsWith('年')) facts = facts.filter(f => f.field !== field || f.value !== '一年或更早')
       const unit = value.match(/天|周|个月|年/u)?.[0]

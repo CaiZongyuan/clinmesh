@@ -2071,7 +2071,9 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(turn1.action).toBe('ask')
       expect(turn1.assistantMessage).toBe(patientReply)
       expect(turn1.widgets).toMatchObject([{ kind: 'choice_cards', title: '活动后是否加重' }])
-      expect(receivedTools[0]).toEqual(expect.arrayContaining(['record_facts', 'get_missing_fields', 'ask_yes_no', 'finish_intake']))
+      expect(receivedTools[0]).toEqual(expect.arrayContaining(['record_facts', 'get_disease_pack', 'ask_yes_no', 'finish_intake']))
+      expect(receivedTools[0]).not.toContain('get_missing_fields')
+      expect(receivedTools[0]).not.toContain('get_patient_context')
       expect(receipts).toEqual(['call_activity'])
       expect(upstreamCalls).toEqual([
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
@@ -2268,11 +2270,16 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             res.end(JSON.stringify({ error: { code: '1211', message: 'private-upstream-error' } }))
             return
           }
+          const selecting = Array.isArray((parsedBody as { tools?: unknown }).tools)
+          const delta = selecting
+            ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_activity', type: 'function',
+                function: { name: 'ask_yes_no', arguments: JSON.stringify({ title: '活动后是否加重' }) } }] }
+            : { role: 'assistant', content: rawBody.includes('data:image/') ? answer : dialogue }
           res.writeHead(200, { 'content-type': 'text/event-stream' })
           res.write(`data: ${JSON.stringify({
             id: 'chatcmpl_vision_1',
             model: requestedModel,
-            choices: [{ index: 0, delta: { role: 'assistant', content: rawBody.includes('data:image/') ? answer : dialogue }, finish_reason: 'stop' }],
+            choices: [{ index: 0, delta, finish_reason: selecting ? 'tool_calls' : 'stop' }],
             usage: { prompt_tokens: 16, completion_tokens: 12, total_tokens: 28 },
           })}\n\n`)
           res.write('data: [DONE]\n\n')
@@ -2425,7 +2432,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(await rec2Res.json()).toMatchObject({ status: 'recognized', text: '报告摘录：白细胞 6.2 ×10^9/L' })
       expect(await ask()).toBe('llm')
       expect(upstreamRequests.map(req => req.model)).toEqual([
-        'unified-vision-a', 'unified-vision-a', 'unified-vision-b', 'unified-vision-b',
+        'unified-vision-a', 'unified-vision-a', 'unified-vision-a', 'unified-vision-b', 'unified-vision-b', 'unified-vision-b',
       ])
 
       const missingModel = await runtime.app.request('/api/agents/providers/active', {
@@ -2442,7 +2449,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       })
       expect(missingModel.status).toBe(200)
       expect(await (await recognize(approvedId)).json()).toEqual({ status: 'unavailable', reason: 'model-not-found' })
-      expect(upstreamRequests).toHaveLength(5)
+      expect(upstreamRequests).toHaveLength(7)
 
       // 4. Mock 模式下图片识别返回 unavailable，不向外部发请求
       const mockSwitchRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2461,14 +2468,14 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(mockRecRes.status).toBe(200)
       expect(await mockRecRes.json()).toEqual({ status: 'unavailable', reason: 'no-model' })
       expect(await ask()).toBe('rules')
-      expect(upstreamRequests).toHaveLength(5)
+      expect(upstreamRequests).toHaveLength(7)
 
       // 5. 密钥与图片/原文不落库
       const sqlite = new Database(databasePath, { readonly: true })
       try {
         const usageRows = sqlite.prepare("SELECT record_json FROM model_usage_attempt WHERE feature = 'previsit_intake_assist'").all()
         const auditRows = sqlite.prepare("SELECT * FROM audit_log WHERE operation = 'outpatient.previsit.attachment.recognize'").all()
-        expect(usageRows).toHaveLength(5)
+        expect(usageRows).toHaveLength(upstreamRequests.length)
         expect(JSON.stringify(usageRows)).not.toContain(secretApiKey)
         expect(JSON.stringify(usageRows)).not.toMatch(/base64|iVBOR|private-label|白细胞/)
         expect(JSON.stringify(auditRows)).not.toContain(secretApiKey)
@@ -2683,5 +2690,76 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(afterCounts.intakeCount - baselineCounts.intakeCount).toBe(0)
     // 只有真实挂号单的 issue + exchange 各写 1 条 audit，6 个试诊槽位零审计入库
     expect(afterCounts.auditCount - baselineCounts.auditCount).toBe(2)
+  })
+
+  it('未绑定工作台模型时，服务端预问诊优先采用 CLINMESH_AI_PREVISIT_MODEL', async () => {
+    const requestedModels: string[] = []
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: string; tools?: unknown }
+        requestedModels.push(parsed.model ?? '')
+        const selecting = Array.isArray(parsed.tools)
+        const delta = selecting
+          ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_onset', type: 'function', function: { name: 'ask_onset', arguments: '{}' } }] }
+          : { role: 'assistant', content: '请问大概什么时候开始不舒服的？' }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl_previsit_fast',
+          model: parsed.model ?? 'fast',
+          choices: [{ index: 0, delta, finish_reason: selecting ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    const addr = upstream.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    try {
+      const { runtime } = await createPrevisitRuntime({
+        previsitTrialEntry: true,
+        ai: {
+          apiKey: 'synthetic-key',
+          baseUrl: `http://127.0.0.1:${port}/v1`,
+          briefModel: 'server-brief',
+          investigationModel: 'server-investigation',
+          consultationModel: 'server-consultation',
+          previsitModel: 'server-previsit-fast',
+          maxResponseBytes: 1_048_576,
+          timeoutMs: 10_000,
+        },
+      })
+      const issued = await runtime.app.request('/api/patient-channel/previsit/trial', {
+        method: 'POST',
+        headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+        body: JSON.stringify({ profile: 'ent' }),
+      })
+      const { entryToken } = await issued.json() as { entryToken: string }
+      const ex = await exchangeEntry(runtime, entryToken)
+      const trialCookie = (ex.headers.get('set-cookie') ?? '').match(/(cm_patient_t_\d+=[^;]+)/)?.[1] ?? ''
+      expect(trialCookie).toBeTruthy()
+      const turnRes = await runtime.app.request('/api/patient-channel/previsit/assist', {
+        method: 'POST',
+        headers: {
+          origin: 'http://localhost',
+          'content-type': 'application/json',
+          cookie: trialCookie,
+          'x-patient-page': ex.headers.get('x-patient-page') ?? '',
+        },
+        body: JSON.stringify({
+          mode: 'turn', respondent: 'self', turnNumber: 1,
+          selectedComplaints: ['ear_hearing'], latestUserMessage: '左耳耳鸣',
+        }),
+      })
+      expect(turnRes.status).toBe(200)
+      const parsed = previsitAssistResponseSchema.parse(await turnRes.json())
+      expect(parsed.source).toBe('llm')
+      expect(requestedModels).toEqual(['server-previsit-fast', 'server-previsit-fast'])
+    } finally {
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
   })
 })

@@ -1,4 +1,5 @@
 import {
+  inferPrevisitOpenAiCompat,
   mapAssistantUsageToModelTokenUsage, runMeteredPrevisitStep,
   type PrevisitModelStep, type PrevisitStructuredUsageRecorder,
 } from '../ai/previsit-model.ts'
@@ -1837,6 +1838,10 @@ export class ClinMeshProviderRegistry {
   }
 
   #previsitModel(effectiveConfig: ResolvedTurnConfig) {
+    const inferredCompat = effectiveConfig.localRuntime === undefined
+      && effectiveConfig.internalProviderId === INTERNAL_PROVIDER_IDS.openaiCompatible
+      ? inferPrevisitOpenAiCompat(effectiveConfig.baseUrl ?? 'https://api.openai.com/v1', effectiveConfig.modelId)
+      : undefined
     const overrides: DynamicModelOverrides = effectiveConfig.localRuntime !== undefined
       ? {
           api: effectiveConfig.localRuntime.api,
@@ -1853,6 +1858,7 @@ export class ClinMeshProviderRegistry {
         }
       : {
           ...(effectiveConfig.baseUrl === undefined ? {} : { baseUrl: effectiveConfig.baseUrl }),
+          ...(inferredCompat === undefined ? {} : { compat: inferredCompat }),
           thinkingMode: effectiveConfig.thinkingMode,
           supportsAdaptiveThinking: effectiveConfig.publicProvider === 'anthropic',
         }
@@ -1868,12 +1874,12 @@ export class ClinMeshProviderRegistry {
     this.assertSafeByokConfig(config)
     const effective = { ...config, thinkingLevel: 'off' as const }
     const model = this.#previsitModel(effective)
-    const sessionId = `previsit:${Date.now()}:${Math.random().toString(36).slice(2)}`
+    const sessionId = step.sessionId ?? `previsit:${Date.now()}:${Math.random().toString(36).slice(2)}`
     const token = this.bindTurn(sessionId, effective)
     try {
       return await runMeteredPrevisitStep(step, usageRecorder, config.publicProvider, model.id, signal =>
         this.#baseModels.streamSimple(model, step.context, {
-          sessionId, signal, maxRetries: 0, cacheRetention: 'none',
+          sessionId, signal, maxRetries: 0, cacheRetention: step.cacheRetention ?? 'short',
         }))
     } finally {
       this.releaseTurn(sessionId, token)
@@ -2315,6 +2321,7 @@ export class ClinMeshProviderRegistry {
         baseUrl: resolvedBaseUrl,
         input: model.input,
         maxTokens: model.maxTokens,
+        ...(model.compat === undefined ? {} : { compat: model.compat as Record<string, unknown> }),
         ...(binding?.config.thinkingMode === undefined ? {} : { thinkingMode: binding.config.thinkingMode }),
         supportsAdaptiveThinking: publicKind === 'anthropic',
       })

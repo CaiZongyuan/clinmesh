@@ -1,6 +1,7 @@
 import { previsitSwatchToneSchema, previsitWidgetSchema, type PrevisitWidget } from '@clinmesh/contracts/patient-channel'
 import { PREVISIT_DURATIONS, PREVISIT_SEVERITY_LEVELS } from '@clinmesh/contracts/previsit-visual-catalog'
 import { z } from 'zod'
+import { previsitFactFieldSchema, type Interpretation } from './previsit-intent.ts'
 import { allergyHistoryWidget, dizzinessChoice, presetChoice, presets } from './previsit-question-tools.ts'
 
 // The provider sees only the inputs specific to this tool. Bounds stay on the server.
@@ -31,7 +32,8 @@ function tool<S extends z.ZodObject>(
 
 const empty = z.strictObject({})
 const title = z.string().trim().min(1).max(40)
-const choice = z.strictObject({ title, options: z.array(title).min(2).max(6) })
+const field = previsitFactFieldSchema.optional()
+const choice = z.strictObject({ title, options: z.array(title).min(2).max(6), field })
 const color = z.strictObject({
   title,
   options: z.array(z.strictObject({ title, swatch: previsitSwatchToneSchema })).min(2).max(6),
@@ -59,7 +61,7 @@ function customChoice(name: string, description: string, multi: boolean) {
 const tools = [
   ...presets.filter(name => name !== 'ask_yes_no').map(name =>
     tool(name, presetChoice(name)!.title, empty, () => presetChoice(name))),
-  tool('ask_yes_no', '单一是非问题，title 写核对主题。复合症状请用具体选项。', z.strictObject({ title }),
+  tool('ask_yes_no', '单一是非问题，title 写核对主题，field 可选填对应事实字段。复合症状请用具体选项。', z.strictObject({ title, field }),
     input => presetChoice('ask_yes_no', display(input.title))),
   tool('ask_dizziness', '区分头晕、天旋地转、两者都有、都没有或不确定', empty, dizzinessChoice),
   tool('ask_allergy', '核对药物或食物过敏史', empty, allergyHistoryWidget),
@@ -114,4 +116,10 @@ export const widgetDefinitions: { name: string; description: string; parameters:
 
 export function executeWidgetTool(name: string, args: unknown): PrevisitWidget | undefined {
   return tools.find(tool => tool.definition.name === name)?.execute(args)
+}
+
+export function widgetTargetField(args: unknown): Interpretation['nextField'] | undefined {
+  if (!args || typeof args !== 'object' || !('field' in args)) return undefined
+  const parsed = previsitFactFieldSchema.safeParse(args.field)
+  return parsed.success && parsed.data ? parsed.data : undefined
 }

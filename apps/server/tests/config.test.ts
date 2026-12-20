@@ -25,6 +25,14 @@ describe('Node.js server configuration', () => {
         CLINMESH_AI_BRIEF_MODEL: 'brief', CLINMESH_AI_INVESTIGATION_MODEL: 'investigation',
       }
       expect(readServerConfig(base).ai?.previsitVision).toBeUndefined()
+      expect(readServerConfig({ ...base, CLINMESH_AI_PREVISIT_MODEL: 'fast/previsit-flash' }).ai?.previsitModel).toBe('fast/previsit-flash')
+      expect(() => readServerConfig({
+        CLINMESH_AUTH_SECRET: base.CLINMESH_AUTH_SECRET,
+        CLINMESH_CURSOR_SECRET: base.CLINMESH_CURSOR_SECRET,
+        CLINMESH_DATABASE_PATH: base.CLINMESH_DATABASE_PATH,
+        CLINMESH_DEMO_PASSWORD: base.CLINMESH_DEMO_PASSWORD,
+        CLINMESH_AI_PREVISIT_MODEL: 'fast/previsit-flash',
+      })).toThrow(/AI base URL/)
       const configured = { ...base, CLINMESH_PREVISIT_VISION_PATH: 'vision.json' }
       for (const enabled of [true, false]) {
         await writeFile(join(directory, 'vision.json'), JSON.stringify({ enabled, model: 'mock' }))

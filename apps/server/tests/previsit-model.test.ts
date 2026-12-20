@@ -97,3 +97,48 @@ it('工作台模型走已有绑定与地址许可检查，返回工具调用后�
     await registry.close()
   }
 })
+
+it('服务端与工作台模型均按厂商关闭隐藏思考，并在 OpenAI 上传递短时缓存会话键', async () => {
+  const bodies: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(await new Request(url, init).json() as Record<string, unknown>)
+    return completion(true)
+  })
+  const cases: Array<{ baseUrl: string; modelId: string; cacheRetention?: 'none' | 'short'; sessionId?: string }> = [
+    { baseUrl: 'https://gateway.invalid/v1', modelId: 'zhipu/glm-5.3-flash' },
+    { baseUrl: 'https://gateway.invalid/v1', modelId: 'glm-4.7-flash' },
+    { baseUrl: 'https://gateway.invalid/v1', modelId: 'qwen3-8b' },
+    { baseUrl: 'https://gateway.invalid/v1', modelId: 'deepseek-reasoner' },
+    { baseUrl: 'https://openrouter.ai/api/v1', modelId: 'qwen/qwen3-32b' },
+    { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-4o-mini', cacheRetention: 'short', sessionId: 'previsit:cache-key' },
+    { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-4o-mini', cacheRetention: 'none', sessionId: 'previsit:cache-key' },
+  ]
+  for (const item of cases) {
+    const { step, usage } = setup()
+    await runServerPrevisitStep(
+      { ...config, baseUrl: item.baseUrl },
+      item.modelId,
+      { ...step, cacheRetention: item.cacheRetention, sessionId: item.sessionId },
+      usage,
+    )
+  }
+  expect(bodies[0]?.thinking).toEqual({ type: 'disabled' })
+  expect(bodies[1]?.thinking).toEqual({ type: 'disabled' })
+  expect(bodies[2]?.enable_thinking).toBe(false)
+  expect(bodies[3]?.thinking).toEqual({ type: 'disabled' })
+  expect(bodies[4]?.reasoning).toEqual({ effort: 'none' })
+  expect(bodies[5]?.thinking).toBeUndefined()
+  expect(bodies[5]?.enable_thinking).toBeUndefined()
+  expect(bodies[5]?.prompt_cache_key).toBe('previsit:cache-key')
+  expect(bodies[6]?.prompt_cache_key).toBeUndefined()
+
+  const registry = new ClinMeshProviderRegistry({ serverDefault: { ...config, baseUrl: 'https://gateway.invalid/v1', provider: 'openai-compatible', defaultModel: 'qwen3-32b' } })
+  try {
+    const resolved = registry.resolveTurnConfig('patient')!
+    const { step, usage } = setup()
+    await registry.runPrevisitStep(resolved, { ...step, sessionId: 'previsit:byok-key' }, usage)
+    expect(bodies.at(-1)?.enable_thinking).toBe(false)
+  } finally {
+    await registry.close()
+  }
+})

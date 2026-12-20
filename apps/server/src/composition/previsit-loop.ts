@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import type { PrevisitToolTurn } from '../modules/outpatient/ports.ts'
 import type { PrevisitModelStep } from '../infrastructure/ai/previsit-model.ts'
@@ -12,30 +13,35 @@ export async function runPrevisitLoop(
   step: (request: PrevisitModelStep) => Promise<AssistantMessage>,
 ): Promise<string> {
   const { signal, usageContext, systemPrompt } = turn
+  const sessionId = `previsit:${randomUUID()}`
+  const cacheRetention = turn.cacheRetention ?? 'short'
   const messages: Message[] = [{ role: 'user', timestamp: Date.now(), content: JSON.stringify(turn.userPayload) }]
   const allowed = new Set(turn.tools.map(tool => tool.name))
   const ids = new Set<string>()
   let terminal = false
+  let retrySelection = false
   let streamed = ''
   let preview = ''
   const onText = (delta: string) => {
     signal.throwIfAborted()
     streamed += delta
     if (streamed.length > 500) throw new Error('预问诊回复超长')
-    if (/^[\s`]*[[{]/u.test(streamed)) return
-    const sentence = streamed.match(/^[\s\S]*[。！？!?]/u)?.[0].trim()
-    if (sentence && sentence !== preview) {
-      preview = sentence
-      turn.onPreview?.(preview)
-    }
+    const next = streamed.trim()
+    if (!next || /^[`[{]/u.test(next) || next === preview) return
+    preview = next
+    turn.onPreview?.(preview)
   }
 
   for (let round = 0; round < maxSteps; round++) {
     signal.throwIfAborted()
     const started = Date.now()
-    const finalStep = terminal || round === maxSteps - 1
-    const context = { systemPrompt, messages: [...messages], ...(finalStep ? {} : { tools: [...turn.tools] }) }
-    const response = await step({ context, signal, usageContext, ...(finalStep ? { onText } : {}) })
+    if (!terminal && round === maxSteps - 1) throw new Error('未在限定轮次内选择作答工具')
+    const selectionOnly = retrySelection || round === maxSteps - 2
+    const offered = selectionOnly
+      ? turn.tools.filter(tool => !tool.name.startsWith('get_') && tool.name !== 'record_facts')
+      : turn.tools
+    const context = { systemPrompt, messages: [...messages], ...(terminal ? {} : { tools: [...offered] }) }
+    const response = await step({ context, signal, usageContext, sessionId, cacheRetention, ...(terminal ? { onText } : {}) })
     signal.throwIfAborted()
     const calls = response.content.filter(block => block.type === 'toolCall')
     const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('').trim()
@@ -55,11 +61,20 @@ export async function runPrevisitLoop(
             content: message.isError ? '未通过工具校验' : '工具执行成功',
           }] : []),
         ],
-        reply: calls.length ? names.join(' · ') : text,
+        reply: calls.length ? names.join(' · ') : terminal ? text : undefined,
       })
     }
-    if (!calls.length) return text
-    if (finalStep || calls.length + ids.size > maxCalls) throw new Error('预问诊工具调用超限')
+    if (!calls.length) {
+      if (terminal) return text
+      if (retrySelection) throw new Error('模型未选择作答工具')
+      retrySelection = true
+      messages.push(response, {
+        role: 'user', timestamp: Date.now(),
+        content: '上一条文字尚未发布。请为它选择一个作答工具。可点选的问题调用相应提问工具，开放题用 ask_free_text，答疑用 keep_question，收尾用 finish_intake。',
+      })
+      continue
+    }
+    if (terminal || calls.length + ids.size > maxCalls) throw new Error('预问诊工具调用超限')
     messages.push(response)
     // An invalid batch must not close the tool phase before its fact updates have run.
     const badOrder = calls.slice(0, -1).some(call => !call.name.startsWith('get_') && call.name !== 'record_facts')
@@ -69,7 +84,7 @@ export async function runPrevisitLoop(
       ids.add(call.id)
       const result: ReturnType<PrevisitToolTurn['execute']> = badOrder
         ? { result: { error: '请先记录事实或查询，再在最后选择一个回复工具。' }, error: true }
-        : failed || !allowed.has(call.name) || call.argumentsError
+        : failed || !offered.some(tool => tool.name === call.name) || call.argumentsError
           ? { result: { error: '工具不可用或参数无效，请检查工具名和参数后再调用。' }, error: true }
           : turn.execute(call.name, call.arguments)
       terminal ||= Boolean(result.terminal)

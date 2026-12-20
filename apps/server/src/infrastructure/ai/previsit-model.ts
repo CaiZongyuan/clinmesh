@@ -1,7 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, Context, Model, Usage } from '@earendil-works/pi-ai'
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-import { z } from 'zod'
 import {
   unknownModelTokenUsage, type ModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome,
 } from '@clinmesh/contracts/model-usage'
@@ -10,6 +9,8 @@ export type PrevisitModelStep = {
   readonly context: Context
   readonly signal: AbortSignal
   readonly usageContext: ModelUsageContext
+  readonly sessionId?: string | undefined
+  readonly cacheRetention?: 'none' | 'short' | undefined
   readonly onText?: ((delta: string) => void) | undefined
 }
 
@@ -103,27 +104,56 @@ type ServerModelConfig = {
   readonly maxResponseBytes: number
 }
 
+export function inferPrevisitOpenAiCompat(
+  baseUrl: string,
+  modelId: string,
+): Model<'openai-completions'>['compat'] | undefined {
+  const lowerUrl = baseUrl.toLowerCase()
+  if (
+    lowerUrl.includes('openrouter.ai')
+    || lowerUrl.includes('api.together.ai')
+    || lowerUrl.includes('api.together.xyz')
+    || lowerUrl.includes('api.z.ai')
+    || lowerUrl.includes('open.bigmodel.cn')
+    || lowerUrl.includes('deepseek.com')
+  ) {
+    return undefined
+  }
+  if (/(?:^|\/)(?:zhipu\/)?glm-(?:4\.[5-9]|5)/iu.test(modelId)) {
+    return { thinkingFormat: 'zai' }
+  }
+  if (
+    /(?:^|\/)(?:qwen\/)?(?:qwen3|qwen-flash|qwq)/iu.test(modelId)
+    || ((lowerUrl.includes('dashscope.aliyuncs.com') || lowerUrl.includes('dashscope-intl.aliyuncs.com'))
+      && /(?:^|\/)(?:qwen\/)?qwen-(?:plus|turbo)/iu.test(modelId))
+  ) {
+    return { thinkingFormat: 'qwen' }
+  }
+  if (/(?:^|\/)(?:deepseek\/)?deepseek-(?:r1|reasoner|v3\.[12])/iu.test(modelId)) {
+    return { thinkingFormat: 'deepseek' }
+  }
+  return undefined
+}
+
 export function runServerPrevisitStep(
   ai: ServerModelConfig,
   modelId: string,
   step: PrevisitModelStep,
   usage: PrevisitStructuredUsageRecorder,
 ): Promise<AssistantMessage> {
+  const compat = inferPrevisitOpenAiCompat(ai.baseUrl, modelId)
   const model: Model<'openai-completions'> = {
     api: 'openai-completions', provider: 'openai-compatible', baseUrl: ai.baseUrl,
-    id: modelId, name: modelId, input: ['text'], reasoning: false,
+    id: modelId, name: modelId, input: ['text'], reasoning: true,
     contextWindow: 128_000, maxTokens: 8192,
     cost: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+    ...(compat === undefined ? {} : { compat }),
   }
   return runMeteredPrevisitStep(step, usage, model.provider, modelId, (signal, outcome) =>
     streamSimple(model, normalizeContext(step.context), {
-      apiKey: ai.apiKey, signal, timeoutMs: ai.timeoutMs, maxRetries: 0, cacheRetention: 'none',
-      ...(modelId === 'zhipu/glm-5.3-flash'
-        ? { onPayload: (payload: unknown) => ({
-            ...z.record(z.string(), z.unknown()).parse(payload),
-            thinking: { type: 'disabled' },
-          }) }
-        : {}),
+      apiKey: ai.apiKey, signal, timeoutMs: ai.timeoutMs, maxRetries: 0,
+      cacheRetention: step.cacheRetention ?? 'short',
+      ...(step.sessionId === undefined ? {} : { sessionId: step.sessionId }),
       fetch: async (url, init) => {
         signal.throwIfAborted()
         const response = await globalThis.fetch(url, { ...init, redirect: 'error' })

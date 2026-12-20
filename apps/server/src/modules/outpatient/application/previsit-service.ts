@@ -710,6 +710,7 @@ export class PrevisitService {
           const assistantMessage = await runner({
             systemPrompt: agent.systemPrompt, userPayload: agent.userPayload, tools: agent.tools,
             execute: agent.execute, signal,
+            cacheRetention: input.imageExcerpts ? 'none' : 'short',
             onCall: input.imageExcerpts ? undefined : call => calls.push(call),
             onPreview: stream ? text => {
               exposed = true

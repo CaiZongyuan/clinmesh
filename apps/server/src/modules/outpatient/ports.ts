@@ -943,6 +943,7 @@ export interface PrevisitToolTurn {
   readonly userPayload: object
   readonly signal: AbortSignal
   readonly usageContext: ModelUsageContext
+  readonly cacheRetention?: 'none' | 'short' | undefined
   readonly tools: readonly { name: string; description: string; parameters: object }[]
   readonly execute: (name: string, args: unknown) => { result: object; terminal?: boolean; error?: boolean }
   readonly onPreview?: ((text: string) => void) | undefined
