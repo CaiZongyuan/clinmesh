@@ -11,7 +11,6 @@ import '../../../../web/src/shell/agent-presence-overlay.css'
 import '../../../../web/src/shell/clinical-document-updates.css'
 import '../../../../web/src/shell/workspace-card-layout.css'
 import {
-  SANDBOX_BRIEF_ARTIFACT_ID,
   SANDBOX_PRIMARY_SESSION_ID,
   installBrowserDemoRuntime,
   type BrowserDemoRuntimeHandle,
@@ -200,51 +199,111 @@ export default function SandboxAppMount(): React.JSX.Element {
       boot.history.push('/chat')
     }
 
-    // Step 1: Dispatch a scripted clinical order turn (triggers live SSE + ClinicianApprovalCard)
-    scheduleStep(runId, 700, () => {
+    // Step 1: Dispatch a scripted DAPT proposal turn (writes to changeset draft layer, zero clinical approval cards)
+    scheduleStep(runId, 650, () => {
       void window.fetch(`/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/messages`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content: '请为林建国开立双抗处方并提交审批' }),
+        body: JSON.stringify({ content: '请为林建国提出双抗处方建议' }),
       }).catch(() => undefined)
     })
 
-    // Step 2: Approve the high-risk prescription in-place after visitor sees the approval gate
-    scheduleStep(runId, 3_600, () => {
-      void window.fetch(`/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}`)
-        .then(res => (res.ok ? res.json() : null))
-        .then((detail: { pendingApprovals?: Array<{ approvalId: string }> } | null) => {
-          if (autoplayRunIdRef.current !== runId) return
-          const approvalId = detail?.pendingApprovals?.[0]?.approvalId
-          if (!approvalId) return
-          return window.fetch(
-            `/api/agents/sessions/${SANDBOX_PRIMARY_SESSION_ID}/approvals/${encodeURIComponent(approvalId)}`,
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ approved: true }),
-            },
-          )
-        })
-        .catch(() => undefined)
-    })
+    const waitAndClick = (
+      selector: () => HTMLButtonElement | null,
+      options: { readonly timeoutMs?: number; readonly next?: () => void } = {},
+    ) => {
+      const deadline = Date.now() + (options.timeoutMs ?? 4_500)
+      const attempt = () => {
+        if (autoplayRunIdRef.current !== runId) return
+        const el = selector()
+        if (el !== null && !el.disabled && el.getAttribute('aria-disabled') !== 'true') {
+          el.click()
+          options.next?.()
+          return
+        }
+        if (Date.now() < deadline) {
+          scheduleStep(runId, 120, attempt)
+        } else {
+          autoplayActiveRef.current = false
+          postToParent({
+            channel: SANDBOX_PROTOCOL_CHANNEL,
+            type: 'autoplay-state',
+            playing: false,
+          })
+        }
+      }
+      attempt()
+    }
 
-    // Step 3: Click the clinical briefing artifact card to open the real split-pane preview
-    scheduleStep(runId, 5_600, () => {
-      const card = document.querySelector<HTMLButtonElement>(
-        `[data-cm-artifact-card="${SANDBOX_BRIEF_ARTIFACT_ID}"]`,
-      )
-      card?.click()
-    })
-
-    // Step 4: Hand complete control back to the visitor
-    scheduleStep(runId, 7_600, () => {
+    const finishAutoplay = () => {
       autoplayActiveRef.current = false
       postToParent({
         channel: SANDBOX_PROTOCOL_CHANNEL,
         type: 'autoplay-state',
         playing: false,
       })
+    }
+
+    // Step 2: Navigate to /consultation, open Lin Jianguo's case (if not auto-selected), switch to the Prescription tab,
+    // adopt the proposed drafts (demo playback), and open the "签署前核对" modal—leaving final signing to the visitor.
+    scheduleStep(runId, 3_200, () => {
+      if (boot.history.location.pathname !== '/consultation') {
+        boot.history.push('/consultation')
+      }
+      const openPrescriptionTab = () => {
+        waitAndClick(
+          () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+            .find(tab => tab.textContent?.includes('处方')) ?? null,
+          {
+            next: () => {
+              scheduleStep(runId, 1_500, () => {
+                waitAndClick(
+                  () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="changeset-section-draft-toolbar"] button'))
+                    .find(button => button.textContent?.includes('全部采纳')) ?? null,
+                  {
+                    next: () => {
+                      scheduleStep(runId, 900, () => {
+                        waitAndClick(
+                          () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-changeset-sign-bar="true"] button'))
+                            .find(button => button.textContent?.includes('核对处方')) ?? null,
+                          {
+                            next: () => {
+                              scheduleStep(runId, 300, finishAutoplay)
+                            },
+                          },
+                        )
+                      })
+                    },
+                  },
+                )
+              })
+            },
+          },
+        )
+      }
+
+      const deadline = Date.now() + 4_500
+      const selectCaseOrProceed = () => {
+        if (autoplayRunIdRef.current !== runId) return
+        const rxTab = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          .find(tab => tab.textContent?.includes('处方'))
+        if (rxTab) {
+          openPrescriptionTab()
+          return
+        }
+        const row = document.querySelector<HTMLButtonElement>('[data-agent-selection="case-landing-001"]')
+        if (row && !row.disabled) {
+          row.click()
+          openPrescriptionTab()
+          return
+        }
+        if (Date.now() < deadline) {
+          scheduleStep(runId, 120, selectCaseOrProceed)
+        } else {
+          finishAutoplay()
+        }
+      }
+      selectCaseOrProceed()
     })
   }, [boot.handle.runtime, boot.history, clearAutoplayTimers, scheduleStep])
 

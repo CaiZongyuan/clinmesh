@@ -122,7 +122,7 @@ export function buildBlueprintNodes(data: ArchitectureLayeredProjection): readon
       moduleRef: 'apps/server',
       status: 'implemented',
       badge: 'SSE / WS',
-      summary: '承载内置临床助手会话快照流、高危审批、UI 桥接回传与百炼实时语音转写/朗读；正式写入仍汇入 HIS Command。',
+      summary: '承载内置临床助手会话快照流（仅提案、非临床偏好确认）、UI 桥接回传（data-agent-responsibility 仅人工）与百炼实时语音转写/朗读；临床正式写入经中栏核对签批后汇入 HIS Command。',
       sourcePath: 'apps/server/src/http/agent-session-routes.ts',
       docRoute: '/agent/integration',
     },

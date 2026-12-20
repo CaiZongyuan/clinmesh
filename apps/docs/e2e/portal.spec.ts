@@ -125,11 +125,34 @@ test('ClinMesh static portal end-to-end journey under /clinmesh/ base with zero 
   await composer.press('Enter')
   await expect(sandboxFrame.getByText(/真实 ClinMesh Web 工作台/).first()).toBeVisible({ timeout: 10_000 })
 
-  // Switch embedded space to real Outpatient Doctor Workbench (/consultation) and back to /chat
+  // Live interactive chat inside the embedded app: propose DAPT into draft layer (zero clinical approval card)
+  await composer.fill('请为林建国提出双抗处方建议')
+  await composer.press('Enter')
+  await expect(sandboxFrame.getByText('已在中栏起草：处方 2 项').first()).toBeVisible({ timeout: 10_000 })
+  await expect(sandboxFrame.getByTestId('assistant-approvals-stack')).toHaveCount(0)
+
+  // Switch embedded space to real Outpatient Doctor Workbench (/consultation), verify middle-pane draft,
+  // adopt -> preview "签署前核对" -> sign prescription, then switch back to /chat
+  await page.locator('#try').scrollIntoViewIfNeeded()
   const consultationBtn = page.getByRole('button', { name: '门诊工作台' })
   await consultationBtn.click()
   await expect(consultationBtn).toHaveAttribute('aria-current', 'page')
   await expect(sandboxFrame.getByText('林建国（合成样例）').first()).toBeVisible({ timeout: 10_000 })
+  const rxTab = sandboxFrame.getByRole('tab', { name: /处方/ })
+  const queueRow = sandboxFrame.locator('[data-agent-selection="case-landing-001"]')
+  await expect(rxTab.or(queueRow).first()).toBeVisible({ timeout: 10_000 })
+  if (!(await rxTab.isVisible()) && (await queueRow.isVisible())) {
+    await queueRow.click()
+  }
+  await rxTab.click()
+  await expect(sandboxFrame.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(2, { timeout: 10_000 })
+  await expect(sandboxFrame.locator('[data-prescription-status]')).toHaveCount(0)
+  await sandboxFrame.getByTestId('changeset-section-draft-toolbar').getByRole('button', { name: '全部采纳' }).click()
+  await expect(sandboxFrame.locator('[data-changeset-sign-bar="true"]').getByRole('button', { name: '核对处方（2 种药）' })).toBeVisible({ timeout: 10_000 })
+  await sandboxFrame.locator('[data-changeset-sign-bar="true"]').getByRole('button', { name: '核对处方（2 种药）' }).click()
+  await expect(sandboxFrame.getByRole('alertdialog').getByText('签署前核对')).toBeVisible({ timeout: 10_000 })
+  await sandboxFrame.getByRole('alertdialog').getByRole('button', { name: '签发处方（2 种药）' }).click()
+  await expect(sandboxFrame.locator('[data-prescription-status]')).toBeVisible({ timeout: 10_000 })
   const chatBtn = page.getByRole('button', { name: '全屏对话' })
   await chatBtn.click()
   await expect(chatBtn).toHaveAttribute('aria-current', 'page')

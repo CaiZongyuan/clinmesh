@@ -33,7 +33,7 @@ export function getRiskBadgeMeta(risk: string): {
   readonly variant: 'secondary' | 'info' | 'destructive'
 } {
   if (risk === 'high-risk-write' || risk === 'highRiskWrite') {
-    return { label: '高危写 · 需审批', variant: 'destructive' }
+    return { label: '高危写 · 仅人工签批', variant: 'destructive' }
   }
   if (risk === 'write') {
     return { label: '写操作', variant: 'info' }
