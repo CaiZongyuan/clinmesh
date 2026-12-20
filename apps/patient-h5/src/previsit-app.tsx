@@ -23,7 +23,6 @@ import {
 } from '@clinmesh/contracts/patient-channel'
 import { EyeOffIcon } from './icons.tsx'
 import { PhoneMockupFrame } from './phone-mockup.tsx'
-import { PrevisitHome } from './previsit-home.tsx'
 import type { RecognizeAttachment } from './previsit-recognition.tsx'
 import { PrevisitContent } from './previsit-content.tsx'
 
@@ -240,12 +239,9 @@ export function PrevisitApp() {
   const trialDisabledRef = useRef(false)
   const startingTrialRef = useRef(false)
   const sessionEndedRef = useRef(false)
-  const keepPrevisitOnRestartRef = useRef(false)
 
   const [voicePage, setVoicePage] = useState('')
   const [view, setView] = useState<PatientView | undefined>(undefined)
-  const [entryScreen, setEntryScreen] = useState<'home' | 'previsit'>('home')
-  const [hasOpenedPrevisit, setHasOpenedPrevisit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [contentError, setContentError] = useState('')
@@ -258,16 +254,6 @@ export function PrevisitApp() {
   const updateView = useCallback((next: PatientView | undefined) => {
     if (next?.trial !== undefined) {
       wasTrialSessionRef.current = true
-    }
-    if (next !== undefined) {
-      keepPrevisitOnRestartRef.current = false
-      if (next.status === 'submitted') {
-        setHasOpenedPrevisit(true)
-        setEntryScreen('previsit')
-      }
-    } else if (!keepPrevisitOnRestartRef.current) {
-      setHasOpenedPrevisit(false)
-      setEntryScreen('home')
     }
     setVoicePage(next ? pageRef.current : '')
     viewRef.current = next
@@ -400,7 +386,6 @@ export function PrevisitApp() {
       const outcome = await performTrialIssue(profile, options?.dedupe === true)
       if (!mountedRef.current) return
       if (!outcome.ok) {
-        keepPrevisitOnRestartRef.current = false
         if (outcome.disabled) {
           trialDisabledRef.current = true
           wasTrialSessionRef.current = false
@@ -747,10 +732,8 @@ export function PrevisitApp() {
     }
   }, [abortInFlight, abortPageRequests, exchangeToken, loadView, startTrialSession])
 
-  const showingHome = !privacyHidden && view !== undefined && entryScreen === 'home'
-
   return (
-    <PhoneMockupFrame statusBarTone={showingHome ? 'hero' : 'light'}>
+    <PhoneMockupFrame>
       {privacyHidden && (
         <section className="cm-shell-card cm-privacy-shield" aria-label="隐私保护遮罩">
           <div className="cm-shield-icon">
@@ -762,41 +745,23 @@ export function PrevisitApp() {
       )}
       <div className="cm-device-stage" hidden={privacyHidden}>
         {view !== undefined ? (
-          <>
-            <div className="cm-entry-panel" hidden={entryScreen !== 'home'}>
-              <PrevisitHome
-                onEnterPrevisit={() => {
-                  setHasOpenedPrevisit(true)
-                  setEntryScreen('previsit')
-                }}
-              />
-            </div>
-            {(hasOpenedPrevisit || entryScreen === 'previsit') && (
-              <div className="cm-entry-panel" hidden={entryScreen !== 'previsit'}>
-                <PrevisitContent
-                  key={voicePage}
-                  voicePage={voicePage}
-                  view={view}
-                  busy={busy}
-                  error={contentError}
-                  onBackToHome={() => setEntryScreen('home')}
-                  onSubmit={submitPrevisit}
-                  onAssist={assistPrevisit}
-                  onRefreshQueue={refreshQueueOnly}
-                  onRestartTrial={view.trial === undefined ? undefined : (() => {
-                    keepPrevisitOnRestartRef.current = true
-                    setHasOpenedPrevisit(true)
-                    setEntryScreen('previsit')
-                    return startTrialSession(view.trial?.profile, { dedupe: false })
-                  })}
-                  onUploadAttachment={uploadAttachment}
-                  onDeleteAttachment={deleteAttachment}
-                  onLoadAttachmentPreview={loadAttachmentPreview}
-                  onRecognizeAttachment={recognizeAttachment}
-                />
-              </div>
-            )}
-          </>
+          <PrevisitContent
+            key={voicePage}
+            voicePage={voicePage}
+            view={view}
+            busy={busy}
+            error={contentError}
+            onSubmit={submitPrevisit}
+            onAssist={assistPrevisit}
+            onRefreshQueue={refreshQueueOnly}
+            onRestartTrial={view.trial === undefined ? undefined : (() => (
+              startTrialSession(view.trial?.profile, { dedupe: false })
+            ))}
+            onUploadAttachment={uploadAttachment}
+            onDeleteAttachment={deleteAttachment}
+            onLoadAttachmentPreview={loadAttachmentPreview}
+            onRecognizeAttachment={recognizeAttachment}
+          />
         ) : (
           <section className="cm-shell-card cm-loading-card" aria-label="诊前预问诊">
             <div className="cm-loading-bar" aria-hidden="true" />
@@ -811,11 +776,6 @@ export function PrevisitApp() {
                   className="cm-btn cm-btn-primary"
                   onClick={() => {
                     if (canRetryTrial || canRestartEvictedTrial) {
-                      if (canRestartEvictedTrial) {
-                        keepPrevisitOnRestartRef.current = true
-                        setHasOpenedPrevisit(true)
-                        setEntryScreen('previsit')
-                      }
                       void startTrialSession(readProfileFromSearch(), { dedupe: false })
                     } else if (canRetryExchange) {
                       void exchangeToken()

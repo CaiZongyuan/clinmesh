@@ -66,11 +66,6 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(location.hash).toBe('')
 
     await waitFor(() => {
-      expect(screen.getByText('中山医院院内助手')).toBeTruthy()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-
-    await waitFor(() => {
       expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     })
     expect(screen.getByText('耳科')).toBeTruthy()
@@ -157,7 +152,6 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       return new Response(null, { status: 404 })
     })
     const { container } = render(<PrevisitApp />)
-    fireEvent.click(await screen.findByRole('button', { name: /诊前助手/ }))
     fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     const composer = await screen.findByLabelText('向医助补充病情或提问') as HTMLInputElement
     fireEvent.change(composer, { target: { value: '胸闷三天' } })
@@ -282,10 +276,6 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     })
 
     render(<PrevisitApp />)
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
     fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     await waitFor(() => {
       expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
@@ -374,10 +364,8 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
 
     const firstRender = render(<PrevisitApp />)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+      expect(screen.getByText('耳科', { selector: '.cm-badge' })).toBeTruthy()
     })
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-    expect(screen.getByText('耳科', { selector: '.cm-badge' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: '试诊快捷控制栏' })).toBeNull()
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.queryByText(/试诊 1\/5|换新码/)).toBeNull()
@@ -388,8 +376,9 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     firstRender.unmount()
     history.replaceState(null, '', '/p/previsit?profile=cardiology')
     render(<PrevisitApp />)
-    fireEvent.click(await screen.findByRole('button', { name: /诊前助手/ }))
-    expect(screen.getByText('心血管内科', { selector: '.cm-badge' })).toBeTruthy()
+    await waitFor(() => {
+      expect(screen.getByText('心血管内科', { selector: '.cm-badge' })).toBeTruthy()
+    })
     fireEvent.click(screen.getByRole('button', { name: '本人填写' }))
     expect(screen.getByRole('button', { name: '胸痛 / 胸口发紧' })).toBeTruthy()
     expect(fetchMock.mock.calls.filter(([req]) => req === '/api/patient-channel/previsit/trial')).toHaveLength(2)
@@ -464,10 +453,6 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     })
 
     render(<PrevisitApp />)
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
     fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '先提交，进诊室当面说' })).toBeTruthy()
@@ -478,7 +463,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     })
   })
 
-  it('院内助手首页展示零隐私问候与双场景入口（无底部输入框），支持专家解答占位提示、返回保态及已提交直达回执', async () => {
+  it('进入后直达诊前助手对话页（不再经过院内助手首页），已提交会话直达提交回执页', async () => {
     let viewStatus: 'active' | 'submitted' = 'active'
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
@@ -508,43 +493,16 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       return new Response(null, { status: 404 })
     })
 
-    const { container, unmount } = render(<PrevisitApp />)
+    const { unmount } = render(<PrevisitApp />)
     await waitFor(() => {
-      expect(screen.getByText('中山医院院内助手')).toBeTruthy()
+      expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     })
-    expect(screen.getByText('您好！')).toBeTruthy()
-    expect(screen.getByText('有什么想问的，有哪里不舒服，都可以直接说。')).toBeTruthy()
-    expect(screen.getByText('常见场景')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /专家解答/ })).toBeTruthy()
-    expect(screen.getByText('敬请期待')).toBeTruthy()
-    // 首页绝不渲染底部输入栏
-    expect(screen.queryByLabelText('向医助补充病情或提问')).toBeNull()
-    expect(container.querySelector('.cm-composer')).toBeNull()
-    expect(container.querySelector('.cm-device-status-bar')?.getAttribute('data-status-tone')).toBe('hero')
+    expect(screen.queryByText('中山医院院内助手')).toBeNull()
+    expect(screen.queryByText('常见场景')).toBeNull()
+    expect(screen.queryByRole('button', { name: /专家解答/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '返回院内助手首页' })).toBeNull()
 
-    // 点击「专家解答」显示敬请期待占位提示，不离开首页
-    fireEvent.click(screen.getByRole('button', { name: /专家解答/ }))
-    expect(screen.getByText(/「专家解答」功能建设中，敬请期待/)).toBeTruthy()
-    expect(container.querySelector('.cm-composer')).toBeNull()
-
-    // 点击「诊前助手」进入预问诊并切回亮色状态栏
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-    fireEvent.click(await screen.findByRole('button', { name: '本人填写' }))
-    await waitFor(() => {
-      expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
-    })
-    expect(container.querySelector('.cm-device-status-bar')?.getAttribute('data-status-tone')).toBe('light')
-    fireEvent.change(screen.getByLabelText('向医助补充病情或提问'), { target: { value: '反复胸闷两天' } })
-
-    // 返回首页再重新进入，不丢失已输入草稿
-    fireEvent.click(screen.getByRole('button', { name: '返回院内助手首页' }))
-    expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
-    expect(screen.queryByRole('button', { name: '本人填写' })).toBeNull()
-    expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('反复胸闷两天')
-
-    // 已提交状态的会话重开时自动直达提交回执页，不被首页拦截
+    // 已提交状态的会话重开时自动直达提交回执页
     unmount()
     viewStatus = 'submitted'
     sessionStorage.clear()

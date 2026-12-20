@@ -2,14 +2,13 @@ import type { ReactNode } from 'react'
 
 interface PhoneMockupFrameProps {
   readonly children: ReactNode
-  readonly statusBarTone?: 'light' | 'hero'
 }
 
 /**
  * Wraps the patient H5 view inside a desktop smartphone hardware bezel while
  * unwrapping edge-to-edge on actual mobile viewports via CSS media queries.
  */
-export function PhoneMockupFrame({ children, statusBarTone = 'light' }: PhoneMockupFrameProps) {
+export function PhoneMockupFrame({ children }: PhoneMockupFrameProps) {
   return (
     <div className="cm-device-frame">
       <span className="cm-device-btn cm-device-btn-mute" aria-hidden="true" />
@@ -23,7 +22,7 @@ export function PhoneMockupFrame({ children, statusBarTone = 'light' }: PhoneMoc
           <span className="cm-device-camera" />
         </div>
 
-        <div className="cm-device-status-bar" data-status-tone={statusBarTone} aria-hidden="true">
+        <div className="cm-device-status-bar" aria-hidden="true">
           <span className="cm-device-status-time">9:41</span>
           <span className="cm-device-status-icons">
             <svg

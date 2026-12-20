@@ -67,7 +67,6 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
   try {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(app.origin + '/p/previsit')
-    await page.getByRole('button', { name: /诊前助手/ }).click()
     await expect(page.locator('header select, footer [role="progressbar"]')).toHaveCount(0)
     await expect(page.getByRole('button', { name: '换新码' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: /先提交/ })).toBeDisabled()
@@ -132,17 +131,9 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   })
   await mobilePage.goto(entryUrl)
 
-  // 确认 URL 令牌已立即擦除、先展示「中山医院院内助手」双场景首页（零姓名、无底部输入框），验证「专家解答」占位后点击「诊前助手」进入预问诊
-  await expect(mobilePage.getByText('中山医院院内助手', { exact: true })).toBeVisible({ timeout: 10_000 })
-  await expect(mobilePage.locator('body')).not.toContainText('周明远')
-  await expect(mobilePage.locator('.cm-composer')).toHaveCount(0)
-  expect(mobilePage.url()).not.toContain('#')
-  await mobilePage.getByRole('button', { name: /专家解答/ }).click()
-  await expect(mobilePage.getByText(/「专家解答」功能建设中，敬请期待/)).toBeVisible()
-  await mobilePage.getByRole('button', { name: /诊前助手/ }).click()
-
-  // 确认进入「中山医院诊前助手」、展示脱敏科室标签与实时候诊排队卡片，且零回显患者姓名；顶部不包含冗余「零档案回显」
+  // 确认 URL 令牌已立即擦除，直达「中山医院诊前助手」、展示脱敏科室标签与实时候诊排队卡片，且零回显患者姓名；顶部不包含冗余「零档案回显」
   await expect(mobilePage.getByText('中山医院诊前助手', { exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(mobilePage.getByText('中山医院院内助手')).toHaveCount(0)
   await expect(mobilePage.getByText('耳科', { exact: true })).toBeVisible()
   const queueCard = mobilePage.getByLabel('实时候诊排队卡片')
   await expect(queueCard).toContainText(/候诊中|待分诊/)
@@ -286,7 +277,6 @@ test('双耳耳鸣从更早细化到三周，起病方式只问一次，摘要�
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(app.origin + '/p/previsit')
     const click = async (name: string) => page.getByRole('button', { name, exact: true }).click({ timeout: 8000 })
-    await page.getByRole('button', { name: /诊前助手/ }).click()
     await click('本人填写')
     await expect(page.getByRole('button', { name: '自动朗读' })).toHaveAttribute('aria-pressed', 'false')
     await expect(page.getByRole('button', { name: '按住说话' })).toBeVisible()
@@ -355,7 +345,6 @@ test('更正起病时间后仍可回答单次时长，下一轮不带旧日期',
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(app.origin + '/p/previsit?profile=cardiology')
     const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-    await page.getByRole('button', { name: /诊前助手/ }).click()
     await click('本人填写')
     await click('胸痛 / 胸口发紧')
     await click('昨天')

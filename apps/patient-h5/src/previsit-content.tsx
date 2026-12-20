@@ -51,7 +51,6 @@ import {
   CameraIcon,
   CheckIcon,
   ChevronDownIcon,
-  ChevronLeftIcon,
   FileTextIcon,
   KeyboardIcon,
   MicIcon,
@@ -83,7 +82,6 @@ export interface PrevisitContentProps {
   readonly onSubmit: (input: PrevisitIntakeSubmitInput) => Promise<boolean>
   readonly onAssist?: (input: PrevisitAssistInput, onPreview: (text: string) => void) => Promise<PrevisitAssistResponse | undefined>
   readonly onRefreshQueue?: () => Promise<void>
-  readonly onBackToHome?: (() => void) | undefined
   readonly onRestartTrial?: (() => Promise<void>) | undefined
   readonly onUploadAttachment?: (input: {
     readonly file: File
@@ -280,7 +278,6 @@ export function PrevisitContent({
   onSubmit,
   onAssist,
   onRefreshQueue,
-  onBackToHome,
   onRestartTrial,
   onUploadAttachment,
   onDeleteAttachment,
@@ -1535,22 +1532,9 @@ export function PrevisitContent({
     <header className="cm-phone-head">
       <div className="cm-head-bar">
         <div className="cm-brand-strip">
-          {onBackToHome !== undefined ? (
-            <button
-              type="button"
-              className="cm-head-back-btn"
-              aria-label="返回院内助手首页"
-              title="返回院内助手首页"
-              disabled={busy || agentThinking}
-              onClick={() => { disableAuto(); onBackToHome() }}
-            >
-              <ChevronLeftIcon />
-            </button>
-          ) : (
-            <span className="cm-brand-ai-mark" aria-hidden="true">
-              <SparklesIcon />
-            </span>
-          )}
+          <span className="cm-brand-ai-mark" aria-hidden="true">
+            <SparklesIcon />
+          </span>
           <span className="cm-brand-title">{PREVISIT_BRAND_TITLE}</span>
           <span className="cm-badge cm-badge-info">
             {view.trial !== undefined ? view.context.departmentNameZh : PREVISIT_DEPARTMENT_BADGE}
