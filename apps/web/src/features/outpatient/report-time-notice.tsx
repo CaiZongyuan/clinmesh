@@ -15,7 +15,7 @@ export function ReportTimeNotice({ detail }: { detail: DoctorCaseDetail }) {
     sessionStorage.setItem(key, events.at(-1)!.occurredAt)
     const minutes = pending.reduce((sum, event) => sum + event.minutes, 0)
     const duration = minutes % 60 === 0 ? minutes / 60 + ' 小时' : minutes + ' 分钟'
-    setNotice(`时间已快进约 ${duration} · ${pending.length} 份报告已回传`)
+    setNotice(`时间已快进约 ${duration} · 检查报告已回传`)
   }, [detail.caseId, events])
   useEffect(() => {
     if (!notice) return

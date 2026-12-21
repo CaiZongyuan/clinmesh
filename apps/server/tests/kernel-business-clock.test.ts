@@ -318,6 +318,7 @@ describe('BusinessClock (virtual mode)', () => {
     const sameInstant = clock.advanceTo(context, '2026-08-24T01:00:00.000Z')
     expect(sameInstant).toEqual({
       virtualTime: '2026-08-24T01:00:00.000Z',
+      previousVirtualTime: '2026-08-24T09:00:00+08:00',
       clockRevision: 1,
       changed: false,
     })
@@ -328,6 +329,7 @@ describe('BusinessClock (virtual mode)', () => {
     const firstAdvance = clock.advanceTo(context, '2026-08-24T12:00:00+08:00')
     expect(firstAdvance).toEqual({
       virtualTime: '2026-08-24T12:00:00+08:00',
+      previousVirtualTime: '2026-08-24T01:00:00.000Z',
       clockRevision: 2,
       changed: true,
     })
@@ -348,6 +350,7 @@ describe('BusinessClock (virtual mode)', () => {
     const secondAdvance = clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
     expect(secondAdvance).toEqual({
       virtualTime: '2026-08-25T09:00:00+08:00',
+      previousVirtualTime: '2026-08-24T12:00:00+08:00',
       clockRevision: 3,
       changed: true,
     })
@@ -360,6 +363,47 @@ describe('BusinessClock (virtual mode)', () => {
       () => clock.advanceTo({ workspaceId: 'ws-clock', epoch: 'epoch-missing' }, '2026-08-26T00:00:00Z'),
       'CLOCK_STATE_MISSING',
     )
+  })
+
+  it('returns transaction-sampled previousVirtualTime so callers avoid cross-minute double-sampling', () => {
+    let wallMs = Date.parse('2026-12-21T04:13:59.999Z')
+    const database = createSeededClockDatabase()
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(wallMs), database })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    clock.state.seedEpochState({
+      ...context,
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 9,
+      virtualTime: '2026-12-21T04:13:59.999Z',
+      initialStateHash: 'c'.repeat(64),
+    })
+
+    const ticks: BusinessClockTickEvent[] = []
+    clock.onTick(event => ticks.push(event))
+
+    // External read sees 04:13:59.999Z (60_001 ms before target), then wall advances 2 ms across the minute boundary.
+    expect(clock.now(context)).toBe('2026-12-21T04:13:59.999Z')
+    wallMs += 2
+    const advanced = clock.advanceTo(context, '2026-12-21T04:15:00.000Z')
+    expect(advanced).toEqual({
+      virtualTime: '2026-12-21T04:15:00.000Z',
+      previousVirtualTime: '2026-12-21T04:14:00.001Z',
+      clockRevision: 2,
+      changed: true,
+    })
+    expect(ticks[0]?.previousNow).toBe(advanced.previousVirtualTime)
+    const elapsedMinutes = Math.ceil(
+      (Date.parse(advanced.virtualTime) - Date.parse(advanced.previousVirtualTime)) / 60_000,
+    )
+    expect(elapsedMinutes).toBe(1)
+
+    const noop = clock.advanceTo(context, '2026-12-21T04:15:00.000Z')
+    expect(noop).toEqual({
+      virtualTime: '2026-12-21T04:15:00.000Z',
+      previousVirtualTime: '2026-12-21T04:15:00.000Z',
+      clockRevision: 2,
+      changed: false,
+    })
   })
 })
 
