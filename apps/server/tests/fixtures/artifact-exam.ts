@@ -2,6 +2,7 @@ import type { z } from 'zod'
 import type { diseasePackExamCaseSchema, diseasePackExamRiskDeclarationSchema, DiseasePackTriggerNode } from '@clinmesh/contracts/disease-pack'
 import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { readDiseasePackDirectory, assembleDiseasePackArtifact } from '../../src/modules/clinical-evidence/index.ts'
 
 export function artifactExamFixture(options: {
@@ -21,7 +22,7 @@ export function artifactExamFixture(options: {
   missingOperatorExam?: boolean
   expectedUnavailable?: boolean
 } = {}) {
-  const base = readDiseasePackDirectory(new URL('../../disease-packs/familial-hypercholesterolemia', import.meta.url).pathname)
+  const base = readDiseasePackDirectory(fileURLToPath(new URL('../../disease-packs/familial-hypercholesterolemia', import.meta.url)))
   const source = options.source ?? `function evaluate(json) {
     const input = JSON.parse(json);
     const fact = input.facts.find(f => f.itemCode.code === '13457-7');
