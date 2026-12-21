@@ -8,6 +8,7 @@ import {
   billingCaseSchema,
   doctorCaseDetailSchema,
   doctorQueueSchema,
+  examinationRequestDraftResponseSchema,
   issueExaminationRequestResponseSchema,
   issueLaboratoryRequestResponseSchema,
   laboratoryRequestDraftResponseSchema,
@@ -17,6 +18,7 @@ import {
   scenarioStateSchema,
   triageQueueSchema,
 } from '@clinmesh/contracts/his'
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
@@ -526,17 +528,6 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   expect(summary2.sessions[0]!.rounds).toBe(1)
 }, 60_000)
 
-function shanghaiBusinessDate(iso: string): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(iso))
-  const get = (type: string) => parts.find(part => part.type === type)?.value ?? ''
-  return `${get('year')}-${get('month')}-${get('day')}`
-}
-
 function seedParallelLabServices(
   runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
   scope: { workspaceId: string; epoch: string },
@@ -666,10 +657,13 @@ it('自动交接一次签发心电图与四项检验后按开立时刻并行等�
     input: { expectedDraftVersion: 0, indication: '胸闷排查心肌缺血', serviceId: 'examination-ecg-12-lead' },
   }, 'PUT')
   expect(examDraft.status, await examDraft.clone().text()).toBe(200)
-  const issuedExam = issueExaminationRequestResponseSchema.parse(await (await post(`${examPath}/actions/issue`, doctor, {
+  const examDraftVersion = examinationRequestDraftResponseSchema.parse(await examDraft.json()).data.draftVersion
+  const examIssueRes = await post(`${examPath}/actions/issue`, doctor, {
     expectedVersions,
-    input: { expectedDraftVersion: (await examDraft.json()).data.draftVersion },
-  })).json()).data.request
+    input: { expectedDraftVersion: examDraftVersion },
+  })
+  expect(examIssueRes.status, await examIssueRes.clone().text()).toBe(200)
+  const issuedExam = issueExaminationRequestResponseSchema.parse(await examIssueRes.json()).data.request
 
   const labPath = `/api/his/v1/encounters/${visit.encounterId}/laboratory-request`
   let labDraftVersion = 0
@@ -812,37 +806,49 @@ it('错峰开单按开立时刻推进、亚分钟向上取整为正整数且已�
   const labPath = `/api/his/v1/encounters/${visit.encounterId}/laboratory-request`
 
   // 04:00:00 开立第 1 项检验（180 分钟，应回报 07:00:00）并先完成自动缴费入队（暂不回报）
-  const d1 = laboratoryRequestDraftResponseSchema.parse(await (await post(`${labPath}/draft`, doctor, {
+  const d1Res = await post(`${labPath}/draft`, doctor, {
     expectedVersions,
     input: { expectedDraftVersion: 0, catalogItemId: labDefs[0]!.id, indicationCode: 'clinical-assessment' },
-  }, 'PUT')).json()).data.draftVersion
-  const lab1 = issueLaboratoryRequestResponseSchema.parse(await (await post(`${labPath}/actions/issue`, doctor, {
+  }, 'PUT')
+  expect(d1Res.status, await d1Res.clone().text()).toBe(200)
+  const d1 = laboratoryRequestDraftResponseSchema.parse(await d1Res.json()).data.draftVersion
+  const lab1Res = await post(`${labPath}/actions/issue`, doctor, {
     expectedVersions,
     input: { expectedDraftVersion: d1 },
-  })).json()).data
+  })
+  expect(lab1Res.status, await lab1Res.clone().text()).toBe(200)
+  const lab1 = issueLaboratoryRequestResponseSchema.parse(await lab1Res.json()).data
   runtime.caseSimulation.advanceHandoffs?.()
   runtime.caseSimulation.advanceHandoffs?.()
 
   // 20 秒后（04:00:20）开立第 2 项检验（180 分钟，应回报 07:00:20）与心电图（15 分钟，应回报 04:15:20）
   currentWallMs += 20_000
-  const d2 = laboratoryRequestDraftResponseSchema.parse(await (await post(`${labPath}/draft`, doctor, {
+  const d2Res = await post(`${labPath}/draft`, doctor, {
     expectedVersions,
     input: { expectedDraftVersion: lab1.draftVersion, catalogItemId: labDefs[1]!.id, indicationCode: 'clinical-assessment' },
-  }, 'PUT')).json()).data.draftVersion
-  const lab2 = issueLaboratoryRequestResponseSchema.parse(await (await post(`${labPath}/actions/issue`, doctor, {
+  }, 'PUT')
+  expect(d2Res.status, await d2Res.clone().text()).toBe(200)
+  const d2 = laboratoryRequestDraftResponseSchema.parse(await d2Res.json()).data.draftVersion
+  const lab2Res = await post(`${labPath}/actions/issue`, doctor, {
     expectedVersions,
     input: { expectedDraftVersion: d2 },
-  })).json()).data
+  })
+  expect(lab2Res.status, await lab2Res.clone().text()).toBe(200)
+  const lab2 = issueLaboratoryRequestResponseSchema.parse(await lab2Res.json()).data
 
   const examPath = `/api/his/v1/encounters/${visit.encounterId}/examination-request`
-  const ed = await post(`${examPath}/draft`, doctor, {
+  const edRes = await post(`${examPath}/draft`, doctor, {
     expectedVersions,
     input: { expectedDraftVersion: 0, indication: '胸闷排查', serviceId: 'examination-ecg-12-lead' },
   }, 'PUT')
-  const examIssued = issueExaminationRequestResponseSchema.parse(await (await post(`${examPath}/actions/issue`, doctor, {
+  expect(edRes.status, await edRes.clone().text()).toBe(200)
+  const edVersion = examinationRequestDraftResponseSchema.parse(await edRes.json()).data.draftVersion
+  const examIssueRes = await post(`${examPath}/actions/issue`, doctor, {
     expectedVersions,
-    input: { expectedDraftVersion: (await ed.json()).data.draftVersion },
-  })).json()).data.request
+    input: { expectedDraftVersion: edVersion },
+  })
+  expect(examIssueRes.status, await examIssueRes.clone().text()).toBe(200)
+  const examIssued = issueExaminationRequestResponseSchema.parse(await examIssueRes.json()).data.request
 
   // 先派发第 1 项检验（推进到 07:00:00），再自动缴费并派发第 2 项检验与心电图
   await runtime.dispatchPending()

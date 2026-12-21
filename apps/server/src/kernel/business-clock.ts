@@ -32,6 +32,7 @@ export type BusinessClockTickListener = (event: BusinessClockTickEvent) => void
 
 export interface BusinessClockAdvanceResult {
   readonly virtualTime: string
+  readonly previousVirtualTime: string
   readonly clockRevision: number
   readonly changed: boolean
 }
@@ -574,6 +575,7 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
     return {
       result: {
         virtualTime: updated.virtualTime,
+        previousVirtualTime: current,
         clockRevision: updated.clockRevision,
         changed,
       },

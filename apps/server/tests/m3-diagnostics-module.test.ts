@@ -844,10 +844,11 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )).json()).data.request
 
-    const imgClockCalls: Array<unknown[]> = []
-    imgCreated.runtime.diagnostics.attachReportClock?.({
-      complete: (...args: unknown[]) => {
-        imgClockCalls.push(args)
+    const imgAuthoredOns: string[] = []
+    expect(imgCreated.runtime.diagnostics.attachReportClock).toBeDefined()
+    imgCreated.runtime.diagnostics.attachReportClock!({
+      complete(_actor, _caseId, _service, _minutes, authoredOn) {
+        imgAuthoredOns.push(authoredOn)
         return undefined
       },
       history: () => [],
@@ -858,8 +859,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       chargeItemId: issuedImg.billing!.chargeItemId,
     })
     while (await imgCreated.runtime.dispatcher.dispatchOnce() !== undefined) { /* publish imaging report */ }
-    expect(imgClockCalls).toHaveLength(1)
-    expect(imgClockCalls[0]?.[4]).toBe(issuedImg.authoredAt)
+    expect(imgAuthoredOns).toEqual([issuedImg.authoredAt])
 
     const imgDetail = doctorCaseDetailSchema.parse(await (await imgCreated.runtime.app.request(
       `/api/his/v1/doctor/cases/${imgVisit.outpatientCaseId}`,
@@ -955,10 +955,11 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )).json()).data.request
 
-    const pathClockCalls: Array<unknown[]> = []
-    pathCreated.runtime.diagnostics.attachReportClock?.({
-      complete: (...args: unknown[]) => {
-        pathClockCalls.push(args)
+    const pathAuthoredOns: string[] = []
+    expect(pathCreated.runtime.diagnostics.attachReportClock).toBeDefined()
+    pathCreated.runtime.diagnostics.attachReportClock!({
+      complete(_actor, _caseId, _service, _minutes, authoredOn) {
+        pathAuthoredOns.push(authoredOn)
         return undefined
       },
       history: () => [],
@@ -969,8 +970,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       chargeItemId: issuedPath.billing!.chargeItemId,
     })
     while (await pathCreated.runtime.dispatcher.dispatchOnce() !== undefined) { /* publish pathology report */ }
-    expect(pathClockCalls).toHaveLength(1)
-    expect(pathClockCalls[0]?.[4]).toBe(issuedPath.authoredAt)
+    expect(pathAuthoredOns).toEqual([issuedPath.authoredAt])
 
     const pathDetail = doctorCaseDetailSchema.parse(await (await pathCreated.runtime.app.request(
       `/api/his/v1/doctor/cases/${pathVisit.outpatientCaseId}`,

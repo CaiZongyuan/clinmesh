@@ -56,7 +56,7 @@ test('DR-13 labs-2 自动回报只提示一次，刷新后时间线保留一条�
     await post(path + '/actions/issue', { expectedVersions, input: { expectedDraftVersion: 1 } })
     const url = '/api/his/v1/doctor/cases/' + visit.caseId
     await expect.poll(async () => doctorCaseDetailSchema.parse(await get(url)).timeAdvances?.length).toBe(1)
-    const notice = page.getByText('时间已快进约 15 分钟 · 1 份报告已回传')
+    const notice = page.getByText('时间已快进约 15 分钟 · 检查报告已回传')
     await expect(notice).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('labs-2.png') })
     await expect(notice).toHaveCount(0)
