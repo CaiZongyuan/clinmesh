@@ -1,6 +1,11 @@
 import { clinicalConclusion } from './report-conclusion.ts'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
-import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
+import {
+  buildOutpatientPaperMeta,
+  ClinicalDocumentPaper,
+  ClinicalDocumentPaperContentBody,
+  extractCompletedCasePaperDiagnoses,
+} from './clinical-document-paper.tsx'
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import {
   type ClinicalCatalog,
@@ -455,6 +460,8 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   const [selectedVersion, setSelectedVersion] = useState<string>()
   const versions = detail.clinicalDocuments.toSorted((a, b) => b.revisionNumber - a.revisionNumber)
   const printVersion = versions.find(doc => doc.compositionId === selectedVersion) ?? versions[0]
+  const completedDiagnoses = extractCompletedCasePaperDiagnoses(detail)
+  const completedPaperMeta = buildOutpatientPaperMeta({ locale, session })
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(
     document => document.correctionSupported,
   )
@@ -592,12 +599,23 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                     {printVersion === document ? (zh ? '已选打印版次' : 'Selected version') : (zh ? '选择此版' : 'Select version')}
                   </Button>
                 </div>}
-                <ClinicalDocumentPaper locale={locale} printable={printVersion === document}>
-                  <div className="mb-3 hidden flex-wrap justify-between gap-2 border-b pb-2 font-medium print:flex">
-                    <span>{detail.patient.name} · {messages.structuredClinicalDocument}</span>
-                    <span>{zh ? `第 ${document.revisionNumber} 版` : `v${document.revisionNumber}`} · {formatDateTime(document.signedAt, locale)}</span>
-                  </div>
-                  <ClinicalDocumentFacts content={document.content} messages={messages} />
+                <ClinicalDocumentPaper
+                  locale={locale}
+                  messages={messages}
+                  paperMeta={completedPaperMeta}
+                  patient={detail.patient}
+                  printable={printVersion === document}
+                  revisionNumber={document.revisionNumber}
+                  signed
+                  signedAt={document.signedAt}
+                  visitTime={document.signedAt}
+                >
+                  <ClinicalDocumentPaperContentBody
+                    content={document.content}
+                    diagnoses={completedDiagnoses}
+                    locale={locale}
+                    messages={messages}
+                  />
                 </ClinicalDocumentPaper>
               </li>
             ))}
@@ -757,39 +775,6 @@ function Fact({ label, mono = false, value }: {
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className={`${mono ? 'break-all font-mono text-xs' : 'break-words font-medium'} mt-1`}>{value}</dd>
     </div>
-  )
-}
-
-function ClinicalDocumentFacts({ content, messages }: {
-  content: DoctorCompletedCaseDetail['clinicalDocuments'][number]['content']
-  messages: ReturnType<typeof getWorkspaceMessages>
-}): React.JSX.Element {
-  const facts: Array<[label: string, value: string | undefined]> = 'plan' in content
-    ? [
-      [messages.assessment, content.assessment],
-      [messages.clinicalPlan, content.plan],
-    ]
-    : [
-      [messages.chiefComplaint, content.chiefComplaint],
-      [messages.historyOfPresentIllness, content.historyOfPresentIllness],
-      [messages.familyHistory, content.familyHistory],
-      [messages.allergyHistory, content.allergyHistory],
-      [messages.menstrualHistory, content.menstrualHistory || undefined],
-      [messages.obstetricHistory, content.obstetricHistory || undefined],
-      [messages.physicalExamination, content.physicalExamination],
-      [messages.assessment, content.assessment],
-      [messages.disposition, content.disposition],
-      [messages.followUp, content.followUp],
-    ]
-  return (
-    <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
-      {facts.map(([label, value]) => value === undefined ? null : (
-        <div className="min-w-0" key={label}>
-          <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value || messages.clinicalHistoryNotRecorded}</dd>
-        </div>
-      ))}
-    </dl>
   )
 }
 

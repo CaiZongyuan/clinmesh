@@ -10,6 +10,7 @@ import { checkClinicalDocumentQualityRequestSchema, clinicalDocumentQualityContr
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import { ClinicalDocumentPage, resolveVisibleClinicalNoteChiefComplaint, type ClinicalDocumentPageActions } from './clinical-document-page.tsx'
+import { hasLeadingVitalsText, printPaperElement, resolvePaperPhysicalExamDisplay } from './clinical-document-paper.tsx'
 import { useEncounterReviewStore } from './encounter-review-store.ts'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
@@ -1198,4 +1199,295 @@ it('可批量等价于单条可采纳，后台、轮次、报告共用计数，�
   const edit = recorder.current!.edits[0]![0]!
   expect(edit.operations?.map(op => op.kind === 'set' && op.value)).toEqual([draft.value, '随访安排'])
   expect(edit.reportChoices).toEqual([{ reportId: 'first', version: '1', action: 'adopt' }])
+})
+
+it('体征去重纯函数识别预填体征并保留医生复测变更体征', () => {
+  const vitals = {
+    temperatureC: 36.7,
+    pulseBpm: 76,
+    respirationBpm: 18,
+    bloodPressure: { systolicMmHg: 136, diastolicMmHg: 84 },
+    oxygenSaturationPct: 98,
+  }
+  expect(hasLeadingVitalsText('分诊生命体征：T 36.7 °C，P 76 次/分，R 18 次/分，BP 136/84 mmHg，SpO₂ 98%。')).toBe(true)
+  expect(hasLeadingVitalsText('T 36.7 °C，P 76 次/分，R 18 次/分，BP 136/84 mmHg，SpO₂ 98%。双肺清。')).toBe(true)
+  expect(hasLeadingVitalsText('双肺呼吸音清，心律齐。')).toBe(false)
+  expect(resolvePaperPhysicalExamDisplay('分诊生命体征：T 36.7 °C，P 76 次/分，R 18 次/分，BP 136/84 mmHg，SpO₂ 98%。双肺呼吸音清。', vitals)).toEqual({
+    bodyText: '双肺呼吸音清。',
+    showVitalsStrip: true,
+  })
+  expect(resolvePaperPhysicalExamDisplay('T 38.2 °C，P 102 次/分，R 22 次/分，BP 148/92 mmHg，SpO₂ 96%。发热面容。', vitals)).toEqual({
+    bodyText: 'T 38.2 °C，P 102 次/分，R 22 次/分，BP 148/92 mmHg，SpO₂ 96%。发热面容。',
+    showVitalsStrip: false,
+  })
+})
+
+it('A4 编辑态呈现医院抬头、患者就诊信息、体征条、只读印象诊断（无插入诊断入口）与医生签字栏', () => {
+  const { props } = setup()
+  const detailWithMeta: DoctorCaseDetail = {
+    ...inProgressDetail,
+    registrationNumber: 'MZ-20261221-1079',
+    department: { id: 'dept-cardio', code: 'CARD', name: '心血管内科门诊' },
+    patient: { ...detail.patient, identifier: 'PAT-1079', name: '张晓华', gender: 'female', birthDate: '1986-04-12' },
+    presentation: {
+      chiefComplaint: '活动后胸闷 2 周。',
+      summary: '快走后胸骨后发闷，休息可缓解。',
+      vitalSigns: {
+        temperatureC: 36.7,
+        pulseBpm: 76,
+        respirationBpm: 18,
+        bloodPressure: { systolicMmHg: 136, diastolicMmHg: 84 },
+        oxygenSaturationPct: 98,
+      },
+    },
+    clinicalDocument: { signed: [] },
+    diagnosis: {
+      draftVersion: 1,
+      confirmation: {
+        id: 'dx-confirm-1',
+        provenanceId: 'prov-dx-1',
+        revisionNumber: 1,
+        confirmedAt: '2026-12-21T09:10:00+08:00',
+        entries: [
+          { conditionId: 'cond-2', conditionVersion: '1', catalogItemId: 'dx-htn', code: 'I10', system: 'http://hl7.org/fhir/sid/icd-10', display: '原发性高血压', role: 'secondary', verificationStatus: 'provisional' },
+          { conditionId: 'cond-1', conditionVersion: '1', catalogItemId: 'dx-angina', code: 'I20.8', system: 'http://hl7.org/fhir/sid/icd-10', display: '稳定型心绞痛', role: 'primary', verificationStatus: 'confirmed' },
+          { conditionId: 'cond-3', conditionVersion: '1', catalogItemId: 'dx-refuted', code: 'J06.9', system: 'http://hl7.org/fhir/sid/icd-10', display: '急性上呼吸道感染', role: 'secondary', verificationStatus: 'refuted' },
+        ],
+      },
+    },
+  }
+
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={detailWithMeta}
+      paperMeta={{ departmentName: '心血管内科门诊', practitionerName: '李医生', visitTime: '2026-12-21T09:00:00+08:00' }}
+      workingDocument={{ ...content, physicalExamination: '双肺呼吸音清，心律齐。' }}
+    />,
+  )
+
+  const paper = screen.getByRole('article')
+  expect(paper.getAttribute('data-emr-paper-mode')).toBe('edit')
+  expect(paper.textContent).toContain('ClinMesh 医疗中心')
+  const metaGroup = within(paper).getByRole('group', { name: '患者就诊信息' })
+  for (const text of ['张晓华', 'MZ-20261221-1079', 'PAT-1079', '心血管内科门诊', '李医生']) {
+    expect(metaGroup.textContent).toContain(text)
+  }
+  expect(within(paper).getByRole('group', { name: '生命体征' }).textContent).toContain('136/84')
+  expect(within(paper).getByRole('group', { name: '医生签字栏' }).textContent).toContain('医生签字：[待签署 · 李医生]')
+
+  const impression = paper.querySelector<HTMLElement>('[data-clinical-document-section="impression-diagnosis"]')!
+  const diagItems = within(impression).getAllByRole('listitem')
+  expect(diagItems).toHaveLength(2)
+  expect(diagItems[0]?.textContent).toContain('1. 稳定型心绞痛')
+  expect(diagItems[0]?.textContent).toContain('主诊断')
+  expect(diagItems[0]?.textContent).toContain('已确认')
+  expect(diagItems[1]?.textContent).toContain('2. 原发性高血压')
+  expect(impression.textContent).not.toContain('急性上呼吸道感染')
+  expect(screen.queryByRole('button', { name: /插入诊断/ })).toBeNull()
+})
+
+it('A4 纸张支持编辑／清洁预览切换与 7 档比例缩放控制', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={content}
+    />,
+  )
+
+  const paper = screen.getByRole('article')
+  expect(paper.getAttribute('data-emr-paper-mode')).toBe('edit')
+  await user.click(screen.getByRole('button', { name: '清洁预览' }))
+  expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
+  await user.click(screen.getByRole('button', { name: '编辑模式' }))
+  expect(paper.getAttribute('data-emr-paper-mode')).toBe('edit')
+
+  expect(paper.getAttribute('data-emr-paper-zoom')).toBe('100')
+  const zoomIn = screen.getByRole('button', { name: '放大病历' })
+  const zoomOut = screen.getByRole('button', { name: '缩小病历' })
+  for (const expected of ['110', '125', '150']) {
+    await user.click(zoomIn)
+    expect(paper.getAttribute('data-emr-paper-zoom')).toBe(expected)
+  }
+  expect((zoomIn as HTMLButtonElement).disabled).toBe(true)
+  for (const expected of ['125', '110', '100', '90', '80', '70']) {
+    await user.click(zoomOut)
+    expect(paper.getAttribute('data-emr-paper-zoom')).toBe(expected)
+  }
+  expect((zoomOut as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('A4 清洁打印在打印期间设置 data-print-record 并在正常结束与异常退出时清理', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={content}
+    />,
+  )
+  const paper = screen.getByRole('article')
+
+  let markedDuringPrint = false
+  vi.stubGlobal('print', vi.fn(() => {
+    markedDuringPrint = paper.hasAttribute('data-print-record')
+  }))
+  await user.click(screen.getByRole('button', { name: '打印病历' }))
+  expect(markedDuringPrint).toBe(true)
+  expect(paper.hasAttribute('data-print-record')).toBe(false)
+
+  vi.stubGlobal('print', vi.fn(() => {
+    markedDuringPrint = paper.hasAttribute('data-print-record')
+    throw new Error('print aborted')
+  }))
+  markedDuringPrint = false
+  expect(() => printPaperElement(paper)).toThrow('print aborted')
+  expect(markedDuringPrint).toBe(true)
+  expect(paper.hasAttribute('data-print-record')).toBe(false)
+})
+
+it('已签署历史版本展开后支持单版独立缩放与清洁打印', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      allowRevision={false}
+      detail={detail}
+      workingDocument={content}
+    />,
+  )
+
+  const historySummary = screen.getByText('第 1 次签署')
+  await user.click(historySummary)
+  const historyItem = historySummary.closest('li')!
+  const historyPaper = within(historyItem).getByRole('article')
+  expect(historyPaper.getAttribute('data-emr-paper-mode')).toBe('clean')
+  expect(historyPaper.getAttribute('data-emr-paper-zoom')).toBe('100')
+
+  await user.click(within(historyItem).getByRole('button', { name: '放大病历' }))
+  expect(historyPaper.getAttribute('data-emr-paper-zoom')).toBe('110')
+
+  let printedTarget: HTMLElement | null = null
+  vi.stubGlobal('print', vi.fn(() => {
+    printedTarget = document.querySelector('[data-print-record]')
+  }))
+  await user.click(within(historyItem).getByRole('button', { name: '打印病历' }))
+  expect(printedTarget).toBe(historyPaper)
+  expect(historyPaper.hasAttribute('data-print-record')).toBe(false)
+})
+
+it('完诊纠错修订表单在清洁预览下保留必填修订原因，且体格检查修改时实时切换体征条去重', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const vitals = {
+    temperatureC: 36.8,
+    pulseBpm: 72,
+    respirationBpm: 16,
+    bloodPressure: { systolicMmHg: 122, diastolicMmHg: 78 },
+    oxygenSaturationPct: 99,
+  }
+  const completedWithVitals: DoctorCaseDetail = {
+    ...detail,
+    presentation: {
+      chiefComplaint: '头晕一周。',
+      summary: '站立头晕。',
+      vitalSigns: vitals,
+    },
+    clinicalDocument: {
+      signed: [{
+        ...signed(1),
+        content: {
+          ...content,
+          physicalExamination: '分诊生命体征：T 36.8 °C，P 72 次/分，R 16 次/分，BP 122/78 mmHg，SpO₂ 99%。',
+        },
+      }],
+    },
+  }
+
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      allowRevision
+      detail={completedWithVitals}
+      formalCorrectionMode
+      workingDocument={completedWithVitals.clinicalDocument!.signed[0]!.content}
+    />,
+  )
+
+  // 初始体格检查含分诊生命体征文本，不重复展示体征条；改写为纯查体结论后实时出现体征条
+  const revisionForm = screen.getByRole('form', { name: /修订病历|更正/ })
+  const paper = within(revisionForm).getByRole('article')
+  expect(within(paper).queryByRole('group', { name: '生命体征' })).toBeNull()
+  const examTextarea = within(revisionForm).getByLabelText('体格检查')
+  await user.clear(examTextarea)
+  await user.type(examTextarea, '双肺呼吸音清，心律齐。')
+  expect(within(paper).getByRole('group', { name: '生命体征' }).textContent).toContain('122/78')
+
+  // 切到清洁预览后，必填修订原因位于纸张外部且不被 cm-emr-edit-only 隐藏
+  await user.click(screen.getByRole('button', { name: '清洁预览' }))
+  expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
+  const reasonField = within(revisionForm).getByLabelText('修订原因')
+  expect(reasonField.closest('.cm-emr-edit-only')).toBeNull()
+  expect(reasonField.closest('article')).toBeNull()
+})
+
+it('#1079 印象诊断实时同步待签诊断草稿并保持主诊置顶，点击来源芯片打开 SourceWindow 关闭后恢复输入光标与选区', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const changeset = assistantNoteChangeset()
+  changeset.groups.push({
+    ...changeset.groups[0]!,
+    groupId: 'grp-dx-1',
+    groupKind: 'diagnosis-set',
+    stepNo: 2,
+    createdSeq: 2,
+    payload: {
+      items: [
+        { rowId: 'dx-2', catalogItemId: 'dx-dm', role: 'secondary', verificationStatus: 'provisional' },
+        { rowId: 'dx-1', catalogItemId: 'dx-cad', role: 'primary', verificationStatus: 'confirmed' },
+      ],
+    },
+    lockedFieldPaths: [],
+    agentDrafts: [],
+  })
+
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      diagnosisCatalog={[
+        { id: 'dx-cad', code: 'I25.1', system: 'http://hl7.org/fhir/sid/icd-10', nameZh: '冠状动脉粥样硬化性心脏病', nameEn: 'CAD', version: 1 },
+        { id: 'dx-dm', code: 'E11.9', system: 'http://hl7.org/fhir/sid/icd-10', nameZh: '2型糖尿病', nameEn: 'Type 2 diabetes', version: 1 },
+      ]}
+      workingDocument={blankDocument}
+    />,
+    { initialChangeset: changeset },
+  )
+
+  const impression = document.querySelector('[data-clinical-document-section="impression-diagnosis"]')!
+  const items = within(impression as HTMLElement).getAllByRole('listitem')
+  expect(items.map(el => el.textContent)).toEqual([
+    expect.stringContaining('1. 冠状动脉粥样硬化性心脏病'),
+    expect.stringContaining('2. 2型糖尿病'),
+  ])
+
+  // 在主诉输入框内定位光标和选区，点击填写岛内来源芯片打开 SourceWindow，按 Esc 关闭后无损恢复焦点与选区
+  const chiefInput = screen.getByLabelText('主诉') as HTMLInputElement
+  chiefInput.focus()
+  chiefInput.setSelectionRange(1, 4)
+  const ccActions = screen.getByTestId('draft-field-actions-clinicalNote.chiefComplaint')
+  const sourceChip = within(ccActions).getByRole('button', { name: '助手' })
+  fireEvent.pointerDown(sourceChip)
+  await user.click(sourceChip)
+  expect(screen.getByRole('dialog', { name: '来源' })).toBeTruthy()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '来源' })).toBeNull())
+  expect(document.activeElement).toBe(chiefInput)
+  expect(chiefInput.selectionStart).toBe(1)
+  expect(chiefInput.selectionEnd).toBe(4)
 })

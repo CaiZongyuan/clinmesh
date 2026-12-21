@@ -511,4 +511,119 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(screen.getByText(/更正原因：完诊后第一次复核波形更正/)).toBeTruthy()
     expect(screen.queryByText('已更正')).toBeNull()
   })
+
+  it('完诊病例已签署病历统一复用清洁 A4 公文纸张展示患者信息、只读印象诊断、签字栏并支持缩放与打印', async () => {
+    const patient = {
+      birthDate: '1982-05-10',
+      gender: 'male',
+      id: 'patient-completed-a4',
+      identifier: 'PAT-COMPLETED-A4',
+      name: '赵建国',
+      synthetic: true,
+      versionId: '2',
+    }
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-completed-a4',
+      completedAt: '2026-12-21T10:30:00+08:00',
+      encounter: { id: 'enc-completed-a4', status: 'completed', versionId: '3' },
+      patient,
+      diagnosis: {
+        confirmedAt: '2026-12-21T10:10:00+08:00',
+        id: 'dx-completed-a4',
+        provenanceId: 'prov-dx-completed-a4',
+        revisionNumber: 1,
+        entries: [
+          {
+            catalogItemId: 'dx-htn',
+            code: 'I10',
+            conditionId: 'cond-2',
+            conditionVersion: '1',
+            display: '原发性高血压',
+            role: 'secondary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'provisional',
+          },
+          {
+            catalogItemId: 'dx-cad',
+            code: 'I20.8',
+            conditionId: 'cond-1',
+            conditionVersion: '1',
+            display: '稳定型心绞痛',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'confirmed',
+          },
+        ],
+      },
+      clinicalDocuments: [{
+        bundleId: 'bundle-completed-a4-1',
+        compositionId: 'comp-completed-a4-1',
+        compositionVersion: '1',
+        content: {
+          chiefComplaint: '活动后胸闷 1 月。',
+          historyOfPresentIllness: '快走 200 米后胸骨后发闷，休息缓解。',
+          priorMedicalHistory: '高血压病史 5 年。',
+          physicalExamination: '双肺呼吸音清，心律齐。',
+          auxiliaryExamination: '心电图见轻度 ST 段压低。',
+          assessment: '考虑稳定型心绞痛。',
+          disposition: '规范二级预防药物治疗。',
+          followUp: '2 周后心内科门诊复诊。',
+        },
+        documentId: 'doc-completed-a4-1',
+        provenanceId: 'prov-completed-a4-1',
+        revisionNumber: 1,
+        signedAt: '2026-12-21T10:20:00+08:00',
+      }],
+      laboratoryRequests: [],
+      timeline: [],
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (path === '/api/his/v1/doctor/completed-cases') {
+        return Response.json({
+          items: [{ caseId: detail.caseId, completedAt: detail.completedAt, encounterId: detail.encounter.id, encounterVersion: '3', patient }],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+        })
+      }
+      if (path === `/api/his/v1/doctor/completed-cases/${detail.caseId}`) return Response.json(detail)
+      throw new Error(`Unexpected completed A4 request: ${path}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <DoctorCompletedCaseLibrary locale="zh-CN" navigation={null} onOpenCorrection={() => {}} session={doctorSession} />
+      </QueryClientProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    const paper = await screen.findByRole('article')
+    expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
+    expect(paper.textContent).toContain('ClinMesh 医疗中心')
+    expect(within(paper).getByRole('group', { name: '患者就诊信息' }).textContent).toContain('PAT-COMPLETED-A4')
+    const impression = paper.querySelector<HTMLElement>('[data-clinical-document-section="impression-diagnosis"]')!
+    const diagItems = within(impression).getAllByRole('listitem')
+    expect(diagItems.map(item => item.textContent)).toEqual([
+      expect.stringContaining('1. 稳定型心绞痛'),
+      expect.stringContaining('2. 原发性高血压'),
+    ])
+    expect(within(paper).getByRole('group', { name: '医生签字栏' }).textContent).toContain('电子病历已签章生效')
+
+    await user.click(screen.getByRole('button', { name: '放大病历' }))
+    expect(paper.getAttribute('data-emr-paper-zoom')).toBe('110')
+
+    let printedTarget: HTMLElement | null = null
+    vi.stubGlobal('print', vi.fn(() => {
+      printedTarget = document.querySelector('[data-print-record]')
+    }))
+    await user.click(screen.getByRole('button', { name: '打印病历' }))
+    expect(printedTarget).toBe(paper)
+    expect(paper.hasAttribute('data-print-record')).toBe(false)
+  })
 })

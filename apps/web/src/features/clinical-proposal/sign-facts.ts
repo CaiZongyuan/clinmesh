@@ -31,8 +31,16 @@ export const noteFields = [
   ['disposition', '处置', 'Disposition'], ['followUp', '随访', 'Follow-up'],
 ] as const
 
-export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
-  const named = (rowId: string, id: string, prefix = '', suffix = '') => {
+export interface SignFactItem {
+  readonly rowId: string
+  readonly unresolved: boolean
+  readonly text: string
+  readonly label?: string | undefined
+  readonly value?: string | undefined
+}
+
+export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName): SignFactItem[] {
+  const named = (rowId: string, id: string, prefix = '', suffix = ''): SignFactItem => {
     const value = getItemName ? getItemName(group, id) : null
     const name = value?.trim()
     const fallback = value === undefined
@@ -87,10 +95,14 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
       return [
         ...noteFields.flatMap(([rowId, cn, en]) => {
           const value = note[rowId]?.trim()
-          return value ? [{ rowId, unresolved: false, text: (zh ? cn : en) + ' · ' + value }] : []
+          const label = zh ? cn : en
+          return value ? [{ rowId, unresolved: false, label, value, text: `${label} · ${value}` }] : []
         }),
         ...(note.physicalExamMeasurements ?? []).map(item => ({
-          rowId: 'measurement.' + item.rowId, unresolved: false, text: `${item.label ?? item.code} ${item.value} ${item.unit}`,
+          rowId: 'measurement.' + item.rowId,
+          unresolved: false,
+          value: `${item.label ?? item.code} ${item.value} ${item.unit}`,
+          text: `${item.label ?? item.code} ${item.value} ${item.unit}`,
         })),
       ]
     }

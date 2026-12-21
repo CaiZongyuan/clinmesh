@@ -49,6 +49,7 @@ import {
   type ClinicalDocumentPageActions,
   type VisibleChiefComplaintState,
 } from './clinical-document-page.tsx'
+import type { ClinicalDocumentPaperMeta } from './clinical-document-paper.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary } from './doctor-assistant-summary.tsx'
@@ -143,6 +144,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled,
   onPreviewSign,
   onLaboratoryItemChange,
+  paperMeta,
   pillContainer,
   prescriptionActions,
   referenceCatalogSearches,
@@ -205,6 +207,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled: () => void
   onPreviewSign: () => void
   onLaboratoryItemChange: (value: string) => void
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
   pillContainer?: HTMLElement | null | undefined
   prescriptionActions: PrescriptionPageActions
   referenceCatalogSearches: ReferenceCatalogSearches
@@ -941,6 +944,7 @@ export function CaseDetail({
                     formalCorrectionMode={correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
+                    diagnosisCatalog={catalog.data?.diagnoses}
                     hideInlineActions
                     updates={clinicalDocumentUpdates}
                     elementId={encounterCompletionTargetElementIds['clinical-document']}
@@ -949,6 +953,7 @@ export function CaseDetail({
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
                     onVisibleChiefComplaintChange={handleVisibleChiefComplaintChange}
+                    paperMeta={paperMeta}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

@@ -46,6 +46,7 @@ import { outpatientCaseFlowState } from '../../shell/workspace-flow.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
+import { buildClinicalSignPaperMeta, buildOutpatientPaperMeta, useResolvedPaperDiagnoses } from './clinical-document-paper.tsx'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
@@ -62,6 +63,7 @@ import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
   CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  findOpenDraftGroup,
   listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
@@ -606,6 +608,20 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     />
   )
   const dockConsultationPill = consulting && !completionAction.success
+  const outpatientPaperMeta = detail.data === undefined
+    ? undefined
+    : buildOutpatientPaperMeta({ detail: detail.data, locale, session })
+  const openDiagnosisGroup = findOpenDraftGroup(changesetController.changeset, 'diagnosis-set')
+  const signPaperDiagnoses = useResolvedPaperDiagnoses(detail.data, catalog.data?.diagnoses, locale, openDiagnosisGroup)
+  const signPaperMeta = detail.data === undefined
+    ? undefined
+    : buildClinicalSignPaperMeta({
+        detail: detail.data,
+        diagnoses: signPaperDiagnoses,
+        locale,
+        messages,
+        paperMeta: outpatientPaperMeta,
+      })
   return (
     <OutpatientChangesetProvider value={{
       adviceCitations,
@@ -665,28 +681,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
-            paperMeta={detail.data === undefined ? undefined : (() => {
-              const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
-              const cleanClinicalLabel = (value: string | undefined) => value?.replace(/^(?:合成|Synthetic\s+)/i, '').trim()
-              const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
-              const ageText = Number.isFinite(birthYear) && birthYear >= 1900
-                ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))
-                : undefined
-              return {
-                departmentName: cleanClinicalLabel(detail.data.department?.name)
-                  || cleanClinicalLabel(activeRole?.locationName)
-                  || (locale === 'zh-CN' ? '心血管内科门诊' : 'Cardiology Outpatient'),
-                practitionerName: cleanClinicalLabel(activeRole?.practitionerName ?? session.user.name)
-                  || (locale === 'zh-CN' ? '接诊医生' : 'Attending Physician'),
-                patientName: detail.data.patient.name,
-                patientGender: messages[`gender_${detail.data.patient.gender}` as 'gender_male'],
-                patientAge: ageText,
-                registrationNumber: detail.data.registrationNumber ?? undefined,
-                visitKind: detail.data.clinicalHistory?.visitKind === 'follow-up'
-                  ? messages.clinicalVisitFollowUp
-                  : messages.clinicalVisitInitial,
-              }
-            })()}
+            paperMeta={signPaperMeta}
             pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
@@ -1189,6 +1184,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                 : null}
               startRevisitPending={beginRevisit.isPending
                 && beginRevisit.variables?.caseId === detail.data.caseId}
+              paperMeta={outpatientPaperMeta}
               workingClinicalDocument={workingClinicalDocuments[detail.data.caseId]
                 ?? createWorkingClinicalDocument(detail.data)}
             />

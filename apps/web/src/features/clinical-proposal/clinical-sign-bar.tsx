@@ -46,6 +46,11 @@ import { useImperativeHandle, useCallback, useEffect, useMemo, useState, type Re
 import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
 import { ClinicalSignPaperSheet, type ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
+import {
+  PaperImpressionDiagnosisSection,
+  PaperVitalsStrip,
+  resolvePaperPhysicalExamDisplay,
+} from '../../shell/clinical-document-paper-chrome.tsx'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -969,6 +974,68 @@ export function ClinicalSignBar({
                     </Badge>
                   ) : null
                   if (outpatient && group.groupKind === 'clinical-note') {
+                    const diagnoses = (paperMeta?.diagnoses ?? []).map((entry, index) => ({
+                      ...entry,
+                      key: `${entry.code}:${index}`,
+                    }))
+                    const vitals = paperMeta?.vitalSigns
+                    const hasExamRow = rows.some(row => row.rowId === 'physicalExamination')
+                    const firstPostExamIndex = rows.findIndex(row =>
+                      row.rowId === 'auxiliaryExamination'
+                      || row.rowId === 'assessment'
+                      || row.rowId === 'disposition'
+                      || row.rowId === 'followUp',
+                    )
+                    const examInsertIndex = firstPostExamIndex === -1 ? rows.length : firstPostExamIndex
+                    const firstConclusionIndex = rows.findIndex(row =>
+                      row.rowId === 'assessment' || row.rowId === 'disposition' || row.rowId === 'followUp',
+                    )
+                    const diagnosisInsertIndex = firstConclusionIndex === -1 ? rows.length : firstConclusionIndex
+
+                    const renderSignPaperRow = (row: (typeof rows)[number]) => {
+                      const rowLabel = row.label
+                      const rawBody = row.value ?? row.text
+                      const examDisplay = row.rowId === 'physicalExamination'
+                        ? resolvePaperPhysicalExamDisplay(rawBody, vitals)
+                        : { bodyText: rawBody, showVitalsStrip: false }
+                      const showBodyText = examDisplay.bodyText.trim().length > 0 || !examDisplay.showVitalsStrip
+                      return (
+                        <li key={row.rowId} className="cm-emr-row">
+                          <div className="cm-emr-row-layout flex flex-col gap-0.5 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
+                            {rowLabel !== undefined ? (
+                              <span className="cm-emr-label-col">
+                                <span>{rowLabel}</span>
+                                <span aria-hidden="true">{zh ? '：' : ': '}</span>
+                              </span>
+                            ) : null}
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              {examDisplay.showVitalsStrip ? <PaperVitalsStrip locale={locale} vitals={vitals} /> : null}
+                              {showBodyText ? <span className="whitespace-pre-wrap wrap-anywhere">{examDisplay.bodyText}</span> : null}
+                              <SignIssues issues={row.issues} />
+                            </div>
+                          </div>
+                        </li>
+                      )
+                    }
+
+                    const fallbackExamRow = !hasExamRow && vitals !== undefined ? (
+                      <div className="cm-emr-row" key="fallback-physical-exam">
+                        <div className="cm-emr-row-layout flex flex-col gap-0.5 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
+                          <span className="cm-emr-label-col">
+                            <span>{zh ? '体格检查' : 'Physical examination'}</span>
+                            <span aria-hidden="true">{zh ? '：' : ': '}</span>
+                          </span>
+                          <PaperVitalsStrip locale={locale} vitals={vitals} />
+                        </div>
+                      </div>
+                    ) : null
+
+                    const preExamRows = fallbackExamRow ? rows.slice(0, examInsertIndex) : rows.slice(0, diagnosisInsertIndex)
+                    const betweenExamAndDiagnosisRows = fallbackExamRow
+                      ? rows.slice(examInsertIndex, diagnosisInsertIndex)
+                      : []
+                    const conclusionRows = rows.slice(diagnosisInsertIndex)
+
                     return (
                       <li
                         key={group.groupId}
@@ -976,28 +1043,35 @@ export function ClinicalSignBar({
                         aria-label={label}
                       >
                         <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-                        <ClinicalSignPaperSheet
-                          label={label}
-                          locale={locale}
-                          meta={paperMeta}
-                          statusBadge={statusBadge}
-                        >
-                          {rows.length > 0 ? (
-                            <ul className="space-y-1.5 wrap-anywhere">
-                              {rows.map(row => (
-                                <li key={row.rowId} className="border-b border-border/50 pb-1.5 last:border-b-0 last:pb-0">
-                                  <span className="whitespace-pre-wrap">{row.text}</span>
-                                  <SignIssues issues={row.issues} />
-                                </li>
-                              ))}
-                            </ul>
-                          ) : null}
-                          {reviewingNote?.omitted.map(item => <p className="wrap-anywhere text-muted-foreground" key={item.id}>
-                            {item.label} · <del>{item.text}</del>
-                          </p>)}
-                          <SignIssues issues={groupIssues} />{correction(group)}
-                        </ClinicalSignPaperSheet>
-                        {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} />}
+                          <ClinicalSignPaperSheet
+                            label={label}
+                            locale={locale}
+                            meta={paperMeta}
+                            statusBadge={statusBadge}
+                          >
+                            {preExamRows.length > 0 ? (
+                              <ul className="flex flex-col gap-1.5 wrap-anywhere">
+                                {preExamRows.map(renderSignPaperRow)}
+                              </ul>
+                            ) : null}
+                            {fallbackExamRow}
+                            {betweenExamAndDiagnosisRows.length > 0 ? (
+                              <ul className="flex flex-col gap-1.5 wrap-anywhere">
+                                {betweenExamAndDiagnosisRows.map(renderSignPaperRow)}
+                              </ul>
+                            ) : null}
+                            <PaperImpressionDiagnosisSection diagnoses={diagnoses} locale={locale} showEmpty={false} />
+                            {conclusionRows.length > 0 ? (
+                              <ul className="flex flex-col gap-1.5 wrap-anywhere">
+                                {conclusionRows.map(renderSignPaperRow)}
+                              </ul>
+                            ) : null}
+                            {reviewingNote?.omitted.map(item => <p className="wrap-anywhere text-muted-foreground" key={item.id}>
+                              {item.label} · <del>{item.text}</del>
+                            </p>)}
+                            <SignIssues issues={groupIssues} />{correction(group)}
+                          </ClinicalSignPaperSheet>
+                          {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} />}
                         </div>
                       </li>
                     )

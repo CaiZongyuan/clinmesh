@@ -1,0 +1,343 @@
+import { randomUUID } from 'node:crypto'
+import {
+  editClinicalChangesetResponseSchema,
+  proposeClinicalChangesetResponseSchema,
+  readClinicalChangesetResponseSchema,
+} from '@clinmesh/contracts/clinical-proposal'
+import { clinicalCatalogSchema } from '@clinmesh/contracts/his'
+import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
+import { expect, test } from './fixtures.ts'
+import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
+import { signChangesetInWorkspace, stubOutpatientQualityChatPayload } from './outpatient-order-gate.fixture.ts'
+import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+
+test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光标恢复、清洁预览／缩放／打印、签批预览、宽窄屏深浅色与完诊只读视图', async ({ page, webRoot }) => {
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'agent-runtime'],
+    patientPersonaModel: 'synthetic-persona',
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: {
+      completeJson: async (input) => {
+        const quality = stubOutpatientQualityChatPayload(input)
+        if (quality !== undefined) return { model: input.model, content: JSON.stringify(quality) }
+        return {
+          model: input.model,
+          content: JSON.stringify({
+            ...persona,
+            chiefComplaint: '活动后胸闷 2 周',
+            symptomExperience: '近 2 周快走后胸骨后发闷，休息 5 分钟可缓解。',
+            openingStatement: '医生，我最近快走就胸口发闷。',
+          }),
+        }
+      },
+    },
+  })
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+
+  try {
+    const started = await startConsultationCase(server.runtime, server.password, server.origin, {
+      chiefComplaint: '活动后胸闷 2 周',
+      temperatureC: 36.7,
+    })
+    const subjectId = started.outpatientCaseId
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${server.origin}/consultation`)
+    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+    await page.getByLabel('账户密码').fill(server.password)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await openQueue(page)
+    await page.getByRole('tab', { name: '待诊', exact: true }).click()
+    await page.getByRole('button', { name: /^选择病例 / }).click()
+    await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(page)
+    await closeQueue(page)
+    await openWorkspaceTab(page, '病历记录')
+
+    // 1) A4 纸张基础版式：医院抬头、患者就诊信息、体征去重、只读印象诊断（无插入诊断）与医生签字栏
+    const recordSection = page.locator('[data-changeset-section="record"]')
+    const paper = recordSection.getByRole('article')
+    await expect(paper).toBeVisible()
+    await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
+    await expect(paper).toContainText('ClinMesh 医疗中心')
+    const metaGroup = paper.getByRole('group', { name: '患者就诊信息' })
+    await expect(metaGroup).toContainText('张琴')
+    await expect(metaGroup).toContainText('门诊号：')
+    await expect(metaGroup).toContainText('患者号：')
+    await expect(paper.getByRole('group', { name: '医生签字栏' })).toContainText('待签署')
+    await expect(paper.getByRole('button', { name: /插入诊断/ })).toHaveCount(0)
+
+    // 预填体格检查已含「分诊生命体征：T ...」时不重复展示体征条；改写为纯查体结论后自动展示结构化生命体征条
+    const examField = paper.getByLabel('体格检查', { exact: true })
+    await expect(examField).toHaveValue(/^分诊生命体征：T /)
+    await expect(paper.getByRole('group', { name: '生命体征' })).toHaveCount(0)
+    await examField.fill('双肺呼吸音清，心律齐，未闻及病理性杂音。')
+    await examField.blur()
+    await expect(paper.getByRole('group', { name: '生命体征' })).toBeVisible()
+    await expect(paper.getByRole('group', { name: '生命体征' })).toContainText('36.7')
+    await expect.poll(async () => {
+      const latest = readClinicalChangesetResponseSchema.parse(
+        await (await page.request.get(
+          `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encodeURIComponent(subjectId)}`,
+        )).json(),
+      )
+      return latest.changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')?.payload.physicalExamination
+    }).toBe('双肺呼吸音清，心律齐，未闻及病理性杂音。')
+
+    // 2) 通过真实后端写入已采纳主诉与待签诊断草稿 + 助手提案（普通建议 + 冲突建议），核验填写岛内建议行与只读印象诊断同步
+    const catalog = clinicalCatalogSchema.parse(
+      await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+    )
+    const firstDx = catalog.diagnoses.find(item => !item.code.startsWith('R07'))
+    const secondDx = catalog.diagnoses.find(item => item.id !== firstDx?.id && !item.code.startsWith('R07'))
+    expect(firstDx).toBeDefined()
+    expect(secondDx).toBeDefined()
+
+    const currentChangeset = readClinicalChangesetResponseSchema.parse(
+      await (await page.request.get(
+        `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encodeURIComponent(subjectId)}`,
+      )).json(),
+    )
+    const baseRev = currentChangeset.changeset?.rev ?? 0
+    const editRes = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/edit`, {
+      headers: {
+        origin: server.origin,
+        'idempotency-key': randomUUID(),
+        ...(await currentRoleHeader(page, server.origin)),
+      },
+      data: {
+        input: {
+          subjectKind: 'outpatient',
+          subjectId,
+          expectedRev: baseRev,
+          edits: [
+            {
+              groupKind: 'clinical-note',
+              action: 'patch',
+              operations: [
+                { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: '医生已写主诉：活动后胸闷 2 周。' },
+                { kind: 'set', fieldPath: 'clinicalNote.disposition', value: '暂无需用药，嘱避免剧烈运动并观察胸闷变化。' },
+              ],
+            },
+            {
+              groupKind: 'diagnosis-set',
+              action: 'patch',
+              operations: [
+                { kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-sec', value: { rowId: 'dx-sec', catalogItemId: secondDx!.id, role: 'secondary', verificationStatus: 'provisional' } },
+                { kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-pri', value: { rowId: 'dx-pri', catalogItemId: firstDx!.id, role: 'primary', verificationStatus: 'confirmed' } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(editRes.ok(), await editRes.text()).toBe(true)
+    const revAfterEdit = editClinicalChangesetResponseSchema.parse(await editRes.json()).data.changeset.rev
+
+    const token = await issueClinicalAssistGrant(server)
+    const proposeRes = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
+      headers: { origin: server.origin, authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+      data: {
+        input: {
+          subjectKind: 'outpatient',
+          subjectId,
+          expectedRev: revAfterEdit,
+          turnId: randomUUID(),
+          proposals: [{
+            groupKind: 'clinical-note',
+            entries: [
+              {
+                draftId: 'draft-cc-conflict',
+                fieldPath: 'clinicalNote.chiefComplaint',
+                operation: 'set',
+                value: '助手整理主诉：快走后胸骨后发闷 2 周。',
+                rationale: '患者自述快走后胸口发闷两周',
+              },
+              {
+                draftId: 'draft-assessment-fill',
+                fieldPath: 'clinicalNote.assessment',
+                operation: 'set',
+                value: '劳力性胸闷，考虑稳定型心绞痛可能。',
+                rationale: '结合活动后胸闷与既往史初步评估',
+              },
+              {
+                draftId: 'draft-followup-fill',
+                fieldPath: 'clinicalNote.followUp',
+                operation: 'set',
+                value: '若出现静息胸痛立即急诊。',
+                rationale: '心血管高危预警随访',
+              },
+            ],
+          }],
+        },
+      },
+    })
+    expect(proposeRes.ok(), await proposeRes.text()).toBe(true)
+    proposeClinicalChangesetResponseSchema.parse(await proposeRes.json())
+
+    // 刷新同步后端最新变更，核验只读印象诊断主诊置顶 #1 与填写岛内建议行三态/差异
+    await page.reload()
+    await openWorkspaceTab(page, '病历记录')
+
+    const impression = paper.locator('[data-clinical-document-section="impression-diagnosis"]')
+    await expect(impression.getByRole('listitem')).toHaveCount(2)
+    await expect(impression.getByRole('listitem').nth(0)).toContainText(`1. ${firstDx!.nameZh}`)
+    await expect(impression.getByRole('listitem').nth(0)).toContainText('主诊断')
+    await expect(impression.getByRole('listitem').nth(1)).toContainText(`2. ${secondDx!.nameZh}`)
+
+    const conflictStrip = paper.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')
+    await expect(conflictStrip).toBeVisible()
+    await expect(conflictStrip.locator('del')).toBeVisible()
+    await expect(conflictStrip.locator('ins')).toBeVisible()
+    await expect(recordSection.getByRole('button', { name: '冲突 1' })).toBeVisible()
+    await expect(recordSection.getByRole('button', { name: '全部采纳 2' })).toBeVisible()
+
+    // 3) 点击填写岛内来源芯片打开 SourceWindow，按 Esc 关闭后无损恢复主诉输入框光标与选区
+    const chiefInput = paper.getByLabel('主诉', { exact: true })
+    await chiefInput.focus()
+    await chiefInput.evaluate(el => (el as HTMLInputElement).setSelectionRange(2, 6))
+    const ccActions = paper.getByTestId('draft-field-actions-clinicalNote.chiefComplaint')
+    await ccActions.getByRole('button', { name: '助手' }).click()
+    const sourceDialog = page.getByRole('dialog', { name: '来源' })
+    await expect(sourceDialog).toBeVisible()
+    await expect(sourceDialog).toContainText('患者自述快走后胸口发闷两周')
+    await page.keyboard.press('Escape')
+    await expect(sourceDialog).toHaveCount(0)
+    const restored = await chiefInput.evaluate(el => ({
+      focused: document.activeElement === el,
+      start: (el as HTMLInputElement).selectionStart,
+      end: (el as HTMLInputElement).selectionEnd,
+    }))
+    expect(restored).toEqual({ focused: true, start: 2, end: 6 })
+
+    // 4) 清洁预览切换、代表性比例缩放与 @media print 清洁打印（隐藏壳层与未采纳建议行控件）
+    await recordSection.getByRole('button', { name: '清洁预览', exact: true }).click()
+    await expect(paper).toHaveAttribute('data-emr-paper-mode', 'clean')
+    await recordSection.getByRole('button', { name: '编辑模式', exact: true }).click()
+    await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
+
+    const zoomCombo = recordSection.getByRole('combobox', { name: '病历缩放比例' })
+    for (const percent of [125, 70, 100]) {
+      await zoomCombo.click()
+      await page.getByRole('option', { name: `${percent}%`, exact: true }).click()
+      await expect.poll(() => paper.evaluate(node => Number(getComputedStyle(node).zoom))).toBe(percent / 100)
+    }
+
+    await page.emulateMedia({ media: 'print' })
+    await page.evaluate(() => {
+      window.print = () => {
+        const target = document.querySelector<HTMLElement>('[data-print-record]')
+        const header = document.querySelector<HTMLElement>('.clinmesh-web-root header')
+        const conflictStripEl = target?.querySelector<HTMLElement>('[data-record-suggestion-strip]')
+        const conflictActionsEl = target?.querySelector<HTMLElement>('[data-record-suggestion-actions]')
+        const metaGrid = target?.querySelector<HTMLElement>('[aria-label="患者就诊信息"]')
+        const signGrid = target?.querySelector<HTMLElement>('[aria-label="医生签字栏"]')
+        const chiefPrintTarget = target?.querySelector<HTMLElement>('[data-clinical-document-field="chiefComplaint"] [data-print-value]')
+        ;(window as unknown as { __printCheck?: unknown }).__printCheck = {
+          hasTarget: Boolean(target),
+          zoom: target ? getComputedStyle(target).zoom : null,
+          headerDisplay: header ? getComputedStyle(header).display : null,
+          stripDisplay: conflictStripEl ? getComputedStyle(conflictStripEl).display : null,
+          actionsDisplay: conflictActionsEl ? getComputedStyle(conflictActionsEl).display : null,
+          metaCols: metaGrid ? getComputedStyle(metaGrid).gridTemplateColumns.split(' ').length : 0,
+          signCols: signGrid ? getComputedStyle(signGrid).gridTemplateColumns.split(' ').length : 0,
+          chiefAfterContent: chiefPrintTarget ? getComputedStyle(chiefPrintTarget, '::after').content : null,
+          bodyInnerText: document.body.innerText,
+        }
+      }
+    })
+    await recordSection.getByRole('button', { name: '打印病历', exact: true }).click()
+    const printCheck = await page.evaluate(() => (window as unknown as { __printCheck?: Record<string, unknown> }).__printCheck)
+    await page.emulateMedia({ media: 'screen' })
+
+    expect(printCheck).toMatchObject({
+      hasTarget: true,
+      zoom: '1',
+      headerDisplay: 'none',
+      stripDisplay: 'none',
+      actionsDisplay: 'none',
+      metaCols: 3,
+      signCols: 2,
+    })
+    expect(String(printCheck?.chiefAfterContent)).toContain('医生已写主诉：活动后胸闷 2 周。')
+    expect(String(printCheck?.bodyInnerText)).toContain('ClinMesh 医疗中心')
+    expect(String(printCheck?.bodyInnerText)).toContain(firstDx!.nameZh)
+    expect(String(printCheck?.bodyInnerText)).not.toContain('全部采纳')
+
+    // 5) 批量采纳安全项、解决冲突、通过头部「预览并签署」核对清洁 A4 签批弹窗
+    await recordSection.getByRole('button', { name: '全部采纳 2' }).click()
+    await expect(recordSection.getByRole('button', { name: /全部采纳/ })).toHaveCount(0)
+    await ccActions.getByRole('button', { name: '保留' }).click()
+    await expect(recordSection.getByRole('button', { name: /冲突/ })).toHaveCount(0)
+
+    await recordSection.getByRole('button', { name: '预览并签署', exact: true }).click()
+    const signDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+    await expect(signDialog).toBeVisible()
+    const signPaper = signDialog.locator('[data-clinical-sign-paper="true"]')
+    await expect(signPaper).toBeVisible()
+    await expect(signPaper).toHaveAttribute('data-emr-paper-mode', 'clean')
+    await expect(signPaper.getByRole('group', { name: '患者就诊信息' })).toContainText('张琴')
+    await expect(signPaper.locator('[data-clinical-document-section="impression-diagnosis"]')).toContainText(firstDx!.nameZh)
+    await expect(signPaper.getByRole('group', { name: '医生签字栏' })).toContainText('待签署')
+
+    // 6) 宽屏真实深色模式与窄屏（< 768px）2 列回落无横向溢出
+    await signDialog.getByRole('button', { name: '返回修改', exact: true }).click()
+    await expect(signDialog).toHaveCount(0)
+
+    const lightBg = await paper.evaluate(el => getComputedStyle(el).backgroundColor)
+    await page.getByRole('button', { name: '切换为暗色' }).click()
+    await expect.poll(async () => paper.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(lightBg)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(await recordSection.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+    await page.setViewportSize({ width: 640, height: 900 })
+    await expect.poll(async () => paper.getByRole('group', { name: '患者就诊信息' }).evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(2)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(await recordSection.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.getByRole('button', { name: '切换为亮色' }).click()
+    await expect.poll(async () => paper.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(lightBg)
+
+    // 7) 签署病历、核验已签署只读清洁 A4 纸张，并完成接诊核验「已完诊」清洁 A4 只读视图
+    await recordSection.getByRole('button', { name: '预览并签署', exact: true }).click()
+    const finalDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+    await finalDialog.getByRole('button', { name: '签署门诊病历', exact: true }).click()
+    await expect(finalDialog).toHaveCount(0)
+
+    const signedPaper = recordSection.locator('[data-clinical-document-signed-paper]')
+    await expect(signedPaper).toBeVisible()
+    await expect(signedPaper).toHaveAttribute('data-emr-paper-mode', 'clean')
+    await expect(signedPaper.locator('[data-clinical-document-section="impression-diagnosis"]')).toContainText(firstDx!.nameZh)
+    await expect(signedPaper.getByRole('group', { name: '医生签字栏' })).toContainText('电子病历已签章生效')
+
+    // 签署已暂存诊断、确认无需用药并完诊，核验完诊病例列表中的清洁 A4 只读纸张
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
+    await openWorkspaceTab(page, '处方')
+    await page.getByRole('button', { name: '无需用药', exact: true }).click()
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
+    await expect(page.getByText('已确认无需用药', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
+    await page.getByRole('button', { name: '签署并完诊', exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    await openQueue(page)
+    await page.getByRole('tab', { name: '完诊', exact: true }).click()
+    await page.getByRole('button', { name: '查看病例 张琴', exact: true }).click()
+    const completedRegion = page.getByRole('region', { name: '已完诊病例详情', exact: true })
+    const completedPaper = completedRegion.getByRole('article').first()
+    await expect(completedPaper).toBeVisible()
+    await expect(completedPaper).toHaveAttribute('data-emr-paper-mode', 'clean')
+    await expect(completedPaper.getByRole('group', { name: '患者就诊信息' })).toContainText('张琴')
+    await expect(completedPaper.locator('[data-clinical-document-section="impression-diagnosis"]')).toContainText(`1. ${firstDx!.nameZh}`)
+    await expect(completedPaper.getByRole('group', { name: '医生签字栏' })).toContainText('电子病历已签章生效')
+
+    expect(pageErrors).toEqual([])
+  } finally {
+    await server.close()
+  }
+})
