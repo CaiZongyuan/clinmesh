@@ -32,7 +32,7 @@ function builtinReferenceData(): ReferenceDataReleaseList {
     items: [{
       conceptCount: 0,
       contentHash: BUILTIN_RELEASE_CONTENT_HASH,
-      createdAt: '2026-08-28T00:00:00.000Z',
+      createdAt: '2026-12-21T00:00:00.000Z',
       medicationProductCount: syntheticNhsaMedicationProductSnapshot.length,
       releaseId: BUILTIN_RELEASE_ID,
       schemaVersion: '1',

@@ -32,7 +32,8 @@ async function assertNoSyntheticLabel(page: Page, stage: string) {
     .replaceAll('语音合成', '')
     .replaceAll('ClinMesh 临床仿真医院', '')
     .replaceAll('安康市临床仿真医院', '')
-  expect(cleaned, `页面不应出现“合成/仿真”标注（${stage}）`).not.toMatch(/合成|仿真/)
+    .replaceAll('ClinMesh Synthetic General Hospital', '')
+  expect(cleaned, `页面不应出现“合成/仿真/synthetic/simulated”标注（${stage}）`).not.toMatch(/合成|仿真|synthetic|simulated/i)
 }
 
 async function triage(page: Page, name: string, reason: string) {
@@ -239,6 +240,10 @@ async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof
   const desk = await open('registrar', '/registration')
   await expect(desk.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
   await assertNoSyntheticLabel(desk, '挂号页')
+  await desk.getByRole('tab', { name: '建档', exact: true }).click()
+  await expect(desk.getByText('新建临时患者档案', { exact: true })).toBeVisible()
+  await assertNoSyntheticLabel(desk, '挂号建档页签')
+  await desk.getByRole('tab', { name: '待挂号', exact: true }).click()
   const candidates = syntheticCaseRegistrationListSchema.parse(await (await desk.request.get(origin + '/api/his/v1/registration/synthetic-cases')).json())
   expect(candidates.items).toHaveLength(1)
   const { name } = candidates.items[0]!
@@ -475,6 +480,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await test.step('待缴费尚未出报告，阻止完诊', expectBlocked)
     const cashier = await open('cashier', '/billing')
     await expect(cashier.getByRole('heading', { name: '门诊收费', exact: true })).toBeVisible()
+    await assertNoSyntheticLabel(cashier, '收费页')
     const charge = billingQueueSchema.parse(await (await cashier.request.get(
       origin + '/api/his/v1/billing/queue?category=laboratory&status=pending')).json()).items.find(item => item.caseId === caseId)!
     expect(charge.chargeItemId).toBe(request?.billing?.chargeItemId)
@@ -705,13 +711,14 @@ async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt', k
     for (let index = 0; index < count; index++) {
       await checkboxes.nth(index).click()
     }
-      await panel.getByRole('button', { name: '核实并采信所见' }).click()
+    await panel.getByRole('button', { name: '核实并采信所见' }).click()
     await expect(panel.getByText(/已采信 · /)).toBeVisible()
     await assertNoSyntheticLabel(doctor, '外院资料')
   } else {
     await panel.getByRole('button', { name: '忽略所见' }).click()
     await expect(panel.getByText('已忽略，未采信所见。')).toBeVisible()
     await expect(panel.getByText(/已采信 · /)).toHaveCount(0)
+    await assertNoSyntheticLabel(doctor, '外院资料（忽略）')
   }
   if (!keepOpen) await panel.getByRole('button', { name: '关闭', exact: true }).click()
 }

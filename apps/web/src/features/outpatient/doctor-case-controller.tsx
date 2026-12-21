@@ -582,16 +582,15 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             })}
             paperMeta={detail.data === undefined ? undefined : (() => {
               const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
-              const cleanClinicalLabel = (value: string | undefined) => value?.trim()
               const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
               const ageText = Number.isFinite(birthYear) && birthYear >= 1900
                 ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))
                 : undefined
               return {
-                departmentName: cleanClinicalLabel(detail.data.department?.name)
-                  || cleanClinicalLabel(activeRole?.locationName)
+                departmentName: detail.data.department?.name?.trim()
+                  || activeRole?.locationName?.trim()
                   || (locale === 'zh-CN' ? '心血管内科门诊' : 'Cardiology Outpatient'),
-                practitionerName: cleanClinicalLabel(activeRole?.practitionerName ?? session.user.name)
+                practitionerName: (activeRole?.practitionerName ?? session.user.name)?.trim()
                   || (locale === 'zh-CN' ? '接诊医生' : 'Attending Physician'),
                 patientName: detail.data.patient.name,
                 patientGender: messages[`gender_${detail.data.patient.gender}` as 'gender_male'],

@@ -247,7 +247,7 @@ describe('disease pack write hooks', () => {
   it('dismiss posts reason and note, patches prompt cache without blocking on slow refetches, and invalidates this subject', async () => {
     const activeCard = {
       cardId: 'c-1', category: 'rule-out-checklist' as const, detail: 'd', indicator: 'info' as const, knowledgeSnapshotVersion: null, knowledgeStatus: 'auto-verified' as const,
-      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生审核',
       packId: null, packVersion: null, ruleOutItems: [], source: { label: 'l' }, status: 'active' as const, summary: 's', timing: 'encounter-open' as const,
     }
     const dismissedCard = {
@@ -287,7 +287,7 @@ describe('disease pack write hooks', () => {
   it('dismiss with ruleOutItemId retains items whose dismissal is null and drops dismissed item from default cache', async () => {
     const activeRuleOutCard = {
       cardId: 'c-ro', category: 'rule-out-checklist' as const, detail: 'd', indicator: 'warning' as const, knowledgeSnapshotVersion: null, knowledgeStatus: 'auto-verified' as const,
-      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生审核',
       packId: 'p-1', packVersion: '1', source: { label: 'l' }, status: 'active' as const, summary: 's', timing: 'encounter-open' as const,
       ruleOutItems: [
         { dismissal: null, id: 'ro-1', itemCodes: ['ecg'], labelZh: '心电图', purposeZh: '排查缺血', status: 'not-ordered' as const },

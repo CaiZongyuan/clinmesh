@@ -770,7 +770,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const autoVerifiedClaimCard = openBundle.cards.find(c => c.knowledgeStatus === 'auto-verified')
     expect(autoVerifiedClaimCard).toBeDefined()
     expect(autoVerifiedClaimCard?.trialBadgeZh).toBe('试用版')
-    expect(autoVerifiedClaimCard?.trialDisclaimerZh).toBe('未经医生检查，仅用于仿真')
+    expect(autoVerifiedClaimCard?.trialDisclaimerZh).toBe('未经医生审核')
 
     // Snapshots persisted with fact version bindings
     const snapshotRows = fixture.runtime.database.driver.prepare(`

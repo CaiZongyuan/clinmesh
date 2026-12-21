@@ -221,7 +221,7 @@ it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事�
   Object.assign(ledger.facts[0]!, { requiresRecheckPrompt: false, qualityFlags: [], eligibleForScoringAndRedLine: true, ineligibleReasons: [] })
   stub(undefined, [card({ cardId: 'report-list', timing: 'report-arrived', ruleOutItems: sampleLabs, basedOnFactVersions }),
     card({ cardId: 'claim', timing: 'report-arrived', category: 'guideline-advice', basedOnFactVersions,
-      knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生审核',
       suggestions: [{ actionKind: 'review-guideline', id: 'review', labelZh: '核对', itemCodes: ['2160-0'] }],
       source: { label: '合成规则', citation: { sourceId: 'synthetic', title: '合成试验条款', version: '2026', page: 18,
         quoteFragment: '试验原文', sha256: 'a'.repeat(64) } },
@@ -232,7 +232,7 @@ it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事�
   if (version === '2') {
     expect(await screen.findByRole('checkbox', { name: '血清肌酐' })).toBeTruthy()
     expect(screen.getByText(/合成试验条款/)).toBeTruthy()
-    expect(screen.getByText(/未经医生检查/)).toBeTruthy()
+    expect(screen.getByText('未经医生审核')).toBeTruthy()
   } else {
     await screen.findAllByText(/缺少病例依据/)
     expect(screen.queryByText(/合成试验条款/)).toBeNull()

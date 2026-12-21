@@ -193,14 +193,69 @@ export class InpatientPciDataService {
         availableScopes: ['inpatient'],
         effectiveOn: '2026-10-25',
       }
+      const legacyPciConclusion = 'ClinMesh 固定合成资料支持的检验结果，仅用于仿真。'
+      const legacyRefRangeSuffix = '（合成院内参考区间）'
       const oldLab = old.laboratoryService !== null && typeof old.laboratoryService === 'object' && !Array.isArray(old.laboratoryService)
         ? old.laboratoryService as Record<string, unknown>
         : undefined
-      const nextLab = oldLab === undefined
+      let nextLab: unknown = oldLab === undefined
         ? definition
         : oldLab.specimenContainer === undefined && definition.specimenContainer !== undefined
           ? { ...oldLab, specimenContainer: definition.specimenContainer }
-          : old.laboratoryService
+          : oldLab
+      if (oldLab !== undefined && nextLab !== null && typeof nextLab === 'object' && !Array.isArray(nextLab)) {
+        const nextLabRecord = nextLab as Record<string, unknown>
+        const reportDef = nextLabRecord.reportDefinition
+        if (reportDef !== null && typeof reportDef === 'object' && !Array.isArray(reportDef)) {
+          const reportDefRecord = reportDef as Record<string, unknown>
+          const conclusionChanged = reportDefRecord.conclusionTemplate === legacyPciConclusion
+          const oldResults = Array.isArray(reportDefRecord.results) ? reportDefRecord.results : undefined
+          let resultsChanged = false
+          const nextResults = oldResults?.map((item, idx) => {
+            if (item === null || typeof item !== 'object' || Array.isArray(item)) return item
+            const itemRecord = item as Record<string, unknown>
+            const refRange = itemRecord.referenceRange
+            if (refRange === null || typeof refRange !== 'object' || Array.isArray(refRange)) return item
+            const refRecord = refRange as Record<string, unknown>
+            const expectedText = definition.reportDefinition.results[idx]?.referenceRange.text
+            if (typeof refRecord.text === 'string' && refRecord.text.endsWith(legacyRefRangeSuffix)) {
+              const stripped = refRecord.text.slice(0, -legacyRefRangeSuffix.length)
+              if (expectedText === undefined || stripped === expectedText) {
+                resultsChanged = true
+                return { ...itemRecord, referenceRange: { ...refRecord, text: expectedText ?? stripped } }
+              }
+            }
+            return item
+          })
+          if (conclusionChanged || resultsChanged) {
+            nextLab = {
+              ...nextLabRecord,
+              reportDefinition: {
+                ...reportDefRecord,
+                ...(conclusionChanged ? { conclusionTemplate: definition.reportDefinition.conclusionTemplate } : {}),
+                ...(resultsChanged && nextResults !== undefined ? { results: nextResults } : {}),
+              },
+            }
+          }
+        }
+      }
+      const oldNationalService = old.nationalService !== null && typeof old.nationalService === 'object' && !Array.isArray(old.nationalService)
+        ? old.nationalService as Record<string, unknown>
+        : undefined
+      const nextNationalService = oldNationalService === undefined
+        ? {
+            code: 'CM-NHC-SERVICE-LABORATORY',
+            display: '实验室检验服务',
+            id: 'reference-service-synthetic-laboratory',
+            system: 'urn:clinmesh:reference:nhc-medical-service',
+            version: 'synthetic-2026',
+          }
+        : oldNationalService.display === '合成实验室检验服务'
+          ? { ...oldNationalService, display: '实验室检验服务' }
+          : old.nationalService
+      const nextReportTemplate = old.reportTemplate === undefined || old.reportTemplate === legacyPciConclusion
+        ? definition.reportDefinition.conclusionTemplate
+        : old.reportTemplate
       const config = {
         ...old,
         ...(old.billingUnit === undefined || old.billingUnit === null
@@ -230,18 +285,8 @@ export class InpatientPciDataService {
           : {}),
         ...(old.componentServiceIds === undefined ? { componentServiceIds: definition.componentServiceIds } : {}),
         ...(old.executingDepartmentId === undefined ? { executingDepartmentId: definition.executingDepartmentId } : {}),
-        ...(old.nationalService === undefined
-          ? {
-              nationalService: {
-                code: 'CM-NHC-SERVICE-LABORATORY',
-                display: '实验室检验服务',
-                id: 'reference-service-synthetic-laboratory',
-                system: 'urn:clinmesh:reference:nhc-medical-service',
-                version: 'synthetic-2026',
-              },
-            }
-          : {}),
-        ...(old.reportTemplate === undefined ? { reportTemplate: definition.reportDefinition.conclusionTemplate } : {}),
+        nationalService: nextNationalService,
+        reportTemplate: nextReportTemplate,
         ...(old.requestCatalogItemIds === undefined ? { requestCatalogItemIds: [definition.referenceConcept.id] } : {}),
         ...(old.tatMinutes === undefined ? { tatMinutes: definition.tatMinutes } : {}),
         ...(old.availableScopes === undefined ? { availableScopes: ['outpatient', 'inpatient'] } : {}),

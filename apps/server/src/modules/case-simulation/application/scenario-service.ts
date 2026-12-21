@@ -26,6 +26,7 @@ import {
   getDefaultCompiledHospitalPack,
   getStandardMedicationDoseBasis,
   HospitalCatalogRepository,
+  syncDefaultDisplayNames,
   type HospitalBaseline,
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
@@ -424,7 +425,7 @@ export class ScenarioService {
       this.#database.driver.exec('BEGIN IMMEDIATE')
       try {
         const epochContext = { workspaceId: input.workspaceId, epoch: existingEpoch }
-        this.#syncDefaultDisplayNames(epochContext)
+        syncDefaultDisplayNames(this.#fhir, epochContext, syntheticAccounts)
         seedInpatientEnvironmentFromPorts(
           this.#hospitalCatalogRepo,
           this.#fhir,
@@ -882,38 +883,6 @@ export class ScenarioService {
     )
   }
 
-  #syncDefaultDisplayNames(context: { workspaceId: string; epoch: string }): void {
-    const labLocation = this.#fhir.tryRead(context, 'Location', 'location-laboratory')
-    if (labLocation !== undefined && labLocation.name === '合成检验科') {
-      this.#fhir.update(
-        context,
-        { ...labLocation, name: '检验科', alias: ['Laboratory'] },
-        labLocation.meta?.versionId ?? '1',
-      )
-    }
-    for (const account of syntheticAccounts) {
-      const practitioner = this.#fhir.tryRead(context, 'Practitioner', account.practitionerId)
-      const currentName = Array.isArray(practitioner?.name)
-        ? (practitioner.name[0] as { text?: unknown } | undefined)?.text
-        : undefined
-      if (practitioner !== undefined && currentName === `合成${account.name}`) {
-        this.#fhir.update(
-          context,
-          { ...practitioner, name: [{ text: account.name }] },
-          practitioner.meta?.versionId ?? '1',
-        )
-      }
-      const roleLocation = this.#fhir.tryRead(context, 'Location', `location-${account.roleCode}`)
-      if (roleLocation !== undefined && roleLocation.name === `合成${account.name}工作区`) {
-        this.#fhir.update(
-          context,
-          { ...roleLocation, name: `${account.name}工作区` },
-          roleLocation.meta?.versionId ?? '1',
-        )
-      }
-    }
-  }
-
   #seedFhirResources(
     input: {
       blueprint: ScenarioBlueprint
@@ -1040,7 +1009,7 @@ export class ScenarioService {
           value: lot.lotNumber,
         }],
         status: 'active',
-        category: [{ text: 'Synthetic medication lot' }],
+        category: [{ text: 'Medication lot' }],
         code: [{
           coding: [{
             system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/synthetic-medication',

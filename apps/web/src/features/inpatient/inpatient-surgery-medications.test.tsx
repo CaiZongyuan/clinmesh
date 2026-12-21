@@ -284,7 +284,7 @@ it('整台补录支持一键套用台内用药套餐、查看说明书、校验�
 
   await user.click(screen.getByRole('button', { name: '查看盐酸利多卡因注射液说明书' }))
   expect((await screen.findByText('药品说明书摘要')).textContent).toContain('药品说明书摘要')
-  expect(screen.getByText(SYNTHETIC_PACKAGE_INSERT_DISCLAIMER)).toBeDefined()
+  expect(screen.queryByText(SYNTHETIC_PACKAGE_INSERT_DISCLAIMER)).toBeNull()
   await user.keyboard('{Escape}')
 
   // 无需填写常规备注即可提交整台补录

@@ -82,7 +82,7 @@ export class SqliteReferenceProvider implements ReferenceProviderPort {
         country: 'CN',
         locale: 'zh-CN',
         contentHash: BUILTIN_CONTENT_HASH,
-        publishedAt: '2026-08-28T00:00:00.000Z',
+        publishedAt: '2026-12-21T00:00:00.000Z',
         domains: ['medication', 'service', 'unit'],
       }]
     }

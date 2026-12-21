@@ -1719,7 +1719,7 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
   expect(getHisOperation('inpatient.clinical.catalog').version).toBe(5)
   for (const skill of [doctorSkill, inpatientSkill]) {
     expect(skill).toContain('packageInsert')
-    expect(skill).toContain('合成教学参考，非真实上市产品法定说明书')
+    expect(skill).not.toContain('合成教学参考，非真实上市产品法定说明书')
   }
 })
 
@@ -1774,7 +1774,8 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   for (const skill of [doctorSkill, inpatientSkill]) {
     expect(skill).toContain('KNOWLEDGE_SNAPSHOT_NOT_FOUND')
     expect(skill).toContain('试用版')
-    expect(skill).toContain('未经医生检查，仅用于仿真')
+    expect(skill).toContain('未经医生审核')
+    expect(skill).not.toContain('未经医生检查，仅用于仿真')
     expect(skill).toContain('--recheck-latest')
     expect(skill).toContain('--include-retired')
   }

@@ -71,7 +71,7 @@ export const inpatientSurgicalConsentDocumentSchema = z.object({
   templateId: surgicalConsentTemplateIdSchema,
   templateVersion: z.literal('2026-11-23.r1'),
   title: z.string().min(1),
-  disclaimer: z.literal(SURGICAL_CONSENT_DISCLAIMER),
+  disclaimer: z.literal(SURGICAL_CONSENT_DISCLAIMER).optional(),
   patient: z.object({
     name: z.string().min(1),
     gender: z.enum(['female', 'male', 'other', 'unknown']),

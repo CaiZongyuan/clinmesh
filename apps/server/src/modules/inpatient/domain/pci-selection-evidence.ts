@@ -48,7 +48,7 @@ export const pciSelectionAlternatives = [{
   evidence: pciSelectionEvidenceSchema.parse({
     ...pciSelectionEvidence.find(item => item.category === 'stent')!.evidence,
     id: 'pci-evidence-stent-equivalent-b',
-    compatibility: '等效组 synthetic-pci-stent-3.0x18：A/B 支架同类别、同 3.0×18 mm 规格、同枚计量；两者均与本包 0.014 英寸导丝、6F 导引导管及 2.5×15 mm 球囊兼容。每次择一，不增加数量。',
+    compatibility: '等效组：A/B 支架同类别、同 3.0×18 mm 规格、同枚计量；两者均与本包 0.014 英寸导丝、6F 导引导管及 2.5×15 mm 球囊兼容。每次择一，不增加数量。',
     sourceLocator: 'apps/server/src/application/scenario-data/pci-selection-evidence.ts#synthetic-pci-stent-3.0x18',
   }),
 }]

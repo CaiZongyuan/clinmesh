@@ -426,7 +426,7 @@ function PatientPersonaPanel({ locale, profileId, syntheticCase, session, contin
                 {revisions.data.activeRevision === revision.revision
                   ? <Badge variant="success">{locale === 'zh-CN' ? '当前使用' : 'Active'}</Badge>
                   : <Button agentResponsibility disabled={selection.blocked} onClick={() => select.mutate({ kind: 'select', briefRevision: revision.revision, expectedCaseRevision: syntheticCase.revision })} size="sm" variant="outline">{locale === 'zh-CN' ? '设为当前' : 'Select'}</Button>}
-                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? (revision.model === 'synthetic' ? '内置模板' : revision.model === 'clinmesh-authored-template' ? '固定演示模板' : revision.model) : revision.model}</span>
+                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? (revision.model === 'synthetic' ? '内置模板' : revision.model === 'clinmesh-authored-template' ? '固定演示模板' : revision.model) : (revision.model === 'synthetic' ? 'Built-in template' : revision.model === 'clinmesh-authored-template' ? 'Authored template' : revision.model)}</span>
               </div>
               <dl className="mt-3 grid gap-3 text-sm">
                 <div><dt className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '主诉' : 'Chief complaint'}</dt><dd className="mt-1">{revision.content.chiefComplaint}</dd></div>

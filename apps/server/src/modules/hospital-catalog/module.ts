@@ -19,6 +19,7 @@ import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
 } from './domain/medical-service-snapshot.ts'
+import { syncDefaultDisplayNames } from './domain/display-name-sync.ts'
 import { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
 import { createHospitalCatalogRouter } from './http/routes.ts'
 import { ConceptMappingRepository } from './infra/concept-mapping-repository.ts'
@@ -274,7 +275,13 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
 
           for (const current of sandboxWorkspaces) {
             const { workspaceId, epoch } = current
-            if (clockState.hasEpochState(workspaceId, epoch)) continue
+            if (clockState.hasEpochState(workspaceId, epoch)) {
+              const bootstrapAccounts = identity.listBootstrapAccounts?.() ?? []
+              database.driver.transaction(() => {
+                syncDefaultDisplayNames(fhir, { workspaceId, epoch }, bootstrapAccounts)
+              }).immediate()
+              continue
+            }
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
             const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch)
             if (scenarioRunId === undefined) continue

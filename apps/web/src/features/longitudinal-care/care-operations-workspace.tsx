@@ -188,11 +188,6 @@ function outreachAttemptTimestamp(attempt: CareOutreachAttempt): string {
   return attempt.repliedAt ?? attempt.readAt ?? attempt.deliveredAt ?? attempt.sentAt ?? attempt.cancelledAt ?? attempt.generatedAt
 }
 
-function cleanClinicalName(raw: string | undefined, fallback: string): string {
-  const cleaned = raw?.trim() ?? ''
-  return cleaned.length > 0 ? cleaned : fallback
-}
-
 function shanghaiDayKey(iso: string): string | null {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return null
@@ -735,7 +730,7 @@ export function CareOperationsWorkspace({
                       <ul className="flex flex-col gap-1">
                         {list.map(item => {
                           const selected = item.workItemId === effectiveSelectedId
-                          const displayName = cleanClinicalName(item.patientName, zh ? '随访患者' : 'Patient')
+                          const displayName = item.patientName?.trim() || (zh ? '随访患者' : 'Patient')
                           const statusLabel = zh ? STATUS_LABELS[item.status].zh : STATUS_LABELS[item.status].en
                           return (
                             <li className="list-none" key={item.workItemId}>
@@ -787,7 +782,7 @@ export function CareOperationsWorkspace({
                 <CardHeader className="pb-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <CardTitle className="text-base">
-                      {cleanClinicalName(selectedItem.patientName, zh ? '随访患者' : 'Patient')}
+                      {selectedItem.patientName?.trim() || (zh ? '随访患者' : 'Patient')}
                     </CardTitle>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant={selectedItem.tier === 'urgent-red-flag' ? 'destructive' : 'secondary'}>

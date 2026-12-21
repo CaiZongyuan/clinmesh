@@ -458,7 +458,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
         return Response.json({
           error: {
             code: 'WORKFLOW_CONFLICT',
-            message: 'The Synthetic Case changed while starting',
+            message: 'The case changed while starting',
           },
         }, { status: 409 })
       }

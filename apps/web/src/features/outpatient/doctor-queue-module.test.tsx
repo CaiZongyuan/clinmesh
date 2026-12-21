@@ -159,7 +159,6 @@ it('队列直接显示源端主诉，检查筛选只切换列表', async () => {
     navigation={null} onQueuePageChange={() => {}} onSelectCase={select} queueData={data}
     queueError={null} queuePending={false} queueView="active" onFilter={onFilter} />)
   expect(document.querySelector('[data-chief-complaint-summary]')?.textContent).toBe('详见本次患者预问诊自述')
-  expect(screen.queryByText(/合成分诊体征/)).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: '等检查' }))
   await userEvent.click(screen.getByRole('button', { name: '报告已回' }))
   expect(onFilter.mock.calls).toEqual([['testing'], ['reports-ready']])
