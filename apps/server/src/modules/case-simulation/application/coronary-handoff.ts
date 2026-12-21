@@ -305,8 +305,8 @@ export class CoronaryHandoff {
       },
     }).data
     const triageChiefComplaint = selection.draftId === 'chest-b'
-      ? '间断活动后胸闷两周（仿真分诊，体征为合成测量值）'
-      : '快走或上坡时胸闷三周（仿真分诊，体征为合成测量值）'
+      ? '间断活动后胸闷两周'
+      : '快走或上坡时胸闷三周'
     this.outpatient.recordTriage({
       context: this.identity.resolveSystemActor({
         ...scope, actorId: 'system:simulation-triage', operation: 'encounter.record-triage',

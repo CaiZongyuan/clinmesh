@@ -10,8 +10,8 @@ import { prepareFinalMaterialsPatient } from './inpatient-surgery-materials.jour
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 
-const stentLabel = '合成演示冠脉支架 × 2'
-const balloonLabel = '合成演示冠脉球囊 × 1'
+const stentLabel = '冠脉支架 × 2'
+const balloonLabel = '冠脉球囊 × 1'
 const commonReason = '合成核实：逐笔核对术后实际耗材'
 const balloonReason = '合成逐项依据：球囊实际未使用，撤销原登记'
 
@@ -84,7 +84,7 @@ export async function runMaterialCorrectionsBatchJourney(page: Page, s: Patient,
   await page.getByRole('option', { name: '改数量', exact: true }).click()
   await draft.getByLabel(`更正后数量 ${stentLabel}`, { exact: true }).fill('1')
   await draft.getByLabel(`替换预留 ${stentLabel}`, { exact: true }).click()
-  await page.getByRole('option', { name: /合成演示冠脉支架/ }).click()
+  await page.getByRole('option', { name: /冠脉支架/ }).click()
   await dialog.getByLabel('共同更正依据', { exact: true }).fill(commonReason)
   await draft.getByLabel(`逐项更正依据 ${balloonLabel}`, { exact: true }).fill(balloonReason)
   await step('同一已完成手术连续准备两笔更正，支架改实际数量、球囊撤销，分别核对原用量与理由')

@@ -7,7 +7,7 @@
       "acquisitionMethod": "generated",
       "artifactFormat": "nhc-medical-service-csv",
       "artifactPath": "synthetic-nhc-medical-services.csv",
-      "checksum": "fe44f14ae5bf5c6587d6b09457524aaaeaa16ddcbbf60245cbadaadf272750e7",
+      "checksum": "969ecaa94d363ff2071d630dc3e25d6df7bb622b4cda27bb916d782ec33c52af",
       "licenseId": "LicenseRef-ClinMesh-Proprietary",
       "retrievedAt": "2026-08-28T00:00:00.000Z",
       "sourceId": "clinmesh-synthetic-nhc-medical-services",

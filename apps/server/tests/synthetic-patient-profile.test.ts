@@ -133,7 +133,7 @@ describe('Synthetic Patient Profile compilation', () => {
     expect(second[0]?.identity).toMatchObject({
       address: expect.stringMatching(/^虚构测试地址 /),
       displayName: expect.stringMatching(/^合成患者 /),
-      insuranceDisplay: '合成医疗保障',
+      insuranceDisplay: '基本医疗保险',
       nationalId: expect.stringMatching(/^990000/),
       phone: expect.stringMatching(/^100\d{8}$/),
     })

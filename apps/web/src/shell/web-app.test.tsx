@@ -27,12 +27,12 @@ const registrarSession = {
     locationId: 'location-registrar',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-registrar',
-    practitionerName: '合成挂号员',
+    practitionerName: '挂号员',
   }],
   user: {
     email: 'registrar@demo.clinmesh.local',
     id: 'user-registrar',
-    name: '合成挂号员',
+    name: '挂号员',
   },
 }
 
@@ -357,11 +357,11 @@ describe('Web application shell', () => {
           ...registrarSession,
           availableRoles: [
             registrarSession.availableRoles[0],
-            { ...registrarSession.availableRoles[0], id: 'practitioner-role-outpatient-doctor', code: 'outpatient-doctor', practitionerId: 'practitioner-outpatient-doctor', practitionerName: '合成门诊医生' },
-            { ...registrarSession.availableRoles[0], id: 'practitioner-role-pharmacist', code: 'pharmacist', practitionerId: 'practitioner-pharmacist', practitionerName: '合成药师' },
-            { ...registrarSession.availableRoles[0], id: 'practitioner-role-inpatient-doctor', code: 'inpatient-doctor', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '合成住院医生' },
-            { ...registrarSession.availableRoles[0], id: 'practitioner-role-ward-nurse', code: 'ward-nurse', practitionerId: 'practitioner-ward-nurse', practitionerName: '合成病区护士' },
-            { ...registrarSession.availableRoles[0], id: 'practitioner-role-administrator', code: 'administrator', practitionerId: 'practitioner-administrator', practitionerName: '合成管理员' },
+            { ...registrarSession.availableRoles[0], id: 'practitioner-role-outpatient-doctor', code: 'outpatient-doctor', practitionerId: 'practitioner-outpatient-doctor', practitionerName: '门诊医生' },
+            { ...registrarSession.availableRoles[0], id: 'practitioner-role-pharmacist', code: 'pharmacist', practitionerId: 'practitioner-pharmacist', practitionerName: '药师' },
+            { ...registrarSession.availableRoles[0], id: 'practitioner-role-inpatient-doctor', code: 'inpatient-doctor', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '住院医生' },
+            { ...registrarSession.availableRoles[0], id: 'practitioner-role-ward-nurse', code: 'ward-nurse', practitionerId: 'practitioner-ward-nurse', practitionerName: '病区护士' },
+            { ...registrarSession.availableRoles[0], id: 'practitioner-role-administrator', code: 'administrator', practitionerId: 'practitioner-administrator', practitionerName: '管理员' },
           ],
         })
       }

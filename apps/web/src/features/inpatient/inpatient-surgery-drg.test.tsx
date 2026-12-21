@@ -292,7 +292,7 @@ it('计划病组缺少支付参数时用中文写明原因，还剩写暂不可�
   })
   render(<DrgPaymentMonitor data={data} costs={costs} locale="zh-CN" />)
   const planned = screen.getByRole('region', { name: '做完计划手术后' })
-  expect(planned.textContent).toContain('支付参考 暂无（该病组缺少合成支付参数）')
+  expect(planned.textContent).toContain('支付参考 暂无（该病组缺少支付参数）')
   expect(planned.textContent).toContain('还剩 暂不可估')
   expect(planned.textContent).not.toContain('—')
 })

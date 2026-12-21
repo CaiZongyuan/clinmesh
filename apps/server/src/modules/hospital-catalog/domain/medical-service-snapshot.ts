@@ -4,16 +4,16 @@ import {
 } from '@clinmesh/contracts/reference-data'
 
 export const syntheticNhcMedicalServiceSnapshot = referenceMedicalServiceSchema.array().parse([
-  ['CBC', '合成血常规服务', 'LABORATORY', 'ITEM'],
-  ['WBC', '合成白细胞计数服务', 'LABORATORY', 'ITEM'],
-  ['HGB', '合成血红蛋白服务', 'LABORATORY', 'ITEM'],
-  ['RBC', '合成红细胞计数服务', 'LABORATORY', 'ITEM'],
-  ['MCV', '合成平均红细胞体积服务', 'LABORATORY', 'ITEM'],
-  ['HCT', '合成红细胞压积服务', 'LABORATORY', 'ITEM'],
-  ['HBA1C', '合成糖化血红蛋白服务', 'LABORATORY', 'ITEM'],
-  ['FUNDUS', '合成眼底检查服务', 'IMAGING', 'ITEM'],
-  ['CORONARY-CTA', '合成冠状动脉 CTA 检查服务', 'IMAGING', 'ITEM'],
-  ['DIABETES-EDUCATION', '合成糖尿病健康教育', 'TREATMENT', 'SESSION'],
+  ['CBC', '血常规服务', 'LABORATORY', 'ITEM'],
+  ['WBC', '白细胞计数服务', 'LABORATORY', 'ITEM'],
+  ['HGB', '血红蛋白服务', 'LABORATORY', 'ITEM'],
+  ['RBC', '红细胞计数服务', 'LABORATORY', 'ITEM'],
+  ['MCV', '平均红细胞体积服务', 'LABORATORY', 'ITEM'],
+  ['HCT', '红细胞压积服务', 'LABORATORY', 'ITEM'],
+  ['HBA1C', '糖化血红蛋白服务', 'LABORATORY', 'ITEM'],
+  ['FUNDUS', '眼底检查服务', 'IMAGING', 'ITEM'],
+  ['CORONARY-CTA', '冠状动脉 CTA 检查服务', 'IMAGING', 'ITEM'],
+  ['DIABETES-EDUCATION', '糖尿病健康教育', 'TREATMENT', 'SESSION'],
 ].map(([code, display, categoryCode, billingUnitCode], index) => ({
   billingUnitCode,
   categoryCode,

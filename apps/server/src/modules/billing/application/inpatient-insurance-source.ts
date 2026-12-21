@@ -53,11 +53,11 @@ export class InpatientInsuranceSource {
         if (resolved.status === 'valid') {
           coverage = resolved.coverage
         } else if (resolved.status === 'invalid') {
-          throw new BillingError('INSURANCE_COVERAGE_UNAVAILABLE', '该住院费用尚未配置合成医保覆盖规则')
+          throw new BillingError('INSURANCE_COVERAGE_UNAVAILABLE', '该住院费用尚未配置医保覆盖规则')
         } else {
           const rule = coverageRules[charge.kind]
           if (rule === undefined) {
-            throw new BillingError('INSURANCE_COVERAGE_UNAVAILABLE', '该住院费用尚未配置合成医保覆盖规则')
+            throw new BillingError('INSURANCE_COVERAGE_UNAVAILABLE', '该住院费用尚未配置医保覆盖规则')
           }
           coverage = { code: `synthetic-inpatient-${charge.kind}`, version: '1', ...rule }
         }

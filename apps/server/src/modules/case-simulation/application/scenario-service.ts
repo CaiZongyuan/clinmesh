@@ -424,6 +424,7 @@ export class ScenarioService {
       this.#database.driver.exec('BEGIN IMMEDIATE')
       try {
         const epochContext = { workspaceId: input.workspaceId, epoch: existingEpoch }
+        this.#syncDefaultDisplayNames(epochContext)
         seedInpatientEnvironmentFromPorts(
           this.#hospitalCatalogRepo,
           this.#fhir,
@@ -881,6 +882,38 @@ export class ScenarioService {
     )
   }
 
+  #syncDefaultDisplayNames(context: { workspaceId: string; epoch: string }): void {
+    const labLocation = this.#fhir.tryRead(context, 'Location', 'location-laboratory')
+    if (labLocation !== undefined && labLocation.name === '合成检验科') {
+      this.#fhir.update(
+        context,
+        { ...labLocation, name: '检验科', alias: ['Laboratory'] },
+        labLocation.meta?.versionId ?? '1',
+      )
+    }
+    for (const account of syntheticAccounts) {
+      const practitioner = this.#fhir.tryRead(context, 'Practitioner', account.practitionerId)
+      const currentName = Array.isArray(practitioner?.name)
+        ? (practitioner.name[0] as { text?: unknown } | undefined)?.text
+        : undefined
+      if (practitioner !== undefined && currentName === `合成${account.name}`) {
+        this.#fhir.update(
+          context,
+          { ...practitioner, name: [{ text: account.name }] },
+          practitioner.meta?.versionId ?? '1',
+        )
+      }
+      const roleLocation = this.#fhir.tryRead(context, 'Location', `location-${account.roleCode}`)
+      if (roleLocation !== undefined && roleLocation.name === `合成${account.name}工作区`) {
+        this.#fhir.update(
+          context,
+          { ...roleLocation, name: `${account.name}工作区` },
+          roleLocation.meta?.versionId ?? '1',
+        )
+      }
+    }
+  }
+
   #seedFhirResources(
     input: {
       blueprint: ScenarioBlueprint
@@ -894,7 +927,7 @@ export class ScenarioService {
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
       ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'] as const,
-      ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
+      ['location-laboratory', '检验科', 'Laboratory'] as const,
       ...syntheticAccounts
         .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
         .map(account => [
@@ -1045,7 +1078,7 @@ export class ScenarioService {
           system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-patient',
           value: `CM-DENSITY-${sequence}`,
         }],
-        name: [{ text: `合成密度患者${sequence}` }],
+        name: [{ text: `患者${sequence}` }],
         gender: index % 2 === 0 ? 'female' : 'male',
         birthDate: `${1970 + index % 35}-06-15`,
         extension: [{

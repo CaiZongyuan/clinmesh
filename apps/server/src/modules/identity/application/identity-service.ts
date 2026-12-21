@@ -1369,6 +1369,16 @@ export class IdentityService implements IdentityPort {
     }
 
     const createdAt = this.#now().toISOString()
+    const nowMs = Math.trunc(this.#now().getTime())
+    const workspaceState = this.#workspaces.getWorkspaceState(input.workspaceId)
+    if (workspaceState !== undefined && this.#resolveWorldMode(workspaceState.worldMode) === 'sandbox') {
+      for (const account of accountsToSeed) {
+        const userId = userIdsByEmail.get(account.email)
+        if (userId !== undefined) {
+          this.#repository.updateUserNameIfMatches(userId, `合成${account.name}`, account.name, nowMs)
+        }
+      }
+    }
     this.#repository.upsertSeededRolesAndMemberships({
       accounts: accountsToSeed.map((account) => {
         const userId = userIdsByEmail.get(account.email)

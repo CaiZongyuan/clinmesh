@@ -1522,7 +1522,7 @@ export async function buildGoldenCasePackFromSilver(
               Array.isArray(patientRes.name[0].given) ? patientRes.name[0].given.join(' ') : '',
             ].filter(Boolean).join(' ').trim())
       : '')
-    || `合成患者 ${patientRes.id}`
+    || `患者 ${patientRes.id}`
 
   const gender = z.enum(['female', 'male', 'other', 'unknown']).parse(patientRes.gender ?? 'unknown')
   const birthDate = z.iso.date().parse(patientRes.birthDate)

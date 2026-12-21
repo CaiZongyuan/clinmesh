@@ -156,8 +156,8 @@ export function VoiceSettingsCard({
   ]
 
   const sampleText = zh
-    ? '您好医生，我是合成患者，语音合成与实时转写已就绪。'
-    : 'Hello doctor, synthetic patient speech synthesis and realtime dictation are ready.'
+    ? '您好医生，语音合成与实时转写已就绪。'
+    : 'Hello doctor, speech synthesis and realtime dictation are ready.'
 
   return (
     <WorkspaceCard
@@ -224,16 +224,16 @@ export function VoiceSettingsCard({
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
               <FieldLabel htmlFor="voice-auto-speak-switch">
-                {zh ? '问诊时自动朗读合成患者回复' : 'Auto-speak synthetic patient replies'}
+                {zh ? '问诊时自动朗读患者回复' : 'Auto-speak patient replies'}
               </FieldLabel>
               <FieldDescription>
                 {zh
                   ? '开启后，门诊问诊收到新的患者回复会自动语音播报；医生开口说话或按住说话时将自动打断（Barge-in）。'
-                  : 'Automatically reads newly received synthetic patient replies during consultation, with automatic barge-in when the clinician starts speaking.'}
+                  : 'Automatically reads newly received patient replies during consultation, with automatic barge-in when the clinician starts speaking.'}
               </FieldDescription>
             </div>
             <Switch
-              aria-label={zh ? '问诊时自动朗读合成患者回复' : 'Auto-speak synthetic patient replies'}
+              aria-label={zh ? '问诊时自动朗读患者回复' : 'Auto-speak patient replies'}
               checked={settings.autoSpeakPatient}
               disabled={policyDisabled}
               id="voice-auto-speak-switch"

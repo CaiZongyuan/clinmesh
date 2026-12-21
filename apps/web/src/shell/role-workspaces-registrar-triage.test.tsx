@@ -62,17 +62,17 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     await user.click(reset)
     const dialog = await screen.findByRole('alertdialog', { name: '确认重置数据' })
     expect(resets).toEqual([])
-    expect(within(dialog).getByRole('checkbox', { name: '同时清空合成患者库' }).getAttribute('aria-checked')).toBe('false')
+    expect(within(dialog).getByRole('checkbox', { name: '同时清空患者库' }).getAttribute('aria-checked')).toBe('false')
     await user.click(within(dialog).getByRole('button', { name: '取消' }))
     expect(resets).toEqual([])
     await user.click(reset)
     const confirmation = await screen.findByRole('alertdialog', { name: '确认重置数据' })
-    await user.click(within(confirmation).getByRole('checkbox', { name: '同时清空合成患者库' }))
+    await user.click(within(confirmation).getByRole('checkbox', { name: '同时清空患者库' }))
     expect(within(confirmation).getByText(/来源病史、患者档案和本次病例真值/)).toBeTruthy()
     await user.click(within(confirmation).getByRole('button', { name: '确认重置' }))
     await waitFor(() => expect(resets).toEqual([true]))
     await openRoleWorkspaceTab(user, '患者库')
-    expect(await screen.findAllByText('还没有合成患者')).toHaveLength(2)
+    expect(await screen.findAllByText('还没有患者')).toHaveLength(2)
   })
 
   it('does not expose synthetic data management to a non-administrator role', async () => {
@@ -261,7 +261,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     await user.click(within(editSheet).getByRole('button', { name: '保存档案' }))
 
     expect(await within(editSheet).findByText('保存失败')).toBeTruthy()
-    expect(within(editSheet).getByText('该合成患者档案已被其他管理员修改。')).toBeTruthy()
+    expect(within(editSheet).getByText('该患者档案已被其他管理员修改。')).toBeTruthy()
   })
 
   it('opens only an allowlisted visible R4 source resource', async () => {
@@ -627,7 +627,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     render(<WebApp />)
 
     await user.click(await screen.findByRole('tab', { name: '检索' }))
-    await user.type(await screen.findByLabelText('姓名、门诊号或合成标识'), 'CM-SYN-404')
+    await user.type(await screen.findByLabelText('姓名、门诊号或患者标识'), 'CM-SYN-404')
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
     expect(await screen.findByRole('status', { name: '正在检索患者' })).toBeTruthy()
@@ -702,7 +702,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     render(<WebApp />)
 
     await user.click(await screen.findByRole('tab', { name: '检索' }))
-    await user.type(await screen.findByLabelText('姓名、门诊号或合成标识'), patient.identifier)
+    await user.type(await screen.findByLabelText('姓名、门诊号或患者标识'), patient.identifier)
     await user.click(screen.getByRole('button', { name: '搜索' }))
     await user.click(await screen.findByRole('button', { name: `选择患者 ${patient.name}` }))
     await user.click(screen.getByRole('button', { name: '确认挂号' }))
@@ -744,7 +744,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     render(<WebApp />)
 
     await user.click(await screen.findByRole('tab', { name: '检索' }))
-    await user.type(await screen.findByLabelText('姓名、门诊号或合成标识'), 'CM-SYN-LONG-NAME')
+    await user.type(await screen.findByLabelText('姓名、门诊号或患者标识'), 'CM-SYN-LONG-NAME')
     await user.click(screen.getByRole('button', { name: '搜索' }))
     await user.click(await screen.findByRole('button', { name: `选择患者 ${longName}` }))
 

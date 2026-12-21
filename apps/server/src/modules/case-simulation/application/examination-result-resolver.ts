@@ -332,11 +332,11 @@ export class ExaminationResultResolver {
     const scope = { workspaceId, epoch }
     const requestRow = this.#diagnostics.findExaminationRequestForResolution(scope, requestId)
     if (requestRow === undefined) {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少固定合成病例来源')
+      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少可用病例来源')
     }
     const sourceCtx = this.#caseSources.resolveForCase(workspaceId, epoch, requestRow.case_id)
     if (sourceCtx === undefined) {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少固定合成病例来源')
+      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少可用病例来源')
     }
     const bound = requestRow.result_snapshot_id === null
       ? undefined
@@ -348,7 +348,7 @@ export class ExaminationResultResolver {
       || sourceCtx.profileId === null
       || sourceCtx.profileRevision === null
     ) {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少固定合成病例来源')
+      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少可用病例来源')
     }
     const service = examinationServiceSnapshotSchema.parse(JSON.parse(requestRow.service_snapshot_json))
     const { examCode } = service
@@ -551,8 +551,8 @@ export class ExaminationResultResolver {
       conclusion: hasExact
         ? (exactConclusion ?? '功能检查结果见结构化指标，请结合临床判断。')
         : examCode === 'ecg-12-lead'
-          ? '窦性心律，未见明显 ST-T 异常（确定性合成成人基线）。'
-          : '心脏结构及左室收缩、舒张功能未见明显异常（确定性合成成人基线）。',
+          ? '窦性心律，未见明显 ST-T 异常。'
+          : '心脏结构及左室收缩、舒张功能未见明显异常。',
       results: requested.map((definition, index) => {
         const observation = exact[index]
         const quantity = z.object({

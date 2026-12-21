@@ -15,8 +15,8 @@ import {
 } from '../domain/medication-product-snapshot.ts'
 import type { ReferenceDataReader } from '../ports.ts'
 
-const BUILTIN_RELEASE_ID = 'clinmesh-hospital-reference-fixture-2026-08-28'
-const BUILTIN_CONTENT_HASH = 'bc1e7ca7e11e31851acd651705ab627b45ff459c79dcca3aa1ebb32c81ae0b5e'
+const BUILTIN_RELEASE_ID = 'clinmesh-hospital-reference-fixture-2026-12-21'
+const BUILTIN_CONTENT_HASH = '267068688e96aa978c718bc00868eaa526253bcf2f507e4b97a5a31a0585a2bf'
 
 function normalizePagination(query: ReferenceSearchQuery): { page: number; pageSize: number } {
   const page = query.page !== undefined && Number.isInteger(query.page) && query.page >= 1 ? query.page : 1

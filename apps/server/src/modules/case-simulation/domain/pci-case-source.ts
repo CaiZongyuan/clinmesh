@@ -95,7 +95,7 @@ export function buildFixedPciCaseSource(): SourcePatientArtifact {
           effectiveDateTime: time,
           bodySite: { text: site },
           valueQuantity: { value, unit: 'mm', system: 'http://unitsofmeasure.org', code: 'mm' },
-          method: { text: '定量冠脉造影（合成）' },
+          method: { text: '定量冠脉造影' },
         },
       })),
     ],

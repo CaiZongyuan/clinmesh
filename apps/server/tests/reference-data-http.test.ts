@@ -709,16 +709,16 @@ describe('Reference Data HTTP contract', () => {
     const release = referenceDataReleaseListSchema.parse(await response.json()).items[0]
     expect(release).toMatchObject({
         conceptCount: 0,
-        contentHash: 'dc2a6864f95e3dcf764eabb70f1a493c4c72d1155c309c0975d192894dbc8035',
+        contentHash: '267068688e96aa978c718bc00868eaa526253bcf2f507e4b97a5a31a0585a2bf',
         medicationProductCount: 3,
-        releaseId: 'clinmesh-hospital-reference-fixture-2026-08-28',
+        releaseId: 'clinmesh-hospital-reference-fixture-2026-12-21',
         serviceCount: 10,
         status: 'published',
         valueSetEntryCount: 6,
     })
     expect(release?.sources.map(source => source.checksum)).toEqual([
-      '1bfa500d86b812895011ee6ef490789a249589cb46ceae17b9b01b8a01d91088',
-      'fe44f14ae5bf5c6587d6b09457524aaaeaa16ddcbbf60245cbadaadf272750e7',
+      'ac1bc45dbce12d8aaaa2da39faf350ac921dc991e3352a7484b1cbd2000ced6b',
+      '969ecaa94d363ff2071d630dc3e25d6df7bb622b4cda27bb916d782ec33c52af',
       '36fc6be3ab504b8f48f1cacedaac2aaae42c648ee8cd2bb6cded99a130b05a13',
     ])
   })

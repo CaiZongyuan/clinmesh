@@ -576,7 +576,7 @@ ${themeRootCss}
         <div class="cm-exp-banner-title">${escapeHtml(input.title)}</div>
         <div class="cm-exp-banner-disclaimer">${escapeHtml(metaParts)}</div>
       </div>
-      <div class="cm-exp-banner-disclaimer">ClinMesh 临床只读分析产物 · 合成演示数据，非正式临床医嘱</div>
+      <div class="cm-exp-banner-disclaimer">ClinMesh 临床只读分析产物 · 非正式临床医嘱</div>
     </header>
     <div class="cm-exp-frame-wrap">
       <iframe
@@ -677,7 +677,7 @@ export async function exportArtifactToOfflineFile(input: {
   }
 
   if (input.kind === 'markdown') {
-    const disclaimer = `<!-- ClinMesh 临床只读分析产物 · 合成演示数据，非正式临床医嘱 -->\n\n`
+    const disclaimer = `<!-- ClinMesh 临床只读分析产物 · 非正式临床医嘱 -->\n\n`
     const sourcesBlock = (input.sources ?? []).length > 0
       ? `\n\n---\n\n### 数据来源与假设标注\n${(input.sources ?? []).map(s => `- \`${s.kind}\` ${s.label}${s.observedAt ? ` (${s.observedAt})` : ''}${s.note ? ` — ${s.note}` : ''}`).join('\n')}\n`
       : ''

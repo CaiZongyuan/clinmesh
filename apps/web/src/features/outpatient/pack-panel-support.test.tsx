@@ -408,9 +408,9 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
         id: 'ldl', catalogItemId: '血脂', indicationCode: 'clinical-evaluation', status: 'reported', previousReports: [],
         serviceRequestId: 'sr', serviceRequestVersion: '1', taskId: 'task', taskVersion: '1', version: revision,
         report: { diagnosticReportId: 'lab-' + revision, diagnosticReportVersion: String(revision), revisionNumber: revision,
-          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。', issuedAt: at, specimenId: 's', status: 'final',
+          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '检验结果见明细。', issuedAt: at, specimenId: 's', status: 'final',
           results: [{ code: '13457-7', display: 'LDL-C', interpretation: 'high', observationId: 'o',
-            referenceRange: { text: '合成范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
+            referenceRange: { text: '成人参考范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
       }] : [] } }} />
   </QueryClientProvider>
   const view = render(display(0))
@@ -421,6 +421,7 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
   expect(screen.queryByText('诊断建议')).toBeNull()
   view.rerender(display(1))
   expect(screen.queryByText(/仅用于仿真/)).toBeNull()
+  expect(screen.getByText('检验结果见明细。')).toBeTruthy()
   expect(screen.getByText('综合评估')).toBeTruthy()
   expect(screen.getByText('待医生判断')).toBeTruthy()
   expect(screen.getByText('已更新 · 0 份待查看')).toBeTruthy()

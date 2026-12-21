@@ -2395,7 +2395,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
       subject: { reference: `Patient/${patient.id}` },
       issued: '2026-12-08T08:00:00.000Z',
-      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      conclusion: '检验结果见明细。',
       result: [{ reference: `Observation/${obsCritV1.id}` }],
     })
 
@@ -2665,7 +2665,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
       subject: { reference: `Patient/${patient.id}` },
       issued: '2026-12-08T08:40:00.000Z',
-      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      conclusion: '检验结果见明细。',
       result: [{ reference: `Observation/${obsCritV1.id}` }],
     })
     runtime.fhir.update(primaryScope, {
@@ -2916,7 +2916,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       code: { coding: [{ code: 'GLU', display: '血糖' }], text: '血糖' },
       subject: { reference: `Patient/${secondPatient.id}` },
       issued: '2026-12-08T10:05:00.000Z',
-      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      conclusion: '检验结果见明细。',
       result: [{ reference: `Observation/${secondObs.id}` }],
     })
 

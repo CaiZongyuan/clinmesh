@@ -131,7 +131,7 @@ export function ResearchSpace({
       .map(patient => ({
         id: patient.id,
         identifier: patient.identifier || patient.id,
-        name: patient.name.replace(/^合成/, '').replace(/^Synthetic\s+/i, ''),
+        name: patient.name,
         gender: patient.gender ?? 'unknown',
         birthDate: patient.birthDate ?? '',
         age: calculateAge(patient.birthDate, virtualNow),
@@ -206,7 +206,7 @@ export function ResearchSpace({
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `clinmesh-synthetic-cohort-${rowsToExport.length}.csv`
+      a.download = `clinmesh-cohort-${rowsToExport.length}.csv`
       a.click()
       URL.revokeObjectURL(url)
     } catch (error) {
@@ -231,8 +231,8 @@ export function ResearchSpace({
       .map(r => `${r.name}(${r.identifier}, ${r.gender === 'male' ? '男' : r.gender === 'female' ? '女' : r.gender}, ${r.age ?? '?'}岁)`)
       .join('、')
     const prompt = zh
-      ? `请对当前科研筛选出的脱敏合成患者队列（共 ${rowsToAnalyze.length} 例，平均年龄 ${meanAge} 岁，男性 ${males} 例 / 女性 ${females} 例；代表样本：${sampleIds || '暂无'}）进行人口学特征总结，并建议下一步病例质量与教学评测维度：`
-      : `Summarize this filtered synthetic cohort (${rowsToAnalyze.length} patients, mean age ${meanAge}, ${males}M/${females}F) and suggest clinical evaluation dimensions:`
+      ? `请对当前科研筛选出的脱敏患者队列（共 ${rowsToAnalyze.length} 例，平均年龄 ${meanAge} 岁，男性 ${males} 例 / 女性 ${females} 例；代表样本：${sampleIds || '暂无'}）进行人口学特征总结，并建议下一步病例质量与教学评测维度：`
+      : `Summarize this filtered cohort (${rowsToAnalyze.length} patients, mean age ${meanAge}, ${males}M/${females}F) and suggest clinical evaluation dimensions:`
     setChatHandoff({ draft: prompt, sessionId: null, presentationEnabled: true })
     onNavigate('/chat')
   }
@@ -247,7 +247,7 @@ export function ResearchSpace({
     },
     {
       id: 'name',
-      header: zh ? '姓名（合成）' : 'Name (Synthetic)',
+      header: zh ? '姓名' : 'Name',
       sortValue: row => row.name,
       hideable: false,
       cellClassName: 'font-medium',
@@ -299,8 +299,8 @@ export function ResearchSpace({
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span>
                   {zh
-                    ? '当前工作区的患者队列检索接口仅向门诊医生、挂号、分诊、收费、药房与管理员岗位开放，住院及病案/医保岗位下系统未发起患者查询。如需筛选合成患者队列，请在顶部切换至门诊医生或管理员岗位。'
-                    : 'Workspace cohort search is currently enabled for outpatient, registration, triage, billing, pharmacy, and administrator roles, so no patient query was sent. Switch to an outpatient doctor or administrator role to filter synthetic cohorts.'}
+                    ? '当前工作区的患者队列检索接口仅向门诊医生、挂号、分诊、收费、药房与管理员岗位开放，住院及病案/医保岗位下系统未发起患者查询。如需筛选患者队列，请在顶部切换至门诊医生或管理员岗位。'
+                    : 'Workspace cohort search is currently enabled for outpatient, registration, triage, billing, pharmacy, and administrator roles, so no patient query was sent. Switch to an outpatient doctor or administrator role to filter cohorts.'}
                 </span>
                 <Button onClick={() => onNavigate('/chat')} size="xs" type="button" variant="outline">
                   <SparklesIcon aria-hidden="true" className="size-3.5" />
@@ -344,7 +344,7 @@ export function ResearchSpace({
               <CardContent className="text-[11px] text-muted-foreground">
                 {!canLoadCohort
                   ? (zh ? '当前岗位未开放队列检索' : 'Cohort search unavailable for this role')
-                  : (zh ? `工作区总匹配 ${patientsQuery.data?.total ?? 0} 例合成患者` : `${patientsQuery.data?.total ?? 0} synthetic patients matched`)}
+                  : (zh ? `工作区总匹配 ${patientsQuery.data?.total ?? 0} 例患者` : `${patientsQuery.data?.total ?? 0} patients matched`)}
               </CardContent>
             </Card>
             <Card>
@@ -377,7 +377,7 @@ export function ResearchSpace({
                 </CardTitle>
               </CardHeader>
               <CardContent className="text-[11px] text-muted-foreground">
-                {zh ? '全脱敏合成仿真数据' : 'Synthetic de-identified data'}
+                {zh ? '脱敏数据' : 'De-identified data'}
               </CardContent>
             </Card>
           </div>
@@ -385,7 +385,7 @@ export function ResearchSpace({
           {/* Interactive SaaS Cohort DataTable */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">{zh ? '工作区合成患者队列明细' : 'Workspace Synthetic Cohort Table'}</CardTitle>
+              <CardTitle className="text-sm">{zh ? '工作区患者队列明细' : 'Workspace Cohort Table'}</CardTitle>
               <CardDescription className="text-xs">
                 {zh
                   ? '支持点击表头排序、自定义显隐列、多选批量导出 CSV 或将选中子队列一键送入全屏聊天页由 pi-durable 深入分析。'
@@ -394,19 +394,19 @@ export function ResearchSpace({
             </CardHeader>
             <CardContent>
               <DataTable
-                ariaLabel={zh ? '合成患者科研队列' : 'Synthetic research cohort'}
+                ariaLabel={zh ? '患者科研队列' : 'Research cohort'}
                 clearSelectionLabel={zh ? '清除选择' : 'Clear selection'}
                 columns={columns}
                 columnsHeading={zh ? '显示列开关' : 'Visible columns'}
                 displayLabel={zh ? '显示' : 'Display'}
                 emptyState={!canLoadCohort
                   ? (zh
-                    ? `当前岗位（${roleLabel}）无患者队列检索权限，系统未发起查询；请切换至门诊医生或管理员岗位查看合成队列。`
+                    ? `当前岗位（${roleLabel}）无患者队列检索权限，系统未发起查询；请切换至门诊医生或管理员岗位查看队列。`
                     : `Cohort patient search is not enabled for ${roleLabel}. Switch to an outpatient doctor or administrator role to query patients.`)
-                  : (zh ? '当前筛选条件下暂无匹配合成患者。' : 'No matching synthetic patients.')}
+                  : (zh ? '当前筛选条件下暂无匹配患者。' : 'No matching patients.')}
                 getRowId={row => row.id}
                 loading={canLoadCohort && (patientsQuery.isLoading || searchPending)}
-                loadingText={zh ? '正在加载工作区合成患者队列…' : 'Loading cohort…'}
+                loadingText={zh ? '正在加载工作区患者队列…' : 'Loading cohort…'}
                 onSelectedIdsChange={setSelectedIds}
                 pageSize={10}
                 renderBatchActions={(selectedRows, clear) => (
@@ -448,7 +448,7 @@ export function ResearchSpace({
                     <div className="relative w-56">
                       <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                       <Input
-                        aria-label={zh ? '筛选合成患者队列' : 'Filter synthetic patient cohort'}
+                        aria-label={zh ? '筛选患者队列' : 'Filter patient cohort'}
                         className="h-8 pl-8 text-xs"
                         disabled={!canLoadCohort}
                         onChange={event => setSearchText(event.currentTarget.value)}

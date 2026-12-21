@@ -168,7 +168,7 @@ describe('trusted session and Scenario HTTP contract', () => {
     expect(after.availableRoles).toHaveLength(2)
     expect(after.availableRoles[0]).toMatchObject({ id: 'practitioner-role-ward-nurse', locationName: '住院病区' })
     expect(after.availableRoles[1]).toEqual({ code: 'ward-nurse', id: 'practitioner-role-ward-nurse-surgery', locationId: 'ward-surgery',
-      organizationId: 'organization-inpatient-surgery', practitionerId: 'practitioner-ward-nurse', practitionerName: '合成病区护士' })
+      organizationId: 'organization-inpatient-surgery', practitionerId: 'practitioner-ward-nurse', practitionerName: '病区护士' })
   })
 
   it('当前世代已删除的FHIR岗位不能列为可选、被选择或签发新Grant', async () => {
@@ -352,64 +352,64 @@ describe('trusted session and Scenario HTTP contract', () => {
     const expectedRoles = [{
       code: 'administrator',
       id: 'practitioner-role-administrator',
-      locationId: 'location-administrator', locationName: '合成管理员工作区',
+      locationId: 'location-administrator', locationName: '管理员工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-administrator',
-      practitionerName: '合成管理员',
+      practitionerName: '管理员',
     }, {
       code: 'cashier',
       id: 'practitioner-role-cashier',
-      locationId: 'location-cashier', locationName: '合成收费员工作区',
+      locationId: 'location-cashier', locationName: '收费员工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-cashier',
-      practitionerName: '合成收费员',
+      practitionerName: '收费员',
     }, {
       code: 'followup-nurse',
       id: 'practitioner-role-followup-nurse',
-      locationId: 'location-followup-nurse', locationName: '合成随访护士工作区',
+      locationId: 'location-followup-nurse', locationName: '随访护士工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-followup-nurse',
-      practitionerName: '合成随访护士',
+      practitionerName: '随访护士',
     }, {
       code: 'inpatient-doctor', id: 'practitioner-role-inpatient-doctor', locationId: 'ward-general', locationName: '住院病区',
-      organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '合成住院医生',
+      organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '住院医生',
     }, {
-      code: 'medical-insurance', id: 'practitioner-role-medical-insurance', locationId: 'location-medical-insurance', locationName: '合成医保办人员工作区',
-      organizationId: 'organization-clinmesh', practitionerId: 'practitioner-medical-insurance', practitionerName: '合成医保办人员',
+      code: 'medical-insurance', id: 'practitioner-role-medical-insurance', locationId: 'location-medical-insurance', locationName: '医保办人员工作区',
+      organizationId: 'organization-clinmesh', practitionerId: 'practitioner-medical-insurance', practitionerName: '医保办人员',
     }, {
-      code: 'medical-records', id: 'practitioner-role-medical-records', locationId: 'location-medical-records', locationName: '合成病案人员工作区',
-      organizationId: 'organization-clinmesh', practitionerId: 'practitioner-medical-records', practitionerName: '合成病案人员',
+      code: 'medical-records', id: 'practitioner-role-medical-records', locationId: 'location-medical-records', locationName: '病案人员工作区',
+      organizationId: 'organization-clinmesh', practitionerId: 'practitioner-medical-records', practitionerName: '病案人员',
     }, {
       code: 'outpatient-doctor',
       id: 'practitioner-role-outpatient-doctor',
-      locationId: 'location-outpatient-doctor', locationName: '合成门诊医生工作区',
+      locationId: 'location-outpatient-doctor', locationName: '门诊医生工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-outpatient-doctor',
-      practitionerName: '合成门诊医生',
+      practitionerName: '门诊医生',
     }, {
       code: 'pharmacist',
       id: 'practitioner-role-pharmacist',
-      locationId: 'location-pharmacist', locationName: '合成药师工作区',
+      locationId: 'location-pharmacist', locationName: '药师工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-pharmacist',
-      practitionerName: '合成药师',
+      practitionerName: '药师',
     }, {
       code: 'registrar',
       id: 'practitioner-role-registrar',
-      locationId: 'location-registrar', locationName: '合成挂号员工作区',
+      locationId: 'location-registrar', locationName: '挂号员工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-registrar',
-      practitionerName: '合成挂号员',
+      practitionerName: '挂号员',
     }, {
       code: 'triage-nurse',
       id: 'practitioner-role-triage-nurse',
-      locationId: 'location-triage-nurse', locationName: '合成分诊护士工作区',
+      locationId: 'location-triage-nurse', locationName: '分诊护士工作区',
       organizationId: 'organization-clinmesh',
       practitionerId: 'practitioner-triage-nurse',
-      practitionerName: '合成分诊护士',
+      practitionerName: '分诊护士',
     }, {
       code: 'ward-nurse', id: 'practitioner-role-ward-nurse', locationId: 'ward-general', locationName: '住院病区',
-      organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-ward-nurse', practitionerName: '合成病区护士',
+      organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-ward-nurse', practitionerName: '病区护士',
     }] as const
 
     const initialContextResponse = await runtime.app.request('/api/auth/context', {
@@ -890,7 +890,7 @@ describe('trusted session and Scenario HTTP contract', () => {
     expect(selectRegistrarResponse.status).toBe(200)
     const patientPage = async (page: number) => {
       const response = await runtime.app.request(
-        `/api/his/v1/patients?query=${encodeURIComponent('合成密度')}&pageSize=25&page=${page}`,
+        `/api/his/v1/patients?query=${encodeURIComponent('患者')}&pageSize=25&page=${page}`,
         { headers: { cookie } },
       )
       return {
@@ -915,7 +915,7 @@ describe('trusted session and Scenario HTTP contract', () => {
       ...secondPatientPage.body.items.map(item => item.id),
     ])).toHaveProperty('size', 50)
     const invalidPatientPage = await runtime.app.request(
-      `/api/his/v1/patients?query=${encodeURIComponent('合成密度')}&pageSize=25&page=0`,
+      `/api/his/v1/patients?query=${encodeURIComponent('患者')}&pageSize=25&page=0`,
       { headers: { cookie } },
     )
     expect(invalidPatientPage.status).toBe(400)

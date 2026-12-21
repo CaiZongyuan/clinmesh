@@ -1162,7 +1162,7 @@ export class ImagingRequestService {
     const admission = assertInpatientRequestScopeFromPort(this.#contextPort, context, encounterId, ['inpatient-doctor'])
     if (admission !== undefined) {
       if (admission.status !== 'admitted' || admission.source_case_id === null) {
-        throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '本次住院缺少可用合成病例来源或不在院')
+        throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '本次住院缺少可用病例来源或不在院')
       }
       return { case_id: admission.admission_id, patient_id: admission.patient_id, status: 'admitted' }
     }

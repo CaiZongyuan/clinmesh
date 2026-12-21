@@ -582,7 +582,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             })}
             paperMeta={detail.data === undefined ? undefined : (() => {
               const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
-              const cleanClinicalLabel = (value: string | undefined) => value?.replace(/^(?:合成|Synthetic\s+)/i, '').trim()
+              const cleanClinicalLabel = (value: string | undefined) => value?.trim()
               const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
               const ageText = Number.isFinite(birthYear) && birthYear >= 1900
                 ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))

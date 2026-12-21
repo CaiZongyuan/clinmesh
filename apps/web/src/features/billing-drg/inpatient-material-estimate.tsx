@@ -296,7 +296,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
     {estimate.analysis ? <details><summary>{t('查看生成快照与依据', 'Review generated snapshot and evidence')}</summary>
       <p>{estimate.analysis.model} · {estimate.analysis.createdAt}</p>
       <p>{estimate.analysis.sources.evidencePackageId} · {estimate.analysis.sources.evidencePackageVersion}</p>
-      <p>{t('仅证明明示的有限合成范围，不代表真实临床金标准。', 'Evidence supports only the stated synthetic scope, not a clinical gold standard.')}</p>
+      <p>{t('仅适用于明示的院内方案范围，不代表临床金标准。', 'Evidence supports only the stated hospital scope, not a clinical gold standard.')}</p>
       {estimate.analysis.items.map(item => <p key={item.materialId}>{item.display} · {item.materialId} v{item.catalogVersion} · {item.quantity}{item.unit} · {formatFen(item.estimatedFen, locale)} · {item.reason}</p>)}
       {estimate.analysis.sources.materialEvidence.map(evidence => <div key={evidence.id}><p>{evidence.id} · {evidence.version} · {evidence.specification}</p><p>{evidence.scope}</p><p>{evidence.applicability}</p><p>{evidence.compatibility}</p><p>{evidence.quantityBasis}</p><p>{evidence.sourceLocator}</p></div>)}
     </details> : null}

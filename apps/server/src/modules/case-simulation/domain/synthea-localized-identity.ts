@@ -163,7 +163,7 @@ export function localizedSyntheaPatientIdentity(input: {
     address: address.line.join(''),
     displayName: name.text,
     email,
-    insuranceDisplay: '合成医疗保障',
+    insuranceDisplay: '基本医疗保险',
     mrn: mrn.value,
     nationalId: residentId.value,
     phone,

@@ -166,7 +166,7 @@ export function syntheticInvestigationReferenceRange(input: {
   return {
     ...(high === undefined ? {} : { high }),
     ...(low === undefined ? {} : { low }),
-    text: `合成成人演示范围 ${interval} ${input.unitDisplay}`,
+    text: `成人参考范围 ${interval} ${input.unitDisplay}`,
   }
 }
 

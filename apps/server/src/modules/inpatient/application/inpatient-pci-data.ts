@@ -234,7 +234,7 @@ export class InpatientPciDataService {
           ? {
               nationalService: {
                 code: 'CM-NHC-SERVICE-LABORATORY',
-                display: '合成实验室检验服务',
+                display: '实验室检验服务',
                 id: 'reference-service-synthetic-laboratory',
                 system: 'urn:clinmesh:reference:nhc-medical-service',
                 version: 'synthetic-2026',
@@ -426,7 +426,7 @@ export class InpatientPciDataService {
         resourceType: 'InventoryItem',
         id: lotId,
         status: 'active',
-        category: [{ text: '合成 PCI 药品批次' }],
+        category: [{ text: 'PCI 药品批次' }],
         code: [{ text: definition.product.genericName }],
         baseUnit: { text: supplement.unit },
         netContent: { value: supplement.initialStock, unit: supplement.unit },

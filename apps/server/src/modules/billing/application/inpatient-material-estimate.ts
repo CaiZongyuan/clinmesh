@@ -573,7 +573,7 @@ export class InpatientMaterialEstimate {
         throw new BillingError('INPATIENT_DRG_PLAN_UNSUPPORTED', '清单含未经适用、兼容或数量依据核验的材料，请先核实')
       }
       if (PCI_EQUIVALENT_GROUPS.some(group => draft.items.filter(item => group.members.some(member => member.materialId === item.materialId)).length > 1)) {
-        throw new BillingError('INPATIENT_DRG_PLAN_UNSUPPORTED', '同一合成等效组只能选择一种产品，不能增加该类计划数量')
+        throw new BillingError('INPATIENT_DRG_PLAN_UNSUPPORTED', '同一等效组只能选择一种产品，不能增加该类计划数量')
       }
       const effects: CommandEffect[] = []
       const selectionConfirmation = this.#inpatientContext.confirmPciSelectionDraftInTransaction(

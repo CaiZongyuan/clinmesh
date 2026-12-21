@@ -276,7 +276,7 @@ export function seedInpatientEnvironmentFromPorts(
       insuranceCoverage: CLASS_A_COVERAGE,
       nationalService: {
         code: 'CM-NHC-SERVICE-SURGICAL-NURSING',
-        display: '合成术中专科护理服务',
+        display: '术中专科护理服务',
         id: `reference-service-${nursing.serviceId}`,
         system: 'urn:clinmesh:reference:nhc-medical-service',
         version: 'synthetic-2026-11-24',
@@ -324,7 +324,7 @@ export function seedInpatientEnvironmentFromPorts(
       insuranceCoverage: CLASS_A_COVERAGE,
       nationalService: {
         code: 'CM-NHC-SERVICE-POSTOP-WARD-NURSING',
-        display: '合成术后病房护理服务',
+        display: '术后病房护理服务',
         id: `reference-service-${nursing.serviceId}`,
         system: 'urn:clinmesh:reference:nhc-medical-service',
         version: 'synthetic-2026-11-25',

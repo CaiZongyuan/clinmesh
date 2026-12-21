@@ -297,7 +297,7 @@ export const PACK_KIND_HOVER_GUIDES: Readonly<Record<PackKind, StructuredHoverGu
     titleZh: '医院配置包是什么？',
     titleEn: 'What is a Hospital Configuration Pack?',
     summaryZh: '定义“这是一所什么样的医院”——从参考标准大字典里选出本院启用的科室、病区床位、药品、检查检验、价目表与院内政策参数。',
-    summaryEn: 'Defines a specific simulated hospital: departments, beds, enabled drugs/services, pricing, and local policies.',
+    summaryEn: 'Defines a specific hospital: departments, beds, enabled drugs/services, pricing, and local policies.',
     exampleLabelZh: '数据内容示例（cn-renhe-general）',
     exampleLabelEn: 'Example Payload (cn-renhe-general)',
     exampleCodeZh: 'data/hospital-packs/cn-renhe-general/pack.json\n包含：心内科/呼吸科等科室、住院床位、本院药品价格（如对乙酰氨基酚 120 分）、PCI 耗材目录与医保起付线',

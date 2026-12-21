@@ -189,8 +189,7 @@ function outreachAttemptTimestamp(attempt: CareOutreachAttempt): string {
 }
 
 function cleanClinicalName(raw: string | undefined, fallback: string): string {
-  if (!raw) return fallback
-  const cleaned = raw.replace(/^合成/, '').replace(/^Synthetic\s+/i, '').trim()
+  const cleaned = raw?.trim() ?? ''
   return cleaned.length > 0 ? cleaned : fallback
 }
 

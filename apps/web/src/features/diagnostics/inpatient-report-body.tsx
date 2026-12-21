@@ -24,7 +24,7 @@ export function InpatientReportBody({ report, locale }: { report: Report; locale
 export function InpatientLabReportTable({ locale, report }: { locale: WorkspaceLocale; report: LabReport }) {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   return <div className="flex flex-col gap-1.5 pt-1">
-    {report.conclusion && !report.conclusion.includes('仅用于仿真') ? <p className="text-xs text-muted-foreground">{report.conclusion}</p> : null}
+    {report.conclusion ? <p className="text-xs text-muted-foreground">{report.conclusion}</p> : null}
     <table className="clinmesh-inpatient-table">
       <thead>
         <tr>

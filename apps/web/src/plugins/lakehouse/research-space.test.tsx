@@ -129,7 +129,7 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
         expect(onNavigate).not.toHaveBeenCalled()
         expect(useChatHandoffStore.getState().pendingDraft).toBeNull()
 
-        const searchInput = screen.getByLabelText('筛选合成患者队列') as HTMLInputElement
+        const searchInput = screen.getByLabelText('筛选患者队列') as HTMLInputElement
         expect(searchInput.disabled).toBe(true)
         expect(requestedUrls.some(url => url.includes('/api/his/v1/patients'))).toBe(false)
         expect(requestedUrls.some(url => url.includes('/api/sim/v1/'))).toBe(false)
@@ -189,7 +189,7 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       expect((screen.getByTestId('research-analyze-in-chat-btn') as HTMLButtonElement).disabled).toBe(true)
 
       // Rapid keystrokes must NOT fire per-character network requests
-      const searchInput = screen.getByLabelText('筛选合成患者队列')
+      const searchInput = screen.getByLabelText('筛选患者队列')
       fireEvent.change(searchInput, { target: { value: '张' } })
       await act(async () => {
         await vi.advanceTimersByTimeAsync(80)

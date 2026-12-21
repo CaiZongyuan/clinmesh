@@ -1175,7 +1175,7 @@ it('老库存在同 pack.version 旧无哈希 batch_id 的历史档案时，重�
         address: '虚构测试地址 00000001 号',
         displayName: legacy.displayName,
         email: `${legacy.mrn.toLowerCase()}@example.test`,
-        insuranceDisplay: '合成医疗保障',
+        insuranceDisplay: '基本医疗保险',
         mrn: legacy.mrn,
         nationalId: '99000019680512001X',
         phone: '10000000001',

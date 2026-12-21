@@ -198,7 +198,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
               </div>
             </section> : <p className="text-sm text-muted-foreground">{zh ? '当前暂无待转收的门诊住院证，可在左侧队列选择或切换为直接入院。' : 'No pending outpatient referrals. Select one from the queue or switch to direct admission.'}</p>}
         </Field> : fromCase ? <Field className="md:col-span-3">
-          <FieldLabel htmlFor="inpatient-synthetic-case">{zh ? '待住院合成病例' : 'Synthetic case for admission'}</FieldLabel>
+          <FieldLabel htmlFor="inpatient-synthetic-case">{zh ? '待住院病例' : 'Case for admission'}</FieldLabel>
           <WorkspaceSelect id="inpatient-synthetic-case" value={selectedCase?.caseId ?? null}
             items={(cases.data?.items ?? []).map(item => ({ value: item.caseId, label: `${item.name} · ${item.mrn}` }))} onValueChange={setCaseId} />
           {cases.isPending ? <p role="status">{zh ? '正在加载就绪病例' : 'Loading ready cases'}</p> : null}
@@ -225,7 +225,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
           {route === 'outpatient' ? <FieldDescription>{zh ? '默认取住院证上的收治病区' : 'Defaults to the ward on the referral'}</FieldDescription> : null}</Field>
         {route === 'direct' ? <Field><FieldLabel htmlFor="inpatient-source">{zh ? '患者来源' : 'Patient source'}</FieldLabel>
           <WorkspaceSelect id="inpatient-source" value={source} items={[{ value: 'patient', label: zh ? '已有患者' : 'Existing patient' },
-            { value: 'synthetic', label: zh ? '就绪合成病例' : 'Ready synthetic case' }]} onValueChange={value => { if (value !== null) setSource(value) }} /></Field> : null}
+            { value: 'synthetic', label: zh ? '就绪病例' : 'Ready case' }]} onValueChange={value => { if (value !== null) setSource(value) }} /></Field> : null}
         {route === 'outpatient' || route === 'transfer' ? <Field><FieldLabel htmlFor="inpatient-source">{zh ? '患者来源' : 'Patient source'}</FieldLabel><div className="relative"><Input id="inpatient-source" readOnly value={route === 'outpatient' ? (zh ? '门诊住院证转收' : 'Outpatient referral') : (zh ? '转院患者' : 'Transferred patient')} className="pr-8" /><ChevronDownIcon aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /></div></Field> : null}
         {fromCase ? null : <Field><FieldLabel htmlFor="inpatient-deposit">{zh ? '预交金（元）' : 'Deposit (CNY)'}</FieldLabel>
           <Input id="inpatient-deposit" min="0" step="0.01" type="number" value={deposit} onChange={event => setDeposit(event.currentTarget.value)} required />

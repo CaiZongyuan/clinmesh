@@ -18,7 +18,7 @@ export async function refundCancelledInvestigation(doctor: Page, cashier: Page, 
   await cashier.getByRole('tab', { name: '待缴', exact: true }).click()
   const origin = cashier.getByRole('region', { name: '本次就诊账单', exact: true })
   await expect(origin).not.toContainText(id)
-  await cashier.getByLabel('合成现金', { exact: true }).fill('20')
+  await cashier.getByLabel('现金', { exact: true }).fill('20')
   const payment = await submitPayment(cashier)
   expect(payment.outcome).toBe('success')
   expect((await readBill(cashier, server)).payments.find(item => item.paymentId === payment.paymentId)?.chargeItemId).toBe(request.billing!.chargeItemId)

@@ -314,7 +314,7 @@ export class InpatientAdmissionService {
         throw new InpatientError('INPATIENT_REFERRAL_INVALID', '住院证无效、已转收或与患者病区不符')
       }
       if (sourceEncounterId !== undefined && sourceEncounterId !== referral.encounter_id) {
-        throw new InpatientError('INPATIENT_SOURCE_INVALID', '合成病例来源与住院证不符')
+        throw new InpatientError('INPATIENT_SOURCE_INVALID', '病例来源与住院证不符')
       }
       sourceEncounterId = referral.encounter_id
     }
@@ -324,10 +324,10 @@ export class InpatientAdmissionService {
       sourceEncounterId,
     )
     if (sources.length > 1) {
-      throw new InpatientError('INPATIENT_SOURCE_AMBIGUOUS', '患者有多个合成病例来源，请明确原门诊就诊')
+      throw new InpatientError('INPATIENT_SOURCE_AMBIGUOUS', '患者有多个病例来源，请明确原门诊就诊')
     }
     if (input.sourceEncounterId !== undefined && sources.length === 0) {
-      throw new InpatientError('INPATIENT_SOURCE_INVALID', '未找到患者的指定合成病例来源')
+      throw new InpatientError('INPATIENT_SOURCE_INVALID', '未找到患者的指定病例来源')
     }
     const id = admissionId
     const time = this.#unit.virtualTime(context)

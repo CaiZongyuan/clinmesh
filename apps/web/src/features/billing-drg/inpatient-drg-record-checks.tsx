@@ -37,7 +37,7 @@ function formatCheckSourceDisplay(source: InpatientDrgRecordChecks['sources'][nu
   if (rawLabel === '分组规则' || source.reference.startsWith('DrgRules/')) {
     return {
       label: rawLabel || t('分组规则', 'Grouping rules'),
-      value: t('合成分组规则 · CHS-DRG 1.1', 'Synthetic grouping rules · CHS-DRG 1.1'),
+      value: t('分组规则 · CHS-DRG 1.1', 'Grouping rules · CHS-DRG 1.1'),
       state: 'ok',
     }
   }

@@ -80,7 +80,7 @@ export function readMaterialEstimateBasisFromDeps(
         : item.chargeDefinition.priceFen <= 0
           ? ['造影导管缺少有效正数院内价']
           : []
-    const quantityBasis = `正式计划 ${code} 明确${quantity}根导管；仅适用于本合成造影方案，不适用于 PCI 或真实临床选型。`
+    const quantityBasis = `正式计划 ${code} 明确${quantity}根导管；仅适用于本造影方案，不适用于 PCI 或其他临床选型。`
     candidates.push({
       materialId: 'hospital-material-catheter',
       catalogVersion: 1,
@@ -95,10 +95,10 @@ export function readMaterialEstimateBasisFromDeps(
         id: quantity === 1 ? 'angiography-one-catheter' : 'angiography-two-catheter',
         version: evidencePackage.version,
         synthetic: true,
-        scope: `仅限正式选择 ${code} 的合成冠脉造影计划。`,
-        applicability: '仅核验合成目录的诊断性冠脉造影，不推断病变长度、管径或支架需求。',
-        compatibility: '合成方案仅核验 hospital-material-catheter v1；不等价于 PCI 导引导管，不扩展至其他器械。',
-        specification: '合成造影导管 v1（不声明真实器械型号）',
+        scope: `仅限正式选择 ${code} 的冠脉造影计划。`,
+        applicability: '仅核验诊断性冠脉造影目录，不推断病变长度、管径或支架需求。',
+        compatibility: '仅核验 hospital-material-catheter v1；不等价于 PCI 导引导管，不扩展至其他器械。',
+        specification: '造影导管 v1',
         quantityBasis,
         sourceLocator: `apps/server/src/application/inpatient-material-estimate-basis.ts#${evidencePackage.version}/${code}`,
       }),

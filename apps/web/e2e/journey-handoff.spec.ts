@@ -72,7 +72,7 @@ for (const ambiguous of [false, true]) test(ambiguous
       })) await nurse.getByLabel(label, { exact: true }).fill(value)
       await nurse.getByRole('button', { name: '完成分诊', exact: true }).click()
     }
-    await expect(entry).toContainText(ambiguous ? '人工分诊完成' : '合成分诊完成')
+    await expect(entry).toContainText(ambiguous ? '人工分诊完成' : '自动分诊完成')
     await entry.getByRole('button', { name: '返回医生站' }).click()
     await expect(team[3]!.page.getByRole('button', { name: /^选择病例 / }).first()).toBeVisible()
     const doctor = team[3]!.page

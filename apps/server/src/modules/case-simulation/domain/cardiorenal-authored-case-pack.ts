@@ -335,8 +335,8 @@ function baselineLabs(overrides: Partial<Record<LabKey, number>> & { female?: bo
 
 export const cardiorenalAuthoredCasePackDefinition: AuthoredCasePackDefinitionInput = {
   id: 'clinmesh-cardiorenal-authored-case-pack',
-  name: '心血管与慢病专病合成病例包',
-  nameEn: 'Cardiorenal Specialist Synthetic Case Pack',
+  name: '心血管与慢病专病病例包',
+  nameEn: 'Cardiorenal Specialist Case Pack',
   interpretationSource: 'catalog',
   version: '2026-11-19.r1',
   cases: [

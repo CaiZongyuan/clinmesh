@@ -402,7 +402,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issueRes.status).toBe(200)
     const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data.prescription
     expect(issued).toMatchObject({
-      authoredByName: '合成门诊医生',
+      authoredByName: '门诊医生',
       authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
       items: [{
         catalogItemId: 'medication-oseltamivir',
@@ -424,7 +424,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, { headers: { cookie: visit.doctor } })).json(),
     )
     expect(detailFromSnapshot.medicationConclusion?.prescription).toMatchObject({
-      authoredByName: '合成门诊医生',
+      authoredByName: '门诊医生',
       items: [{
         catalogItemId: 'medication-oseltamivir',
         packageDescription: '10粒/盒',

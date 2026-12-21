@@ -190,7 +190,7 @@ const features: Record<ModelUsageAttempt['feature'], readonly [string, string]> 
   clinician_assistant_side_chat: ['临床助手侧边追问', 'Assistant side chat'],
   provider_connection_test: ['模型连接测试', 'Provider connection test'],
   previsit_intake: ['诊前预问诊', 'Pre-visit intake'],
-  previsit_patient: ['预问诊仿真患者', 'Pre-visit simulated patient'],
+  previsit_patient: ['预问诊患者代理', 'Pre-visit patient agent'],
   followup_agent: ['随访智能体', 'Follow-up agent'],
   clinical_digest: ['后台预消化', 'Clinical digest'],
   background_draft: ['后台起草', 'Background draft'],

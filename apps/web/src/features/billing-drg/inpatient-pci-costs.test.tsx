@@ -29,7 +29,7 @@ it('按确定性金额展示费用组成、正式与推演分组、各支付参�
   expect(projected.textContent).toContain('FM39')
   expect(projected.textContent).toContain('¥6,000.00')
   expect(projected.textContent).toContain('¥2,550.00')
-  expect(within(panel).getAllByText(/合成医院支付参数/).length).toBeGreaterThan(0)
+  expect(within(panel).getAllByText(/医院支付参数/).length).toBeGreaterThan(0)
 })
 
 it.each([

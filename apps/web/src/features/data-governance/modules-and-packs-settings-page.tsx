@@ -98,7 +98,7 @@ import {
 const REFERENCE_DATA_LEVEL_LABELS = {
   full: { zh: '全量参考库', en: 'Full reference library' },
   'builtin-seed': { zh: '内置种子', en: 'Built-in seed' },
-  fixture: { zh: '合成夹具', en: 'Synthetic fixtures' },
+  fixture: { zh: '内置夹具', en: 'Built-in fixtures' },
 } satisfies Record<ReferenceDataLevel, { zh: string; en: string }>
 
 const GUIDELINE_VERIFICATION_LEVEL_LABELS = {

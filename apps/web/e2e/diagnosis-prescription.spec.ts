@@ -301,7 +301,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
   await expect(medicationEntry).toHaveCount(0)
   await expect(pendingPrescription).toHaveCount(0)
-  await expect(page.locator('[data-prescription-status]')).toContainText('开方医生 合成门诊医生')
+  await expect(page.locator('[data-prescription-status]')).toContainText('开方医生 门诊医生')
   await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   await expect(medications).toContainText('500 mg · 20片/盒')
   await expect(medications).toContainText('必要时（PRN）')

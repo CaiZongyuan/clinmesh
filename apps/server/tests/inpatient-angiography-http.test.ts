@@ -102,7 +102,7 @@ it('造影完成后持久任务生成关联本院操作的正式报告，刷新�
   const result = await s.fixture.read('inpatient-doctor', path, inpatientAngiographyReportsSchema)
   expect(result.reports).toHaveLength(1)
   expect(result.reports[0]).toMatchObject({ procedureId: execution.id, version: 1, status: 'final', targetSite: 'LAD 中段',
-    measurements: [{ kind: 'lesion-length', value: 12, unit: 'mm', method: '定量冠脉造影（合成）' },
+    measurements: [{ kind: 'lesion-length', value: 12, unit: 'mm', method: '定量冠脉造影' },
       { kind: 'proximal-reference-diameter', value: 3, unit: 'mm' }, { kind: 'distal-reference-diameter', value: 3, unit: 'mm' }] })
   expect(result.reports[0]!.measurements.every(item => item.source.reference === `DiagnosticReport/${result.reports[0]!.id}` && item.source.version === '1')).toBe(true)
   expect(JSON.stringify(result)).not.toMatch(/sourceCaseId|Case Truth|hiddenResources|case_truth|pci-patient/)
@@ -228,9 +228,9 @@ it('报告晚于PCI计划到达时带入逐字段相等且绑定报告版本的�
     reportId: report.id, reportVersion: report.version, edited: false, parameters: { targetSite: report.targetSite, measurements: report.measurements } }] })
   expect(selection.candidates.every(candidate => candidate.eligibility === 'valid' && candidate.expectedQuantity === 1)).toBe(true)
   expect(selection.drafts![0]!.parameters.plannedQuantities.map(item => [item.category, item.basis])).toEqual([
-    ['guidewire', 'LAD 中段 · 合成方案导丝1根'],
-    ['guiding-catheter', '合成兼容组合：6F导引导管配0.014英寸导丝'],
-    ['balloon', '合成兼容组合：2.5×15 mm预扩球囊配3.0×18 mm支架'],
+    ['guidewire', 'LAD 中段 · 导丝1根'],
+    ['guiding-catheter', '兼容组合：6F导引导管配0.014英寸导丝'],
+    ['balloon', '兼容组合：2.5×15 mm预扩球囊配3.0×18 mm支架'],
     ['stent', '病变12 mm · 近端参考3 mm · 远端参考3 mm'],
   ])
 })

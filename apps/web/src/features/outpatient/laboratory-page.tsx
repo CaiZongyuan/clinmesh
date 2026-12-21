@@ -1,4 +1,3 @@
-import { clinicalConclusion } from './report-conclusion.ts'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { investigationProgress } from '../diagnostics/index.ts'
@@ -918,7 +917,7 @@ function LaboratoryReportCorrectionForm({ action, itemName, messages, report, re
               {messages.laboratoryReportCorrectionConclusion}
             </FieldLabel>
             <Textarea
-              defaultValue={clinicalConclusion(report.conclusion)}
+              defaultValue={report.conclusion.trim()}
               id={`laboratory-report-correction-conclusion-${request.id}`}
               maxLength={2_000}
               minLength={2}
@@ -1080,7 +1079,7 @@ export function LaboratoryReportVersion({ current, locale, messages, report, sho
       )}
       <p className="text-sm">
         <span className="font-medium">{messages.laboratoryReportConclusion}: </span>
-        {clinicalConclusion(report.conclusion)}
+        {report.conclusion.trim()}
       </p>
       {current ? (
         <ToggleGroup data-view-switch="" aria-label={locale === 'zh-CN' ? '检验指标显示范围' : 'Laboratory indicator filter'}
