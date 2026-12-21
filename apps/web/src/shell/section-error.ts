@@ -1,20 +1,12 @@
-import { assetHashSchema, workspaceErrorSchema, workspaceFrameSchema } from '@clinmesh/contracts/workspace-error'
+import { workspaceErrorSchema, workspaceFrameSchema } from '@clinmesh/contracts/workspace-error'
 import { resolveApiPath } from './api-transport.ts'
 import { buildPractitionerRoleHeader } from './page-practitioner-role.ts'
+import { assetHash, buildVersion, reloadOnce } from './web-version-sync.ts'
+
+export { reloadOnce }
 
 const importFailure = 'Failed to fetch dynamically imported module'
 const cssFailure = 'Unable to preload CSS'
-const reloadKey = 'clinmesh.workspace-reload:v1'
-
-function assetHash(path: string) {
-  if (!path.endsWith('.js') || path.at(-12) !== '-') return null
-  return assetHashSchema.safeParse(path.slice(-11, -3)).data ?? null
-}
-
-function buildVersion() {
-  const entry = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/main-"]')
-  return entry ? assetHash(entry.src) : null
-}
 
 function frames(stack?: string | null) {
   if (!stack) return []
@@ -59,16 +51,4 @@ export async function reportSectionError(error: unknown, componentStack?: string
     headers: { 'content-type': 'application/json', ...buildPractitionerRoleHeader() },
     body: JSON.stringify(report),
   })
-}
-
-export function reloadOnce() {
-  try {
-    const version = buildVersion() ?? 'unknown'
-    if (sessionStorage.getItem(reloadKey) === version) return
-    sessionStorage.setItem(reloadKey, version)
-  } catch {
-    // Without a persistent guard only an explicit user retry is safe.
-    return
-  }
-  location.reload()
 }

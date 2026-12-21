@@ -1,8 +1,10 @@
 import { type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { apiErrorSchema, correlationIdSchema, type ApiConflict } from '@clinmesh/contracts/his'
+import { WEB_BUILD_VERSION_HEADER } from '@clinmesh/contracts/workspace-error'
 import { z } from 'zod'
 import { isModuleDisabledError, markModuleDisabledFromError } from './module-availability.ts'
 import { buildPractitionerRoleHeader, shouldAttachPractitionerRoleHeader } from './page-practitioner-role.ts'
+import { beginApiMutation, endApiMutation, observeServerBuildVersion } from './web-version-sync.ts'
 
 let configuredApiBasePath = ''
 let authenticationRevision = 0
@@ -129,12 +131,17 @@ async function requestApi<Result>(
     ? buildPractitionerRoleHeader(options.practitionerRoleId)
     : {}
   const requestHeaders = mergeRequestHeaders(init.headers, roleHeaders)
+  const method = (init.method ?? 'GET').toUpperCase()
+  const isMutation = method !== 'GET' && method !== 'HEAD'
+  let serverBuild: string | null = null
+  if (isMutation) beginApiMutation()
   try {
     const response = await fetch(resolveApiPath(path, init.method), {
       ...init,
       ...(requestHeaders === undefined ? {} : { headers: requestHeaders }),
       signal: requestController.signal,
     })
+    serverBuild = response.headers.get(WEB_BUILD_VERSION_HEADER)
     const result = await read(response)
     if (path === '/api/auth/sign-in/email' || path === '/api/auth/sign-out') authenticationRevision += 1
     return result
@@ -159,6 +166,8 @@ async function requestApi<Result>(
   } finally {
     clearTimeout(timeout)
     callerSignal?.removeEventListener('abort', abortFromCaller)
+    if (isMutation) endApiMutation()
+    if (serverBuild !== null) observeServerBuildVersion(serverBuild)
   }
 }
 

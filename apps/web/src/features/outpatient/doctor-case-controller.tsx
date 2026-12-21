@@ -30,7 +30,9 @@ import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { z } from 'zod'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { registerBeforeReload } from '../../shell/web-version-sync.ts'
 import { InpatientReferral } from '../inpatient/index.ts'
 import { WorkspaceActionBar, WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
 import {
@@ -104,6 +106,51 @@ function clearConsumedLaunchCaseParams(): void {
   window.history.replaceState(window.history.state, '', nextUrl)
 }
 
+const DOCTOR_RELOAD_SELECTION_KEY = 'clinmesh.doctor-case-reload:v1'
+const doctorReloadSelectionSchema = z.strictObject({
+  caseId: z.string().min(1).max(128).optional(),
+  queueTab: z.enum(['active', 'waiting', 'testing', 'reports-ready', 'completed']),
+  scope: z.string().min(1).max(512),
+})
+
+function readDoctorReloadSelection(scopeKey: string): { caseId?: string | undefined; queueTab: DoctorQueueView | 'completed' } | undefined {
+  try {
+    const raw = sessionStorage.getItem(DOCTOR_RELOAD_SELECTION_KEY)
+    if (raw === null) return undefined
+    const parsed = doctorReloadSelectionSchema.safeParse(JSON.parse(raw))
+    if (!parsed.success || parsed.data.scope !== scopeKey) return undefined
+    return {
+      ...(parsed.data.caseId === undefined ? {} : { caseId: parsed.data.caseId }),
+      queueTab: parsed.data.queueTab,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function clearDoctorReloadSelection(): void {
+  try {
+    sessionStorage.removeItem(DOCTOR_RELOAD_SELECTION_KEY)
+  } catch {
+    // Storage failures must not interrupt workstation entry.
+  }
+}
+
+function saveDoctorReloadSelection(
+  scopeKey: string,
+  selection: { caseId?: string | undefined; queueTab: DoctorQueueView | 'completed' },
+): void {
+  try {
+    sessionStorage.setItem(DOCTOR_RELOAD_SELECTION_KEY, JSON.stringify({
+      ...(selection.caseId === undefined ? {} : { caseId: selection.caseId }),
+      queueTab: selection.queueTab,
+      scope: scopeKey,
+    }))
+  } catch {
+    // Storage failures must not block reloading into a new build.
+  }
+}
+
 export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
   const actor = props.session.actor
   const outpatient = useModuleEnabled('outpatient', props.session)
@@ -148,12 +195,24 @@ function DoctorWorkspaceScope({
   const [choosing, setChoosing] = useState(false)
   const [compactGoldenDialog, setCompactGoldenDialog] = useState(false)
   const [goldenDialogPending, setGoldenDialogPending] = useState(false)
-  const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
+  const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
+  const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
+    [workspaceId, epoch, actorId, practitionerRoleId])
+  const reloadScopeKey = useMemo(
+    () => JSON.stringify([session.user.id, workspaceId, epoch, actorId, practitionerRoleId]),
+    [session.user.id, workspaceId, epoch, actorId, practitionerRoleId],
+  )
+  const [restoredSelection] = useState(() => (
+    launchCaseId === undefined ? readDoctorReloadSelection(reloadScopeKey) : undefined
+  ))
+  const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>(() => restoredSelection?.queueTab ?? 'active')
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
-  const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
+  const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId ?? restoredSelection?.caseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
-  const [pendingQueueCaseId, setPendingQueueCaseId] = useState(launchCaseId)
-  const userSelectedTabRef = useRef(false)
+  const [pendingQueueCaseId, setPendingQueueCaseId] = useState<string | undefined>(() => (
+    launchCaseId ?? (restoredSelection?.queueTab === 'completed' ? undefined : restoredSelection?.caseId)
+  ))
+  const userSelectedTabRef = useRef(restoredSelection !== undefined)
   const autoSwitchedEmptyActiveRef = useRef(false)
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
@@ -161,9 +220,23 @@ function DoctorWorkspaceScope({
   const queryClient = useQueryClient()
   const activeCaseId = useRef<string | undefined>(undefined)
   const setActiveCaseId = useCallback((caseId: string | undefined) => { activeCaseId.current = caseId }, [])
-  const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
-  const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
-    [workspaceId, epoch, actorId, practitionerRoleId])
+  const latestSelectionRef = useRef<{ caseId?: string | undefined; queueTab: DoctorQueueView | 'completed' }>({
+    caseId: selectedCaseId,
+    queueTab: activeTab,
+  })
+  latestSelectionRef.current = {
+    caseId: selectedCaseId ?? activeCaseId.current,
+    queueTab: activeTab,
+  }
+  useEffect(() => {
+    clearDoctorReloadSelection()
+  }, [])
+  useEffect(() => registerBeforeReload(() => {
+    saveDoctorReloadSelection(reloadScopeKey, {
+      caseId: latestSelectionRef.current.caseId ?? activeCaseId.current,
+      queueTab: latestSelectionRef.current.queueTab,
+    })
+  }), [reloadScopeKey])
   useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, () => activeCaseId.current),
     [queryClient, session.user.id, session.actor])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
