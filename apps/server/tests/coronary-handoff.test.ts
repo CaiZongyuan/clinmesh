@@ -4,7 +4,19 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { billingCaseSchema, doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
+import {
+  billingCaseSchema,
+  doctorCaseDetailSchema,
+  doctorQueueSchema,
+  issueExaminationRequestResponseSchema,
+  issueLaboratoryRequestResponseSchema,
+  laboratoryRequestDraftResponseSchema,
+  laboratoryServiceSnapshotSchema,
+  registrationCatalogSchema,
+  registrationQueueSchema,
+  scenarioStateSchema,
+  triageQueueSchema,
+} from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
@@ -512,4 +524,356 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   expect(assistantCalls).toBe(4)
   expect(summary2.sessions).toHaveLength(1)
   expect(summary2.sessions[0]!.rounds).toBe(1)
+}, 60_000)
+
+function shanghaiBusinessDate(iso: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(iso))
+  const get = (type: string) => parts.find(part => part.type === type)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+
+function seedParallelLabServices(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
+  scope: { workspaceId: string; epoch: string },
+) {
+  const defs = [
+    { id: 'lab-parallel-wbc', code: '6690-2', localCode: 'P-WBC', nameZh: '白细胞计数', unitCode: '10*9/L', unitDisplay: '10^9/L', low: 3.5, high: 9.5, range: '3.5-9.5 10^9/L' },
+    { id: 'lab-parallel-glucose', code: '2339-0', localCode: 'P-GLU', nameZh: '随机血糖', unitCode: 'mmol/L', unitDisplay: 'mmol/L', low: 3.9, high: 7.8, range: '3.9-7.8 mmol/L' },
+    { id: 'lab-parallel-tc', code: '2093-3', localCode: 'P-TC', nameZh: '总胆固醇', unitCode: 'mmol/L', unitDisplay: 'mmol/L', low: 0, high: 5.2, range: '<5.2 mmol/L' },
+    { id: 'lab-parallel-tg', code: '2571-8', localCode: 'P-TG', nameZh: '甘油三酯', unitCode: 'mmol/L', unitDisplay: 'mmol/L', low: 0, high: 1.7, range: '<1.7 mmol/L' },
+  ] as const
+  const insert = runtime.database.driver.prepare(
+    'INSERT INTO hospital_service_catalog(workspace_id,epoch,service_id,code,name_zh,name_en,version,active,config_json) VALUES(?,?,?,?,?,?,1,1,?)',
+  )
+  for (const def of defs) {
+    const concept = {
+      id: `loinc:${def.code}`,
+      system: 'http://loinc.org',
+      code: def.code,
+      display: def.nameZh,
+      version: '2.83',
+      sourceLocator: `synthetic:loinc:${def.code}`,
+    }
+    const service = laboratoryServiceSnapshotSchema.parse({
+      id: def.id,
+      version: 1,
+      serviceKind: 'laboratory',
+      doctorOrderable: true,
+      localCode: def.localCode,
+      nameZh: def.nameZh,
+      referenceConcept: concept,
+      referenceReleaseId: 'synthetic-laboratory-release',
+      componentServiceIds: [],
+      executingDepartmentId: 'department-laboratory',
+      allowedIndicationCodes: ['clinical-assessment'],
+      specimen: { code: '119297000', display: '血液标本' },
+      tatMinutes: 180,
+      priceFen: 800,
+      reportDefinition: {
+        conclusionTemplate: `${def.nameZh}结果已完成。`,
+        results: [{
+          referenceConcept: concept,
+          valueType: 'quantity',
+          referenceRange: { low: def.low, high: def.high, text: def.range },
+          unit: { system: 'http://unitsofmeasure.org', code: def.unitCode, display: def.unitDisplay },
+        }],
+      },
+    })
+    insert.run(
+      scope.workspaceId,
+      scope.epoch,
+      service.id,
+      service.localCode,
+      service.nameZh,
+      service.nameZh,
+      JSON.stringify({
+        laboratoryService: service,
+        billingUnit: { display: '项目' },
+        availableScopes: ['outpatient', 'inpatient'],
+        chargeDefinition: { id: `${def.id}-charge-def`, currency: 'CNY', priceFen: 800 },
+      }),
+    )
+  }
+  return defs
+}
+
+it('自动交接一次签发心电图与四项检验后按开立时刻并行等待，当日挂号与分诊可见且报告更正不快进', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-parallel-clock-'))
+  const noonUtc = () => new Date('2026-12-21T04:00:00.000Z') // 上海 2026-12-21 12:00
+  const runtime = await createTestClinMeshRuntime({
+    authBaseUrl: 'http://localhost',
+    authSecret: 'synthetic-auth-key-at-least-32-characters',
+    businessNow: noonUtc,
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+    databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const admin = await signIn(runtime)
+  const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
+  const triage = await signIn(runtime, 'triage@demo.clinmesh.local')
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const get = async (path: string, cookie = doctor) =>
+    (await runtime.app.request(path, { headers: { cookie } })).json()
+  const post = (path: string, cookie: string, body: unknown, method = 'POST') => runtime.app.request(path, {
+    method,
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
+  })
+
+  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  const labDefs = seedParallelLabServices(runtime, { workspaceId: scenario.workspaceId, epoch: scenario.epoch })
+
+  const selection = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'human' as const,
+    participation: 'human' as const,
+    handoff: 'automatic' as const,
+  }
+  const prepRes = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection },
+  })
+  expect(prepRes.status, await prepRes.clone().text()).toBe(200)
+  const waiting = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
+  const visit = waiting.items[0]!
+  const startRes = await post(`/api/his/v1/encounters/${visit.encounterId}/actions/start-first-visit`, doctor, {
+    expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.taskId}`]: visit.taskVersion },
+    input: {},
+  })
+  expect(startRes.status, await startRes.clone().text()).toBe(200)
+  const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctor, visit.caseId, {
+    diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease',
+  })
+  const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }
+
+  // 先签发心电图（15 分钟），再依次签发 4 项检验（各 180 分钟），开立时刻均为上海 12:00。
+  const examPath = `/api/his/v1/encounters/${visit.encounterId}/examination-request`
+  const examDraft = await post(`${examPath}/draft`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: 0, indication: '胸闷排查心肌缺血', serviceId: 'examination-ecg-12-lead' },
+  }, 'PUT')
+  expect(examDraft.status, await examDraft.clone().text()).toBe(200)
+  const issuedExam = issueExaminationRequestResponseSchema.parse(await (await post(`${examPath}/actions/issue`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: (await examDraft.json()).data.draftVersion },
+  })).json()).data.request
+
+  const labPath = `/api/his/v1/encounters/${visit.encounterId}/laboratory-request`
+  let labDraftVersion = 0
+  const issuedLabs: Array<{ id: string }> = []
+  for (const def of labDefs) {
+    const draftRes = await post(`${labPath}/draft`, doctor, {
+      expectedVersions,
+      input: { expectedDraftVersion: labDraftVersion, catalogItemId: def.id, indicationCode: 'clinical-assessment' },
+    }, 'PUT')
+    expect(draftRes.status, await draftRes.clone().text()).toBe(200)
+    labDraftVersion = laboratoryRequestDraftResponseSchema.parse(await draftRes.json()).data.draftVersion
+    const issueRes = await post(`${labPath}/actions/issue`, doctor, {
+      expectedVersions,
+      input: { expectedDraftVersion: labDraftVersion },
+    })
+    expect(issueRes.status, await issueRes.clone().text()).toBe(200)
+    const issued = issueLaboratoryRequestResponseSchema.parse(await issueRes.json()).data
+    labDraftVersion = issued.draftVersion
+    issuedLabs.push(issued.request)
+  }
+
+  // 逐项自动缴费并完成回报：心电图先回报，再完成 4 项检验。
+  for (let i = 0; i < 5; i += 1) {
+    await dispatchAutomaticInvestigation(runtime)
+  }
+  await runtime.dispatchPending()
+
+  const detail = doctorCaseDetailSchema.parse(await get(`/api/his/v1/doctor/cases/${visit.caseId}`, doctor))
+  expect(detail.examinationRequests?.requests[0]?.status).toBe('reported')
+  expect(detail.laboratoryRequests?.requests).toHaveLength(4)
+  for (const req of detail.laboratoryRequests!.requests) {
+    expect(req.status).toBe('reported')
+  }
+
+  const after = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  expect(issuedExam.authoredAt).toBeDefined()
+  const authoredMs = Date.parse(issuedExam.authoredAt!)
+  // 并行等待：总推进量等于最晚回报时刻与开立时刻之差（180 分钟），而非 15 + 4*180 = 735 分钟。
+  expect(Date.parse(after.virtualTime) - authoredMs).toBe(180 * 60_000)
+  // 不推进时钟的 3 项检验不写快进记录；每条记录分钟数为实际推进量且为正。
+  expect(detail.timeAdvances).toEqual([
+    {
+      minutes: 15,
+      occurredAt: new Date(authoredMs + 15 * 60_000).toISOString(),
+      title: '时间快进：等待常规十二导联心电图回报',
+    },
+    {
+      minutes: 165,
+      occurredAt: new Date(authoredMs + 180 * 60_000).toISOString(),
+      title: expect.stringMatching(/^时间快进：等待.+回报$/),
+    },
+  ])
+
+  // 挂号员“今日”记录与分诊护士“已分诊”队列均包含本次演练病例且位于当前上海业务日。
+  const catalog = registrationCatalogSchema.parse(await get('/api/his/v1/catalogs/registration', registrar))
+  const registrations = registrationQueueSchema.parse(await get('/api/his/v1/registrations', registrar))
+  const regItem = registrations.items.find(item => item.caseId === visit.caseId)
+  expect(regItem).toBeDefined()
+  expect(shanghaiBusinessDate(regItem!.arrivedAt)).toBe(catalog.virtualDate)
+  expect(catalog.virtualDate).toBe('2026-12-21')
+
+  const completedTriage = triageQueueSchema.parse(await get('/api/his/v1/triage/queue?status=completed', triage))
+  expect(completedTriage.total).toBe(1)
+  expect(completedTriage.items.map(item => item.caseId)).toEqual([visit.caseId])
+
+  // 报告更正不推进虚拟时钟、不追加快进记录。
+  const targetLab = detail.laboratoryRequests!.requests.find(item => item.id === issuedLabs[0]!.id)!
+  const labReport = targetLab.report!
+  const correctRes = await post(
+    `/api/his/v1/laboratory-requests/${targetLab.id}/reports/${labReport.diagnosticReportId}/actions/correct`,
+    admin,
+    {
+      expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
+      input: {
+        conclusion: '复核后结果确认。',
+        expectedRequestVersion: targetLab.version,
+        reason: '实验室复核更正',
+        results: [{ code: labDefs[0]!.code, value: 6.5 }],
+      },
+    },
+  )
+  expect(correctRes.status, await correctRes.clone().text()).toBe(200)
+  const afterCorrection = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  expect(afterCorrection.virtualTime).toBe(after.virtualTime)
+  const detailAfterCorrection = doctorCaseDetailSchema.parse(await get(`/api/his/v1/doctor/cases/${visit.caseId}`, doctor))
+  expect(detailAfterCorrection.timeAdvances).toEqual(detail.timeAdvances)
+}, 60_000)
+
+it('错峰开单按开立时刻推进、亚分钟向上取整为正整数且已过期的短时检查不推进不记账', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-staggered-clock-'))
+  let currentWallMs = Date.parse('2026-12-21T04:00:00.000Z')
+  const runtime = await createTestClinMeshRuntime({
+    authBaseUrl: 'http://localhost',
+    authSecret: 'synthetic-auth-key-at-least-32-characters',
+    businessNow: () => new Date(currentWallMs),
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+    databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const admin = await signIn(runtime)
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const get = async (path: string, cookie = doctor) =>
+    (await runtime.app.request(path, { headers: { cookie } })).json()
+  const post = (path: string, cookie: string, body: unknown, method = 'POST') => runtime.app.request(path, {
+    method,
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
+  })
+
+  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  const labDefs = seedParallelLabServices(runtime, { workspaceId: scenario.workspaceId, epoch: scenario.epoch })
+  const selection = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'human' as const,
+    participation: 'human' as const,
+    handoff: 'automatic' as const,
+  }
+  expect((await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection },
+  })).status).toBe(200)
+  const waiting = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
+  const visit = waiting.items[0]!
+  expect((await post(`/api/his/v1/encounters/${visit.encounterId}/actions/start-first-visit`, doctor, {
+    expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.taskId}`]: visit.taskVersion },
+    input: {},
+  })).status).toBe(200)
+  const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctor, visit.caseId, {
+    diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease',
+  })
+  const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }
+  const labPath = `/api/his/v1/encounters/${visit.encounterId}/laboratory-request`
+
+  // 04:00:00 开立第 1 项检验（180 分钟，应回报 07:00:00）并先完成自动缴费入队（暂不回报）
+  const d1 = laboratoryRequestDraftResponseSchema.parse(await (await post(`${labPath}/draft`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: 0, catalogItemId: labDefs[0]!.id, indicationCode: 'clinical-assessment' },
+  }, 'PUT')).json()).data.draftVersion
+  const lab1 = issueLaboratoryRequestResponseSchema.parse(await (await post(`${labPath}/actions/issue`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: d1 },
+  })).json()).data
+  runtime.caseSimulation.advanceHandoffs?.()
+  runtime.caseSimulation.advanceHandoffs?.()
+
+  // 20 秒后（04:00:20）开立第 2 项检验（180 分钟，应回报 07:00:20）与心电图（15 分钟，应回报 04:15:20）
+  currentWallMs += 20_000
+  const d2 = laboratoryRequestDraftResponseSchema.parse(await (await post(`${labPath}/draft`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: lab1.draftVersion, catalogItemId: labDefs[1]!.id, indicationCode: 'clinical-assessment' },
+  }, 'PUT')).json()).data.draftVersion
+  const lab2 = issueLaboratoryRequestResponseSchema.parse(await (await post(`${labPath}/actions/issue`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: d2 },
+  })).json()).data
+
+  const examPath = `/api/his/v1/encounters/${visit.encounterId}/examination-request`
+  const ed = await post(`${examPath}/draft`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: 0, indication: '胸闷排查', serviceId: 'examination-ecg-12-lead' },
+  }, 'PUT')
+  const examIssued = issueExaminationRequestResponseSchema.parse(await (await post(`${examPath}/actions/issue`, doctor, {
+    expectedVersions,
+    input: { expectedDraftVersion: (await ed.json()).data.draftVersion },
+  })).json()).data.request
+
+  // 先派发第 1 项检验（推进到 07:00:00），再自动缴费并派发第 2 项检验与心电图
+  await runtime.dispatchPending()
+  for (let i = 0; i < 2; i += 1) {
+    await dispatchAutomaticInvestigation(runtime)
+  }
+  await runtime.dispatchPending()
+
+  const detail = doctorCaseDetailSchema.parse(await get(`/api/his/v1/doctor/cases/${visit.caseId}`, doctor))
+  const after = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  const lab1Authored = detail.laboratoryRequests!.requests.find(item => item.id === lab1.request.id)!.authoredAt!
+  const lab2Authored = detail.laboratoryRequests!.requests.find(item => item.id === lab2.request.id)!.authoredAt!
+  expect(Date.parse(lab1Authored)).toBe(Date.parse('2026-12-21T04:00:00.000Z'))
+  expect(Date.parse(lab2Authored)).toBe(Date.parse('2026-12-21T04:00:20.000Z'))
+  const lab2DueMs = Date.parse(lab2Authored) + 180 * 60_000
+  expect(Date.parse(after.virtualTime)).toBe(lab2DueMs)
+  // 第 1 项检验从 04:00:20 推进到 07:00:00（179m40s -> 向上取整 180 分钟）；
+  // 第 2 项检验从 07:00:00 推进到 07:00:20（20s -> 向上取整 1 分钟，不得写 0）；
+  // 心电图应回报时刻 04:15:20 早于当前 07:00:20，不推进不写记录。
+  expect(examIssued.authoredAt).toBeDefined()
+  expect(Date.parse(examIssued.authoredAt!)).toBe(Date.parse('2026-12-21T04:00:20.000Z'))
+  expect(detail.timeAdvances).toEqual([
+    {
+      minutes: 180,
+      occurredAt: new Date(Date.parse(lab1Authored) + 180 * 60_000).toISOString(),
+      title: `时间快进：等待${labDefs[0]!.nameZh}回报`,
+    },
+    {
+      minutes: 1,
+      occurredAt: new Date(lab2DueMs).toISOString(),
+      title: `时间快进：等待${labDefs[1]!.nameZh}回报`,
+    },
+  ])
 }, 60_000)

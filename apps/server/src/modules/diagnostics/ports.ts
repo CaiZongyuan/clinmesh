@@ -294,7 +294,7 @@ export interface DiagnosticsInpatientAdmissionOwner {
 }
 
 export interface SimulationReportClock {
-  complete(actor: ActorContext, caseId: string, service: string, minutes: number): string | undefined
+  complete(actor: ActorContext, caseId: string, service: string, minutes: number, authoredOn: string): string | undefined
   history(actor: ActorContext, caseId: string): Array<{ occurredAt: string; minutes: number; title: string }>
 }
 

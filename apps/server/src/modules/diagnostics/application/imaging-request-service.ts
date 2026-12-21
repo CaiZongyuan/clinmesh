@@ -749,9 +749,12 @@ export class ImagingRequestService {
         )
       }
       const service = imagingServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
-      const now = this.#contextPort.reportClock?.complete(
-        input.context, request.case_id, service.name, service.modality === 'CT' ? 60 : 30,
-      ) ?? this.#host.virtualTime(input.context)
+      const authoredOn = typeof serviceRequest.authoredOn === 'string' ? serviceRequest.authoredOn : undefined
+      const now = (authoredOn === undefined
+        ? undefined
+        : this.#contextPort.reportClock?.complete(
+            input.context, request.case_id, service.name, service.modality === 'CT' ? 60 : 30, authoredOn,
+          )) ?? this.#host.virtualTime(input.context)
       // 本院检查使用新生成的标识，不复用来源 UID；检查记录与报告在同一事务中创建。
       const studyId = uuidv7()
       const studyInstanceUid = `2.25.${BigInt(`0x${uuidv7().replaceAll('-', '')}`).toString()}`

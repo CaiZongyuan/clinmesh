@@ -772,9 +772,12 @@ export class PathologyRequestService {
         )
       }
       const service = pathologyServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
-      const now = this.#contextPort.reportClock?.complete(
-        input.context, request.case_id, service.name, 4320,
-      ) ?? this.#host.virtualTime(input.context)
+      const authoredOn = typeof serviceRequest.authoredOn === 'string' ? serviceRequest.authoredOn : undefined
+      const now = (authoredOn === undefined
+        ? undefined
+        : this.#contextPort.reportClock?.complete(
+            input.context, request.case_id, service.name, 4320, authoredOn,
+          )) ?? this.#host.virtualTime(input.context)
       const sourceProcedure = pathologySourceProcedureSchema.parse(JSON.parse(request.source_procedure_json))
       // 标本是患者带来的既往手术切片：采集时间取所选来源手术的时间，接收时间是本院收片时间。
       // 来源手术没有本院 Procedure，不写 collection.procedure；R5 的容器须引用 Device，玻片数量写在说明中。

@@ -844,12 +844,22 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )).json()).data.request
 
+    const imgClockCalls: Array<unknown[]> = []
+    imgCreated.runtime.diagnostics.attachReportClock?.({
+      complete: (...args: unknown[]) => {
+        imgClockCalls.push(args)
+        return undefined
+      },
+      history: () => [],
+    })
     await payOutpatientInvestigation(imgCreated.runtime, {
       caseId: imgVisit.outpatientCaseId,
       category: 'imaging',
       chargeItemId: issuedImg.billing!.chargeItemId,
     })
     while (await imgCreated.runtime.dispatcher.dispatchOnce() !== undefined) { /* publish imaging report */ }
+    expect(imgClockCalls).toHaveLength(1)
+    expect(imgClockCalls[0]?.[4]).toBe(issuedImg.authoredAt)
 
     const imgDetail = doctorCaseDetailSchema.parse(await (await imgCreated.runtime.app.request(
       `/api/his/v1/doctor/cases/${imgVisit.outpatientCaseId}`,
@@ -945,12 +955,22 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )).json()).data.request
 
+    const pathClockCalls: Array<unknown[]> = []
+    pathCreated.runtime.diagnostics.attachReportClock?.({
+      complete: (...args: unknown[]) => {
+        pathClockCalls.push(args)
+        return undefined
+      },
+      history: () => [],
+    })
     await payOutpatientInvestigation(pathCreated.runtime, {
       caseId: pathVisit.outpatientCaseId,
       category: 'pathology',
       chargeItemId: issuedPath.billing!.chargeItemId,
     })
     while (await pathCreated.runtime.dispatcher.dispatchOnce() !== undefined) { /* publish pathology report */ }
+    expect(pathClockCalls).toHaveLength(1)
+    expect(pathClockCalls[0]?.[4]).toBe(issuedPath.authoredAt)
 
     const pathDetail = doctorCaseDetailSchema.parse(await (await pathCreated.runtime.app.request(
       `/api/his/v1/doctor/cases/${pathVisit.outpatientCaseId}`,

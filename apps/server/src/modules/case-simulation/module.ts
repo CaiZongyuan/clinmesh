@@ -1,5 +1,7 @@
+import { z } from 'zod'
 import { registerClockCalibration } from './infra/clock-calibration.ts'
 import {
+  BusinessClockError,
   createAttachablePort,
   createDisabledPortProxy,
   createEpochClockStateStore,
@@ -7,6 +9,7 @@ import {
   KERNEL_MODEL_EXECUTION_PORT,
   VirtualBusinessClock,
   WorkspaceRepository,
+  type BusinessClockAdvanceResult,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { CoronaryHandoff } from './application/coronary-handoff.ts'
@@ -787,11 +790,25 @@ export function createCaseSimulationModule(
           const handoffs = scenarioData.handoff?.repository
           if (handoffs && businessClock.mode === 'virtual') {
             diagnosticsRef?.attachReportClock?.({
-              complete(actor, caseId, service, minutes) {
-                if (minutes <= 0 || !handoffs.automatic(actor, caseId)) return undefined
-                const target = new Date(Date.parse(businessClock.now(actor)) + minutes * 60_000).toISOString()
-                const advanced = businessClock.advanceTo(actor, target)
-                handoffs.recordAdvance(actor, caseId, advanced.clockRevision, advanced.virtualTime, minutes, service)
+              complete(actor, caseId, service, minutes, authoredOn) {
+                if (!Number.isFinite(minutes) || minutes <= 0 || !handoffs.automatic(actor, caseId)) return undefined
+                const parsedAuthored = z.iso.datetime({ offset: true }).safeParse(authoredOn)
+                if (!parsedAuthored.success) return undefined
+                const targetMs = Date.parse(parsedAuthored.data) + minutes * 60_000
+                const currentMs = Date.parse(businessClock.now(actor))
+                if (targetMs <= currentMs) return undefined
+                let advanced: BusinessClockAdvanceResult
+                try {
+                  advanced = businessClock.advanceTo(actor, new Date(targetMs).toISOString())
+                } catch (error) {
+                  if (error instanceof BusinessClockError && error.code === 'CLOCK_BACKWARD_ADVANCE') {
+                    return undefined
+                  }
+                  throw error
+                }
+                if (!advanced.changed) return undefined
+                const advancedMinutes = Math.ceil((Date.parse(advanced.virtualTime) - currentMs) / 60_000)
+                handoffs.recordAdvance(actor, caseId, advanced.clockRevision, advanced.virtualTime, advancedMinutes, service)
                 return advanced.virtualTime
               },
               history: (actor, caseId) => handoffs.history(actor, caseId),
