@@ -1,4 +1,5 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import { WEB_BUILD_VERSION_HEADER } from '@clinmesh/contracts/workspace-error'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -13,6 +14,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
 import { runtimeCapabilityQueryKeys, useRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
+import { beginApiMutation, endApiMutation, observeServerBuildVersion } from '../../shell/web-version-sync.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
@@ -172,6 +174,8 @@ export function ResearchSpace({
     }
     setExportPolicyError(null)
     setIsExporting(true)
+    let serverBuild: string | null = null
+    beginApiMutation()
     try {
       const response = await fetch('/api/data/v1/lakehouse/research/export.csv', {
         method: 'POST',
@@ -183,6 +187,7 @@ export function ResearchSpace({
         },
         body: JSON.stringify({ rows: rowsToExport }),
       })
+      serverBuild = response.headers.get(WEB_BUILD_VERSION_HEADER)
       if (!response.ok) {
         let serverMessage: string | undefined
         try {
@@ -217,6 +222,8 @@ export function ResearchSpace({
       )
     } finally {
       setIsExporting(false)
+      endApiMutation()
+      if (serverBuild !== null) observeServerBuildVersion(serverBuild)
     }
   }
 

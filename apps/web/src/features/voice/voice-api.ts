@@ -6,8 +6,10 @@ import {
   type VoiceConfigResponse,
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
+import { WEB_BUILD_VERSION_HEADER } from '@clinmesh/contracts/workspace-error'
 import { isModuleDisabledError, markModuleDisabled } from '../../shell/module-availability.ts'
 import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
+import { beginApiMutation, endApiMutation, observeServerBuildVersion } from '../../shell/web-version-sync.ts'
 import { buildVoiceRequestHeaders, readVoiceSettings, type StoredVoiceSettings } from './voice-settings-storage.ts'
 
 export class VoiceApiError extends Error {
@@ -39,19 +41,25 @@ export async function getVoiceConfig(
   signal?: AbortSignal,
   settings: StoredVoiceSettings = readVoiceSettings(),
 ): Promise<VoiceConfigResponse> {
-  const response = await fetch('/api/voice/config', {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers: {
-      ...buildPractitionerRoleHeader(),
-      ...buildVoiceRequestHeaders(settings),
-    },
-    ...(signal === undefined ? {} : { signal }),
-  })
-  if (!response.ok) {
-    throw await parseErrorResponse(response)
+  let serverBuild: string | null = null
+  try {
+    const response = await fetch('/api/voice/config', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        ...buildPractitionerRoleHeader(),
+        ...buildVoiceRequestHeaders(settings),
+      },
+      ...(signal === undefined ? {} : { signal }),
+    })
+    serverBuild = response.headers.get(WEB_BUILD_VERSION_HEADER)
+    if (!response.ok) {
+      throw await parseErrorResponse(response)
+    }
+    return voiceConfigResponseSchema.parse(await response.json())
+  } finally {
+    if (serverBuild !== null) observeServerBuildVersion(serverBuild)
   }
-  return voiceConfigResponseSchema.parse(await response.json())
 }
 
 export async function synthesizeSpeechWav(
@@ -59,26 +67,34 @@ export async function synthesizeSpeechWav(
   signal?: AbortSignal,
   settings: StoredVoiceSettings = readVoiceSettings(),
 ): Promise<Blob> {
-  const response = await fetch('/api/voice/tts', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      ...buildPractitionerRoleHeader(),
-      ...buildVoiceRequestHeaders(settings),
-    },
-    body: JSON.stringify(request),
-    ...(signal === undefined ? {} : { signal }),
-  })
-  if (!response.ok) {
-    throw await parseErrorResponse(response)
+  let serverBuild: string | null = null
+  beginApiMutation()
+  try {
+    const response = await fetch('/api/voice/tts', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildPractitionerRoleHeader(),
+        ...buildVoiceRequestHeaders(settings),
+      },
+      body: JSON.stringify(request),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    serverBuild = response.headers.get(WEB_BUILD_VERSION_HEADER)
+    if (!response.ok) {
+      throw await parseErrorResponse(response)
+    }
+    voiceSynthesisMetadataSchema.parse({
+      voice: response.headers.get('x-clinmesh-voice'),
+      rate: Number(response.headers.get('x-clinmesh-voice-rate')),
+      format: response.headers.get('content-type')?.split(';')[0] === 'audio/wav' ? 'wav' : undefined,
+    })
+    return await response.blob()
+  } finally {
+    endApiMutation()
+    if (serverBuild !== null) observeServerBuildVersion(serverBuild)
   }
-  voiceSynthesisMetadataSchema.parse({
-    voice: response.headers.get('x-clinmesh-voice'),
-    rate: Number(response.headers.get('x-clinmesh-voice-rate')),
-    format: response.headers.get('content-type')?.split(';')[0] === 'audio/wav' ? 'wav' : undefined,
-  })
-  return await response.blob()
 }
 
 export function buildVoiceSttWebSocketUrl(): string {
@@ -142,14 +158,22 @@ export async function uploadRecording(
   { caseId, sessionId, revision }: AmbientSession, file: File, signal: AbortSignal,
 ) {
   const query = new URLSearchParams({ caseId, sessionId, revision: String(revision) })
-  const response = await fetch('/api/voice/recording?' + query, {
-    method: 'POST', credentials: 'same-origin', signal, redirect: 'error',
-    headers: {
-      ...buildPractitionerRoleHeader(),
-      ...buildVoiceRequestHeaders(readVoiceSettings()),
-      'Content-Type': 'audio/wav',
-    },
-    body: file,
-  })
-  if (response.status !== 204) throw await parseErrorResponse(response)
+  let serverBuild: string | null = null
+  beginApiMutation()
+  try {
+    const response = await fetch('/api/voice/recording?' + query, {
+      method: 'POST', credentials: 'same-origin', signal, redirect: 'error',
+      headers: {
+        ...buildPractitionerRoleHeader(),
+        ...buildVoiceRequestHeaders(readVoiceSettings()),
+        'Content-Type': 'audio/wav',
+      },
+      body: file,
+    })
+    serverBuild = response.headers.get(WEB_BUILD_VERSION_HEADER)
+    if (response.status !== 204) throw await parseErrorResponse(response)
+  } finally {
+    endApiMutation()
+    if (serverBuild !== null) observeServerBuildVersion(serverBuild)
+  }
 }

@@ -1,5 +1,7 @@
 import { PRACTITIONER_ROLE_HEADER, workspaceCursorPosition, workspaceEventFrameSchema, type SessionContext } from '@clinmesh/contracts/his'
+import { WEB_BUILD_VERSION_HEADER } from '@clinmesh/contracts/workspace-error'
 import type { QueryClient } from '@tanstack/react-query'
+import { observeServerBuildVersion } from '../../shell/web-version-sync.ts'
 
 export function careOperationsListQueryKey(actor: SessionContext['actor']) {
   return ['care-operations-work-items', actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId] as const
@@ -59,6 +61,7 @@ export function subscribeCareOperationsEvents(
       const headers = new Headers({ [PRACTITIONER_ROLE_HEADER]: role! })
       if (cursor) headers.set('last-event-id', cursor)
       const response = await fetch('/api/his/v1/workspace/events', { headers, signal, credentials: 'same-origin' })
+      observeServerBuildVersion(response.headers.get(WEB_BUILD_VERSION_HEADER))
       if ([400, 401, 403, 404].includes(response.status)) return
       if (!response.ok || !response.body) throw new Error('Event stream unavailable')
       const reader = response.body.getReader()

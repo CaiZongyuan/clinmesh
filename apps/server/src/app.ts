@@ -10,6 +10,7 @@ import {
   createAppErrorHandler,
   createCommandReceiptsHandler,
   createRequestContextMiddleware,
+  createWebBuildVersionReader,
   mountStaticWebAssets,
   mountPatientAssets,
 } from './http/app-runtime-handlers.ts'
@@ -52,8 +53,11 @@ export function createApp(options: CreateAppOptions = {}) {
   const app = new Hono()
   const workspaceEvents = new AbortController()
   const handleAppError = createAppErrorHandler(options.telemetry)
+  const readWebBuildVersion = options.webRoot !== undefined
+    ? createWebBuildVersionReader(options.webRoot)
+    : undefined
 
-  app.use('*', createRequestContextMiddleware(options.telemetry))
+  app.use('*', createRequestContextMiddleware(options.telemetry, readWebBuildVersion))
   app.onError(handleAppError)
 
   // `/metrics` 仅在独立指标监听器（默认 127.0.0.1）提供；主业务服务端口必须确定返回 404。
