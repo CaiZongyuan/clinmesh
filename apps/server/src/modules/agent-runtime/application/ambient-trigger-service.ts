@@ -1,7 +1,7 @@
 import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { AmbientRunRepository } from '../infra/ambient-run-repository.ts'
 import { randomUUID } from 'node:crypto'
-import { pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
+import { hasDraftClinicianContent, pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
 import type {
   AmbientSourceLocator,
   ChangesetSourceReference,
@@ -718,9 +718,11 @@ export class AmbientTriggerService {
         if (changeset.lastPreviewRev === changeset.rev && changeset.lastPreviewAt !== null) {
           return 'preview'
         }
+        // 只有医生本人在改的诊断或医嘱才算正在编辑；仅含助手建议的草稿组不拦后台病历整理。
         if (
           triggerKind !== 'manual-retry'
-          && changeset.groups.some(group => group.status === 'draft' && group.groupKind !== 'clinical-note')
+          && changeset.groups.some(group => group.status === 'draft' && group.groupKind !== 'clinical-note'
+            && hasDraftClinicianContent(group.groupKind, group.payload))
         ) {
           return 'order-draft'
         }

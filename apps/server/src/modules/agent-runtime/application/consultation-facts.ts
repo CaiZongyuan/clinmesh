@@ -19,6 +19,24 @@ const instructions = [
 export const jsonSchema = factJsonSchema(z.strictObject({ changes: wireChanges }))
 const output = z.strictObject({ changes: z.array(decodedChange).max(64) })
 
+function createOutputSchema(knownFactIds: ReadonlySet<string>) {
+  return output.superRefine((data, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, change] of data.changes.entries()) {
+      if (change.factId === undefined) continue
+      if (!knownFactIds.has(change.factId)) {
+        ctx.addIssue({ code: 'custom', path: ['changes', index, 'factId'], message: '更正目标不存在' })
+        continue
+      }
+      if (seen.has(change.factId)) {
+        ctx.addIssue({ code: 'custom', path: ['changes', index, 'factId'], message: '更正目标重复' })
+        continue
+      }
+      seen.add(change.factId)
+    }
+  })
+}
+
 export async function collectConsultationFacts(
   options: Pick<AmbientTriggerServiceOptions, 'modelExecution' | 'executeAmbientTurn'>,
   commands: UnitOfWork['commands'], resolver: OutpatientSubjectResolverPort, facts: VisitFactsPort,
@@ -40,6 +58,7 @@ export async function collectConsultationFacts(
     }
     if (commands.replayIfExists(invocation)) continue
     const visitFacts = facts.read(actor, scope)!
+    const outputSchema = createOutputSchema(new Set(visitFacts.facts.map(item => item.factId)))
     const question = turns.findLast(item => item.kind === 'text' && item.speaker === 'doctor' && item.sequence < turn.sequence)
     if (!question) continue
     const userPayload = { visitFacts, question: question.messageText, text: turn.messageText }
@@ -50,8 +69,8 @@ export async function collectConsultationFacts(
     const content = await options.executeAmbientTurn({
       agent: 'ambient', collectFacts: true, requestId, model, instructions, signal: combined, payload: JSON.stringify(userPayload),
       invoke: async () => (await provider.completeJson({
-        model, signal: combined, maxAttempts: 1, schemaName: 'consultation_history_increment', jsonSchema,
-        validate: value => output.safeParse(value).success, systemPrompt: instructions, userPayload,
+        model, signal: combined, maxAttempts: 2, schemaName: 'consultation_history_increment', jsonSchema,
+        validate: value => outputSchema.safeParse(value).success, systemPrompt: instructions, userPayload,
         usageContext: {
           workspaceId: actor.workspaceId, epoch: actor.epoch, actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
           taskId, stage: 'consultation', trigger: 'automatic', sources: [{ kind: 'case', id: caseId, relationship: 'trigger' }],
@@ -59,7 +78,7 @@ export async function collectConsultationFacts(
       })).content,
     })
     combined.throwIfAborted()
-    const changes = output.parse(JSON.parse(content)).changes.map(({ quote, ...item }) => ({
+    const changes = outputSchema.parse(JSON.parse(content)).changes.map(({ quote, ...item }) => ({
       ...item, sources: [{ kind: 'patient', sessionId: caseId, turn: turn.sequence, quote }],
     }))
     const write = changes.length ? visitFactWriteSchema.parse({ changes, expectedVersion: visitFacts.version }) : undefined

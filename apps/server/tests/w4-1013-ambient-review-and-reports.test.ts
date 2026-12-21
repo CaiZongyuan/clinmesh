@@ -25,6 +25,8 @@ import { ambientViewSchema } from '@clinmesh/contracts/voice'
 import { afterEach, describe, expect, it } from 'vitest'
 import { getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
+import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../src/modules/identity/ports.ts'
 import { useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import {
   createImagingRuntime,
@@ -39,6 +41,7 @@ import {
 } from './fixtures/outpatient-order-gate.ts'
 import { breastCaseBundle, lumpectomy } from './fixtures/pathology-scenario.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
+import { commandHeaders } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 function post(cookie: string, body: unknown, method: 'POST' | 'PUT' = 'POST') {
@@ -643,6 +646,69 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(deferredReview.agentWorkLog[0]!.status).toBe('completed')
     expect(deferredReview.agentWorkLog[0]!.summary).toContain('暂缓')
+
+    // 诊断草稿组只剩助手建议、医生未动过时，不算医生正在编辑，后台病历整理照常写入。
+    const discardDxRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: revAfterDefer,
+        edits: [{ groupKind: 'diagnosis-set', action: 'discard-group' }],
+      },
+    }))
+    expect(discardDxRes.status, await discardDxRes.clone().text()).toBe(200)
+    const doctorContext = await runtime.identity.resolveActorContext(
+      new Headers(commandHeaders(doctor)),
+      'clinical-changeset.edit',
+    )
+    const assistantDx = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).propose({
+      context: {
+        ...doctorContext,
+        actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+        actorKind: 'agent',
+        delegatingActorId: doctorContext.actorId,
+      },
+      idempotencyKey: randomUUID(),
+      body: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: revAfterDefer + 1,
+        turnId: 'advice-only-diagnosis',
+        proposals: [{
+          groupKind: 'diagnosis-set',
+          entries: [{
+            fieldPath: 'diagnosis.items',
+            operation: 'list-add',
+            sourceReferences: [],
+            value: { rowId: 'dx-advice-only', catalogItemId: 'dx-coronary-heart-disease', role: 'primary' },
+          }],
+        }],
+      },
+    }).data.changeset
+    const adviceOnlyGroup = assistantDx.groups.find(group => group.groupKind === 'diagnosis-set' && group.status === 'draft')!
+    expect(adviceOnlyGroup.agentDrafts).toHaveLength(1)
+    expect(adviceOnlyGroup.payload).toEqual({})
+
+    const adviceOnlySegRes = await runtime.app.request(
+      '/api/his/v1/voice/ambient-scribe/manual-segment',
+      post(doctor, { input: { caseId: visit.caseId, speaker: 'patient', text: '上两层楼也会有点闷。' } }),
+    )
+    expect(adviceOnlySegRes.status, await adviceOnlySegRes.clone().text()).toBe(200)
+    await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
+    const afterAdviceOnly = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`,
+        { headers: { cookie: doctor } },
+      )).json(),
+    ).changeset!
+    expect(afterAdviceOnly.rev).toBeGreaterThan(assistantDx.rev)
+    const adviceOnlyReview = encounterReviewResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
+    )
+    expect(adviceOnlyReview.agentWorkLog[0]).toMatchObject({ status: 'needs-review' })
+    expect(adviceOnlyReview.agentWorkLog[0]!.summary).not.toContain('暂缓')
+    const adviceOnlyNoteGroup = afterAdviceOnly.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')!
+    expect(adviceOnlyNoteGroup.agentDrafts.some(draft => draft.turnId === `ambient-trigger:${adviceOnlyReview.agentWorkLog[0]!.runId}`)).toBe(true)
 
     // 关闭期间中断的整理不能在下一次读取时仍显示为运行中。
     blockFirstAmbient = true
