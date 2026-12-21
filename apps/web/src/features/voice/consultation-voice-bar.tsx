@@ -20,6 +20,7 @@ import {
   VolumeXIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { hasActiveModalOverlay } from '../../shell/web-version-sync.ts'
 import type { UseVoiceCaptureResult } from './use-voice-capture.ts'
 import { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
 import { updateVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'
@@ -64,13 +65,6 @@ function isShortcutBlockedTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.isContentEditable) return true
   return target.closest(INTERACTIVE_SHORTCUT_BLOCKER_SELECTOR) !== null
-}
-
-function hasActiveModalOverlay(): boolean {
-  if (typeof document === 'undefined') return false
-  return document.querySelector(
-    'dialog[open], [role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]), [aria-modal="true"]:not([hidden]):not([aria-hidden="true"]):not([data-closed])',
-  ) !== null
 }
 
 export interface ConsultationVoiceBarProps {

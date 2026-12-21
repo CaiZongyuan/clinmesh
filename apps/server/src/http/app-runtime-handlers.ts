@@ -1,4 +1,6 @@
-import { extname } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
+import { WEB_BUILD_VERSION_HEADER, parseAssetHashFromPath } from '@clinmesh/contracts/workspace-error'
 import { serveStatic } from '@hono/node-server/serve-static'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
@@ -36,16 +38,88 @@ const commandReceiptQuerySchema = z.object({
 }).strict()
 
 const requestCorrelationIds = new WeakMap<Request, string>()
+const requestWebBuildVersions = new WeakMap<Request, string>()
 
-function isServicePath(path: string): boolean {
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g
+const SCRIPT_ELEMENT_PATTERN = /<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi
+const HTML_ATTRIBUTE_PATTERN = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+
+export function parseWebBuildVersionFromHtml(html: string): string | null {
+  const withoutComments = html.replaceAll(HTML_COMMENT_PATTERN, '')
+  for (const elementMatch of withoutComments.matchAll(SCRIPT_ELEMENT_PATTERN)) {
+    const rawAttributes = elementMatch[1] ?? ''
+    let isModule = false
+    let src: string | undefined
+    for (const attrMatch of rawAttributes.matchAll(HTML_ATTRIBUTE_PATTERN)) {
+      const name = attrMatch[1]?.toLowerCase()
+      const value = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? ''
+      if (name === 'type' && value.toLowerCase() === 'module') isModule = true
+      else if (name === 'src') src = value
+    }
+    if (!isModule || src === undefined || !src.includes('/assets/main-')) continue
+    const hash = parseAssetHashFromPath(src)
+    if (hash !== null) return hash
+  }
+  return null
+}
+
+export function createWebBuildVersionReader(webRoot: string): () => Promise<string | null> {
+  const indexPath = join(webRoot, 'index.html')
+  let cachedKey: string | null = null
+  let cachedVersion: string | null = null
+  return async () => {
+    try {
+      const info = await stat(indexPath)
+      const key = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+      if (key === cachedKey) return cachedVersion
+      const version = parseWebBuildVersionFromHtml(await readFile(indexPath, 'utf8'))
+      cachedKey = key
+      cachedVersion = version
+      return version
+    } catch {
+      cachedKey = null
+      cachedVersion = null
+      return null
+    }
+  }
+}
+
+function isApiOrFhirPath(path: string): boolean {
   return (
     path === '/api'
     || path.startsWith('/api/')
     || path === '/fhir'
     || path.startsWith('/fhir/')
+  )
+}
+
+function isServicePath(path: string): boolean {
+  return (
+    isApiOrFhirPath(path)
     || path === '/metrics'
     || path.startsWith('/metrics/')
   )
+}
+
+function attachServiceResponseHeaders(
+  context: Context,
+  correlationId: string,
+  webBuildVersion?: string,
+): void {
+  context.header('X-Correlation-Id', correlationId)
+  if (webBuildVersion === undefined || !isApiOrFhirPath(context.req.path)) return
+  context.header(WEB_BUILD_VERSION_HEADER, webBuildVersion)
+  if (context.res.headers.has('access-control-allow-origin')) {
+    const existing = context.res.headers.get('access-control-expose-headers')
+    if (existing === null || existing.trim() === '') {
+      context.header('Access-Control-Expose-Headers', WEB_BUILD_VERSION_HEADER)
+    } else {
+      const tokens = existing.split(',').map(item => item.trim().toLowerCase())
+      if (!tokens.includes('*') && !tokens.includes(WEB_BUILD_VERSION_HEADER.toLowerCase())) {
+        context.header('Access-Control-Expose-Headers', `${existing}, ${WEB_BUILD_VERSION_HEADER}`)
+      }
+    }
+  }
 }
 
 function resolveTelemetryHttpRoute(context: Context): string {
@@ -63,17 +137,26 @@ function resolveTelemetryHttpRoute(context: Context): string {
   return '/unmatched'
 }
 
-export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): MiddlewareHandler {
+export function createRequestContextMiddleware(
+  telemetry?: ClinMeshTelemetry,
+  readWebBuildVersion?: () => Promise<string | null>,
+): MiddlewareHandler {
   return async (context, next) => {
     const correlationId = ensureRequestCorrelationId(context)
     requestCorrelationIds.set(context.req.raw, correlationId)
+    const webBuildVersion = readWebBuildVersion !== undefined && isApiOrFhirPath(context.req.path)
+      ? await readWebBuildVersion()
+      : null
+    if (webBuildVersion !== null) {
+      requestWebBuildVersions.set(context.req.raw, webBuildVersion)
+    }
     bindHttpRequestMeta(context.req.raw.headers, {
       method: context.req.raw.method,
       pathname: context.req.path,
     })
     if (telemetry === undefined) {
       await next()
-      context.header('X-Correlation-Id', correlationId)
+      attachServiceResponseHeaders(context, correlationId, webBuildVersion ?? undefined)
       return
     }
     await telemetry.runHttpSpan(
@@ -84,7 +167,7 @@ export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): M
       },
       async (setResult) => {
         await next()
-        context.header('X-Correlation-Id', correlationId)
+        attachServiceResponseHeaders(context, correlationId, webBuildVersion ?? undefined)
         setResult({
           route: resolveTelemetryHttpRoute(context),
           statusCode: context.res.status,
@@ -98,12 +181,13 @@ export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): M
 export function createAppErrorHandler(telemetry?: ClinMeshTelemetry) {
   return function handleAppError(error: unknown, context: Context) {
     const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
+    const webBuildVersion = requestWebBuildVersions.get(context.req.raw)
     if (error instanceof DemoProfileCapabilityError) {
-      context.header('X-Correlation-Id', correlationId)
+      attachServiceResponseHeaders(context, correlationId, webBuildVersion)
       return demoProfileCapabilityErrorResponse(context, error)
     }
     if (error instanceof ModuleDisabledError || error instanceof AgentActionProposalError) {
-      context.header('X-Correlation-Id', correlationId)
+      attachServiceResponseHeaders(context, correlationId, webBuildVersion)
       return context.json(apiErrorBody(context, error.code, error.message), error.status)
     }
     reportRuntimeError({
@@ -121,7 +205,7 @@ export function createAppErrorHandler(telemetry?: ClinMeshTelemetry) {
       errorType: safeTelemetryErrorType(error),
       errorCode: safeTelemetryErrorCode(error),
     })
-    context.header('X-Correlation-Id', correlationId)
+    attachServiceResponseHeaders(context, correlationId, webBuildVersion)
     if (context.req.path === '/fhir' || context.req.path.startsWith('/fhir/')) {
       return context.json(
         {

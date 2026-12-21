@@ -437,4 +437,74 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       view.queryClient.clear()
     }
   })
+
+  it('defers version-skew reload until CSV export POST completes and reports its build header', async () => {
+    const allowedMatrix = buildCapabilityMatrix({ 'local-file-export': true })
+    const reload = vi.fn()
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { origin: origLocation.origin, pathname: '/research', search: '', reload },
+    })
+    const entry = document.createElement('script')
+    entry.type = 'module'
+    entry.src = '/assets/main-OldVer01.js'
+    document.head.append(entry)
+    sessionStorage.clear()
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    let resolveExport!: (response: Response) => void
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/assembly/v1/capabilities')) return Response.json(allowedMatrix)
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return Response.json({ mode: 'virtual', now: '2026-12-01T08:00:00Z', revision: 1 })
+      }
+      if (url.includes('/api/his/v1/patients')) {
+        return Response.json({
+          items: [{
+            id: 'pat-1', identifier: 'MRN-001', name: '合成导出测试',
+            gender: 'male', birthDate: '1970-05-12', synthetic: true as const, versionId: '1',
+          }],
+          page: 1, pageSize: 20, total: 1,
+        })
+      }
+      if (url.includes('/api/data/v1/lakehouse/research/export.csv')) {
+        return new Promise<Response>(resolve => { resolveExport = resolve })
+      }
+      return Response.json({}, { status: 404 })
+    })
+
+    const view = renderResearchSpace('outpatient-doctor')
+    try {
+      await waitFor(() => {
+        expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(false)
+      })
+      fireEvent.click(screen.getByTestId('research-export-csv-btn'))
+      await waitFor(() => { expect(resolveExport).toBeDefined() })
+
+      const { observeServerBuildVersion } = await import('../../shell/web-version-sync.ts')
+      observeServerBuildVersion('NewVer01')
+      expect(reload).not.toHaveBeenCalled()
+
+      resolveExport(new Response('id,name\n1,test\n', {
+        status: 200,
+        headers: { 'content-type': 'text/csv', 'X-ClinMesh-Web-Build': 'NewVer01' },
+      }))
+      await waitFor(() => {
+        expect(reload).toHaveBeenCalledTimes(1)
+      })
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1)
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      entry.remove()
+      sessionStorage.clear()
+      Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
+      view.unmount()
+      view.queryClient.clear()
+    }
+  })
 })

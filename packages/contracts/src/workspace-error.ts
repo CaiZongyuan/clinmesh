@@ -1,7 +1,13 @@
 import { z } from 'zod'
 
 // Only allow Vite fingerprints and source coordinates, never raw URLs or component props.
+export const WEB_BUILD_VERSION_HEADER = 'X-ClinMesh-Web-Build' as const
 export const assetHashSchema = z.base64url().length(8)
+
+export function parseAssetHashFromPath(path: string): string | null {
+  if (!path.endsWith('.js') || path.at(-12) !== '-') return null
+  return assetHashSchema.safeParse(path.slice(-11, -3)).data ?? null
+}
 export const workspaceFrameSchema = z.strictObject({
   chunk: assetHashSchema,
   line: z.int().positive().max(10_000_000),

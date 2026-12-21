@@ -141,3 +141,35 @@ it('候诊时未选择患者也立即刷新快进后的业务时钟', async () =
     client.clear()
   }
 })
+
+it('上报 SSE 重连响应头中的 X-ClinMesh-Web-Build', async () => {
+  vi.stubGlobal('document', {
+    ...globalThis.document,
+    head: undefined,
+    querySelector: (selector: string) => selector.includes('/assets/main-')
+      ? { src: 'http://localhost/assets/main-OldVer01.js' }
+      : null,
+    activeElement: null,
+    querySelectorAll: () => [],
+  })
+  const reload = vi.fn()
+  vi.stubGlobal('location', { origin: 'http://localhost', pathname: '/consultation', search: '', reload })
+  const store = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v) },
+    removeItem: (k: string) => { store.delete(k) },
+  })
+  vi.stubGlobal('fetch', () => new Response('', {
+    headers: { 'X-ClinMesh-Web-Build': 'NewVer01' },
+  }))
+  const client = new QueryClient()
+  const stop = subscribeDoctorEvents(client, 'user', actor, () => undefined)
+  try {
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
+})
