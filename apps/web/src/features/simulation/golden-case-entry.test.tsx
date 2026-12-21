@@ -335,6 +335,8 @@ describe('GoldenCaseEntry', () => {
 
     const caseBButton = await screen.findByRole('button', { name: /病例二/ })
     await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(screen.getByRole('button', { name: 'AI 自动完成预问诊' }))
+    await user.click(screen.getByRole('button', { name: '真人面对面' }))
     await user.click(caseBButton)
     await user.click(await screen.findByRole('button', { name: '重新开始' }))
 
@@ -354,7 +356,7 @@ describe('GoldenCaseEntry', () => {
         journey: 'coronary-outpatient',
         restart: true,
         confirmPending: true,
-        selection: { draftId: 'chest-b' },
+        selection: { draftId: 'chest-b', previsitMode: 'ai', participation: 'human', handoff: 'automatic' },
       },
     })
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b2'))
@@ -372,7 +374,7 @@ describe('GoldenCaseEntry', () => {
         runId: '33333333-3333-4333-8333-333333333333',
         previsitMode: 'ai',
         participation: 'ai',
-        handoff: 'automatic',
+        handoff: 'manual',
       },
       stage: 'doctor',
       startedAt: '2026-12-16T09:12:00+08:00',
@@ -428,6 +430,7 @@ describe('GoldenCaseEntry', () => {
 
     const caseBButton = await screen.findByRole('button', { name: /病例二/ })
     await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(screen.getByRole('button', { name: 'AI 自动完成预问诊' }))
     await user.click(caseBButton)
     await user.click(await screen.findByRole('button', { name: '重新开始' }))
     await screen.findByRole('button', { name: '结束并重新开始' })
@@ -440,7 +443,7 @@ describe('GoldenCaseEntry', () => {
       input: {
         journey: 'coronary-outpatient',
         restart: true,
-        selection: { draftId: 'chest-b' },
+        selection: { draftId: 'chest-b', previsitMode: 'ai', participation: 'ai', handoff: 'automatic' },
       },
     })
     expect((prepareBodies[0] as { input: { confirmPending?: boolean } }).input.confirmPending).toBeUndefined()

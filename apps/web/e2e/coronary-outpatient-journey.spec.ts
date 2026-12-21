@@ -750,6 +750,39 @@ async function openDoctorExercise(doctor: Page, app: { origin: string; password:
   return entry
 }
 
+test('未完成预问诊时浏览器返回，切换病例后按新选择的 AI 模式重新体验', async ({ page, webRoot }, info) => {
+  const app = await clinicServer(webRoot, await buildPatientH5Bundle(info.outputPath('restart-h5')))
+  try {
+    const entry = await openDoctorExercise(page, app)
+    const open = page.getByRole('button', { name: '选择黄金案例' })
+    await entry.getByRole('button', { name: '开始体验' }).click()
+    await expect(page.getByLabel('回复', { exact: true })).toBeVisible()
+    const number = page.getByText(/门诊号 CM-OP-/)
+    const firstNumber = await number.innerText()
+    await page.goBack()
+    await open.click()
+    await entry.getByRole('button', { name: /病例二/ }).click()
+    await entry.getByRole('button', { name: '开始体验' }).click()
+    await expect(page.getByLabel('回复', { exact: true })).toBeVisible()
+    await expect(number).toBeVisible()
+    await expect(number).not.toHaveText(firstNumber)
+    await page.goBack()
+    await open.click()
+    await entry.getByRole('button', { name: 'AI 自动完成预问诊' }).click()
+    await entry.getByRole('button', { name: '重新体验' }).click()
+    const prepare = page.waitForRequest(request => request.url().endsWith('/golden-pack/prepare'))
+    await page.getByRole('button', { name: '结束并重新开始' }).click()
+    expect((await prepare).postDataJSON()).toMatchObject({
+      input: { restart: true, selection: { draftId: 'chest-b', previsitMode: 'ai' } },
+    })
+    await expect(entry).toBeHidden()
+    await expect(page.getByRole('button', { name: '开始首诊' })).toBeVisible()
+    await expect(page).toHaveURL(/\/consultation/)
+  } finally {
+    await app.close()
+  }
+})
+
 test('医生补选显示项目与依据，手工开单后同步标记，处方数量随规则给药推算', async ({ page: doctor, webRoot }) => {
   const app = await clinicServer(webRoot)
   try {
