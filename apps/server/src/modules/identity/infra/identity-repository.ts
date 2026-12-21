@@ -722,6 +722,12 @@ export class IdentityRepository {
     return row?.id
   }
 
+  updateUserNameIfMatches(userId: string, oldName: string, newName: string, nowMs: number): void {
+    this.#database.driver.prepare(
+      'UPDATE user SET name = ?, updated_at = ? WHERE id = ? AND name = ?',
+    ).run(newName, nowMs, userId, oldName)
+  }
+
   hasActiveAdministrator(workspaceId: string): boolean {
     return hasActiveAdministratorOnDriver(
       { prepare: sql => this.#database.driver.prepare<Array<string | number | null>>(sql) },

@@ -489,9 +489,7 @@ export function patientSummary(
   const name = Array.isArray(resource.name)
     ? (resource.name[0] as { text?: unknown } | undefined)?.text
     : undefined
-  const clinicalName = typeof name === 'string'
-    ? name.replace(/^合成(?:候选|密度)?患者/, '').replace(/^Synthetic\s+(?:candidate\s+)?patient\s+/i, '')
-    : ''
+  const clinicalName = typeof name === 'string' ? name : ''
   const address = options?.omitAddress === true ? undefined : patientAddressText(resource)
   return {
     ...(address === undefined ? {} : { address }),

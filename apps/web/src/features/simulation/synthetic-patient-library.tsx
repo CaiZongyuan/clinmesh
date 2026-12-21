@@ -96,7 +96,7 @@ const copy = {
     providerMissing: 'Synthea Provider is not configured', providerUnavailable: 'Synthea Provider is unavailable',
     ageYears: '{count} years', patientSingular: '{count} patient', patientPlural: '{count} patients',
     minimumAge: 'Minimum age', maximumAge: 'Maximum age', gender: 'Gender',
-    genderAny: 'Any', genderFemale: 'Female', genderMale: 'Male', avatarLabel: '{name} synthetic avatar',
+    genderAny: 'Any', genderFemale: 'Female', genderMale: 'Male', avatarLabel: '{name} avatar',
     address: 'Address', advanced: 'Advanced settings', allModules: 'All Synthea modules',
     batch: 'Generation batch', brief: 'Patient Persona', briefFailed: 'Persona generation failed', briefGenerate: 'Generate persona',
     briefStatus: {
@@ -108,7 +108,7 @@ const copy = {
     caseType: 'Case type', clinicalSeed: 'Clinical seed',
     contact: 'Contact', editProfile: 'Edit profile', email: 'Email',
     emptyDescription: 'Generate localized longitudinal Synthea records for up to ten patients.',
-    emptyTitle: 'No synthetic patients yet', externalHistory: 'External synthetic R4 history',
+    emptyTitle: 'No patients yet', externalHistory: 'External R4 history',
     filterModules: 'Limit Synthea modules', generate: 'Generate patients',
     generationFailed: 'Patient generation failed',
     generationStatus: {
@@ -118,9 +118,9 @@ const copy = {
       succeeded: 'Profiles and cases are ready',
     },
     history: 'Source history', historyEntries: '{count} records', historyStart: 'History start', identity: 'Identity',
-    insurance: 'Simulated insurance', libraryDescription: 'Localized source history and immutable current cases.',
-    libraryTitle: 'Synthetic patient library', mrn: 'MRN', name: 'Display name',
-    nationalId: 'Synthetic national ID', next: 'Next', noCase: 'No usable current case',
+    insurance: 'Insurance', libraryDescription: 'Localized source history and immutable current cases.',
+    libraryTitle: 'Patient library', mrn: 'MRN', name: 'Display name',
+    nationalId: 'National ID', next: 'Next', noCase: 'No usable current case',
     noHistory: 'No visible source history', patientCount: 'Patient count', phone: 'Phone',
     populationSeed: 'Population seed', previous: 'Previous',
     target: 'Targeted case', targetAgeMismatch: 'Age must stay within {min}–{max} years for the selected profile',
@@ -136,7 +136,7 @@ const copy = {
     providerMissing: '未配置 Synthea Provider', providerUnavailable: 'Synthea Provider 不可用',
     ageYears: '{count} 岁', patientSingular: '{count} 名患者', patientPlural: '{count} 名患者',
     minimumAge: '最小年龄', maximumAge: '最大年龄', gender: '性别',
-    genderAny: '不限', genderFemale: '女', genderMale: '男', avatarLabel: '{name}的合成头像',
+    genderAny: '不限', genderFemale: '女', genderMale: '男', avatarLabel: '{name}的头像',
     address: '地址', advanced: '高级设置', allModules: '全部 Synthea 模块', batch: '生成批次', brief: '患者档案', briefFailed: '档案生成失败', briefGenerate: '生成患者档案',
     briefStatus: {
       failed: '患者档案生成失败',
@@ -146,7 +146,7 @@ const copy = {
     },
     caseType: '病例类型', clinicalSeed: '临床 seed', contact: '联系方式', editProfile: '编辑档案',
     email: '电子邮箱', emptyDescription: '生成完整中文 Synthea 纵向病历，每批最多 10 人。',
-    emptyTitle: '还没有合成患者', externalHistory: '外部合成 R4 历史', filterModules: '限制 Synthea 模块',
+    emptyTitle: '还没有患者', externalHistory: '外部 R4 历史', filterModules: '限制 Synthea 模块',
     generate: '生成患者', generationFailed: '患者生成失败',
     generationStatus: {
       failed: '患者生成失败',
@@ -154,9 +154,9 @@ const copy = {
       running: '患者生成中',
       succeeded: '患者档案与病例已生成',
     },
-    history: '来源历史', historyEntries: '{count} 条记录', historyStart: '历史起始日期', identity: '身份信息', insurance: '模拟保险',
-    libraryDescription: '中文来源病史与不可变本次病例。', libraryTitle: '合成患者库', mrn: 'MRN',
-    name: '展示姓名', nationalId: '模拟身份证', next: '下一页', noCase: '没有可用的本次病例',
+    history: '来源历史', historyEntries: '{count} 条记录', historyStart: '历史起始日期', identity: '身份信息', insurance: '医疗保障',
+    libraryDescription: '中文来源病史与不可变本次病例。', libraryTitle: '患者库', mrn: 'MRN',
+    name: '展示姓名', nationalId: '身份证', next: '下一页', noCase: '没有可用的本次病例',
     noHistory: '没有可见来源历史', patientCount: '患者人数', phone: '手机号码', populationSeed: '人口 seed',
     previous: '上一页', resourceDetail: '历史记录详情', save: '保存档案', saveFailed: '保存失败',
     search: '搜索患者', source: '来源', startVisit: '开始门诊就诊',
@@ -426,7 +426,7 @@ function PatientPersonaPanel({ locale, profileId, syntheticCase, session, contin
                 {revisions.data.activeRevision === revision.revision
                   ? <Badge variant="success">{locale === 'zh-CN' ? '当前使用' : 'Active'}</Badge>
                   : <Button agentResponsibility disabled={selection.blocked} onClick={() => select.mutate({ kind: 'select', briefRevision: revision.revision, expectedCaseRevision: syntheticCase.revision })} size="sm" variant="outline">{locale === 'zh-CN' ? '设为当前' : 'Select'}</Button>}
-                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? (revision.model === 'synthetic' ? '合成模型' : revision.model === 'clinmesh-authored-template' ? '固定演示模板' : revision.model) : revision.model}</span>
+                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? (revision.model === 'synthetic' ? '内置模板' : revision.model === 'clinmesh-authored-template' ? '固定演示模板' : revision.model) : (revision.model === 'synthetic' ? 'Built-in template' : revision.model === 'clinmesh-authored-template' ? 'Authored template' : revision.model)}</span>
               </div>
               <dl className="mt-3 grid gap-3 text-sm">
                 <div><dt className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '主诉' : 'Chief complaint'}</dt><dd className="mt-1">{revision.content.chiefComplaint}</dd></div>

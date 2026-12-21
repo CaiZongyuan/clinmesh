@@ -53,7 +53,7 @@ async function openRuntime(databasePath?: string) {
 async function createPatient(runtime: Runtime, cookie: string) {
   const response = await runtime.app.request('/api/his/v1/patients', {
     body: JSON.stringify({ expectedVersions: {}, input: {
-      birthDate: '1990-05-10', gender: 'male', identifier: `SYN-${randomUUID()}`, name: '合成患者周明',
+      birthDate: '1990-05-10', gender: 'male', identifier: `SYN-${randomUUID()}`, name: '周明',
     } }),
     headers: headers(cookie), method: 'POST',
   })

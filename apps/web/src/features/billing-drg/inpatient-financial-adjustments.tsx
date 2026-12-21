@@ -116,9 +116,9 @@ function FinancialActions({ bill, admission, locale, write, fetching }: { bill: 
         <Field><FieldLabel htmlFor="financial-money">{t('本次收退金额（元）', 'Collection or refund (CNY)')}</FieldLabel><Input id="financial-money" inputMode="decimal" value={money} onChange={event => setMoney(event.target.value)} /></Field>
         {collecting ? <Field><FieldLabel htmlFor="financial-card">{t('其中银行卡（元，其余现金）', 'Bank card portion (CNY; remainder in cash)')}</FieldLabel><Input id="financial-card" inputMode="decimal" value={card} onChange={event => setCard(event.target.value)} /></Field> : null}
         <details open className="clinmesh-inpatient-disclosure rounded-md border border-dashed px-3 py-2 text-xs">
-          <summary className="cursor-pointer font-medium text-muted-foreground">{t('渠道结果设置：合成渠道结果', 'Channel result setting: synthetic channel result')}</summary>
+          <summary className="cursor-pointer font-medium text-muted-foreground">{t('渠道结果设置：支付渠道结果', 'Channel result setting: payment channel result')}</summary>
           <div className="pt-2">
-            <Field><FieldLabel htmlFor="financial-rule">{t('合成渠道结果', 'Synthetic channel result')}</FieldLabel><WorkspaceSelect id="financial-rule" value={rule} onValueChange={value => { if (value) setRule(value) }} items={[
+            <Field><FieldLabel htmlFor="financial-rule">{t('支付渠道结果', 'Payment channel result')}</FieldLabel><WorkspaceSelect id="financial-rule" value={rule} onValueChange={value => { if (value) setRule(value) }} items={[
               { value: 'success', label: t('成功', 'Success') }, { value: 'decline', label: t('拒绝', 'Declined') }, { value: 'ambiguous', label: t('未知，查询成功', 'Unknown, resolves succeeded') }, { value: 'ambiguous-decline', label: t('未知，查询拒绝', 'Unknown, resolves declined') }, { value: 'ambiguous-pending', label: t('持续未知', 'Remains unknown') },
             ]} /></Field>
           </div>

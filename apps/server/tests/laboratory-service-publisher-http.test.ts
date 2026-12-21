@@ -873,9 +873,9 @@ describe('Laboratory Service Publisher HTTP contract', () => {
       doctorOrderable: true,
       nameZh: '合成血常规',
       priceFen: 0,
-      publicationPolicyVersion: 'clinmesh-laboratory-defaults-v3',
+      publicationPolicyVersion: 'clinmesh-laboratory-defaults-v4',
       reportDefinition: {
-        conclusionTemplate: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+        conclusionTemplate: '检验结果见明细。',
         results: [
           expect.objectContaining({
             adultReferenceRules: [expect.objectContaining({ sex: 'all' })],

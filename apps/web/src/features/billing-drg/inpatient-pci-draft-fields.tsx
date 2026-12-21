@@ -29,7 +29,7 @@ export function CoronaryAngiographyDisclosure({
       <div className="flex min-w-0 flex-col gap-2 py-2 text-xs">
         {report ? (
           <>
-            <p>{t('正式合成造影报告：', 'Formal synthetic angiography report: ')}{report.id} v{report.version} · Procedure/{report.procedureId}</p>
+            <p>{t('正式造影报告：', 'Formal angiography report: ')}{report.id} v{report.version} · Procedure/{report.procedureId}</p>
             {report.targetSite !== null || report.measurements.length > 0 || report.vessels.length === 0 ? (
               <p>{t('报告靶部位：', 'Reported target site: ')}{report.targetSite ?? t('尚未取得', 'Not available')}</p>
             ) : null}

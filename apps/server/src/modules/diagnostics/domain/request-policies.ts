@@ -520,7 +520,7 @@ export function extractAngiographyFindings(
             method: observation.method.text,
             value: observation.valueQuantity?.value ?? null,
             unit: observation.valueQuantity?.unit ?? null,
-            source: { reference: `DiagnosticReport/${reportId}`, version: String(reportVersion), note: '本院合成造影报告测量', synthetic: true },
+            source: { reference: `DiagnosticReport/${reportId}`, version: String(reportVersion), note: '本院造影报告测量', synthetic: true },
           })]
         })
       : []

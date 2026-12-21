@@ -39,14 +39,14 @@ function makeSession(roleCode: 'followup-nurse' | 'outpatient-doctor'): SessionC
         locationId: `location-${roleCode}`,
         organizationId: 'organization-clinmesh',
         practitionerId: `practitioner-${roleCode}`,
-        practitionerName: roleCode === 'followup-nurse' ? '合成随访护士' : '合成门诊医生',
+        practitionerName: roleCode === 'followup-nurse' ? '随访护士' : '门诊医生',
       },
     ],
     enabledModules: [...CONTRACT_MODULE_IDS],
     user: {
       email: roleCode === 'followup-nurse' ? 'followup@demo.clinmesh.local' : 'doctor@demo.clinmesh.local',
       id: `user-${roleCode}`,
-      name: roleCode === 'followup-nurse' ? '合成随访护士' : '合成门诊医生',
+      name: roleCode === 'followup-nurse' ? '随访护士' : '门诊医生',
     },
     worldMode: 'sandbox',
   }
@@ -56,7 +56,7 @@ function makeWorkItem(overrides: Partial<CareWorkItem> = {}): CareWorkItem {
   return {
     workItemId: 'wi-001',
     patientId: 'pat-internal-uuid-001',
-    patientName: '合成林素梅',
+    patientName: '林素梅',
     organizationId: 'organization-clinmesh',
     carePlanId: 'plan-internal-uuid-001',
     carePlanVersion: 1,
@@ -142,12 +142,12 @@ describe('CareOperationsWorkspace', () => {
     })
   })
 
-  it('groups queue into four tiers, strips synthetic labels & internal IDs, omits zero counts, and executes claim -> record-contact -> escalate -> resolve updating daily resolved count', async () => {
+  it('groups queue into four tiers without synthetic labels or internal IDs, omits zero counts, and executes claim -> record-contact -> escalate -> resolve updating daily resolved count', async () => {
     let items: CareWorkItem[] = [
       makeWorkItem({
         workItemId: 'wi-urgent',
         patientId: 'pat-uuid-urgent',
-        patientName: '合成陈建国',
+        patientName: '陈建国',
         tier: 'urgent-red-flag',
         status: 'pending-escalation',
         claimedByRoleId: 'practitioner-role-followup-nurse',
@@ -180,7 +180,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-pending',
         patientId: 'pat-uuid-pending',
-        patientName: '合成林素梅',
+        patientName: '林素梅',
         tier: 'routine',
         status: 'pending-contact',
       }),
@@ -425,7 +425,7 @@ describe('CareOperationsWorkspace', () => {
     let currentItems: CareWorkItem[] = [
       makeWorkItem({
         workItemId: 'wi-in-person',
-        patientName: '合成周大明',
+        patientName: '周大明',
         kind: 'in-person-followup',
         status: 'pending-contact',
         followupCard: {
@@ -493,7 +493,7 @@ describe('CareOperationsWorkspace', () => {
     // 收到 longitudinal 失效事件后自动安全刷新队列
     const readsBeforeEvent = listReads
     currentItems = [
-      { ...currentItems[0]!, patientName: '合成周大明复诊' },
+      { ...currentItems[0]!, patientName: '周大明复诊' },
     ]
     eventController?.enqueue(new TextEncoder().encode(
       `${JSON.stringify({ type: 'invalidate', cursor: '2.tok', event: { family: 'longitudinal', subjectId: 'wi-in-person', revision: 2 } })}\n`,
@@ -509,7 +509,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-patient-a',
         patientId: 'pat-a',
-        patientName: '合成张建华',
+        patientName: '张建华',
         tier: 'routine',
         status: 'pending-contact',
         claimedByRoleId: 'practitioner-role-followup-nurse',
@@ -518,7 +518,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-patient-b',
         patientId: 'pat-b',
-        patientName: '合成李秀英',
+        patientName: '李秀英',
         tier: 'routine',
         status: 'pending-contact',
         claimedByRoleId: 'practitioner-role-followup-nurse',
@@ -613,7 +613,7 @@ describe('CareOperationsWorkspace', () => {
     const items: CareWorkItem[] = [
       makeWorkItem({
         workItemId: 'wi-err',
-        patientName: '合成赵敏',
+        patientName: '赵敏',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-10T01:00:00.000Z',
       }),
@@ -688,14 +688,14 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-entry-1',
         patientId: 'pat-entry-1',
-        patientName: '合成周建国',
+        patientName: '周建国',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-10T01:00:00.000Z',
       }),
       makeWorkItem({
         workItemId: 'wi-entry-2',
         patientId: 'pat-entry-2',
-        patientName: '合成吴芳',
+        patientName: '吴芳',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-10T01:05:00.000Z',
       }),
@@ -810,7 +810,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-outreach-1',
         patientId: 'pat-outreach-1',
-        patientName: '合成郑秀兰',
+        patientName: '郑秀兰',
         status: 'in-progress',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-10T01:00:00.000Z',
@@ -968,7 +968,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-patient-a',
         patientId: 'pat-a',
-        patientName: '合成张伟',
+        patientName: '张伟',
         status: 'pending-contact',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-09T02:00:00.000Z',
@@ -977,7 +977,7 @@ describe('CareOperationsWorkspace', () => {
       makeWorkItem({
         workItemId: 'wi-patient-b',
         patientId: 'pat-b',
-        patientName: '合成李梅',
+        patientName: '李梅',
         status: 'pending-contact',
         claimedByRoleId: 'practitioner-role-followup-nurse',
         claimedAt: '2026-06-09T02:05:00.000Z',

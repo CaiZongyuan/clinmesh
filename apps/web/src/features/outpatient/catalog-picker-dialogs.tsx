@@ -1018,7 +1018,7 @@ export function MedicationComposerDialog({
           <DialogClose render={<Button type="button" variant="outline" />}>{target === undefined ? (locale === 'zh-CN' ? '完成选择' : 'Finish selecting') : messages.close}</DialogClose>
           <Button agentResponsibility aria-busy={disabled || undefined} data-busy={disabled || undefined} data-unavailable={!fieldsValid || disabled ? '' : undefined} disabled={!fieldsValid || disabled} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmMedication : messages.updateMedication}</Button>
         </OrderComposerFooter>
-        <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
+        <MedicationPackageInsertSheet locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
       </DialogContent>
     </Dialog>
   )

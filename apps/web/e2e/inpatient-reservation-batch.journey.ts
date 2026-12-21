@@ -39,7 +39,7 @@ export async function prepareReservationBatchPatient(page: Page, app: Parameters
 type Patient = Awaited<ReturnType<typeof prepareReservationBatchPatient>>
 type Step = (caption: string) => Promise<void>
 const responseSchema = commandResponseSchema(inpatientMaterialReservationListSchema)
-const displays = ['合成演示冠脉支架', '合成演示冠脉球囊'] as const
+const displays = ['冠脉支架', '冠脉球囊'] as const
 
 async function openMaintenance(page: Page, s: Patient, open: () => Promise<void>) {
   await open()
@@ -85,8 +85,8 @@ export async function runReservationBatchJourney(page: Page, s: Patient, open: (
   let create = dialog.getByRole('region', { name: '新增预留', exact: true })
   await create.getByRole('button', { name: '添加预留耗材', exact: true }).click()
   const picker = page.getByRole('dialog', { name: '选择预留耗材', exact: true })
-  await picker.getByLabel('搜索预留耗材', { exact: true }).fill('合成演示冠脉')
   for (const display of displays) {
+    await picker.getByLabel('搜索预留耗材', { exact: true }).fill(display)
     await picker.getByRole('button', { name: `加入${display}`, exact: true }).click()
     await expect(picker).toBeVisible()
   }

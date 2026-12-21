@@ -76,7 +76,7 @@ const wst886System = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst
 
 function syntheticHsCtniRecord(datasetReleaseId: string): ReferenceLaboratoryRecord {
   const ruleMeta = {
-    sourceLocation: '心肌肌钙蛋白实验室检测与临床应用中国专家共识（合成校准）',
+    sourceLocation: '心肌肌钙蛋白实验室检测与临床应用中国专家共识',
     sourceStandard: 'ClinMesh Curated Baseline',
     sourceType: 'project-curated' as const,
     sourceVersion: '2026-11-12',
@@ -237,8 +237,8 @@ function defaultLaboratoryCriticalBounds(definition: LaboratoryCnTestRecord['def
 }
 
 const promptVersion = 'laboratory-service-enrichment-v1'
-const laboratoryCnPublicationPolicyVersion = 'clinmesh-laboratory-defaults-v3'
-const laboratoryCnConclusion = '本报告为 ClinMesh 合成检验结果，仅用于仿真。'
+const laboratoryCnPublicationPolicyVersion = 'clinmesh-laboratory-defaults-v4'
+const laboratoryCnConclusion = '检验结果见明细。'
 const laboratorySpecimenSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/laboratory-specimen-cn'
 const wst886EffectiveOn = '2026-11-01'
 const maximumPanelDepth = 32
@@ -1468,7 +1468,7 @@ export class LaboratoryServicePublisher {
         laboratoryService: snapshot,
         nationalService: {
           code: 'CM-NHC-SERVICE-LABORATORY',
-          display: '合成实验室检验服务',
+          display: '实验室检验服务',
           id: 'reference-service-synthetic-laboratory',
           system: 'urn:clinmesh:reference:nhc-medical-service',
           version: 'synthetic-2026',

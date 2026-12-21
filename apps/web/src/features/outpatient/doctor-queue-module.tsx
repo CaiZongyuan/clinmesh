@@ -59,8 +59,7 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
   const demographics = [item.patient.gender === undefined ? undefined : messages[`gender_${item.patient.gender}` as 'gender_male'],
     age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))].filter(Boolean).join(' · ')
   const complaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint
-  const chiefComplaint = complaint === '详见本次患者预问诊自述（合成分诊体征）'
-    ? messages.doctorQueueCheckComplaint : complaint ?? messages.triageNotRecorded
+  const chiefComplaint = complaint ?? messages.triageNotRecorded
   const arrivedDateTime = item.arrivedAt === undefined ? undefined : formatShanghaiMinute(item.arrivedAt)
   const arrivedShortDateTime = arrivedDateTime?.slice(5)
   const payerBadge = item.payerType === 'social-insurance'

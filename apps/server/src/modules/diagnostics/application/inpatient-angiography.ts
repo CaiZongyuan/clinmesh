@@ -167,7 +167,7 @@ export class InpatientAngiography {
           resourceType: 'DiagnosticReport',
           id: report.id,
           status: result.status === 'unavailable' ? 'cancelled' : result.status === 'partial' ? 'partial' : 'final',
-          code: { text: '冠脉造影报告（合成）' },
+          code: { text: '冠脉造影报告' },
           subject: { reference: `Patient/${admission.patient_id}` },
           encounter: { reference: `Encounter/${input.admissionId}` },
           issued: result.issuedAt,

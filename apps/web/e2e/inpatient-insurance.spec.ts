@@ -8,8 +8,8 @@ import { expect, test } from './fixtures.ts'
 import { currentRoleHeader } from './request-role.ts'
 
 for (const scenario of [
-  { plan: 'employee-v1', option: '合成职工 v1', depositFen: 1000, fundFen: 4000, accountFen: 2000, patientFen: 4000, balance: '40.00', extraRefund: '10' },
-  { plan: 'resident-v1', option: '合成居民 v1', depositFen: 20000, fundFen: 0, accountFen: 0, patientFen: 10000, balance: '80.00', extraRefund: '20' },
+  { plan: 'employee-v1', option: '职工医保 v1', depositFen: 1000, fundFen: 4000, accountFen: 2000, patientFen: 4000, balance: '40.00', extraRefund: '10' },
+  { plan: 'resident-v1', option: '居民医保 v1', depositFen: 20000, fundFen: 0, accountFen: 0, patientFen: 10000, balance: '80.00', extraRefund: '20' },
 ] as const) {
   test(`真实住院收费入口在费用冲正后恢复 ${scenario.plan} 未知资金、重审待遇并结清`, async ({ page, browserApp }) => {
     const { origin, password } = browserApp
@@ -53,8 +53,8 @@ for (const scenario of [
     await selectWorkspaceMode(page, '住院')
     await page.getByRole('button', { name: '查看合成医保住院患者', exact: true }).click()
     const panel = page.getByRole('region', { name: '患者医保待遇', exact: true })
-    await panel.getByRole('button', { name: '患者医保待遇（合成）', exact: true }).click()
-    await panel.getByLabel('固定合成方案', { exact: true }).click()
+    await panel.getByRole('button', { name: '患者医保待遇', exact: true }).click()
+    await panel.getByLabel('参保方案', { exact: true }).click()
     await page.getByRole('option', { name: scenario.option, exact: true }).click()
     const settleBenefits = async () => {
       await panel.getByRole('button', { name: '预览医保待遇', exact: true }).click()
@@ -82,7 +82,7 @@ for (const scenario of [
     } else {
       await expect(funding.getByTestId('inpatient-funding-balance')).toContainText(scenario.balance)
     }
-    await funding.locator('summary').filter({ hasText: '渠道结果设置：合成渠道结果' }).click()
+    await funding.locator('summary').filter({ hasText: '渠道结果设置：支付渠道结果' }).click()
     await funding.getByRole('button', { name: '未知后查明成功', exact: true }).click()
     if (scenario.plan === 'employee-v1') {
       await funding.getByRole('button', { name: "出院补交", exact: true }).click()
@@ -128,14 +128,14 @@ for (const scenario of [
     await page.getByRole('button', { name: '预览结算', exact: true }).click()
     await expect(page.getByRole('alert').filter({ hasText: '住院费用已变化。请先查询未确定的原收退款' })).toBeVisible()
     await expect(page.getByRole('button', { name: '确认结算', exact: true })).toHaveCount(0)
-    await panel.getByRole('button', { name: '患者医保待遇（合成）', exact: true }).click()
+    await panel.getByRole('button', { name: '患者医保待遇', exact: true }).click()
     await panel.getByRole('button', { name: '撤销原待遇', exact: true }).click()
     await cancellation.getByRole('button', { name: '提交撤销', exact: true }).click()
     await expect(cancellation).toHaveCount(0)
     await settleBenefits()
     await expect(funding.getByTestId('inpatient-funding-balance')).toContainText(`${scenario.extraRefund}.00`)
     if (!(await funding.getByRole('button', { name: '成功', exact: true }).isVisible())) {
-      await funding.locator('summary').filter({ hasText: '渠道结果设置：合成渠道结果' }).click()
+      await funding.locator('summary').filter({ hasText: '渠道结果设置：支付渠道结果' }).click()
     }
     await funding.getByRole('button', { name: '成功', exact: true }).click()
     await funding.getByLabel('原入金', { exact: true }).click()

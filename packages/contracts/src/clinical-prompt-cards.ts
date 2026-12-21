@@ -18,6 +18,7 @@ import { commandResponseSchema } from './his.ts'
 import { reviewedInvestigationServiceSchema } from './investigation-billing.ts'
 import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
+  trialDisclaimerZhSchema,
   knowledgeAnchorCitationSchema,
   knowledgePublicationStatusSchema,
 } from './knowledge-claims.ts'
@@ -243,7 +244,7 @@ const currentClinicalPromptCardSchema = z.object({
   summary: nonEmptyText,
   timing: clinicalPromptTimingSchema,
   trialBadgeZh: z.literal('试用版').nullable().default(null),
-  trialDisclaimerZh: z.literal(SIMULATION_TRIAL_DISCLAIMER_ZH).nullable().default(null),
+  trialDisclaimerZh: trialDisclaimerZhSchema.default(null),
 }).strict().superRefine((card, ctx) => {
   validateClinicalPromptContext(card, ctx)
   if (card.knowledgeStatus === 'auto-verified') {

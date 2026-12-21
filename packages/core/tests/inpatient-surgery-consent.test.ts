@@ -92,7 +92,8 @@ describe('inpatient-surgery-consent', () => {
     })
 
     expect(inpatientSurgicalConsentDocumentSchema.parse(doc)).toEqual(doc)
-    expect(doc.disclaimer).toContain('合成临床教学文书模板')
+    expect(doc.disclaimer).toBeUndefined()
+    expect(doc.renderedText).not.toContain('合成临床教学文书模板')
     expect(doc.templateId).toBe('coronary-des-pci')
     expect(doc.renderedText).toContain('I25.103 冠状动脉粥样硬化性心脏病')
     expect(doc.renderedText).toContain('第一助手：陈铭（主治医师）')

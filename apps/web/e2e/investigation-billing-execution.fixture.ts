@@ -51,14 +51,14 @@ export async function collectAndObserveInvestigationReports(doctor: Page, cashie
     if (kind === 'laboratory' || kind === 'hemoglobin') await cashier.getByRole('listitem').filter({ hasText: kind === 'laboratory' ? '合成白细胞计数' : '合成血红蛋白' }).click()
     await expect(cashier.getByRole('region', { name: '本次就诊账单', exact: true })).not.toContainText(ids[kind])
     if (kind === 'laboratory') {
-      await cashier.getByLabel('合成现金', { exact: true }).fill('3')
+      await cashier.getByLabel('现金', { exact: true }).fill('3')
       expect((await submitPayment(cashier)).outcome).toBe('success')
       expect((await readBill(cashier, server)).charges.find(charge => charge.chargeItemId === issued.laboratory?.billing?.chargeItemId))
         .toMatchObject({ paidFen: 300, remainingFen: 500 })
       expect(await dispatchInvestigations(server)).toEqual([])
       for (const request of Object.values(requests(await readDoctorBillingCase(doctor, server)))) expect(request?.status).toBe('issued')
-      await cashier.getByLabel('合成现金', { exact: true }).fill('2')
-      await cashier.getByLabel('合成银行卡', { exact: true }).fill('3')
+      await cashier.getByLabel('现金', { exact: true }).fill('2')
+      await cashier.getByLabel('银行卡', { exact: true }).fill('3')
     }
     expect((await submitPayment(cashier)).outcome).toBe('success')
     const bill = await readBill(cashier, server)

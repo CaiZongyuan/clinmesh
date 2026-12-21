@@ -26,6 +26,16 @@ import { buildPatientH5Bundle, loginStaffPage } from './outpatient-longitudinal-
 
 const complaint = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
 
+async function assertNoSyntheticLabel(page: Page, stage: string) {
+  const text = await page.locator('body').innerText()
+  const cleaned = text
+    .replaceAll('语音合成', '')
+    .replaceAll('ClinMesh 临床仿真医院', '')
+    .replaceAll('安康市临床仿真医院', '')
+    .replaceAll('ClinMesh Synthetic General Hospital', '')
+  expect(cleaned, `页面不应出现“合成/仿真/synthetic/simulated”标注（${stage}）`).not.toMatch(/合成|仿真|synthetic|simulated/i)
+}
+
 async function triage(page: Page, name: string, reason: string) {
   await page.getByRole('button', { name: '选择病例 ' + name, exact: true }).click()
   await page.getByLabel('主诉', { exact: true }).fill(reason)
@@ -229,6 +239,11 @@ async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof
   await expect(entry).toContainText('已就绪')
   const desk = await open('registrar', '/registration')
   await expect(desk.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
+  await assertNoSyntheticLabel(desk, '挂号页')
+  await desk.getByRole('tab', { name: '建档', exact: true }).click()
+  await expect(desk.getByText('新建临时患者档案', { exact: true })).toBeVisible()
+  await assertNoSyntheticLabel(desk, '挂号建档页签')
+  await desk.getByRole('tab', { name: '待挂号', exact: true }).click()
   const candidates = syntheticCaseRegistrationListSchema.parse(await (await desk.request.get(origin + '/api/his/v1/registration/synthetic-cases')).json())
   expect(candidates.items).toHaveLength(1)
   const { name } = candidates.items[0]!
@@ -247,6 +262,7 @@ async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof
   await submitPrevisit(phone)
   const nurse = await open('triage', '/triage')
   await triage(nurse, name, complaint)
+  await assertNoSyntheticLabel(nurse, '分诊页')
   const doctor = await open('doctor', '/consultation')
   if (openUploads) {
     await phone.getByRole('button', { name: '补充资料' }).click()
@@ -380,6 +396,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
   const errors: string[] = []
   try {
     const { doctor, phone, admin, desk, receipt, open } = await startGoldenVisit(browser, app, pages, errors, '冠心病专病门诊')
+    await assertNoSyntheticLabel(doctor, '医生站')
     const { outpatientCaseId: caseId, patientId, encounterId } = receipt
     const handoff = doctor.getByRole('region', { name: '诊前交接' })
     await expect(handoff).toContainText('患者提交')
@@ -463,6 +480,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await test.step('待缴费尚未出报告，阻止完诊', expectBlocked)
     const cashier = await open('cashier', '/billing')
     await expect(cashier.getByRole('heading', { name: '门诊收费', exact: true })).toBeVisible()
+    await assertNoSyntheticLabel(cashier, '收费页')
     const charge = billingQueueSchema.parse(await (await cashier.request.get(
       origin + '/api/his/v1/billing/queue?category=laboratory&status=pending')).json()).items.find(item => item.caseId === caseId)!
     expect(charge.chargeItemId).toBe(request?.billing?.chargeItemId)
@@ -481,6 +499,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await doctor.getByRole('button', { name: '阅读：低密度脂蛋白胆固醇测定' }).click()
     const reader = doctor.getByRole('dialog', { name: '本次报告' })
     await expect(reader.getByRole('table').getByText('5.2', { exact: true })).toBeVisible()
+    await assertNoSyntheticLabel(doctor, '报告阅读')
     await expect(reader.getByRole('button', { name: '核对病历' })).toBeVisible()
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
@@ -694,10 +713,12 @@ async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt', k
     }
     await panel.getByRole('button', { name: '核实并采信所见' }).click()
     await expect(panel.getByText(/已采信 · /)).toBeVisible()
+    await assertNoSyntheticLabel(doctor, '外院资料')
   } else {
     await panel.getByRole('button', { name: '忽略所见' }).click()
     await expect(panel.getByText('已忽略，未采信所见。')).toBeVisible()
     await expect(panel.getByText(/已采信 · /)).toHaveCount(0)
+    await assertNoSyntheticLabel(doctor, '外院资料（忽略）')
   }
   if (!keepOpen) await panel.getByRole('button', { name: '关闭', exact: true }).click()
 }

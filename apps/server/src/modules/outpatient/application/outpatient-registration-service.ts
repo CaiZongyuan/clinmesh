@@ -184,7 +184,7 @@ export class OutpatientRegistrationService {
     }, transaction => {
       this.#context.assertRole(input.context, ['registrar'])
       if (this.#context.fhir.hasExactSearchValue(input.context, 'Patient', 'identifier', input.patient.identifier)) {
-        throw new WorkflowError('DUPLICATE_PATIENT', 'The synthetic patient identifier already exists')
+        throw new WorkflowError('DUPLICATE_PATIENT', 'The patient identifier already exists')
       }
       const patient = transaction.fhir.create(input.context, {
         resourceType: 'Patient',
@@ -700,10 +700,10 @@ export class OutpatientRegistrationService {
       || current.profile_id !== input.profile.profileId
       || current.profile_revision !== input.profile.revision
     ) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The Synthetic Case is not ready to start')
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The case is not ready to start')
     }
     if (this.#context.externalContext.hasSyntheticCaseMaterialization(input.context.workspaceId, input.syntheticCase.caseId)) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The Synthetic Case was already started')
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The case was already started')
     }
     const now = this.#context.virtualTime(input.context)
     const materialized = materialize(transaction)
@@ -715,7 +715,7 @@ export class OutpatientRegistrationService {
       now,
     })
     if (!updated) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The Synthetic Case changed while starting')
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The case changed while starting')
     }
     return {
       ...materialized,

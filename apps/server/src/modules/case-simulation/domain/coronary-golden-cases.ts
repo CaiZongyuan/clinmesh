@@ -489,7 +489,7 @@ export function coronaryGoldenCases(visit: string): Record<CoronarySelection['dr
       },
     },
     outsideMaterial: {
-      institution: '青川市第二医院（合成）',
+      institution: '青川市第二医院',
       date,
       title: '冠脉 CTA 文字报告',
       page: 2,
@@ -599,7 +599,7 @@ export function coronaryGoldenCases(visit: string): Record<CoronarySelection['dr
       },
     },
     outsideMaterial: {
-      institution: '明州市中心医院（合成）',
+      institution: '明州市中心医院',
       date,
       title: '冠脉 CTA 文字报告',
       page: 2,

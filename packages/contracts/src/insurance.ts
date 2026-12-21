@@ -10,8 +10,8 @@ export const insuranceTargetSchema = z.object({ kind: z.enum(['outpatient', 'inp
 export const insurancePlanCodeSchema = z.enum(['employee-v1', 'resident-v1'])
 export type InsurancePlanCode = z.infer<typeof insurancePlanCodeSchema>
 export const insurancePlans = {
-  'employee-v1': { label: '合成职工医保 v1', initialAccountFen: 2000, outpatient: { deductibleFen: 1000, ratioBps: 7000, capFen: 100000 }, inpatient: { deductibleFen: 5000, ratioBps: 8000, capFen: 1000000 } },
-  'resident-v1': { label: '合成居民医保 v1', initialAccountFen: 0, outpatient: { deductibleFen: 2000, ratioBps: 5000, capFen: 50000 }, inpatient: { deductibleFen: 10000, ratioBps: 6000, capFen: 500000 } },
+  'employee-v1': { label: '职工医保 v1', initialAccountFen: 2000, outpatient: { deductibleFen: 1000, ratioBps: 7000, capFen: 100000 }, inpatient: { deductibleFen: 5000, ratioBps: 8000, capFen: 1000000 } },
+  'resident-v1': { label: '居民医保 v1', initialAccountFen: 0, outpatient: { deductibleFen: 2000, ratioBps: 5000, capFen: 50000 }, inpatient: { deductibleFen: 10000, ratioBps: 6000, capFen: 500000 } },
 } as const
 export const insuranceCoverageSchema = z.object({ code: str, version: str, included: z.boolean(), priorSelfPayBps: z.number().int().min(0).max(10000) }).strict()
 export type InsuranceCoverage = z.infer<typeof insuranceCoverageSchema>

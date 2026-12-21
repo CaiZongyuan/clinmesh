@@ -212,7 +212,7 @@ describe('Reference Data database CLI', () => {
     ])).resolves.toMatchObject({
       conceptCount: 0,
       medicationProductCount: 3,
-      releaseId: 'clinmesh-nhsa-medication-products-parser-fixture-2026-08-28',
+      releaseId: 'clinmesh-nhsa-medication-products-parser-fixture-2026-12-21',
     })
     await expect(runReferenceDatabaseCli([
       'list', '--database', databasePath,
@@ -247,7 +247,7 @@ describe('Reference Data database CLI', () => {
       'import', '--database', databasePath, '--manifest', manifestPath,
     ])).resolves.toMatchObject({
       conceptCount: 0,
-      releaseId: 'clinmesh-nhc-services-parser-fixture-2026-08-28',
+      releaseId: 'clinmesh-nhc-services-parser-fixture-2026-12-21',
       serviceCount: 10,
       sourceCount: 2,
       valueSetEntryCount: 6,

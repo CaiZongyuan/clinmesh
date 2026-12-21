@@ -131,19 +131,19 @@ export const administratorSession = {
     locationId: 'location-administrator',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-administrator',
-    practitionerName: '合成管理员',
+    practitionerName: '管理员',
   }, {
     code: 'registrar',
     id: 'practitioner-role-registrar',
     locationId: 'location-registrar',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-registrar',
-    practitionerName: '合成挂号员',
+    practitionerName: '挂号员',
   }],
   user: {
     email: 'admin@demo.clinmesh.local',
     id: 'user-administrator',
-    name: '合成管理员',
+    name: '管理员',
   },
 }
 
@@ -165,12 +165,12 @@ export const registrarSession = {
     locationId: 'location-registrar',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-registrar',
-    practitionerName: '合成挂号员',
+    practitionerName: '挂号员',
   }],
   user: {
     email: 'registrar@demo.clinmesh.local',
     id: 'user-registrar',
-    name: '合成挂号员',
+    name: '挂号员',
   },
 }
 
@@ -192,12 +192,12 @@ export const triageNurseSession = {
     locationId: 'location-triage',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-triage-nurse',
-    practitionerName: '合成分诊护士',
+    practitionerName: '分诊护士',
   }],
   user: {
     email: 'triage@demo.clinmesh.local',
     id: 'user-triage-nurse',
-    name: '合成分诊护士',
+    name: '分诊护士',
   },
 }
 
@@ -219,12 +219,12 @@ export const doctorSession: SessionContext = {
     locationId: 'location-clinic',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-outpatient-doctor',
-    practitionerName: '合成门诊医生',
+    practitionerName: '门诊医生',
   }],
   user: {
     email: 'doctor@demo.clinmesh.local',
     id: 'user-outpatient-doctor',
-    name: '合成门诊医生',
+    name: '门诊医生',
   },
 }
 
@@ -259,12 +259,12 @@ export const cashierSession = {
     locationId: 'location-cashier',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-cashier',
-    practitionerName: '合成收费员',
+    practitionerName: '收费员',
   }],
   user: {
     email: 'cashier@demo.clinmesh.local',
     id: 'user-cashier',
-    name: '合成收费员',
+    name: '收费员',
   },
 }
 
@@ -286,12 +286,12 @@ export const pharmacistSession = {
     locationId: 'location-pharmacist',
     organizationId: 'organization-clinmesh',
     practitionerId: 'practitioner-pharmacist',
-    practitionerName: '合成药师',
+    practitionerName: '药师',
   }],
   user: {
     email: 'pharmacist@demo.clinmesh.local',
     id: 'user-pharmacist',
-    name: '合成药师',
+    name: '药师',
   },
 }
 
@@ -1121,7 +1121,7 @@ export function stubScenarioDataWorkspace(options: {
         return Response.json({
           error: {
             code: 'PROFILE_VERSION_CONFLICT',
-            message: '该合成患者档案已被其他管理员修改。',
+            message: '该患者档案已被其他管理员修改。',
           },
         }, { status: 409 })
       }

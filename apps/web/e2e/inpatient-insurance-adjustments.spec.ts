@@ -28,7 +28,7 @@ test('真实收费入口追加医保更正、退患者差额，丢回执刷新�
   await page.getByRole('region', { name: "确认更正医保待遇", exact: true }).getByRole('button', { name: '确认更正待遇', exact: true }).click()
   await expect(revised.getByTestId('financial-insurance-active')).toContainText('48.00')
   await section.getByLabel('本次收退金额（元）', { exact: true }).fill('2')
-  await section.getByLabel('合成渠道结果', { exact: true }).click()
+  await section.getByLabel('支付渠道结果', { exact: true }).click()
   await page.getByRole('option', { name: '未知，查询成功', exact: true }).click()
   await section.getByRole('button', { name: '预览后续退款', exact: true }).click()
   let posts = 0, originalKey = '', aborted = false

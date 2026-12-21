@@ -184,7 +184,7 @@ export class OutpatientTriageService {
         subject: { reference: `Patient/${outpatientCase.patient_id}` },
         encounter: { reference: `Encounter/${outpatientCase.encounter_id}` },
         effectiveDateTime: now,
-        performer: simulated ? [{ display: '仿真分诊岗位（合成体征）' }] : [{ reference: `Practitioner/${input.context.practitionerId}` }],
+        performer: simulated ? [{ display: '分诊护士' }] : [{ reference: `Practitioner/${input.context.practitionerId}` }],
         component: buildVitalObservationComponents(input.triage),
         note: [{ text: input.triage.chiefComplaint }],
       })

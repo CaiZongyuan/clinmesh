@@ -1,4 +1,3 @@
-import { clinicalConclusion } from './report-conclusion.ts'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
@@ -825,7 +824,7 @@ function LaboratoryReportView({ current, locale, report }: {
       )}
       <p className="whitespace-pre-wrap break-words text-sm">
         <span className="font-medium">{messages.laboratoryReportConclusion}: </span>
-        {clinicalConclusion(report.conclusion)}
+        {report.conclusion.trim()}
       </p>
       <div className="min-w-0 overflow-x-auto">
         <Table className="min-w-[34rem]">

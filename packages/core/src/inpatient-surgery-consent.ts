@@ -1,5 +1,4 @@
 import {
-  SURGICAL_CONSENT_DISCLAIMER,
   type AnesthesiaMethod,
   type InpatientSurgicalConsentDocument,
   type InpatientSurgeryLocation,
@@ -388,7 +387,6 @@ export function buildSurgicalConsentDocument(input: BuildSurgicalConsentDocument
     : `患者近亲属/受托人：${input.signature.signerName.trim()}（关系：${relationship ?? '未注明'}）`
 
   const renderedText = [
-    `【${SURGICAL_CONSENT_DISCLAIMER}】`,
     template.title,
     `一、患者与拟施手术信息：姓名 ${input.patient.name}，性别 ${formatGenderZh(input.patient.gender)}，出生日期 ${input.patient.birthDate ?? '未记录'}，住院号 ${input.patient.inpatientNumber}；住院主诊断：${diagnosisText}；手术类型：${surgeryTypeText}；拟施术式：${input.surgeryNotice.procedureCode} ${input.surgeryNotice.procedureDisplay}${standbyText}；计划手术时间：${formatConsentMinuteShanghai(input.surgeryNotice.plannedFor)}；手术执行地点：${input.surgeryNotice.locationName ?? '未记录'}；拟行麻醉方式：${anesthesiaText}；主刀医师：${surgeonText}${assistantText}。`,
     `二、手术目的与简要方法：${template.purposeAndMethod}`,
@@ -403,7 +401,6 @@ export function buildSurgicalConsentDocument(input: BuildSurgicalConsentDocument
     templateId: template.id,
     templateVersion: template.templateVersion,
     title: template.title,
-    disclaimer: SURGICAL_CONSENT_DISCLAIMER,
     patient: input.patient,
     primaryDiagnosis: input.primaryDiagnosis,
     surgeryNotice: standbyAdHocPci ? { ...baseNotice, standbyAdHocPci: true } : baseNotice,

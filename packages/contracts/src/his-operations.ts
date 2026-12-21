@@ -479,7 +479,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: 'Read the active clinical catalog including shared medication safety rules, six frequency codes, eight controlled medication routes (defaultRouteCode and allowedRouteCodes), and optional read-only synthetic medication packageInsert summaries',
+    summary: 'Read the active clinical catalog including shared medication safety rules, six frequency codes, eight controlled medication routes (defaultRouteCode and allowedRouteCodes), and optional read-only medication packageInsert summaries',
     version: 4,
   },
   {
@@ -1482,7 +1482,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '按就诊时间 asOf 解析专病包知识快照、核验原文锚点停用状态（试用版强制标明未经医生检查仅用于仿真）并支持最新快照对比',
+    summary: '按就诊时间 asOf 解析专病包知识快照、核验原文锚点停用状态（试用版强制标明未经医生审核）并支持最新快照对比',
     version: 1,
   },
   {

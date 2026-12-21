@@ -230,7 +230,7 @@ it.each([
       await user.click(selectCharges)
       const dialog = screen.getByRole('dialog')
       expect(within(dialog).getByLabelText('筛选费用')).toHaveProperty('value', otherDraft.filter)
-      expect(within(dialog).getByLabelText('合成银行卡')).toHaveProperty('value', '8.00')
+      expect(within(dialog).getByLabelText('银行卡')).toHaveProperty('value', '8.00')
       await user.keyboard('{Escape}')
     }
     await user.click(screen.getByRole('tab', { name: getWorkspaceMessages('zh-CN').pendingPayment }))
@@ -329,9 +329,9 @@ it('多项私稿恢复选择和方式，清空选择与确认丢弃分开', asyn
     await user.click(await screen.findByRole('button', { name: '选择多项收费' }))
     const dialog = await screen.findByRole('dialog', { name: '选择多项收费' })
     await user.click(within(dialog).getByRole('checkbox', { name: '选择收费：合成检验' }))
-    await user.type(within(dialog).getByLabelText('合成现金'), '68.00')
+    await user.type(within(dialog).getByLabelText('现金'), '68.00')
     await user.click(within(dialog).getByRole('button', { name: '清空选择' }))
-    expect((within(dialog).getByLabelText('合成现金') as HTMLInputElement).value).toBe('68.00')
+    expect((within(dialog).getByLabelText('现金') as HTMLInputElement).value).toBe('68.00')
     expect(within(dialog).getByRole('button', { name: '预览合并收费' }).hasAttribute('disabled')).toBe(true)
     await user.click(within(dialog).getByRole('checkbox', { name: '选择收费：合成检验' }))
     cleanup()
@@ -339,11 +339,11 @@ it('多项私稿恢复选择和方式，清空选择与确认丢弃分开', asyn
     await user.click(await screen.findByRole('button', { name: '选择多项收费' }))
     const restored = await screen.findByRole('dialog', { name: '选择多项收费' })
     expect(within(restored).getByRole('checkbox', { name: '选择收费：合成检验' }).getAttribute('aria-checked')).toBe('true')
-    expect((within(restored).getByLabelText('合成现金') as HTMLInputElement).value).toBe('68.00')
+    expect((within(restored).getByLabelText('现金') as HTMLInputElement).value).toBe('68.00')
     await user.click(within(restored).getByRole('button', { name: '丢弃草稿' }))
     expect(within(restored).getByRole('checkbox', { name: '选择收费：合成检验' }).getAttribute('aria-checked')).toBe('true')
     await user.click(within(restored).getByRole('button', { name: '确认丢弃草稿' }))
-    expect((within(restored).getByLabelText('合成现金') as HTMLInputElement).value).toBe('')
+    expect((within(restored).getByLabelText('现金') as HTMLInputElement).value).toBe('')
   } finally { client.clear(); sessionStorage.clear() }
 })
 
@@ -410,10 +410,10 @@ it('keeps the collection guidance in the action bar while retaining all four pay
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   try {
     render(<QueryClientProvider client={client}><BillingWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
-    await screen.findByLabelText('合成现金')
+    await screen.findByLabelText('现金')
     const hint = getWorkspaceMessages('zh-CN').installmentHint
     expect(screen.getAllByText(hint)).toHaveLength(1)
     expect(within(screen.getByRole('region', { name: '当前操作' })).getByText(hint)).toBeTruthy()
-    for (const label of ['合成银行卡', '合成移动支付', '支付处理结果']) expect(screen.getByLabelText(label)).toBeTruthy()
+    for (const label of ['银行卡', '移动支付', '支付处理结果']) expect(screen.getByLabelText(label)).toBeTruthy()
   } finally { client.clear() }
 })

@@ -198,8 +198,8 @@ export function OpenArtifactSettingsPage({
           <AlertTitle>{zh ? '数据范围说明' : 'Data Boundary'}</AlertTitle>
           <AlertDescription className="text-xs leading-relaxed">
             {zh
-              ? '协作画布文件保存在本机独立目录，不写入模拟病例库；请勿填写真实患者隐私或密钥，对临床核心业务保持只读。'
-              : 'Canvas files are stored in an isolated local folder outside the synthetic case database. Never enter real patient PHI or secrets; clinical records remain strictly read-only.'}
+              ? '协作画布文件保存在本机独立目录，不写入病例库；请勿填写真实患者隐私或密钥，对临床核心业务保持只读。'
+              : 'Canvas files are stored in an isolated local folder outside the case database. Never enter real patient PHI or secrets; clinical records remain strictly read-only.'}
           </AlertDescription>
         </Alert>
 

@@ -80,13 +80,13 @@ test('collects installments and combined tenders, then recovers the original unk
     const registration = initial.charges.find(charge => charge.category === 'registration')!
     expect(registration.remainingFen).toBeGreaterThan(0)
     await expectBillingFits(page)
-    await page.getByLabel('合成现金', { exact: true }).fill('20')
+    await page.getByLabel('现金', { exact: true }).fill('20')
     expect((await submitPayment(page)).outcome).toBe('success')
     await expect.poll(async () => (await readBill(page, server)).paidFen).toBe(2000)
     await expect(page.getByRole('tab', { name: '待缴', exact: true })).toHaveAttribute('aria-selected', 'true')
 
-    await page.getByLabel('合成银行卡', { exact: true }).fill('10')
-    await page.getByLabel('合成移动支付', { exact: true }).fill('8')
+    await page.getByLabel('银行卡', { exact: true }).fill('10')
+    await page.getByLabel('移动支付', { exact: true }).fill('8')
     expect((await submitPayment(page)).outcome).toBe('success')
     const combined = await readBill(page, server)
     expect(combined.payments.find(payment => payment.amountFen === 1800)?.tenders).toEqual([

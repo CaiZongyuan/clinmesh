@@ -48,13 +48,13 @@ function extractFhirPatientDisplayName(resource: Record<string, unknown>): strin
   if (!Array.isArray(resource.name)) return ''
   const first = resource.name[0] as { text?: unknown; family?: unknown; given?: unknown } | undefined
   if (typeof first?.text === 'string' && first.text.trim().length > 0) {
-    return first.text.trim().replace(/^合成/, '').replace(/^Synthetic\s+/i, '')
+    return first.text.trim()
   }
   const family = typeof first?.family === 'string' ? first.family.trim() : ''
   const given = Array.isArray(first?.given)
     ? first.given.filter((part): part is string => typeof part === 'string').join('')
     : ''
-  return `${family}${given}`.replace(/^合成/, '').replace(/^Synthetic\s+/i, '')
+  return `${family}${given}`
 }
 
 function extractFhirPatientIdentifier(resource: Record<string, unknown>, fallbackId: string): string {

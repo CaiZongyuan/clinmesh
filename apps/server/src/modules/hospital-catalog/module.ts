@@ -19,6 +19,7 @@ import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
 } from './domain/medical-service-snapshot.ts'
+import { syncDefaultDisplayNames } from './domain/display-name-sync.ts'
 import { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
 import { createHospitalCatalogRouter } from './http/routes.ts'
 import { ConceptMappingRepository } from './infra/concept-mapping-repository.ts'
@@ -274,7 +275,13 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
 
           for (const current of sandboxWorkspaces) {
             const { workspaceId, epoch } = current
-            if (clockState.hasEpochState(workspaceId, epoch)) continue
+            if (clockState.hasEpochState(workspaceId, epoch)) {
+              const bootstrapAccounts = identity.listBootstrapAccounts?.() ?? []
+              database.driver.transaction(() => {
+                syncDefaultDisplayNames(fhir, { workspaceId, epoch }, bootstrapAccounts)
+              }).immediate()
+              continue
+            }
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
             const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch)
             if (scenarioRunId === undefined) continue
@@ -312,7 +319,7 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
               const locations: Array<readonly [string, string, string]> = [
                 ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'],
                 ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'],
-                ['location-laboratory', '合成检验科', 'Synthetic laboratory'],
+                ['location-laboratory', '检验科', 'Laboratory'],
                 ...bootstrapAccounts
                   .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
                   .map(account => [

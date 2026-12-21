@@ -1342,7 +1342,7 @@ it('全院挂号自动供给已核验复诊患者的近期报告、指标和处�
   }
   const opened = await send({ action: 'open', revision: 0 })
   expect(opened.opening?.card).toMatchObject({ type: 'document', items: [
-    { origin: 'hospital', name: 'Synthetic fever laboratory panel', date: virtualDate },
+    { origin: 'hospital', name: 'Fever laboratory panel', date: virtualDate },
   ] })
   const lab = await send({ action: 'message', text: '帮我看指标', revision: 1 })
   expect(lab.latestTurn?.card).toMatchObject({ type: 'metric', items: [
@@ -1353,7 +1353,7 @@ it('全院挂号自动供给已核验复诊患者的近期报告、指标和处�
     { name: expect.stringContaining('奥司他韦'), dose: expect.stringContaining('75 mg'), dept: '全科医学科', date: virtualDate },
   ] })
   const other = await openPage(runtime.app, registrarCookie, registrationId)
-  expect(await (await other.request()).text()).not.toMatch(/奥司他韦|Synthetic fever laboratory panel|75 mg/)
+  expect(await (await other.request()).text()).not.toMatch(/奥司他韦|Fever laboratory panel|75 mg/)
   const unverified = await other.request({ action: 'message', text: '再看看', revision: 3 })
   expect(unverified.status).toBe(200)
   expect(calls.at(-1)?.userPayload).toMatchObject({ records: [] })

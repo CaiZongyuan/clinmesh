@@ -30,12 +30,12 @@ export function laboratoryGenerationErrorMessage(
   if (goldenCaseMessage !== undefined) return goldenCaseMessage
   const messages: Record<string, { 'zh-CN': string; 'en-US': string }> = {
     INVESTIGATION_UNSUPPORTED: {
-      'zh-CN': '该病例缺少此检验的合成结果底账，无法生成结果。',
-      'en-US': 'This case has no synthetic result evidence for this laboratory item.',
+      'zh-CN': '该病例缺少此检验的结果依据，无法生成结果。',
+      'en-US': 'This case has no result evidence for this laboratory item.',
     },
     INVESTIGATION_TRUTH_INCOMPATIBLE: {
-      'zh-CN': '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。',
-      'en-US': 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.',
+      'zh-CN': '该病例的检验数据与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。',
+      'en-US': 'This case’s laboratory data is incompatible with the requested result definition or unit. Cancel this request.',
     },
     INVESTIGATION_OUTPUT_INVALID: {
       'zh-CN': '生成结果未通过校验，请重试。',

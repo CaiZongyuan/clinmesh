@@ -466,7 +466,7 @@ function buildAngiographyEntries(input: {
   })
   if (input.angiography.qca !== undefined) {
     const qca = input.angiography.qca
-    const method = qca.method ?? '定量冠脉造影（合成）'
+    const method = qca.method ?? '定量冠脉造影'
     const measurements = [
       ['lesion-length', qca.targetSite, qca.lesionLengthMm],
       ['proximal-reference-diameter', `${qca.targetSite}近端参考段`, qca.proximalReferenceDiameterMm],

@@ -23,8 +23,8 @@ import {
 import { syntheticNhsaMedicationProductSnapshot } from '../domain/medication-product-snapshot.ts'
 import { ReferenceDataError, type ReferenceDataReader } from '../ports.ts'
 
-const BUILTIN_RELEASE_CONTENT_HASH = 'dc2a6864f95e3dcf764eabb70f1a493c4c72d1155c309c0975d192894dbc8035'
-const BUILTIN_RELEASE_ID = 'clinmesh-hospital-reference-fixture-2026-08-28'
+const BUILTIN_RELEASE_CONTENT_HASH = '267068688e96aa978c718bc00868eaa526253bcf2f507e4b97a5a31a0585a2bf'
+const BUILTIN_RELEASE_ID = 'clinmesh-hospital-reference-fixture-2026-12-21'
 
 function builtinReferenceData(): ReferenceDataReleaseList {
   // These hashes pin the synthetic hospital reference manifest; changing a source requires a new release ID.
@@ -32,7 +32,7 @@ function builtinReferenceData(): ReferenceDataReleaseList {
     items: [{
       conceptCount: 0,
       contentHash: BUILTIN_RELEASE_CONTENT_HASH,
-      createdAt: '2026-08-28T00:00:00.000Z',
+      createdAt: '2026-12-21T00:00:00.000Z',
       medicationProductCount: syntheticNhsaMedicationProductSnapshot.length,
       releaseId: BUILTIN_RELEASE_ID,
       schemaVersion: '1',
@@ -41,7 +41,7 @@ function builtinReferenceData(): ReferenceDataReleaseList {
       sources: [{
         artifactFormat: 'nhsa-medication-product-csv',
         acquisitionMethod: 'generated',
-        checksum: '1bfa500d86b812895011ee6ef490789a249589cb46ceae17b9b01b8a01d91088',
+        checksum: 'ac1bc45dbce12d8aaaa2da39faf350ac921dc991e3352a7484b1cbd2000ced6b',
         importDiagnostics: {
           acceptedCount: syntheticNhsaMedicationProductSnapshot.length,
           rejectedCount: 0,
@@ -56,7 +56,7 @@ function builtinReferenceData(): ReferenceDataReleaseList {
       }, {
         acquisitionMethod: 'generated',
         artifactFormat: 'nhc-medical-service-csv',
-        checksum: 'fe44f14ae5bf5c6587d6b09457524aaaeaa16ddcbbf60245cbadaadf272750e7',
+        checksum: '969ecaa94d363ff2071d630dc3e25d6df7bb622b4cda27bb916d782ec33c52af',
         importDiagnostics: {
           acceptedCount: syntheticNhcMedicalServiceSnapshot.length,
           rejectedCount: 0,

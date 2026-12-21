@@ -7,13 +7,13 @@ import { inpatientSurgeryRequestSchema } from '@clinmesh/contracts/inpatient-sur
 import { z } from 'zod'
 
 export const COVERAGE_NOTE = '收费进度仅表达已发生收费净额占推演总额的比例，与成本覆盖不同；'
-  + '合成医院支付参考与患者医保独立，缺少成本时不作完整盈亏结论，费用提示不自动调整治疗。'
+  + '医院支付参考与患者医保独立，缺少成本时不作完整盈亏结论，费用提示不自动调整治疗。'
 
 /** 显式合成等效组；同组每次只选一件，不从产品名称或价格推断等效。 */
 export const PCI_EQUIVALENT_GROUPS = [{
   id: 'synthetic-pci-stent-3.0x18',
   category: 'stent',
-  specification: '药物洗脱支架，3.0×18 mm，合成院内规格',
+  specification: '药物洗脱支架，3.0×18 mm',
   unit: '枚',
   members: [
     { materialId: 'hospital-material-pci-stent', version: 1 },

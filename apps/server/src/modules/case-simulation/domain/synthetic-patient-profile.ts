@@ -71,7 +71,7 @@ function syntheticIdentity(input: {
     address: `虚构测试地址 ${phoneSuffix} 号`,
     displayName: input.name,
     email: `${mrn.toLowerCase()}@example.test`,
-    insuranceDisplay: '合成医疗保障',
+    insuranceDisplay: '基本医疗保险',
     mrn,
     nationalId: syntheticNationalId(input.birthDate, input.gender, input.seed),
     phone: `100${phoneSuffix}`,
@@ -109,7 +109,7 @@ export function createSyntheticPatientProfiles(input: {
     const patient = sourcePatient(source)
     const seed = `${input.workspaceId}:${source.hash}:${source.patientId}`
     const fallbackName = patient.name?.find(name => name.text !== undefined)?.text
-      ?? `合成患者 ${createHash('sha256').update(seed).digest('hex').slice(0, 8)}`
+      ?? `患者 ${createHash('sha256').update(seed).digest('hex').slice(0, 8)}`
     const localized = source.localization === undefined
       ? undefined
       : localizedSyntheaPatientIdentity({

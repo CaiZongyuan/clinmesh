@@ -974,7 +974,7 @@ describe('M3.5 Outpatient module', () => {
   })
 
   it('classifies patient payerType from insurance display and FHIR payer-type extension', () => {
-    expect(classifyPayerTypeFromInsuranceDisplay('合成医疗保障')).toBe('social-insurance')
+    expect(classifyPayerTypeFromInsuranceDisplay('基本医疗保险')).toBe('social-insurance')
     expect(classifyPayerTypeFromInsuranceDisplay('模拟城镇职工医保')).toBe('social-insurance')
     expect(classifyPayerTypeFromInsuranceDisplay('社保')).toBe('social-insurance')
     expect(classifyPayerTypeFromInsuranceDisplay('自费')).toBe('self-pay')

@@ -8,5 +8,5 @@ export function formatLabResultDisplay(display: string): string {
 }
 
 export function formatLabReferenceRange(text: string): string {
-  return text.replace(/（合成院内参考区间）|\(synthetic.*?\)/gi, '').replace(/\s+1$/, '').trim()
+  return text.replace(/\s+1$/, '').trim()
 }

@@ -34,6 +34,6 @@ function Payment({ title, grouping, payment, difference, locale }: { title: stri
     <p>{grouping?.status === 'grouped' ? grouping.drgCode : t('暂时无法分组', 'Grouping unavailable')}</p>
     <p>{t('医院支付参考：', 'Hospital payment reference: ')}<span className="tabular-nums">{payment ? formatFen(payment.referenceFen, locale) : t('暂无支付参考', 'No payment reference')}</span></p>
     <p>{t('与预计总费用的差额：', 'Difference from projected total: ')}<span className="tabular-nums">{difference === null ? t('金额暂不可估', 'Amount unavailable') : formatFen(difference, locale)}</span></p>
-    {payment ? <details><summary>{t('合成医院支付参数', 'Synthetic hospital payment parameters')}</summary><p>{payment.note}</p><p className="break-words text-xs text-muted-foreground">{payment.parameterSetId} · {payment.parameterVersion}</p></details> : null}
+    {payment ? <details><summary>{t('医院支付参数', 'Hospital payment parameters')}</summary><p>{payment.note}</p><p className="break-words text-xs text-muted-foreground">{payment.parameterSetId} · {payment.parameterVersion}</p></details> : null}
   </section>
 }

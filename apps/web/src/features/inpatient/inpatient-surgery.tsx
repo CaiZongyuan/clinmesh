@@ -1037,10 +1037,10 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         return sum + (c?.item?.chargeDefinition.priceFen ?? 0) * item.quantity
       }, 0)
     const itemsText = reservations.length > 0
-      ? reservations.map(item => `${item.materialDisplay.replace(/^合成演示/, '')} ${item.remainingQuantity ?? item.quantity - item.consumedQuantity}`).join(t('、', ', '))
+      ? reservations.map(item => `${item.materialDisplay} ${item.remainingQuantity ?? item.quantity - item.consumedQuantity}`).join(t('、', ', '))
       : (estimate?.draft?.items ?? []).map(item => {
         const c = candidates.find(cand => cand.materialId === item.materialId && cand.catalogVersion === item.catalogVersion)
-        return `${(c?.item?.display ?? item.materialId).replace(/^合成演示/, '')} ${item.quantity}`
+        return `${c?.item?.display ?? item.materialId} ${item.quantity}`
       }).join(t('、', ', '))
     const summaryText = `${t('已为本计划预留 ', 'Reserved for this plan: ')}${itemsText} · ${t('预计 ', 'Est. ')}${formatFen(reservedFen, locale)}`
     return <section role="region" aria-label={t('手术耗材', 'Surgical materials')} className="flex flex-col gap-1 rounded-lg border bg-card px-3.5 py-2.5">

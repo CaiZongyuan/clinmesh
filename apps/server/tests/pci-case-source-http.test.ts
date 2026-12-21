@@ -260,7 +260,7 @@ it('准备后直接入院并由护士分床，保留病例绑定、幂等回放�
   expect((await s.post(admin, path, body)).status).toBe(403)
   expect((await s.post(registrar, path, { ...body, expectedEpoch: 'stale-epoch' })).status).toBe(409)
   expect((await s.post(registrar, path, { ...body, wardId: 'missing-ward' })).status).toBe(404)
-  const emptyPatients = patientSearchSchema.parse(await (await s.runtime.app.request(`/api/his/v1/patients?query=${encodeURIComponent('合成冠脉病例甲')}`, { headers: { cookie: registrar } })).json())
+  const emptyPatients = patientSearchSchema.parse(await (await s.runtime.app.request(`/api/his/v1/patients?query=${encodeURIComponent('冠脉病例甲')}`, { headers: { cookie: registrar } })).json())
   expect(emptyPatients.total).toBe(0)
   const emptyAdmissions = inpatientListSchema.parse(await (await s.runtime.app.request('/api/his/v1/inpatient/admissions', { headers: { cookie: registrar } })).json())
   expect(emptyAdmissions.items).toEqual([])
@@ -425,13 +425,13 @@ it('老库存在旧无哈希 batch_id 的历史 PCI 归档档案时，重新准�
     '固定 PCI 黄金病例来源',
     'pci-patient',
     1,
-    '合成冠脉病例甲',
+    '冠脉病例甲',
     'CMSYNLEGACYPCI1',
     JSON.stringify({
       address: '虚构测试地址 00000002 号',
-      displayName: '合成冠脉病例甲',
+      displayName: '冠脉病例甲',
       email: 'cmsynlegacypci1@example.test',
-      insuranceDisplay: '合成医疗保障',
+      insuranceDisplay: '基本医疗保险',
       mrn: 'CMSYNLEGACYPCI1',
       nationalId: '99000019650101001X',
       phone: '10000000002',

@@ -82,7 +82,7 @@ describe('Reference coding package', () => {
     })).toEqual({
       high: 199.973,
       low: 70.2608,
-      text: '合成成人演示范围 70.2608-199.973 mg/dL',
+      text: '成人参考范围 70.2608-199.973 mg/dL',
     })
   })
 })

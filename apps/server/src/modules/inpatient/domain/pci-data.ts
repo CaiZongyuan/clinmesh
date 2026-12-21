@@ -57,11 +57,11 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
   synthetic: true,
   caseDraft: {
     id: 'pci-elective-single-stent-v1',
-    name: '合成冠脉病例甲',
+    name: '冠脉病例甲',
     birthDate: '1965-04-12',
     gender: 'male',
     chiefComplaint: '活动后胸部闷痛三个月，加重一周，休息后缓解。',
-    history: '固定合成底稿：择期、非急诊，无心肌梗死、心力衰竭、肾功能不全或复杂并发症。既往外院评估考虑稳定性冠心病，拟入院评估；静息无胸痛，无已知药物过敏。既往心电资料描述为活动相关缺血改变。本院检查、诊断、造影及支架植入须在实际就诊中依法定动作形成，底稿不表示本院已实施。',
+    history: '择期、非急诊，无心肌梗死、心力衰竭、肾功能不全或复杂并发症。既往外院评估考虑稳定性冠心病，拟入院评估；静息无胸痛，无已知药物过敏。既往心电资料描述为活动相关缺血改变。本院检查、诊断、造影及支架植入须在实际就诊中依法定动作形成。',
     baselineObservations: laboratoryDefinitions.map(([, code, , unit, , , value]) => ({ coding: loinc(code), value, unit })),
     plannedStentCount: 1,
     intendedUse: 'authoring-only',
@@ -88,7 +88,7 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
       frequencyCodes: [frequency],
       route,
       initialStock,
-      note: '合成院内收费、启用范围、库存与有界仿真规则，不是临床处方建议。含量换算按明确规格；注射剂以 mL 库存与计价，实际每次用量由医生填写，仅支持可精确发药的整 mL。',
+      note: '院内收费、启用范围与库存规则，不是临床处方建议。含量换算按明确规格；注射剂以 mL 库存与计价，实际每次用量由医生填写，仅支持可精确发药的整 mL。',
     },
     ...(suffix === 'clopidogrel' ? {
       sourceQuotation: {
@@ -102,17 +102,17 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
     } : {}),
   })),
   materials: [...([
-    [60, 'guidewire', '冠脉导丝，0.014英寸，合成院内规格', '根'],
-    [102, 'guiding-catheter', '冠脉导引导管，6F，合成院内规格', '根'],
-    [122, 'balloon', '预扩球囊，2.5×15 mm，合成院内规格', '个'],
-    [223, 'stent', '药物洗脱支架，3.0×18 mm，合成院内规格', '枚'],
+    [60, 'guidewire', '冠脉导丝，0.014英寸', '根'],
+    [102, 'guiding-catheter', '冠脉导引导管，6F', '根'],
+    [122, 'balloon', '预扩球囊，2.5×15 mm', '个'],
+    [223, 'stent', '药物洗脱支架，3.0×18 mm', '枚'],
   ] as const).map(([row, suffix, specification, unit]) => {
     const source = cardiovascularMaterials.find(item => item.reference?.row === row)!
     return {
       item: {
         id: `hospital-material-pci-${suffix}`,
         version: 1,
-        display: `合成院内 ${specification}`,
+        display: specification,
         reference: source.reference,
         chargeDefinition: {
           id: `hospital-charge-pci-${suffix}`,
@@ -125,14 +125,14 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
       hospitalSupplement: {
         synthetic: true,
         specification,
-        note: '沿用来源金额；计费单位与规格为独立的合成院内声明，原表空值及地区/时效适用性保持原样，不声称已确认原报价分母。',
+        note: '沿用来源金额；计费单位与规格为院内目录声明，原表空值及地区/时效适用性保持原样，不声称已确认原报价分母。',
       },
     }
   }), {
     item: {
       id: 'hospital-material-pci-stent-equivalent-b',
       version: 1,
-      display: '合成院内 药物洗脱支架 3.0×18 mm（合成等效 B）',
+      display: '药物洗脱支架，3.0×18 mm（等效 B）',
       chargeDefinition: {
         id: 'hospital-charge-pci-stent-equivalent-b',
         priceFen: 53000,
@@ -143,8 +143,8 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
     },
     hospitalSupplement: {
       synthetic: true,
-      specification: '药物洗脱支架，3.0×18 mm，合成院内规格',
-      note: '独立合成等效候选与价格；仅适用于 PCI 合成依据包显式声明的同类别、同规格兼容组，不引用真实器械报价。',
+      specification: '药物洗脱支架，3.0×18 mm',
+      note: '独立等效候选与价格；仅适用于 PCI 依据包显式声明的同类别、同规格兼容组。',
     },
   }],
   laboratories: laboratoryDefinitions.map(([suffix, code, nameZh, unit, low, high, , specimenCode, specimenDisplay, priceFen]) => laboratoryServiceSnapshotSchema.parse({
@@ -160,10 +160,10 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
     referenceConcept: loinc(code),
     referenceReleaseId,
     reportDefinition: {
-      conclusionTemplate: 'ClinMesh 固定合成资料支持的检验结果，仅用于仿真。',
+      conclusionTemplate: '检验结果见明细。',
       results: [{
         referenceConcept: loinc(code),
-        referenceRange: { low, high, text: `${low}-${high} ${unit}（合成院内参考区间）` },
+        referenceRange: { low, high, text: `${low}-${high} ${unit}` },
         unit: { code: unit, display: unit, system: 'http://unitsofmeasure.org' },
         valueType: 'quantity',
       }],
@@ -178,5 +178,5 @@ export const pciDataPackage = inpatientPciDataPackageSchema.parse({
     publicationPolicyVersion: `clinmesh-pci-laboratory-${version}`,
   })),
   paymentParameters: syntheticPciDrgPaymentParameters,
-  note: '有版本的合成病例与院内目录前置。准备不物化 Patient、门诊、住院、挂号费、实际诊断/实施、归档或核定。原始参考数据与合成补充分别保留；实际来源绑定和整链验收归 #279。',
+  note: '有版本的病例与院内目录前置。准备不物化 Patient、门诊、住院、挂号费、实际诊断/实施、归档或核定。',
 })
