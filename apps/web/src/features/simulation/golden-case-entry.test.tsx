@@ -374,7 +374,7 @@ describe('GoldenCaseEntry', () => {
         runId: '33333333-3333-4333-8333-333333333333',
         previsitMode: 'ai',
         participation: 'ai',
-        handoff: 'automatic',
+        handoff: 'manual',
       },
       stage: 'doctor',
       startedAt: '2026-12-16T09:12:00+08:00',
