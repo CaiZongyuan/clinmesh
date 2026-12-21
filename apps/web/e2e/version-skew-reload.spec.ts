@@ -220,3 +220,37 @@ test('医生输入病历或打开对话框、问诊浮窗时不重载，条件�
   await expect.poll(() => navigations).toBe(3)
   await expect(banner.getByRole('heading', { name: '版本患者乙', exact: true })).toBeVisible()
 })
+
+test('从编辑框直接按住并点击打开对话框按钮时不会提前重载，关闭对话框后再重载并保留病例', async ({ page, browserApp }) => {
+  let serverBuild: string | null = null
+  const { banner } = await setupDoctorConsultation(page, browserApp.origin, browserApp.password, () => serverBuild)
+
+  let navigations = 0
+  page.on('request', request => {
+    if (request.isNavigationRequest()) navigations += 1
+  })
+
+  const hpi = page.getByLabel('现病史', { exact: true })
+  await hpi.click()
+  serverBuild = 'NewVer05'
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await page.waitForResponse(res => res.url().includes('/api/his/v1/doctor/queue'))
+
+  const goldenBtn = page.getByRole('button', { name: '选择黄金案例', exact: true })
+  const box = (await goldenBtn.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 120)))
+  expect(navigations).toBe(0)
+
+  await page.mouse.up()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 250)))
+  expect(navigations).toBe(0)
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => navigations).toBe(1)
+  await expect(banner.getByRole('heading', { name: '版本患者乙', exact: true })).toBeVisible()
+})

@@ -46,6 +46,7 @@ export async function reportSectionError(error: unknown, componentStack?: string
     componentStack: frames(componentStack),
     stack: frames(cause?.stack),
   })
+  // Keepalive diagnostic reports must not delay or block version-skew reloads.
   await fetch(resolveApiPath('/api/his/v1/workspace/errors', 'POST'), {
     method: 'POST', keepalive: true, referrerPolicy: 'no-referrer',
     headers: { 'content-type': 'application/json', ...buildPractitionerRoleHeader() },

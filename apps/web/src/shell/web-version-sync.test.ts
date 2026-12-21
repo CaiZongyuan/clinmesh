@@ -301,4 +301,158 @@ describe('web build version skew detection and safe silent reload', () => {
       unregister()
     }
   })
+
+  it('does not loop when stuck on OldVer01 and alternating NewVer01 with missing-chunk reloadOnce()', async () => {
+    const { transport, sectionError } = await loadModules()
+    mountEntryScript('OldVer01')
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => jsonWithBuild({ ok: true }, 'NewVer01')))
+
+    // Version skew reload runs once.
+    await transport.apiGet('/api/test/1', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(1)
+
+    // Missing-chunk reload on the same OldVer01 runs once without overwriting the version pair guard.
+    expect(sectionError.reloadOnce()).toBe(true)
+    expect(reloadMock).toHaveBeenCalledTimes(2)
+
+    // Subsequent alternating calls must not trigger any further reloads.
+    await transport.apiGet('/api/test/2', z.object({ ok: z.literal(true) }))
+    expect(sectionError.reloadOnce()).toBe(false)
+    await transport.apiGet('/api/test/3', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not reload twice for the same build pair during rollback flapping NewVer01 -> NewVer02 -> NewVer01', async () => {
+    const { transport } = await loadModules()
+    mountEntryScript('OldVer01')
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer01'))
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer02'))
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer01')))
+
+    await transport.apiGet('/api/test/1', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(1)
+
+    await transport.apiGet('/api/test/2', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(2)
+
+    // Returning to NewVer01 while still on OldVer01 must not trigger another reload.
+    await transport.apiGet('/api/test/3', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a pending reload for a newer build when a late response carries an already-attempted build', async () => {
+    const { transport } = await loadModules()
+    mountEntryScript('OldVer01')
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer01'))
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer02'))
+      .mockResolvedValueOnce(jsonWithBuild({ ok: true }, 'NewVer01')))
+
+    // First reload records OldVer01->NewVer01.
+    await transport.apiGet('/api/test/1', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(1)
+
+    // Dialog blocks reload while NewVer02 arrives, then late NewVer01 response arrives.
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    document.body.append(dialog)
+
+    await transport.apiGet('/api/test/2', z.object({ ok: z.literal(true) }))
+    await transport.apiGet('/api/test/3', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).toHaveBeenCalledTimes(1)
+
+    dialog.remove()
+    await vi.waitFor(() => {
+      expect(reloadMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('does not reload between pointerdown focusout and delayed pointerup click that opens a dialog', async () => {
+    const { transport } = await loadModules()
+    mountEntryScript('OldVer01')
+
+    const input = document.createElement('textarea')
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = '打开核对'
+    let clicked = 0
+    let dialog!: HTMLDivElement
+    button.addEventListener('click', () => {
+      clicked += 1
+      dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      document.body.append(dialog)
+    })
+    document.body.append(input, button)
+    input.focus()
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonWithBuild({ ok: true }, 'NewVer01')))
+    await transport.apiGet('/api/test/1', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    // Pointer press blurs input before pointerup/click; wait longer than setTimeout(0).
+    button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    input.blur()
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: button }))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    // Release triggers click which opens dialog; reload must still wait for dialog close.
+    button.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    button.click()
+    expect(clicked).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    dialog.remove()
+    await vi.waitFor(() => {
+      expect(reloadMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('does not reload between pointerdown focusout and delayed pointerup click that starts a mutation', async () => {
+    const { transport } = await loadModules()
+    mountEntryScript('OldVer01')
+
+    let resolveMutation!: (response: Response) => void
+    const fetchMock = vi.fn((path: string) => {
+      if (path === '/api/test/save') {
+        return new Promise<Response>(resolve => { resolveMutation = resolve })
+      }
+      return Promise.resolve(jsonWithBuild({ ok: true }, 'NewVer01'))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const input = document.createElement('textarea')
+    const saveButton = document.createElement('button')
+    saveButton.type = 'button'
+    saveButton.textContent = '保存'
+    let writing: Promise<{ ok: true }> | undefined
+    saveButton.addEventListener('click', () => {
+      writing = transport.apiMutation('/api/test/save', z.object({ ok: z.literal(true) }), { note: 'x' })
+    })
+    document.body.append(input, saveButton)
+    input.focus()
+
+    await transport.apiGet('/api/test/1', z.object({ ok: z.literal(true) }))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    saveButton.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    input.blur()
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: saveButton }))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    saveButton.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    saveButton.click()
+    expect(writing).toBeDefined()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(reloadMock).not.toHaveBeenCalled()
+
+    resolveMutation(jsonWithBuild({ ok: true }, 'NewVer01'))
+    await writing
+    expect(reloadMock).toHaveBeenCalledTimes(1)
+  })
 })

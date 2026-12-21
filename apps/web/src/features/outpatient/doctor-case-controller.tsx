@@ -16,6 +16,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { apiMutation, getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
 import {
+  doctorQueueViewSchema,
   type DoctorQueueView
 } from '@clinmesh/contracts/his'
 import {
@@ -32,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { z } from 'zod'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { registerBeforeReload } from '../../shell/web-version-sync.ts'
 import { InpatientReferral } from '../inpatient/index.ts'
 import { WorkspaceActionBar, WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
@@ -109,7 +111,7 @@ function clearConsumedLaunchCaseParams(): void {
 const DOCTOR_RELOAD_SELECTION_KEY = 'clinmesh.doctor-case-reload:v1'
 const doctorReloadSelectionSchema = z.strictObject({
   caseId: z.string().min(1).max(128).optional(),
-  queueTab: z.enum(['active', 'waiting', 'testing', 'reports-ready', 'completed']),
+  queueTab: z.enum([...doctorQueueViewSchema.options, 'completed']),
   scope: z.string().min(1).max(512),
 })
 
@@ -136,16 +138,20 @@ function clearDoctorReloadSelection(): void {
   }
 }
 
+registerSignOutCleanup(clearDoctorReloadSelection)
+
 function saveDoctorReloadSelection(
   scopeKey: string,
   selection: { caseId?: string | undefined; queueTab: DoctorQueueView | 'completed' },
 ): void {
+  const parsed = doctorReloadSelectionSchema.safeParse({
+    ...(selection.caseId === undefined ? {} : { caseId: selection.caseId }),
+    queueTab: selection.queueTab,
+    scope: scopeKey,
+  })
+  if (!parsed.success) return
   try {
-    sessionStorage.setItem(DOCTOR_RELOAD_SELECTION_KEY, JSON.stringify({
-      ...(selection.caseId === undefined ? {} : { caseId: selection.caseId }),
-      queueTab: selection.queueTab,
-      scope: scopeKey,
-    }))
+    sessionStorage.setItem(DOCTOR_RELOAD_SELECTION_KEY, JSON.stringify(parsed.data))
   } catch {
     // Storage failures must not block reloading into a new build.
   }
@@ -206,6 +212,9 @@ function DoctorWorkspaceScope({
     launchCaseId === undefined ? readDoctorReloadSelection(reloadScopeKey) : undefined
   ))
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>(() => restoredSelection?.queueTab ?? 'active')
+  const [completedInitialCaseId, setCompletedInitialCaseId] = useState<string | undefined>(() => (
+    restoredSelection?.queueTab === 'completed' ? restoredSelection.caseId : undefined
+  ))
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId ?? restoredSelection?.caseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
@@ -369,6 +378,7 @@ function DoctorWorkspaceScope({
       userSelectedTabRef.current = true
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
+      setCompletedInitialCaseId(undefined)
       setReturnTarget(undefined)
       setPendingQueueCaseId(undefined)
       setSelectedCaseId(undefined)
@@ -397,10 +407,12 @@ function DoctorWorkspaceScope({
         />
       ) : (
         <DoctorCompletedCaseLibrary
+          initialSelectedCaseId={completedInitialCaseId}
           onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           locale={locale}
           onOpenCorrection={(caseId, target) => {
+            setCompletedInitialCaseId(undefined)
             setSelectedCaseId(caseId)
             setCorrectionNavigation({ caseId, handled: false, target })
             setActiveTab('active')

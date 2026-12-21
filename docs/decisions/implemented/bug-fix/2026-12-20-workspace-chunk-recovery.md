@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-生产构建的重试插件按本次导入的完整 URL 查询资源计时记录。仅当最近一次响应为 404 或 410 时，插件才标记文件已失效，触发 `SectionErrorBoundary` 整页重载。自动重载前先在标签页会话存储登记当前入口指纹，同一版本再次失败或无法写入时保留手动重载。其他错误或无法获取响应状态时保留局部重试，失败的模块再次导入时追加重试参数。
+生产构建的重试插件按本次导入的完整 URL 查询资源计时记录。仅当最近一次响应为 404 或 410 时，插件才标记文件已失效，触发 `SectionErrorBoundary` 整页重载。自动重载前先在标签页会话存储登记当前入口指纹，同一版本再次失败或无法写入时保留手动重载（`reloadOnce` 现由 `apps/web/src/shell/web-version-sync.ts` 托管，与[服务升级后前端版本对齐与静默重载](2026-12-21-web-version-skew-silent-reload.md)共用同一受限 JSON 守卫结构且互不覆盖）。其他错误或无法获取响应状态时保留局部重试，失败的模块再次导入时追加重试参数。
 
 `POST /api/his/v1/workspace/errors` 由内核校验来源、登录会话和岗位，仅接收 `workspaceErrorSchema` 的固定分类、静态路径、构建指纹和栈坐标。开发者页面统一上报为 `unknown`，避免生产包包含开发专用路径。该路由不提供 Agent 操作。上报通过 keepalive 发出，省略来源页地址，失败不改变恢复流程。
 

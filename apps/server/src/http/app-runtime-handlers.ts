@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { WEB_BUILD_VERSION_HEADER, assetHashSchema } from '@clinmesh/contracts/workspace-error'
+import { WEB_BUILD_VERSION_HEADER, parseAssetHashFromPath } from '@clinmesh/contracts/workspace-error'
 import { serveStatic } from '@hono/node-server/serve-static'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
@@ -40,12 +40,14 @@ const commandReceiptQuerySchema = z.object({
 const requestCorrelationIds = new WeakMap<Request, string>()
 const requestWebBuildVersions = new WeakMap<Request, string>()
 
-const SCRIPT_TAG_PATTERN = /<script\b[^>]*>/gi
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g
+const SCRIPT_ELEMENT_PATTERN = /<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi
 const HTML_ATTRIBUTE_PATTERN = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
 
 export function parseWebBuildVersionFromHtml(html: string): string | null {
-  for (const tagMatch of html.matchAll(SCRIPT_TAG_PATTERN)) {
-    const rawAttributes = tagMatch[0].slice('<script'.length, -1)
+  const withoutComments = html.replaceAll(HTML_COMMENT_PATTERN, '')
+  for (const elementMatch of withoutComments.matchAll(SCRIPT_ELEMENT_PATTERN)) {
+    const rawAttributes = elementMatch[1] ?? ''
     let isModule = false
     let src: string | undefined
     for (const attrMatch of rawAttributes.matchAll(HTML_ATTRIBUTE_PATTERN)) {
@@ -55,9 +57,8 @@ export function parseWebBuildVersionFromHtml(html: string): string | null {
       else if (name === 'src') src = value
     }
     if (!isModule || src === undefined || !src.includes('/assets/main-')) continue
-    if (!src.endsWith('.js') || src.at(-12) !== '-') continue
-    const parsed = assetHashSchema.safeParse(src.slice(-11, -3))
-    if (parsed.success) return parsed.data
+    const hash = parseAssetHashFromPath(src)
+    if (hash !== null) return hash
   }
   return null
 }

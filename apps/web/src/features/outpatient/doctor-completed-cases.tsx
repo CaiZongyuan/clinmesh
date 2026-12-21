@@ -57,6 +57,7 @@ import { completedDownstreamKey } from './workspace-events.ts'
 import { ClosureActions } from './closure-actions.tsx'
 
 interface DoctorCompletedCaseLibraryProps {
+  initialSelectedCaseId?: string | undefined
   onActiveCaseChange?: (caseId: string | undefined) => void
   navigation: ReactNode
   locale: WorkspaceLocale
@@ -165,6 +166,7 @@ function formatDateTime(value: string, locale: WorkspaceLocale): string {
 }
 
 export function DoctorCompletedCaseLibrary({
+  initialSelectedCaseId,
   onActiveCaseChange,
   navigation,
   locale,
@@ -176,7 +178,7 @@ export function DoctorCompletedCaseLibrary({
   const [draftFilters, setDraftFilters] = useState<FilterFormState>(emptyFilters)
   const [filters, setFilters] = useState<DoctorCompletedCaseFilters>({})
   const [page, setPage] = useState(1)
-  const [selectedCaseId, setSelectedCaseId] = useState<string>()
+  const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(initialSelectedCaseId)
   useEffect(() => onActiveCaseChange?.(selectedCaseId), [onActiveCaseChange, selectedCaseId])
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
@@ -186,6 +188,18 @@ export function DoctorCompletedCaseLibrary({
     queryFn: ({ signal }) => getDoctorCompletedCases(filters, signal, page),
     queryKey: ['doctor-completed-cases', ...scope, filters, page],
   })
+  useEffect(() => {
+    if (
+      selectedCaseId === undefined
+      || !cases.isSuccess
+      || cases.data.total > cases.data.pageSize
+    ) {
+      return
+    }
+    if (!cases.data.items.some(item => item.caseId === selectedCaseId)) {
+      setSelectedCaseId(undefined)
+    }
+  }, [cases.data, cases.isSuccess, selectedCaseId])
   const detail = useQuery({
     enabled: selectedCaseId !== undefined,
     queryFn: ({ signal }) => getDoctorCompletedCase(selectedCaseId ?? '', signal),
