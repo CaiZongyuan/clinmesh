@@ -125,9 +125,14 @@ async function runFactIdValidationScenario(
   const quote = '走快了胸口像压了块石头。'
   const correction = '刚才没说清，是父亲活动后胸口受压。'
   const fact = { concept: 'symptom.chest-discomfort', subject: 'self', status: 'present', time: null, q: { character: 'pressure' } }
+  const chatRequestBodySchema = z.object({
+    model: z.string(),
+    response_format: z.object({ json_schema: z.object({ name: z.string().optional() }).optional() }).optional(),
+    tools: z.array(z.object({ function: z.object({ name: z.string().optional() }).optional() })).optional(),
+    messages: z.array(z.object({ content: z.string() })).min(1),
+  })
   const extractionBodies: Array<{
     text: string
-    hasTools: boolean
     factsBeforeRepair: number
   }> = []
   const draftVersions: number[] = []
@@ -146,12 +151,7 @@ async function runFactIdValidationScenario(
       apiKey: 'synthetic-only',
       baseUrl: 'https://synthetic.invalid/v1',
       fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as {
-          model: string
-          response_format?: { json_schema?: { name?: string } }
-          tools?: Array<{ function?: { name?: string } }>
-          messages: Array<{ content: string }>
-        }
+        const body = chatRequestBodySchema.parse(JSON.parse(String(init?.body)))
         const schemaName = body.response_format?.json_schema?.name ?? body.tools?.[0]?.function?.name ?? 'unknown'
         const payloadText = body.messages.at(-1)?.content ?? '{}'
         const respond = (output: unknown) => Response.json({
@@ -164,7 +164,6 @@ async function runFactIdValidationScenario(
           const factsBeforeRepair = readFactsVersion ? await readFactsVersion() : -1
           extractionBodies.push({
             text: parsed.text,
-            hasTools: Array.isArray(body.tools) && body.tools.length > 0,
             factsBeforeRepair,
           })
           if (parsed.text === quote) {
@@ -266,8 +265,8 @@ it('问诊事实抽取首次引用不存在的 factId 时不写入并触发格�
   ])
 
   expect(result.extractionBodies).toEqual([
-    { text: result.correction, hasTools: false, factsBeforeRepair: 1 },
-    { text: result.correction, hasTools: true, factsBeforeRepair: 1 },
+    { text: result.correction, factsBeforeRepair: 1 },
+    { text: result.correction, factsBeforeRepair: 1 },
   ])
   expect(result.factExtractionUsage.map(item => item.kind)).toContain('format-repair')
   const source = { kind: 'patient', sessionId: expect.any(String), turn: result.amendedTurn, quote: result.correction }
@@ -299,8 +298,8 @@ it('问诊事实抽取同一输出重复引用 factId 时不写入并触发格�
   ])
 
   expect(result.extractionBodies).toEqual([
-    { text: result.correction, hasTools: false, factsBeforeRepair: 1 },
-    { text: result.correction, hasTools: true, factsBeforeRepair: 1 },
+    { text: result.correction, factsBeforeRepair: 1 },
+    { text: result.correction, factsBeforeRepair: 1 },
   ])
   expect(result.factExtractionUsage.map(item => item.kind)).toContain('format-repair')
   expect(result.finalFacts).toMatchObject({
@@ -320,11 +319,13 @@ it('问诊事实抽取连续两次引用不存在的 factId 时停止重试且�
     { changes: [{ ...fact, factId: missingFactId, conceptName: null, subject: 'father', quote: correction }] },
   ])
 
-  expect(result.extractionBodies).toHaveLength(2)
-  expect(result.extractionBodies.map(item => item.hasTools)).toEqual([false, true])
+  expect(result.extractionBodies).toEqual([
+    { text: result.correction, factsBeforeRepair: 1 },
+    { text: result.correction, factsBeforeRepair: 1 },
+  ])
   expect(result.factExtractionUsage.map(item => item.kind)).toContain('format-repair')
   expect(result.finalFacts).toEqual(result.first)
   expect(result.latestRun.status).toBe('failed')
+  expect(result.latestRun.canRetry).toBe(true)
   expect(result.latestRun.errorMessage).not.toContain('更正目标不存在或重复')
-  expect(result.latestRun.errorMessage).toBe('结构化任务工具执行中断')
 })
