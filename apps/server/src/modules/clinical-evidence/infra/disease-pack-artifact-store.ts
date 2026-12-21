@@ -22,6 +22,22 @@ export async function encodeDiseasePackArchive(snapshot: LoadedDiseasePackArtifa
   } finally { rmSync(directory, { recursive: true, force: true }) }
 }
 
+function writeAndSyncExclusiveFile(path: string, bytes: Uint8Array): void {
+  const descriptor = openSync(path, 'wx', 0o600)
+  try {
+    writeFileSync(descriptor, bytes)
+    fsyncSync(descriptor)
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+function syncDirectoryIfSupported(directory: string): void {
+  if (process.platform === 'win32') return
+  const descriptor = openSync(directory, 'r')
+  try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+}
+
 export class DiseasePackArtifactStore {
   constructor(readonly root: string) {}
 
@@ -42,9 +58,7 @@ export class DiseasePackArtifactStore {
       }
     }
     try {
-      writeFileSync(candidate, bytes, { flag: 'wx', mode: 0o600 })
-      const descriptor = openSync(candidate, 'r')
-      try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+      writeAndSyncExclusiveFile(candidate, bytes)
       assertSameFiles(readDiseasePackArchiveFile(candidate))
       try {
         linkSync(candidate, target)
@@ -55,7 +69,6 @@ export class DiseasePackArtifactStore {
     } finally {
       rmSync(staging, { recursive: true, force: true })
     }
-    const descriptor = openSync(directory, 'r')
-    try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+    syncDirectoryIfSupported(directory)
   }
 }

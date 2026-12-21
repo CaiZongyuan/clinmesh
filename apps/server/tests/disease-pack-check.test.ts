@@ -75,6 +75,13 @@ describe('disease pack authoring check', () => {
     }
   })
 
+  it('locks LF line endings in .gitattributes for official and fixture disease packs', async () => {
+    const content = await readFile(resolve(import.meta.dirname, '../../../.gitattributes'), 'utf8')
+    const lines = content.split(/\r?\n/).map(line => line.trim())
+    expect(lines).toContain('/apps/server/disease-packs/** text eol=lf')
+    expect(lines).toContain('/apps/server/tests/fixtures/disease-packs/** text eol=lf')
+  })
+
   it('accepts a draft pack whose guideline references match the locked guideline release', async () => {
     const dir = await copySyntheticPack(asDraft)
     const result = inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })

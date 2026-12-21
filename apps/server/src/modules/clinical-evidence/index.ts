@@ -80,7 +80,7 @@ export {
   type RequestGuidelineReadCache,
 } from './ports.ts'
 export { readDiseasePackDevDirectories, type DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
-export { encodeDiseasePackArchive } from './infra/disease-pack-artifact-store.ts'
+export { DiseasePackArtifactStore, encodeDiseasePackArchive } from './infra/disease-pack-artifact-store.ts'
 export { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 export {
   DiseasePackTrustConfigError,
