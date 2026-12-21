@@ -120,7 +120,7 @@ test('中立语音在职工问诊、助手输入与设置试听入口完整连�
   await expect(page.getByText('当前合成服务使用默认语速，不支持调整。', { exact: true })).toBeVisible()
   await page.getByTestId('voice-test-tts-btn').click()
   await expect.poll(() => ttsBodies.length).toBe(1)
-  expect(ttsBodies[0]).toEqual({ text: '您好医生，我是合成患者，语音合成与实时转写已就绪。' })
+  expect(ttsBodies[0]).toEqual({ text: '您好医生，语音合成与实时转写已就绪。' })
   await expect(page.getByTestId('voice-test-tts-btn')).toContainText('停止试听')
   await page.getByTestId('voice-test-tts-btn').click()
   await expect.poll(() => page.evaluate(() => (window as unknown as { __voiceRevokedUrls: string[] }).__voiceRevokedUrls.length)).toBeGreaterThan(0)

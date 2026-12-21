@@ -158,7 +158,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
           birthDate: '1990-05-10',
           gender: 'male',
           identifier: 'CM-SYN-1001',
-          name: '合成患者周明',
+          name: '周明',
         },
       }),
       headers: commandHeaders(registrarCookie, patientIdempotencyKey),

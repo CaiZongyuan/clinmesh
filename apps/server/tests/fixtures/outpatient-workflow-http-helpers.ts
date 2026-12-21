@@ -1006,7 +1006,7 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
         birthDate: '1990-05-10',
         gender,
         identifier: `CM-SYN-${randomUUID()}`,
-        name: '合成患者周明',
+        name: '周明',
       },
     }),
     headers: commandHeaders(registrarCookie),

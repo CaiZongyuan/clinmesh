@@ -59,7 +59,7 @@ it('completes a new consultation and exact follow-up investigation after PCI dis
   expect(departed.status).toBe('departed')
   expect(fixture.runtime.outpatient.context.externalContext.readUniquePatientCaseSource(registrarContext, stay.patientId)?.case_id).toBe(stay.sourceCaseId)
 
-  const patients = await fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('合成冠脉')}`, patientSearchSchema)
+  const patients = await fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('冠脉')}`, patientSearchSchema)
   const patient = patients.items.find(item => item.id === stay.patientId)
   expect(patient).toBeDefined()
   const registration = await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)

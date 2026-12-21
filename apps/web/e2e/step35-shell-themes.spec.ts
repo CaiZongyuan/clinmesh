@@ -102,7 +102,7 @@ test('Step 3.5: default theme parity, Left Primary Rail multi-space switching, R
     await expect(page).toHaveURL(`${server.origin}/chat`)
     await expect(page.getByRole('heading', { level: 1, name: '全屏聊天' })).toBeVisible()
     const chatComposer = page.getByLabel('向临床助手提问')
-    await expect(chatComposer).toHaveValue(/合成患者队列/)
+    await expect(chatComposer).toHaveValue(/脱敏患者队列/)
     await page.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
     await expect(page.getByText(/Mock 模式/).first()).toBeVisible({ timeout: 10_000 })
     await maybeShot('05-chat-space')
