@@ -60,6 +60,7 @@ import {
 } from '../../shell/runtime-capabilities.ts'
 import { WorkspaceCard, WorkspaceCardLayout } from '../../shell/workspace-card-layout.tsx'
 import { VoiceSettingsCard } from '../voice/index.ts'
+import { PrevisitServiceModelsCard } from './previsit-service-models.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
@@ -1047,6 +1048,8 @@ export function ModelsSettingsPage({
         ) : null}
           </>
         ) : null}
+
+        {isAdministrator ? <PrevisitServiceModelsCard locale={locale} session={session} /> : null}
 
         <VoiceSettingsCard locale={locale} session={session} />
       </section>

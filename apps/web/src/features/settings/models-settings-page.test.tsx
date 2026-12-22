@@ -79,6 +79,46 @@ function renderWithQuery(ui: React.ReactElement) {
   return { ...view, queryClient }
 }
 
+function defaultServiceModelsPayload() {
+  const emptyEntry = (capability: 'intake' | 'vision' | 'stt' | 'tts') => ({
+    capability,
+    mode: 'inherit' as const,
+    provider: null,
+    modelId: null,
+    baseUrl: null,
+    hasApiKey: false,
+    apiKeyPreview: null,
+    updatedAt: null,
+  })
+  const emptyEffective = (capability: 'intake' | 'vision' | 'stt' | 'tts') => ({
+    capability,
+    mode: 'inherit' as const,
+    effectiveSource: 'unconfigured' as const,
+    effectiveProvider: null,
+    effectiveModelId: null,
+    effectiveBaseUrlHost: null,
+    credentialConfigured: false,
+    available: false,
+  })
+  return {
+    workspaceId: 'workspace-demo',
+    version: 0,
+    updatedAt: null,
+    services: {
+      intake: emptyEntry('intake'),
+      vision: emptyEntry('vision'),
+      stt: emptyEntry('stt'),
+      tts: emptyEntry('tts'),
+    },
+    effective: {
+      intake: emptyEffective('intake'),
+      vision: emptyEffective('vision'),
+      stt: emptyEffective('stt'),
+      tts: emptyEffective('tts'),
+    },
+  }
+}
+
 describe('ModelsSettingsPage workspace code execution policy toggle', () => {
   it('shows default-off switch for administrator, toggles ON/OFF via PATCH /api/agents/execution-policy, and invalidates capabilities', async () => {
     const user = userEvent.setup()
@@ -120,6 +160,9 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
             updatedAt: '2026-12-07T18:10:00.000Z',
           },
         })
+      }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'GET') {
+        return Response.json(defaultServiceModelsPayload())
       }
       throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
     }))
@@ -182,6 +225,9 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
           { status: 403 },
         )
       }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'GET') {
+        return Response.json(defaultServiceModelsPayload())
+      }
       throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
     }))
 
@@ -223,6 +269,9 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
       if (url.pathname === '/api/agents/execution-policy' && method === 'PATCH') {
         patchCalls += 1
         return Response.json({ policy: { codeExecutionEnabled: true, updatedAt: '2026-12-07T18:10:00.000Z' } })
+      }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'GET') {
+        return Response.json(defaultServiceModelsPayload())
       }
       throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
     }))
@@ -266,5 +315,86 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
     await screen.findByLabelText('API Key（服务端加密存储）')
     expect(screen.queryByRole('switch', { name: '代码执行' })).toBeNull()
     expect(fetchedPaths).not.toContain('/api/agents/execution-policy')
+    expect(screen.queryByTestId('previsit-service-models-card')).toBeNull()
+    expect(fetchedPaths).not.toContain('/api/his/v1/previsit/service-models')
+  })
+
+  it('renders four previsit service model cards for administrator, saves with confirm attribute, and runs controlled validation', async () => {
+    const user = userEvent.setup()
+    let current = defaultServiceModelsPayload()
+    let putBody: unknown = null
+    let postBody: unknown = null
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/agents/providers/status') {
+        return Response.json({ serverDefaultConfigured: false, serverDefaultProvider: null, serverDefaultModel: null })
+      }
+      if (url.pathname === '/api/agents/providers/catalog') {
+        return Response.json({
+          discoveryEnabled: false,
+          scannedAt: '2026-12-07T18:00:00.000Z',
+          serverDefault: { serverDefaultConfigured: false, serverDefaultProvider: null, serverDefaultModel: null },
+          localProviders: [],
+        })
+      }
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({ configured: false, mode: 'browser-fallback', model: null, baseUrlHost: null, wsPath: '/api/voice/ws' })
+      }
+      if (url.pathname === '/api/agents/execution-policy') {
+        return Response.json({ policy: { codeExecutionEnabled: false, updatedAt: null } })
+      }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'GET') {
+        return Response.json(current)
+      }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'PUT') {
+        putBody = JSON.parse(String(init?.body))
+        current = { ...current, version: 1 }
+        return Response.json(current)
+      }
+      if (url.pathname === '/api/his/v1/previsit/service-models' && method === 'POST') {
+        postBody = JSON.parse(String(init?.body))
+        return Response.json({
+          ok: true,
+          capability: 'intake',
+          mode: 'inherit',
+          effectiveSource: 'inherited-mock',
+          effectiveProvider: 'controlled-provider',
+          effectiveModelId: 'previsit-multistep',
+          effectiveBaseUrlHost: null,
+          latencyMs: 5,
+          verifiedBy: 'controlled-provider',
+          message: '已通过受控验证',
+          errorCode: null,
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    renderWithQuery(<ModelsSettingsPage locale="zh-CN" session={adminSession} />)
+
+    expect(await screen.findByTestId('previsit-service-models-card')).toBeTruthy()
+    for (const cap of ['intake', 'vision', 'stt', 'tts']) {
+      expect(screen.getByTestId(`previsit-service-row-${cap}`)).toBeTruthy()
+    }
+    const saveBtn = screen.getByTestId('previsit-service-models-save-btn')
+    expect(saveBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    expect(saveBtn.hasAttribute('data-agent-hidden')).toBe(true)
+
+    await user.click(screen.getByTestId('previsit-service-validate-intake'))
+    expect((await screen.findByTestId('previsit-service-validate-result-intake')).textContent).toContain('已通过受控验证')
+    expect(postBody).toMatchObject({ capability: 'intake' })
+
+    await user.click(saveBtn)
+    await waitFor(() => expect(putBody).not.toBeNull())
+    expect(putBody).toMatchObject({
+      services: {
+        intake: { mode: 'inherit' },
+        vision: { mode: 'inherit' },
+        stt: { mode: 'inherit' },
+        tts: { mode: 'inherit' },
+      },
+    })
   })
 })

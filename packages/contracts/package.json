@@ -92,6 +92,7 @@
     "./previsit-task": "./src/previsit-task.ts",
     "./previsit-turn": "./src/previsit-turn.ts",
     "./previsit-summary": "./src/previsit-summary.ts",
+    "./previsit-monitor": "./src/previsit-monitor.ts",
     "./patient-channel": "./src/patient-channel.ts",
     "./external-documents": "./src/external-documents.ts",
     "./encounter-review": "./src/encounter-review.ts",

@@ -5,10 +5,24 @@ import { previsitOrganizationSchema, previsitTaskInputSchema, previsitTaskViewSc
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { apiErrorBody, invalidInputResponse, requestIdempotencyKey } from '../../http/http-helpers.ts'
 import { CommandConflictError, KERNEL_MODEL_EXECUTION_PORT, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
-import { CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, InvalidVisitFactSource, VISIT_FACTS_PORT } from '../clinical-evidence/ports.ts'
+import {
+  CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
+  CLINICAL_EVIDENCE_PORT,
+  DISEASE_PACK_DECLARATION_READ_PORT,
+  InvalidVisitFactSource,
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  VISIT_FACTS_PORT,
+} from '../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { PREVISIT_TASK_PORT } from './ports.ts'
 import { EphemeralPrevisitTaskStore, PREVISIT_TRIAL_MONITOR_PORT } from './infra/ephemeral-tasks.ts'
+import {
+  AGENT_RUNTIME_TRACE_TOKEN,
+  PREVISIT_MONITOR_SERVICE_PORT,
+  PrevisitMonitorService,
+  VOICE_SERVICE_TOKEN,
+} from './infra/monitoring.ts'
+import { createPrevisitMonitoringRoutes } from './http/monitoring-routes.ts'
 import { PrevisitTasks } from './infra/tasks.ts'
 
 class PrevisitTaskNotFoundError extends Error {}
@@ -34,7 +48,7 @@ export const previsitModule: ModuleDefinition = {
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'clinical-evidence'],
   ownedTables: getTablesByOwner('previsit'),
-  providesPorts: [PREVISIT_TASK_PORT, PREVISIT_TRIAL_MONITOR_PORT],
+  providesPorts: [PREVISIT_TASK_PORT, PREVISIT_TRIAL_MONITOR_PORT, PREVISIT_MONITOR_SERVICE_PORT],
   consumesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, VISIT_FACTS_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT],
   register(context) {
     const unit = context.unitOfWork
@@ -49,7 +63,24 @@ export const previsitModule: ModuleDefinition = {
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
     const ephemeral = new EphemeralPrevisitTaskStore(declarations, runtimeAccessor, channel)
     context.ports.register(PREVISIT_TRIAL_MONITOR_PORT, ephemeral, { providerModuleId: 'previsit' })
-    const unsubscribeEviction = channel.onTrialSessionEvicted(sessionId => ephemeral.evict(sessionId))
+    const monitor = new PrevisitMonitorService({
+      unit,
+      channel,
+      ephemeral,
+      visitFacts,
+      runtime: runtimeAccessor,
+      outpatientResolver: () => context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT),
+      outpatientContext: () => context.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT),
+      agentRuntime: () => context.ports.tryResolve(AGENT_RUNTIME_TRACE_TOKEN),
+      voice: () => context.ports.tryResolve(VOICE_SERVICE_TOKEN),
+      credentials: context.credentials,
+      deploymentPolicy: context.deploymentPolicy,
+    })
+    context.ports.register(PREVISIT_MONITOR_SERVICE_PORT, monitor, { providerModuleId: 'previsit' })
+    const unsubscribeEviction = channel.onTrialSessionEvicted(sessionId => {
+      ephemeral.evict(sessionId)
+      monitor.evictSession(sessionId)
+    })
     const unregisterTrialDocs = channel.registerTrialDocumentHandler(req => ephemeral.handleDocumentRequest(req))
     const router = new Hono()
     router.onError((error, c) => {
@@ -166,7 +197,7 @@ export const previsitModule: ModuleDefinition = {
         const commitTrialAction = (suggestion: Awaited<ReturnType<typeof ephemeral.suggest>> | undefined) => {
           const currentSession = channel.authenticateCookieHeader(cookieHeader, page, 'write')
           if (input.action === 'message') {
-            return ephemeral.commitMessage(currentSession, {
+            const committed = ephemeral.commitMessage(currentSession, {
               revision: input.revision,
               text: input.text,
               source: input.source,
@@ -176,6 +207,16 @@ export const previsitModule: ModuleDefinition = {
               rawInput: input,
               suggestion,
             })
+            monitor.recordTurnObservationSafe({
+              workspaceId: currentSession.workspaceId,
+              epoch: currentSession.epoch,
+              scopeId: currentSession.scopeId,
+              patientId: currentSession.patientId,
+              sessionId: currentSession.sessionId,
+              turnIndex: committed.messages.length,
+              at: committed.messages.at(-1)?.at ?? new Date().toISOString(),
+            })
+            return committed
           }
           if (input.action === 'open') {
             return ephemeral.commitOpen(currentSession, {
@@ -318,6 +359,15 @@ export const previsitModule: ModuleDefinition = {
                 expectedFactsVersion: input.expectedFactsVersion,
               })
               tasks.patientTurn?.(currentSession, view, input.text, turn, now)
+              monitor.recordTurnObservationSafe({
+                workspaceId: currentSession.workspaceId,
+                epoch: currentSession.epoch,
+                scopeId: currentSession.scopeId,
+                patientId: currentSession.patientId,
+                sessionId: currentSession.sessionId,
+                turnIndex: view.messages.length + 1,
+                at: now,
+              })
             }
             else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion, input.expectedFactsVersion)
             else tasks.submit(raw, { visitId, patientId }, now, {
@@ -442,11 +492,13 @@ export const previsitModule: ModuleDefinition = {
       }))
     })
     context.mountRoutes('/', router)
+    context.mountRoutes('/', createPrevisitMonitoringRoutes({ identity, monitor }))
     return {
       close() {
         unsubscribeEviction()
         unregisterTrialDocs()
         ephemeral.clearAll()
+        void monitor.close()
       },
     }
   },

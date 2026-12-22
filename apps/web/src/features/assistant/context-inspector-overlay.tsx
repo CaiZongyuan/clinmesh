@@ -1,4 +1,4 @@
-import type { ModelCallSummary } from '@clinmesh/contracts/agent-sessions'
+import type { ModelCallDetail, ModelCallSummary } from '@clinmesh/contracts/agent-sessions'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Switch } from '@clinmesh/ui/components/switch'
@@ -12,7 +12,18 @@ import { ContextCompositionBar } from './context-composition-bar.tsx'
 import { ContextEventsList } from './context-events-list.tsx'
 import { ModelCallTimeline } from './model-call-timeline.tsx'
 
+export interface ContextInspectorReadOnlySource {
+  readonly key: readonly unknown[]
+  readonly calls: readonly ModelCallSummary[]
+  readonly defaultContextWindow?: number | undefined
+  readonly usageNotCaptured?: boolean | undefined
+  readonly renderCallInfo?: ((callId: string) => React.ReactNode) | undefined
+  readonly load: (sessionId: string, callId: string, signal?: AbortSignal) => Promise<{ modelCall: ModelCallDetail }>
+  readonly refresh: () => void
+}
+
 export interface ContextInspectorOverlayProps {
+  readOnlySource?: ContextInspectorReadOnlySource | undefined
   open: boolean
   sessionId: string | null
   sessionTitle?: string | undefined
@@ -34,6 +45,7 @@ export interface ContextInspectorOverlayProps {
  * beside the right-hand Assistant Sidebar so the conversation remains readable side-by-side.
  */
 export function ContextInspectorOverlay({
+  readOnlySource,
   open,
   sessionId,
   sessionTitle,
@@ -81,12 +93,15 @@ export function ContextInspectorOverlay({
   const contextQuery = useQuery({
     queryKey: agentQueryKeys.sessionContext(sessionId, latestContextCall?.id),
     queryFn: ({ signal }) => getAgentSessionContext(sessionId!, signal),
-    enabled: open && sessionId !== null,
+    enabled: !readOnlySource && open && sessionId !== null,
   })
 
-  const modelCalls = contextQuery.data?.modelCalls ?? (latestContextCall ? [latestContextCall] : [])
-  const contextEvents = contextQuery.data?.contextEvents ?? []
-  const defaultContextWindow = contextQuery.data?.defaultContextWindow
+  const modelCalls = readOnlySource
+    ? readOnlySource.calls
+    : (contextQuery.data?.modelCalls ?? (latestContextCall ? [latestContextCall] : []))
+  const contextEvents = readOnlySource ? [] : (contextQuery.data?.contextEvents ?? [])
+  const defaultContextWindow = readOnlySource?.defaultContextWindow
+    ?? contextQuery.data?.defaultContextWindow
     ?? latestContextCall?.contextWindow
     ?? 128_000
 
@@ -106,8 +121,11 @@ export function ContextInspectorOverlay({
   }, [modelCalls, resolvedSelectedCall])
 
   const callDetailQuery = useQuery({
-    queryKey: agentQueryKeys.modelCallDetail(sessionId, resolvedSelectedCall?.id),
-    queryFn: ({ signal }) => getAgentModelCallDetail(sessionId!, resolvedSelectedCall!.id, signal),
+    queryKey: readOnlySource
+      ? [...readOnlySource.key, resolvedSelectedCall?.id ?? null]
+      : agentQueryKeys.modelCallDetail(sessionId, resolvedSelectedCall?.id),
+    ...(readOnlySource ? { gcTime: 0, retry: false } : {}),
+    queryFn: ({ signal }) => (readOnlySource?.load ?? getAgentModelCallDetail)(sessionId!, resolvedSelectedCall!.id, signal),
     enabled: open && sessionId !== null && resolvedSelectedCall !== null && resolvedSelectedCall.hasDetail,
   })
 
@@ -140,7 +158,7 @@ export function ContextInspectorOverlay({
             ) : null}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {sessionId !== null && onToggleAutoCompact !== undefined ? (
+            {!readOnlySource && sessionId !== null && onToggleAutoCompact !== undefined ? (
               <div className="mr-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span>{zh ? '自动压缩' : 'Auto-compact'}</span>
                 <Switch
@@ -152,7 +170,7 @@ export function ContextInspectorOverlay({
                 />
               </div>
             ) : null}
-            {sessionId !== null && onCompact !== undefined ? (
+            {!readOnlySource && sessionId !== null && onCompact !== undefined ? (
               <Button
                 agentResponsibility
                 aria-label={zh ? '立即压缩上下文' : 'Compact context now'}
@@ -167,7 +185,7 @@ export function ContextInspectorOverlay({
                 {compactPending ? (zh ? '压缩中…' : 'Compacting…') : (zh ? '立即压缩' : 'Compact')}
               </Button>
             ) : null}
-            {sessionId !== null && onReset !== undefined ? (
+            {!readOnlySource && sessionId !== null && onReset !== undefined ? (
               <Button
                 agentResponsibility
                 aria-label={zh ? '重置上下文窗口' : 'Reset context window'}
@@ -185,8 +203,8 @@ export function ContextInspectorOverlay({
             {sessionId !== null ? (
               <Button
                 aria-label={zh ? '刷新上下文快照' : 'Refresh context snapshots'}
-                disabled={contextQuery.isFetching}
-                onClick={() => void contextQuery.refetch()}
+                disabled={!readOnlySource && contextQuery.isFetching}
+                onClick={readOnlySource ? readOnlySource.refresh : () => void contextQuery.refetch()}
                 size="icon-sm"
                 title={zh ? '刷新' : 'Refresh'}
                 type="button"
@@ -194,7 +212,7 @@ export function ContextInspectorOverlay({
               >
                 <RefreshCwIcon
                   aria-hidden="true"
-                  className={contextQuery.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'}
+                  className={!readOnlySource && contextQuery.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'}
                 />
               </Button>
             ) : null}
@@ -214,12 +232,18 @@ export function ContextInspectorOverlay({
 
         <div className="cm-ctx-body">
           <div className="cm-ctx-left-col cm-assistant-scroll" data-testid="context-inspector-left-col">
-            <ContextCompositionBar
-              call={resolvedSelectedCall}
-              defaultContextWindow={defaultContextWindow}
-              previousCall={previousCall}
-              zh={zh}
-            />
+            {readOnlySource?.usageNotCaptured ? (
+              <div className="rounded-md border border-dashed bg-muted/30 p-3 text-xs text-muted-foreground" data-testid="context-usage-not-captured">
+                {zh ? '部分或全部用量指标未采集，不伪造 0 消耗或空上下文。' : 'Some or all usage metrics were not captured.'}
+              </div>
+            ) : (
+              <ContextCompositionBar
+                call={resolvedSelectedCall}
+                defaultContextWindow={defaultContextWindow}
+                previousCall={previousCall}
+                zh={zh}
+              />
+            )}
             <ModelCallTimeline
               contextEvents={contextEvents}
               modelCalls={modelCalls}
@@ -227,18 +251,23 @@ export function ContextInspectorOverlay({
               selectedCallId={resolvedSelectedCall?.id ?? null}
               zh={zh}
             />
-            <ContextEventsList
-              contextEvents={contextEvents}
-              modelCalls={modelCalls}
-              onSelectCall={callId => setSelectedCallId(callId)}
-              selectedCallId={resolvedSelectedCall?.id ?? null}
-              zh={zh}
-            />
+            {!readOnlySource ? (
+              <ContextEventsList
+                contextEvents={contextEvents}
+                modelCalls={modelCalls}
+                onSelectCall={callId => setSelectedCallId(callId)}
+                selectedCallId={resolvedSelectedCall?.id ?? null}
+                zh={zh}
+              />
+            ) : null}
           </div>
 
           <div className="cm-ctx-right-col cm-assistant-scroll" data-testid="context-inspector-right-col">
+            {resolvedSelectedCall && readOnlySource?.renderCallInfo
+              ? readOnlySource.renderCallInfo(resolvedSelectedCall.id)
+              : null}
             <ContextBrowser
-              detail={callDetailQuery.data?.modelCall ?? null}
+              detail={callDetailQuery.isError ? null : (callDetailQuery.data?.modelCall ?? null)}
               loading={callDetailQuery.isLoading || contextQuery.isLoading}
               selectedCall={resolvedSelectedCall}
               zh={zh}

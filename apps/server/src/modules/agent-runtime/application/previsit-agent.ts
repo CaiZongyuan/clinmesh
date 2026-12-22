@@ -17,7 +17,13 @@ const index = defineDoc<{ tasks: Record<string, ConversationId> }>({
   kind: 'clinmesh.previsit_index', version: 1, scope: 'session', initial: () => ({ tasks: {} }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 })
 
-type PrevisitMultiStepTraceEntry = {
+export type PrevisitMultiStepTraceToolResult = {
+  toolName: string
+  ok: boolean
+  summary: string
+}
+
+export type PrevisitMultiStepTraceEntry = {
   requestId: string
   status: PrevisitMultiStepTurnOutcome['status']
   stepsUsed: number
@@ -31,6 +37,86 @@ type PrevisitMultiStepTraceEntry = {
   totalTokens: number | null
   reason: string | null
   at: string
+  durationMs?: number | null
+  toolResults?: PrevisitMultiStepTraceToolResult[]
+  authorizedContextSummary?: string | null
+  patientText?: string | null
+  assistantReply?: string | null
+}
+
+let previsitTraceWriteFailureHook: (() => Error | null) | null = null
+
+export function setPrevisitTraceWriteFailureForTest(hook: (() => Error | null) | null): void {
+  previsitTraceWriteFailureHook = hook
+}
+
+function stripReasoningTags(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
+    .trim()
+}
+
+function sanitizeTraceSummary(raw: string, maxLen = 240): string {
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
+    .replace(/data:(?:image|application)\/[^;\s]+;base64,[A-Za-z0-9+/=]+/giu, '[media-redacted]')
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[key-redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
+}
+
+function extractTracePayloadMeta(rawPayload: string): {
+  patientText: string | null
+  authorizedContextSummary: string | null
+} {
+  try {
+    const parsed = JSON.parse(rawPayload) as Record<string, unknown>
+    const patientText = typeof parsed.text === 'string' && parsed.text.trim().length > 0
+      ? sanitizeTraceSummary(parsed.text, 400)
+      : null
+    const parts: string[] = []
+    if (parsed.registration && typeof parsed.registration === 'object') {
+      const reg = parsed.registration as Record<string, unknown>
+      const dep = typeof reg.department === 'string' ? reg.department : undefined
+      const visitDate = typeof reg.visitDate === 'string' ? reg.visitDate : undefined
+      if (dep || visitDate) parts.push([dep, visitDate].filter(Boolean).join(' · '))
+    }
+    if (Array.isArray(parsed.records)) {
+      parts.push(`records:${parsed.records.length}`)
+    }
+    if (Array.isArray(parsed.materialExcerpts) && parsed.materialExcerpts.length > 0) {
+      parts.push(`materials:${parsed.materialExcerpts.length}`)
+    }
+    return {
+      patientText,
+      authorizedContextSummary: parts.length > 0 ? sanitizeTraceSummary(parts.join(' | '), 240) : null,
+    }
+  } catch {
+    return { patientText: null, authorizedContextSummary: null }
+  }
+}
+
+function summarizeToolResult(result: unknown): string {
+  try {
+    const text = typeof result === 'string' ? result : JSON.stringify(result)
+    return sanitizeTraceSummary(text ?? '', 200)
+  } catch {
+    return 'unavailable'
+  }
+}
+
+export async function readPrevisitMultiStepTrace(
+  harness: Harness,
+  taskKey: string,
+): Promise<readonly PrevisitMultiStepTraceEntry[]> {
+  const ctx = BACKGROUND_CONTEXT
+  const conversationId = (await harness.snapshot(index, ctx))?.tasks[taskKey]
+  if (conversationId === undefined) return []
+  const doc = await harness.snapshot(previsitMultiStepTraceDoc, conversationId, ctx)
+  return doc?.turns ? structuredClone(doc.turns) : []
 }
 
 const previsitMultiStepTraceDoc = defineDoc<{ turns: PrevisitMultiStepTraceEntry[] }>({
@@ -155,6 +241,9 @@ export async function runMultiStepPrevisitTurn(
   const hasTerminalTools = input.tools.some(tool => tool.terminal === true)
   const seenCallIds = new Set<string>()
   const toolsUsed: string[] = []
+  const toolResults: PrevisitMultiStepTraceToolResult[] = []
+  const startedAtMs = Date.now()
+  const payloadMeta = extractTracePayloadMeta(input.userPayload)
   let terminal = false
   let retrySelection = false
   let lastPreview = ''
@@ -167,6 +256,8 @@ export async function runMultiStepPrevisitTurn(
 
   const persistTrace = async (outcome: PrevisitMultiStepTurnOutcome) => {
     try {
+      const injectedFailure = previsitTraceWriteFailureHook?.()
+      if (injectedFailure) throw injectedFailure
       await conversation.commit(async tx => {
         const doc = await tx.doc(previsitMultiStepTraceDoc, conversation.id)
         doc.turns.push({
@@ -183,6 +274,11 @@ export async function runMultiStepPrevisitTurn(
           totalTokens: lastUsage?.totalTokens ?? null,
           reason: outcome.status !== 'completed' ? outcome.reason : null,
           at: new Date().toISOString(),
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          toolResults: [...toolResults],
+          authorizedContextSummary: payloadMeta.authorizedContextSummary,
+          patientText: payloadMeta.patientText,
+          assistantReply: outcome.status === 'completed' ? sanitizeTraceSummary(outcome.reply, 500) : null,
         })
       }, ctx)
     } catch {
@@ -221,7 +317,9 @@ export async function runMultiStepPrevisitTurn(
             overflowed = true
             return
           }
-          const next = streamed.trim()
+          if (streamed.trimStart().startsWith('<') && !/<\/(?:think|thinking)>/iu.test(streamed)) return
+          if (/<(?:think|thinking)>[\s\S]*$/iu.test(streamed.replace(/<(?:think|thinking)>[\s\S]*?<\/(?:think|thinking)>/giu, ''))) return
+          const next = stripReasoningTags(streamed)
           if (!next || /^[`[{]/u.test(next) || next === lastPreview) return
           if (input.validatePreview && !input.validatePreview(next)) return
           lastPreview = next
@@ -281,7 +379,7 @@ export async function runMultiStepPrevisitTurn(
         )
         continue
       }
-      const finalText = stepResult.text.trim()
+      const finalText = stripReasoningTags(stepResult.text)
       if (!finalText || finalText.length > 500 || /^[`[{]/u.test(finalText)) {
         return finalize({
           status: previewEmitted ? 'preview_mismatch' : 'invalid_format',
@@ -338,6 +436,11 @@ export async function runMultiStepPrevisitTurn(
         : batchFailed || !offered || call.argumentsError
           ? { result: { error: '工具不可用或参数无效，请核对后重试。' }, error: true }
           : input.executeTool(call.name, call.arguments)
+      toolResults.push({
+        toolName: call.name,
+        ok: !execResult.error,
+        summary: summarizeToolResult(execResult.result),
+      })
       input.onProgress?.({ phase: 'tool', step: stepIndex + 1, tool: call.name })
       terminal ||= Boolean(execResult.terminal)
       batchFailed ||= Boolean(execResult.error)

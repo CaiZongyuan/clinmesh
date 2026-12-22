@@ -1,5 +1,5 @@
 import type { AskPatient } from './ask-patient.ts'
-import { ambientExtension, type AmbientTurn, patientPrevisitExtension, previsitExtension, runMultiStepPrevisitTurn, runStructuredTurn } from './previsit-agent.ts'
+import { ambientExtension, type AmbientTurn, patientPrevisitExtension, previsitExtension, readPrevisitMultiStepTrace, runMultiStepPrevisitTurn, runStructuredTurn } from './previsit-agent.ts'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { isNonClinicalApproval } from '@clinmesh/contracts/agent-capabilities'
 import { randomUUID } from 'node:crypto'
@@ -5460,6 +5460,10 @@ export class AgentSessionService {
     provider: Parameters<typeof runMultiStepPrevisitTurn>[1],
   ) {
     return runMultiStepPrevisitTurn(this.#harness, provider, input)
+  }
+
+  readPrevisitMultiStepTrace(taskKey: string) {
+    return readPrevisitMultiStepTrace(this.#harness, taskKey)
   }
 
   executeAmbientTurn(input: AmbientTurn) {

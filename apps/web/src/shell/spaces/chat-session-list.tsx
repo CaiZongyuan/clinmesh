@@ -3,6 +3,11 @@ import {
   type AgentSessionCareSetting,
   type AgentSessionSummary,
 } from '@clinmesh/contracts/agent-sessions'
+import type {
+  PrevisitMonitorSessionStatus,
+  PrevisitMonitorSessionSummary,
+} from '@clinmesh/contracts/previsit-monitor'
+import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
@@ -21,7 +26,24 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantOngoingIndicator } from '../../features/assistant/index.ts'
 
-export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient'
+export type ChatThreadFilter = 'all' | 'general' | 'outpatient' | 'inpatient' | 'previsit'
+
+export function formatPrevisitMonitorStatus(status: PrevisitMonitorSessionStatus, zh: boolean): string {
+  if (!zh) {
+    return {
+      active: 'In progress',
+      'handed-off': 'Handed off',
+      'trial-active': 'Trial active',
+      'trial-submitted': 'Trial handed off',
+    }[status]
+  }
+  return {
+    active: '进行中',
+    'handed-off': '已交接',
+    'trial-active': '试诊中',
+    'trial-submitted': '已交接',
+  }[status]
+}
 
 export interface ChatSessionRowItem {
   session: AgentSessionSummary
@@ -69,6 +91,8 @@ export function resolveVisibleChatTabs(input: {
   availableRoleCodes: readonly string[]
   hasOutpatientSessions: boolean
   hasInpatientSessions: boolean
+  canMonitorPrevisit?: boolean | undefined
+  hasPrevisitSessions?: boolean | undefined
 }): readonly ChatThreadFilter[] {
   const isDoctor = input.actorRoleCode === 'outpatient-doctor' || input.actorRoleCode === 'inpatient-doctor'
   const effectiveRoles = isDoctor
@@ -82,14 +106,16 @@ export function resolveVisibleChatTabs(input: {
     || effectiveRoles.some(code => OUTPATIENT_ROLE_CODES.has(code))
   const canSeeInpatient = input.hasInpatientSessions
     || effectiveRoles.some(code => INPATIENT_ROLE_CODES.has(code))
+  const showPrevisit = Boolean(input.canMonitorPrevisit || input.hasPrevisitSessions)
 
-  if (!canSeeOutpatient && !canSeeInpatient) {
+  if (!canSeeOutpatient && !canSeeInpatient && !showPrevisit) {
     return ['all']
   }
 
   const tabs: ChatThreadFilter[] = ['all', 'general']
   if (canSeeOutpatient) tabs.push('outpatient')
   if (canSeeInpatient) tabs.push('inpatient')
+  if (showPrevisit) tabs.push('previsit')
   return tabs
 }
 
@@ -118,6 +144,7 @@ const TAB_LABELS: Readonly<Record<ChatThreadFilter, { zh: string; en: string }>>
   general: { zh: '通用', en: 'General' },
   outpatient: { zh: '门诊', en: 'Outpatient' },
   inpatient: { zh: '住院', en: 'Inpatient' },
+  previsit: { zh: '预问诊', en: 'Previsit' },
 }
 
 /**
@@ -175,8 +202,12 @@ export function buildGroupedSessionSections(
 
 export interface ChatSessionListProps {
   rows: readonly ChatSessionRowItem[]
+  previsitRows?: readonly PrevisitMonitorSessionSummary[] | undefined
+  selectedPrevisitSessionId?: string | null | undefined
+  onSelectPrevisitSession?: ((sessionId: string) => void) | undefined
+  previsitError?: boolean | undefined
   visibleTabs: readonly ChatThreadFilter[]
-  tabStats: Readonly<Record<ChatThreadFilter, ChatTabStats>>
+  tabStats: Readonly<Record<Exclude<ChatThreadFilter, 'previsit'>, ChatTabStats> & Partial<Record<'previsit', ChatTabStats>>>
   selectedSessionId: string | null
   searchText: string
   filter: ChatThreadFilter
@@ -195,6 +226,10 @@ export interface ChatSessionListProps {
 
 export function ChatSessionList({
   rows,
+  previsitRows = [],
+  selectedPrevisitSessionId = null,
+  onSelectPrevisitSession,
+  previsitError = false,
   visibleTabs,
   tabStats,
   selectedSessionId,
@@ -217,7 +252,43 @@ export function ChatSessionList({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const deleteTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
 
-  const sections = useMemo(() => buildGroupedSessionSections(rows), [rows])
+  const sections = useMemo(() => {
+    const ordinary = filter === 'previsit' ? [] : buildGroupedSessionSections(rows)
+    const showPrevisit = filter === 'all' || filter === 'previsit'
+    if (!showPrevisit || previsitRows.length === 0) {
+      return ordinary.map(sec => ({
+        key: sec.key,
+        items: sec.items.map(item => ({ kind: 'agent' as const, item })),
+      }))
+    }
+    const nowMs = Date.now()
+    const order: readonly DateGroupKey[] = ['today', 'yesterday', 'week', 'older']
+    return order.map(key => {
+      const merged: Array<
+        | { kind: 'agent'; item: GroupedThreadRow; sortAt: string }
+        | { kind: 'previsit'; item: PrevisitMonitorSessionSummary; sortAt: string }
+      > = (ordinary.find(group => group.key === key)?.items ?? []).map(item => ({
+        kind: 'agent' as const,
+        item,
+        sortAt: item.session.updatedAt || item.session.createdAt,
+      }))
+      for (const visit of previsitRows) {
+        if (resolveDateGroup(visit.updatedAt || visit.createdAt, nowMs) !== key) continue
+        merged.push({
+          kind: 'previsit',
+          item: visit,
+          sortAt: visit.updatedAt || visit.createdAt,
+        })
+      }
+      merged.sort((left, right) => right.sortAt.localeCompare(left.sortAt))
+      return {
+        key,
+        items: merged.map(entry => entry.kind === 'agent'
+          ? { kind: 'agent' as const, item: entry.item }
+          : { kind: 'previsit' as const, item: entry.item }),
+      }
+    }).filter(section => section.items.length > 0)
+  }, [filter, previsitRows, rows])
 
   useEffect(() => {
     const writableIds = new Set(rows.filter(({ session }) => session.recovery === undefined || session.recovery.status === 'ready').map(({ session }) => session.sessionId))
@@ -283,11 +354,11 @@ export function ChatSessionList({
           value={[filter]}
         >
           {visibleTabs.map(tab => {
-            const stats = tabStats[tab]
+            const stats = tabStats[tab] ?? { count: 0, runningCount: 0 }
             const hasRunning = stats.runningCount > 0
             return (
               <ToggleGroupItem
-                className="h-6 flex-1 gap-1 rounded-md border-0 px-1.5 text-[0.75rem] font-normal text-muted-foreground shadow-none data-[pressed]:bg-background data-[pressed]:font-medium data-[pressed]:text-foreground"
+                className="h-6 min-w-0 flex-1 gap-0.5 rounded-md border-0 px-1 text-[0.75rem] font-normal text-muted-foreground shadow-none data-[pressed]:bg-background data-[pressed]:font-medium data-[pressed]:text-foreground"
                 data-has-running={hasRunning ? 'true' : undefined}
                 data-testid={`chat-care-tab-${tab}`}
                 key={tab}
@@ -312,17 +383,24 @@ export function ChatSessionList({
       ) : null}
 
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pt-0.5 pr-0.5">
+        {previsitError && (filter === 'all' || filter === 'previsit') ? (
+          <div className="rounded-md border border-dashed px-2.5 py-2 text-xs text-destructive" role="alert">
+            {zh ? '预问诊监控列表暂不可用' : 'Previsit monitor list unavailable'}
+          </div>
+        ) : null}
         {sections.length === 0 ? (
           <div className="px-2.5 py-6 text-center text-xs text-muted-foreground">
             {searchText.trim().length > 0
               ? (zh ? '未找到匹配的对话' : 'No matching chats')
-              : filter === 'outpatient'
-                ? (zh ? '暂无门诊病例对话' : 'No outpatient case chats yet')
-                : filter === 'inpatient'
-                  ? (zh ? '暂无住院病例对话' : 'No inpatient case chats yet')
-                  : filter === 'general'
-                    ? (zh ? '暂无通用对话，发消息即可创建。' : 'No general chats yet. Send a message to start.')
-                    : (zh ? '暂无历史对话，发消息即可创建。' : 'No chats yet. Send a message to start.')}
+              : filter === 'previsit'
+                ? (zh ? '暂无匹配的预问诊会话' : 'No matching previsit sessions')
+                : filter === 'outpatient'
+                  ? (zh ? '暂无门诊病例对话' : 'No outpatient case chats yet')
+                  : filter === 'inpatient'
+                    ? (zh ? '暂无住院病例对话' : 'No inpatient case chats yet')
+                    : filter === 'general'
+                      ? (zh ? '暂无通用对话，发消息即可创建。' : 'No general chats yet. Send a message to start.')
+                      : (zh ? '暂无历史对话，发消息即可创建。' : 'No chats yet. Send a message to start.')}
           </div>
         ) : (
           sections.map(section => (
@@ -330,7 +408,55 @@ export function ChatSessionList({
               <div className="px-2 pb-0.5 text-[0.6875rem] font-medium text-muted-foreground/85">
                 {zh ? DATE_GROUP_LABELS[section.key].zh : DATE_GROUP_LABELS[section.key].en}
               </div>
-              {section.items.map(({ session: item, snippet, depth }) => {
+              {section.items.map(entry => {
+                if (entry.kind === 'previsit') {
+                  const visit = entry.item
+                  const visitActive = selectedPrevisitSessionId === visit.sessionId
+                  const isLive = visit.status === 'active' || visit.status === 'trial-active'
+                  return (
+                    <Button
+                      aria-pressed={visitActive}
+                      className={visitActive
+                        ? 'h-auto w-full min-w-0 flex-col items-start gap-1 rounded-lg bg-accent/75 px-2 py-2 text-left text-xs text-foreground'
+                        : 'h-auto w-full min-w-0 flex-col items-start gap-1 rounded-lg px-2 py-2 text-left text-xs text-foreground/90 hover:bg-muted/70'}
+                      data-previsit-kind={visit.kind}
+                      data-previsit-status={visit.status}
+                      data-testid="previsit-session-row"
+                      key={`previsit:${visit.sessionId}`}
+                      onClick={() => onSelectPrevisitSession?.(visit.sessionId)}
+                      type="button"
+                      variant="ghost"
+                    >
+                      <span className="flex w-full min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate text-[0.8125rem] leading-snug font-medium">
+                          {visit.title}
+                        </span>
+                        <Badge
+                          className="shrink-0 px-1.5 py-0 text-[0.625rem]"
+                          variant={isLive ? 'secondary' : 'outline'}
+                        >
+                          {formatPrevisitMonitorStatus(visit.status, zh)}
+                        </Badge>
+                      </span>
+                      <span className="flex w-full items-center justify-between gap-2 text-[0.6875rem] font-normal text-muted-foreground">
+                        <span className="truncate">
+                          {zh ? '预问诊' : 'Previsit'}
+                          {visit.departmentName ? ` · ${visit.departmentName}` : ''}
+                          {visit.kind === 'trial' && visit.slotNumber !== null ? ` #${visit.slotNumber}` : ''}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                          {visit.rounds}{zh ? ' 轮' : 't'}
+                        </span>
+                      </span>
+                      {visit.snippet ? (
+                        <span className="line-clamp-1 w-full text-[0.6875rem] font-normal text-muted-foreground/85">
+                          {visit.snippet}
+                        </span>
+                      ) : null}
+                    </Button>
+                  )
+                }
+                const { session: item, snippet, depth } = entry.item
                 const active = item.sessionId === selectedSessionId
                 const itemRunning = item.status === 'running'
                 const canWrite = item.recovery === undefined || item.recovery.status === 'ready'

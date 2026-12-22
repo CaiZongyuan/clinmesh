@@ -758,6 +758,33 @@ export interface AgentSessionRecoveryReader {
   } | undefined
 }
 
+export interface PrevisitMultiStepTraceToolResult {
+  readonly toolName: string
+  readonly ok: boolean
+  readonly summary: string
+}
+
+export interface PrevisitMultiStepTraceEntry {
+  readonly requestId: string
+  readonly status: 'completed' | 'budget_exhausted' | 'invalid_format' | 'preview_mismatch' | 'unavailable' | 'aborted'
+  readonly stepsUsed: number
+  readonly toolCallsUsed: number
+  readonly skills: readonly string[]
+  readonly toolsUsed: readonly string[]
+  readonly model: string | null
+  readonly provider: string | null
+  readonly inputTokens: number | null
+  readonly outputTokens: number | null
+  readonly totalTokens: number | null
+  readonly reason: string | null
+  readonly at: string
+  readonly durationMs?: number | null | undefined
+  readonly toolResults?: readonly PrevisitMultiStepTraceToolResult[] | undefined
+  readonly authorizedContextSummary?: string | null | undefined
+  readonly patientText?: string | null | undefined
+  readonly assistantReply?: string | null | undefined
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -774,6 +801,7 @@ export interface AgentSessionsRouterPort {
     ): Promise<unknown>
   }
   isDevReflectionMounted?(): boolean
+  readPrevisitMultiStepTrace?(taskKey: string): Promise<readonly PrevisitMultiStepTraceEntry[]>
   listClinicianSessions(actor: AgentSessionActor, filter: { encounterId?: string | null }): Promise<AgentSessionSummary[]>
   searchClinicianSessions(actor: AgentSessionActor, query: string, filter: { encounterId?: string | null }): Promise<SearchAgentSessionsResponse>
   listClinicalEntitiesForScope(actor: AgentSessionActor, scope: { encounterId: string | null; caseId: string | null }): ClinicalEntitiesResponse

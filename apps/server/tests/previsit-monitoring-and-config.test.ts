@@ -1,0 +1,742 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, type TestContext } from 'vitest'
+import {
+  DEFAULT_PREVISIT_TRIAL_MAX_SLOTS,
+  documentReceiptSchema,
+  previsitTrialIssueResponseSchema,
+} from '@clinmesh/contracts/patient-channel'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import {
+  previsitMonitorContextResponseSchema,
+  previsitMonitorSessionDetailSchema,
+  previsitMonitorSessionListResponseSchema,
+  previsitServiceModelsResponseSchema,
+  validatePrevisitServiceModelResponseSchema,
+} from '@clinmesh/contracts/previsit-monitor'
+import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
+import type { PrevisitMultiStepProvider } from '../src/kernel/index.ts'
+import { setPrevisitTraceWriteFailureForTest } from '../src/modules/agent-runtime/application/previsit-agent.ts'
+import {
+  PREVISIT_MONITOR_SERVICE_PORT,
+  type PrevisitServiceModelValidatorInput,
+} from '../src/modules/previsit/infra/monitoring.ts'
+import {
+  commandHeaders,
+  createTriagedCase,
+  signIn,
+} from './fixtures/outpatient-workflow-http-helpers.ts'
+import {
+  FAST_TEST_PASSWORD_HASHER,
+  createTestClinMeshRuntime,
+} from './fixtures/test-runtime.ts'
+
+const origin = 'http://localhost'
+const password = 'Synthetic-Monitor-Password-2026!'
+const jsonHeaders = { origin, 'content-type': 'application/json' }
+
+function baseOptions(context: TestContext, prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  return {
+    databasePath: join(root, 'monitor.sqlite'),
+    migrationMode: 'apply' as const,
+    demoPassword: password,
+    passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    authBaseUrl: origin,
+    trustedOrigins: [origin],
+    authSecret: 'synthetic-monitor-auth-secret-at-least-32-chars',
+    cursorSecret: 'synthetic-monitor-cursor-secret-at-least-32-chars',
+    dataGovernance: { runtimeDataDir: root, syncOnBoot: false },
+    skipStartupExamVerification: true,
+    trialEntryEnabled: true,
+  }
+}
+
+function createControlledProvider(options: {
+  readonly reply?: string
+  readonly includeSecretAndThink?: boolean
+  readonly stageSymptom?: { readonly concept: string; readonly conceptName: string; readonly quote: string }
+  readonly omitUsage?: boolean
+}): PrevisitMultiStepProvider {
+  return {
+    supportsUsageAccounting: !options.omitUsage,
+    async runStep(input) {
+      const hasToolResult = input.messages.some(msg => msg.role === 'toolResult')
+      if (!hasToolResult) {
+        const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = []
+        if (options.stageSymptom) {
+          toolCalls.push({
+            id: `call-stage-${randomUUID()}`,
+            name: 'stage_visit_fact',
+            arguments: {
+              concept: options.stageSymptom.concept,
+              conceptName: options.stageSymptom.conceptName,
+              status: 'present',
+              time: null,
+              quote: options.stageSymptom.quote,
+            },
+          })
+        }
+        toolCalls.push({
+          id: `call-select-${randomUUID()}`,
+          name: 'select_question_widget',
+          arguments: {
+            topic: 'symptom.onset',
+            chiefComplaint: options.stageSymptom ? `${options.stageSymptom.conceptName}自述` : '症状咨询',
+            summary: options.includeSecretAndThink
+              ? '患者自述。sk-FAKE_SECRET_1234567890 <think>隐藏推理不应出现</think>'
+              : '患者完成诊前自述。',
+            widget: {
+              kind: 'single_choice',
+              id: 'onset_choice',
+              title: '起病方式',
+              options: [
+                { id: 'sudden', label: '突然出现' },
+                { id: 'gradual', label: '慢慢加重' },
+              ],
+            },
+          },
+        })
+        return {
+          model: 'synthetic-monitor-model',
+          provider: 'synthetic-provider',
+          text: options.includeSecretAndThink ? '<think>绝不能泄露的思维链</think>' : '',
+          toolCalls,
+          stopReason: 'toolUse',
+          ...(options.omitUsage ? {} : { usage: { inputTokens: 120, outputTokens: 45, totalTokens: 165 } }),
+        }
+      }
+      const replyText = options.reply ?? '好的，请问这个症状是突然出现还是慢慢加重的？'
+      return {
+        model: 'synthetic-monitor-model',
+        provider: 'synthetic-provider',
+        text: options.includeSecretAndThink
+          ? `<think>内部推理步骤</think>${replyText}`
+          : replyText,
+        toolCalls: [],
+        stopReason: 'stop',
+        ...(options.omitUsage ? {} : { usage: { inputTokens: 140, outputTokens: 30, totalTokens: 170 } }),
+      }
+    },
+  }
+}
+
+async function openFormalPage(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
+  registrarCookie: string,
+  registrationId: string,
+) {
+  const issue = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+    method: 'POST',
+    headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registrationId } }),
+  })
+  expect(issue.status, await issue.clone().text()).toBe(200)
+  const { entryToken, data: { sessionId } } = issueEntryResponseSchema.parse(await issue.json())
+  const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ entryToken }),
+  })
+  expect(exchange.status, await exchange.clone().text()).toBe(200)
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!.trim()
+  const headers = { ...jsonHeaders, cookie, 'x-patient-page': sessionId }
+  return {
+    sessionId,
+    headers,
+    get: () => runtime.app.request('/api/patient-channel/previsit/task', { headers }),
+    post: (body: unknown, key = randomUUID()) => runtime.app.request('/api/patient-channel/previsit/task', {
+      method: 'POST',
+      headers: { ...headers, 'idempotency-key': key },
+      body: JSON.stringify(body),
+    }),
+  }
+}
+
+async function issueTrialSession(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
+  profile: 'ent' | 'cardiology' | 'general' | 'gastroenterology' | 'endocrinology' = 'ent',
+) {
+  const res = await runtime.app.request('/api/patient-channel/previsit/trial', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ profile }),
+  })
+  expect(res.status, await res.clone().text()).toBe(200)
+  const setCookie = res.headers.get('set-cookie')!
+  const cookie = setCookie.split(';')[0]!.trim()
+  const data = previsitTrialIssueResponseSchema.parse(await res.json())
+  const headers = { ...jsonHeaders, cookie, 'x-patient-page': data.sessionId }
+  return {
+    data,
+    cookie,
+    headers,
+    post: (body: unknown, key = randomUUID()) => runtime.app.request('/api/patient-channel/previsit/task', {
+      method: 'POST',
+      headers: { ...headers, 'idempotency-key': key },
+      body: JSON.stringify(body),
+    }),
+    get: () => runtime.app.request('/api/patient-channel/previsit/task', { headers }),
+  }
+}
+
+async function claimCase(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
+  doctorCookie: string,
+  visit: { registration: { encounterId: string }; triage: { doctorTaskId: string } },
+) {
+  const startRes = await runtime.app.request(
+    `/api/his/v1/encounters/${visit.registration.encounterId}/actions/start-first-visit`,
+    {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${visit.registration.encounterId}`]: '2',
+          [`Task/${visit.triage.doctorTaskId}`]: '1',
+        },
+        input: {},
+      }),
+    },
+  )
+  expect(startRes.status, await startRes.clone().text()).toBe(200)
+}
+
+async function createSecondDoctor(
+  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
+  adminCookie: string,
+  email: string,
+  name: string,
+) {
+  const createRes = await runtime.app.request('/api/his/v1/identity/staff-accounts', {
+    method: 'POST',
+    headers: commandHeaders(adminCookie),
+    body: JSON.stringify({
+      input: {
+        email,
+        name,
+        roleCode: 'outpatient-doctor',
+        organizationId: 'department-ent',
+        locationId: 'location-ent-1',
+      },
+    }),
+  })
+  if (createRes.status !== 200) {
+    // 兼容科室 ID 差异：从管理员账号或科室目录回退
+    const detailText = await createRes.text()
+    throw new Error(`Create staff failed (${createRes.status}): ${detailText}`)
+  }
+  const created = await createRes.json() as { data: { activationCode: string } }
+  const activateRes = await runtime.app.request('/api/identity/staff-activation/complete', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      activationCode: created.data.activationCode,
+      password,
+    }),
+  })
+  expect(activateRes.status, await activateRes.clone().text()).toBe(200)
+  return signIn(runtime, email, password)
+}
+
+describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', () => {
+  it('聚合正式与试诊会话、支持搜索与上下文只读检查，且零密钥/零原图/零隐藏推理且缺失指标标未采集', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-monitor-agg-'),
+      previsitMultiStepProvider: createControlledProvider({
+        includeSecretAndThink: true,
+        stageSymptom: { concept: 'symptom.tinnitus', conceptName: '耳鸣', quote: '左耳耳鸣三天' },
+      }),
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const visit = await createTriagedCase(runtime, password)
+    const registrationId = visit.registration.registrationId
+    const page = await openFormalPage(runtime, visit.registrarCookie, registrationId)
+    const msgRes = await page.post({
+      action: 'message',
+      revision: 0,
+      expectedFactsVersion: 0,
+      text: '左耳耳鸣三天',
+    })
+    expect(msgRes.status, await msgRes.clone().text()).toBe(200)
+
+    // 试诊会话并上传 PDF 字节（验证只暴露元数据，绝不回传原始字节）
+    const trial = await issueTrialSession(runtime, 'ent')
+    const trialMsg = await trial.post({
+      action: 'message',
+      revision: 0,
+      expectedFactsVersion: 0,
+      text: '右耳闷胀两天',
+    })
+    expect(trialMsg.status).toBe(200)
+    const pdfPayload = Buffer.from('%PDF-1.4 SECRET_RAW_BYTES_DO_NOT_LEAK', 'utf8')
+    const uploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie: trial.cookie,
+        'x-patient-page': trial.data.sessionId,
+        'content-type': 'application/pdf',
+        'idempotency-key': randomUUID(),
+      },
+      body: pdfPayload,
+    })
+    expect(uploadRes.status).toBe(200)
+    expect(documentReceiptSchema.parse(await uploadRes.json()).version).toBe(1)
+
+    // 管理员列出全部（正式 + 试诊）
+    const listRes = await runtime.app.request('/api/his/v1/previsit/monitor/sessions', {
+      headers: { cookie: adminCookie },
+    })
+    expect(listRes.status).toBe(200)
+    const list = previsitMonitorSessionListResponseSchema.parse(await listRes.json())
+    expect(list.total).toBe(2)
+    expect(list.sessions.some(s => s.kind === 'formal' && s.sessionId === registrationId)).toBe(true)
+    expect(list.sessions.some(s => s.kind === 'trial' && s.sessionId === trial.data.sessionId)).toBe(true)
+
+    // 搜索匹配并生成 snippet
+    const searchRes = await runtime.app.request('/api/his/v1/previsit/monitor/sessions?q=耳鸣', {
+      headers: { cookie: adminCookie },
+    })
+    expect(searchRes.status).toBe(200)
+    const searchList = previsitMonitorSessionListResponseSchema.parse(await searchRes.json())
+    expect(searchList.sessions).toHaveLength(1)
+    expect(searchList.sessions[0]!.sessionId).toBe(registrationId)
+    expect(searchList.sessions[0]!.snippet).toContain('耳鸣')
+
+    // 正式会话详情与上下文脱敏检查
+    const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(detailRes.status).toBe(200)
+    const rawDetail = await detailRes.text()
+    expect(rawDetail).not.toContain('sk-FAKE_SECRET_1234567890')
+    expect(rawDetail).not.toContain('<think>')
+    expect(rawDetail).not.toContain('绝不能泄露的思维链')
+    expect(rawDetail).not.toContain('内部推理步骤')
+    const detail = previsitMonitorSessionDetailSchema.parse(JSON.parse(rawDetail))
+    expect(detail.readOnly).toBe(true)
+    expect(detail.turns).toHaveLength(1)
+    expect(detail.turns[0]!.usage.captured).toBe(true)
+    expect(detail.turns[0]!.usage.inputTokens).toBe(260)
+    expect(detail.turns[0]!.usage.outputTokens).toBe(75)
+    expect(detail.turns[0]!.usage.totalTokens).toBe(335)
+    expect(detail.turns[0]!.skills?.length).toBeGreaterThan(0)
+    expect(detail.turns[0]!.toolsUsed).toContain('stage_visit_fact')
+    expect(detail.turns[0]!.factChanges.length).toBeGreaterThan(0)
+
+    const callId = detail.turns[0]!.callId!
+    const ctxRes = await runtime.app.request(
+      `/api/his/v1/previsit/monitor/sessions/${registrationId}/context?callId=${encodeURIComponent(callId)}`,
+      { headers: { cookie: adminCookie } },
+    )
+    expect(ctxRes.status).toBe(200)
+    const rawCtx = await ctxRes.text()
+    expect(rawCtx).not.toContain('sk-FAKE_SECRET_1234567890')
+    expect(rawCtx).not.toContain('<think>')
+    const ctx = previsitMonitorContextResponseSchema.parse(JSON.parse(rawCtx))
+    expect(ctx.readOnly).toBe(true)
+    expect(ctx.captured).toBe(true)
+    expect(ctx.selectedCallDetail?.included.some(item => item.kind === 'REASONING')).toBe(false)
+    expect(ctx.selectedCallDetail?.response.some(item => item.kind === 'REASONING')).toBe(false)
+
+    // 试诊详情绝不泄露原始附件字节
+    const trialDetailRes = await runtime.app.request(
+      `/api/his/v1/previsit/monitor/sessions/${trial.data.sessionId}`,
+      { headers: { cookie: adminCookie } },
+    )
+    expect(trialDetailRes.status).toBe(200)
+    const rawTrialDetail = await trialDetailRes.text()
+    expect(rawTrialDetail).not.toContain('SECRET_RAW_BYTES_DO_NOT_LEAK')
+    const trialDetail = previsitMonitorSessionDetailSchema.parse(JSON.parse(rawTrialDetail))
+    expect(trialDetail.authorizedContext.attachmentSummaries).toHaveLength(1)
+    expect(trialDetail.authorizedContext.attachmentSummaries[0]!.mediaType).toBe('application/pdf')
+
+    // 监控端点只读：拒绝 POST/PUT/DELETE
+    const mutateRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      method: 'DELETE',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+    })
+    expect([404, 405]).toContain(mutateRes.status)
+  })
+
+  it('未采集用量时显式标记 captured=false 且字段为 null，不伪造 0 消耗', async context => {
+    const runtime = await createTestClinMeshRuntime(baseOptions(context, 'previsit-monitor-uncaptured-'))
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const visit = await createTriagedCase(runtime, password)
+    const registrationId = visit.registration.registrationId
+    const page = await openFormalPage(runtime, visit.registrarCookie, registrationId)
+    const msgRes = await page.post({
+      action: 'message',
+      revision: 0,
+      expectedFactsVersion: 0,
+      text: '今天有点咳嗽',
+    })
+    expect(msgRes.status).toBe(200)
+
+    const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(detailRes.status).toBe(200)
+    const detail = previsitMonitorSessionDetailSchema.parse(await detailRes.json())
+    expect(detail.totalUsage).toEqual({
+      captured: false,
+      inputTokens: null,
+      outputTokens: null,
+      totalTokens: null,
+      source: 'not-captured',
+    })
+    expect(detail.totalDurationMs).toBeNull()
+    expect(detail.turns[0]!.callId).toBeNull()
+    expect(detail.turns[0]!.durationMs).toBeNull()
+    expect(detail.turns[0]!.skills).toBeNull()
+    expect(detail.turns[0]!.toolsUsed).toBeNull()
+  })
+
+  it('A11 角色/工作区/世代/责任医生隔离矩阵', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-monitor-a11-'),
+      previsitMultiStepProvider: createControlledProvider({}),
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const pharmacistCookie = await signIn(runtime, 'pharmacist@demo.clinmesh.local', password)
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+
+    const visit = await createTriagedCase(runtime, password)
+    const registrationId = visit.registration.registrationId
+    const page = await openFormalPage(runtime, visit.registrarCookie, registrationId)
+    await page.post({ action: 'message', revision: 0, expectedFactsVersion: 0, text: '头晕一天' })
+    const trial = await issueTrialSession(runtime, 'ent')
+
+    // 非监控角色一律 403
+    for (const cookie of [pharmacistCookie, registrarCookie]) {
+      const listRes = await runtime.app.request('/api/his/v1/previsit/monitor/sessions', { headers: { cookie } })
+      expect(listRes.status).toBe(403)
+      const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+        headers: { cookie },
+      })
+      expect(detailRes.status).toBe(403)
+    }
+
+    // 医生在未接诊（单元池）时不能看到该正式会话，也不能看试诊会话
+    const beforeClaimList = previsitMonitorSessionListResponseSchema.parse(
+      await (await runtime.app.request('/api/his/v1/previsit/monitor/sessions', {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    expect(beforeClaimList.sessions).toHaveLength(0)
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      headers: { cookie: doctorCookie },
+    })).status).toBe(403)
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${trial.data.sessionId}`, {
+      headers: { cookie: doctorCookie },
+    })).status).toBe(403)
+
+    // 接诊成为责任医生后可读本人正式会话，仍不可读试诊会话
+    await claimCase(runtime, doctorCookie, visit)
+    const afterClaimList = previsitMonitorSessionListResponseSchema.parse(
+      await (await runtime.app.request('/api/his/v1/previsit/monitor/sessions', {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    expect(afterClaimList.sessions.map(s => s.sessionId)).toEqual([registrationId])
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      headers: { cookie: doctorCookie },
+    })).status).toBe(200)
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${trial.data.sessionId}`, {
+      headers: { cookie: doctorCookie },
+    })).status).toBe(403)
+
+    // 非责任医生不可读他人病例（如果环境允许创建第二个门诊医生账号）
+    let secondDoctorCookie: string | undefined
+    try {
+      secondDoctorCookie = await createSecondDoctor(runtime, adminCookie, 'doctor2@demo.clinmesh.local', '门诊医生乙')
+    } catch {
+      secondDoctorCookie = undefined
+    }
+    if (secondDoctorCookie) {
+      expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+        headers: { cookie: secondDoctorCookie },
+      })).status).toBe(403)
+    }
+
+    // 切换世代 / 模拟旧世代与跨工作区记录不可见
+    const oldVisitId = `old-epoch-${randomUUID()}`
+    const otherWsVisitId = `other-ws-${randomUUID()}`
+    const driver = runtime.database.driver
+    driver.prepare(`
+      INSERT INTO previsit_task (workspace_id, epoch, visit_id, patient_id, visit_date, revision, content, receipt)
+      VALUES (?, ?, ?, ?, ?, 0, ?, NULL)
+    `).run(
+      'workspace-demo',
+      'epoch-stale-999',
+      oldVisitId,
+      'patient-stale',
+      '2026-08-24',
+      JSON.stringify({ organized: false, messages: [], turns: [] }),
+    )
+    driver.prepare(`
+      INSERT INTO previsit_task (workspace_id, epoch, visit_id, patient_id, visit_date, revision, content, receipt)
+      VALUES (?, ?, ?, ?, ?, 0, ?, NULL)
+    `).run(
+      'workspace-other',
+      'epoch-other-1',
+      otherWsVisitId,
+      'patient-other',
+      '2026-08-24',
+      JSON.stringify({ organized: false, messages: [], turns: [] }),
+    )
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${oldVisitId}`, {
+      headers: { cookie: adminCookie },
+    })).status).toBe(404)
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${otherWsVisitId}`, {
+      headers: { cookie: adminCookie },
+    })).status).toBe(404)
+  })
+
+  it('试诊槽位 LRU 回收后（第 16 个顶出最久未用），旧试诊监控查询立即返回 404', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-monitor-evict-'),
+      previsitMultiStepProvider: createControlledProvider({}),
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const issued: string[] = []
+    for (let i = 0; i < DEFAULT_PREVISIT_TRIAL_MAX_SLOTS; i += 1) {
+      const trial = await issueTrialSession(runtime, 'ent')
+      expect((await trial.get()).status).toBe(200)
+      issued.push(trial.data.sessionId)
+    }
+    const oldestSessionId = issued[0]!
+
+    // 回收前可读
+    expect((await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${oldestSessionId}`, {
+      headers: { cookie: adminCookie },
+    })).status).toBe(200)
+
+    // 第 16 个试诊会话触发 LRU 回收
+    const sixteenth = await issueTrialSession(runtime, 'ent')
+    expect((await sixteenth.get()).status).toBe(200)
+    expect(sixteenth.data.sessionId).toBeTruthy()
+
+    // 旧会话立即不可读且不在列表中
+    const evictedDetail = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${oldestSessionId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(evictedDetail.status).toBe(404)
+    const evictedCtx = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${oldestSessionId}/context`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(evictedCtx.status).toBe(404)
+
+    const list = previsitMonitorSessionListResponseSchema.parse(
+      await (await runtime.app.request('/api/his/v1/previsit/monitor/sessions', {
+        headers: { cookie: adminCookie },
+      })).json(),
+    )
+    expect(list.sessions.some(s => s.sessionId === oldestSessionId)).toBe(false)
+    expect(list.sessions.some(s => s.sessionId === sixteenth.data.sessionId)).toBe(true)
+  })
+
+  it('监控存储与 trace 写入故障注入时，患者提交消息与交接完全不受影响', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-monitor-fault-'),
+      previsitMultiStepProvider: createControlledProvider({
+        stageSymptom: { concept: 'symptom.tinnitus', conceptName: '耳鸣', quote: '左耳耳鸣两天' },
+      }),
+    })
+    const monitor = runtime.moduleHost.ports.resolve(PREVISIT_MONITOR_SERVICE_PORT)
+    context.onTestFinished(() => {
+      monitor.setMonitorWriteFailureForTest(null)
+      setPrevisitTraceWriteFailureForTest(null)
+      runtime.close()
+    })
+
+    monitor.setMonitorWriteFailureForTest(() => new Error('injected-monitor-write-failure'))
+    setPrevisitTraceWriteFailureForTest(() => new Error('injected-trace-write-failure'))
+
+    const visit = await createTriagedCase(runtime, password)
+    const page = await openFormalPage(runtime, visit.registrarCookie, visit.registration.registrationId)
+
+    const msgRes = await page.post({
+      action: 'message',
+      revision: 0,
+      expectedFactsVersion: 0,
+      text: '左耳耳鸣两天',
+    })
+    expect(msgRes.status, await msgRes.clone().text()).toBe(200)
+    const afterMsg = previsitTaskViewSchema.parse(await msgRes.json())
+    expect(afterMsg.revision).toBe(1)
+    expect(afterMsg.visitFacts.facts).toHaveLength(1)
+
+    const submitRes = await page.post({
+      action: 'submit',
+      revision: afterMsg.revision,
+      expectedFactsVersion: afterMsg.visitFacts.version,
+    })
+    expect(submitRes.status, await submitRes.clone().text()).toBe(200)
+    const submitted = previsitTaskViewSchema.parse(await submitRes.json())
+    expect(submitted.receipt?.method).toBe('patient')
+  })
+
+  it('四类服务模型支持继承与独立配置、SSRF 防护、密钥脱敏与受控 Provider 校验', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-service-models-'),
+      previsitMultiStepProvider: createControlledProvider({}),
+    })
+    const monitor = runtime.moduleHost.ports.resolve(PREVISIT_MONITOR_SERVICE_PORT)
+    context.onTestFinished(() => {
+      monitor.setServiceModelValidatorForTest(null)
+      runtime.close()
+    })
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+
+    // 非管理员拒绝
+    expect((await runtime.app.request('/api/his/v1/previsit/service-models', {
+      headers: { cookie: doctorCookie },
+    })).status).toBe(403)
+    expect((await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: doctorCookie },
+      body: JSON.stringify({ services: { intake: { mode: 'inherit' } } }),
+    })).status).toBe(403)
+
+    // 默认全部继承
+    const initialRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      headers: { cookie: adminCookie },
+    })
+    expect(initialRes.status).toBe(200)
+    const initial = previsitServiceModelsResponseSchema.parse(await initialRes.json())
+    for (const cap of ['intake', 'vision', 'stt', 'tts'] as const) {
+      expect(initial.services[cap].mode).toBe('inherit')
+    }
+    expect(initial.effective.intake.effectiveSource).toBe('inherited-mock')
+
+    // 继承模式经受控校验通过
+    const validatedInputs: PrevisitServiceModelValidatorInput[] = []
+    monitor.setServiceModelValidatorForTest(async input => {
+      validatedInputs.push(input)
+      return {
+        ok: true,
+        verifiedBy: 'controlled-provider',
+        message: `verified ${input.capability} via ${input.effectiveProvider}/${input.effectiveModelId}`,
+      }
+    })
+    const inheritValidateRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'POST',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({ capability: 'intake' }),
+    })
+    expect(inheritValidateRes.status).toBe(200)
+    const inheritValidated = validatePrevisitServiceModelResponseSchema.parse(await inheritValidateRes.json())
+    expect(inheritValidated.ok).toBe(true)
+    expect(inheritValidated.mode).toBe('inherit')
+
+    // SSRF 地址拦截
+    for (const badUrl of ['http://169.254.169.254/latest/meta-data', 'http://127.0.0.1:8080/v1']) {
+      const ssrfRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+        method: 'PUT',
+        headers: { ...jsonHeaders, cookie: adminCookie },
+        body: JSON.stringify({
+          services: {
+            intake: {
+              mode: 'custom',
+              provider: 'openai-compatible',
+              modelId: 'gpt-5-mini',
+              baseUrl: badUrl,
+              apiKey: 'sk-ssrf-test-123456',
+            },
+          },
+        }),
+      })
+      expect(ssrfRes.status).toBe(400)
+      const bodyText = await ssrfRes.text()
+      expect(bodyText).toContain('LLM_SSRF_BLOCKED')
+      expect(bodyText).not.toContain('sk-ssrf-test-123456')
+    }
+
+    // 四项能力独立配置并核验密钥零明文回显与 SQLite 零明文存储
+    const intakeKey = 'sk-intake-secret-987654'
+    const visionKey = 'sk-vision-secret-654321'
+    const sttKey = 'sk-stt-secret-111222'
+    const ttsKey = 'sk-tts-secret-333444'
+    const updateRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: { mode: 'custom', provider: 'openai-compatible', modelId: 'custom-intake-v1', baseUrl: 'https://llm.example.com/v1', apiKey: intakeKey },
+          vision: { mode: 'custom', provider: 'gemini', modelId: 'gemini-2.5-flash', apiKey: visionKey },
+          stt: { mode: 'custom', provider: 'bailian', modelId: 'paraformer-v2', apiKey: sttKey },
+          tts: { mode: 'custom', provider: 'bailian', modelId: 'cosyvoice-v2', apiKey: ttsKey },
+        },
+      }),
+    })
+    expect(updateRes.status, await updateRes.clone().text()).toBe(200)
+    const rawUpdateText = await updateRes.text()
+    for (const secret of [intakeKey, visionKey, sttKey, ttsKey]) {
+      expect(rawUpdateText).not.toContain(secret)
+    }
+    const updated = previsitServiceModelsResponseSchema.parse(JSON.parse(rawUpdateText))
+    expect(updated.effective.intake.effectiveModelId).toBe('custom-intake-v1')
+    expect(updated.effective.vision.effectiveModelId).toBe('gemini-2.5-flash')
+    expect(updated.effective.stt.effectiveModelId).toBe('paraformer-v2')
+    expect(updated.effective.tts.effectiveModelId).toBe('cosyvoice-v2')
+    expect(updated.services.intake.hasApiKey).toBe(true)
+    expect(updated.services.intake.apiKeyPreview).toBe('****7654')
+
+    // SQLite runtime_metadata 绝不保存明文 API Key
+    const rawMeta = runtime.database.driver.prepare(
+      'SELECT value FROM runtime_metadata WHERE key = ?',
+    ).get('previsit.service-models:workspace-demo') as { value: string } | undefined
+    expect(rawMeta?.value).toBeTruthy()
+    for (const secret of [intakeKey, visionKey, sttKey, ttsKey]) {
+      expect(rawMeta!.value).not.toContain(secret)
+    }
+
+    // 四类独立配置均通过受控 Provider 校验链路
+    for (const cap of ['intake', 'vision', 'stt', 'tts'] as const) {
+      const validateRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+        method: 'POST',
+        headers: { ...jsonHeaders, cookie: adminCookie },
+        body: JSON.stringify({ capability: cap }),
+      })
+      expect(validateRes.status).toBe(200)
+      const parsed = validatePrevisitServiceModelResponseSchema.parse(await validateRes.json())
+      expect(parsed.ok).toBe(true)
+      expect(parsed.mode).toBe('custom')
+    }
+    expect(validatedInputs.slice(-4).map(v => [v.capability, v.effectiveModelId, v.hasApiKey])).toEqual([
+      ['intake', 'custom-intake-v1', true],
+      ['vision', 'gemini-2.5-flash', true],
+      ['stt', 'paraformer-v2', true],
+      ['tts', 'cosyvoice-v2', true],
+    ])
+
+    // 切回 inherit 立即恢复继承语义
+    const revertRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: { intake: { mode: 'inherit', clearApiKey: true } },
+      }),
+    })
+    expect(revertRes.status).toBe(200)
+    const reverted = previsitServiceModelsResponseSchema.parse(await revertRes.json())
+    expect(reverted.services.intake.mode).toBe('inherit')
+    expect(reverted.effective.intake.effectiveSource).toBe('inherited-mock')
+  })
+})

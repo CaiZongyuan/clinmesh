@@ -1,3 +1,4 @@
+import { previsitMonitorSessionListResponseSchema } from '@clinmesh/contracts/previsit-monitor'
 import type { AgentSessionMessage } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -62,6 +63,7 @@ import {
   updateAgentSession,
   useClinicianChatController,
 } from '../../features/assistant/index.ts'
+import { apiGet } from '../api-client.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
 import {
   CollaborationCanvasCardSlot,
@@ -84,11 +86,13 @@ const LazyDevReflectionCard = import.meta.env.DEV && loadDevReflectionCard !== n
   : null
 import {
   ChatSessionList,
+  formatPrevisitMonitorStatus,
   resolveSessionCareSetting,
   resolveVisibleChatTabs,
   type ChatTabStats,
   type ChatThreadFilter,
 } from './chat-session-list.tsx'
+import { PrevisitChat } from './previsit-chat.tsx'
 
 type ThreadFilter = ChatThreadFilter
 
@@ -184,6 +188,7 @@ export function ChatSpace({
   const [sidebarPeeking, setSidebarPeeking] = useState(false)
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false)
   const [filter, setFilter] = useState<ThreadFilter>('all')
+  const [selectedPrevisitSessionId, setSelectedPrevisitSessionId] = useState<string | null>(null)
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [draftScope, setDraftScope] = useState<ChatHandoffScope | null>(null)
@@ -261,6 +266,7 @@ export function ChatSpace({
       })
     },
     onStartNewDraft: () => {
+      setSelectedPrevisitSessionId(null)
       setFilter('general')
       setContextOpen(false)
       setActiveArtifact(null)
@@ -273,6 +279,7 @@ export function ChatSpace({
       setMobileThreadsOpen(false)
     },
     onSessionSelected: () => {
+      setSelectedPrevisitSessionId(null)
       setActiveArtifact(null)
       setActiveOpenArtifact(null)
       setLastOpenedArtifact(null)
@@ -450,6 +457,7 @@ export function ChatSpace({
     const handoff = consumeHandoff()
     if (handoff.sessionId) {
       pendingHandoffSessionIdRef.current = handoff.sessionId
+      setSelectedPrevisitSessionId(null)
       setSelectedSessionId(handoff.sessionId)
       setComposingNewSession(false)
       if (handoff.focusedArtifact) {
@@ -520,12 +528,49 @@ export function ChatSpace({
     syncSessionSummary,
   ])
 
+  const canMonitorPrevisit = session.actor.roleCode === 'administrator'
+    || session.actor.roleCode === 'outpatient-doctor'
+  const showPrevisitQuery = canMonitorPrevisit && (filter === 'all' || filter === 'previsit')
+  const previsitScopeKey = `${actorScope}:${session.actor.actorId}:${session.actor.practitionerRoleId ?? ''}`
+  const previsitListQuery = useQuery({
+    queryKey: ['previsit-monitor-list', previsitScopeKey, debouncedSearch],
+    queryFn: ({ signal }) => apiGet(
+      '/api/his/v1/previsit/monitor/sessions'
+        + (debouncedSearch.length > 0 ? `?q=${encodeURIComponent(debouncedSearch)}` : ''),
+      previsitMonitorSessionListResponseSchema,
+      signal,
+    ),
+    enabled: showPrevisitQuery,
+    refetchInterval: 5000,
+    retry: false,
+    gcTime: 0,
+  })
+  const visiblePrevisitRows = useMemo(
+    () => (showPrevisitQuery && !previsitListQuery.isError ? (previsitListQuery.data?.sessions ?? []) : []),
+    [previsitListQuery.data?.sessions, previsitListQuery.isError, showPrevisitQuery],
+  )
+  const selectedPrevisitSummary = useMemo(
+    () => visiblePrevisitRows.find(item => item.sessionId === selectedPrevisitSessionId)
+      ?? (filter === 'previsit' ? visiblePrevisitRows[0] : undefined),
+    [filter, selectedPrevisitSessionId, visiblePrevisitRows],
+  )
+  useEffect(() => {
+    if (filter === 'previsit' && selectedPrevisitSummary && selectedPrevisitSummary.sessionId !== selectedPrevisitSessionId) {
+      setSelectedPrevisitSessionId(selectedPrevisitSummary.sessionId)
+    }
+    if (filter !== 'all' && filter !== 'previsit' && selectedPrevisitSessionId !== null) {
+      setSelectedPrevisitSessionId(null)
+    }
+  }, [filter, selectedPrevisitSessionId, selectedPrevisitSummary])
+  const isViewingPrevisit = Boolean(selectedPrevisitSummary) || (canMonitorPrevisit && filter === 'previsit')
+
   const tabStats = useMemo<Readonly<Record<ChatThreadFilter, ChatTabStats>>>(() => {
     const stats: Record<ChatThreadFilter, ChatTabStats> = {
       all: { count: 0, runningCount: 0 },
       general: { count: 0, runningCount: 0 },
       outpatient: { count: 0, runningCount: 0 },
       inpatient: { count: 0, runningCount: 0 },
+      previsit: { count: visiblePrevisitRows.length, runningCount: 0 },
     }
     for (const item of sessions) {
       const setting = resolveSessionCareSetting(item)
@@ -536,8 +581,15 @@ export function ChatSpace({
         stats[setting].runningCount += 1
       }
     }
+    for (const visit of visiblePrevisitRows) {
+      stats.all.count += 1
+      if (visit.status === 'active' || visit.status === 'trial-active') {
+        stats.all.runningCount += 1
+        stats.previsit.runningCount += 1
+      }
+    }
     return stats
-  }, [sessions])
+  }, [sessions, visiblePrevisitRows])
 
   const availableRoleCodes = useMemo(
     () => session.availableRoles.map(role => role.code),
@@ -550,8 +602,10 @@ export function ChatSpace({
       availableRoleCodes,
       hasOutpatientSessions: tabStats.outpatient.count > 0,
       hasInpatientSessions: tabStats.inpatient.count > 0,
+      canMonitorPrevisit,
+      hasPrevisitSessions: visiblePrevisitRows.length > 0,
     }),
-    [availableRoleCodes, session.actor.roleCode, tabStats.inpatient.count, tabStats.outpatient.count],
+    [availableRoleCodes, canMonitorPrevisit, session.actor.roleCode, tabStats.inpatient.count, tabStats.outpatient.count, visiblePrevisitRows.length],
   )
 
   // Keep filter valid if the active role switches and hides a previously selected tab
@@ -842,15 +896,35 @@ export function ChatSpace({
       onCreateNew={startNewDraftSession}
       onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
       onExportSession={sessionId => handleExportSession(sessionId)}
-      onFilterChange={setFilter}
+      onFilterChange={(nextFilter) => {
+        setFilter(nextFilter)
+        if (nextFilter !== 'all' && nextFilter !== 'previsit') {
+          setSelectedPrevisitSessionId(null)
+        }
+      }}
       onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
       onSearchTextChange={setSearchText}
-      onSelectSession={selectExistingSession}
+      onSelectPrevisitSession={(sessionId) => {
+        setSelectedPrevisitSessionId(sessionId)
+        setContextOpen(false)
+        setSideChatOpen(false)
+        setActiveArtifact(null)
+        setActiveOpenArtifact(null)
+        setSidebarPeeking(false)
+        setMobileThreadsOpen(false)
+      }}
+      onSelectSession={(sessionId) => {
+        setSelectedPrevisitSessionId(null)
+        selectExistingSession(sessionId)
+      }}
       ongoingIndicator={assistantUx.ongoingIndicator}
+      previsitError={previsitListQuery.isError}
+      previsitRows={visiblePrevisitRows}
       renamePending={renameMutation.isPending}
       rows={sessionRows}
       searchText={searchText}
-      selectedSessionId={selectedSessionId}
+      selectedPrevisitSessionId={selectedPrevisitSummary?.sessionId ?? null}
+      selectedSessionId={isViewingPrevisit ? null : selectedSessionId}
       tabStats={tabStats}
       visibleTabs={visibleTabs}
       zh={zh}
@@ -908,41 +982,61 @@ export function ChatSpace({
 
       <WorkspaceHeaderPatient>
         <div className="flex min-w-0 items-center gap-2">
-          {isRunning ? (
-            <span
-              aria-hidden="true"
-              className="cm-assistant-running-dot"
-              data-indicator={assistantUx.ongoingIndicator}
-            />
+          {isViewingPrevisit ? (
+            <>
+              <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+              <span className="truncate text-xs font-medium text-foreground">
+                {selectedPrevisitSummary?.title ?? (zh ? '预问诊只读监控' : 'Previsit monitor')}
+              </span>
+              {selectedPrevisitSummary ? (
+                <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="secondary">
+                  {formatPrevisitMonitorStatus(selectedPrevisitSummary.status, zh)}
+                </Badge>
+              ) : null}
+              <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="outline">
+                {zh ? '只读' : 'Read only'}
+              </Badge>
+            </>
           ) : (
-            <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
-          )}
-          <span
-            className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
-              ? 'cm-ongoing-title-shimmer truncate text-xs font-medium'
-              : 'truncate text-xs font-medium text-foreground'}
-          >
-            {activeDetail?.session.title ?? (zh ? '新对话' : 'New conversation')}
-          </span>
-          {activeDetail?.session.forkedFromSessionId ? (
-            <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="outline">
-              {zh ? '分支' : 'Branch'}
-            </Badge>
-          ) : null}
-          {activeCareBadgeText ? (
-            <Badge className="hidden shrink-0 gap-1 sm:inline-flex" variant="secondary">
-              {activeCareSetting === 'inpatient' ? (
-                <BedDoubleIcon aria-hidden="true" className="size-3 text-warning" />
+            <>
+              {isRunning ? (
+                <span
+                  aria-hidden="true"
+                  className="cm-assistant-running-dot"
+                  data-indicator={assistantUx.ongoingIndicator}
+                />
               ) : (
-                <StethoscopeIcon aria-hidden="true" className="size-3 text-info" />
+                <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
               )}
-              <span>{activeCareBadgeText}</span>
-            </Badge>
-          ) : null}
+              <span
+                className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
+                  ? 'cm-ongoing-title-shimmer truncate text-xs font-medium'
+                  : 'truncate text-xs font-medium text-foreground'}
+              >
+                {activeDetail?.session.title ?? (zh ? '新对话' : 'New conversation')}
+              </span>
+              {activeDetail?.session.forkedFromSessionId ? (
+                <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="outline">
+                  {zh ? '分支' : 'Branch'}
+                </Badge>
+              ) : null}
+              {activeCareBadgeText ? (
+                <Badge className="hidden shrink-0 gap-1 sm:inline-flex" variant="secondary">
+                  {activeCareSetting === 'inpatient' ? (
+                    <BedDoubleIcon aria-hidden="true" className="size-3 text-warning" />
+                  ) : (
+                    <StethoscopeIcon aria-hidden="true" className="size-3 text-info" />
+                  )}
+                  <span>{activeCareBadgeText}</span>
+                </Badge>
+              ) : null}
+            </>
+          )}
         </div>
       </WorkspaceHeaderPatient>
 
       <WorkspaceHeaderActions>
+        {isViewingPrevisit ? null : (
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="cm-header-aux-actions flex shrink-0 items-center gap-1">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
@@ -1121,6 +1215,7 @@ export function ChatSpace({
             </Popover>
           ) : null}
         </div>
+        )}
       </WorkspaceHeaderActions>
 
       {/* Mobile Session Drawer (< 768px) */}
@@ -1166,6 +1261,19 @@ export function ChatSpace({
       )}
 
       {/* Main Full-Width Chat Canvas */}
+      {isViewingPrevisit ? (
+        selectedPrevisitSummary ? (
+          <PrevisitChat
+            id={selectedPrevisitSummary.sessionId}
+            scope={previsitScopeKey}
+            zh={zh}
+          />
+        ) : (
+          <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+            {zh ? '暂无可查看的预问诊只读会话' : 'No readable previsit sessions available'}
+          </div>
+        )
+      ) : (
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {statusNotice ? (
           <div className="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground" role="status">
@@ -1576,6 +1684,7 @@ export function ChatSpace({
           />
         </SectionErrorBoundary>
       </div>
+      )}
 
       {/* Right Split-Screen Claude-Style Artifact Panel or Open Artifact Studio Frame */}
       {activeArtifact !== null ? (
