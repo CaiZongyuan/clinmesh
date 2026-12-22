@@ -1224,7 +1224,8 @@ export function WorkspaceShell({
     handleNavigate(target)
   }, [activeSpace, clinicalHomePath, handleNavigate, spaceLastUrls])
 
-  const headerBar = (
+  const content = (
+    <>
       <header className="@container/workspace-header sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-card px-3" data-cm="header">
         <Button
           aria-label={zh ? '打开应用空间导航' : 'Open space navigation'}
@@ -1393,9 +1394,6 @@ export function WorkspaceShell({
           ) : null}
         </div>
       </header>
-  )
-
-  const workspacePanel = (
       <div
         className={settingsMode
           ? 'flex min-h-0 flex-1 flex-col overflow-y-auto bg-background outline-none'
@@ -1436,12 +1434,6 @@ export function WorkspaceShell({
           {children}
         </SectionErrorBoundary>
       </div>
-  )
-
-  const content = (
-    <>
-      {headerBar}
-      {workspacePanel}
     </>
   )
 
@@ -1512,15 +1504,13 @@ export function WorkspaceShell({
               session={session}
             />
             <div
-              className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
+              className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
               data-cm="app-shell-card"
             >
               <NavigationProgress sectionKey={activeSection} />
-              {headerBar}
-              <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" data-cm="app-shell-body">
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <AssistantRailContext.Provider value={assistantRailControls}>
-                  <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{workspacePanel}</AdviceSlot.Provider>
+                  <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{content}</AdviceSlot.Provider>
                 </AssistantRailContext.Provider>
               </main>
               {doctorStation && <aside
@@ -1548,7 +1538,7 @@ export function WorkspaceShell({
                   onPointerMove={rightRailWidth.onPointerMove}
                   onKeyDown={rightRailWidth.onKeyDown}
                 />
-                <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-2.5 pl-3.5">
+                <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-3.5">
                   <div className="flex items-center gap-2">
                     <ClinicalSparkles aria-hidden="true" className="size-4.5 text-info" />
                     <span className="text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</span>
@@ -1636,7 +1626,6 @@ export function WorkspaceShell({
                   />
                 </SectionErrorBoundary>
               ) : null}
-              </div>
             </div>
           </div>
           {compactNavSheet}
