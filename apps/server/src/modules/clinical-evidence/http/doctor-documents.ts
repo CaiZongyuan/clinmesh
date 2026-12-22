@@ -53,6 +53,17 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
         })
         const title = data.content[0].attachment.title
         const hasSupplement = superseded.has(row.document_id)
+        const available = row.expires_at > Date.now()
+        const activeDocument = !hasSupplement && available
+        const recognition = activeDocument ? store.readRecognition(scope, row) : undefined
+        const duplicateOf = activeDocument
+          ? (recognition?.duplicateOf ?? store.findEarlierDuplicate(
+              scope,
+              scope.registrationId,
+              row.digest,
+              { beforeDocumentId: row.document_id },
+            )?.document_id)
+          : undefined
         const facts = accepted(scope, row.document_id)
         let edition = 1
         let parent = row.supplements
@@ -66,8 +77,10 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
           verifiedByMe: row.verified_by === actor.actorId,
           patientId: scope.patientId, edition, hasSupplement, accepted: hasSupplement ? [] : facts,
           withdrawn: hasSupplement && facts.length > 0,
+          ...(recognition ? { recognition } : {}),
+          ...(duplicateOf ? { duplicateOf } : {}),
           documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
-          source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
+          source: 'patient-upload', size: row.size, supplements: row.supplements, available,
         }
       })
       return externalDocumentsSchema.parse({ documents })
