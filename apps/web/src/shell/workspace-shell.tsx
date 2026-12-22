@@ -2,7 +2,6 @@ import { SparklesIcon as ClinicalSparkles, MicIcon } from 'lucide-react'
 import { AdviceSlot, AssistantRailContext, type AssistantRailControls } from './advice-slot.tsx'
 import { useMicrophoneStatusStore, voiceDestinationLabel } from '../features/voice/index.ts'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
-import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -49,7 +48,7 @@ import {
 } from '@clinmesh/ui/components/sidebar'
 import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
-import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import {
@@ -58,6 +57,7 @@ import {
   ChevronDownIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
+  LoaderCircleIcon,
   LogOutIcon,
   MaximizeIcon,
   MenuIcon,
@@ -69,7 +69,6 @@ import {
   PaletteIcon,
   PanelLeftOpenIcon,
   PanelRightCloseIcon,
-  PanelRightOpenIcon,
   SearchIcon,
   SettingsIcon,
   StethoscopeIcon,
@@ -348,12 +347,15 @@ export function AppearanceControls({
 }
 
 function UserMenu({
+  expanded = false,
+  placement = 'rail',
   open,
   onOpenChange,
   settingsMode,
   locale,
   messages,
   onRoleChange,
+  onSelectSpace,
   onSignOut,
   onThemeChange,
   roleChangePending,
@@ -362,11 +364,14 @@ function UserMenu({
   theme,
   session,
 }: Pick<PreferenceControlProps, 'messages' | 'onThemeChange' | 'theme'> & {
+  expanded?: boolean | undefined
+  placement?: 'rail' | 'header' | undefined
   open: boolean
   onOpenChange: (open: boolean) => void
   settingsMode: boolean
   locale: WorkspaceLocale
   onRoleChange: (practitionerRoleId: string) => void
+  onSelectSpace: (space: AppSpaceId) => void
   onSignOut: () => void
   roleChangePending: boolean
   identityChangeBlocked?: boolean
@@ -419,22 +424,45 @@ function UserMenu({
         aria-label={messages.userMenu}
         render={(
           <Button
-            className="max-w-40 min-w-0 justify-start px-2 sm:max-w-64"
-            size="sm"
+            className={placement === 'rail'
+              ? (expanded
+                  ? 'h-9 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-left text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground'
+                  : 'size-10 shrink-0 rounded-lg p-0 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground')
+              : 'max-w-40 min-w-0 justify-start gap-1.5 px-2 sm:max-w-56'}
+            data-cm={placement === 'rail' ? 'rail-user-menu' : 'header-user-menu'}
+            size={placement === 'rail' ? (expanded ? 'sm' : 'icon') : 'sm'}
             title={activeRoleLabel}
             variant="ghost"
           />
         )}
       >
-        <Avatar className="size-6 shrink-0 rounded-md">
-          <AvatarFallback className="rounded-md">
-            <UserRoundIcon aria-hidden="true" />
-          </AvatarFallback>
-        </Avatar>
-        <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
-        <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
+        <UserRoundIcon
+          aria-hidden="true"
+          className={placement === 'rail' ? (expanded ? 'size-4 shrink-0' : 'size-[18px] shrink-0') : 'size-4 shrink-0'}
+        />
+        {placement === 'rail' ? (
+          expanded ? (
+            <>
+              <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{activeRoleLabel}</span>
+              <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            </>
+          ) : (
+            <span className="sr-only">{activeRoleLabel}</span>
+          )
+        ) : (
+          <>
+            <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
+            <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
+          </>
+        )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[82dvh] w-[min(95vw,42rem)] overflow-y-auto p-2" data-role-card-switcher="">
+      <DropdownMenuContent
+        align="end"
+        className="max-h-[82dvh] w-[min(95vw,42rem)] overflow-y-auto p-2"
+        data-role-card-switcher=""
+        side={placement === 'rail' ? 'right' : 'bottom'}
+        sideOffset={placement === 'rail' ? 8 : 4}
+      >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2">
             <span>
@@ -543,7 +571,7 @@ function UserMenu({
               <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => onSelectSpace('settings')}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
@@ -1003,27 +1031,28 @@ function SettingsNavigationSidebar({
 }
 
 const NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1023px)'
+const COMPACT_RAIL_MEDIA_QUERY = '(max-width: 767px)'
 
-function useIsNarrowRightRailViewport(): boolean {
-  const [narrow, setNarrow] = useState<boolean>(() => (
+function useViewportMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState<boolean>(() => (
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY).matches
+      ? window.matchMedia(query).matches
       : false
   ))
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mediaQuery = window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY)
-    const update = () => setNarrow(mediaQuery.matches)
+    const mediaQuery = window.matchMedia(query)
+    const update = () => setMatches(mediaQuery.matches)
     update()
     if (typeof mediaQuery.addEventListener === 'function') {
       mediaQuery.addEventListener('change', update)
       return () => mediaQuery.removeEventListener('change', update)
     }
     return undefined
-  }, [])
+  }, [query])
 
-  return narrow
+  return matches
 }
 
 const ClinicianAssistantSidebar = lazyWorkspace(loadClinicianAssistantSidebar, 'parent')
@@ -1055,7 +1084,9 @@ export function WorkspaceShell({
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
-  const isNarrowRightRailViewport = useIsNarrowRightRailViewport()
+  const isNarrowRightRailViewport = useViewportMediaQuery(NARROW_RIGHT_RAIL_MEDIA_QUERY)
+  const isCompactRailViewport = useViewportMediaQuery(COMPACT_RAIL_MEDIA_QUERY)
+  const showHeaderUserMenu = isCompactRailViewport || appearance.railMode === 'hidden'
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
   const [hasAdviceContent, setHasAdviceContent] = useState(false)
   const [chatSelected, setChatSelected] = useState(false)
@@ -1085,6 +1116,10 @@ export function WorkspaceShell({
     setCommandOpen(false)
     stopThemePreview()
   }, [routeKey, stopThemePreview])
+
+  useEffect(() => {
+    setUserMenuOpen(false)
+  }, [showHeaderUserMenu])
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
   const modelsSettingsEnabled = isSettingsSectionEnabled('modelsProvider', session.enabledModules, runtimeDisabled)
@@ -1290,52 +1325,73 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode && agentRuntimeEnabled ? (
-            <Button
-              aria-expanded={railVisuallyOpen}
-              aria-label={locale === 'zh-CN'
-                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
-                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
-              className="relative"
-              onClick={() => {
-                if (railVisuallyOpen) {
-                  setAssistantOpen(false)
-                } else {
-                  if (!doctorStation || !hasAdviceContent) setChatSelected(true)
-                  setAssistantOpen(true)
-                }
-              }}
-              size="icon"
-              title={locale === 'zh-CN'
-                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
-                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
-              type="button"
-              variant="ghost"
-            >
-              {railVisuallyOpen
-                ? <PanelRightCloseIcon aria-hidden="true" />
-                : <PanelRightOpenIcon aria-hidden="true" />}
-              {!railVisuallyOpen && assistantRunning ? (
-                <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
-              ) : null}
-            </Button>
-          ) : null}
+          {clinicalMode && agentRuntimeEnabled ? (() => {
+            const toggleLabel = locale === 'zh-CN'
+              ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
+              : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')
+            const tooltipDescription = locale === 'zh-CN'
+              ? '点击展开或收起右侧临床助手与诊疗建议侧栏'
+              : 'Toggle the right Clinician Assistant & Clinical Advice sidebar'
+            const triggerButton = (
+              <Button
+                aria-expanded={railVisuallyOpen}
+                aria-label={toggleLabel}
+                className={railVisuallyOpen
+                  ? 'relative h-7 shrink-0 gap-1.5 rounded-md border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info'
+                  : 'relative h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium text-foreground'}
+                data-cm="header-assistant-trigger"
+                onClick={() => {
+                  if (railVisuallyOpen) {
+                    setAssistantOpen(false)
+                  } else {
+                    if (!doctorStation || !hasAdviceContent) setChatSelected(true)
+                    setAssistantOpen(true)
+                  }
+                }}
+                size="sm"
+                title={toggleLabel}
+                type="button"
+                variant="outline"
+              >
+                {assistantRunning ? (
+                  <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
+                ) : (
+                  <ClinicalSparkles aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                )}
+                <span className="hidden @min-[540px]/workspace-header:inline">
+                  {locale === 'zh-CN' ? '临床助手' : 'Assistant'}
+                </span>
+              </Button>
+            )
+            return (
+              <Tooltip>
+                <TooltipTrigger render={triggerButton} />
+                <TooltipContent side="bottom">
+                  <span>{tooltipDescription}</span>
+                </TooltipContent>
+              </Tooltip>
+            )
+          })() : null}
           <StandaloneDisplayButton locale={locale} />
-          <UserMenu
-            locale={locale}
-            messages={messages}
-            onOpenChange={setUserMenuOpen}
-            onRoleChange={onRoleChange}
-            onSignOut={onSignOut}
-            onThemeChange={onThemeChange}
-            open={userMenuOpen}
-            roleChangePending={roleChangePending}
-            identityChangeBlocked={identityChangeBlocked}
-            session={session}
-            settingsMode={settingsMode}
-            signOutPending={signOutPending}
-            theme={theme}
-          />
+          {showHeaderUserMenu ? (
+            <UserMenu
+              locale={locale}
+              messages={messages}
+              onOpenChange={setUserMenuOpen}
+              onRoleChange={onRoleChange}
+              onSelectSpace={handleSelectSpace}
+              onSignOut={onSignOut}
+              onThemeChange={onThemeChange}
+              open={userMenuOpen}
+              placement="header"
+              roleChangePending={roleChangePending}
+              identityChangeBlocked={identityChangeBlocked}
+              session={session}
+              settingsMode={settingsMode}
+              signOutPending={signOutPending}
+              theme={theme}
+            />
+          ) : null}
         </div>
       </header>
       <div
@@ -1412,6 +1468,27 @@ export function WorkspaceShell({
     />
   )
 
+  const renderRailUserMenu = ({ expanded }: { expanded: boolean }) => (
+    <UserMenu
+      expanded={expanded}
+      locale={locale}
+      messages={messages}
+      onOpenChange={setUserMenuOpen}
+      onRoleChange={onRoleChange}
+      onSelectSpace={handleSelectSpace}
+      onSignOut={onSignOut}
+      onThemeChange={onThemeChange}
+      open={userMenuOpen}
+      placement="rail"
+      roleChangePending={roleChangePending}
+      identityChangeBlocked={identityChangeBlocked}
+      session={session}
+      settingsMode={settingsMode}
+      signOutPending={signOutPending}
+      theme={theme}
+    />
+  )
+
   if (!settingsMode) {
     return (
       <WorkspaceHeaderProvider>
@@ -1423,6 +1500,7 @@ export function WorkspaceShell({
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
               onSelectSpace={handleSelectSpace}
+              renderUserMenu={showHeaderUserMenu ? undefined : renderRailUserMenu}
               session={session}
             />
             <div
@@ -1560,13 +1638,21 @@ export function WorkspaceShell({
   return (
     <WorkspaceHeaderProvider>
       <TooltipProvider>
-        <div className="flex h-svh min-h-0 min-w-0 overflow-hidden bg-app-shell">
+        <ResponsiveSidebarProvider
+          className="h-svh min-h-0 min-w-0 overflow-hidden bg-app-shell"
+          heightMode="viewport"
+          style={{
+            '--sidebar-width': '14.5rem',
+            '--sidebar-width-icon': '3rem',
+          } as React.CSSProperties}
+        >
           <AppRail
             activeSpace={activeSpace}
             assistantRunning={assistantRunning}
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
             onSelectSpace={handleSelectSpace}
+            renderUserMenu={showHeaderUserMenu ? undefined : renderRailUserMenu}
             session={session}
           />
           <div
@@ -1574,31 +1660,23 @@ export function WorkspaceShell({
             data-cm="app-shell-card"
           >
             <NavigationProgress sectionKey={activeSection} />
-            <ResponsiveSidebarProvider
-              heightMode="viewport"
-              style={{
-                '--sidebar-width': '14.5rem',
-                '--sidebar-width-icon': '3rem',
-              } as React.CSSProperties}
-            >
-              <SettingsNavigationSidebar
-                activeSection={activeSection}
-                backToAppPath={backToAppPath}
-                locale={locale}
-                messages={messages}
-                onNavigate={handleNavigate}
-                onOpenCommandPalette={() => setCommandOpen(true)}
-                primarySettingsRoutes={primarySettingsRoutes}
-                routeKey={routeKey}
-                session={session}
-                visibleDeveloperSettingsRoutes={visibleDeveloperSettingsRoutes}
-              />
-              <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-                {content}
-              </SidebarInset>
-            </ResponsiveSidebarProvider>
+            <SettingsNavigationSidebar
+              activeSection={activeSection}
+              backToAppPath={backToAppPath}
+              locale={locale}
+              messages={messages}
+              onNavigate={handleNavigate}
+              onOpenCommandPalette={() => setCommandOpen(true)}
+              primarySettingsRoutes={primarySettingsRoutes}
+              routeKey={routeKey}
+              session={session}
+              visibleDeveloperSettingsRoutes={visibleDeveloperSettingsRoutes}
+            />
+            <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+              {content}
+            </SidebarInset>
           </div>
-        </div>
+        </ResponsiveSidebarProvider>
         {compactNavSheet}
         {commandPalette}
       </TooltipProvider>

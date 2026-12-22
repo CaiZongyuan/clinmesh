@@ -318,23 +318,40 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await expect(signPaper.locator('[data-clinical-document-section="impression-diagnosis"]')).toContainText(firstDx!.nameZh)
     await expect(signPaper.getByRole('group', { name: '医生签字栏' })).toContainText('待签署')
 
-    // 6) 宽屏真实深色模式与窄屏（< 768px）2 列回落无横向溢出
+    // 6) 核验 1030 风格左栏与顶栏右上角、宽屏深色模式及窄屏（< 768px）2 列回落无横向溢出
     await signDialog.getByRole('button', { name: '返回修改', exact: true }).click()
     await expect(signDialog).toHaveCount(0)
 
+    const appRail = page.locator('[data-cm="app-rail"]')
+    const globalHeader = page.locator('[data-cm="header"]')
+    await expect(appRail.locator('[data-cm="rail-user-menu"]')).toBeVisible()
+    await expect(appRail.getByRole('button', { name: '设置中心' })).toHaveCount(0)
+    await expect(globalHeader.locator('[data-cm="header-user-menu"]')).toHaveCount(0)
+    await expect(globalHeader.locator('[data-cm="header-assistant-trigger"]')).toContainText('临床助手')
+    await expect(patientBanner.getByTestId('expand-assistant-rail-btn')).toHaveCount(0)
+    await appRail.getByRole('button', { name: '展开左侧主导航栏' }).click()
+    await expect(appRail).toHaveAttribute('data-rail-mode', 'expanded')
+    await appRail.getByRole('button', { name: '收起左侧主导航栏' }).click()
+    await expect(appRail).toHaveAttribute('data-rail-mode', 'rail')
+
     const lightBg = await paper.evaluate(el => getComputedStyle(el).backgroundColor)
-    await page.getByRole('button', { name: '切换为暗色' }).click()
+    await appRail.locator('[data-cm="rail-user-menu"]').click()
+    await page.getByRole('menuitemradio', { name: '暗色', exact: true }).click()
+    await page.keyboard.press('Escape')
     await expect.poll(async () => paper.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(lightBg)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(await recordSection.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 
     await page.setViewportSize({ width: 640, height: 900 })
+    await expect(globalHeader.locator('[data-cm="header-user-menu"]')).toBeVisible()
     await expect.poll(async () => paper.getByRole('group', { name: '患者就诊信息' }).evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(2)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(await recordSection.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.getByRole('button', { name: '切换为亮色' }).click()
+    await appRail.locator('[data-cm="rail-user-menu"]').click()
+    await page.getByRole('menuitemradio', { name: '亮色', exact: true }).click()
+    await page.keyboard.press('Escape')
     await expect.poll(async () => paper.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(lightBg)
 
     // 7) 签署病历、核验已签署只读清洁 A4 纸张，并完成接诊核验「已完诊」清洁 A4 只读视图

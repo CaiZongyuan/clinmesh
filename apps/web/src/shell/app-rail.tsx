@@ -7,14 +7,11 @@ import {
   BotIcon,
   MessageSquareIcon,
   MicroscopeIcon,
-  MoonIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   SearchIcon,
-  SettingsIcon,
   ShieldAlertIcon,
   StethoscopeIcon,
-  SunIcon,
 } from 'lucide-react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import { useAppearance } from './appearance-context.tsx'
@@ -83,6 +80,7 @@ export function AppRail({
   assistantRunning = false,
   onSelectSpace,
   onOpenCommandPalette,
+  renderUserMenu,
 }: {
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
@@ -90,6 +88,7 @@ export function AppRail({
   assistantRunning?: boolean
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
+  renderUserMenu?: ((options: { expanded: boolean }) => React.ReactNode) | undefined
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
@@ -102,9 +101,7 @@ export function AppRail({
   )
   const {
     appearance,
-    resolvedColorMode,
     safeMode,
-    setColorMode,
     setRailMode,
     exitSafeMode,
   } = useAppearance()
@@ -122,23 +119,71 @@ export function AppRail({
       data-cm="app-rail"
       data-rail-mode={appearance.railMode}
     >
-      {/* Brand mark */}
-      <div className={expanded ? 'mb-2 flex h-9 items-center gap-2.5 px-1.5' : 'mb-2 flex h-9 w-full items-center justify-center'}>
-        <div
-          className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-card p-1 transition-colors"
-          data-cm="brand-mark"
-        >
-          <img alt="ClinMesh" className="size-6 object-contain" src={clinmeshMarkUrl} />
+      {/* Brand mark integrated with expand/collapse rail toggle */}
+      {expanded ? (
+        <div className="mb-2 flex h-9 w-full items-center">
+          <Button
+            aria-label={zh ? '收起左侧主导航栏' : 'Collapse left sidebar'}
+            className="group h-9 w-full justify-start gap-2.5 rounded-md px-1 text-left transition-colors hover:bg-card/60"
+            data-cm="brand-mark"
+            onClick={() => setRailMode('rail')}
+            size="sm"
+            title={zh ? '收起左侧栏 (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
+            type="button"
+            variant="ghost"
+          >
+            <span className="relative flex size-8 shrink-0 items-center justify-center rounded-md border bg-card p-1 transition-colors group-hover:bg-accent">
+              <img
+                alt="ClinMesh"
+                className="size-6 object-contain transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+                src={clinmeshMarkUrl}
+              />
+              <PanelLeftCloseIcon
+                aria-hidden="true"
+                className="pointer-events-none absolute size-4 text-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+              />
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className="block truncate text-sm font-semibold text-foreground" data-cm="brand-wordmark">ClinMesh</span>
+              <span className="block truncate text-[11px] font-normal text-muted-foreground">
+                {zh ? '医疗智能体平台' : 'Clinical Agent HIS'}
+              </span>
+            </span>
+          </Button>
         </div>
-        {expanded ? (
-          <div className="min-w-0 leading-tight">
-            <div className="truncate text-sm font-semibold text-foreground" data-cm="brand-wordmark">ClinMesh</div>
-            <div className="truncate text-[11px] text-muted-foreground">
-              {zh ? '医疗智能体平台' : 'Clinical Agent HIS'}
-            </div>
-          </div>
-        ) : null}
-      </div>
+      ) : (
+        <div className="mb-2 flex h-9 w-full items-center justify-center">
+          <Tooltip>
+            <TooltipTrigger
+              render={(
+                <Button
+                  aria-label={zh ? '展开左侧主导航栏' : 'Expand left sidebar'}
+                  className="group relative flex size-8 shrink-0 items-center justify-center rounded-md border bg-card p-1 transition-colors hover:bg-accent"
+                  data-cm="brand-mark"
+                  onClick={() => setRailMode('expanded')}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                />
+              )}
+            >
+              <img
+                alt="ClinMesh"
+                className="size-6 object-contain transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+                src={clinmeshMarkUrl}
+              />
+              <PanelLeftOpenIcon
+                aria-hidden="true"
+                className="pointer-events-none absolute size-4 text-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+              />
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              <span>{zh ? '展开左侧栏' : 'Expand sidebar'}</span>
+              <span className="ml-2 font-mono text-[10px] opacity-75">Ctrl+B</span>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
 
       {/* Command Palette Trigger (Ctrl+K) */}
       <div className={expanded ? 'mb-2.5 w-full' : 'mb-2.5 flex w-full justify-center'}>
@@ -231,7 +276,7 @@ export function AppRail({
 
       <div className="flex-1" />
 
-      {/* Footer: Settings + Color Mode + Expand/Collapse */}
+      {/* Footer: Safe Mode recovery (if active) + User Menu */}
       <div className={expanded ? 'flex w-full flex-col gap-1 border-t pt-2' : 'flex w-full flex-col items-center gap-1 border-t pt-2'}>
         {safeMode ? (
           <Button
@@ -247,58 +292,7 @@ export function AppRail({
             {expanded ? <span className="truncate text-xs">{zh ? '退出安全模式' : 'Exit Safe Mode'}</span> : null}
           </Button>
         ) : null}
-
-        <Button
-          aria-current={activeSpace === 'settings' ? 'page' : undefined}
-          aria-label={zh ? '设置中心' : 'Settings'}
-          className={expanded
-            ? (activeSpace === 'settings'
-                ? 'h-9 w-full justify-start gap-2.5 bg-card px-2.5 font-medium text-foreground shadow-2xs ring-1 ring-border transition-colors'
-                : 'h-9 w-full justify-start gap-2.5 px-2.5 font-normal text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')
-            : (activeSpace === 'settings'
-                ? 'h-12 w-12 flex-col gap-0.5 rounded-lg bg-card p-1 text-info shadow-2xs ring-1 ring-border transition-colors'
-                : 'h-12 w-12 flex-col gap-0.5 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground')}
-          data-space="settings"
-          onClick={() => onSelectSpace('settings')}
-          size="sm"
-          title={zh ? '设置中心 (Ctrl+,)' : 'Settings (Ctrl+,)'}
-          type="button"
-          variant="ghost"
-        >
-          <SettingsIcon aria-hidden="true" className={expanded ? 'size-4 shrink-0' : 'size-[18px] shrink-0'} />
-          {expanded ? (
-            <span className="truncate text-xs">{zh ? '设置中心' : 'Settings'}</span>
-          ) : (
-            <span className="max-w-full truncate text-[10px] leading-3">{zh ? '设置' : 'Settings'}</span>
-          )}
-        </Button>
-
-        <div className={expanded ? 'flex items-center justify-between pt-1' : 'flex flex-col items-center gap-1 pt-1'}>
-          <Button
-            aria-label={resolvedColorMode === 'dark' ? (zh ? '切换为亮色' : 'Switch to light mode') : (zh ? '切换为暗色' : 'Switch to dark mode')}
-            onClick={() => setColorMode(resolvedColorMode === 'dark' ? 'light' : 'dark')}
-            size="icon-sm"
-            title={resolvedColorMode === 'dark' ? (zh ? '切换为亮色' : 'Light mode') : (zh ? '切换为暗色' : 'Dark mode')}
-            type="button"
-            variant="ghost"
-          >
-            {resolvedColorMode === 'dark'
-              ? <MoonIcon aria-hidden="true" className="size-4" />
-              : <SunIcon aria-hidden="true" className="size-4" />}
-          </Button>
-          <Button
-            aria-label={expanded ? (zh ? '折叠为极窄图标轨' : 'Collapse to slim rail') : (zh ? '展开左侧主导航栏' : 'Expand left sidebar')}
-            onClick={() => setRailMode(expanded ? 'rail' : 'expanded')}
-            size="icon-sm"
-            title={expanded ? (zh ? '折叠为 56px 图标轨 (Ctrl+B)' : 'Collapse rail (Ctrl+B)') : (zh ? '展开左侧边栏 (Ctrl+B)' : 'Expand sidebar (Ctrl+B)')}
-            type="button"
-            variant="ghost"
-          >
-            {expanded
-              ? <PanelLeftCloseIcon aria-hidden="true" className="size-4" />
-              : <PanelLeftOpenIcon aria-hidden="true" className="size-4" />}
-          </Button>
-        </div>
+        {renderUserMenu?.({ expanded })}
       </div>
     </nav>
   )

@@ -23,11 +23,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import type { useQuery, UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, PanelRightOpenIcon } from 'lucide-react'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
-import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
   getClinicalCatalog,
@@ -321,7 +321,6 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
-  const railControls = useAssistantRailControls()
   const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted && detail.encounter.status !== 'completed')
   const [viewDocument, setViewDocument] = useState<string>()
   const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
@@ -811,19 +810,6 @@ export function CaseDetail({
               ) : null}
               {!visitNotStarted ? (
                 <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
-              ) : null}
-              {railControls !== null && !railControls.open ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="gap-1 border-info/40 text-info hover:bg-info/10"
-                  data-testid="expand-assistant-rail-btn"
-                  onClick={() => railControls.openRail('advice')}
-                >
-                  <PanelRightOpenIcon aria-hidden="true" className="size-3.5" />
-                  <span>{locale === 'zh-CN' ? '展开助手' : 'Assistant'}</span>
-                </Button>
               ) : null}
             </>
           )}

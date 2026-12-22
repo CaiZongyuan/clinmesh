@@ -7,6 +7,7 @@ import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebApp, type WebRuntimeOptions } from './web-app.tsx'
 import { getRegistrationQueue } from './api-client.ts'
+import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { usageOverview } from '../features/settings/model-usage.test-fixture.ts'
 
 const registrarSession = {
@@ -181,6 +182,11 @@ describe('Web application shell', () => {
     clearTrackedTimers = installTrackedTimers()
     localStorage.clear()
     sessionStorage.clear()
+    useSpaceNavigationStore.setState({
+      lastNonSettingsPath: null,
+      recentVisits: [],
+      spaceLastUrls: {},
+    })
     document.body.removeAttribute('style')
     document.documentElement.className = ''
     document.documentElement.lang = 'zh-CN'
