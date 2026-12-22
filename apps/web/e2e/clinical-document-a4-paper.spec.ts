@@ -338,30 +338,37 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await appRail.getByRole('button', { name: '收起左侧主导航栏' }).click()
     await expect(appRail).toHaveAttribute('data-rail-mode', 'rail')
 
-    // 核验三栏紧贴壳层浮卡铺满（无多余内层灰边），右侧栏顶部与顶栏平齐、底部与队列/主卡对齐
+    // 核验三栏保留紧凑 6px 灰缝与独立卡片层次，且顶部、底部高度完全对齐统一
     await openQueue(page)
     if (!(await rightRail.isVisible())) {
       await globalHeader.locator('[data-cm="header-assistant-trigger"]').click()
       await expect(rightRail).toBeVisible()
     }
-    const [shellBox, headerBox, rightRailBox, queueBox, mainBox] = await Promise.all([
+    const [shellBox, rightRailBox, queueBox, mainBox] = await Promise.all([
       appShellCard.boundingBox(),
-      globalHeader.boundingBox(),
       rightRail.boundingBox(),
       queueCol.boundingBox(),
       mainCard.boundingBox(),
     ])
     expect(shellBox).not.toBeNull()
-    expect(headerBox).not.toBeNull()
     expect(rightRailBox).not.toBeNull()
     expect(queueBox).not.toBeNull()
     expect(mainBox).not.toBeNull()
-    expect(Math.abs(rightRailBox!.y - headerBox!.y)).toBeLessThanOrEqual(2)
+    // 三张卡片顶部完全平齐、底部完全平齐
+    expect(Math.abs(rightRailBox!.y - mainBox!.y)).toBeLessThanOrEqual(2)
+    expect(Math.abs(queueBox!.y - mainBox!.y)).toBeLessThanOrEqual(2)
     expect(Math.abs((rightRailBox!.y + rightRailBox!.height) - (mainBox!.y + mainBox!.height))).toBeLessThanOrEqual(2)
     expect(Math.abs((queueBox!.y + queueBox!.height) - (mainBox!.y + mainBox!.height))).toBeLessThanOrEqual(2)
-    expect(Math.abs((rightRailBox!.x + rightRailBox!.width) - (shellBox!.x + shellBox!.width))).toBeLessThanOrEqual(2)
-    expect(Math.abs(mainBox!.x - (queueBox!.x + queueBox!.width))).toBeLessThanOrEqual(2)
-    expect(Math.abs(rightRailBox!.x - (mainBox!.x + mainBox!.width))).toBeLessThanOrEqual(2)
+    // 三张卡片之间与外缘保留紧凑 6px（4–8px）灰缝，而非过宽 12px 或彻底扁平 0px
+    const queueToMainGap = mainBox!.x - (queueBox!.x + queueBox!.width)
+    const mainToRightGap = rightRailBox!.x - (mainBox!.x + mainBox!.width)
+    const rightEdgeGap = (shellBox!.x + shellBox!.width) - (rightRailBox!.x + rightRailBox!.width)
+    expect(queueToMainGap).toBeGreaterThanOrEqual(4)
+    expect(queueToMainGap).toBeLessThanOrEqual(8)
+    expect(mainToRightGap).toBeGreaterThanOrEqual(4)
+    expect(mainToRightGap).toBeLessThanOrEqual(8)
+    expect(rightEdgeGap).toBeGreaterThanOrEqual(4)
+    expect(rightEdgeGap).toBeLessThanOrEqual(9)
     await closeQueue(page)
 
     const lightBg = await paper.evaluate(el => getComputedStyle(el).backgroundColor)
