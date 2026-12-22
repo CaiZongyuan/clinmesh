@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { recognitionSchema, type DocumentRecognition, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import type { PrevisitTurn, PrevisitWidget } from '@clinmesh/contracts/previsit-turn'
 import type { VisitFact } from '@clinmesh/contracts/visit-facts'
@@ -28,6 +29,70 @@ export interface MultiStepSuspectedRiskDraft {
 }
 
 const SCOPE_DISCLAIMER_REPLY = '我只负责帮您整理诊前情况，诊断、用药和治疗方案需要由接诊医生当面为您判断。请问还有其他想补充给医生的情况吗？'
+
+const MATERIAL_CONTEXT_INSTRUCTION = [
+  '[material-recognition-guard] 授权外院资料识别摘录仅作诊前核实参考，必须严格区分来源类别：',
+  '- external-report-excerpt（外院报告摘录）：未经接诊医生核对原件，仅作核实参考，不得下诊断或直接当作已确认临床结论。',
+  '- medication-box-packaging-unverified（药盒包装待核实）：仅展示包装信息与规格；严禁凭药盒直接调用 stage_visit_fact 暂存任何在用药（med.*）就诊事实，必须先向患者单独核实是否正在服用、服用频率与每次剂量。',
+  '- prescription-unverified（外院处方待核实）：处方记录不证明当前实际在用，须先核实实际服用情况。',
+  '- 已撤回、无关（irrelevant）或无法识别（unrecognized）的资料不会进入上下文，严禁继续引用或推测其内容。',
+].join('\n')
+
+const BOX_UPLOAD_ONLY_RE = /(?:(?:拍|传|上传|发|看看|这是).*(?:药盒|包装)|药盒.*(?:照片|图片|上传|传上去|拍好|发给你))/u
+const CONFIRMED_USE_RE = /(?:在吃|正在吃|每天|每日|一次|两次|三次|早晚|服用|吃着|用着|按时吃|续开|继续吃|在用|一直吃|口服|(?:\d|[一二两三四五六半])\s*(?:片|粒|颗|袋|支|滴|mg|毫克))/iu
+
+function parseRecordRecognition(record: Extract<PrevisitRecord, { type: 'document' }>): DocumentRecognition | undefined {
+  if (!record.recognitionJson) return undefined
+  try {
+    return recognitionSchema.safeParse(JSON.parse(record.recognitionJson)).data
+  } catch {
+    return undefined
+  }
+}
+
+function isExcludedMaterialRecord(record: PrevisitRecord): boolean {
+  if (record.type !== 'document') return false
+  const rec = parseRecordRecognition(record)
+  const category = rec?.category ?? record.category
+  return category === 'irrelevant' || category === 'unrecognized' || rec?.relevant === false
+}
+
+function buildAuthorizedMaterialContext(records: readonly PrevisitRecord[]) {
+  const filteredRecords = records.filter(record => !isExcludedMaterialRecord(record))
+  const materialExcerpts = filteredRecords.flatMap(record => {
+    if (record.type !== 'document' || record.origin !== 'external') return []
+    const rec = parseRecordRecognition(record)
+    const category = rec?.category ?? record.category ?? 'other'
+    const summary = rec?.summary ?? record.summary
+    const sourceKind = category === 'report'
+      ? 'external-report-excerpt' as const
+      : category === 'medication-box'
+        ? 'medication-box-packaging-unverified' as const
+        : category === 'prescription'
+          ? 'prescription-unverified' as const
+          : 'external-document-unverified' as const
+    const usageConstraint = category === 'medication-box'
+      ? '仅展示药盒包装信息；严禁直接暂存在用药(med.*)就诊事实，必须先向患者核实是否在用、频率与剂量。'
+      : category === 'prescription'
+        ? '处方记录不能证明实际在用，须先核实实际服用情况。'
+        : '外院资料未经接诊医生核对原件，仅作核实参考，不得下诊断。'
+    return [{
+      documentId: record.id,
+      name: record.name,
+      source: record.source,
+      date: record.date,
+      sourceKind,
+      category,
+      verificationRequired: true as const,
+      usageConstraint,
+      ...(summary ? { summary } : {}),
+      ...(rec?.reportKind ? { reportKind: rec.reportKind } : {}),
+      ...(rec?.reportItems ? { reportItems: rec.reportItems } : {}),
+      ...(rec?.medications ? { medications: rec.medications } : {}),
+    }]
+  })
+  return { filteredRecords, materialExcerpts }
+}
 
 const stageFactArgsSchema = z.strictObject({
   candidateId: z.string().min(1).max(128).optional(),
@@ -135,7 +200,9 @@ export async function suggestMultiStep(
     text,
   )
   const forbiddenTerms = [...new Set([...(context.forbiddenTerms ?? []), ...knowledgeBase.forbiddenTerms])]
-  const authorizedRecords = context.records ?? []
+  const { filteredRecords: authorizedRecords, materialExcerpts } = buildAuthorizedMaterialContext(context.records ?? [])
+  const hasMedicationBox = materialExcerpts.some(item => item.sourceKind === 'medication-box-packaging-unverified')
+  const fullInstructions = `${instructions}\n${MATERIAL_CONTEXT_INSTRUCTION}`
   const visibleFactIds = new Set(view.visitFacts.facts.map(fact => fact.factId))
 
   const turnNumber = 1 + view.messages.filter(message => message.sessionId === session.sessionId).length
@@ -199,6 +266,23 @@ export async function suggestMultiStep(
     if (name === 'stage_visit_fact') {
       const parsed = stageFactArgsSchema.safeParse(args)
       if (!parsed.success) return { error: true, result: { error: 'stage_visit_fact 参数无效' } }
+      if (
+        hasMedicationBox
+        && parsed.data.concept.startsWith('med.')
+        && parsed.data.status === 'present'
+        && BOX_UPLOAD_ONLY_RE.test(parsed.data.quote)
+        && !CONFIRMED_USE_RE.test(parsed.data.quote)
+      ) {
+        rejected.push('change')
+        return {
+          error: true,
+          result: {
+            ok: false,
+            code: 'MEDICATION_BOX_UNVERIFIED',
+            message: '仅凭药盒包装或上传照片不能暂存在用药事实，请先向患者核实是否正在服用、频率与剂量',
+          },
+        }
+      }
       const receipt = workspace.stageChange({
         ...parsed.data,
         q: parsed.data.q as VisitFact['q'] | undefined,
@@ -341,6 +425,7 @@ export async function suggestMultiStep(
     speakingFor: view.speakingFor,
     registration: context.registration ?? view.registration,
     records: authorizedRecords,
+    materialExcerpts,
     visitFacts: view.visitFacts,
     tracking: initialTracking,
     messages: view.messages.slice(-14).map((msg, idx) => ({
@@ -354,7 +439,7 @@ export async function suggestMultiStep(
   const outcome = await runtime.executePrevisitMultiStepTurn!({
     taskKey,
     requestId,
-    instructions,
+    instructions: fullInstructions,
     userPayload: payload,
     tools: TOOL_DEFS,
     executeTool,

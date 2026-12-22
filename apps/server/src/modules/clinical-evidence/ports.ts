@@ -940,8 +940,24 @@ export interface ExternalOrderTracking {
 export type PatientMaterialReader = (input: {workspaceId: string; epoch: string; registrationId: string}) =>
   import('zod').infer<typeof import('@clinmesh/contracts/external-documents').patientMaterialSchema> | undefined
 
+export interface DocumentRecognitionContext {
+  readonly documentId: string
+  readonly digest: string
+  readonly mediaType: 'image/jpeg' | 'application/pdf' | 'application/json'
+  readonly size: number
+  readonly uploadedAt: string
+  readonly force: boolean
+  readonly signal?: AbortSignal | undefined
+}
+
+export type DocumentRecognizer = (
+  context: DocumentRecognitionContext,
+) => Promise<import('@clinmesh/contracts/patient-channel').DocumentRecognition | undefined>
+  | import('@clinmesh/contracts/patient-channel').DocumentRecognition | undefined
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachDocumentRecognition?(results: ReadonlyMap<string, import('@clinmesh/contracts/patient-channel').DocumentRecognition>): void
+  attachDocumentRecognizer?(recognizer: DocumentRecognizer | undefined): void
   attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
   listVisitAttachments?(actor: ActorContext, scope: { patientId: string; visitId: string }): readonly {
     documentId: string; version: number; status: 'pending-verification' | 'verified' | 'expired' | 'archived'

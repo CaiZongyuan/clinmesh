@@ -74,6 +74,7 @@ export interface ClinicalEvidenceServiceOptions {
  */
 export class ClinicalEvidenceService implements ClinicalEvidencePort {
   attachDocumentRecognition?: NonNullable<ClinicalEvidencePort['attachDocumentRecognition']>
+  attachDocumentRecognizer?: NonNullable<ClinicalEvidencePort['attachDocumentRecognizer']>
   attachPatientMaterialReader?: NonNullable<ClinicalEvidencePort['attachPatientMaterialReader']>
   listVisitAttachments?: NonNullable<ClinicalEvidencePort['listVisitAttachments']>
   submittedMaterials?: NonNullable<ClinicalEvidencePort['submittedMaterials']>

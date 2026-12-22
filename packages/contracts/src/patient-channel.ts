@@ -222,9 +222,63 @@ export type PatientFollowupWithdrawPlanResponse = z.infer<typeof patientFollowup
 
 const documentVersion = z.strictObject({ documentId: z.uuid(), version: z.int().check(z.positive()) })
 const reportLabel = z.string().check(z.trim(), z.minLength(1), z.maxLength(120), z.regex(/^[^\r\n]+$/))
-export const recognitionSchema = z.strictObject({ name: reportLabel, source: reportLabel, date: z.iso.date() })
+const recognitionShortText = z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(/^[^\r\n]+$/))
+const recognitionSummaryText = z.string().check(z.trim(), z.minLength(1), z.maxLength(400), z.regex(/^[^\r\n]+$/))
+export const documentCategorySchema = z.enum(['report', 'medication-box', 'prescription', 'other', 'irrelevant', 'unrecognized'])
+export type DocumentCategory = z.infer<typeof documentCategorySchema>
+export const recognitionReportItemSchema = z.strictObject({
+  name: recognitionShortText,
+  value: recognitionShortText,
+  unit: z.optional(recognitionShortText),
+  reference: z.optional(recognitionShortText),
+  flag: z.optional(z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常'])),
+  status: z.optional(z.enum(['high', 'low', 'marked', 'within', 'unknown', 'conflict'])),
+  explanation: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(240), z.regex(/^[^\r\n]+$/))),
+})
+export type RecognitionReportItem = z.infer<typeof recognitionReportItemSchema>
+export const recognitionMedicationSchema = z.strictObject({
+  name: reportLabel,
+  genericName: z.optional(reportLabel),
+  specification: z.optional(recognitionShortText),
+  manufacturer: z.optional(reportLabel),
+  packageDirections: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(240), z.regex(/^[^\r\n]+$/))),
+})
+export type RecognitionMedication = z.infer<typeof recognitionMedicationSchema>
+export const recognitionSchema = z.strictObject({
+  name: reportLabel,
+  source: reportLabel,
+  date: z.iso.date(),
+  category: z.optional(documentCategorySchema),
+  summary: z.optional(recognitionSummaryText),
+  reportKind: z.optional(z.enum(['lab', 'exam'])),
+  reportItems: z.optional(z.array(recognitionReportItemSchema).check(z.maxLength(32))),
+  medications: z.optional(z.array(recognitionMedicationSchema).check(z.maxLength(16))),
+  duplicateOf: z.optional(z.uuid()),
+  relevant: z.optional(z.boolean()),
+  recognizedAt: z.optional(z.iso.datetime()),
+})
 export type DocumentRecognition = z.infer<typeof recognitionSchema>
-export const documentReceiptSchema = z.extend(documentVersion, { recognition: z.optional(recognitionSchema) })
+export const documentReceiptSchema = z.extend(documentVersion, {
+  recognition: z.optional(recognitionSchema),
+  duplicateOf: z.optional(z.uuid()),
+})
+export type DocumentReceipt = z.infer<typeof documentReceiptSchema>
+export const documentRecognitionResponseSchema = z.discriminatedUnion('status', [
+  z.extend(documentVersion, {
+    status: z.literal('recognized'),
+    recognition: recognitionSchema,
+    duplicateOf: z.optional(z.uuid()),
+  }),
+  z.extend(documentVersion, {
+    status: z.literal('unrecognized'),
+    recognition: z.optional(recognitionSchema),
+    duplicateOf: z.optional(z.uuid()),
+  }),
+  z.extend(documentVersion, {
+    status: z.literal('withdrawn'),
+  }),
+])
+export type DocumentRecognitionResponse = z.infer<typeof documentRecognitionResponseSchema>
 export const patientDocumentsSchema = z.strictObject({
   materialTitle: z.optional(z.string()),
   replaceable: z.optional(z.array(z.extend(documentVersion, {
@@ -235,6 +289,8 @@ export const patientDocumentsSchema = z.strictObject({
   documents: z.array(z.extend(documentVersion, {
     uploadedAt: z.iso.datetime(), status: z.enum(['pending', 'archived', 'expired']),
     supplements: z.nullable(z.uuid()),
+    recognition: z.optional(recognitionSchema),
+    duplicateOf: z.optional(z.uuid()),
   })),
 })
 export type PatientDocuments = z.infer<typeof patientDocumentsSchema>
@@ -306,6 +362,9 @@ const prescription = z.strictObject({
 })
 const document = z.strictObject({
   type: z.literal('document'), id, name: cardLabel, origin: z.enum(['hospital', 'external']), date: z.iso.date(), source: cardLabel,
+  category: z.optional(documentCategorySchema),
+  summary: z.optional(recognitionSummaryText),
+  recognitionJson: z.optional(z.string().check(z.maxLength(16_384))),
 })
 export const previsitRecordSchema = z.discriminatedUnion('type', [metric, prescription, document])
 export type PrevisitRecord = z.infer<typeof previsitRecordSchema>
