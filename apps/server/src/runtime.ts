@@ -382,6 +382,8 @@ export interface CreateClinMeshRuntimeOptions {
   telemetry?: ClinMeshTelemetry | ClinMeshTelemetryOptions
   /** Test-only case-source provider override; omitted in production (Synthea dynamic generation retired). */
   syntheaProvider?: ScenarioGenerationProvider
+  trialEntryEnabled?: boolean | undefined
+  trialMaxSlots?: number | undefined
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
@@ -1461,6 +1463,8 @@ async function bootClinMeshRuntime(
             ? {}
             : { outpatientLaunchDirectIntake: options.outpatientLaunchDirectIntake }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
+          ...(options.trialEntryEnabled === undefined ? {} : { trialEntryEnabled: options.trialEntryEnabled }),
+          ...(options.trialMaxSlots === undefined ? {} : { trialMaxSlots: options.trialMaxSlots }),
           trustedOrigins: options.trustedOrigins,
           ...clockOptions,
         }),

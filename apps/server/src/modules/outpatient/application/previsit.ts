@@ -48,6 +48,22 @@ export interface PrevisitDisplayContext {
   readonly sandbox?: boolean | undefined
 }
 
+function sanitizePatientRole(role: PatientPersonaContent): PatientPersonaContent {
+  return {
+    chiefComplaint: role.chiefComplaint,
+    knownHistorySummary: role.knownHistorySummary,
+    medicationMemory: role.medicationMemory,
+    openingStatement: role.openingStatement,
+    persona: {
+      attitude: role.persona.attitude,
+      character: role.persona.character,
+      healthLiteracy: role.persona.healthLiteracy,
+      speechStyle: role.persona.speechStyle,
+    },
+    symptomExperience: role.symptomExperience,
+  }
+}
+
 export class IntakeService implements PrevisitIntakePort {
   private readonly repository: IntakeRepository
   private readonly activeSimulations = new Map<string, AbortController>()
@@ -159,7 +175,7 @@ export class IntakeService implements PrevisitIntakePort {
         patientId: session.patientId, departmentId: visit.departmentId,
       })
       const { departmentCode, clinicCode, registration } = this.context(session, visit)
-      return this.tasks?.()?.suggest(session, text, row.respondent, {
+      return await this.tasks?.()?.suggest(session, text, row.respondent, {
         signal, registration, departmentCode, clinicCode, revisit: visit.revisit,
         forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false, patientSpokenText: text }),
       })
@@ -176,11 +192,14 @@ export class IntakeService implements PrevisitIntakePort {
     const runtime = this.model()
     const answer = intakeInputSchema.parse({ action: 'answer', cardId: first.card.id, version: first.card.version,
       value: role.openingStatement.replace(/\s+/g, ' ').trim(), revision: first.revision })
-    if (!runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) {
+    const hasMultiStep = Boolean(runtime?.previsitMultiStepProvider && runtime.executePrevisitMultiStepTurn)
+    const hasLegacyModel = Boolean(runtime?.consultationModel && runtime.rawChatCompletions?.supportsUsageAccounting)
+    if (!hasMultiStep && !hasLegacyModel) {
       const next = this.write(raw, recorder, session, answer, undefined, true)
       if (next.status === 'active') this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
       return
     }
+    const sanitizedRole = sanitizePatientRole(role)
     const abortController = new AbortController()
     this.activeSimulations.set(visit.caseId, abortController)
     const MAX_SIMULATED_ROUNDS = 4
@@ -205,7 +224,8 @@ export class IntakeService implements PrevisitIntakePort {
           if (!suggestion?.output || done || round === MAX_SIMULATED_ROUNDS || suggestion.output.needsOnsite || suggestion.output.closure) break
           const active = this.read(session)
           if (active.status !== 'active') return
-          const reply = await patientReply(runtime, session, role, {
+          if (!runtime?.executeStructuredOnce) break
+          const reply = await patientReply(runtime, session, sanitizedRole, {
             question: active.card.question, history: active.history, turnNumber: round + 1, abortSignal: abortController.signal,
           })
           if (abortController.signal.aborted) return
