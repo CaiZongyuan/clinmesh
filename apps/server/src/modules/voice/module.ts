@@ -11,7 +11,7 @@ import {
   type ModuleDefinition,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
-import { IDENTITY_PORT, type IdentityPort } from '../identity/ports.ts'
+import { IDENTITY_PORT, PATIENT_CHANNEL_PORT, type IdentityPort, type PatientChannelPort } from '../identity/ports.ts'
 import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../outpatient/ports.ts'
 import { AmbientScribeService } from './application/ambient-scribe.ts'
 import { VoiceService, type VoiceServiceOptions } from './application/voice-service.ts'
@@ -56,6 +56,7 @@ function bindVoicePort(
   voice: VoicePort,
   deploymentPolicy?: DeploymentPolicyGuard,
   ambient?: AmbientScribeService,
+  patientChannel?: PatientChannelPort,
 ): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
@@ -65,7 +66,7 @@ function bindVoicePort(
     ...(voice.transcribeFile ? { transcribeFile: voice.transcribeFile.bind(voice) } : {}),
     openSttSession: input => voice.openSttSession(input),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
-      attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy, ambient })
+      attachVoiceSttWebSocket(server, { identity, voice, patientChannel, deploymentPolicy, ambient })
     ),
     ...(ambient
       ? {
@@ -87,6 +88,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
     ...VOICE_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
+      const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       const rawVoice = options.voice ?? new VoiceService({
         config: options.config,
         limits: options.limits,
@@ -99,12 +101,13 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
       })
       const ambient = context.unitOfWork && new AmbientScribeService(context.unitOfWork, (actor, caseId) =>
         context.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)?.isActiveResponsibleCase(actor, caseId) === true)
-      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy, ambient)
+      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy, ambient, patientChannel)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
         identity,
         voice: boundVoice,
+        patientChannel,
         ambient,
       }))
       options.onAttach?.(boundVoice)
@@ -194,9 +197,15 @@ export const voiceModule: ModuleDefinition = {
   ...VOICE_MODULE_METADATA,
   register(context) {
     const identity = context.ports.resolve(IDENTITY_PORT)
+    const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
     const voice = context.ports.has(VOICE_PORT)
       ? context.ports.resolve(VOICE_PORT)
-      : bindVoicePort(new VoiceService({ deploymentPolicy: context.deploymentPolicy, credentials: context.credentials }), context.deploymentPolicy)
+      : bindVoicePort(
+          new VoiceService({ deploymentPolicy: context.deploymentPolicy, credentials: context.credentials }),
+          context.deploymentPolicy,
+          undefined,
+          patientChannel,
+        )
     if (!context.ports.has(VOICE_PORT)) {
       context.ports.register(VOICE_PORT, voice, { providerModuleId: 'voice' })
     }
@@ -204,6 +213,7 @@ export const voiceModule: ModuleDefinition = {
     context.mountRoutes('/', createVoiceRouter({
       identity,
       voice,
+      patientChannel,
     }))
 
     return {

@@ -9,6 +9,7 @@ import {
 } from '@clinmesh/contracts/voice'
 import { bodyLimit } from 'hono/body-limit'
 import { Hono, type Context } from 'hono'
+import { parse as parseCookies } from 'hono/utils/cookie'
 import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
@@ -26,6 +27,7 @@ import {
   type ActorContext,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
+import type { PatientChannelPort, PatientChannelSession } from '../../identity/ports.ts'
 import { AmbientError, type AmbientScribeService } from '../application/ambient-scribe.ts'
 import {
   VoiceRateLimiter,
@@ -37,8 +39,39 @@ import {
 } from '../ports.ts'
 
 const MAX_STT_SESSION_MS = 10 * 60 * 1_000
-const MAX_PENDING_BINARY_BYTES = 128 * 1024
+const MAX_PENDING_BINARY_BYTES = 512 * 1024
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024
+const PREVISIT_VOICE_PATH = '/api/patient-channel/previsit/voice'
+const PREVISIT_VOICE_TTS_PATH = '/api/patient-channel/previsit/voice/tts'
+const PREVISIT_VOICE_STT_PATH = '/api/patient-channel/previsit/voice/stt'
+const previsitTtsSchema = voiceSynthesizeRequestSchema.pick({ text: true })
+
+function requirePrevisitSession(
+  channel: PatientChannelPort,
+  headers: Headers,
+  page: string,
+  write = false,
+): PatientChannelSession {
+  const cookie = parseCookies(headers.get('cookie') ?? '', 'cm_patient').cm_patient ?? ''
+  const session = channel.authenticate(cookie, page, write ? 'write' : undefined)
+  if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
+    throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+  }
+  return session
+}
+
+function formatPrevisitVoiceError(code: string): string {
+  switch (code) {
+    case 'VOICE_UPSTREAM_AUTH_FAILED':
+      return '院内语音服务鉴权失败，请稍后重试或直接输入文字。'
+    case 'VOICE_UPSTREAM_TIMEOUT':
+      return '连接院内语音服务超时，请稍后重试或直接输入文字。'
+    case 'VOICE_PROVIDER_UNCONFIGURED':
+      return '院内语音服务尚未配置，请直接输入文字。'
+    default:
+      return '语音识别服务暂不可用，请稍后重试或直接输入文字。'
+  }
+}
 
 function voiceErrorResponse(
   context: Context,
@@ -63,13 +96,14 @@ function voiceErrorResponse(
 
 export interface VoiceRouterDeps {
   readonly ambient?: AmbientScribeService | undefined
+  readonly patientChannel?: PatientChannelPort | undefined
   readonly identity: IdentityPort
   readonly voice: VoicePort
 }
 
 export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
   const router = new Hono()
-  const { identity, voice } = deps
+  const { identity, voice, patientChannel } = deps
   const ambient = deps.ambient
   if (ambient) {
     router.get('/api/his/v1/voice/ambient-scribe', async context => {
@@ -107,6 +141,71 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     })
   }
   const limiter = voice.limiter ?? new VoiceRateLimiter()
+
+  if (patientChannel) {
+    router.get(PREVISIT_VOICE_PATH, (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        requirePrevisitSession(
+          patientChannel,
+          context.req.raw.headers,
+          context.req.header('x-patient-page') ?? '',
+          false,
+        )
+        const config = voice.getConfig()
+        return context.json({
+          available: config.sttAvailable || config.ttsAvailable,
+          sttAvailable: config.sttAvailable,
+          ttsAvailable: config.ttsAvailable,
+          browserFallbackAllowed: config.browserFallbackAllowed,
+        })
+      } catch (error) {
+        return voiceErrorResponse(context, error)
+      }
+    })
+
+    router.post(PREVISIT_VOICE_TTS_PATH, async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const headers = context.req.raw.headers
+        identity.assertTrustedMutation(new Headers({ origin: headers.get('origin') ?? '' }))
+        const patient = requirePrevisitSession(
+          patientChannel,
+          headers,
+          headers.get('x-patient-page') ?? '',
+          true,
+        )
+        const body = previsitTtsSchema.parse(await context.req.json())
+        const acquired = limiter.acquireTtsRequest(`previsit:${patient.sessionId}`)
+        if (!acquired.allowed) {
+          throw new VoiceServiceError(
+            acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
+            acquired.message,
+            429,
+            acquired.retryAfterSec,
+          )
+        }
+        try {
+          const result = await voice.synthesize(body, undefined, context.req.raw.signal)
+          const wavBuffer = new ArrayBuffer(result.wav.byteLength)
+          new Uint8Array(wavBuffer).set(result.wav)
+          return new Response(wavBuffer, {
+            status: 200,
+            headers: {
+              'Cache-Control': 'no-store',
+              'Content-Type': 'audio/wav',
+              'X-ClinMesh-Voice': result.voice,
+              'X-ClinMesh-Voice-Rate': String(result.rate),
+            },
+          })
+        } finally {
+          acquired.lease.release()
+        }
+      } catch (error) {
+        return voiceErrorResponse(context, error, 'The voice synthesis request is invalid')
+      }
+    })
+  }
 
   router.get('/api/voice/config', async (context) => {
     context.header('Cache-Control', 'no-store')
@@ -217,7 +316,7 @@ function incomingMessageToHeaders(request: IncomingMessage): Headers {
 
 function rejectUpgrade(
   socket: Duplex,
-  status: 401 | 403 | 429 | 500,
+  status: 401 | 403 | 429 | 500 | 503,
   message: string,
   options?: {
     code?: string | undefined
@@ -230,7 +329,9 @@ function rejectUpgrade(
       ? 'Forbidden'
       : status === 429
         ? 'Too Many Requests'
-        : 'Internal Server Error'
+        : status === 503
+          ? 'Service Unavailable'
+          : 'Internal Server Error'
   const code = options?.code ?? (
     status === 401
       ? 'UNAUTHORIZED'
@@ -238,7 +339,9 @@ function rejectUpgrade(
         ? 'FORBIDDEN'
         : status === 429
           ? 'VOICE_RATE_LIMITED'
-          : 'INTERNAL_ERROR'
+          : status === 503
+            ? 'SERVICE_UNAVAILABLE'
+            : 'INTERNAL_ERROR'
   )
   const body = JSON.stringify({ error: { code, message } })
   const retryAfterHeader = options?.retryAfterSec !== undefined
@@ -300,17 +403,21 @@ function handleVoiceSttConnection(
   voice: VoicePort,
   lease: SttConnectionLease,
   idleTimeoutMs: number,
-  actor: ActorContext,
+  actor: ActorContext | undefined,
   ambient: AmbientScribeService | undefined,
   deploymentPolicy?: DeploymentPolicyGuard | undefined,
+  verifyPrevisit?: (() => void) | undefined,
 ): void {
-  const { actorId } = actor
+  const isPrevisit = verifyPrevisit !== undefined
+  const actorId = actor?.actorId
   let stream: ReturnType<AmbientScribeService['bind']> | undefined
   let activeSession: SttSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
   let generation = 0
   let closed = false
+  let patientStarted = false
+  let nextSessionCheck = 0
   let pendingBinaryBytes = 0
   const pendingBinary: Uint8Array[] = []
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined
@@ -374,7 +481,7 @@ function handleVoiceSttConnection(
         closeWithError('AMBIENT_SCRIBE_FORBIDDEN', '听写授权失效', 1008, 'scribe-closed')
         return false
       }
-      assertSttAdmission(voice, { actorId }, deploymentPolicy)
+      assertSttAdmission(voice, isPrevisit ? {} : { actorId }, deploymentPolicy)
       return true
     } catch (error) {
       const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
@@ -382,6 +489,17 @@ function handleVoiceSttConnection(
         ? error.message
         : 'Cloud voice and browser speech recognition are closed by deployment policy.'
       closeWithError(code, message, 1008, 'deployment-policy-disabled')
+      return false
+    }
+  }
+
+  const hasAccess = (): boolean => {
+    if (!verifyPrevisit) return true
+    try {
+      verifyPrevisit()
+      return true
+    } catch {
+      closeWithError('PATIENT_CHANNEL_ENTRY_INVALID', '预问诊已结束', 1008, 'previsit-ended')
       return false
     }
   }
@@ -429,6 +547,11 @@ function handleVoiceSttConnection(
   ws.on('message', (data, isBinary) => {
     if (closed) return
 
+    if (verifyPrevisit && (!isBinary || Date.now() >= nextSessionCheck)) {
+      if (!hasAccess()) return
+      nextSessionCheck = Date.now() + 1_000
+    }
+
     if (isBinary) {
       if (!assertVoicePolicyActive()) return
       const chunk = rawDataToUint8Array(data)
@@ -474,21 +597,42 @@ function handleVoiceSttConnection(
     resetIdleTimer()
     const message = parsed.data
     if (message.type === 'exam-boundary') {
+      if (isPrevisit) {
+        closeWithError('INVALID_MESSAGE', '预问诊不支持该语音指令', 1008, 'invalid-previsit-control')
+        return
+      }
       if (stream && !stream.browser && activeSession && assertVoicePolicyActive()) stream.boundary(message.revision)
       return
     }
     if (message.type === 'browser') {
+      if (isPrevisit) {
+        closeWithError('INVALID_MESSAGE', '预问诊不支持该语音指令', 1008, 'invalid-previsit-control')
+        return
+      }
       if (stream?.browser && assertVoicePolicyActive()) {
         stream.save([{ id: message.id, text: message.text, finalized: message.finalized, timing: { status: 'unknown' } }])
       }
       return
     }
     if (message.type === 'start') {
+      if (isPrevisit) {
+        if (
+          patientStarted
+          || message.mode !== 'hold'
+          || message.apiKey !== undefined
+          || message.workspace !== undefined
+          || message.ambient !== undefined
+        ) {
+          closeWithError('INVALID_MESSAGE', '预问诊仅支持单次听写', 1008, 'invalid-previsit-mode')
+          return
+        }
+        patientStarted = true
+      }
       if (!assertVoicePolicyActive()) return
       teardownSession('cancel')
-      if (message.ambient) {
+      if (!isPrevisit && message.ambient) {
         try {
-          if (!ambient || message.mode !== 'continuous') throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
+          if (!ambient || !actor || message.mode !== 'continuous') throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
           stream = ambient.bind(actor, message.ambient, () => closeWithError('AMBIENT_SCRIBE_CLOSED', '听写已停止', 1000, 'scribe-closed'))
           if (stream.browser) {
             if (assertVoicePolicyActive()) sendJson(ws, { type: 'ready', provider: 'server', mode: 'continuous', sampleRate: VOICE_SAMPLE_RATE })
@@ -499,22 +643,25 @@ function handleVoiceSttConnection(
           return
         }
       }
+      const mode = isPrevisit ? 'hold' : message.mode
       const currentGen = generation
       const controller = new AbortController()
       openingAbort = controller
       openingPromise = voice.openSttSession({
-        mode: message.mode,
+        mode,
         languageHints: message.languageHints,
-        overrides: {
-          actorId,
-          ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
-          ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
-        },
+        overrides: isPrevisit
+          ? undefined
+          : {
+              actorId,
+              ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
+              ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
+            },
         signal: controller.signal,
         callbacks: {
           onReady: () => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'ready', provider: 'server', mode: message.mode, sampleRate: VOICE_SAMPLE_RATE })
+            sendJson(ws, { type: 'ready', provider: 'server', mode, sampleRate: VOICE_SAMPLE_RATE })
           },
           onInterim: (text, segments) => {
             if (closed || currentGen !== generation || (stream && !assertVoicePolicyActive())) return
@@ -522,7 +669,7 @@ function handleVoiceSttConnection(
             sendJson(ws, { type: 'interim', text, segments })
           },
           onFinal: (text, segments) => {
-            if (closed || currentGen !== generation || (stream && !assertVoicePolicyActive())) return
+            if (closed || currentGen !== generation || (stream && !assertVoicePolicyActive()) || !hasAccess()) return
             stream?.save(segments)
             sendJson(ws, { type: 'final', text, segments })
           },
@@ -532,7 +679,11 @@ function handleVoiceSttConnection(
           },
           onError: (code, errorMessage) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'error', code, message: errorMessage })
+            sendJson(ws, {
+              type: 'error',
+              code,
+              message: isPrevisit ? formatPrevisitVoiceError(code) : errorMessage,
+            })
           },
         },
       }).then((session) => {
@@ -558,7 +709,11 @@ function handleVoiceSttConnection(
           ? error.code
           : 'VOICE_UPSTREAM_FAILED'
         const errorMessage = error instanceof Error ? error.message : 'Failed to start voice recognition'
-        sendJson(ws, { type: 'error', code, message: errorMessage })
+        sendJson(ws, {
+          type: 'error',
+          code,
+          message: isPrevisit ? formatPrevisitVoiceError(code) : errorMessage,
+        })
       }).finally(() => {
         if (openingAbort === controller) {
           openingAbort = null
@@ -613,6 +768,7 @@ export function attachVoiceSttWebSocket(
   options: {
     identity: IdentityPort
     voice: VoicePort
+    patientChannel?: PatientChannelPort | undefined
     deploymentPolicy?: DeploymentPolicyGuard | undefined
     limiter?: VoiceRateLimiter | undefined
     ambient?: AmbientScribeService | undefined
@@ -622,6 +778,17 @@ export function attachVoiceSttWebSocket(
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
+    handleProtocols: (protocols, req) => {
+      try {
+        const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+        if (pathname === PREVISIT_VOICE_STT_PATH) {
+          return protocols.has('cm-previsit-v1') ? 'cm-previsit-v1' : false
+        }
+      } catch {
+        return false
+      }
+      return protocols.values().next().value ?? false
+    },
   })
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -631,7 +798,8 @@ export function attachVoiceSttWebSocket(
     } catch {
       return
     }
-    if (pathname !== '/api/voice/stt') return
+    const isPrevisit = pathname === PREVISIT_VOICE_STT_PATH
+    if (!isPrevisit && pathname !== '/api/voice/stt') return
 
     // Guard the raw upgrade socket against unhandled ECONNRESET while async auth resolves.
     const onPreUpgradeError = () => {
@@ -645,19 +813,73 @@ export function attachVoiceSttWebSocket(
 
     const headers = incomingMessageToHeaders(request)
     void (async () => {
-      let actor: ActorContext
+      let actorId: string
+      let actor: ActorContext | undefined
+      let verifyPrevisit: (() => void) | undefined
       try {
-        options.identity.assertTrustedMutation(headers)
-        const role = new URL(request.url ?? '/', 'http://localhost').searchParams.get('practitionerRoleId')
-        if (role) headers.set('X-ClinMesh-Practitioner-Role', role)
-        const session = await options.identity.resolveSessionContext(headers)
-        actor = session.actor
-        assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId: actor.actorId }, options.deploymentPolicy)
+        if (isPrevisit) {
+          options.identity.assertTrustedMutation(new Headers({ origin: headers.get('origin') ?? '' }))
+          const channel = options.patientChannel
+          if (!channel || request.url !== PREVISIT_VOICE_STT_PATH) {
+            rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+            return
+          }
+          const rawProtocols = headers.get('sec-websocket-protocol')
+          const rawPageHeader = headers.get('x-patient-page')
+          let page: string
+          if (rawProtocols !== null) {
+            const protocols = rawProtocols.split(',').map(item => item.trim())
+            const binding = z.tuple([z.literal('cm-previsit-v1'), z.uuid()]).safeParse(protocols)
+            if (!binding.success) {
+              rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+              return
+            }
+            page = binding.data[1]
+            if (rawPageHeader !== null && rawPageHeader !== page) {
+              rejectUpgrade(socket, 403, '无权处理该事项', { code: 'PATIENT_CHANNEL_SCOPE_DENIED' })
+              return
+            }
+          } else if (rawPageHeader !== null) {
+            const parsedPage = z.uuid().safeParse(rawPageHeader)
+            if (!parsedPage.success) {
+              rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+              return
+            }
+            page = parsedPage.data
+          } else {
+            rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+            return
+          }
+          const session = requirePrevisitSession(channel, headers, page, true)
+          const config = options.voice.getConfig()
+          if (!config.sttAvailable) {
+            if (config.policyDisabled || !config.browserFallbackAllowed) {
+              options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+            }
+            rejectUpgrade(socket, 503, 'Speech recognition is not configured', {
+              code: 'VOICE_PROVIDER_UNCONFIGURED',
+            })
+            return
+          }
+          actorId = `previsit:${session.sessionId}`
+          verifyPrevisit = () => {
+            requirePrevisitSession(channel, headers, page, false)
+          }
+        } else {
+          options.identity.assertTrustedMutation(headers)
+          const role = new URL(request.url ?? '/', 'http://localhost').searchParams.get('practitionerRoleId')
+          if (role) headers.set('X-ClinMesh-Practitioner-Role', role)
+          const session = await options.identity.resolveSessionContext(headers)
+          actor = session.actor
+          actorId = actor.actorId
+          assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId }, options.deploymentPolicy)
+        }
       } catch (error) {
         if (error instanceof DeploymentPolicyError) {
           rejectUpgrade(socket, 403, error.message, { code: error.code })
         } else if (error instanceof IdentityError) {
-          rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message, { code: error.code })
+          const status = error.status === 401 ? 401 : error.status === 429 ? 429 : 403
+          rejectUpgrade(socket, status, error.message, { code: error.code })
         } else {
           rejectUpgrade(socket, 401, 'Authentication required for voice stream', { code: 'UNAUTHORIZED' })
         }
@@ -668,7 +890,7 @@ export function attachVoiceSttWebSocket(
         return
       }
 
-      const acquired = limiter.acquireSttConnection(actor.actorId)
+      const acquired = limiter.acquireSttConnection(actorId)
       if (!acquired.allowed) {
         rejectUpgrade(socket, 429, acquired.message, {
           code: acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
@@ -693,8 +915,9 @@ export function attachVoiceSttWebSocket(
             lease,
             limiter.config.sttIdleTimeoutMs,
             actor,
-            options.ambient,
+            isPrevisit ? undefined : options.ambient,
             options.deploymentPolicy,
+            verifyPrevisit,
           )
         })
       } catch {

@@ -1,9 +1,11 @@
 import { useAttachments } from './attachments.tsx'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, MessageSquarePlus, Paperclip } from 'lucide-react'
 import { Review, Sheet, SummaryBar } from './review.tsx'
 import { time, type Send, type StreamState, type Task } from './task.ts'
 import type { PrevisitExtensionSlots } from './previsit-slots.ts'
+import { usePrevisitVoiceUi } from './previsit-voice-ui.tsx'
+import { usePrevisitReadAloud } from './use-previsit-read-aloud.tsx'
 import { recipient, Registration } from './registration-header.tsx'
 import { Composer, Conversation } from './conversation.tsx'
 
@@ -90,6 +92,67 @@ export function Previsit({
     setPending('')
   }
   const focusComposer = () => composerRef.current?.focus()
+  const voiceAllowed = !!view.waiting?.voiceAllowed
+  const stopReadAloudRef = useRef<() => void>(() => {})
+  const updateDraft = (value: string) => {
+    dismiss()
+    update(value)
+  }
+  const latestReadAloud = (() => {
+    for (let i = view.messages.length - 1; i >= 0; i -= 1) {
+      const message = view.messages[i]
+      const turn = view.turns[i]
+      if (message && turn && turn.reply.trim()) {
+        return { id: `${message.sessionId}:${message.turn}`, text: turn.reply }
+      }
+    }
+    return view.opened && view.opening.reply.trim()
+      ? { id: 'opening', text: view.opening.reply }
+      : undefined
+  })()
+  const voiceUi = usePrevisitVoiceUi({
+    page,
+    voiceAllowed,
+    disabled: !!pending || submitting || !!view.receipt,
+    receiptActive: !!view.receipt,
+    text,
+    update: updateDraft,
+    dismiss,
+    onFocusComposer: focusComposer,
+    onStopReadAloud: () => stopReadAloudRef.current(),
+  })
+  const readAloud = usePrevisitReadAloud({
+    page,
+    enabled: voiceAllowed,
+    blocked: !!pending || submitting || !!view.receipt || voiceUi.active,
+    latest: latestReadAloud,
+  })
+  stopReadAloudRef.current = readAloud.stop
+  useEffect(() => {
+    if (view.receipt) readAloud.disableAuto()
+  }, [view.receipt, readAloud.disableAuto])
+  const composedSlots: PrevisitExtensionSlots = {
+    headerActions: (readAloud.autoButton || slots?.headerActions) ? (
+      <>
+        {readAloud.autoButton}
+        {slots?.headerActions}
+      </>
+    ) : undefined,
+    renderVoiceControl: slots?.renderVoiceControl ?? voiceUi.renderVoiceControl,
+    renderReadAloud: (messageId, reply) => {
+      const defaultControl = readAloud.renderReadAloud(messageId, reply)
+      const externalControl = slots?.renderReadAloud?.(messageId, reply)
+      if (!defaultControl && !externalControl) return null
+      if (!externalControl) return defaultControl
+      if (!defaultControl) return externalControl
+      return (
+        <>
+          {defaultControl}
+          {externalControl}
+        </>
+      )
+    },
+  }
   const receptionHandoff = view.receipt?.method === 'reception'
   return (
     <div className="app">
@@ -98,7 +161,7 @@ export function Previsit({
         compact={!!view.messages.length || !!pending}
         family={family}
         change={change}
-        headerActions={slots?.headerActions}
+        headerActions={composedSlots.headerActions}
       />
       <Conversation
         thread={thread}
@@ -111,7 +174,7 @@ export function Previsit({
         onUpload={upload}
         onOpenReview={() => setReview(true)}
         onFocusComposer={focusComposer}
-        slots={slots}
+        slots={composedSlots}
       >
         {view.receipt && (
           <div className="receipt">
@@ -232,11 +295,13 @@ export function Previsit({
           (!!view.messages.length || count > 0) && <SummaryBar view={view} documents={count} open={() => setReview(true)} />
         )}
         {error && <p role="alert">发送未能送达，您的输入已保留，请点击发送重试。</p>}
+        {!view.receipt && voiceUi.tray}
         {!view.receipt && (
           <Composer
             inputRef={composerRef}
             text={text}
             update={(value) => {
+              voiceUi.clearOnManualEdit()
               dismiss()
               update(value)
             }}
@@ -244,8 +309,8 @@ export function Previsit({
             upload={upload}
             send={() => void answer(text)}
             busy={!!pending}
-            voiceAllowed={!!view.waiting?.voiceAllowed}
-            slots={slots}
+            voiceAllowed={voiceAllowed}
+            slots={composedSlots}
           />
         )}
       </div>

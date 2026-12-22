@@ -1595,3 +1595,240 @@ body:has(main.patient) {
     overscroll-behavior: contain;
   }
 }
+
+/* === Wave 4 #1089 Voice & Read-Aloud === */
+.patient {
+  .composer .ic.voice-on {
+    color: var(--info-ink);
+    background: var(--info-soft);
+    border-radius: 999px;
+  }
+  .cm-voice-tray {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .cm-voice-error {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in oklab, var(--destructive) 32%, var(--border));
+    background: color-mix(in oklab, var(--destructive) 10%, var(--card));
+    color: var(--destructive);
+    font-size: 13px;
+    line-height: 1.4;
+    text-align: left;
+  }
+  .cm-voice-live-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted-foreground);
+    font-size: 12.5px;
+    line-height: 1.4;
+    text-align: left;
+  }
+  .cm-voice-live-bar.is-active {
+    border-color: color-mix(in oklab, var(--info) 38%, var(--border));
+    background: var(--info-soft);
+    color: var(--info-ink);
+  }
+  .cm-voice-live-bar.is-retry {
+    border-color: color-mix(in oklab, var(--info) 38%, var(--border));
+    background: var(--info-soft);
+    color: var(--foreground);
+  }
+  .cm-voice-live-bar.is-cancelling {
+    border-color: color-mix(in oklab, var(--destructive) 42%, var(--border));
+    background: color-mix(in oklab, var(--destructive) 10%, var(--card));
+    color: var(--destructive);
+  }
+  .cm-voice-live-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cm-voice-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex: 0 0 auto;
+    background: var(--info);
+    animation: cm-voice-pulse 1.2s ease-in-out infinite;
+  }
+  .cm-voice-dot.is-committing {
+    opacity: 0.65;
+    animation: none;
+  }
+  .cm-voice-dot.is-cancelling {
+    background: var(--destructive);
+    animation: none;
+  }
+  .cm-voice-waveform {
+    display: inline-flex;
+    align-items: center;
+    gap: 2.5px;
+    height: 16px;
+    flex: 0 0 auto;
+  }
+  .cm-voice-wave-bar {
+    width: 2.5px;
+    height: 14px;
+    border-radius: 999px;
+    background: var(--info);
+    transform-origin: center;
+    transition: transform 90ms ease-out;
+  }
+  .cm-voice-wave-bar[data-level='1'] {
+    transform: scaleY(0.24);
+  }
+  .cm-voice-wave-bar[data-level='2'] {
+    transform: scaleY(0.44);
+  }
+  .cm-voice-wave-bar[data-level='3'] {
+    transform: scaleY(0.64);
+  }
+  .cm-voice-wave-bar[data-level='4'] {
+    transform: scaleY(0.84);
+  }
+  .cm-voice-wave-bar[data-level='5'] {
+    transform: scaleY(1);
+  }
+  .cm-voice-timer {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--info-ink);
+  }
+  .cm-voice-retry-btn,
+  .cm-voice-cancel-btn {
+    flex: 0 0 auto;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cm-voice-retry-btn {
+    border: 1px solid var(--info);
+    background: var(--info);
+    color: var(--card);
+  }
+  .cm-voice-cancel-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--foreground);
+  }
+  .cm-voice-hold-bar {
+    width: 100%;
+    min-height: 48px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--foreground);
+    font-size: 15.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+  .cm-voice-hold-bar.is-holding {
+    border-color: var(--info);
+    background: var(--info-soft);
+    color: var(--info-ink);
+  }
+  .cm-voice-hold-bar.is-cancelling {
+    border-color: var(--destructive);
+    background: color-mix(in oklab, var(--destructive) 12%, var(--card));
+    color: var(--destructive);
+  }
+  .cm-voice-hold-bar.is-committing {
+    opacity: 0.72;
+    cursor: progress;
+  }
+  .cm-read-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .cm-read-tools select {
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--background);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    min-height: 30px;
+    padding: 0 8px;
+    cursor: pointer;
+  }
+  .cm-auto-read,
+  .cm-read-aloud,
+  .cm-read-replay {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    cursor: pointer;
+    flex: none;
+  }
+  .cm-auto-read {
+    width: 32px;
+    height: 32px;
+  }
+  .cm-read-aloud,
+  .cm-read-replay {
+    min-width: 32px;
+    height: 30px;
+    padding: 0 8px;
+  }
+  .cm-auto-read[aria-pressed='true'] {
+    border-color: color-mix(in oklab, var(--info) 45%, var(--border));
+    background: var(--info-soft);
+    color: var(--info-ink);
+  }
+  .cm-msg-caption {
+    font-size: 12.5px;
+    color: var(--destructive);
+    text-align: left;
+  }
+}
+@keyframes cm-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .patient .cm-voice-dot {
+    animation: none;
+  }
+}
