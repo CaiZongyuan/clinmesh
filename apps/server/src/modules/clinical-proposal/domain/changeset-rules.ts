@@ -65,6 +65,7 @@ export function assertEnabledGroupKind(
   options?: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+    readonly hasConfirmedPrimaryDiagnosis?: boolean | undefined
   },
 ): EnabledChangesetGroupKind {
   if (!isEnabledChangesetGroupKind(groupKind)) {
@@ -397,6 +398,7 @@ export function applyAgentDraftEntryToPayload(
   options?: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+    readonly hasConfirmedPrimaryDiagnosis?: boolean | undefined
   },
 ): {
   readonly payload: Record<string, unknown>
@@ -447,8 +449,18 @@ export function applyAgentDraftEntryToPayload(
       ? parsedPath.listField
       : 'items'
     const rowCanonical = `${parsedPath.root}.${listField}[${rowId}]`
+    // 尚无有效主诊断时，采纳首条非排除诊断建议自动落为主诊断（保留原核实状态，如专病包默认的 unconfirmed）。
+    const normalizedRowValue = (
+      groupKind === 'diagnosis-set'
+      && rowValue.role === 'secondary'
+      && rowValue.verificationStatus !== 'refuted'
+      && options?.hasConfirmedPrimaryDiagnosis === false
+      && !readItemsArray(payload, listField).some(item => item.role === 'primary')
+    )
+      ? { ...rowValue, role: 'primary' }
+      : rowValue
     return {
-      payload: applyRowUpsert(payload, parsedPath, rowId, rowValue),
+      payload: applyRowUpsert(payload, parsedPath, rowId, normalizedRowValue),
       lockPaths: [rowCanonical],
     }
   }

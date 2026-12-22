@@ -33,11 +33,12 @@ import {
 import {
   DiagnosisComposerDialog,
   diagnosisReferenceSnapshot,
-  diagnosisStatusLabel,
   type DiagnosisCatalogSelection,
   type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
+import { DiagnosisRoleControl } from './diagnosis-role-control.tsx'
+import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { useRecordUpdates } from './doctor-record-review-notice.tsx'
@@ -359,6 +360,59 @@ export function DiagnosisPage({
     void runGroupEdit(operations)
   }
 
+  const promoteDraftEntryToPrimary = (rowId: string) => {
+    if (readOnly || mutationPending) return
+    const target = adoptedItems.find(item => item.rowId === rowId)
+    if (target === undefined || target.role === 'primary' || target.verificationStatus === 'refuted') return
+    const operations: ClinicianFieldEditOperation[] = []
+    for (const existing of adoptedItems) {
+      if (existing.rowId === rowId || existing.role === 'primary') {
+        operations.push({
+          kind: 'upsert-row',
+          fieldPath: 'diagnosis.items',
+          rowId: existing.rowId,
+          value: {
+            rowId: existing.rowId,
+            catalogItemId: existing.catalogItemId,
+            ...(existing.evidence === undefined ? {} : { evidence: existing.evidence }),
+            role: existing.rowId === rowId ? 'primary' : 'secondary',
+            verificationStatus: existing.verificationStatus ?? 'provisional',
+            ...(existing.note === undefined ? {} : { note: existing.note }),
+          },
+        })
+      }
+    }
+    if (operations.length > 0) void runGroupEdit(operations)
+  }
+
+  const promoteConfirmedEntryToPrimary = (catalogItemId: string) => {
+    if (readOnly || mutationPending || adoptedItems.length > 0 || state?.confirmation === undefined) return
+    const target = state.confirmation.entries.find(entry => entry.catalogItemId === catalogItemId)
+    if (target === undefined || target.role === 'primary' || target.verificationStatus === 'refuted') return
+    const operations: ClinicianFieldEditOperation[] = state.confirmation.entries.map((entry) => {
+      referenceDisplayCache.current.set(entry.catalogItemId, {
+        code: entry.code,
+        display: entry.display,
+        ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
+      })
+      const rowId = buildSafeChangesetRowId('dx', entry.catalogItemId)
+      return {
+        kind: 'upsert-row',
+        fieldPath: 'diagnosis.items',
+        rowId,
+        value: {
+          rowId,
+          catalogItemId: entry.catalogItemId,
+          role: entry.catalogItemId === catalogItemId ? 'primary' : 'secondary',
+          ...(entry.evidence === undefined ? {} : { evidence: entry.evidence }),
+          verificationStatus: entry.verificationStatus ?? 'provisional',
+          ...(entry.note !== undefined && entry.note.trim().length > 0 ? { note: entry.note.trim() } : {}),
+        },
+      }
+    })
+    if (operations.length > 0) void runGroupEdit(operations)
+  }
+
   const editConfirmedEntries = () => {
     if (readOnly || mutationPending || state?.confirmation === undefined) return
     const entries = adoptedItems.length === 0 ? state.confirmation.entries
@@ -604,9 +658,9 @@ export function DiagnosisPage({
           {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
         </p>
       ) : (
-        <div className="flex flex-col overflow-x-auto rounded-lg border [&>*]:min-w-[32rem] [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
-          <div className="grid grid-cols-[4rem_1.25fr_4rem_1fr_5rem] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-            <span>{zh ? '类别' : 'Role'}</span><span>{messages.diagnosis}</span><span>{zh ? '核实' : 'Status'}</span><span>{zh ? '依据' : 'Evidence'}</span>
+        <div className="flex flex-col overflow-x-auto rounded-lg border [&>*]:min-w-[36rem] [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
+          <div className="grid grid-cols-[1.75rem_4.75rem_1.25fr_5.5rem_1fr_5.25rem] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+            <span>#</span><span>{messages.diagnosisRole}</span><span>{messages.diagnosis}</span><span>{zh ? '诊断状态' : 'Diagnosis status'}</span><span>{zh ? '依据' : 'Evidence'}</span>
           </div>
           {expiredRemovals.map(draft => (
             <CommittedRowRemoval
@@ -614,7 +668,7 @@ export function DiagnosisPage({
               pending={mutationPending} onDismiss={draftId => dxGroup && controller?.dismissDraft(dxGroup.groupId, draftId)}
             />
           ))}
-          {adoptedItems.map((entry) => {
+          {adoptedItems.map((entry, rowIndex) => {
             const info = resolveDisplay(entry.catalogItemId)
             const removeDraft = removeDraftByRowId.get(entry.rowId)
             const issues = extractRowIssues({
@@ -682,16 +736,24 @@ export function DiagnosisPage({
                 stale={removeDraft?.stale ?? false}
               >
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                  <div className="grid min-w-0 grid-cols-[4rem_1.25fr_4rem_1fr] items-center gap-2">
-                    <Badge className="justify-self-start" variant={entry.role === 'primary' ? 'info' : 'outline'}>
-                      {diagnosisRoleLabel(entry, zh)}
-                    </Badge>
+                  <div className="grid min-w-0 grid-cols-[1.75rem_4.75rem_1.25fr_5.5rem_1fr] items-center gap-2">
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">{rowIndex + 1}</span>
+                    <DiagnosisRoleControl
+                      canPromote={!readOnly && removeDraft === undefined && entry.role === 'secondary' && entry.verificationStatus !== 'refuted'}
+                      disabled={mutationPending}
+                      display={info.display}
+                      locale={locale}
+                      onPromote={() => promoteDraftEntryToPrimary(entry.rowId)}
+                      primaryLabel={messages.primaryDiagnosis}
+                      role={entry.role}
+                      secondaryLabel={messages.secondaryDiagnosis}
+                    />
                     <div className="min-w-0 break-words">
                       <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : 'font-medium'}>{info.display}</span>
                       {entry.role === 'primary' && updateBadge}
                       <span className="ml-1 font-mono text-xs text-muted-foreground">{info.code}</span>
                     </div>
-                    <Badge className="justify-self-start" variant={entry.verificationStatus === 'confirmed' ? 'success' : entry.verificationStatus === 'refuted' ? 'secondary' : 'warning'}>
+                    <Badge className="justify-self-start" variant={diagnosisStatusVariant(entry.verificationStatus)}>
                       {diagnosisStatusLabel(locale, entry.verificationStatus)}
                     </Badge>
                     <DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} />
@@ -791,9 +853,11 @@ export function DiagnosisPage({
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-24">{messages.diagnosisRole}</TableHead>
-                      <TableHead>{messages.diagnosisDisplay}</TableHead>
+                      <TableHead className="w-10">#</TableHead>
                       <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
+                      <TableHead>{messages.diagnosisDisplay}</TableHead>
+                      <TableHead className="w-28">{messages.diagnosisRole}</TableHead>
+                      <TableHead className="w-28">{zh ? '诊断状态' : 'Diagnosis status'}</TableHead>
                       <TableHead>{zh ? '依据' : 'Evidence'}</TableHead>
                       <TableHead>{messages.diagnosisNote}</TableHead>
                     </TableRow>
@@ -801,24 +865,41 @@ export function DiagnosisPage({
                   <TableBody>
                     {confirmedEntries.map((entry, index) => (
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
-                        <TableCell>
-                          <Badge variant={entry.role === 'primary' ? 'info' : 'secondary'}>
-                            {diagnosisRoleLabel(entry, zh)} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
-                          </Badge>
-                          {entry.role === 'primary' && primaryCount === 0 && !usedCatalogItemIds.has(entry.catalogItemId) && !readOnly && <>
-                            {updateBadge}
-                            <Button data-agent-responsibility="" data-primary-verification="" size="xs" variant="outline"
-                              aria-label={`${zh ? '核实主诊断' : 'Verify primary'} · ${entry.display}`}
-                              disabled={mutationPending || adoptedItems.length >= 8}
-                              onClick={() => editConfirmedEntries()} type="button">
-                              {zh ? '核实' : 'Verify'}
-                            </Button>
-                          </>}
-                        </TableCell>
-                        <TableCell className="whitespace-normal break-words font-medium">
-                          <span data-agent-diagnosis-entry="">{entry.display}</span>
-                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">{index + 1}</TableCell>
                         <TableCell className="font-mono text-xs text-muted-foreground">{entry.code}</TableCell>
+                        <TableCell className="whitespace-normal break-words font-medium">
+                          <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : undefined} data-agent-diagnosis-entry="">
+                            {entry.display}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <DiagnosisRoleControl
+                              canPromote={!readOnly && adoptedItems.length === 0 && entry.role === 'secondary' && entry.verificationStatus !== 'refuted'}
+                              disabled={mutationPending}
+                              display={entry.display}
+                              locale={locale}
+                              onPromote={() => promoteConfirmedEntryToPrimary(entry.catalogItemId)}
+                              primaryLabel={messages.primaryDiagnosis}
+                              role={entry.role}
+                              secondaryLabel={messages.secondaryDiagnosis}
+                            />
+                            {entry.role === 'primary' && primaryCount === 0 && !usedCatalogItemIds.has(entry.catalogItemId) && !readOnly && <>
+                              {updateBadge}
+                              <Button data-agent-responsibility="" data-primary-verification="" size="xs" variant="outline"
+                                aria-label={`${zh ? '核实主诊断' : 'Verify primary'} · ${entry.display}`}
+                                disabled={mutationPending || adoptedItems.length >= 8}
+                                onClick={() => editConfirmedEntries()} type="button">
+                                {zh ? '核实' : 'Verify'}
+                              </Button>
+                            </>}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={diagnosisStatusVariant(entry.verificationStatus)}>
+                            {diagnosisStatusLabel(locale, entry.verificationStatus)}
+                          </Badge>
+                        </TableCell>
                         <TableCell className="whitespace-normal"><DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} /></TableCell>
                         <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
                           {entry.note || (zh ? '未填写备注' : 'No note recorded')}

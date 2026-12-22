@@ -1281,7 +1281,7 @@ it('A4 编辑态呈现医院抬头、患者就诊信息、体征条、只读印�
   expect(diagItems).toHaveLength(2)
   expect(diagItems[0]?.textContent).toContain('1. 稳定型心绞痛')
   expect(diagItems[0]?.textContent).toContain('主诊断')
-  expect(diagItems[0]?.textContent).toContain('已确认')
+  expect(diagItems[0]?.textContent).toContain('确诊')
   expect(diagItems[1]?.textContent).toContain('2. 原发性高血压')
   expect(impression.textContent).not.toContain('急性上呼吸道感染')
   expect(screen.queryByRole('button', { name: /插入诊断/ })).toBeNull()
