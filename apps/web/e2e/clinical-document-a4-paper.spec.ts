@@ -203,7 +203,7 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await expect(recordSection.getByRole('button', { name: '冲突 1' })).toBeVisible()
     await expect(recordSection.getByRole('button', { name: '全部采纳 2' })).toBeVisible()
 
-    // 3) 点击填写岛内来源芯片打开 SourceWindow，按 Esc 关闭后无损恢复主诉输入框光标与选区
+    // 3) 点击填写岛内来源芯片打开 SourceWindow：右上角为纯图标 X 关闭按钮、点击非弹窗区域可关闭、按 Esc 关闭后无损恢复主诉输入框光标与选区
     const chiefInput = paper.getByLabel('主诉', { exact: true })
     await chiefInput.focus()
     await chiefInput.evaluate(el => (el as HTMLInputElement).setSelectionRange(2, 6))
@@ -212,6 +212,19 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     const sourceDialog = page.getByRole('dialog', { name: '来源' })
     await expect(sourceDialog).toBeVisible()
     await expect(sourceDialog).toContainText('患者自述快走后胸口发闷两周')
+    const sourceCloseBtn = sourceDialog.getByRole('button', { name: '关闭', exact: true })
+    await expect(sourceCloseBtn).toHaveText('')
+    await expect(sourceCloseBtn.locator('svg')).toHaveCount(1)
+
+    // 点击弹窗外部区域即可关闭来源弹窗
+    await page.mouse.click(24, 24)
+    await expect(sourceDialog).toHaveCount(0)
+
+    // 再次从主诉输入框打开后按 Esc 关闭，无损恢复光标与选区
+    await chiefInput.focus()
+    await chiefInput.evaluate(el => (el as HTMLInputElement).setSelectionRange(2, 6))
+    await ccActions.getByRole('button', { name: '助手' }).click()
+    await expect(sourceDialog).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(sourceDialog).toHaveCount(0)
     const restored = await chiefInput.evaluate(el => ({
@@ -220,6 +233,20 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
       end: (el as HTMLInputElement).selectionEnd,
     }))
     expect(restored).toEqual({ focused: true, start: 2, end: 6 })
+
+    // 点击右上角「诊疗回顾」时患者头部不跳出占位骨架区块，浮窗右上角为图标 X 且点击窗外可关闭
+    const patientBanner = page.getByRole('region', { name: '当前患者' })
+    const bannerBoxBefore = await patientBanner.boundingBox()
+    expect(bannerBoxBefore).not.toBeNull()
+    await patientBanner.getByRole('button', { name: '诊疗回顾', exact: true }).click()
+    expect(await patientBanner.locator('[data-slot="skeleton"]').count()).toBe(0)
+    const reviewDialog = page.getByRole('dialog', { name: '诊疗回顾' })
+    await expect(reviewDialog).toBeVisible()
+    const bannerBoxAfter = await patientBanner.boundingBox()
+    expect(Math.abs(bannerBoxAfter!.height - bannerBoxBefore!.height)).toBeLessThan(4)
+    await expect(reviewDialog.getByRole('button', { name: '关闭', exact: true })).toHaveText('')
+    await page.mouse.click(24, 24)
+    await expect(reviewDialog).toHaveCount(0)
 
     // 4) 清洁预览切换、代表性比例缩放与 @media print 清洁打印（隐藏壳层与未采纳建议行控件）
     await recordSection.getByRole('button', { name: '清洁预览', exact: true }).click()

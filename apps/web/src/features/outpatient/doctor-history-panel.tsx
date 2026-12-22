@@ -11,7 +11,7 @@ import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 
-const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
+const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 
 export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
   const [open, setOpen] = useState(false)

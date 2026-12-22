@@ -14,7 +14,7 @@ import { WorkspaceHeaderActions } from '../../shell/workspace-card-layout.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 const loadClosureReview = () => import('./closure-review-dialog.tsx').then(mod => ({ default: mod.ClosureReviewDialog }))
-const ClosureReviewDialog = lazyWorkspace(loadClosureReview)
+const ClosureReviewDialog = lazyWorkspace(loadClosureReview, 'overlay')
 const path = '/api/his/v1/clinical-changesets/my-items'
 
 export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpen }: {

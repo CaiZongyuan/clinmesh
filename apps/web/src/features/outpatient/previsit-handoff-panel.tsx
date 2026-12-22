@@ -36,7 +36,7 @@ import {
   splitHighlightSegments,
 } from './previsit-handoff-format.ts'
 
-const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
+const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 
 // Remember collapsed preference per case across tab switches.
 const collapsedStateByCase = new Map<string, boolean>()

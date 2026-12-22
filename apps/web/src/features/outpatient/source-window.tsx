@@ -1,4 +1,4 @@
-import { Maximize2Icon, Minimize2Icon } from 'lucide-react'
+import { Maximize2Icon, Minimize2Icon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@clinmesh/ui/components/button'
@@ -57,6 +57,9 @@ export function restoreFocusSnapshot(snapshot: FocusRestoreSnapshot | undefined,
   }
 }
 
+const NESTED_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"], [data-slot="toast-region"], [data-slot$="-content"][data-open], [data-slot$="-popup"][data-open]'
+
 /** 核对资料时保留原工作面与助手上下文，关闭时回到触发控件或先前病历编辑光标位置。 */
 export function SourceWindow({ title, heading, meta, children, close, back, zh = true, wide = false, maximizable = false, restoreTarget }: {
   title: string
@@ -74,6 +77,9 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
   const drag = useRef<{ x: number; y: number } | undefined>(undefined)
   const restoreTargetRef = useRef(restoreTarget)
   restoreTargetRef.current = restoreTarget
+  const closeRef = useRef(close)
+  closeRef.current = close
+  const closedByOutsideRef = useRef(false)
   const [maximized, setMaximized] = useState(false)
   const [windowPos, setWindowPos] = useState<{ left: number; top: number }>({ left: 16, top: 64 })
   useEffect(() => {
@@ -82,10 +88,37 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
     if (!node) return
     node.focus({ preventScroll: true })
     return () => {
+      if (closedByOutsideRef.current) return
       if (node.contains(document.activeElement) || document.activeElement === document.body) {
         restoreFocusSnapshot(restoreTargetRef.current, previous)
       }
     }
+  }, [])
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return
+      const node = panel.current
+      if (!node) return
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+      if (path.includes(node) || (event.target instanceof Node && node.contains(event.target))) {
+        return
+      }
+      if (event.target instanceof Element) {
+        const overlay = event.target.closest(NESTED_OVERLAY_SELECTOR)
+        if (overlay && overlay !== node) {
+          if (
+            overlay.matches('[data-slot="toast-region"]')
+            || Boolean(node.compareDocumentPosition(overlay) & Node.DOCUMENT_POSITION_FOLLOWING)
+          ) {
+            return
+          }
+        }
+      }
+      closedByOutsideRef.current = true
+      closeRef.current()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [])
   useEffect(() => {
     const node = panel.current
@@ -151,7 +184,16 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
           <span>{maximized ? (zh ? '还原' : 'Restore') : (zh ? '放大' : 'Expand')}</span>
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={close}>{zh ? '关闭' : 'Close'}</Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={zh ? '关闭' : 'Close'}
+        title={zh ? '关闭' : 'Close'}
+        onClick={close}
+      >
+        <XIcon aria-hidden="true" className="size-4" />
+      </Button>
     </div>
     <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
   </div>, document.body)

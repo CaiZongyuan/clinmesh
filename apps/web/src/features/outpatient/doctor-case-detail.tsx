@@ -88,7 +88,7 @@ import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
-const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'))
+const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
 const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
 const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
@@ -105,7 +105,7 @@ const LaboratoryPage = lazyWorkspace(loadLaboratory)
 const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
 const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
-const OutpatientReportReader = lazyWorkspace(loadReportReader)
+const OutpatientReportReader = lazyWorkspace(loadReportReader, 'overlay')
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
