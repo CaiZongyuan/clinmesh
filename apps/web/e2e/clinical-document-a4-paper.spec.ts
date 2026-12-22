@@ -370,3 +370,129 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await server.close()
   }
 })
+
+test('核对弹窗关闭并同步切换页签后返回病历记录不残留 inert，滚轮滚动与页内交互正常', async ({ page, webRoot }) => {
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'agent-runtime'],
+    patientPersonaModel: 'synthetic-persona',
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: {
+      completeJson: async (input) => {
+        const quality = stubOutpatientQualityChatPayload(input)
+        if (quality !== undefined) return { model: input.model, content: JSON.stringify(quality) }
+        return {
+          model: input.model,
+          content: JSON.stringify({
+            ...persona,
+            chiefComplaint: '活动后胸闷 3 周',
+            symptomExperience: '三个星期左右了，胸口发紧的时候没吃药，也没买过什么治心脏的药。',
+            openingStatement: '三个星期左右了。',
+          }),
+        }
+      },
+    },
+  })
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+
+  try {
+    const started = await startConsultationCase(server.runtime, server.password, server.origin, {
+      chiefComplaint: '活动后胸闷 3 周',
+      temperatureC: 36.7,
+    })
+    const subjectId = started.outpatientCaseId
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${server.origin}/consultation`)
+    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+    await page.getByLabel('账户密码').fill(server.password)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await openQueue(page)
+    await page.getByRole('tab', { name: '待诊', exact: true }).click()
+    await page.getByRole('button', { name: /^选择病例 / }).click()
+    await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(page)
+    await closeQueue(page)
+    await openWorkspaceTab(page, '病历记录')
+
+    // 暂存一条非主诊断草稿，使底部「核对1 项诊断」弹窗出现「核对主诊断」跳转按钮
+    const catalog = clinicalCatalogSchema.parse(
+      await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+    )
+    const secondaryDx = catalog.diagnoses[0]
+    expect(secondaryDx).toBeDefined()
+    const currentChangeset = readClinicalChangesetResponseSchema.parse(
+      await (await page.request.get(
+        `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encodeURIComponent(subjectId)}`,
+      )).json(),
+    )
+    const editRes = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/edit`, {
+      headers: {
+        origin: server.origin,
+        'idempotency-key': randomUUID(),
+        ...(await currentRoleHeader(page, server.origin)),
+      },
+      data: {
+        input: {
+          subjectKind: 'outpatient',
+          subjectId,
+          expectedRev: currentChangeset.changeset?.rev ?? 0,
+          edits: [{
+            groupKind: 'diagnosis-set',
+            action: 'patch',
+            operations: [{
+              kind: 'upsert-row',
+              fieldPath: 'diagnosis.items',
+              rowId: 'dx-sec-only',
+              value: {
+                rowId: 'dx-sec-only',
+                catalogItemId: secondaryDx!.id,
+                role: 'secondary',
+                verificationStatus: 'provisional',
+              },
+            }],
+          }],
+        },
+      },
+    })
+    expect(editRes.ok(), await editRes.text()).toBe(true)
+
+    await page.reload()
+    await openWorkspaceTab(page, '病历记录')
+
+    // 打开底部「核对1 项诊断」弹窗 -> 点击「核对主诊断」（同帧关闭弹窗并切到「诊断」页签）
+    await page.getByRole('button', { name: '核对1 项诊断' }).click()
+    const signDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+    await expect(signDialog).toBeVisible()
+    await signDialog.getByRole('button', { name: '核对主诊断' }).click()
+    await expect(signDialog).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^诊断/ })).toHaveAttribute('aria-selected', 'true')
+
+    // 切回「病历记录」：keepMounted tabpanel 不得残留 inert，滚轮滚动与按钮交互必须立即可用
+    await openWorkspaceTab(page, '病历记录')
+    const recordPanel = page.getByRole('tabpanel', { name: '病历记录' })
+    await expect(recordPanel).toBeVisible()
+    await expect(recordPanel).not.toHaveAttribute('inert')
+    expect(await recordPanel.evaluate(el => (el as HTMLElement).inert)).toBe(false)
+
+    // 真实鼠标滚轮向下滚动病历记录区
+    const recordSection = page.locator('[data-changeset-section="record"]')
+    const paper = recordSection.getByRole('article')
+    const paperBox = await paper.boundingBox()
+    expect(paperBox).not.toBeNull()
+    const beforeScrollTop = await recordPanel.evaluate(el => el.scrollTop)
+    await page.mouse.move(paperBox!.x + paperBox!.width / 2, paperBox!.y + 120)
+    await page.mouse.wheel(0, 480)
+    await expect.poll(() => recordPanel.evaluate(el => el.scrollTop)).toBeGreaterThan(beforeScrollTop)
+
+    // 病历记录页内交互控件可正常点击生效
+    await recordSection.getByRole('button', { name: '清洁预览', exact: true }).click()
+    await expect(paper).toHaveAttribute('data-emr-paper-mode', 'clean')
+    await recordSection.getByRole('button', { name: '编辑模式', exact: true }).click()
+    await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
+
+    expect(pageErrors).toEqual([])
+  } finally {
+    await server.close()
+  }
+})
