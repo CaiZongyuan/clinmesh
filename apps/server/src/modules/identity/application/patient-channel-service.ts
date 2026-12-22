@@ -1,6 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { channelConsentSchema, patientSessionSchema, type PatientChannelScope } from '@clinmesh/contracts/patient-channel'
+import {
+  DEFAULT_PREVISIT_TRIAL_MAX_SLOTS,
+  channelConsentSchema,
+  patientSessionSchema,
+  previsitTrialIssueResponseSchema,
+  resolvePrevisitTrialProfile,
+  type PatientChannelScope,
+  type PrevisitTrialProfile,
+} from '@clinmesh/contracts/patient-channel'
 import { PatientChannelRepository, type StoredSession } from '../infra/patient-channel-repository.ts'
 import { issueEntryDataSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { resolveActorKind, type ActorContext, type SyncTransactionResult, type UnitOfWork } from '../../../kernel/index.ts'
@@ -16,10 +24,68 @@ import type {
   PatientChannelResolver,
   PatientChannelSession,
   PatientChannelTarget,
+  PatientChannelTrialIssueResult,
+  PatientChannelTrialSessionSummary,
+  TrialDocumentHandler,
 } from '../ports.ts'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const credential = () => randomBytes(32).toString('base64url')
+const TRIAL_WORKSPACE_ID = 'workspace-demo'
+
+function trialCookieName(slotNumber: number): string {
+  return `cm_patient_t_${slotNumber}`
+}
+
+function formatShanghaiDate(date: Date): string {
+  return new Date(date.getTime() + 8 * 3_600_000).toISOString().slice(0, 10)
+}
+
+function readCookieFromHeader(cookieHeader: string, name: string): string {
+  if (!cookieHeader) return ''
+  for (const part of cookieHeader.split(';')) {
+    const trimmed = part.trim()
+    const separator = trimmed.indexOf('=')
+    if (separator <= 0 || trimmed.slice(0, separator).trim() !== name) continue
+    const rawValue = trimmed.slice(separator + 1).trim()
+    try {
+      return decodeURIComponent(rawValue)
+    } catch {
+      return rawValue
+    }
+  }
+  return ''
+}
+
+interface TrialSessionRecord {
+  readonly sequence: number
+  lastActiveSequence: number
+  readonly slotNumber: number
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly sessionId: string
+  readonly patientId: string
+  readonly scopeId: string
+  readonly departmentId: string
+  readonly departmentCode: string
+  readonly departmentNameZh: string
+  readonly departmentNameEn: string
+  readonly profile: PrevisitTrialProfile
+  readonly visitDate: string
+  readonly createdAt: string
+  lastActiveAt: string
+  readonly expiresAt: string
+  readonly cookieHash: string
+  writeCount: number
+  uploadCount: number
+}
+
+export interface PatientChannelServiceOptions {
+  readonly trialEntryEnabled?: boolean | undefined
+  readonly trialMaxSlots?: number | undefined
+  readonly now?: (() => Date) | undefined
+}
 
 function isDeceased(patient: Record<string, unknown>) {
   return patient.deceasedBoolean === true || Boolean(patient.deceasedDateTime)
@@ -42,14 +108,32 @@ export class PatientChannelService implements PatientChannelPort {
   readonly #resolvers = new Map<PatientChannelScope['scopeKind'] | 'closure-result', PatientChannelResolver>()
   readonly #repository: PatientChannelRepository
   readonly #rates = new Map<string, number>()
+  readonly #trials = new Map<string, TrialSessionRecord>()
+  readonly #trialEvictionListeners = new Set<(sessionId: string) => void>()
+  readonly #trialEntryEnabled: boolean
+  readonly #trialMaxSlots: number
+  readonly #now: () => Date
+  #trialDocumentHandler: TrialDocumentHandler | undefined
   #minute = 0
+  #nextTrialSequence = 0
 
-  constructor(private readonly unit: UnitOfWork, private readonly identity: IdentityPort) {
+  constructor(
+    private readonly unit: UnitOfWork,
+    private readonly identity: IdentityPort,
+    options: PatientChannelServiceOptions = {},
+  ) {
+    this.#trialEntryEnabled = options.trialEntryEnabled === true
+    const maxSlots = options.trialMaxSlots ?? DEFAULT_PREVISIT_TRIAL_MAX_SLOTS
+    if (!Number.isInteger(maxSlots) || maxSlots < 1 || maxSlots > 256) {
+      throw new RangeError(`Invalid trialMaxSlots (${String(maxSlots)}): must be an integer between 1 and 256`)
+    }
+    this.#trialMaxSlots = maxSlots
+    this.#now = options.now ?? (() => new Date())
     this.#repository = new PatientChannelRepository(unit.database)
   }
 
   #limit(key: string, maximum: number) {
-    const minute = Math.floor(Date.now() / 60_000)
+    const minute = Math.floor(this.#now().getTime() / 60_000)
     if (minute !== this.#minute) {
       this.#rates.clear()
       this.#minute = minute
@@ -62,6 +146,253 @@ export class PatientChannelService implements PatientChannelPort {
   #limitVerification(source: string, secret: string) {
     this.#limit(`source:${source}`, 60)
     this.#limit(`credential:${hash(secret)}`, 6)
+  }
+
+  isTrialSession(sessionId: string): boolean {
+    return Boolean(sessionId && this.#trials.has(sessionId))
+  }
+
+  registerTrialDocumentHandler(handler: TrialDocumentHandler): () => void {
+    this.#trialDocumentHandler = handler
+    return () => {
+      if (this.#trialDocumentHandler === handler) {
+        this.#trialDocumentHandler = undefined
+      }
+    }
+  }
+
+  getTrialDocumentHandler(): TrialDocumentHandler | undefined {
+    return this.#trialDocumentHandler
+  }
+
+  #evictTrial(sessionId: string): void {
+    if (!this.#trials.delete(sessionId)) return
+    for (const listener of this.#trialEvictionListeners) {
+      try {
+        listener(sessionId)
+      } catch {
+        // Eviction hooks must never disrupt subsequent trial issuance.
+      }
+    }
+  }
+
+  #pruneExpiredTrials(nowMs: number): void {
+    for (const [sessionId, record] of this.#trials) {
+      if (nowMs >= Date.parse(record.expiresAt)) {
+        this.#evictTrial(sessionId)
+      }
+    }
+  }
+
+  #allocateTrialSlot(): number {
+    const usedSlots = new Set(Array.from(this.#trials.values(), record => record.slotNumber))
+    for (let slot = 1; slot <= this.#trialMaxSlots; slot += 1) {
+      if (!usedSlots.has(slot)) return slot
+    }
+    let leastRecentlyActive: TrialSessionRecord | undefined
+    for (const record of this.#trials.values()) {
+      if (
+        leastRecentlyActive === undefined
+        || record.lastActiveSequence < leastRecentlyActive.lastActiveSequence
+        || (
+          record.lastActiveSequence === leastRecentlyActive.lastActiveSequence
+          && record.sequence < leastRecentlyActive.sequence
+        )
+      ) {
+        leastRecentlyActive = record
+      }
+    }
+    if (leastRecentlyActive === undefined) return 1
+    const recycledSlot = leastRecentlyActive.slotNumber
+    this.#evictTrial(leastRecentlyActive.sessionId)
+    return recycledSlot
+  }
+
+  onTrialSessionEvicted(listener: (sessionId: string) => void): () => void {
+    this.#trialEvictionListeners.add(listener)
+    return () => {
+      this.#trialEvictionListeners.delete(listener)
+    }
+  }
+
+  clearTrialSessions(): void {
+    for (const sessionId of Array.from(this.#trials.keys())) {
+      this.#evictTrial(sessionId)
+    }
+  }
+
+  listTrialSessions(): readonly PatientChannelTrialSessionSummary[] {
+    this.#pruneExpiredTrials(this.#now().getTime())
+    return Array.from(this.#trials.values())
+      .sort((left, right) => left.slotNumber - right.slotNumber)
+      .map(record => ({
+        sessionId: record.sessionId,
+        scopeId: record.scopeId,
+        patientId: record.patientId,
+        workspaceId: record.workspaceId,
+        epoch: record.epoch,
+        scenarioRunId: record.scenarioRunId,
+        slotNumber: record.slotNumber,
+        maxSlots: this.#trialMaxSlots,
+        profile: record.profile,
+        departmentId: record.departmentId,
+        departmentCode: record.departmentCode,
+        departmentNameZh: record.departmentNameZh,
+        departmentNameEn: record.departmentNameEn,
+        visitDate: record.visitDate,
+        createdAt: record.createdAt,
+        lastActiveAt: record.lastActiveAt,
+        expiresAt: record.expiresAt,
+        writeCount: record.writeCount,
+        uploadCount: record.uploadCount,
+      }))
+  }
+
+  #resolveTrialWorkspace(): { workspaceId: string; epoch: string; scenarioRunId: string } | undefined {
+    const demoState = this.unit.workspaces.getWorkspaceState(TRIAL_WORKSPACE_ID)
+    if (demoState?.activeEpoch && demoState.worldMode !== 'live') {
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(TRIAL_WORKSPACE_ID, demoState.activeEpoch)
+      if (scenarioRunId) {
+        return { workspaceId: TRIAL_WORKSPACE_ID, epoch: demoState.activeEpoch, scenarioRunId }
+      }
+    }
+    for (const workspace of this.unit.workspaces.listActiveWorkspaces()) {
+      const state = this.unit.workspaces.getWorkspaceState(workspace.workspaceId)
+      if (!state?.activeEpoch || state.worldMode === 'live') continue
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspace.workspaceId, state.activeEpoch)
+      if (scenarioRunId) {
+        return { workspaceId: workspace.workspaceId, epoch: state.activeEpoch, scenarioRunId }
+      }
+    }
+    return undefined
+  }
+
+  issueTrial(input: {
+    readonly profile?: PrevisitTrialProfile | undefined
+    readonly source: string
+  }): PatientChannelTrialIssueResult {
+    if (!this.#trialEntryEnabled) {
+      throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '当前环境未启用独立试诊入口')
+    }
+    this.#limit(`trial-source:${input.source}`, Math.max(60, this.#trialMaxSlots * 4))
+    const workspace = this.#resolveTrialWorkspace() ?? denied()
+
+    const resolved = resolvePrevisitTrialProfile(input.profile)
+    const nowDate = this.#now()
+    const nowMs = nowDate.getTime()
+    const nowIso = nowDate.toISOString()
+    this.#pruneExpiredTrials(nowMs)
+
+    const slotNumber = this.#allocateTrialSlot()
+    const sessionId = randomUUID()
+    const cookie = credential()
+    const expiresAt = new Date(nowMs + 86_400_000).toISOString()
+    const visitDate = formatShanghaiDate(nowDate)
+    const scopeId = `trial:slot-${slotNumber}:${sessionId}`
+    const sequence = ++this.#nextTrialSequence
+
+    this.#trials.set(sessionId, {
+      sequence,
+      lastActiveSequence: sequence,
+      slotNumber,
+      workspaceId: workspace.workspaceId,
+      epoch: workspace.epoch,
+      scenarioRunId: workspace.scenarioRunId,
+      sessionId,
+      patientId: `trial-patient:${sessionId}`,
+      scopeId,
+      departmentId: resolved.departmentId,
+      departmentCode: resolved.departmentCode,
+      departmentNameZh: resolved.nameZh,
+      departmentNameEn: resolved.nameEn,
+      profile: resolved.profile,
+      visitDate,
+      createdAt: nowIso,
+      lastActiveAt: nowIso,
+      expiresAt,
+      cookieHash: hash(cookie),
+      writeCount: 0,
+      uploadCount: 0,
+    })
+
+    const data = previsitTrialIssueResponseSchema.parse({
+      sessionId,
+      scopeKind: 'previsit',
+      scopeId,
+      expiresAt,
+      slotNumber,
+      activeCount: this.#trials.size,
+      maxSlots: this.#trialMaxSlots,
+      profile: resolved.profile,
+      departmentNameZh: resolved.nameZh,
+      departmentNameEn: resolved.nameEn,
+    })
+
+    return {
+      cookie,
+      cookieName: trialCookieName(slotNumber),
+      pageId: sessionId,
+      secure: false,
+      data,
+    }
+  }
+
+  #authenticateTrialRecord(
+    record: TrialSessionRecord,
+    cookie: string,
+    usage?: 'write' | 'upload',
+  ): PatientChannelSession {
+    const nowDate = this.#now()
+    if (nowDate.getTime() >= Date.parse(record.expiresAt)) {
+      this.#evictTrial(record.sessionId)
+      invalid()
+    }
+    if (!cookie || hash(cookie) !== record.cookieHash) {
+      invalid()
+    }
+    const ws = this.unit.workspaces.getWorkspaceState(record.workspaceId)
+    const activeScenarioRunId = ws?.activeEpoch === record.epoch
+      ? this.unit.workspaces.getActiveScenarioRunId(record.workspaceId, record.epoch)
+      : undefined
+    if (activeScenarioRunId !== record.scenarioRunId) {
+      this.#evictTrial(record.sessionId)
+      invalid()
+    }
+    if (usage === 'write') {
+      this.#limit(`write:${record.sessionId}`, 30)
+      if (record.writeCount >= 300) limited()
+      record.writeCount += 1
+    } else if (usage === 'upload') {
+      this.#limit(`upload:${record.sessionId}`, 4)
+      if (record.uploadCount >= 20) limited()
+      record.uploadCount += 1
+    }
+    const nowIso = nowDate.toISOString()
+    record.lastActiveSequence = ++this.#nextTrialSequence
+    record.lastActiveAt = nowIso
+    return {
+      workspaceId: record.workspaceId,
+      epoch: record.epoch,
+      patientId: record.patientId,
+      scopeKind: 'previsit',
+      scopeId: record.scopeId,
+      sessionId: record.sessionId,
+      verified: false,
+      expiresAt: record.expiresAt,
+      trial: {
+        slotNumber: record.slotNumber,
+        activeCount: this.#trials.size,
+        maxSlots: this.#trialMaxSlots,
+        profile: record.profile,
+        departmentId: record.departmentId,
+        departmentCode: record.departmentCode,
+        departmentNameZh: record.departmentNameZh,
+        departmentNameEn: record.departmentNameEn,
+        visitDate: record.visitDate,
+        createdAt: record.createdAt,
+        lastActiveAt: record.lastActiveAt,
+      },
+    }
   }
 
   registerResolver(kind: PatientChannelScope['scopeKind'] | 'closure-result', resolve: PatientChannelResolver) {
@@ -148,6 +479,12 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   authenticate(cookie: string, expected?: PatientChannelBinding | string, usage?: 'write' | 'upload') {
+    if (typeof expected === 'string' && expected) {
+      const trial = this.#trials.get(expected)
+      if (trial !== undefined) {
+        return this.#authenticateTrialRecord(trial, cookie, usage)
+      }
+    }
     const { session, subject } = this.#lookup(cookie, 'cookie', typeof expected === 'string' ? expected : undefined)
     const { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt } = session
     if (typeof expected === 'object' && (expected.workspaceId !== workspaceId || expected.epoch !== epoch || expected.patientId !== patientId
@@ -162,14 +499,27 @@ export class PatientChannelService implements PatientChannelPort {
       ...(scopeKind === 'previsit' && subject.revisit && { revisit: true }) }
   }
 
+  authenticateCookieHeader(cookieHeader: string, pageId?: string, usage?: 'write' | 'upload') {
+    if (pageId) {
+      const trial = this.#trials.get(pageId)
+      if (trial !== undefined) {
+        const cookie = readCookieFromHeader(cookieHeader, trialCookieName(trial.slotNumber))
+        return this.#authenticateTrialRecord(trial, cookie, usage)
+      }
+    }
+    const cookie = readCookieFromHeader(cookieHeader, 'cm_patient')
+    return this.authenticate(cookie, pageId, usage)
+  }
+
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>) {
     this.#repository.revoke(target, this.unit.businessClock.now(target))
   }
 
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    if (this.#trials.has(page)) denied()
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, page, 'write')
-      if (session.scopeKind !== 'previsit' || page !== session.sessionId) denied()
+      if (session.trial !== undefined || session.scopeKind !== 'previsit' || page !== session.sessionId) denied()
       return this.#withAnswerActors(session, execute)
     }, { auditFailedCommand: true })
   }
@@ -211,9 +561,10 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T {
+    if (expected.trial !== undefined || this.#trials.has(expected.sessionId)) denied()
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, expected, 'write')
-      if (session.scopeKind !== 'previsit' || session.sessionId !== expected.sessionId) denied()
+      if (session.trial !== undefined || session.scopeKind !== 'previsit' || session.sessionId !== expected.sessionId) denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
       const context = { workspaceId, epoch, scenarioRunId }
@@ -242,9 +593,10 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T {
+    if (this.#trials.has(page)) denied()
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie)
-      if (session.scopeKind !== 'roleplay' || session.sessionId !== page) denied()
+      if (session.trial !== undefined || session.scopeKind !== 'roleplay' || session.sessionId !== page) denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
       const context = { workspaceId, epoch, scenarioRunId }
@@ -258,7 +610,7 @@ export class PatientChannelService implements PatientChannelPort {
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, undefined, operation === 'longitudinal.result.confirm' ? 'write' : undefined)
-      if (!session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) denied()
+      if (session.trial !== undefined || !session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch) ?? denied()
       const context = { workspaceId, epoch, scenarioRunId }
@@ -276,7 +628,7 @@ export class PatientChannelService implements PatientChannelPort {
         : 'care-work-item'
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, undefined, operation === 'longitudinal.followup.read' ? undefined : 'write')
-      if (!session.verified || session.scopeKind !== 'followup') denied()
+      if (session.trial !== undefined || !session.verified || session.scopeKind !== 'followup') denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch) ?? denied()
       const context = { workspaceId, epoch, scenarioRunId }
@@ -292,9 +644,10 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    if (this.#trials.has(page)) denied()
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, page)
-      if (session.scopeKind !== 'previsit' || session.sessionId !== page) denied()
+      if (session.trial !== undefined || session.scopeKind !== 'previsit' || session.sessionId !== page) denied()
       const { workspaceId, epoch, patientId, sessionId } = session
       const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
       const context = { workspaceId, epoch, scenarioRunId }
@@ -308,7 +661,7 @@ export class PatientChannelService implements PatientChannelPort {
   optOut(cookie: string) {
     return this.unit.runInTransaction(() => {
       const session = this.authenticate(cookie, undefined, 'write')
-      if (session.scopeKind === 'roleplay') denied()
+      if (session.trial !== undefined || session.scopeKind === 'roleplay') denied()
       return this.#change(session, { status: 'opted-out', sessionId: session.sessionId })
     }, { auditFailedCommand: true })
   }
@@ -399,12 +752,13 @@ export class PatientChannelService implements PatientChannelPort {
 
   consent(cookie: string) {
     const session = this.authenticate(cookie)
-    if (session.scopeKind === 'roleplay') denied()
+    if (session.trial !== undefined || session.scopeKind === 'roleplay') denied()
     const { status } = this.#repository.consent(session)
     return channelConsentSchema.parse({ status })
   }
 
   verify(cookie: string, birthDate: string, source: string, page?: string) {
+    if (page !== undefined && this.#trials.has(page)) denied()
     this.#limitVerification(source, cookie)
     const response = this.unit.runInTransaction(() => {
       const { session, subject } = this.#lookup(cookie, 'cookie', page)

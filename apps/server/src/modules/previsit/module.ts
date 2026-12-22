@@ -8,6 +8,7 @@ import { CommandConflictError, KERNEL_MODEL_EXECUTION_PORT, getTablesByOwner, ty
 import { CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, InvalidVisitFactSource, VISIT_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { PREVISIT_TASK_PORT } from './ports.ts'
+import { EphemeralPrevisitTaskStore, PREVISIT_TRIAL_MONITOR_PORT } from './infra/ephemeral-tasks.ts'
 import { PrevisitTasks } from './infra/tasks.ts'
 
 class PrevisitTaskNotFoundError extends Error {}
@@ -33,18 +34,23 @@ export const previsitModule: ModuleDefinition = {
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'clinical-evidence'],
   ownedTables: getTablesByOwner('previsit'),
-  providesPorts: [PREVISIT_TASK_PORT],
+  providesPorts: [PREVISIT_TASK_PORT, PREVISIT_TRIAL_MONITOR_PORT],
   consumesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, VISIT_FACTS_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT],
   register(context) {
     const unit = context.unitOfWork
     if (!unit) throw new Error('预问诊需要工作单元')
+    const declarations = context.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
     const visitFacts = context.ports.resolve(VISIT_FACTS_PORT)
+    const runtimeAccessor = () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
     const tasks = new PrevisitTasks(unit, context.ports.resolve(CLINICAL_EVIDENCE_PORT),
-      context.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT), visitFacts,
-      () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
+      declarations, visitFacts, runtimeAccessor)
     context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
+    const ephemeral = new EphemeralPrevisitTaskStore(declarations, runtimeAccessor, channel)
+    context.ports.register(PREVISIT_TRIAL_MONITOR_PORT, ephemeral, { providerModuleId: 'previsit' })
+    const unsubscribeEviction = channel.onTrialSessionEvicted(sessionId => ephemeral.evict(sessionId))
+    const unregisterTrialDocs = channel.registerTrialDocumentHandler(req => ephemeral.handleDocumentRequest(req))
     const router = new Hono()
     router.onError((error, c) => {
       if (error instanceof IdentityError) return c.json(apiErrorBody(c, error.code, error.message), error.status)
@@ -61,11 +67,22 @@ export const previsitModule: ModuleDefinition = {
       await next()
     })
     router.get(path, async c => {
-      const session = channel.authenticate(getCookie(c, 'cm_patient') ?? '', c.req.header('x-patient-page') ?? '')
-      if (session.scopeKind !== 'previsit' || c.req.header('x-patient-page') !== session.sessionId) {
+      const cookieHeader = c.req.header('cookie') ?? ''
+      const page = c.req.header('x-patient-page') ?? ''
+      const session = channel.authenticateCookieHeader(cookieHeader, page)
+      if (session.scopeKind !== 'previsit' || page !== session.sessionId) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }
       const wait = c.req.header('x-previsit-wait')
+      if (session.trial !== undefined) {
+        const view = ephemeral.view(session)
+        if (wait !== String(view.revision)) return c.json(view)
+        const signal = c.req.raw.signal
+        await ephemeral.waitForChange(session.sessionId, view.revision, signal)
+        if (signal.aborted) return c.body(null, 204)
+        const current = channel.authenticateCookieHeader(cookieHeader, session.sessionId)
+        return c.json(ephemeral.view(current))
+      }
       const view = tasks.view(session)
       if (wait !== String(view.revision)) return c.json(view)
       // 只传递本会话可见的新快照，事件内容和其他就诊标识不下发。
@@ -86,7 +103,7 @@ export const previsitModule: ModuleDefinition = {
         else signal.addEventListener('abort', finish, { once: true })
       })
       if (signal.aborted) return c.body(null, 204)
-      const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '', session.sessionId)
+      const current = channel.authenticateCookieHeader(cookieHeader, session.sessionId)
       return c.json(tasks.view(current))
     })
     if (context.preset === 'previsit-only') {
@@ -107,11 +124,139 @@ export const previsitModule: ModuleDefinition = {
         : z.string().trim().min(8).max(128).safeParse(clientKeyHeader)
       if (clientKey && !clientKey.success) return invalidInputResponse(c)
       const parsedClientKey = clientKey?.data
+      const cookieHeader = c.req.header('cookie') ?? ''
       const cookie = getCookie(c, 'cm_patient') ?? ''
       const page = c.req.header('x-patient-page') ?? ''
-      const session = channel.authenticate(cookie, page)
+      const session = channel.authenticateCookieHeader(cookieHeader, page)
       if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+      }
+      if (session.trial !== undefined) {
+        if (input.action === 'supplement') {
+          if (!parsedClientKey) return invalidInputResponse(c)
+          const writableSession = channel.authenticateCookieHeader(cookieHeader, page, 'write')
+          return c.json(ephemeral.commitSupplement(writableSession, {
+            text: input.text,
+            author: input.author,
+            source: input.source,
+            idempotencyKey: `previsit-trial-supplement-${session.sessionId}-${parsedClientKey}`,
+            rawInput: input,
+          }))
+        }
+        const view = ephemeral.view(session)
+        const idempotencyKey = parsedClientKey
+          ? `previsit-trial-${session.sessionId}-${parsedClientKey}`
+          : undefined
+        const replay = idempotencyKey ? ephemeral.lookupIdempotency(session, idempotencyKey, input) : undefined
+        const writable = !replay
+          && !view.receipt
+          && view.revision === input.revision
+          && (input.expectedFactsVersion === undefined || view.visitFacts.version === input.expectedFactsVersion)
+        if (writable && input.action === 'message' && input.source === 'guide'
+          && !(view.latestTurn ?? view.opening)?.guides.some(guide => guide === input.text)) return invalidInputResponse(c)
+        const acceptedUtterance = writable && input.action === 'message'
+          ? ephemeral.acceptUtterance(session, {
+              revision: input.revision,
+              text: input.text,
+              source: input.source,
+              expectedFactsVersion: input.expectedFactsVersion,
+            })
+          : undefined
+        const wantsSse = (c.req.header('accept') ?? '').includes('text/event-stream')
+        const commitTrialAction = (suggestion: Awaited<ReturnType<typeof ephemeral.suggest>> | undefined) => {
+          const currentSession = channel.authenticateCookieHeader(cookieHeader, page, 'write')
+          if (input.action === 'message') {
+            return ephemeral.commitMessage(currentSession, {
+              revision: input.revision,
+              text: input.text,
+              source: input.source,
+              expectedFactsVersion: input.expectedFactsVersion,
+              acceptedUtterance,
+              idempotencyKey,
+              rawInput: input,
+              suggestion,
+            })
+          }
+          if (input.action === 'open') {
+            return ephemeral.commitOpen(currentSession, {
+              revision: input.revision,
+              expectedFactsVersion: input.expectedFactsVersion,
+              idempotencyKey,
+              rawInput: input,
+              suggestion,
+            })
+          }
+          return ephemeral.commitSubmit(currentSession, {
+            revision: input.revision,
+            expectedFactsVersion: input.expectedFactsVersion,
+            idempotencyKey,
+            rawInput: input,
+          })
+        }
+        if (wantsSse) {
+          const encoder = new TextEncoder()
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              const send = (event: string, data: unknown) => {
+                try {
+                  controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+                } catch {
+                  // 客户端断开连接时静默忽略写入失败。
+                }
+              }
+              try {
+                if (acceptedUtterance) {
+                  send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
+                }
+                const respondent = input.action === 'message'
+                  ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
+                  : 'self'
+                const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
+                  ? await ephemeral.suggest(session, '', 'self', {
+                      onProgress: event => send('progress', event),
+                      onPreview: text => send('preview', { text }),
+                    })
+                  : input.action === 'message' && writable
+                    ? await ephemeral.suggest(session, input.text, respondent, {
+                        onProgress: event => send('progress', event),
+                        onPreview: text => send('preview', { text }),
+                      })
+                    : undefined
+                const resultView = replay ?? commitTrialAction(suggestion)
+                send('complete', resultView)
+              } catch (error) {
+                const code = error instanceof IdentityError
+                  ? error.code
+                  : error instanceof CommandConflictError
+                    ? error.code
+                    : 'PREVISIT_ERROR'
+                const message = error instanceof Error ? error.message : '预问诊处理失败'
+                send('error', { code, message, recoverable: error instanceof CommandConflictError })
+              } finally {
+                try {
+                  controller.close()
+                } catch {
+                  // 流可能已被取消。
+                }
+              }
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-store',
+              Connection: 'keep-alive',
+            },
+          })
+        }
+        if (replay) return c.json(replay)
+        const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
+          ? await ephemeral.suggest(session, '', 'self')
+          : input.action === 'message' && writable
+            ? await ephemeral.suggest(session, input.text, input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self'))
+            : undefined
+        return c.json(commitTrialAction(suggestion))
       }
       if (input.action === 'supplement') {
         if (!parsedClientKey) return invalidInputResponse(c)
@@ -297,5 +442,12 @@ export const previsitModule: ModuleDefinition = {
       }))
     })
     context.mountRoutes('/', router)
+    return {
+      close() {
+        unsubscribeEviction()
+        unregisterTrialDocs()
+        ephemeral.clearAll()
+      },
+    }
   },
 }

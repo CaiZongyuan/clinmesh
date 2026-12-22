@@ -89,10 +89,27 @@ function stageIndex(stage: string | undefined): { step: number; warn: boolean; d
   }
 }
 
+const modePreferencesSchema = coronarySelectionSchema.pick({
+  previsitMode: true,
+  participation: true,
+  handoff: true,
+})
+type ModePreferences = z.infer<typeof modePreferencesSchema>
+
 function restore(key: string) {
   try {
     return coronarySelectionSchema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null')).data
   } catch { return undefined }
+}
+
+function restorePreferences(key: string): ModePreferences | undefined {
+  try {
+    return modePreferencesSchema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null')).data
+  } catch { return undefined }
+}
+
+function savePreferences(key: string, prefs: ModePreferences) {
+  try { sessionStorage.setItem(key, JSON.stringify(prefs)) } catch { /* The mounted session retains the selection. */ }
 }
 
 function subscribeJourney(notify: () => void) {
@@ -144,11 +161,19 @@ function CaseSelection({
   const zh = locale === 'zh-CN'
   const { workspaceId, epoch, practitionerRoleId } = session.actor
   const client = useQueryClient()
+  const prefsScope = `${scope}:prefs`
   const [run, setRun] = useState(() => restore(scope))
+  const [initialPrefs] = useState(() => restorePreferences(prefsScope))
   const [draftId, setDraftId] = useState(run?.draftId ?? options[0]!)
-  const [previsitMode, setPrevisitMode] = useState<NonNullable<CoronarySelection['previsitMode']>>(run?.previsitMode ?? 'human')
-  const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
-  const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
+  const [previsitMode, setPrevisitMode] = useState<NonNullable<CoronarySelection['previsitMode']>>(
+    initialPrefs?.previsitMode ?? run?.previsitMode ?? run?.participation ?? 'human',
+  )
+  const [participation, setParticipation] = useState<CoronarySelection['participation']>(
+    initialPrefs?.participation ?? run?.participation ?? 'ai',
+  )
+  const [mode, setMode] = useState(
+    initialPrefs?.handoff ?? run?.handoff ?? (run ? 'manual' : 'automatic'),
+  )
   const [requestedPrompt, setPrompt] = useState<PromptState | null>(null)
   const [dismissedConflict, setDismissedConflict] = useState(false)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
@@ -286,10 +311,17 @@ function CaseSelection({
     end.reset()
     prepare.reset()
     setDraftId(next.draftId)
+    const nextPrevisit = next.previsitMode ?? next.participation
+    const nextHandoff = next.handoff ?? 'manual'
     try { sessionStorage.setItem(scope, JSON.stringify(next)) } catch { /* The mounted session retains the intent. */ }
-    setPrevisitMode(next.previsitMode ?? next.participation)
+    savePreferences(prefsScope, {
+      previsitMode: nextPrevisit,
+      participation: next.participation,
+      handoff: nextHandoff,
+    })
+    setPrevisitMode(nextPrevisit)
     setParticipation(next.participation)
-    setMode(next.handoff ?? 'manual')
+    setMode(nextHandoff)
     setRun(next)
   }
 
@@ -500,7 +532,10 @@ function CaseSelection({
                       variant="ghost"
                       aria-pressed={value === previsitMode}
                       disabled={prepare.isPending}
-                      onClick={() => setPrevisitMode(value)}
+                      onClick={() => {
+                        setPrevisitMode(value)
+                        savePreferences(prefsScope, { previsitMode: value, participation, handoff: mode })
+                      }}
                       className={cn(
                         'rounded-md',
                         value === previsitMode
@@ -528,7 +563,10 @@ function CaseSelection({
                       variant="ghost"
                       aria-pressed={value === participation}
                       disabled={prepare.isPending}
-                      onClick={() => setParticipation(value)}
+                      onClick={() => {
+                        setParticipation(value)
+                        savePreferences(prefsScope, { previsitMode, participation: value, handoff: mode })
+                      }}
                       className={cn(
                         'rounded-md',
                         value === participation
@@ -554,7 +592,10 @@ function CaseSelection({
                       variant="ghost"
                       aria-pressed={mode === id}
                       disabled={prepare.isPending}
-                      onClick={() => setMode(id)}
+                      onClick={() => {
+                        setMode(id)
+                        savePreferences(prefsScope, { previsitMode, participation, handoff: id })
+                      }}
                       className={cn(
                         'rounded-md',
                         mode === id

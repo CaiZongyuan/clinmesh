@@ -1,11 +1,17 @@
 import * as z from 'zod/mini'
-import { Lock } from 'lucide-react'
-import { patientSessionSchema, previsitEntryErrorSchema, type PrevisitEntryErrorCode } from '@clinmesh/contracts/patient-channel'
+import { Lock, RotateCcw } from 'lucide-react'
+import {
+  patientSessionSchema,
+  previsitEntryErrorSchema,
+  type PrevisitEntryErrorCode,
+  type PrevisitTrialIssueResponse,
+} from '@clinmesh/contracts/patient-channel'
 import { Previsit } from './previsit.tsx'
 import type { PrevisitExtensionSlots } from './previsit-slots.ts'
 import { readPrevisitSse } from './sse.ts'
 import { renderTree, unmountTree } from './store.ts'
 import { taskSchema, type Send, type SendInput, type StreamState, type Task } from './task.ts'
+import { requestTrialPrevisit, resolveTrialProfileFromSearch } from './trial-entry.ts'
 
 const binding = z.object({ page: z.uuid(), nonce: z.string() })
 const key = 'patient-previsit-page'
@@ -45,17 +51,55 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
   let life = new AbortController()
   let watch: AbortController | undefined
   let task: Task | undefined
+  let trial: PrevisitTrialIssueResponse | undefined
   let stream: StreamState | undefined
   let pendingMutation: PendingMutation | undefined
   let writing = false
   let opening: AbortSignal | undefined
+  function restartTrial() {
+    life.abort()
+    watch?.abort()
+    life = new AbortController()
+    page = ''
+    token = ''
+    task = undefined
+    trial = undefined
+    stream = undefined
+    pendingMutation = undefined
+    writing = false
+    opening = undefined
+    paint()
+    void load()
+  }
   function paint(retry = false) {
     main.hidden = document.hidden
+    const effectiveSlots: PrevisitExtensionSlots | undefined = trial
+      ? {
+          ...options.slots,
+          headerActions: (
+            <>
+              <div className="pv-trial-actions" data-slot="trial-header-actions">
+                <span className="pv-trial-badge" role="status">体验模式</span>
+                <button
+                  type="button"
+                  className="pv-trial-restart"
+                  disabled={writing}
+                  onClick={restartTrial}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  重新试诊
+                </button>
+              </div>
+              {options.slots?.headerActions}
+            </>
+          ),
+        }
+      : options.slots
     if (task)
       renderTree(
         <>
           <div hidden={retry}>
-            <Previsit key={page} view={task} page={page} send={send} stream={stream} slots={options.slots} />
+            <Previsit key={page} view={task} page={page} send={send} stream={stream} slots={effectiveSlots} />
           </div>
           {retry && <button onClick={() => void load()}>重新加载</button>}
         </>,
@@ -77,6 +121,7 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
     watch?.abort()
     page = token = ''
     task = undefined
+    trial = undefined
     stream = undefined
     pendingMutation = undefined
     history.replaceState(null, '', location.pathname)
@@ -340,6 +385,17 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
           history.replaceState(null, '', location.pathname)
         }
       }
+      if (!page) {
+        const result = await requestTrialPrevisit(signal, resolveTrialProfileFromSearch(location.search))
+        signal.throwIfAborted()
+        if (result.kind === 'disabled') {
+          end(result.code)
+          return
+        }
+        // 试诊凭证仅保存在当前标签页内存中，绝不写入 sessionStorage 或 history.state。
+        page = result.page
+        trial = result.session
+      }
       if (!page) return end()
       if (!(await request())) return
       paint()
@@ -379,7 +435,7 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
   }
   function restore(mismatch: () => void) {
     if (document.hidden) return clear()
-    if (page && history.state && restored() !== page) return mismatch()
+    if (!trial && page && history.state && restored() !== page) return mismatch()
     if (!page || writing) {
       main.hidden = false
       return
@@ -392,8 +448,10 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
     life = new AbortController()
     writing = false
     task = undefined
+    trial = undefined
     stream = undefined
     pendingMutation = undefined
+    opening = undefined
     document.title = '诊前对话'
     token = location.hash.slice(1)
     page = token ? '' : restored()
@@ -413,8 +471,10 @@ export function createPrevisitController(main: HTMLElement, options: PrevisitCon
     life.abort()
     watch?.abort()
     task = undefined
+    trial = undefined
     stream = undefined
     pendingMutation = undefined
+    opening = undefined
     token = page = ''
     main.classList.remove('patient')
     unmountTree(main)

@@ -368,3 +368,56 @@ export const intakeViewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean(), sandbox: z.optional(z.boolean()) }),
 ])
 export type IntakeView = z.infer<typeof intakeViewSchema>
+
+// ── Isolated Trial Previsit Pool Schemas (Zero Formal SQLite Writes) ─────────
+
+export const DEFAULT_PREVISIT_TRIAL_MAX_SLOTS = 15
+
+export const previsitTrialProfileSchema = z.enum([
+  'ent',
+  'cardiology',
+  'general',
+  'gastroenterology',
+  'endocrinology',
+])
+export type PrevisitTrialProfile = z.infer<typeof previsitTrialProfileSchema>
+
+export interface PrevisitTrialProfileSpec {
+  readonly profile: PrevisitTrialProfile
+  readonly departmentId: string
+  readonly departmentCode: string
+  readonly nameZh: string
+  readonly nameEn: string
+}
+
+export const PREVISIT_TRIAL_PROFILES: readonly PrevisitTrialProfileSpec[] = [
+  { profile: 'ent', departmentId: 'department-ent', departmentCode: 'ENT', nameZh: '耳科', nameEn: 'Otology' },
+  { profile: 'cardiology', departmentId: 'department-cardiology', departmentCode: 'CARD', nameZh: '心血管内科', nameEn: 'Cardiology' },
+  { profile: 'general', departmentId: 'department-general-medicine', departmentCode: 'GM', nameZh: '全科医学科', nameEn: 'General Medicine' },
+  { profile: 'gastroenterology', departmentId: 'department-gastroenterology', departmentCode: 'GI', nameZh: '消化内科', nameEn: 'Gastroenterology' },
+  { profile: 'endocrinology', departmentId: 'department-endocrinology', departmentCode: 'ENDO', nameZh: '内分泌科', nameEn: 'Endocrinology' },
+] as const
+
+export function resolvePrevisitTrialProfile(profile?: PrevisitTrialProfile): PrevisitTrialProfileSpec {
+  return PREVISIT_TRIAL_PROFILES.find(item => item.profile === (profile ?? 'ent')) ?? PREVISIT_TRIAL_PROFILES[0]!
+}
+
+export const previsitTrialIssueInputSchema = z.strictObject({
+  profile: z.optional(previsitTrialProfileSchema),
+})
+export type PrevisitTrialIssueInput = z.infer<typeof previsitTrialIssueInputSchema>
+
+export const previsitTrialIssueResponseSchema = z.strictObject({
+  sessionId: z.uuid(),
+  scopeKind: z.literal('previsit'),
+  scopeId: z.string().check(z.minLength(1), z.maxLength(256)),
+  expiresAt: z.iso.datetime({ offset: true }),
+  slotNumber: z.int().check(z.positive()),
+  activeCount: z.int().check(z.positive()),
+  maxSlots: z.int().check(z.positive()),
+  profile: previsitTrialProfileSchema,
+  departmentNameZh: z.string().check(z.minLength(1), z.maxLength(128)),
+  departmentNameEn: z.string().check(z.minLength(1), z.maxLength(128)),
+  entryPath: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
+})
+export type PrevisitTrialIssueResponse = z.infer<typeof previsitTrialIssueResponseSchema>
