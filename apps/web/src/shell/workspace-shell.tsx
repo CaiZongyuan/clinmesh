@@ -240,12 +240,8 @@ function actingPractitionerLabel(
   messages: ReturnType<typeof getWorkspaceMessages>,
 ): string {
   const roleLabel = messages[roleMessageKeys[role.code]]
-  const practitionerName = clinicalDisplayName(role.practitionerName)
+  const practitionerName = role.practitionerName
   return practitionerName === roleLabel ? roleLabel : `${roleLabel} · ${practitionerName}`
-}
-
-function clinicalDisplayName(value: string): string {
-  return value.replace(/^合成/, '').replace(/^Synthetic\s+/i, '')
 }
 
 function firstValue<Value extends string>(values: Value[]): Value | undefined {
@@ -466,7 +462,7 @@ function UserMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
+              <span className="block text-foreground">{session.user.name}</span>
               <span className="block text-xs font-normal text-muted-foreground">{session.user.email}</span>
             </span>
             <Badge variant="outline">{zh ? '切换工作台 · 保留原单与草稿' : 'Switch workbench · drafts preserved'}</Badge>
@@ -493,7 +489,7 @@ function UserMenu({
                     const isCurrent = role.id === session.actor.practitionerRoleId
                     const todoCount = roleTodoCount(role.code)
                     const label = actingPractitionerLabel(role, messages)
-                    const monogram = clinicalDisplayName(role.practitionerName).slice(0, 1) || label.slice(0, 1)
+                    const monogram = role.practitionerName.slice(0, 1) || label.slice(0, 1)
                     return (
                       <DropdownMenuRadioItem
                         aria-label={label}
@@ -516,7 +512,7 @@ function UserMenu({
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="line-clamp-1 font-medium text-foreground">{label}</span>
                             <span className="line-clamp-1 text-xs text-muted-foreground">
-                              {clinicalDisplayName(role.locationName ?? role.locationId)}
+                              {role.locationName ?? role.locationId}
                             </span>
                             <span className="mt-0.5 flex flex-wrap items-center gap-1">
                               {isCurrent ? (
@@ -1415,7 +1411,7 @@ export function WorkspaceShell({
                 <FieldLabel htmlFor="workspace-working-location">{messages.workingLocation}</FieldLabel>
                 <WorkspaceSelect
                   id="workspace-working-location"
-                  items={workingRoles.map(role => ({ value: role.id, label: clinicalDisplayName(role.locationName ?? role.locationId) }))}
+                  items={workingRoles.map(role => ({ value: role.id, label: role.locationName ?? role.locationId }))}
                   onValueChange={value => { if (value !== null) onRoleChange(value) }}
                   value={session.actor.practitionerRoleId ?? null}
                 />

@@ -271,12 +271,12 @@ function CaseSelection({
     onPendingChange?.(prepare.isPending || end.isPending)
   }, [end.isPending, onPendingChange, prepare.isPending])
 
-  function buildFreshSelection(targetDraftId: CoronarySelection['draftId'], base?: CoronarySelection): CoronarySelection {
+  function buildFreshSelection(targetDraftId: CoronarySelection['draftId']): CoronarySelection {
     return {
       draftId: targetDraftId,
-      previsitMode: bridge ? 'human' : (base?.previsitMode ?? previsitMode),
-      participation: bridge ? 'human' : (base?.participation ?? participation),
-      handoff: bridge ? 'manual' : (base?.handoff ?? mode),
+      previsitMode: bridge ? 'human' : previsitMode,
+      participation: bridge ? 'human' : participation,
+      handoff: bridge ? 'manual' : mode,
       version: coronaryVersion,
       runId: newIdempotencyKey(),
     }
@@ -337,7 +337,7 @@ function CaseSelection({
   }
 
   function handleConfirmRestart(target: CoronaryActiveRun) {
-    const next = buildFreshSelection(target.draftId, target.selection)
+    const next = buildFreshSelection(target.draftId)
     prepare.mutate({ selection: next, restart: true, confirmPending: target.pendingItems.length > 0 })
   }
 

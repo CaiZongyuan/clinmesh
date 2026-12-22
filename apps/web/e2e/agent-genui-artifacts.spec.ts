@@ -258,7 +258,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     try {
       await offlinePage.goto(pathToFileURL(exportedPath).href, { waitUntil: 'load' })
       expect(offlinePage.url().startsWith('file://')).toBe(true)
-      await expect(offlinePage.getByText('ClinMesh 临床只读分析产物 · 合成演示数据，非正式临床医嘱')).toBeVisible()
+      await expect(offlinePage.getByText('ClinMesh 临床只读分析产物 · 非正式临床医嘱')).toBeVisible()
       await expect(offlinePage.getByText('血常规 WBC', { exact: true })).toBeVisible()
 
       const offlineFrame = offlinePage.locator('iframe#cm-export-frame')

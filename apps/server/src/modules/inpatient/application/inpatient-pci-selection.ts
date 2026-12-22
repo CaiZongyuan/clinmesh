@@ -57,18 +57,18 @@ export class InpatientPciSelectionService {
         continue
       }
       if (measurement.unit === null) incomplete.push(`测量单位未知：${kind}`)
-      else if (measurement.unit !== 'mm') incompatible.push(`测量单位不匹配合成协议：${kind}`)
+      else if (measurement.unit !== 'mm') incompatible.push(`测量单位不匹配协议要求：${kind}`)
       const expectedObject = kind === 'lesion-length' ? 'lesion' : 'reference-lumen'
       if (measurement.object === 'unknown') incomplete.push(`测量对象未知：${kind}`)
-      else if (measurement.object !== expectedObject) incompatible.push(`测量对象不能替代合成协议要求：${kind}`)
+      else if (measurement.object !== expectedObject) incompatible.push(`测量对象不能替代协议要求：${kind}`)
       if (kind === 'lesion-length' && measurement.site !== parameters!.targetSite) {
         incompatible.push('病变测量部位与靶部位矛盾')
       }
       if (!measurement.source.synthetic) {
-        incompatible.push('本依据包仅核验合成病例测量，不提供真实临床适用证明')
+        incompatible.push('本依据包仅核验当前病例测量，不提供外部临床适用证明')
       }
       if (kind === 'lesion-length' ? measurement.value < 5 || measurement.value > 16 : measurement.value !== 3) {
-        incompatible.push(`测量不在已核验仿真范围：${kind}`)
+        incompatible.push(`测量不在已核验范围内：${kind}`)
       }
     }
     if (parameters?.requestId !== undefined) {
@@ -103,9 +103,9 @@ export class InpatientPciSelectionService {
       const missing = [...incomplete]
       const notApplicable = [...incompatible]
       if (item === null) missing.push('本院尚未安装此版本的可收费耗材')
-      if (!combinationAvailable) missing.push('合成兼容组合存在未安装或版本不匹配的器械')
+      if (!combinationAvailable) missing.push('兼容组合存在未安装或版本不匹配的器械')
       if (quantity === null) missing.push('缺少医生独立确认的预计数量及依据')
-      else if (quantity !== 1) notApplicable.push('预计数量不在已核验的单病变各一件仿真范围')
+      else if (quantity !== 1) notApplicable.push('预计数量不在已核验的单病变各一件范围内')
       const group = pciEquivalentGroups.find(candidate => candidate.members.some(member => member.materialId === definition.materialId))
       const approved = confirmation?.parameters.approvedMaterialIds ?? []
       if (!draft && !approved.includes(definition.materialId) && !group?.members.some(member => approved.includes(member.materialId))) {

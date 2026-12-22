@@ -16,8 +16,8 @@ export function resetImpact(locale: WorkspaceLocale, clearPatientLibrary = false
     ? 'Clear the patient library, including source history, Patient Personas and case truth, from the current workspace. Previous clinical records and audits remain archived. Standard catalogs, orderable laboratory services and accounts are retained.'
     : 'Restart clinical progress for registrations, consultations, orders, reports, payments and dispensing. Generated patients, source history, Patient Personas and case truth are retained, and started cases return to registration. Previous records remain archived; standard catalogs, laboratory services and accounts are retained.'
   return clearPatientLibrary
-    ? '从当前工作台清空合成患者、来源病史、患者档案和本次病例真值；旧轮次诊疗与审计记录归档，不物理删除。标准目录、可开检验和账号保留。'
-    : '重置挂号、问诊、医嘱、报告、收费和发药进度，已开始病例重新进入待就诊状态。合成患者、来源病史、患者档案和本次病例真值保留；旧轮次记录归档，标准目录、可开检验和账号保留。'
+    ? '从当前工作台清空患者、来源病史、患者档案和本次病例真值；旧轮次诊疗与审计记录归档，不物理删除。标准目录、可开检验和账号保留。'
+    : '重置挂号、问诊、医嘱、报告、收费和发药进度，已开始病例重新进入待就诊状态。患者、来源病史、患者档案和本次病例真值保留；旧轮次记录归档，标准目录、可开检验和账号保留。'
 }
 
 export function ScenarioResetControl({ disabled, error, locale, onReset, pending }: {
@@ -54,7 +54,7 @@ export function ScenarioResetControl({ disabled, error, locale, onReset, pending
           </AlertDialogHeader>
           <Field orientation="horizontal">
             <Checkbox checked={clearPatientLibrary} disabled={pending} id="reset-clear-patients" onCheckedChange={value => setClearPatientLibrary(value === true)} />
-            <FieldLabel htmlFor="reset-clear-patients">{zh ? '同时清空合成患者库' : 'Also clear the synthetic patient library'}</FieldLabel>
+            <FieldLabel htmlFor="reset-clear-patients">{zh ? '同时清空患者库' : 'Also clear the patient library'}</FieldLabel>
           </Field>
           {error === null ? null : <Alert variant="destructive"><AlertTitle>{zh ? '重置失败' : 'Reset failed'}</AlertTitle><AlertDescription>{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</AlertDescription></Alert>}
           <AlertDialogFooter>

@@ -225,7 +225,7 @@ describe('Agent-ready UI SDK contracts', () => {
     await screen.findByRole('alertdialog')
 
     const toggleResult = await agent.act({
-      steps: [{ action: 'setChecked', args: [true], ref: '同时清空合成患者库' }],
+      steps: [{ action: 'setChecked', args: [true], ref: '同时清空患者库' }],
     })
     expect(toggleResult.ok, toggleResult.error?.message).toBe(true)
 
@@ -242,7 +242,7 @@ describe('Agent-ready UI SDK contracts', () => {
       await agent.act({
         steps: [
           { action: 'press', ref: '重置数据' },
-          { action: 'setChecked', args: [true], ref: '同时清空合成患者库' },
+          { action: 'setChecked', args: [true], ref: '同时清空患者库' },
         ],
       })
     }

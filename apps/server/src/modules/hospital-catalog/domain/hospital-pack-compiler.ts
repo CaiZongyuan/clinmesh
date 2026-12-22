@@ -5,7 +5,6 @@ import {
   inpatientSurgeryCatalogSchema,
 } from '@clinmesh/contracts/inpatient-surgery'
 import {
-  SYNTHETIC_PACKAGE_INSERT_DISCLAIMER,
   medicationPackageInsertSchema,
   type MedicationPackageInsert,
   type MedicationRoute,
@@ -445,10 +444,7 @@ export function compileHospitalPack(
   if (externalFiles.medicationPackageInserts !== undefined) {
     const parsedInserts = medicationPackageInsertsFileSchema.parse(externalFiles.medicationPackageInserts)
     for (const [key, value] of Object.entries(parsedInserts.inserts)) {
-      packageInsertsMap[key] = Object.freeze(medicationPackageInsertSchema.parse({
-        ...value,
-        disclaimer: SYNTHETIC_PACKAGE_INSERT_DISCLAIMER,
-      }))
+      packageInsertsMap[key] = Object.freeze(medicationPackageInsertSchema.parse(value))
     }
   }
 

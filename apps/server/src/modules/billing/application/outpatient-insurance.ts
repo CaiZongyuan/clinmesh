@@ -94,14 +94,14 @@ export function readOutpatientInsuranceSourceFromPorts(
         if (legacy === undefined) {
           throw new InsuranceError(
             'INSURANCE_COVERAGE_UNAVAILABLE',
-            '原费用缺少合成医保目录映射，不可按零值结算',
+            '原费用缺少医保目录映射，不可按零值结算',
             409,
           )
         }
         if (!charge.source_reference.startsWith(legacy.sourcePrefix)) {
           throw new InsuranceError(
             'INSURANCE_COVERAGE_MISSING',
-            '原费用缺少合成目录映射，不可按零值结算',
+            '原费用缺少目录映射，不可按零值结算',
           )
         }
         const outerCode = `synthetic-op-${charge.category}:${charge.source_reference}`
@@ -117,7 +117,7 @@ export function readOutpatientInsuranceSourceFromPorts(
               if (row.unitPriceFen === null || resolved.status !== 'valid') {
                 throw new InsuranceError(
                   'INSURANCE_COVERAGE_UNAVAILABLE',
-                  '处方明细缺少合成医保目录映射，不可按零值结算',
+                  '处方明细缺少医保目录映射，不可按零值结算',
                   409,
                 )
               }
@@ -157,7 +157,7 @@ export function readOutpatientInsuranceSourceFromPorts(
         if (resolved.status === 'invalid') {
           throw new InsuranceError(
             'INSURANCE_COVERAGE_UNAVAILABLE',
-            '原费用缺少合成医保目录映射，不可按零值结算',
+            '原费用缺少医保目录映射，不可按零值结算',
             409,
           )
         }

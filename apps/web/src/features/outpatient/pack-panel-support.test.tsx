@@ -221,7 +221,7 @@ it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事�
   Object.assign(ledger.facts[0]!, { requiresRecheckPrompt: false, qualityFlags: [], eligibleForScoringAndRedLine: true, ineligibleReasons: [] })
   stub(undefined, [card({ cardId: 'report-list', timing: 'report-arrived', ruleOutItems: sampleLabs, basedOnFactVersions }),
     card({ cardId: 'claim', timing: 'report-arrived', category: 'guideline-advice', basedOnFactVersions,
-      knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生审核',
       suggestions: [{ actionKind: 'review-guideline', id: 'review', labelZh: '核对', itemCodes: ['2160-0'] }],
       source: { label: '合成规则', citation: { sourceId: 'synthetic', title: '合成试验条款', version: '2026', page: 18,
         quoteFragment: '试验原文', sha256: 'a'.repeat(64) } },
@@ -232,7 +232,7 @@ it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事�
   if (version === '2') {
     expect(await screen.findByRole('checkbox', { name: '血清肌酐' })).toBeTruthy()
     expect(screen.getByText(/合成试验条款/)).toBeTruthy()
-    expect(screen.getByText(/未经医生检查/)).toBeTruthy()
+    expect(screen.getByText('未经医生审核')).toBeTruthy()
   } else {
     await screen.findAllByText(/缺少病例依据/)
     expect(screen.queryByText(/合成试验条款/)).toBeNull()
@@ -408,9 +408,9 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
         id: 'ldl', catalogItemId: '血脂', indicationCode: 'clinical-evaluation', status: 'reported', previousReports: [],
         serviceRequestId: 'sr', serviceRequestVersion: '1', taskId: 'task', taskVersion: '1', version: revision,
         report: { diagnosticReportId: 'lab-' + revision, diagnosticReportVersion: String(revision), revisionNumber: revision,
-          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。', issuedAt: at, specimenId: 's', status: 'final',
+          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '检验结果见明细。', issuedAt: at, specimenId: 's', status: 'final',
           results: [{ code: '13457-7', display: 'LDL-C', interpretation: 'high', observationId: 'o',
-            referenceRange: { text: '合成范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
+            referenceRange: { text: '成人参考范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
       }] : [] } }} />
   </QueryClientProvider>
   const view = render(display(0))
@@ -421,6 +421,7 @@ it('当前报告按版次逐份查看，存在有效摘要且全部已查看即�
   expect(screen.queryByText('诊断建议')).toBeNull()
   view.rerender(display(1))
   expect(screen.queryByText(/仅用于仿真/)).toBeNull()
+  expect(screen.getByText('检验结果见明细。')).toBeTruthy()
   expect(screen.getByText('综合评估')).toBeTruthy()
   expect(screen.getByText('待医生判断')).toBeTruthy()
   expect(screen.getByText('已更新 · 0 份待查看')).toBeTruthy()

@@ -1253,7 +1253,7 @@ export class OutpatientLaboratoryService {
         throw createDiagnosticsWorkflowError(
           this.#contextPort,
           'LABORATORY_GENERATION_UNSUPPORTED',
-          '住院检验必须从固定合成来源生成结果',
+          '住院检验必须从病例来源生成结果',
         )
       }
       let laboratoryResultFact = input.resultSnapshot?.content
@@ -1308,7 +1308,7 @@ export class OutpatientLaboratoryService {
               : { version: laboratoryService.specimen.version }),
           }],
           text: laboratoryService === undefined
-            ? 'Synthetic blood specimen'
+            ? 'Blood specimen'
             : laboratoryService.specimen.display,
         },
         subject: { reference: `Patient/${request.patient_id}` },
@@ -2311,7 +2311,7 @@ export class OutpatientLaboratoryService {
         resourceType: 'Specimen',
         id: specimenId,
         status: 'available',
-        type: { text: 'Synthetic nasopharyngeal swab and blood specimen' },
+        type: { text: 'Nasopharyngeal swab and blood specimen' },
         subject: { reference: `Patient/${input.payload.patientId}` },
         request: [{ reference: `ServiceRequest/${input.payload.serviceRequestId}` }],
         receivedTime: now,
@@ -2354,7 +2354,7 @@ export class OutpatientLaboratoryService {
         resourceType: 'DiagnosticReport',
         id: diagnosticReportId,
         status: 'final',
-        code: { text: 'Synthetic fever laboratory panel' },
+        code: { text: 'Fever laboratory panel' },
         subject: { reference: `Patient/${input.payload.patientId}` },
         encounter: { reference: `Encounter/${input.payload.encounterId}` },
         basedOn: [{ reference: `ServiceRequest/${input.payload.serviceRequestId}` }],
@@ -2601,7 +2601,7 @@ export class OutpatientLaboratoryService {
         throw createDiagnosticsWorkflowError(
           this.#contextPort,
           'LABORATORY_GENERATION_UNSUPPORTED',
-          '本次住院缺少可用合成病例来源或不在院',
+          '本次住院缺少可用病例来源或不在院',
         )
       }
       return { case_id: admission.admission_id, patient_id: admission.patient_id, status: 'admitted' }
@@ -2652,7 +2652,7 @@ export class OutpatientLaboratoryService {
     throw createDiagnosticsWorkflowError(
       this.#contextPort,
       'LABORATORY_GENERATION_UNSUPPORTED',
-      'The case has no synthetic case materialization to generate this laboratory service from',
+      'The case has no source materialization to generate this laboratory service from',
     )
   }
 

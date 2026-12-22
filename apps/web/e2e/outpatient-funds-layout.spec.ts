@@ -20,7 +20,7 @@ test('收费建议布局保留一行四状态、并排筛选和紧凑的收款�
         const range = document.createRange(); range.selectNodeContents(element)
         return range.getClientRects().length
       }))).toEqual([1, 1, 1, 1])
-      const fields = await Promise.all(['合成现金', '合成银行卡', '合成移动支付', '支付处理结果'].map(name => page.getByLabel(name, { exact: true }).boundingBox()))
+      const fields = await Promise.all(['现金', '银行卡', '移动支付', '支付处理结果'].map(name => page.getByLabel(name, { exact: true }).boundingBox()))
       expect(fields[0]!.y).toBe(fields[1]!.y)
       expect(fields[2]!.y).toBe(fields[3]!.y)
       if (width === 1101) expect(fields[0]!.y).toBe(fields[3]!.y)

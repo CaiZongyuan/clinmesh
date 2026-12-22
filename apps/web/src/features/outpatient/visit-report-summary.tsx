@@ -1,4 +1,3 @@
-import { clinicalConclusion } from './report-conclusion.ts'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -52,7 +51,7 @@ function Summary({ detail, locale, onOpen, facts }: SummaryProps & { facts: Clin
             <MeasurementHistory facts={facts} locale={locale} observationId={result.observationId} value={result.value} unit={result.unit.code} />
           </div>
         ))}
-        <p className="line-clamp-2">{'conclusion' in report ? clinicalConclusion(report.conclusion) : 'diagnosis' in report ? report.diagnosis : null}</p>
+        <p className="line-clamp-2">{'conclusion' in report ? report.conclusion.trim() : 'diagnosis' in report ? report.diagnosis : null}</p>
       </div>
     ))}
   </section>

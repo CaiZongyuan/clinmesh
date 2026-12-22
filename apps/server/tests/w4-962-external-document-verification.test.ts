@@ -145,7 +145,7 @@ describe('#962 外院资料诊前交付、2步核验采信、3项独立审计事
     const runtime = await bootRuntime()
     const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, PASSWORD)
     const material = {
-      institution: '青川市第二医院（合成）',
+      institution: '青川市第二医院',
       title: '冠脉 CTA 文字报告',
       date: '2026-08-20',
       page: 2,

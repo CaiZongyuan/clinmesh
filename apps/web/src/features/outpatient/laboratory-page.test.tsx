@@ -482,8 +482,8 @@ describe('outpatient single-track laboratory workspace', () => {
     const api = recoveryApi(failed), zh = locale === 'zh-CN'
     renderRecovery(api, { locale })
     expect(screen.getByText(zh
-      ? '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
-      : 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
+      ? '该病例的检验数据与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
+      : 'This case’s laboratory data is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
     const title = zh ? '不兼容合成检验' : service.nameEn
     expect(screen.getByText(zh ? '未出结果' : 'No result')).toBeTruthy()
     expect(screen.queryByRole('button', { name: zh ? `重试：${title}` : `Retry: ${title}` })).toBeNull()

@@ -144,7 +144,7 @@ export function InsurancePanel({
       className="flex min-w-0 flex-col gap-4 rounded-md border p-4"
     >
       <Button className="w-fit self-start" variant="outline" aria-expanded={opened} onClick={() => setOpened(v => !v)}>
-        {t('患者医保待遇（合成）', 'Synthetic patient insurance benefits')}
+        {t('患者医保待遇', 'Patient insurance benefits')}
       </Button>
       {opened ? (
         <>
@@ -164,13 +164,13 @@ export function InsurancePanel({
             <>
               <FieldGroup>
                 <Field>
-                  <FieldLabel htmlFor="insurance-plan">{t('固定合成方案', 'Fixed synthetic plan')}</FieldLabel>
+                  <FieldLabel htmlFor="insurance-plan">{t('参保方案', 'Insurance plan')}</FieldLabel>
                   <WorkspaceSelect
                     id="insurance-plan"
                     disabled={busy || data.balance.planCode !== undefined}
                     items={[
-                      { value: 'employee-v1', label: t('合成职工 v1', 'Synthetic employee v1') },
-                      { value: 'resident-v1', label: t('合成居民 v1', 'Synthetic resident v1') },
+                      { value: 'employee-v1', label: t('职工医保 v1', 'Employee insurance v1') },
+                      { value: 'resident-v1', label: t('居民医保 v1', 'Resident insurance v1') },
                     ]}
                     value={plan}
                     onValueChange={(value) => {

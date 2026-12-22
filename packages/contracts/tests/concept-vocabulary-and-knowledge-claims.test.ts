@@ -176,7 +176,7 @@ describe('concept-vocabulary and knowledge-claims contracts', () => {
   })
 
   it('exposes exact simulation trial disclaimer constant and JSON-schema-compatible definitions', () => {
-    expect(SIMULATION_TRIAL_DISCLAIMER_ZH).toBe('未经医生检查，仅用于仿真')
+    expect(SIMULATION_TRIAL_DISCLAIMER_ZH).toBe('未经医生审核')
     expect(() => z.toJSONSchema(conceptVocabularySchema)).not.toThrow()
     expect(() => z.toJSONSchema(conceptMappingEligibilitySchema)).not.toThrow()
     expect(() => z.toJSONSchema(conceptVocabularyCatalogResponseSchema)).not.toThrow()

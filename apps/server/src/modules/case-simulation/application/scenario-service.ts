@@ -26,6 +26,7 @@ import {
   getDefaultCompiledHospitalPack,
   getStandardMedicationDoseBasis,
   HospitalCatalogRepository,
+  syncDefaultDisplayNames,
   type HospitalBaseline,
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
@@ -424,6 +425,7 @@ export class ScenarioService {
       this.#database.driver.exec('BEGIN IMMEDIATE')
       try {
         const epochContext = { workspaceId: input.workspaceId, epoch: existingEpoch }
+        syncDefaultDisplayNames(this.#fhir, epochContext, syntheticAccounts)
         seedInpatientEnvironmentFromPorts(
           this.#hospitalCatalogRepo,
           this.#fhir,
@@ -894,7 +896,7 @@ export class ScenarioService {
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
       ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'] as const,
-      ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
+      ['location-laboratory', '检验科', 'Laboratory'] as const,
       ...syntheticAccounts
         .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
         .map(account => [
@@ -1007,7 +1009,7 @@ export class ScenarioService {
           value: lot.lotNumber,
         }],
         status: 'active',
-        category: [{ text: 'Synthetic medication lot' }],
+        category: [{ text: 'Medication lot' }],
         code: [{
           coding: [{
             system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/synthetic-medication',
@@ -1045,7 +1047,7 @@ export class ScenarioService {
           system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-patient',
           value: `CM-DENSITY-${sequence}`,
         }],
-        name: [{ text: `合成密度患者${sequence}` }],
+        name: [{ text: `患者${sequence}` }],
         gender: index % 2 === 0 ? 'female' : 'male',
         birthDate: `${1970 + index % 35}-06-15`,
         extension: [{

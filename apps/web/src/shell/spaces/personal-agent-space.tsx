@@ -439,8 +439,8 @@ export function PersonalAgentSpace({
                   <CardContent className="flex flex-col gap-3 text-xs text-muted-foreground">
                     <p>
                       {zh
-                        ? '支持从「临床科研」筛选脱敏合成患者队列并带入全屏聊天，生成检验趋势图、病程时间轴与可版本迭代的教学复盘产物。'
-                        : 'Analyzes filtered synthetic patient cohorts from Research to produce lab trends, timelines, and versioned teaching artifacts.'}
+                        ? '支持从「临床科研」筛选脱敏患者队列并带入全屏聊天，生成检验趋势图、病程时间轴与可版本迭代的教学复盘产物。'
+                        : 'Analyzes filtered patient cohorts from Research to produce lab trends, timelines, and versioned teaching artifacts.'}
                     </p>
                     <div className="flex items-center justify-between gap-2 pt-1">
                       <Button

@@ -209,7 +209,7 @@ export class InsuranceService {
         throw new InsuranceError('INSURANCE_ALREADY_SETTLED', '请先撤销原待遇后重新结算')
       }
       if (balance.planCode !== undefined && balance.planCode !== input.planCode) {
-        throw new InsuranceError('INSURANCE_PLAN_CONFLICT', '本年度已固定合成方案，不可切换待遇账户')
+        throw new InsuranceError('INSURANCE_PLAN_CONFLICT', '本年度已固定医保方案，不可切换待遇账户')
       }
       this.options.assertChangeAllowed?.(context, source, 'settle')
       const data = this.previewForSource(context, source, input.planCode, balance.year)
@@ -224,7 +224,7 @@ export class InsuranceService {
     }
     const balance = this.balance(context, source.patientId, year)
     if (balance.planCode !== undefined && balance.planCode !== planCode) {
-      throw new InsuranceError('INSURANCE_PLAN_CONFLICT', '原年度合成方案不可切换')
+      throw new InsuranceError('INSURANCE_PLAN_CONFLICT', '原年度医保方案不可切换')
     }
     let allocations
     try {

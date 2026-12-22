@@ -1111,7 +1111,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(within(list).queryAllByRole('checkbox')).toHaveLength(0)
     await select(/C 反应蛋白 未出结果/)
     const pending = screen.getByRole('region', { name: /^未完成 / })
-    expect(within(pending).getByText('该病例缺少此检验的合成结果底账，无法生成结果。')).toBeTruthy()
+    expect(within(pending).getByText('该病例缺少此检验的结果依据，无法生成结果。')).toBeTruthy()
     // 页面行与阅读窗口一致，按申请的检验服务快照命名；本夹具没有快照，显示目录项标识。
     expect(within(pending).queryByRole('button', { name: '重试：lab-cbc' })).toBeNull()
     expect(within(pending).getByText('生成结果未通过校验，请重试。')).toBeTruthy()
@@ -1510,7 +1510,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.click(screen.getByRole('button', { name: '预览支付' }))
     expect(await screen.findByRole('heading', { name: '支付预览' })).toBeTruthy()
     expect(screen.getByText('预计成功')).toBeTruthy()
-    expect(screen.getByText('合成支付')).toBeTruthy()
+    expect(screen.getByText('院内支付')).toBeTruthy()
     expect(screen.getByRole('heading', { name: '金额分配' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '确认支付' }))
     expect(paymentConfirmations).toBe(0)

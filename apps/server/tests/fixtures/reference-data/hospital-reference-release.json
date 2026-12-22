@@ -1,13 +1,13 @@
 {
-  "createdAt": "2026-08-28T00:00:00.000Z",
-  "releaseId": "clinmesh-hospital-reference-fixture-2026-08-28",
+  "createdAt": "2026-12-21T00:00:00.000Z",
+  "releaseId": "clinmesh-hospital-reference-fixture-2026-12-21",
   "schemaVersion": "1",
   "sources": [
     {
       "acquisitionMethod": "generated",
       "artifactFormat": "nhsa-medication-product-csv",
       "artifactPath": "synthetic-nhsa-medication-products.csv",
-      "checksum": "1bfa500d86b812895011ee6ef490789a249589cb46ceae17b9b01b8a01d91088",
+      "checksum": "ac1bc45dbce12d8aaaa2da39faf350ac921dc991e3352a7484b1cbd2000ced6b",
       "licenseId": "LicenseRef-ClinMesh-Proprietary",
       "retrievedAt": "2026-08-28T00:00:00.000Z",
       "sourceId": "clinmesh-synthetic-nhsa-medication-products",
@@ -18,7 +18,7 @@
       "acquisitionMethod": "generated",
       "artifactFormat": "nhc-medical-service-csv",
       "artifactPath": "synthetic-nhc-medical-services.csv",
-      "checksum": "fe44f14ae5bf5c6587d6b09457524aaaeaa16ddcbbf60245cbadaadf272750e7",
+      "checksum": "969ecaa94d363ff2071d630dc3e25d6df7bb622b4cda27bb916d782ec33c52af",
       "licenseId": "LicenseRef-ClinMesh-Proprietary",
       "retrievedAt": "2026-08-28T00:00:00.000Z",
       "sourceId": "clinmesh-synthetic-nhc-medical-services",

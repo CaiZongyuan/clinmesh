@@ -166,7 +166,7 @@ describe('住院 DRG 医保办模拟核定公共 HTTP', () => {
       const historical = await (await s.request(s.insurance, `${s.path}/drg/payer-reviews`)).json()
       expect(historical.reviews[0]).toMatchObject({ parameterSetId, parameterVersion,
         simulatedPaymentFen: preview.simulatedPaymentFen, hospitalChargesFen: preview.hospitalChargesFen, differenceFen: preview.differenceFen })
-      expect(historical.reviews[0].note).toContain('历史版本的合成支付参数说明不可用')
+      expect(historical.reviews[0].note).toContain('历史版本的支付参数说明不可用')
     }
   })
 
@@ -195,7 +195,7 @@ describe('住院 DRG 医保办模拟核定公共 HTTP', () => {
       frozenRulesId: 'chs-drg-payer-test', frozenRulesVersion: 'CHS-DRG-3.0-payer-test',
       drgCode: 'RA15', simulatedPaymentFen: 300_000, hospitalChargesFen: chargesFen,
       differenceFen: 300_000 - chargesFen, reason: '合成医保办复核' })])
-    expect(reviewed.data.reviews[0]!.note).toContain('合成支付参数')
+    expect(reviewed.data.reviews[0]!.note).toContain('固定版本支付参数')
     expect(reviewed.data.reviews[0]!.frozenResultHash).toMatch(/^[a-f0-9]{64}$/)
     // 冻结分组回看：医保办读取预分组获得归档冻结结果。
     expect((await (await s.request(s.insurance, `${s.path}/drg/pregroup`)).json())).toMatchObject({ frozen: true,

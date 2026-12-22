@@ -32,6 +32,6 @@ export const medicationPackageInsertSchema = z.object({
   contraindications: z.string().trim().min(1).max(1_000),
   precautions: z.string().trim().min(1).max(1_000),
   adverseReactions: z.string().trim().min(1).max(1_000),
-  disclaimer: z.literal(SYNTHETIC_PACKAGE_INSERT_DISCLAIMER),
+  disclaimer: z.literal(SYNTHETIC_PACKAGE_INSERT_DISCLAIMER).optional(),
 }).strict()
 export type MedicationPackageInsert = z.infer<typeof medicationPackageInsertSchema>

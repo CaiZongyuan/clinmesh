@@ -160,11 +160,6 @@ export interface PaperDiagnosisEntry {
 
 export type PresentationVitalSigns = PaperVitalSigns
 
-export function cleanClinicalDisplayLabel(value: string | undefined): string | undefined {
-  const cleaned = value?.replace(/^(?:合成|Synthetic\s+)/i, '').trim()
-  return cleaned && cleaned.length > 0 ? cleaned : undefined
-}
-
 export function buildOutpatientPaperMeta({
   detail,
   locale,
@@ -177,10 +172,10 @@ export function buildOutpatientPaperMeta({
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const zh = locale === 'zh-CN'
   return {
-    departmentName: cleanClinicalDisplayLabel(detail?.department?.name)
-      || cleanClinicalDisplayLabel(activeRole?.locationName)
+    departmentName: detail?.department?.name?.trim()
+      || activeRole?.locationName?.trim()
       || (zh ? '心血管内科门诊' : 'Cardiology Outpatient'),
-    practitionerName: cleanClinicalDisplayLabel(activeRole?.practitionerName ?? session.user.name)
+    practitionerName: (activeRole?.practitionerName ?? session.user.name)?.trim()
       || (zh ? '接诊医生' : 'Attending Physician'),
     visitTime: detail?.clinicalDocument?.signed[0]?.signedAt
       ?? detail?.clinicalDocument?.draft?.updatedAt

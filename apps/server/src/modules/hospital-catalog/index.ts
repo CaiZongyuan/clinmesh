@@ -177,6 +177,12 @@ export {
   type HospitalCatalogRouterDeps,
 } from './http/routes.ts'
 export {
+  syncDefaultDisplayNames,
+  type DefaultDisplayNameAccount,
+  type DefaultDisplayNameFhirPort,
+  type DefaultDisplayNameFhirResource,
+} from './domain/display-name-sync.ts'
+export {
   createHospitalCatalogModule,
   hospitalCatalogModule,
   type HospitalCatalogModuleOptions,

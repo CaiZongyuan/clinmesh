@@ -139,7 +139,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     expect(html).toContain("frame-src 'none'")
     expect(html).toContain("child-src 'none'")
     expect(html).toContain('sandbox="allow-scripts"')
-    expect(html).toContain('合成演示数据，非正式临床医嘱')
+    expect(html).toContain('ClinMesh 临床只读分析产物 · 非正式临床医嘱')
     expect(html).toContain('血常规 WBC')
     expect(html).not.toContain('cdn.evil.test')
     expect(html).not.toContain('<link ')

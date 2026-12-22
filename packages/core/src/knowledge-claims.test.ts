@@ -358,7 +358,7 @@ describe('knowledge-claims state machine and evaluation', () => {
     expect(goodClaim.anchorValid).toBe(true)
     expect(goodClaim.active).toBe(true)
     expect(goodClaim.displayStageZh).toBe('试用版')
-    expect(goodClaim.trialDisclaimerZh).toBe('未经医生检查，仅用于仿真')
+    expect(goodClaim.trialDisclaimerZh).toBe('未经医生审核')
   })
 
   it('replays historical asOf snapshots, excludes retired items in latest view, and computes structured diff', () => {

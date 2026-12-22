@@ -1943,7 +1943,8 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       signature: { signerRole: 'patient', signerName: s.patient.name, signerRelationship: null, patientChoice: 'agree' },
     })
     expect(angioConsented.consentConfirmation?.document?.renderedText).toContain('尚未确认住院主诊断')
-    expect(angioConsented.consentConfirmation?.document?.disclaimer).toBe('合成临床教学文书模板，仅供仿真演练使用，非真实医疗法律文书')
+    expect(angioConsented.consentConfirmation?.document?.renderedText).not.toContain('合成临床教学文书模板')
+    expect(angioConsented.consentConfirmation?.document?.disclaimer).toBeUndefined()
 
     const authCtx = z.object({ actor: z.object({ workspaceId: z.string(), epoch: z.string() }) }).loose()
       .parse(await (await s.request(s.doctor, '/api/auth/context')).json()).actor

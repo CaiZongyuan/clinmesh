@@ -48,7 +48,7 @@ export function JourneyControl({ zh }: { zh: boolean }) {
       </div>
       <span className="text-sm text-muted-foreground">{data.manual
         ? zh ? '在独立岗位窗口核对挂号、分诊与收费。' : 'Verify each task in its own role window.'
-        : zh ? '合成岗位办理挂号、分诊与检查收费。患者填写，医生本人签署。' : 'Synthetic registration, triage and test payments. Patient input and clinician signature required.'}</span>
+        : zh ? '各岗位自动办理挂号、分诊与检查收费。患者填写，医生本人签署。' : 'Automated registration, triage and test payments. Patient input and clinician signature required.'}</span>
     </div>
     <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm">
       <span role="status" className={data.stopped ? 'mr-auto text-destructive' : 'mr-auto font-medium'}>{data.message}</span>

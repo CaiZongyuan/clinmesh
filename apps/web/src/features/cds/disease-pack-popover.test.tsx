@@ -32,7 +32,7 @@ const missingTask = {
 
 function prompts(extra: Record<string, unknown> = {}) {
   return {
-    blockedAuditCount: 0, cards: [{ cardId: 'c0', category: 'recommendation', detail: '详情', indicator: 'info', knowledgeSnapshotVersion: '2026.08.v2', knowledgeStatus: 'auto-verified', packId: 'pack-a', packVersion: '1', source: { label: '来源' }, summary: '摘要', timing: 'encounter-open', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真' }], evaluatedAt: at, historicalReplay: null,
+    blockedAuditCount: 0, cards: [{ cardId: 'c0', category: 'recommendation', detail: '详情', indicator: 'info', knowledgeSnapshotVersion: '2026.08.v2', knowledgeStatus: 'auto-verified', packId: 'pack-a', packVersion: '1', source: { label: '来源' }, summary: '摘要', timing: 'encounter-open', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生审核' }], evaluatedAt: at, historicalReplay: null,
     llmInvocationCount: 0, sideBySideGroups: [], subjectId: 'x', subjectKind: 'outpatient', ...extra,
   }
 }

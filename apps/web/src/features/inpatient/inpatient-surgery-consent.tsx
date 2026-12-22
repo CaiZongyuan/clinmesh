@@ -138,9 +138,11 @@ function ConsentDocumentContent({
 
   return (
     <article aria-label={document.title} className="flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3.5 text-sm">
-      <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium text-foreground">
-        {document.disclaimer}
-      </p>
+      {document.disclaimer ? (
+        <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium text-foreground">
+          {document.disclaimer}
+        </p>
+      ) : null}
       <header className="flex flex-col gap-0.5 border-b pb-2">
         <h4 className="text-base font-semibold">{document.title}</h4>
         <span className="text-xs text-muted-foreground">

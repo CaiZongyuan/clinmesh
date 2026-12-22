@@ -1,5 +1,4 @@
 import { filterSafeAgentDrafts } from '../clinical-proposal/index.ts'
-import { clinicalConclusion } from './report-conclusion.ts'
 import { formatFen } from '../../shell/workspace-format.ts'
 import { useExaminationServices, useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { adviceCategories, adviceCitation } from './advice-citation.ts'
@@ -203,7 +202,7 @@ export function AdviceReports({ detail, locale, onRead, onReview }: {
             {title} · {zh ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber} · `}{reportStatusLabel(status, locale)}
           </p>
           <p className="text-xs text-muted-foreground">{zh ? '签发' : 'Issued'} {formatClinicalDateTime(report.issuedAt, locale)}</p>
-          <p className="line-clamp-2 text-xs">{'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : clinicalConclusion(report.conclusion)}</p>
+          <p className="line-clamp-2 text-xs">{'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : report.conclusion.trim()}</p>
         </div>
         {onRead && <Button size="xs" variant="link" aria-label={zh ? `阅读本院报告：${title}` : `Read local report: ${title}`}
           onClick={() => onRead(report.diagnosticReportId)}>{zh ? '阅读' : 'Read'}</Button>}

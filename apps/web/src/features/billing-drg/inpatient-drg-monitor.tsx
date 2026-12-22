@@ -79,7 +79,7 @@ function PlannedLine({ data, projected, costs, spent, locale }: { data: Inpatien
       {projected.status !== 'grouped' ? <Badge variant="outline" className="text-warning">{t('无法预分组', 'Cannot pre-group')}</Badge> : null}</div>
     {projected.status === 'grouped' ? <div className="flex flex-wrap gap-x-4 gap-y-1">
       <span>{t('预计病组 ', 'Projected group ')}<b className="tabular-nums">{projected.drgCode}</b></span>
-      <span>{t('支付参考 ', 'Payment reference ')}<b className="tabular-nums">{reference !== null ? formatFen(reference, locale) : costs === undefined ? t('正在核对', 'Checking') : t('暂无（该病组缺少合成支付参数）', 'unavailable (no synthetic payment parameters for this group)')}</b></span>
+      <span>{t('支付参考 ', 'Payment reference ')}<b className="tabular-nums">{reference !== null ? formatFen(reference, locale) : costs === undefined ? t('正在核对', 'Checking') : t('暂无（该病组缺少支付参数）', 'unavailable (no payment parameters for this group)')}</b></span>
       <span>{t('预计住院总费用 ', 'Projected total ')}<b className="tabular-nums">{formatFen(total, locale)}</b></span>
       <span>{reference !== null && reference < total ? t('已超出 ', 'Over by ') : t('还剩 ', 'Remaining ')}<b className="tabular-nums">{reference === null ? t('暂不可估', 'not estimable') : formatFen(Math.abs(reference - total), locale)}</b></span>
     </div> : <>
@@ -104,6 +104,6 @@ export function DrgChargeMix({ data, locale, onOpenFees }: { data: InpatientDrgS
             <TableCell className="tabular-nums"><span aria-hidden="true" className="relative mr-1.5 inline-block h-1.5 w-16 overflow-hidden rounded-full border bg-muted align-middle"><i className="absolute inset-y-0 left-0 bg-info" style={{ width: `${Math.min(100, share)}%` }} /></span>{Math.round(share)}%</TableCell>
             <TableCell className="text-right tabular-nums">{formatFen(value, locale)}</TableCell></TableRow> })}</TableBody></Table>}
     {onOpenFees ? <Button variant="link" size="sm" className="h-auto self-start px-0 text-info" onClick={onOpenFees}>{t('逐笔明细在「费用」页签', 'Itemized charges under Fees')}<ChevronRightIcon aria-hidden="true" data-icon="inline-end" /></Button> : null}
-    <p className="text-xs text-muted-foreground">{t('医院支付参考 = 合成基础费率 × 病组权重，与患者医保待遇分别计算；不代表患者报销或医院盈亏。', 'Hospital payment reference = synthetic base rate × group weight, calculated separately from patient benefits; not reimbursement or hospital profit.')}</p>
+    <p className="text-xs text-muted-foreground">{t('医院支付参考 = 基础费率 × 病组权重，与患者医保待遇分别计算；不代表患者报销或医院盈亏。', 'Hospital payment reference = base rate × group weight, calculated separately from patient benefits; not reimbursement or hospital profit.')}</p>
   </section>
 }

@@ -1482,7 +1482,7 @@ function PrescriptionPageContent({
           </p>)}
         </details>
       ))}
-      <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
+      <MedicationPackageInsertSheet locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )
 }

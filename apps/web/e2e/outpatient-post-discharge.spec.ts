@@ -63,14 +63,14 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   await app.fixture.dispensePostoperativePciAspirin(stay, surgery.id)
   const stoppedMedication = await prepareStoppedMedication(app.fixture, stay.path)
   expect((await app.fixture.depart(stay)).status).toBe('departed')
-  const patients = await app.fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('合成冠脉')}`, patientSearchSchema)
+  const patients = await app.fixture.read('registrar', `/api/his/v1/patients?query=${encodeURIComponent('冠脉')}`, patientSearchSchema)
   const patient = patients.items.find(item => item.id === stay.patientId)!
 
   await page.setViewportSize({ width: 1280, height: 900 })
   await signIn(page, app, 'registrar', '/registration')
   const queue = page.getByRole('region', { name: '患者选择', exact: true })
   await queue.getByRole('tab', { name: '检索', exact: true }).click()
-  await queue.getByLabel('姓名、门诊号或合成标识', { exact: true }).fill(patient.name)
+  await queue.getByLabel('姓名、门诊号或患者标识', { exact: true }).fill(patient.name)
   await queue.getByRole('button', { name: '搜索', exact: true }).click()
   await queue.getByRole('button', { name: `选择患者 ${patient.name}`, exact: true }).click()
   await expect(page.getByRole('region', { name: '当前患者', exact: true })).toContainText('已有患者档案')

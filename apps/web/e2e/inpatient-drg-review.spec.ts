@@ -217,7 +217,7 @@ test('护理服务数量大于一时按实际数量预计，修改数量重新�
 test('实际手术显式引用治疗预留并替换，正式费用与预留不重复计入', async ({ page, browserApp }) => {
   const s = await createDrgBrowserPatient(page, browserApp, '合成预留替换患者')
   const catalog = inpatientSurgeryCatalogSchema.parse(await (await s.api.get('/api/his/v1/inpatient/surgery-catalog')).json())
-  const procedure = catalog.procedures[0]!, material = catalog.materials.find(item => item.id === 'material-suture') ?? catalog.materials.find(item => item.display === '合成演示缝合材料')!
+  const procedure = catalog.procedures[0]!, material = catalog.materials.find(item => item.id === 'material-suture') ?? catalog.materials.find(item => item.display === '缝合材料')!
   const clinical = inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json())
   const requested = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/request`, { encounterVersion: clinical.encounterVersion,
     procedureId: procedure.id, catalogVersion: procedure.version, surgeryType: 'elective', locationId: 'location-catheterization-lab',

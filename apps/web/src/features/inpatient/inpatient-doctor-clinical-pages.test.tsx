@@ -759,7 +759,7 @@ it('住院开立医嘱器仅对药品提供说明书抽屉（含旧浏览器草�
   const draftRow = within(composer).getByRole('region', { name: '待签批：合成降压药' })
   await user.click(within(draftRow).getByRole('button', { name: '说明书' }))
   const sheet = within(await screen.findByRole('dialog', { name: '药品说明书摘要' }))
-  expect(sheet.getByText('合成教学参考，非真实上市产品法定说明书')).toBeTruthy()
+  expect(sheet.queryByText('合成教学参考，非真实上市产品法定说明书')).toBeNull()
   expect(sheet.getByText(/单日最大剂量 10 mg/)).toBeTruthy()
 
   await user.keyboard('{Escape}')

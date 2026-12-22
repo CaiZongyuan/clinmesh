@@ -31,7 +31,7 @@ export function DrgError({ error, locale }: { error: Error | null; locale: Works
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const code = error instanceof ApiClientError ? error.code : ''
   const message = code === 'DRG_RULES_NOT_CONFIGURED' ? t('尚未配置分组规则，暂不能评估；临床诊疗仍可继续。', 'Grouping rules are not configured. Clinical care can continue.')
-    : code === 'DRG_PAYMENT_PARAMETER_MISSING' ? t('本病组缺少合成支付参数，暂不能核定。原归档结果保留。', 'Synthetic payment parameters are missing for this group. The archived result is retained.')
+    : code === 'DRG_PAYMENT_PARAMETER_MISSING' ? t('本病组缺少支付参数，暂不能核定。原归档结果保留。', 'Payment parameters are missing for this group. The archived result is retained.')
       : code === 'INPATIENT_DRG_EVALUATION_STALE' || code === 'INPATIENT_DRG_PAYER_PREVIEW_STALE' ? t('诊疗、费用或目录已变化，请刷新依据并重新审阅后提交。', 'Care, charges or the catalog changed. Refresh and review before submitting.')
         : code === 'DRG_FROZEN_RESULT_MISSING' ? t('归档时未形成固定分组，当前没有可复核的分组依据。', 'No grouping result was fixed at archive time.')
           : code === 'DRG_FROZEN_UNGROUPED' ? t('归档病例尚未确定病组，暂不能模拟核定。', 'The archived case has no determined group and cannot be assessed.')

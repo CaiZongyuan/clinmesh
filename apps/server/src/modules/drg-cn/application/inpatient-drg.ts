@@ -425,7 +425,7 @@ export class InpatientDrg {
     }
     const reference = this.paymentReference(frozen.result)
     if (reference === null) {
-      throw new DrgCnError('DRG_PAYMENT_PARAMETER_MISSING', `病组 ${frozen.result.drgCode} 不在合成支付参数覆盖范围内`, 409)
+      throw new DrgCnError('DRG_PAYMENT_PARAMETER_MISSING', `病组 ${frozen.result.drgCode} 不在支付参数覆盖范围内`, 409)
     }
     const basis = {
       admissionId,
@@ -553,7 +553,7 @@ export class InpatientDrg {
         differenceFen: row.difference_fen,
         note: parameterList.find(
           (parameters) => parameters.parameterSetId === row.parameter_set_id && parameters.version === row.parameter_version,
-        )?.note ?? '历史版本的合成支付参数说明不可用；核定金额按原记录保留，不代表地区真实结算或完整盈亏。',
+        )?.note ?? '历史版本的支付参数说明不可用；核定金额按原记录保留，不代表地区真实结算或完整盈亏。',
         reason: row.reason,
         reviewedAt: row.created_at,
       })),

@@ -91,12 +91,12 @@ interface SampleCohortRow {
 }
 
 const SAMPLE_COHORT: readonly SampleCohortRow[] = [
-  { id: 'c1', mrn: 'CM-2026-001', name: '张琴（合成）', dept: '呼吸内科', diagnosis: '社区获得性肺炎', age: 56, crp: 48.2, status: 'in-visit' },
-  { id: 'c2', mrn: 'CM-2026-002', name: '周明（合成）', dept: '全科医学', diagnosis: '原发性高血压', age: 42, crp: 4.1, status: 'waiting' },
-  { id: 'c3', mrn: 'CM-2026-003', name: '李建国（合成）', dept: '内分泌科', diagnosis: '2 型糖尿病伴肾病', age: 64, crp: 12.6, status: 'done' },
-  { id: 'c4', mrn: 'CM-2026-004', name: '王淑芬（合成）', dept: '心内科', diagnosis: '稳定型心绞痛', age: 68, crp: 9.8, status: 'in-visit' },
-  { id: 'c5', mrn: 'CM-2026-005', name: '赵磊（合成）', dept: '呼吸内科', diagnosis: '急性支气管炎', age: 31, crp: 22.4, status: 'waiting' },
-  { id: 'c6', mrn: 'CM-2026-006', name: '陈秀英（合成）', dept: '消化内科', diagnosis: '慢性萎缩性胃炎', age: 59, crp: 3.5, status: 'done' },
+  { id: 'c1', mrn: 'CM-2026-001', name: '张琴', dept: '呼吸内科', diagnosis: '社区获得性肺炎', age: 56, crp: 48.2, status: 'in-visit' },
+  { id: 'c2', mrn: 'CM-2026-002', name: '周明', dept: '全科医学', diagnosis: '原发性高血压', age: 42, crp: 4.1, status: 'waiting' },
+  { id: 'c3', mrn: 'CM-2026-003', name: '李建国', dept: '内分泌科', diagnosis: '2 型糖尿病伴肾病', age: 64, crp: 12.6, status: 'done' },
+  { id: 'c4', mrn: 'CM-2026-004', name: '王淑芬', dept: '心内科', diagnosis: '稳定型心绞痛', age: 68, crp: 9.8, status: 'in-visit' },
+  { id: 'c5', mrn: 'CM-2026-005', name: '赵磊', dept: '呼吸内科', diagnosis: '急性支气管炎', age: 31, crp: 22.4, status: 'waiting' },
+  { id: 'c6', mrn: 'CM-2026-006', name: '陈秀英', dept: '消化内科', diagnosis: '慢性萎缩性胃炎', age: 59, crp: 3.5, status: 'done' },
 ]
 
 const DIAGNOSIS_OPTIONS = [
@@ -638,7 +638,7 @@ export function ComponentCatalogSink({ locale }: { locale: WorkspaceLocale }): R
                   {zh ? '悬停查看患者速览卡（HoverCard）' : 'Hover for Patient Card'}
                 </HoverCardTrigger>
                 <HoverCardContent>
-                  <div className="font-semibold text-foreground">张琴（合成） · 女 · 56 岁</div>
+                  <div className="font-semibold text-foreground">张琴 · 女 · 56 岁</div>
                   <div className="mt-1 text-muted-foreground">主诊断：社区获得性肺炎 · 过敏史：无已知药物过敏</div>
                   <div className="mt-2 flex gap-1.5">
                     <Badge variant="info">CRP 48.2 ↑</Badge>

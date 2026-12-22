@@ -84,7 +84,7 @@ describe('ClinMesh synthetic hospital & manufacturer naming guard', () => {
     expect(baseline.hospital.name).toBe('ClinMesh 临床仿真医院')
     for (const product of syntheticNhsaMedicationProductSnapshot) {
       expect(product.manufacturer).not.toContain(LEGACY_HOSPITAL_NAME)
-      expect(product.manufacturer).toMatch(/^ClinMesh 仿真制药/)
+      expect(product.manufacturer).toMatch(/^ClinMesh 制药/)
     }
     const syntheticMedications = baseline.catalog.medications.filter(medication => [
       'medication-acetaminophen',
@@ -97,7 +97,7 @@ describe('ClinMesh synthetic hospital & manufacturer naming guard', () => {
       expect(medication.product.manufacturer).not.toContain(LEGACY_HOSPITAL_NAME)
     }
     for (const medication of syntheticMedications) {
-      expect(medication.product.manufacturer).toMatch(/^ClinMesh 仿真制药/)
+      expect(medication.product.manufacturer).toMatch(/^ClinMesh 制药/)
     }
   })
 })

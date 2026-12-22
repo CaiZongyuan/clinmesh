@@ -5,7 +5,13 @@ import {
   diseasePackTriggerNodeSchema,
 } from './disease-pack-triggers.ts'
 
-export const SIMULATION_TRIAL_DISCLAIMER_ZH = '未经医生检查，仅用于仿真' as const
+export const SIMULATION_TRIAL_DISCLAIMER_ZH = '未经医生审核' as const
+const LEGACY_SIMULATION_TRIAL_DISCLAIMER_ZH = '未经医生检查，仅用于仿真' as const
+
+export const trialDisclaimerZhSchema = z.preprocess(
+  value => (value === LEGACY_SIMULATION_TRIAL_DISCLAIMER_ZH ? SIMULATION_TRIAL_DISCLAIMER_ZH : value),
+  z.literal(SIMULATION_TRIAL_DISCLAIMER_ZH).nullable(),
+)
 
 const dt = z.iso.datetime({ offset: true })
 const boundedId = z.string().trim().min(1).max(128)
@@ -125,7 +131,7 @@ export const evaluatedKnowledgeClaimSchema = z.object({
   status: knowledgePublicationStatusSchema,
   supersededByClaimId: z.string().min(1).optional(),
   topicId: z.string().min(1),
-  trialDisclaimerZh: z.literal(SIMULATION_TRIAL_DISCLAIMER_ZH).nullable(),
+  trialDisclaimerZh: trialDisclaimerZhSchema,
   version: z.string().min(1),
 }).strict()
 export type EvaluatedKnowledgeClaim = z.infer<typeof evaluatedKnowledgeClaimSchema>
@@ -148,7 +154,7 @@ export const evaluatedKnowledgeTopicSchema = z.object({
   titleEn: z.string().min(1).optional(),
   titleZh: z.string().min(1),
   totalClaimCount: z.number().int().nonnegative(),
-  trialDisclaimerZh: z.literal(SIMULATION_TRIAL_DISCLAIMER_ZH).nullable(),
+  trialDisclaimerZh: trialDisclaimerZhSchema,
   version: z.string().min(1),
 }).strict()
 export type EvaluatedKnowledgeTopic = z.infer<typeof evaluatedKnowledgeTopicSchema>

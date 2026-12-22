@@ -10,8 +10,8 @@ import {
 } from './billing-payments.fixture.ts'
 
 for (const [plan, option, patientFen] of [
-  ['employee-v1', '合成职工 v1', 1216],
-  ['resident-v1', '合成居民 v1', 4740],
+  ['employee-v1', '职工医保 v1', 1216],
+  ['resident-v1', '居民医保 v1', 4740],
 ] as const) {
   test(`reviews ${plan} benefits, recovers the original lost confirmation, compensates and collects only patient funds`, async ({
     page,
@@ -24,8 +24,8 @@ for (const [plan, option, patientFen] of [
       await signInCashier(page, server)
       await openBillingDetails(page, '医保待遇')
       const panel = page.getByRole('region', { name: '患者医保待遇', exact: true })
-      await panel.getByRole('button', { name: '患者医保待遇（合成）', exact: true }).click()
-      await panel.getByLabel('固定合成方案', { exact: true }).click()
+      await panel.getByRole('button', { name: '患者医保待遇', exact: true }).click()
+      await panel.getByLabel('参保方案', { exact: true }).click()
       await page.getByRole('option', { name: option, exact: true }).click()
       await panel.getByRole('button', { name: '预览医保待遇', exact: true }).click()
       await expectBillingFits(page)
@@ -46,7 +46,7 @@ for (const [plan, option, patientFen] of [
       await expect(panel.getByRole('button', { name: '恢复原医保操作', exact: true })).toBeVisible()
       await page.reload()
       await openBillingDetails(page, '医保待遇')
-      await panel.getByRole('button', { name: '患者医保待遇（合成）', exact: true }).click()
+      await panel.getByRole('button', { name: '患者医保待遇', exact: true }).click()
       await panel.getByRole('button', { name: '恢复原医保操作', exact: true }).click()
       await expect(panel.getByRole('button', { name: '恢复原医保操作', exact: true })).toHaveCount(
         0,
@@ -89,7 +89,7 @@ for (const [plan, option, patientFen] of [
         await page.getByRole('tab', { name: 'Paid', exact: true }).click()
         await openBillingDetails(page, 'Insurance')
         const englishPanel = page.getByRole('region', { name: 'Patient insurance benefits', exact: true })
-        await englishPanel.getByRole('button', { name: 'Synthetic patient insurance benefits', exact: true }).click()
+        await englishPanel.getByRole('button', { name: 'Patient insurance benefits', exact: true }).click()
         await page.route(`**${path}/preview`, route => route.fulfill({ status: 409, json: {
           error: { code: 'INSURANCE_PREVIEW_STALE', message: '费用或患者年度余额已变化，请重新预览', type: 'conflict', outcome: 'definitely_not_sent', retryable: false },
         } }), { times: 1 })

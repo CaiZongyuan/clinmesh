@@ -96,7 +96,7 @@ async function prepareStandbyCagThroughPages(page: Page, app: PciBrowserApp, rea
   const cagMaterials = page.getByRole('region', { name: '手术耗材', exact: true })
   await expect(cagMaterials.getByRole('button', { name: '取消本次预计', exact: true })).toHaveCount(0)
   await expect(cagMaterials).toContainText('助手这次未能预填耗材')
-  await cagMaterials.getByRole('spinbutton', { name: '预计数量：合成演示导管', exact: true }).fill('1')
+  await cagMaterials.getByRole('spinbutton', { name: '预计数量：导管', exact: true }).fill('1')
   await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '确认手术耗材', exact: true }).click()
   await expect(cagMaterials).toContainText('你 · 已确认')
 

@@ -240,12 +240,12 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
       await verify()
       return consult(visit)
     }
-    update('合成分诊 · 三级，36.6 ℃，脉搏 78，呼吸 18，血压 128/78，血氧 98%。')
+    update('自动分诊 · 三级，36.6 ℃，脉搏 78，呼吸 18，血压 128/78，血氧 98%。')
     await verify()
     const triaged = triageResponseSchema.parse(await api(nurse, path, {
       expectedVersions: { ['Encounter/' + visit.encounterId]: item.encounterVersion, ['Task/' + item.taskId]: item.taskVersion },
       input: {
-        acuityCode: 'level-3', chiefComplaint: '详见本次患者预问诊自述（合成分诊体征）',
+        acuityCode: 'level-3', chiefComplaint: '详见本次患者预问诊自述',
         bloodPressure: { diastolicMmHg: 78, systolicMmHg: 128 }, oxygenSaturationPct: 98, pulseBpm: 78, respirationBpm: 18, temperatureC: 36.6,
       },
     }))
@@ -255,7 +255,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
 
   async function consult(visit: Visit) {
     doctorReady = true
-    update((manual ? '人工' : '合成') + '分诊完成 · 等待医生接诊与签发', false)
+    update((manual ? '人工' : '自动') + '分诊完成 · 等待医生接诊与签发', false)
     watchOrders(visit)
     await focus(doctor.page)
     const caseCard = doctor.page.locator(`[data-agent-selection="${visit.outpatientCaseId}"]`)
@@ -348,7 +348,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     })).data
     if (result.outcome !== 'success') return locate(result.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
     ensure(result.amountFen === amountFen)
-    update(label + '合成支付成功 · 等待医生复核报告', false)
+    update(label + '支付成功 · 等待医生复核报告', false)
   }
 
   console.info('请管理员在黄金案例中选择胸闷案例。')
@@ -358,7 +358,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     admin.page.off('response', chosen)
     const input = z.object({ input: z.object({ journey: z.literal('coronary-outpatient'), expectedEpoch: z.literal(admin.actor.epoch) }) })
     if (!response.ok() || !input.safeParse(response.request().postDataJSON()).success) return stop('未确认本次选例，请人工核对。')
-    update(manual ? '正在定位挂号任务' : '合成岗位正在挂号并签发诊前入口')
+    update(manual ? '正在定位挂号任务' : '正在自动挂号并签发诊前入口')
     void register(response).catch(() => stop('未完成挂号或签发，请在 2 挂号台核对原回执。'))
   }
   admin.page.on('response', chosen)

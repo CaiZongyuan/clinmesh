@@ -961,7 +961,7 @@ async function bootClinMeshRuntime(
             scenarioId: 'candidate-fever-outpatient-v3',
             scenarioRunId: 'scenario-run-1',
             workspaceId: 'workspace-demo',
-            workspaceName: '合成市立医院演示空间',
+            workspaceName: '市立医院演示空间',
             worldMode: 'sandbox',
           })
           provisionWorkspaceSystemActors(

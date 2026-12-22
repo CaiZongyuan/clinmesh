@@ -192,7 +192,7 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     await expect(start.getByRole('button', { name: '开始手术', exact: true })).toBeEnabled()
     await capture.capture('start')
     await start.getByRole('button', { name: '开始手术', exact: true }).click()
-    const live = page.getByRole('region', { name: '本台耗材', exact: true }), wire = live.getByRole('row', { name: /合成院内 冠脉导丝/ })
+    const live = page.getByRole('region', { name: '本台耗材', exact: true }), wire = live.getByRole('row', { name: /冠脉导丝，0\.014英寸/ })
     await wire.getByRole('button', { name: /^用 1 根 / }).click()
     await expect(live.getByRole('row', { name: /冠脉导丝.*× 1根/ })).toBeVisible()
     expect(app.calls.filter(call => call.kind === 'intraoperative')).toHaveLength(0)

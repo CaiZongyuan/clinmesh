@@ -204,7 +204,7 @@ export const pciMedicationOverrideSchema = z.object({
 
 export const standardMedicationsConfigSchema = z.object({
   defaultManufacturer: z.string().min(1),
-  defaultRestriction: z.string().min(1).default('Synthetic formulary rule for simulation only.'),
+  defaultRestriction: z.string().min(1).default('院内药事规则。'),
   defaultPackageTemplate: z.string().min(1).default('10{unit}'),
   idPrefixes: z.array(z.string().min(1)).min(1).default(['medication-']),
   definitions: z.array(standardMedicationDefSchema).min(1),

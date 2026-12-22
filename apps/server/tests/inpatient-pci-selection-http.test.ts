@@ -80,7 +80,7 @@ it('未安装候选不能推荐；安装后已确认的合成参数产生可核�
     ['valid', 1], ['valid', 1], ['valid', 1], ['valid', 1],
   ])
   expect(installed.candidates[3]).toMatchObject({ materialId: 'hospital-material-pci-stent', materialVersion: 1,
-    evidence: { synthetic: true, specification: '药物洗脱支架，3.0×18 mm，合成院内规格', compatibility: expect.stringContaining('合成') },
+    evidence: { synthetic: true, specification: '药物洗脱支架，3.0×18 mm', compatibility: expect.stringContaining('组合声明') },
     item: { id: 'hospital-material-pci-stent', version: 1, chargeDefinition: { unit: '枚' } }, expectedQuantity: 1,
   })
   expect(installed.candidates.every(candidate => candidate.missing.length === 0 && candidate.expectedAmountFen !== null && candidate.expectedAmountFen > 0)).toBe(true)

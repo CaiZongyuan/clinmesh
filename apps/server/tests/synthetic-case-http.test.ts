@@ -706,7 +706,7 @@ describe('Synthetic Case generation HTTP contract', () => {
         address: '虚构测试地址 1 号',
         displayName: input.name,
         email: `${input.caseId}@example.test`,
-        insuranceDisplay: '合成医疗保障',
+        insuranceDisplay: '基本医疗保险',
         mrn,
         nationalId: '11010119700101001X',
         phone: '10000000001',
@@ -1673,7 +1673,7 @@ describe('Synthetic Case generation HTTP contract', () => {
       },
       referenceReleaseId: 'clinmesh-cn-health-2026-09-02.r1',
       reportDefinition: {
-        conclusionTemplate: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+        conclusionTemplate: '检验结果见明细。',
         results: [{
           adultReferenceRules: [{
             high: 9.5,
@@ -3210,7 +3210,7 @@ describe('Synthetic Case generation HTTP contract', () => {
       tatMinutes: 30,
       version: 1,
       reportDefinition: {
-        conclusionTemplate: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+        conclusionTemplate: '检验结果见明细。',
         results: [{
           adultReferenceRules: [{
             high: 9.5,

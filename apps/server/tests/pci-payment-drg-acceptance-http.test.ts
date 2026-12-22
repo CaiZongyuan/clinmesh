@@ -287,7 +287,7 @@ describe.sequential('同一次合成冠心病 PCI 的支付、待遇与 DRG 联�
     expect(frozenGrouping).toMatchObject({ frozen: true, result: { drgCode: 'FM39' },
       paymentEstimate: { drgCode: 'FM39', referenceFen: 1200000, parameterVersion: '2026-10-25.r1' } })
     const preview = await s.read('medical-insurance', `${path}/drg/payer-review-preview`, inpatientDrgPayerReviewPreviewSchema)
-    expect(preview.note).toContain('FM39 权重与基础费率均为合成医院演示参数')
+    expect(preview.note).toContain('FM39 权重与基础费率为院内参数')
     expect(preview).toMatchObject({ drgCode: 'FM39', simulatedPaymentFen: pciGoldenAmounts.payerReferenceFen,
       hospitalChargesFen: pciGoldenAmounts.chargesFen, differenceFen: pciGoldenAmounts.payerChargesDifferenceFen,
       paymentEstimate: frozenGrouping.paymentEstimate, estimateDifferenceFen: 0,

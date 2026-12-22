@@ -184,7 +184,7 @@ it('门诊医保面板展示混合处方甲乙丙品规明细与单项目甲类�
       <InsurancePanel target={{ kind: 'outpatient', id: 'case-1' }} session={cashierSession} locale="zh-CN" onChanged={() => undefined} />
     </QueryClientProvider>,
   )
-  await userEvent.setup().click(screen.getByRole('button', { name: '患者医保待遇（合成）' }))
+  await userEvent.setup().click(screen.getByRole('button', { name: '患者医保待遇' }))
   const region = screen.getByRole('region', { name: '患者医保待遇' })
   await screen.findByText('常规十二导联心电图')
   expect(region.textContent).toContain('甲类')
