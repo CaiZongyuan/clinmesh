@@ -528,6 +528,40 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     await expect(recordPanel).not.toHaveAttribute('inert')
     expect(await recordPanel.evaluate(el => (el as HTMLElement).inert)).toBe(false)
 
+    // 门诊 4 个主业务页签底部的滑块指示线保持恒定宽度且带 transform 平滑过渡动画
+    const tabsList = page.locator('[data-doctor-region] .clinmesh-workspace-tabs-list')
+    const indicator = tabsList.locator('[data-slot="tabs-indicator"]')
+    await expect(indicator).toBeVisible()
+    const indicatorMeta = await indicator.evaluate(el => {
+      const style = getComputedStyle(el)
+      return {
+        display: style.display,
+        transitionProperty: style.transitionProperty,
+        height: Math.round(el.getBoundingClientRect().height),
+      }
+    })
+    expect(indicatorMeta.display).not.toBe('none')
+    expect(indicatorMeta.transitionProperty).toContain('transform')
+    expect(indicatorMeta.height).toBe(2)
+
+    const measuredCenters: number[] = []
+    for (const tabLabel of ['病历记录', '诊断', '检验检查', '处方'] as const) {
+      await openWorkspaceTab(page, tabLabel)
+      const tabEl = tabsList.getByRole('tab', { name: new RegExp(`^${tabLabel}`) })
+      await expect.poll(async () => {
+        const [tabBox, indBox] = await Promise.all([tabEl.boundingBox(), indicator.boundingBox()])
+        if (!tabBox || !indBox) return 999
+        return Math.abs((indBox.x + indBox.width / 2) - (tabBox.x + tabBox.width / 2))
+      }).toBeLessThan(2)
+      const indBox = (await indicator.boundingBox())!
+      expect(Math.abs(indBox.width - 24)).toBeLessThan(1)
+      measuredCenters.push(indBox.x + indBox.width / 2)
+    }
+    expect(measuredCenters[0]!).toBeLessThan(measuredCenters[1]!)
+    expect(measuredCenters[1]!).toBeLessThan(measuredCenters[2]!)
+    expect(measuredCenters[2]!).toBeLessThan(measuredCenters[3]!)
+    await openWorkspaceTab(page, '病历记录')
+
     // 真实鼠标滚轮向下滚动病历记录区
     const recordSection = page.locator('[data-changeset-section="record"]')
     const paper = recordSection.getByRole('article')
