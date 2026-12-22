@@ -1595,3 +1595,278 @@ body:has(main.patient) {
     overscroll-behavior: contain;
   }
 }
+
+/* === Wave 4 #1090 Materials & Recognition === */
+.patient {
+  .cm-mat-wrap {
+    white-space: normal;
+  }
+  .cm-mat-card {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    white-space: normal;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .cm-mat-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .cm-mat-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--info-soft);
+    color: var(--info);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .cm-mat-title-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .cm-mat-head h3 {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .cm-mat-meta {
+    display: block;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .cm-mat-badge-ok {
+    background: var(--success-soft);
+    color: var(--success);
+    margin-left: auto;
+    flex: none;
+  }
+  .cm-mat-summary {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--foreground);
+  }
+  .cm-mat-duplicate,
+  .cm-mat-warn {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-size: 12.5px;
+    line-height: 1.45;
+    text-align: left;
+  }
+  .cm-mat-error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--destructive);
+    text-align: left;
+  }
+  .cm-mat-correction-note {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--info-soft);
+    color: var(--info-ink);
+    font-size: 12.5px;
+  }
+  .cm-mat-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .cm-mat-tabs button {
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .cm-mat-tabs button[aria-pressed='true'] {
+    background: var(--info-soft);
+    border-color: var(--info);
+    color: var(--info-ink);
+    font-weight: 600;
+  }
+  .cm-mat-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cm-mat-row {
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 13px;
+  }
+  .cm-mat-row[data-result='high'],
+  .cm-mat-row[data-result='low'],
+  .cm-mat-row[data-result='marked'],
+  .cm-mat-row[data-result='conflict'] {
+    border-color: color-mix(in oklab, var(--warning) 40%, var(--border));
+    background: color-mix(in oklab, var(--warning-soft) 45%, var(--background));
+  }
+  .cm-mat-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .cm-mat-flag,
+  .cm-mat-spec {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--warning);
+    flex: none;
+  }
+  .cm-mat-spec {
+    color: var(--info-ink);
+  }
+  .cm-mat-reading {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+  .cm-mat-ref {
+    font-size: 12px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .cm-mat-explain {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+  .cm-mat-expand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 12.5px;
+    color: var(--info-ink);
+    cursor: pointer;
+  }
+  .cm-mat-chevron {
+    transition: transform var(--dur) var(--ease);
+  }
+  .cm-mat-chevron.open {
+    transform: rotate(180deg);
+  }
+  .cm-mat-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--background);
+  }
+  .cm-mat-verify-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .cm-mat-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cm-mat-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+  }
+  .cm-mat-field input {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--foreground);
+    font-size: 13.5px;
+  }
+  .cm-mat-form-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .cm-mat-form-actions .btn {
+    flex: 1;
+    height: 36px;
+    font-size: 13px;
+  }
+  .cm-mat-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  .cm-mat-disclaimer {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+  .cm-mat-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .cm-mat-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .cm-mat-btn.primary {
+    background: var(--info);
+    border-color: var(--info);
+    color: var(--card);
+  }
+  .cm-mat-btn.danger {
+    color: var(--destructive);
+    border-color: color-mix(in oklab, var(--destructive) 40%, var(--border));
+  }
+  .cm-mat-link {
+    font-size: 12.5px;
+    color: var(--info);
+    text-decoration: underline;
+    padding: 4px 6px;
+  }
+}

@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Camera, ChevronLeft, FileText, ImageIcon, RefreshCw, X } from 'lucide-react'
-import { documentReceiptSchema, patientDocumentsSchema, type DocumentRecognition, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
+import {
+  documentReceiptSchema,
+  documentRecognitionResponseSchema,
+  patientDocumentsSchema,
+  type DocumentRecognition,
+  type PatientDocuments,
+} from '@clinmesh/contracts/patient-channel'
+import {
+  MaterialCard,
+  type MaterialCardState,
+  type MaterialCorrection,
+  type MedicationBoxVerification,
+} from './material-cards.tsx'
 import { prepare, sameContent, Upload, type UploadDraft } from './upload.tsx'
 import { Sheet } from './review.tsx'
 
@@ -8,6 +20,7 @@ type Position = { after: number; order: number }
 
 type Photo = Position & {
   id: string
+  pageIndex: number
   clueId?: string | undefined
   batch: string
   file: File
@@ -16,8 +29,25 @@ type Photo = Position & {
   failed?: boolean
   documentId?: string
   recognition?: DocumentRecognition | undefined
+  duplicateOf?: string | undefined
+  recognizing?: boolean | undefined
+  recognitionError?: boolean | undefined
+  cardState?: MaterialCardState | undefined
   blob?: Blob
 }
+
+export type AttachmentOptions = {
+  autoRecognize?: boolean | undefined
+  onMaterialAction?: ((
+    documentId: string,
+    action: {
+      type: 'confirm' | 'correct' | 'verify-medication'
+      correction?: MaterialCorrection | undefined
+      medicationVerification?: MedicationBoxVerification | undefined
+    },
+  ) => void) | undefined
+}
+
 const endpoint = '/api/patient-channel/documents'
 const choices = [
   ['拍照', Camera],
@@ -25,7 +55,34 @@ const choices = [
   ['文件', FileText],
 ] as const
 
-export function useAttachments(page: string, dismiss: () => void, after: number, phase?: string, clues: { title: string; clueId?: string | undefined }[] = []) {
+function hasRichMaterialCard(photo: Photo): boolean {
+  if (photo.recognizing || photo.recognitionError || photo.duplicateOf || photo.cardState) return true
+  const rec = photo.recognition
+  if (!rec) return false
+  return Boolean(
+    rec.category !== undefined
+    || rec.summary !== undefined
+    || rec.reportKind !== undefined
+    || rec.reportItems !== undefined
+    || rec.medications !== undefined
+    || rec.duplicateOf !== undefined
+    || rec.relevant !== undefined
+    || rec.recognizedAt !== undefined,
+  )
+}
+
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))
+}
+
+export function useAttachments(
+  page: string,
+  dismiss: () => void,
+  after: number,
+  phase?: string,
+  clues: { title: string; clueId?: string | undefined }[] = [],
+  options?: AttachmentOptions,
+) {
   const [selected, select] = useState('')
   const available = clues.filter(item => item.clueId)
   const clueId = available.find(item => item.clueId === selected)?.clueId
@@ -40,22 +97,34 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
   const [error, setError] = useState(false)
   const urls = useRef(new Set<string>())
   const pending = useRef(new Set<XMLHttpRequest>())
+  const xhrs = useRef(new Map<string, XMLHttpRequest>())
+  const recControllers = useRef(new Map<string, AbortController>())
+  const recTokens = useRef(new Map<string, number>())
+  const withdrawnIds = useRef(new Set<string>())
+  const tokenSeq = useRef(0)
   const camera = useRef<HTMLInputElement>(null)
   const current = index === undefined ? undefined : photos[index]
   const headers = { 'X-Patient-Page': page }
+  const autoRecognize = options?.autoRecognize !== false
+
   useEffect(() => {
-    const handles = urls.current,
-      requests = pending.current
+    const handles = urls.current
+    const requests = pending.current
+    const activeRecognitions = recControllers.current
     return () => {
       listing.current?.abort()
       for (const request of requests) request.abort()
+      for (const controller of activeRecognitions.values()) controller.abort()
+      activeRecognitions.clear()
       for (const url of handles) URL.revokeObjectURL(url)
       handles.clear()
     }
   }, [])
+
   useEffect(() => {
     if (open) void refresh()
   }, [open, phase])
+
   function close() {
     select('')
     listing.current?.abort()
@@ -63,11 +132,13 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     setOpen(false)
     show(undefined)
   }
+
   function upload() {
     setOpen(true)
     setError(false)
     setData(undefined)
   }
+
   async function refresh() {
     listing.current?.abort()
     const controller = new AbortController()
@@ -83,56 +154,163 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
       }
     }
   }
+
   function patch(id: string, change: Partial<Photo>) {
+    if (withdrawnIds.current.has(id)) return
     setPhotos((rows) => rows.map((row) => (row.id === id ? { ...row, ...change } : row)))
   }
+
+  async function recognizePhoto(rowId: string, documentId: string, force = false) {
+    if (withdrawnIds.current.has(rowId) || withdrawnIds.current.has(documentId)) return
+    recControllers.current.get(rowId)?.abort()
+    const controller = new AbortController()
+    recControllers.current.set(rowId, controller)
+    const token = ++tokenSeq.current
+    recTokens.current.set(rowId, token)
+    const isStale = () => (
+      controller.signal.aborted
+      || recTokens.current.get(rowId) !== token
+      || withdrawnIds.current.has(rowId)
+      || withdrawnIds.current.has(documentId)
+    )
+    patch(rowId, { recognizing: true, recognitionError: false })
+    try {
+      const response = await fetch(`${endpoint}/${documentId}/recognize`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(force ? { force: true } : {}),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (isStale()) return
+      const payload = await response.json().catch(() => null)
+      if (isStale()) return
+      const parsed = documentRecognitionResponseSchema.safeParse(payload)
+      if (response.status === 409) {
+        if (parsed.success && parsed.data.status === 'withdrawn') {
+          withdrawnIds.current.add(rowId)
+          withdrawnIds.current.add(documentId)
+          setPhotos((rows) => rows.filter((item) => item.id !== rowId))
+          return
+        }
+        patch(rowId, { recognizing: false, recognitionError: true })
+        return
+      }
+      if (!response.ok || !parsed.success) {
+        patch(rowId, { recognizing: false, recognitionError: true })
+        return
+      }
+      if (parsed.data.status === 'withdrawn') {
+        withdrawnIds.current.add(rowId)
+        withdrawnIds.current.add(documentId)
+        setPhotos((rows) => rows.filter((item) => item.id !== rowId))
+        return
+      }
+      patch(rowId, {
+        recognizing: false,
+        recognitionError: false,
+        ...(parsed.data.recognition ? { recognition: parsed.data.recognition } : {}),
+        ...(parsed.data.duplicateOf ? { duplicateOf: parsed.data.duplicateOf } : {}),
+      })
+    } catch {
+      if (!isStale()) patch(rowId, { recognizing: false, recognitionError: true })
+    } finally {
+      if (recControllers.current.get(rowId) === controller) recControllers.current.delete(rowId)
+    }
+  }
+
   async function send(row: Photo) {
+    if (withdrawnIds.current.has(row.id)) return
     patch(row.id, { failed: false, progress: 0 })
-    const fail = () => patch(row.id, { failed: true })
+    const fail = () => {
+      if (!withdrawnIds.current.has(row.id)) patch(row.id, { failed: true })
+    }
     try {
       const blob = row.blob ?? (await prepare(row.file))
-      if (!urls.current.has(row.url)) return
+      if (!urls.current.has(row.url) || withdrawnIds.current.has(row.id)) return
       patch(row.id, { blob })
       const xhr = new XMLHttpRequest()
       pending.current.add(xhr)
+      xhrs.current.set(row.id, xhr)
       xhr.open('POST', endpoint)
       xhr.timeout = 60000
       xhr.setRequestHeader('X-Patient-Page', page)
       if (row.clueId) xhr.setRequestHeader('X-Previsit-Clue', row.clueId)
       xhr.setRequestHeader('Idempotency-Key', row.id)
       xhr.upload.onprogress = (e) => {
+        if (withdrawnIds.current.has(row.id)) return
         if (e.lengthComputable) patch(row.id, { progress: Math.min(99, Math.floor((100 * e.loaded) / e.total)) })
       }
       xhr.onerror = xhr.ontimeout = fail
-      xhr.onloadend = () => pending.current.delete(xhr)
+      xhr.onloadend = () => {
+        pending.current.delete(xhr)
+        if (xhrs.current.get(row.id) === xhr) xhrs.current.delete(row.id)
+      }
       xhr.responseType = 'json'
       xhr.onload = () => {
         const result = documentReceiptSchema.safeParse(xhr.response)
+        if (withdrawnIds.current.has(row.id) || !urls.current.has(row.url)) {
+          if (withdrawnIds.current.has(row.id) && xhr.status === 200 && result.success) {
+            withdrawnIds.current.add(result.data.documentId)
+            void fetch(`${endpoint}/${result.data.documentId}/withdraw`, { method: 'POST', headers }).catch(() => undefined)
+          }
+          return
+        }
         if (xhr.status !== 200 || !result.success) return fail()
-        patch(row.id, { progress: 100, documentId: result.data.documentId, recognition: result.data.recognition })
+        patch(row.id, {
+          progress: 100,
+          documentId: result.data.documentId,
+          recognition: result.data.recognition,
+          ...(result.data.duplicateOf ? { duplicateOf: result.data.duplicateOf } : {}),
+        })
+        if (!result.data.recognition && autoRecognize) {
+          void recognizePhoto(row.id, result.data.documentId, false)
+        }
       }
       xhr.send(blob)
     } catch {
       fail()
     }
   }
+
   function forget(row: Photo) {
+    withdrawnIds.current.add(row.id)
+    if (row.documentId) withdrawnIds.current.add(row.documentId)
+    recTokens.current.set(row.id, ++tokenSeq.current)
+    recControllers.current.get(row.id)?.abort()
+    recControllers.current.delete(row.id)
+    xhrs.current.get(row.id)?.abort()
+    xhrs.current.delete(row.id)
     urls.current.delete(row.url)
     URL.revokeObjectURL(row.url)
     setPhotos((rows) => rows.filter((item) => item.id !== row.id))
   }
+
   function replaced(id: string) {
     const original = photos.find(photo => photo.documentId === id)
     if (original) forget(original)
     if (submitted?.id === id) setSubmitted(undefined)
   }
+
   async function remove(row: Photo) {
+    const wasWithdrawn = withdrawnIds.current.has(row.id)
+    withdrawnIds.current.add(row.id)
+    if (row.documentId) withdrawnIds.current.add(row.documentId)
+    recTokens.current.set(row.id, ++tokenSeq.current)
+    recControllers.current.get(row.id)?.abort()
+    recControllers.current.delete(row.id)
+    xhrs.current.get(row.id)?.abort()
+    xhrs.current.delete(row.id)
     if (row.documentId) {
       try {
         const response = await fetch(endpoint + '/' + row.documentId + '/withdraw', { method: 'POST', headers })
         if (!response.ok) throw new Error()
         documentReceiptSchema.parse(await response.json())
       } catch {
+        if (!wasWithdrawn) {
+          withdrawnIds.current.delete(row.id)
+          withdrawnIds.current.delete(row.documentId)
+        }
         setError(true)
         return false
       }
@@ -140,6 +318,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     forget(row)
     return true
   }
+
   async function add(files: File[], position?: number) {
     if (files.length === 1 && files[0] && position === undefined) {
       for (const previous of photos) {
@@ -153,35 +332,48 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     dismiss()
     const batch = current?.batch ?? crypto.randomUUID()
     const order = current?.order ?? ++sequence.current
-    const rows = files.map((file) => {
+    const rows: Photo[] = files.map((file, idx) => {
       const url = URL.createObjectURL(file)
       urls.current.add(url)
-      return { file, url, clueId: current?.clueId ?? clueId, batch, order, after: current?.after ?? after, id: crypto.randomUUID(), progress: 0 }
+      return {
+        file,
+        url,
+        clueId: current?.clueId ?? clueId,
+        batch,
+        order,
+        pageIndex: (position ?? photos.length) + idx,
+        after: current?.after ?? after,
+        id: crypto.randomUUID(),
+        progress: 0,
+      }
     })
     setPhotos((old) => {
       const next = [...old]
       next.splice(position ?? old.length, 0, ...rows)
-      return next
+      return next.map((item, idx) => (item.batch === batch ? { ...item, pageIndex: idx } : item))
     })
     rows.forEach((row) => void send(row))
     close()
   }
-  // 同批尚未传完时保留选择顺序和重试页码，收齐后按识别结果区分资料。
+
+  // 同批尚未传完时保留选择顺序和重试页码；部分失败时已完成页仍可独立核对，收齐后按识别结果合并多页资料。
   const unfinished = new Set(photos.filter(row => !row.documentId).map(row => row.batch))
   function groupPages(rows: Photo[], preserveBatch: boolean) {
     const groups = new Map<string, Photo[]>()
     for (const photo of rows) {
       const key = preserveBatch && unfinished.has(photo.batch)
         ? photo.batch
-        : JSON.stringify([photo.batch, photo.blob?.type, photo.recognition])
+        : JSON.stringify([photo.batch, photo.blob?.type, photo.recognition, photo.duplicateOf, photo.cardState, photo.recognizing])
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key)!.push(photo)
     }
-    return Array.from(groups.values())
+    return Array.from(groups.values()).map(group => [...group].sort((a, b) => a.pageIndex - b.pageIndex))
   }
+
   const groups = groupPages(photos, true)
   const ready = unfinished.size ? groupPages(photos.filter(photo => photo.documentId), false) : groups
   const count = ready.length + Number(!!submitted)
+
   const preview = (photo: Photo) =>
     photo.file.type.startsWith('image/') ? (
       <img alt={photo.file.name} src={photo.url} />
@@ -190,11 +382,55 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
         {photo.file.name}
       </a>
     )
+
   const badge = <span className="badge pending">待医生核对</span>
+
+  function updateCardState(rows: Photo[], updater: (prev: MaterialCardState | undefined) => MaterialCardState) {
+    const ids = new Set(rows.map(item => item.id))
+    setPhotos((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, cardState: updater(item.cardState) } : item)))
+  }
+
   function report(rows: Photo[], reply: boolean) {
     const first = rows[0]!
     const info = first.recognition
     const pages = rows.length + ' 页'
+    if (hasRichMaterialCard(first)) {
+      const docId = first.documentId
+      return (
+        <div key={first.id} className={reply ? 'msg a cm-mat-wrap' : 'cm-mat-wrap'}>
+          <MaterialCard
+            recognition={info}
+            fileName={first.file.name}
+            pages={rows.length}
+            isPdf={isPdfFile(first.file)}
+            pdfUrl={isPdfFile(first.file) ? first.url : undefined}
+            duplicateOf={first.duplicateOf}
+            recognizing={first.recognizing}
+            recognitionError={first.recognitionError}
+            cardState={first.cardState}
+            onPreview={() => show(photos.indexOf(first))}
+            onReRecognize={() => {
+              if (docId) void recognizePhoto(first.id, docId, true)
+            }}
+            onConfirm={docId ? () => {
+              updateCardState(rows, prev => ({ ...prev, confirmed: !prev?.confirmed }))
+              options?.onMaterialAction?.(docId, { type: 'confirm' })
+            } : undefined}
+            onCorrect={docId ? (correction) => {
+              updateCardState(rows, prev => ({ ...prev, correction }))
+              options?.onMaterialAction?.(docId, { type: 'correct', correction })
+            } : undefined}
+            onVerifyMedication={docId ? (medicationVerification) => {
+              updateCardState(rows, prev => ({ ...prev, medicationVerification }))
+              options?.onMaterialAction?.(docId, { type: 'verify-medication', medicationVerification })
+            } : undefined}
+            onDelete={async () => {
+              if (await remove(first)) show(undefined)
+            }}
+          />
+        </div>
+      )
+    }
     return (
       <div key={first.id} className={reply ? 'msg a' : undefined}>
         {reply && <p>{info
@@ -211,6 +447,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
       </div>
     )
   }
+
   const documents = count ? (
     <>
       {ready.map(rows => report(rows, false))}
@@ -223,47 +460,64 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
       )}
     </>
   ) : null
+
   // 以发起上传时已显示的对话轮数定位，避免设备时钟与演练时钟混用。
   const entries = groups.map(rows => {
     const first = rows[0]!
-    return { order: first.order, after: first.after, node: (
-      <div key={first.id}>
-        <div className="msg p">
-          <div className="up">
-            {rows.map((row, i) => (
-              <div key={row.id} className={row.failed ? 'uf failed' : 'uf'}>
-                <button className="ph" aria-label={'查看第 ' + (i + 1) + ' 页'} onClick={() => show(photos.indexOf(row))}>
-                  {preview(row)}
-                </button>
-                {row.failed ? (
-                  <button className="retry" onClick={() => void send(row)}>
-                    未传上 <RefreshCw size={14} />
-                    重试第 {i + 1} 页
+    const batchUnfinished = unfinished.has(first.batch)
+    const partialCompleted = batchUnfinished
+      ? groupPages(rows.filter(row => row.documentId), false)
+      : []
+    const showPartialCards = batchUnfinished && (
+      rows.some(row => row.failed)
+      || partialCompleted.some(group => hasRichMaterialCard(group[0]!))
+    )
+    return {
+      order: first.order,
+      after: first.after,
+      node: (
+        <div key={first.id}>
+          <div className="msg p">
+            <div className="up">
+              {rows.map((row, i) => (
+                <div key={row.id} className={row.failed ? 'uf failed' : 'uf'}>
+                  <button className="ph" aria-label={'查看第 ' + (i + 1) + ' 页'} onClick={() => show(photos.indexOf(row))}>
+                    {preview(row)}
                   </button>
-                ) : row.documentId ? (
-                  <div>第 {i + 1} 页</div>
-                ) : (
-                  <div>
-                    <progress max={100} value={row.progress} />
-                    {row.progress}%
-                  </div>
-                )}
-              </div>
-            ))}
+                  {row.failed ? (
+                    <button className="retry" onClick={() => void send(row)}>
+                      未传上 <RefreshCw size={14} />
+                      重试第 {i + 1} 页
+                    </button>
+                  ) : row.documentId ? (
+                    <div>第 {i + 1} 页</div>
+                  ) : (
+                    <div>
+                      <progress max={100} value={row.progress} />
+                      {row.progress}%
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
+          {!batchUnfinished && report(rows, true)}
+          {showPartialCards && partialCompleted.map(group => report(group, true))}
         </div>
-        {!unfinished.has(first.batch) && report(rows, true)}
-      </div>
-    ) }
+      ),
+    }
   })
+
   if (submitted) entries.push({ ...submitted, node: (
     <div className="doc" key={submitted.id}><FileText />{submitted.title}{badge}</div>
   ) })
+
   const thread = new Map<number, React.ReactNode[]>()
   for (const entry of entries.sort((a, b) => a.order - b.order)) {
     if (!thread.has(entry.after)) thread.set(entry.after, [])
     thread.get(entry.after)!.push(entry.node)
   }
+
   const pages = groups.find(rows => current && rows.includes(current)) ?? []
   const overlay = current ? (
     <div className="viewer" role="dialog" aria-label="资料详情">
@@ -350,5 +604,6 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
       {error && <p role="alert">资料暂时不可用</p>}
     </Sheet>
   ) : null
+
   return { upload, overlay, thread, documents, count, active: !!current || open }
 }

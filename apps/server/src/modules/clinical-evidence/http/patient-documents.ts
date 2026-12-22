@@ -2,7 +2,11 @@ import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { matchesOriginal } from '../application/doctor-documents.ts'
-import { documentReceiptSchema, patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
+import {
+  documentReceiptSchema,
+  documentRecognitionResponseSchema,
+  patientDocumentsSchema,
+} from '@clinmesh/contracts/patient-channel'
 import { documentOriginSchema, supplementTargetSchema } from '@clinmesh/contracts/external-documents'
 import { maxPatientDocumentBytes, type patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
 import { CommandConflictError, type UnitOfWork } from '../../../kernel/index.ts'
@@ -56,10 +60,22 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
   })
   router.get('/api/patient-channel/documents', context => {
     const { session } = resolve(context)
-    const documents = session.verified ? store.list(session).map(row => ({
-      documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
-      status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired' : 'pending',
-    })) : []
+    const allRows = session.verified ? store.list(session) : []
+    const allSuperseded = new Set(allRows.map(row => row.supplements))
+    const documents = session.verified ? allRows.map(row => {
+      const isActive = row.version === 1 && row.expires_at > Date.now() && !allSuperseded.has(row.document_id)
+      const recognition = isActive ? materials.readRecognitionForRow(session, row) : undefined
+      const duplicateOf = isActive
+        ? recognition?.duplicateOf
+          ?? store.findEarlierDuplicate(session, row.registration_id, row.digest, { beforeDocumentId: row.document_id })?.document_id
+        : undefined
+      return {
+        documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
+        status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired' : 'pending',
+        ...(recognition ? { recognition } : {}),
+        ...(duplicateOf ? { duplicateOf } : {}),
+      }
+    }) : []
     const current = store.list(session, session.scopeId)
     const submitted = current.some(row => row.media_type === 'application/json')
     const materialTitle = submitted ? undefined : materials.read(session)?.title
@@ -72,6 +88,20 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
       documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, title: titles.get(row.document_id),
     })) : undefined
     return context.json(patientDocumentsSchema.parse({ materialTitle, replaceable, canVerify: !!session.revisit && !session.verified, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+  })
+  router.post('/api/patient-channel/documents/:id/recognize', async context => {
+    const { cookie, session } = resolve(context)
+    const documentId = z.uuid().parse(context.req.param('id'))
+    const rawText = await context.req.text()
+    const body = z.strictObject({ force: z.boolean().optional() }).parse(rawText ? JSON.parse(rawText) : {})
+    const outcome = documentRecognitionResponseSchema.parse(
+      await materials.recognizeDocument(session, documentId, {
+        force: body.force,
+        signal: context.req.raw.signal,
+        recheckSession: () => { channel.authenticate(cookie, session.sessionId) },
+      }),
+    )
+    return context.json(outcome, outcome.status === 'withdrawn' ? 409 : 200)
   })
   router.post('/api/patient-channel/documents/:id/withdraw', context => {
     const {cookie,session}=resolve(context)
@@ -119,9 +149,10 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const receipt = await uploadDocument(unit, channel, store, policy, {
       clueId: clueId(context), cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
     }, materials.recognize, onChanged)
+    const stored = materials.readRecognition(session, receipt.documentId)
     const record = materials.submitted(session).find(item => item.id === receipt.documentId)
-    const recognition = record && { name: record.name, source: record.source, date: record.date }
-    return context.json(documentReceiptSchema.parse({ ...receipt, recognition }))
+    const recognition = stored ?? (record && { name: record.name, source: record.source, date: record.date })
+    return context.json(documentReceiptSchema.parse({ ...receipt, ...(recognition ? { recognition } : {}) }))
   })
   return router
 }

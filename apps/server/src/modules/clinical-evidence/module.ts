@@ -743,6 +743,7 @@ export function createClinicalEvidenceModule(
         }
         if (materials) {
           selfAssembledService.attachDocumentRecognition = materials.attachRecognition
+          selfAssembledService.attachDocumentRecognizer = materials.attachRecognizer
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
           selfAssembledService.submittedMaterials = materials.submitted
