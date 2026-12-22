@@ -153,10 +153,10 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
     if (!hasTriage) expect(within(banner).getByText('主诉：未记录', { exact: true })).toBeTruthy()
     const sections = within(screen.getByRole('tablist', { name: '工作分区' }))
-    const recordTab = sections.getByRole('tab', { name: '病历记录' })
+    const recordTab = sections.getByRole('tab', { name: '病历' })
     expect(recordTab.querySelector('svg')).toBeNull()
     expect(recordTab.getAttribute('aria-selected')).toBe('true')
-    for (const name of ['诊断', '检验检查', '处方']) {
+    for (const name of ['诊断', '检验', '处方']) {
       expect(sections.getByRole('tab', { name, hidden: true }).querySelector('svg')).toBeNull()
     }
     expect(screen.getByRole('button', { name: '暂停整理' })).toBeTruthy()
@@ -174,7 +174,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await screen.findByText('咽痛，吞咽时更明显，没有气促。')).toBeTruthy()
     expect(screen.getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     const record = await screen.findByRole('region', { name: '门诊病历' })
     expect(record).toBeTruthy()
     if (!hasTriage) {
@@ -431,7 +431,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const user = userEvent.setup()
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     await user.click(screen.getByRole('tab', { name: '放射检查' }))
     expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
@@ -574,7 +574,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     const originalCategory = category === 'imaging' ? '放射检查' : '病理会诊'
     const otherCategory = category === 'imaging' ? '病理会诊' : '放射检查'
     const otherField = category === 'imaging' ? '会诊目的' : '检查指征'
@@ -649,10 +649,10 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     const categories = screen.getByRole('tablist', { name: '检查分类' })
     expect(within(categories).getByRole('tab', { name: '检验' }).getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByRole('tabpanel', { name: '检验' })).toBeTruthy()
+    expect(screen.getAllByRole('tabpanel', { name: '检验' }).length).toBeGreaterThanOrEqual(2)
     // 弹窗合同：检验目录在「添加检验」弹窗内检索，页面主列不再常驻目录。
     await user.click(await screen.findByRole('button', { name: '添加检验' }))
     const laboratoryComposer = within(await screen.findByRole('dialog'))
@@ -736,7 +736,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<QueryClientProvider client={createWebQueryClient()}><DoctorWorkspace locale="zh-CN" session={doctorSession} /></QueryClientProvider>)
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     const panel = await screen.findByRole('region', { name: '待签批检验项目' })
     expect(within(panel).getByText(/发热/)).toBeTruthy()
     await user.click(await within(panel).findByRole('button', { name: `移除 ${service.nameZh}` }))
@@ -1095,7 +1095,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
 
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     // 有报告时开单区收起，申请详情在展开后查看。
     await user.click(await screen.findByRole('button', { name: /^继续开单/ }))
     const select = async (name: RegExp) => user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name }))
@@ -1167,12 +1167,12 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.queryByText(/The laboratory request cannot be cancelled/)).toBeNull()
     expect(effects.cancellations).toBe(1)
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
-    await openRoleWorkspaceTab(user, '检验检查')
-    expect(await screen.findByRole('tab', { name: '检验' })).toBeTruthy()
+    await openRoleWorkspaceTab(user, '检验')
+    expect(within(await screen.findByRole('tablist', { name: '检查分类' })).getByRole('tab', { name: '检验' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: '取消申请结果' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^取消申请：/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者林晓' }))
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     await user.click(await waitFor(issuedCancel))
     const retryCancelDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
     expect(effects.cancellations).toBe(1)
@@ -1191,7 +1191,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await waitFor(() => expect(effects.draftDeletions).toBe(1))
     expect(await screen.findByText('暂无待签批检验项目')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(await screen.findByRole('button', { name: '添加检验' })).toBeTruthy()
     expect(screen.queryByText('检验草稿已删除')).toBeNull()
   }, 15_000)
@@ -1201,7 +1201,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const polling = stubLaboratoryReportPolling(true)
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(userEvent.setup(), '检验检查')
+    await openRoleWorkspaceTab(userEvent.setup(), '检验')
     expect(await screen.findByText('等待检验结果')).toBeTruthy()
     polling.makeReportReady()
     await waitFor(() => {
@@ -1218,7 +1218,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const polling = stubLaboratoryReportPolling(false)
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(userEvent.setup(), '检验检查')
+    await openRoleWorkspaceTab(userEvent.setup(), '检验')
     expect(await screen.findByText('等待检验结果')).toBeTruthy()
     const initialDetailRequests = polling.detailRequestCount()
     await act(async () => new Promise(resolve => setTimeout(resolve, 1_700)))
@@ -1367,13 +1367,13 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await screen.findByRole('region', { name: '病例详情' })
     // 生命体征是患者头部的一个事实标签。
     expect(within(await screen.findByRole('region', { name: '当前患者' })).getByText(/脉搏 102 · 呼吸 20 · 血压 118\/76 · 血氧 98%/)).toBeTruthy()
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(screen.queryByRole('combobox', { name: '检验项目' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '开始首诊' }))
     expect((await screen.findByRole('combobox', { name: '检验项目' })).textContent).toContain('发热检验组合 · ¥68.00')
     expect(screen.getByRole('combobox', { name: '检验适应证' }).textContent).toContain('发热')
 
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     const firstVisitForm = await screen.findByRole('form', { name: '首诊记录' })
     await user.type(within(firstVisitForm).getByLabelText('现病史'), '两天前出现发热，伴咽痛。')
     await user.type(within(firstVisitForm).getByLabelText('首诊评估'), '急性发热，待检验明确病原')
@@ -1382,7 +1382,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(draftVersion).toBe(1)
     expect(draftSaves).toBe(1)
 
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     await user.click(await screen.findByRole('button', { name: '签发检验申请' }))
     expect(await screen.findByText('检验申请已签发')).toBeTruthy()
     expect(screen.getByText(/¥68\.00/)).toBeTruthy()
@@ -1812,13 +1812,13 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
 
     await user.click(await screen.findByRole('tab', { name: '待诊' }))
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(await screen.findByText('甲型流感抗原')).toBeTruthy()
     expect(screen.getAllByText('阳性')).toHaveLength(2)
     expect(screen.getByText(/6\.8.*×10⁹\/L/)).toBeTruthy()
     expect(screen.getByText(/磷酸奥司他韦过敏/)).toBeTruthy()
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     await user.click(screen.getByRole('button', { name: '开始复诊' }))
     await act(async () => { await waitingQueueDrained; releaseRevisitRead() })
     await waitFor(() => expect(screen.getByRole('tab', { name: '在诊' }).getAttribute('aria-selected')).toBe('true'))

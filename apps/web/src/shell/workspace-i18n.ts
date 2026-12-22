@@ -568,6 +568,8 @@ const zhCN = {
   clinicalDocuments: '病历文书',
   medicalRecord: '病历记录',
   laboratoryAndExamination: '检验检查',
+  outpatientTabRecord: '病历',
+  outpatientTabLaboratory: '检验',
   healthRecord: '健康记录',
   consultationDialogue: '诊疗对话',
   openRightSidebar: '展开右侧边栏',

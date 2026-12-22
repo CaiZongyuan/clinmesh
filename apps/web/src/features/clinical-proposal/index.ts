@@ -86,6 +86,7 @@ export {
   type ProposalReceiptTarget,
   type ScalarFieldDraftResolution,
 } from './merge-layer.ts'
+export { noteFields } from './sign-facts.ts'
 export {
   StructuredDirectiveCard,
   StructuredDirectivesList,

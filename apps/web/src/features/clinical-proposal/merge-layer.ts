@@ -478,6 +478,7 @@ export function mapGroupKindToOutpatientSection(
  */
 export function computeOutpatientSectionBadgeCounts(
   changeset: ClinicalChangesetView | null | undefined,
+  options?: { readonly excludePathology?: boolean | undefined },
 ): Readonly<Record<OutpatientChangesetSection, number>> {
   const counts: Record<OutpatientChangesetSection, number> = {
     record: 0,
@@ -490,6 +491,9 @@ export function computeOutpatientSectionBadgeCounts(
   }
   for (const group of changeset.groups) {
     if (group.status !== 'draft') continue
+    if (options?.excludePathology === true && group.groupKind === 'investigation-batch' && group.investigationKind === 'pathology') {
+      continue
+    }
     const section = mapGroupKindToOutpatientSection(group.groupKind)
     if (section === undefined) continue
     const unadopted = countSafeUnadoptedDraftsInGroup(group)

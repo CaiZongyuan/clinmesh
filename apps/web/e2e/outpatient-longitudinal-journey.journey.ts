@@ -501,7 +501,7 @@ export async function step2ConsultationSignAndInFlightComplete(
   await signChangesetInWorkspace(doctorPage, { onlyGroupLabels: ['门诊诊断'] })
 
   // 3) W3 单轨开立合成检验申请
-  await openWorkspaceTab(doctorPage, '检验检查')
+  await openWorkspaceTab(doctorPage, '检验')
   const laboratoryRequestId = await issueDoctorLaboratoryRequest(doctorPage, {
     query: '白细胞',
     name: '合成白细胞计数',

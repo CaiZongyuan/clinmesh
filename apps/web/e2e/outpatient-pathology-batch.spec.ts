@@ -16,7 +16,7 @@ test('restores two single-track pathology drafts across reload and signs both wi
   await page.route('**/api/his/v1/imaging-studies/**', async route => { pixels.push(route.request().url()); await route.abort() })
   await openDoctorFirstVisit(page, server)
   const enter = async () => {
-    await openWorkspaceTab(page, '检验检查')
+    await openWorkspaceTab(page, '检验')
     await page.getByRole('tab', { name: /^病理会诊(?:\s+\d+)?$/ }).click()
   }
   await enter()

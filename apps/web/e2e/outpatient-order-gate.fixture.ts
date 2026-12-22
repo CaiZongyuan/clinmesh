@@ -375,7 +375,7 @@ export async function signInitialOutpatientRecordInWorkspace(
   page: Page,
   overrides: Partial<ClinicalDocumentContent> = {},
 ): Promise<void> {
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const requiredFields: ReadonlyArray<readonly [string, keyof ClinicalDocumentContent]> = [
     ['主诉', 'chiefComplaint'],
     ['现病史', 'historyOfPresentIllness'],

@@ -56,7 +56,7 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(page)
     await closeQueue(page)
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     // 1) A4 纸张基础版式：医院抬头、患者就诊信息、体征去重、只读印象诊断（无插入诊断）与医生签字栏；表头透明且不吸顶
     const recordSection = page.locator('[data-changeset-section="record"]')
@@ -188,7 +188,7 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
 
     // 刷新同步后端最新变更，核验只读印象诊断主诊置顶 #1 与填写岛内建议行三态/差异
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     const impression = paper.locator('[data-clinical-document-section="impression-diagnosis"]')
     await expect(impression.getByRole('listitem')).toHaveCount(2)
@@ -508,7 +508,7 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(page)
     await closeQueue(page)
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     // 暂存一条非主诊断草稿，使底部「核对1 项诊断」弹窗出现「核对主诊断」跳转按钮
     const catalog = clinicalCatalogSchema.parse(
@@ -553,7 +553,7 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     expect(editRes.ok(), await editRes.text()).toBe(true)
 
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     // 打开底部「核对1 项诊断」弹窗 -> 点击「核对主诊断」（同帧关闭弹窗并切到「诊断」页签）
     await page.getByRole('button', { name: '核对1 项诊断' }).click()
@@ -564,8 +564,8 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     await expect(page.getByRole('tab', { name: /^诊断/ })).toHaveAttribute('aria-selected', 'true')
 
     // 切回「病历记录」：keepMounted tabpanel 不得残留 inert，滚轮滚动与按钮交互必须立即可用
-    await openWorkspaceTab(page, '病历记录')
-    const recordPanel = page.getByRole('tabpanel', { name: '病历记录' })
+    await openWorkspaceTab(page, '病历')
+    const recordPanel = page.getByRole('tabpanel', { name: '病历' })
     await expect(recordPanel).toBeVisible()
     await expect(recordPanel).not.toHaveAttribute('inert')
     expect(await recordPanel.evaluate(el => (el as HTMLElement).inert)).toBe(false)
@@ -587,13 +587,16 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     expect(indicatorMeta.height).toBe(2)
 
     const measuredCenters: number[] = []
-    for (const tabLabel of ['病历记录', '诊断', '检验检查', '处方'] as const) {
+    for (const tabLabel of ['病历', '诊断', '检验', '处方'] as const) {
       await openWorkspaceTab(page, tabLabel)
       const tabEl = tabsList.getByRole('tab', { name: new RegExp(`^${tabLabel}`) })
       await expect.poll(async () => {
-        const [tabBox, indBox] = await Promise.all([tabEl.boundingBox(), indicator.boundingBox()])
-        if (!tabBox || !indBox) return 999
-        return Math.abs((indBox.x + indBox.width / 2) - (tabBox.x + tabBox.width / 2))
+        const [labelBox, indBox] = await Promise.all([
+          tabEl.locator('[data-tab-label]').boundingBox(),
+          indicator.boundingBox(),
+        ])
+        if (!labelBox || !indBox) return 999
+        return Math.abs((indBox.x + indBox.width / 2) - (labelBox.x + labelBox.width / 2))
       }).toBeLessThan(2)
       const indBox = (await indicator.boundingBox())!
       expect(Math.abs(indBox.width - 24)).toBeLessThan(1)
@@ -602,7 +605,7 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     expect(measuredCenters[0]!).toBeLessThan(measuredCenters[1]!)
     expect(measuredCenters[1]!).toBeLessThan(measuredCenters[2]!)
     expect(measuredCenters[2]!).toBeLessThan(measuredCenters[3]!)
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     // 真实鼠标滚轮向下滚动病历记录区
     const recordSection = page.locator('[data-changeset-section="record"]')

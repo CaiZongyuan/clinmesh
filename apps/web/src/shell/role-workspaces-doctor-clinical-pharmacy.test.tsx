@@ -302,7 +302,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.paste(consultationDraft)
     await collapseConsultation()
     expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
     await openRoleWorkspaceTab(user, '诊断')
@@ -372,7 +372,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       ])
     }, { timeout: 3_000 })
     expect((await currentActions().findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }) as HTMLButtonElement).disabled).toBe(false)
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
     expect(signCount).toBe(1)
   })
@@ -545,7 +545,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     releaseQueue()
     expect(await screen.findByRole('button', { name: '选择病例 李静' })).toBeTruthy()
 
-    expect(await screen.findByRole('tab', { name: '病历记录' })).toBeTruthy()
+    expect(await screen.findByRole('tab', { name: '病历' })).toBeTruthy()
     const queueRegion = await screen.findByRole('complementary', { name: '候诊队列' })
     expect(within(queueRegion).getByRole('tab', { name: '在诊' })).toBeTruthy()
     expect(within(queueRegion).getByRole('tab', { name: '待诊' })).toBeTruthy()
@@ -594,7 +594,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('heading', { name: '李静' })).toBeTruthy()
     expect(screen.queryByText('操作冲突')).toBeNull()
     await user.click(within(queueRegion).getByRole('button', { name: '选择病例 王晓明' }))
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
     const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
     expect(displayedExam.length).toBeGreaterThan(0)
@@ -802,10 +802,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(await screen.findByRole('complementary', { name: '候诊队列' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: '病历记录', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '病历', hidden: true })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '诊断', hidden: true })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '处方', hidden: true })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: '检验检查', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '检验', hidden: true })).toBeTruthy()
     const trigger = await screen.findByRole('button', { name: '完诊核对 7/7' })
     // 完诊入口与完整清单共用底部操作栏。
     expect(trigger.closest('[role="region"][aria-label="当前操作"]')).not.toBeNull()
@@ -824,7 +824,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '签署并完诊' })).toBeNull()
     await openRoleWorkspaceTab(user, '处方')
     expect(await screen.findByText('已确认无需用药')).toBeTruthy()
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
     expect(screen.getByText(structuredClinicalDocument.historyOfPresentIllness)).toBeTruthy()
   })
@@ -3112,7 +3112,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       </QueryClientProvider>,
     )
 
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     const labPending = await screen.findByRole('region', { name: '待签批检验项目' })
     await user.click(within(labPending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())

@@ -584,9 +584,9 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const tabs = page.locator('[data-doctor-region="detail"] [role="tablist"]').first().getByRole('tab', { includeHidden: true })
   await expect(tabs).toHaveCount(4)
   const tabLabels = await tabs.evaluateAll(elements =>
-    elements.map(element => ['病历记录', '诊断', '检验检查', '处方'].find(label => element.textContent?.includes(label))),
+    elements.map(element => ['病历', '诊断', '检验', '处方'].find(label => element.textContent?.includes(label))),
   )
-  expect(tabLabels).toEqual(['病历记录', '诊断', '检验检查', '处方'])
+  expect(tabLabels).toEqual(['病历', '诊断', '检验', '处方'])
   await expect(page.getByRole('tab', { name: '问诊记录', exact: true, includeHidden: true })).toHaveCount(0)
 
   const expectUnoccluded = async (locator: import('@playwright/test').Locator) => {

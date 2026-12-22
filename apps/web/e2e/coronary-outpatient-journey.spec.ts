@@ -19,7 +19,7 @@ import { test, expect } from './fixtures.ts'
 import { closeQueue, openQueue, expectConsultationStarted } from './queue-overlay.fixture.ts'
 import { signInitialOutpatientRecordInWorkspace, signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { issueDoctorLaboratoryRequest, readDoctorBillingCase } from './investigation-billing.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { submitPayment } from './billing-payments.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { buildPatientH5Bundle, loginStaffPage } from './outpatient-longitudinal-journey.journey.ts'
@@ -134,7 +134,7 @@ async function reviseDiagnosis(doctor: Page, coronary = false) {
 
 async function signReassessment(doctor: Page) {
   await reviseDiagnosis(doctor, true)
-  await openWorkspaceTab(doctor, '病历记录')
+  await openWorkspaceTab(doctor, '病历')
   await expect(doctor.getByLabel('辅助检查', { exact: true })).not.toHaveValue(/6\.3/)
   await doctor.getByRole('button', { name: /^全部采纳/ }).click()
   await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(/6\.3/)
@@ -467,7 +467,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await doctor.getByLabel('家族史', { exact: true }).fill('父亲52岁时曾患心肌梗死。')
     await doctor.getByLabel('家族史', { exact: true }).blur()
     await signFirstAssessment(doctor, true)
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     const labId = await issueDoctorLaboratoryRequest(doctor, {
       query: '低密度脂蛋白', code: '2000404A', name: '低密度脂蛋白胆固醇测定', priceYuan: '15.00',
     })
@@ -505,13 +505,13 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
     expect((await completion()).items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('complete')
-    await openWorkspaceTab(doctor, '病历记录')
+    await openWorkspaceTab(doctor, '病历')
     const assessment = doctor.getByLabel('评估', { exact: true })
     const initialEdit = doctor.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/edit'))
     await assessment.fill('结合首版报告复评。')
     await assessment.blur()
     expect((await initialEdit).status()).toBe(200)
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     const corrected = await admin.request.post(origin + '/api/his/v1/laboratory-requests/' + labId +
       '/reports/' + report.diagnosticReportId + '/actions/correct', {
       headers: { origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(admin, origin) },
@@ -530,7 +530,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const rechecked = await readCase()
     expect(rechecked.sameVisitReportViews).toHaveLength(2)
     expect(rechecked.laboratoryRequests!.requests[0]!.report!.acknowledgement).toBeUndefined()
-    await openWorkspaceTab(doctor, '病历记录')
+    await openWorkspaceTab(doctor, '病历')
     const review = doctor.locator('[data-clinical-document-field="assessment"] [data-record-decision="review"]')
     await doctor.getByRole('button', { name: '待核对 1' }).click()
     await expect(review).toBeFocused()
@@ -640,7 +640,7 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
 })
 
 async function addLab(doctor: Page, keyword: string, item: string) {
-  const laboratory = doctor.getByRole('tabpanel', { name: /^检验/ })
+  const laboratory = investigationLaboratoryPanel(doctor)
   await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
   const composer = doctor.getByRole('dialog', { name: '选择检验项目', exact: true })
   await composer.getByLabel('搜索检验目录', { exact: true }).fill(keyword)
@@ -652,7 +652,7 @@ async function addLab(doctor: Page, keyword: string, item: string) {
 
 async function orderAndReadReports(doctor: Page, handwritten?: string) {
   const advice = doctor.getByRole('region', { name: '诊疗建议' })
-  await openWorkspaceTab(doctor, '检验检查')
+  await openWorkspaceTab(doctor, '检验')
   await addLab(doctor, '低密度脂蛋白', '低密度脂蛋白胆固醇测定 2000404A')
   await doctor.getByRole('tab', { name: /^功能检查/ }).click()
   await doctor.getByLabel('检查指征', { exact: true }).fill('胸部不适评估')
@@ -667,12 +667,12 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   if (handwritten) {
     await expect(advice.getByText('有新资料', { exact: true })).toBeVisible()
     await captureAdvice(doctor, 'updated')
-    await openWorkspaceTab(doctor, '病历记录')
+    await openWorkspaceTab(doctor, '病历')
     await expect(doctor.getByRole('button', { name: '评估复签需更新' })).toBeVisible()
     const field = doctor.getByLabel('辅助检查', { exact: true })
     await field.fill(handwritten)
     await field.blur()
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
   }
   await expect(advice.getByText('低密度脂蛋白胆固醇测定 · 第 1 版待查看', { exact: true })).toBeVisible()
   await advice.getByRole('button', { name: '阅读本院报告：低密度脂蛋白胆固醇测定' }).click()
@@ -808,9 +808,9 @@ test('医生补选显示项目与依据，手工开单后同步标记，处方�
     await project.click()
     await troponin.getByRole('combobox', { name: '选择检验指征' }).click()
     await doctor.getByRole('option', { name: '临床评估' }).click()
-    await openWorkspaceTab(doctor, '病历记录')
+    await openWorkspaceTab(doctor, '病历')
     await signFirstAssessment(doctor, true)
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     await addLab(doctor, '肌钙蛋白', '高敏心肌肌钙蛋白I测定 2100404B')
     await expect(troponin.getByText('已加入')).toBeVisible()
     await expect(troponin.getByRole('combobox')).toHaveCount(0)
@@ -887,7 +887,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
     await verifyCta(doctor)
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     await expect(advice.getByRole('status', { name: '建议生成' })).toContainText('更新未完成，以下为')
     await expect(advice.getByText('上坡或快走时胸口发紧，停下两三分钟后缓解，目前无不适。')).toBeVisible()
     await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
@@ -896,7 +896,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await advice.getByRole('button', { name: '重试', exact: true }).click()
     await expect(advice.locator('time[title^="第 "]')).toHaveAttribute('title', /^第 (?:[2-9]|\d{2,}) 版$/)
     await reviewCtaHistory(doctor)
-    await openWorkspaceTab(doctor, '病历记录')
+    await openWorkspaceTab(doctor, '病历')
     await signFirstAssessment(doctor, true)
     await orderAndReadReports(doctor)
     record.subjectId = z.string().min(1).parse(handoff?.outpatientCaseId)
@@ -959,8 +959,8 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await doctor.getByRole('button', { name: '签署并完诊', exact: true }).click()
     expect(encounterCompletionResponseSchema.parse(await (await finished).json()).data).toMatchObject({ encounterId: handoff?.encounterId, status: 'completed' })
     await expect(doctor.getByText('完诊列表可查')).toBeVisible()
-    await expect(doctor.getByRole('tab', { name: '病历记录', exact: true })).toBeVisible()
-    await expect(doctor.getByRole('tablist').filter({ hasText: '病历记录' })).not.toContainText(/待办 \d+ 项/)
+    await expect(doctor.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '病历', exact: true })).toBeVisible()
+    await expect(doctor.getByRole('tablist', { name: '工作分区' })).not.toContainText(/待办 \d+ 项/)
     await doctor.screenshot({ path: test.info().outputPath('W20.png'), animations: 'disabled' })
     await openQueue(doctor)
     await doctor.getByRole('tab', { name: '完诊', exact: true }).click()
@@ -1192,7 +1192,7 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await picker.getByRole('button', { name: '加入诊断' }).click()
     await picker.getByRole('button', { name: '完成选择' }).click()
     await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     await addLab(doctor, '肌钙蛋白', '高敏心肌肌钙蛋白I测定 2100404B')
     await doctor.getByRole('tab', { name: /^功能检查/ }).click()
     await doctor.getByLabel('检查指征', { exact: true }).fill('胸部不适评估')

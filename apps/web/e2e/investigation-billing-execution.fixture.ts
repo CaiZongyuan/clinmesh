@@ -1,4 +1,4 @@
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { expect, type Page } from '@playwright/test'
 import { readBill, submitPayment } from './billing-payments.fixture.ts'
 import { issueDoctorImagingOrPathologyRequest, issueDoctorLaboratoryRequest, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
@@ -11,7 +11,7 @@ const investigationEvents = kinds.flatMap(kind => ['accept', 'start', 'report'].
 /** 所有正式申请均来自当前医生页面；可复用同次就诊已有的未缴检验申请。 */
 export async function issueBillableInvestigations(doctor: Page, laboratory?: string): Promise<InvestigationIds> {
   const laboratoryId = laboratory ?? await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
-  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
+  await investigationCategoryTab(doctor).click()
   const hemoglobin = await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   return {
     laboratory: laboratoryId,
@@ -80,9 +80,9 @@ export async function collectAndObserveInvestigationReports(doctor: Page, cashie
   expect(new Set(kinds.map(kind => reported[kind]?.report?.diagnosticReportId)).size).toBe(4)
 
   await doctor.reload()
-  await openWorkspaceTab(doctor, '检验检查')
+  await openWorkspaceTab(doctor, '检验')
   await doctor.getByRole('button', { name: /^继续开单/ }).click()
-  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
+  await investigationCategoryTab(doctor).click()
   await doctor.getByRole('button', { name: '合成白细胞计数 待查看', exact: true }).click()
   await expect(doctor.getByRole('heading', { name: '合成白细胞计数 · 检验报告', exact: true })).toBeVisible()
   await expect(doctor.getByRole('table').getByText('11.2', { exact: true })).toBeVisible()
