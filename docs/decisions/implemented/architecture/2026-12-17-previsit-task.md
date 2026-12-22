@@ -26,4 +26,4 @@ Status: implemented
 
 ## Consequences
 
-共享的 [HTTP 测试](../../../../apps/server/tests/previsit-task-http.test.ts)覆盖提交、接诊竞争边界、资料补传和版本保持。独立预设在[真实进程启动矩阵](../../../../apps/server/tests/sys-01-sys-05-preset-boot-matrix.test.ts)中分别带助手和不带助手运行。独立部署的创建方需要提供身份模块可解析的患者。
+共享的 [HTTP 测试](../../../../apps/server/tests/previsit-task-http.test.ts)覆盖提交、接诊竞争边界、资料补传和版本保持。独立预设在[真实进程启动矩阵](../../../../apps/server/tests/sys-01-sys-05-preset-boot-matrix.test.ts)中分别带助手和不带助手运行。独立部署的创建方需要提供身份模块可解析的患者。在此基线之上引入的多步流式问诊、补充记录、独立试诊池、七项病历导入与只读监控见[融合智能预问诊、就诊事实与医生交接](2026-12-22-unified-previsit-fusion.md)。
