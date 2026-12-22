@@ -324,6 +324,10 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
 
     const appRail = page.locator('[data-cm="app-rail"]')
     const globalHeader = page.locator('[data-cm="header"]')
+    const appShellCard = page.locator('[data-cm="app-shell-card"]')
+    const rightRail = page.getByRole('complementary', { name: '诊疗建议侧栏' })
+    const queueCol = page.locator('[data-workspace-id="outpatient-doctor"] .clinmesh-card-queue')
+    const mainCard = page.locator('[data-workspace-id="outpatient-doctor"] .clinmesh-card-main')
     await expect(appRail.locator('[data-cm="rail-user-menu"]')).toBeVisible()
     await expect(appRail.getByRole('button', { name: '设置中心' })).toHaveCount(0)
     await expect(globalHeader.locator('[data-cm="header-user-menu"]')).toHaveCount(0)
@@ -333,6 +337,32 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await expect(appRail).toHaveAttribute('data-rail-mode', 'expanded')
     await appRail.getByRole('button', { name: '收起左侧主导航栏' }).click()
     await expect(appRail).toHaveAttribute('data-rail-mode', 'rail')
+
+    // 核验三栏紧贴壳层浮卡铺满（无多余内层灰边），右侧栏顶部与顶栏平齐、底部与队列/主卡对齐
+    await openQueue(page)
+    if (!(await rightRail.isVisible())) {
+      await globalHeader.locator('[data-cm="header-assistant-trigger"]').click()
+      await expect(rightRail).toBeVisible()
+    }
+    const [shellBox, headerBox, rightRailBox, queueBox, mainBox] = await Promise.all([
+      appShellCard.boundingBox(),
+      globalHeader.boundingBox(),
+      rightRail.boundingBox(),
+      queueCol.boundingBox(),
+      mainCard.boundingBox(),
+    ])
+    expect(shellBox).not.toBeNull()
+    expect(headerBox).not.toBeNull()
+    expect(rightRailBox).not.toBeNull()
+    expect(queueBox).not.toBeNull()
+    expect(mainBox).not.toBeNull()
+    expect(Math.abs(rightRailBox!.y - headerBox!.y)).toBeLessThanOrEqual(2)
+    expect(Math.abs((rightRailBox!.y + rightRailBox!.height) - (mainBox!.y + mainBox!.height))).toBeLessThanOrEqual(2)
+    expect(Math.abs((queueBox!.y + queueBox!.height) - (mainBox!.y + mainBox!.height))).toBeLessThanOrEqual(2)
+    expect(Math.abs((rightRailBox!.x + rightRailBox!.width) - (shellBox!.x + shellBox!.width))).toBeLessThanOrEqual(2)
+    expect(Math.abs(mainBox!.x - (queueBox!.x + queueBox!.width))).toBeLessThanOrEqual(2)
+    expect(Math.abs(rightRailBox!.x - (mainBox!.x + mainBox!.width))).toBeLessThanOrEqual(2)
+    await closeQueue(page)
 
     const lightBg = await paper.evaluate(el => getComputedStyle(el).backgroundColor)
     await appRail.locator('[data-cm="rail-user-menu"]').click()

@@ -272,21 +272,30 @@
 }
 [data-doctor-region] [data-clinical-document-field] :is(input, textarea):hover { background: var(--muted); }
 [data-doctor-region] [data-clinical-document-field] :is(input, textarea) { line-height: 1.55; }
+[data-workspace-id='outpatient-doctor'] {
+  background: var(--card);
+}
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-columns {
+  gap: 0;
+  padding: 0;
+}
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) > [data-slot='card'],
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) > section > [data-slot='card'] {
+  border-radius: 0;
+  box-shadow: none;
+  --tw-ring-shadow: 0 0 #0000;
+  border-inline-end: 1px solid var(--border);
+}
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-main {
+  border-radius: 0;
+  box-shadow: none;
+}
 [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-end > button[data-variant='default'] {
   background: var(--info);
   color: var(--background);
 }
 @media (min-width: 1024px) {
   [data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) { width: clamp(12rem, 15.3vw, 15.5rem); }
-  .cm-doctor-advice {
-    background: var(--card);
-    margin: 0.75rem 0.75rem 0.75rem 0;
-    border-radius: var(--radius-xl);
-    border: 1px solid var(--border);
-  }
-  [data-cm='app-shell-card']:has(> .cm-doctor-advice),
-  [data-workspace-id='outpatient-doctor'] { background: var(--app-shell); }
-
 }
 
 [data-doctor-region] [data-clinical-document-field='auxiliaryExamination'] { scroll-margin-top: 0.75rem; }
