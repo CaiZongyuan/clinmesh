@@ -64,4 +64,3 @@ test('护士一览板、医生右栏提醒与医保办核定台呈现真实岗�
   // 没有临床提醒时患者头部不占行。
   await expect(page.getByRole('region', { name: '临床提醒', exact: true })).toHaveCount(0)
 })
-

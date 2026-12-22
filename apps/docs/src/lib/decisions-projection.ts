@@ -1,17 +1,41 @@
 import type {
+  DecisionCategory,
   DecisionRecord,
   DecisionSections,
   DecisionsProjection,
 } from '../../scripts/extractors/extract-decisions.ts'
 
-interface CompactDecision extends Pick<DecisionRecord,
-  'path' | 'category' | 'title' | 'portalRoute' | 'portalTitle' | 'githubRefs' | 'chars'
-> {
-  readonly sections: Partial<Record<keyof DecisionSections, [summary: string, ...points: string[]]>>
-  readonly paths: number[]
-  readonly modules: number[]
-  readonly contracts: number[]
-  readonly refs: [target: number, section: string][]
+const IMPLEMENTED_PREFIX = 'docs/decisions/implemented/'
+
+type CompactSectionKey = 'p' | 'd' | 'a' | 'c'
+
+const SECTION_TO_COMPACT: Record<keyof DecisionSections, CompactSectionKey> = {
+  problem: 'p',
+  decision: 'd',
+  alternatives: 'a',
+  consequences: 'c',
+}
+
+const COMPACT_TO_SECTION: Record<CompactSectionKey, keyof DecisionSections> = {
+  p: 'problem',
+  d: 'decision',
+  a: 'alternatives',
+  c: 'consequences',
+}
+
+/** Wire-compact shape for `.generated/data/decisions.json` to stay within the 500 KiB timeline payload budget. */
+interface CompactDecision {
+  readonly p: string // `${category}/${id}` (prefix `docs/decisions/implemented/` & `.md` omitted)
+  readonly t: string // title
+  readonly pr?: string // portalRoute
+  readonly pt?: string // portalTitle
+  readonly s: Partial<Record<CompactSectionKey, [summary: string, ...points: string[]]>> // sections (p/d/a/c)
+  readonly f?: number[] // paths indices (omitted when empty)
+  readonly m?: number[] // modules indices (omitted when empty)
+  readonly k?: number[] // contracts indices (omitted when empty)
+  readonly g?: DecisionRecord['githubRefs'] // githubRefs (omitted when empty)
+  readonly r?: [target: number, section: string][] // refs (omitted when empty)
+  readonly n: number // chars
 }
 
 export interface CompactDecisionsProjection extends Omit<DecisionsProjection, 'decisions'> {
@@ -36,43 +60,73 @@ export function compactDecisions({ decisions, ...summary }: DecisionsProjection)
   return {
     ...summary,
     paths,
-    decisions: decisions.map((d): CompactDecision => ({
-      path: d.path,
-      category: d.category,
-      title: d.title,
-      ...(d.portalRoute !== undefined ? { portalRoute: d.portalRoute, portalTitle: d.portalTitle } : {}),
-      sections: Object.fromEntries(Object.entries(d.sections).map(([key, { summary, points }]) =>
-        [key, [summary, ...points]],
-      )),
-      paths: d.paths.map(pathIndex),
-      modules: d.modules.map(moduleIndex),
-      contracts: d.contracts.map(moduleIndex),
-      githubRefs: d.githubRefs,
-      refs: d.refs.map(ref => [decisionIndex(ref.to), ref.section]),
-      chars: d.chars,
-    })),
+    decisions: decisions.map((d): CompactDecision => {
+      const expectedPath = `${IMPLEMENTED_PREFIX}${d.category}/${d.id}.md`
+      if (d.path !== expectedPath) {
+        throw new Error(`Unexpected implemented decision path: ${d.path}`)
+      }
+      const sections: Partial<Record<CompactSectionKey, [summary: string, ...points: string[]]>> = {}
+      for (const [key, value] of Object.entries(d.sections) as [keyof DecisionSections, DecisionSections[keyof DecisionSections]][]) {
+        if (value !== undefined) {
+          sections[SECTION_TO_COMPACT[key]] = [value.summary, ...value.points]
+        }
+      }
+      return {
+        p: `${d.category}/${d.id}`,
+        t: d.title,
+        ...(d.portalRoute !== undefined ? { pr: d.portalRoute, pt: d.portalTitle } : {}),
+        s: sections,
+        ...(d.paths.length > 0 ? { f: d.paths.map(pathIndex) } : {}),
+        ...(d.modules.length > 0 ? { m: d.modules.map(moduleIndex) } : {}),
+        ...(d.contracts.length > 0 ? { k: d.contracts.map(moduleIndex) } : {}),
+        ...(d.githubRefs.length > 0 ? { g: d.githubRefs } : {}),
+        ...(d.refs.length > 0 ? { r: d.refs.map(ref => [decisionIndex(ref.to), ref.section]) } : {}),
+        n: d.chars,
+      }
+    }),
   }
 }
 
 export function expandDecisions({ paths, decisions, ...summary }: CompactDecisionsProjection): DecisionsProjection {
-  const ids = decisions.map(({ path }) => path.slice(path.lastIndexOf('/') + 1, -'.md'.length))
+  const parsed = decisions.map(({ p }) => {
+    const slash = p.indexOf('/')
+    return {
+      category: p.slice(0, slash) as DecisionCategory,
+      id: p.slice(slash + 1),
+    }
+  })
   const moduleId = (index: number) => summary.modules[index]!.id
   return {
     ...summary,
-    decisions: decisions.map((d, index): DecisionRecord => ({
-      ...d,
-      id: ids[index]!,
-      date: ids[index]!.slice(0, 10),
-      month: ids[index]!.slice(0, 7),
-      status: 'implemented',
-      sections: Object.fromEntries(Object.entries(d.sections).map(([key, [summary, ...points]]) =>
-        [key, { summary, points }],
-      )),
-      paths: d.paths.map(i => paths[i]!),
-      modules: d.modules.map(moduleId),
-      contracts: d.contracts.map(moduleId),
-      issues: [...new Set(d.githubRefs.map(ref => ref.number))],
-      refs: d.refs.map(([target, section]) => ({ to: ids[target]!, section })),
-    })),
+    decisions: decisions.map((d, index): DecisionRecord => {
+      const { category, id } = parsed[index]!
+      const githubRefs = d.g ?? []
+      const sections: DecisionSections = Object.fromEntries(
+        (Object.entries(d.s) as [CompactSectionKey, [string, ...string[]] | undefined][])
+          .flatMap(([key, tuple]) => {
+            if (tuple === undefined) return []
+            const [summaryText, ...points] = tuple
+            return [[COMPACT_TO_SECTION[key], { summary: summaryText, points }]]
+          }),
+      )
+      return {
+        id,
+        path: `${IMPLEMENTED_PREFIX}${d.p}.md`,
+        category,
+        date: id.slice(0, 10),
+        month: id.slice(0, 7),
+        title: d.t,
+        status: 'implemented',
+        ...(d.pr !== undefined ? { portalRoute: d.pr, portalTitle: d.pt } : {}),
+        sections,
+        paths: (d.f ?? []).map(i => paths[i]!),
+        modules: (d.m ?? []).map(moduleId),
+        contracts: (d.k ?? []).map(moduleId),
+        githubRefs,
+        issues: [...new Set(githubRefs.map(ref => ref.number))],
+        refs: (d.r ?? []).map(([target, section]) => ({ to: parsed[target]!.id, section })),
+        chars: d.n,
+      }
+    }),
   }
 }

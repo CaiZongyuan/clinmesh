@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-将[原提案](../../proposed/architecture/2026-12-06-unified-clinical-changeset-and-surface-projection.md)的门诊与住院医生工作面收敛到同一份服务端待签批变更。助手只写建议层，医生在中栏采纳、修改，在底部选组并以本人身份签批。[照护团队与工作面](2026-12-06-context-adaptive-workbench-and-care-team-responsibility.md)决定谁能接续处理，不转移既有签名。
+将[原提案](../../proposed/architecture/2026-12-06-event-driven-offline-clinical-drafting.md)的门诊与住院医生工作面收敛到同一份服务端待签批变更。助手只写建议层，医生在中栏采纳、修改，在底部选组并以本人身份签批。[照护团队与工作面](2026-12-06-context-adaptive-workbench-and-care-team-responsibility.md)决定谁能接续处理，不转移既有签名。
 
 - 部分取代[双轨审批决策](2026-11-30-clinician-assistant-approval-and-risk-tier.md)的审批卡挂起执行临床写入路径和[前后端协作提案](../../proposed/architecture/2026-11-28-clinician-assistant-ui-sdk-park-bridge.md)的页面提交路径。保留目录单一风险分级、[页面辅助与非临床审批](2026-12-10-assistant-proposals-and-human-page-responsibility.md)；[第 ② 档操作提议](2026-12-09-clinical-proposal-and-tier2-agent-action-proposals.md)不授予签批权。
 - 部分取代[批量草稿决策](2026-11-10-clinical-batch-draft-and-receipt-recovery.md)：门诊推荐批量确认已退役，同类检查开立整组原子；取消、重试仍逐项核验原回执。
