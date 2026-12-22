@@ -1300,9 +1300,9 @@ it('A4 纸张支持编辑／清洁预览切换与 7 档比例缩放控制', asyn
 
   const paper = screen.getByRole('article')
   expect(paper.getAttribute('data-emr-paper-mode')).toBe('edit')
-  await user.click(screen.getByRole('button', { name: '清洁预览' }))
+  await user.click(screen.getByRole('button', { name: '预览' }))
   expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
-  await user.click(screen.getByRole('button', { name: '编辑模式' }))
+  await user.click(screen.getByRole('button', { name: '编辑' }))
   expect(paper.getAttribute('data-emr-paper-mode')).toBe('edit')
 
   expect(paper.getAttribute('data-emr-paper-zoom')).toBe('100')
@@ -1429,7 +1429,7 @@ it('完诊纠错修订表单在清洁预览下保留必填修订原因，且体�
   expect(within(paper).getByRole('group', { name: '生命体征' }).textContent).toContain('122/78')
 
   // 切到清洁预览后，必填修订原因位于纸张外部且不被 cm-emr-edit-only 隐藏
-  await user.click(screen.getByRole('button', { name: '清洁预览' }))
+  await user.click(screen.getByRole('button', { name: '预览' }))
   expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
   const reasonField = within(revisionForm).getByLabelText('修订原因')
   expect(reasonField.closest('.cm-emr-edit-only')).toBeNull()

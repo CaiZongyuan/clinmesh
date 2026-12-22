@@ -920,11 +920,11 @@ function ClinicalDocumentPageContent({
             >
               <ToggleGroupItem className="h-6 gap-1 px-2 text-xs" value="edit">
                 <PencilIcon aria-hidden="true" data-icon="inline-start" />
-                {zh ? '编辑模式' : 'Edit'}
+                {zh ? '编辑' : 'Edit'}
               </ToggleGroupItem>
               <ToggleGroupItem className="h-6 gap-1 px-2 text-xs" value="clean">
                 <EyeIcon aria-hidden="true" data-icon="inline-start" />
-                {zh ? '清洁预览' : 'Clean view'}
+                {zh ? '预览' : 'Preview'}
               </ToggleGroupItem>
             </ToggleGroup>
           ) : null}

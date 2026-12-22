@@ -822,8 +822,8 @@ describe('Agent-ready UI SDK contracts', () => {
 
     const entries = expectEveryComponentNamed()
     const labels = entries.map(entry => entry.label)
-    expect(labels).toContain('编辑模式')
-    expect(labels).toContain('清洁预览')
+    expect(labels).toContain('编辑')
+    expect(labels).toContain('预览')
     expect(labels).toContain('缩小病历')
     expect(labels).toContain('病历缩放比例')
     expect(labels).toContain('放大病历')

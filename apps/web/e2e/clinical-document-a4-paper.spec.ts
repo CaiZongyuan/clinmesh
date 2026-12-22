@@ -249,9 +249,9 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await expect(reviewDialog).toHaveCount(0)
 
     // 4) 清洁预览切换、代表性比例缩放与 @media print 清洁打印（隐藏壳层与未采纳建议行控件）
-    await recordSection.getByRole('button', { name: '清洁预览', exact: true }).click()
+    await recordSection.getByRole('button', { name: '预览', exact: true }).click()
     await expect(paper).toHaveAttribute('data-emr-paper-mode', 'clean')
-    await recordSection.getByRole('button', { name: '编辑模式', exact: true }).click()
+    await recordSection.getByRole('button', { name: '编辑', exact: true }).click()
     await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
 
     const zoomCombo = recordSection.getByRole('combobox', { name: '病历缩放比例' })
@@ -522,9 +522,9 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     await expect.poll(() => recordPanel.evaluate(el => el.scrollTop)).toBeGreaterThan(beforeScrollTop)
 
     // 病历记录页内交互控件可正常点击生效
-    await recordSection.getByRole('button', { name: '清洁预览', exact: true }).click()
+    await recordSection.getByRole('button', { name: '预览', exact: true }).click()
     await expect(paper).toHaveAttribute('data-emr-paper-mode', 'clean')
-    await recordSection.getByRole('button', { name: '编辑模式', exact: true }).click()
+    await recordSection.getByRole('button', { name: '编辑', exact: true }).click()
     await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
 
     expect(pageErrors).toEqual([])
