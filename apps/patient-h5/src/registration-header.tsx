@@ -1,5 +1,5 @@
 import { Bell, DoorOpen, ChevronDown, Check, User, Users } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { people, type Task } from './task.ts'
 
 export function recipient(view: Task) {
@@ -11,11 +11,13 @@ export function Registration({
   compact,
   family,
   change,
+  headerActions,
 }: {
   view: Task
   compact: boolean
   family: boolean
   change: (family: boolean) => void
+  headerActions?: ReactNode
 }) {
   const [toggle, setToggle] = useState(false)
   const [menu, setMenu] = useState(false)
@@ -54,15 +56,18 @@ export function Registration({
           <div className="hosp">{reg?.hospital}</div>
           <div className="dept">{reg?.department}</div>
         </div>
-        <button
-          className={family ? 'who proxy' : 'who'}
-          disabled={!!view.receipt}
-          aria-expanded={menu}
-          onClick={() => setMenu(!menu)}
-        >
-          {family ? (speakingFor && speakingFor !== 'self' ? '代填 · ' + people[speakingFor] : '帮家人填写') : '本人'}
-          <ChevronDown size={14} />
-        </button>
+        <div className="appbar-actions">
+          {headerActions}
+          <button
+            className={family ? 'who proxy' : 'who'}
+            disabled={!!view.receipt}
+            aria-expanded={menu}
+            onClick={() => setMenu(!menu)}
+          >
+            {family ? (speakingFor && speakingFor !== 'self' ? '代填 · ' + people[speakingFor] : '帮家人填写') : '本人'}
+            <ChevronDown size={14} />
+          </button>
+        </div>
       </div>
       {menu && !view.receipt && (
         <>

@@ -269,6 +269,35 @@ export function Review({
           {section(view.receipt ? '未问及' : '还可以补充', more)}
         </>
       )}
+      {view.unorganizedMessages && view.unorganizedMessages.length > 0 && (
+        <div className="sec">
+          <h3>接诊时未整理的原话</h3>
+          <div className="list">
+            {view.unorganizedMessages.map((item) => (
+              <div key={item.utteranceId} className="item quote">
+                <span className="tm">{time(item.at)}</span>
+                <span className="txt">{item.text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {view.supplements && view.supplements.length > 0 && (
+        <div className="sec">
+          <h3>交接后补充</h3>
+          <div className="list">
+            {view.supplements.map((item) => (
+              <div key={item.supplementId} className="item quote">
+                <span className="tm">{time(item.at)}</span>
+                <span className="txt">
+                  {item.text}
+                  <span className="sub">{item.author === 'family' ? '家属补充' : '本人补充'}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </Sheet>
   )
 }

@@ -505,6 +505,24 @@ export class PrevisitTasks implements PrevisitTaskPort {
           WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND utterance_id=? AND status='pending'
         `).run(session.workspaceId, session.epoch, visitId, patientId, accepted.utteranceId)
         if (!committed.changes) throw new CommandConflictError('已受理原话状态已变化')
+        const baseRevision = revision ?? suggestion?.revision
+        if (baseRevision !== undefined) {
+          this.unit.database.driver.prepare(`
+            DELETE FROM previsit_task_utterance
+            WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=?
+              AND status='pending' AND base_revision<=? AND utterance_id<>?
+          `).run(session.workspaceId, session.epoch, visitId, patientId, baseRevision, accepted.utteranceId)
+        } else {
+          this.unit.database.driver.prepare(`
+            DELETE FROM previsit_task_utterance
+            WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=?
+              AND status='pending' AND utterance_id<>?
+              AND base_revision<=(SELECT revision FROM previsit_task WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=?)
+          `).run(
+            session.workspaceId, session.epoch, visitId, patientId, accepted.utteranceId,
+            session.workspaceId, session.epoch, visitId, patientId,
+          )
+        }
       }
       const reject = this.auditRejections(actor, sessionId, turn, suggestion)
       const stats = recordProcessing(content, turns.length + 1, suggestion)

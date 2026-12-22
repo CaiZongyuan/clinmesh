@@ -1,7 +1,9 @@
 import { ArrowUp, Mic, Plus } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { AssistantCard } from './presentation.tsx'
-import { time, type Task } from './task.ts'
+import type { PrevisitExtensionSlots } from './previsit-slots.ts'
+import { time, type StreamState, type Task } from './task.ts'
+import { PrevisitWidgetCard } from './widgets.tsx'
 
 type Speech = {
   lang: string
@@ -21,6 +23,8 @@ export function Composer({
   busy,
   voiceAllowed,
   dismiss,
+  inputRef,
+  slots,
 }: {
   text: string
   update: (value: string) => void
@@ -29,6 +33,8 @@ export function Composer({
   busy: boolean
   voiceAllowed: boolean
   dismiss: () => void
+  inputRef?: RefObject<HTMLTextAreaElement | null>
+  slots?: PrevisitExtensionSlots | undefined
 }) {
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
@@ -82,6 +88,7 @@ export function Composer({
           <Plus />
         </button>
         <textarea
+          ref={inputRef}
           aria-label="回复"
           className="field"
           rows={1}
@@ -99,6 +106,8 @@ export function Composer({
           <button className="ic send" disabled={busy} aria-label="发送">
             <ArrowUp />
           </button>
+        ) : slots?.renderVoiceControl ? (
+          slots.renderVoiceControl({ text, update, busy, voiceAllowed, dismiss })
         ) : (
           <button type="button" className="ic" aria-label="语音输入" aria-pressed={listening} disabled={busy} onClick={dictate}>
             <Mic />
@@ -112,17 +121,27 @@ export function Composer({
 export function Conversation({
   view,
   pending,
+  stream,
   show,
   draft,
   answer,
+  onUpload,
+  onOpenReview,
+  onFocusComposer,
+  slots,
   thread: attachments,
   children,
 }: {
   view: Task
   pending: string
+  stream?: StreamState | undefined
   show: boolean
   draft: boolean
   answer: (text: string, guide?: boolean) => void
+  onUpload?: () => void
+  onOpenReview?: () => void
+  onFocusComposer?: () => void
+  slots?: PrevisitExtensionSlots | undefined
   thread: Map<number, React.ReactNode[]>
   children?: React.ReactNode
 }) {
@@ -131,16 +150,26 @@ export function Conversation({
   const last = view.turns.at(-1)
   const guides = last?.guides ?? (view.opened ? view.opening.guides : [])
   const interactive = !view.receipt && !pending && !view.turns.some((turn) => turn.needsOnsite)
+  const activeWidget = interactive && last && !last.needsOnsite ? last.widget ?? undefined : undefined
   useEffect(() => {
     const panel = thread.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [view.revision, pending, attachmentCount])
+  }, [
+    view.revision,
+    pending,
+    stream?.phase,
+    stream?.preview,
+    attachmentCount,
+    view.supplements?.length,
+    view.unorganizedMessages?.length,
+  ])
   return (
     <div ref={thread} className="thread" aria-label="诊前对话" role="log">
       {view.messages[0] && <div className="time">{time(view.messages[0].at)}</div>}
       {view.opened && (
         <div className="msg a">
           <p>{view.opening.reply}</p>
+          {slots?.renderReadAloud?.('opening', view.opening.reply)}
           {view.opening.card && <AssistantCard card={view.opening.card} />}
         </div>
       )}
@@ -157,8 +186,20 @@ export function Conversation({
             {turn && (
               <div className="msg a">
                 {turn.needsOnsite ? <b>{turn.reply}</b> : turn.reply}
+                {slots?.renderReadAloud?.(`${message.sessionId}:${message.turn}`, turn.reply)}
                 {turn.presentation && (
                   <AssistantCard card={turn.presentation} disabled={draft} {...(turn === last && interactive && { answer })} />
+                )}
+                {turn === last && activeWidget && (
+                  <PrevisitWidgetCard
+                    key={`${view.revision}:${activeWidget.id}`}
+                    widget={activeWidget}
+                    disabled={draft}
+                    answer={value => answer(value)}
+                    {...(onUpload ? { onUpload } : {})}
+                    {...(onOpenReview ? { onOpenReview } : {})}
+                    {...(onFocusComposer ? { onFocusComposer } : {})}
+                  />
                 )}
               </div>
             )}
@@ -166,16 +207,34 @@ export function Conversation({
           </div>
         )
       })}
+      {!pending && !view.receipt && view.pendingMessages && view.pendingMessages.length > 0 && (
+        <div data-slot="accepted-pending">
+          {view.pendingMessages.map(item => (
+            <div key={item.utteranceId}>
+              <div className="msg p">
+                <div className="bubble mine pending-bubble">{item.text}</div>
+              </div>
+              <div className="time">已受理，等待整理</div>
+            </div>
+          ))}
+        </div>
+      )}
       {pending && (
         <div data-slot="optimistic-turn">
           <div className="msg p">
             <div className="bubble mine">{pending}</div>
           </div>
-          <div className="time">正在理解并整理回复</div>
+          {stream?.preview && (
+            <div className="msg a stream-preview" data-slot="stream-preview">
+              {stream.preview}
+              <span className="stream-cursor" aria-hidden="true" />
+            </div>
+          )}
+          <div className="time" data-slot="stream-status">{stream?.label ?? '正在理解并整理回复'}</div>
         </div>
       )}
       {children}
-      {interactive && show && last?.mode !== 'raw' && guides.length > 0 && (
+      {interactive && show && last?.mode !== 'raw' && !activeWidget && guides.length > 0 && (
         <div className="sugg" role="group" aria-label="可以这样回复">
           {guides.map((guide) => (
             <button key={guide} onClick={() => answer(guide, true)}>

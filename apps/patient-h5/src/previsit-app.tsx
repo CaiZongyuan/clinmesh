@@ -2,11 +2,34 @@ import * as z from 'zod/mini'
 import { Lock } from 'lucide-react'
 import { patientSessionSchema, previsitEntryErrorSchema, type PrevisitEntryErrorCode } from '@clinmesh/contracts/patient-channel'
 import { Previsit } from './previsit.tsx'
+import type { PrevisitExtensionSlots } from './previsit-slots.ts'
+import { readPrevisitSse } from './sse.ts'
 import { renderTree, unmountTree } from './store.ts'
-import { taskSchema, type Task, type Send } from './task.ts'
+import { taskSchema, type Send, type SendInput, type StreamState, type Task } from './task.ts'
 
 const binding = z.object({ page: z.uuid(), nonce: z.string() })
 const key = 'patient-previsit-page'
+const TERMINAL_ENTRY_CODES = new Set<string>([
+  'PATIENT_CHANNEL_VISIT_ENDED',
+  'PATIENT_CHANNEL_ENTRY_EXPIRED',
+  'PATIENT_CHANNEL_ENTRY_INVALID',
+  'PATIENT_CHANNEL_ENTRY_REPLACED',
+  'PATIENT_CHANNEL_SCOPE_DENIED',
+])
+
+interface PendingMutation {
+  signature: string
+  key: string
+  payload: Record<string, unknown>
+  baseRevision: number
+  prevMessageCount: number
+  prevSupplementCount: number
+}
+
+export interface PrevisitControllerOptions {
+  slots?: PrevisitExtensionSlots
+}
+
 function restored() {
   const state = binding.safeParse(history.state)
   try {
@@ -16,12 +39,14 @@ function restored() {
   }
 }
 
-export function createPrevisitController(main: HTMLElement) {
+export function createPrevisitController(main: HTMLElement, options: PrevisitControllerOptions = {}) {
   let page = '',
     token = ''
   let life = new AbortController()
   let watch: AbortController | undefined
   let task: Task | undefined
+  let stream: StreamState | undefined
+  let pendingMutation: PendingMutation | undefined
   let writing = false
   let opening: AbortSignal | undefined
   function paint(retry = false) {
@@ -30,7 +55,7 @@ export function createPrevisitController(main: HTMLElement) {
       renderTree(
         <>
           <div hidden={retry}>
-            <Previsit key={page} view={task} page={page} send={send} />
+            <Previsit key={page} view={task} page={page} send={send} stream={stream} slots={options.slots} />
           </div>
           {retry && <button onClick={() => void load()}>重新加载</button>}
         </>,
@@ -52,6 +77,8 @@ export function createPrevisitController(main: HTMLElement) {
     watch?.abort()
     page = token = ''
     task = undefined
+    stream = undefined
+    pendingMutation = undefined
     history.replaceState(null, '', location.pathname)
     main.hidden = document.hidden
     renderTree(
@@ -66,7 +93,16 @@ export function createPrevisitController(main: HTMLElement) {
       main,
     )
   }
-  async function request(input?: object, listener?: AbortSignal) {
+  function applyTask(next: Task, allowSameRevision = false) {
+    if (!task || next.revision > task.revision || (allowSameRevision && next.revision === task.revision)) {
+      task = next
+    }
+  }
+  async function request(
+    input?: Record<string, unknown>,
+    listener?: AbortSignal,
+    requestHeaders?: Record<string, string>,
+  ) {
     const signal = AbortSignal.any([life.signal, AbortSignal.timeout(input ? 65000 : 35000), ...(listener ? [listener] : [])])
     const response = await fetch('/api/patient-channel/previsit/task', {
       cache: 'no-store',
@@ -75,15 +111,78 @@ export function createPrevisitController(main: HTMLElement) {
         'X-Patient-Page': page,
         'Content-Type': 'application/json',
         ...(listener && { 'X-Previsit-Wait': String(task?.revision) }),
+        ...requestHeaders,
       },
-      ...(input && { method: 'POST', body: JSON.stringify({ ...input, revision: task?.revision }) }),
+      ...(input && { method: 'POST', body: JSON.stringify(input) }),
     })
     signal.throwIfAborted()
     if (!response.ok) return rejectEntry(response, signal)
     const data = taskSchema.parse(await response.json())
     signal.throwIfAborted()
-    if (!task || data.revision >= task.revision) task = data
+    applyTask(data, true)
     return true
+  }
+  async function reconcileAfterInterruption(input: SendInput, mutation: PendingMutation): Promise<boolean> {
+    const signal = AbortSignal.any([life.signal, AbortSignal.timeout(10000)])
+    try {
+      const response = await fetch('/api/patient-channel/previsit/task', {
+        cache: 'no-store',
+        signal,
+        headers: {
+          'X-Patient-Page': page,
+          'Content-Type': 'application/json',
+        },
+      })
+      signal.throwIfAborted()
+      if (!response.ok) {
+        const parsed = previsitEntryErrorSchema.safeParse(await response.json().catch(() => null))
+        signal.throwIfAborted()
+        if (parsed.success && TERMINAL_ENTRY_CODES.has(parsed.data.error.code)) {
+          end(parsed.data.error.code)
+        }
+        return false
+      }
+      const latest = taskSchema.parse(await response.json())
+      signal.throwIfAborted()
+      applyTask(latest, true)
+      if (input.action === 'supplement') {
+        const added = (latest.supplements ?? []).slice(mutation.prevSupplementCount)
+        if (added.some(item => item.text === input.text.trim())) {
+          pendingMutation = undefined
+          paint()
+          return true
+        }
+        paint()
+        return false
+      }
+      if (input.action === 'submit') {
+        if (latest.receipt) {
+          pendingMutation = undefined
+          paint()
+          return true
+        }
+        paint()
+        return false
+      }
+      if (latest.receipt) {
+        pendingMutation = undefined
+        paint()
+        return true
+      }
+      const addedMessages = latest.messages.slice(mutation.prevMessageCount)
+      if (latest.revision > mutation.baseRevision && addedMessages.some(item => item.text === input.text.trim())) {
+        pendingMutation = undefined
+        paint()
+        return true
+      }
+      if (latest.revision > mutation.baseRevision) {
+        pendingMutation = undefined
+      }
+      paint()
+      return false
+    } catch {
+      return false
+    }
   }
   async function observe() {
     watch?.abort()
@@ -100,18 +199,113 @@ export function createPrevisitController(main: HTMLElement) {
     }
   }
   const send: Send = async (input) => {
-    if (writing || !task || task.receipt) return false
-    const signal = life.signal
+    if (writing || !task) return false
+    if (input.action === 'supplement' ? !task.receipt : !!task.receipt) return false
+    const lifeSignal = life.signal
+    const signature = JSON.stringify(input)
+    const reuse = pendingMutation
+      && pendingMutation.signature === signature
+      && (input.action === 'supplement' || pendingMutation.baseRevision === task.revision)
+    const mutation: PendingMutation = reuse
+      ? pendingMutation!
+      : {
+          signature,
+          key: crypto.randomUUID(),
+          baseRevision: task.revision,
+          prevMessageCount: task.messages.length,
+          prevSupplementCount: task.supplements?.length ?? 0,
+          payload: input.action === 'supplement'
+            ? { ...input }
+            : { ...input, revision: task.revision, expectedFactsVersion: task.visitFacts.version },
+        }
+    pendingMutation = mutation
     writing = true
     watch?.abort()
+    const requestSignal = AbortSignal.any([lifeSignal, AbortSignal.timeout(65000)])
     try {
-      if (!(await request(input))) return false
+      const response = await fetch('/api/patient-channel/previsit/task', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: requestSignal,
+        headers: {
+          'X-Patient-Page': page,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': mutation.key,
+          ...(input.action === 'message' && { Accept: 'text/event-stream, application/json' }),
+        },
+        body: JSON.stringify(mutation.payload),
+      })
+      requestSignal.throwIfAborted()
+      if (response.status === 409) {
+        return await reconcileAfterInterruption(input, mutation)
+      }
+      if (!response.ok) {
+        const parsed = previsitEntryErrorSchema.safeParse(await response.json().catch(() => null))
+        requestSignal.throwIfAborted()
+        if (parsed.success && TERMINAL_ENTRY_CODES.has(parsed.data.error.code)) {
+          end(parsed.data.error.code)
+          return false
+        }
+        return await reconcileAfterInterruption(input, mutation)
+      }
+      const contentType = response.headers.get('content-type') ?? ''
+      if (contentType.includes('text/event-stream') && response.body) {
+        stream = { phase: 'sending', preview: '', label: '正在理解并整理回复' }
+        paint()
+        let terminalError = false
+        let sseOutcome: 'completed' | 'error' | 'eof' = 'eof'
+        try {
+          sseOutcome = await readPrevisitSse(response.body, requestSignal, {
+            onProgress(phase, label) {
+              stream = { phase, preview: stream?.preview ?? '', label }
+              paint()
+            },
+            onPreview(text) {
+              stream = {
+                phase: stream?.phase ?? 'composing',
+                preview: text,
+                label: stream?.label ?? '正在组织回复…',
+              }
+              paint()
+            },
+            onComplete(completedTask) {
+              stream = undefined
+              pendingMutation = undefined
+              applyTask(completedTask, true)
+              paint()
+            },
+            onError(err) {
+              stream = undefined
+              if (TERMINAL_ENTRY_CODES.has(err.code)) {
+                terminalError = true
+                end(err.code as PrevisitEntryErrorCode)
+              }
+            },
+          })
+        } catch {
+          stream = undefined
+          if (lifeSignal.aborted) return false
+          return await reconcileAfterInterruption(input, mutation)
+        }
+        if (terminalError || lifeSignal.aborted) return false
+        if (sseOutcome === 'completed') return true
+        stream = undefined
+        return await reconcileAfterInterruption(input, mutation)
+      }
+      const data = taskSchema.parse(await response.json())
+      requestSignal.throwIfAborted()
+      stream = undefined
+      pendingMutation = undefined
+      applyTask(data, true)
       paint()
       return true
     } catch {
-      return false
+      stream = undefined
+      if (lifeSignal.aborted) return false
+      return await reconcileAfterInterruption(input, mutation)
     } finally {
-      if (!signal.aborted) {
+      if (!lifeSignal.aborted) {
+        stream = undefined
         writing = false
         void observe()
       }
@@ -154,7 +348,7 @@ export function createPrevisitController(main: HTMLElement) {
       if (task && !task.opened && !task.messages.length && !task.receipt && opening !== signal) {
         opening = signal
         try {
-          if (await request({ action: 'open' })) paint()
+          if (await request({ action: 'open', revision: task.revision }, undefined, { 'Idempotency-Key': crypto.randomUUID() })) paint()
         } catch {
           if (opening === signal) opening = undefined
         }
@@ -198,6 +392,8 @@ export function createPrevisitController(main: HTMLElement) {
     life = new AbortController()
     writing = false
     task = undefined
+    stream = undefined
+    pendingMutation = undefined
     document.title = '诊前对话'
     token = location.hash.slice(1)
     page = token ? '' : restored()
@@ -217,6 +413,8 @@ export function createPrevisitController(main: HTMLElement) {
     life.abort()
     watch?.abort()
     task = undefined
+    stream = undefined
+    pendingMutation = undefined
     token = page = ''
     main.classList.remove('patient')
     unmountTree(main)
