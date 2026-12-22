@@ -30,6 +30,7 @@ export function GlobalCommandPalette({
 }: CommandPaletteProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = usePluginRegistry().isEnabled('lakehouse')
+  const imagingEnabled = usePluginRegistry().isEnabled('imaging-viewer')
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const chatEnabled = isSpaceEnabled('chat', enabledModules, runtimeDisabled)
@@ -87,6 +88,11 @@ export function GlobalCommandPalette({
     if (!researchEnabled) return
     event.preventDefault()
     onNavigate('/research')
+  })
+  useShortcut('alt+5', event => {
+    if (!imagingEnabled || !isSpaceEnabled('imaging', enabledModules, runtimeDisabled)) return
+    event.preventDefault()
+    onNavigate('/imaging')
   })
 
   return (

@@ -32,6 +32,7 @@ export interface ImagingViewerSource {
 }
 
 export interface ImagingViewerSlotProps {
+  initialSpatial?: boolean
   locale: WorkspaceLocale
   /** 首次有图像成功显示时调用一次，供确认已阅等依赖“已看到影像”的操作使用。 */
   onFrameShown?: () => void
@@ -39,6 +40,7 @@ export interface ImagingViewerSlotProps {
 }
 
 export interface ImagingViewerPluginModule {
+  readonly ImagingWorkspace: ComponentType<{ locale: WorkspaceLocale; sandbox: boolean; studyId?: string | undefined }>
   readonly ImagingViewer: ComponentType<ImagingViewerSlotProps>
 }
 

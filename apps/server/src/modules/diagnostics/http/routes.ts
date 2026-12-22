@@ -1,3 +1,4 @@
+import type { StudioSessions } from '../../../infrastructure/imaging-assets/studio.ts'
 import {
   sameVisitReportViewSchema,
   cancelExaminationRequestRequestSchema,
@@ -31,6 +32,8 @@ import {
   inpatientInvestigationIssueInputSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import { type Context, Hono } from 'hono'
+import { join } from 'node:path'
+import { readAtlasCase } from '../../../infrastructure/imaging-assets/liver-atlas.ts'
 import { z } from 'zod'
 import {
   apiErrorBody,
@@ -59,6 +62,9 @@ import {
 } from '../ports.ts'
 
 export interface DiagnosticsRouterDeps {
+  readonly studio?: StudioSessions
+  readonly imagingViewerEnabled?: (() => boolean) | undefined
+  readonly imagingAssetDirectory?: string | undefined
   readonly commands?: CommandExecutor | undefined
   readonly identity: IdentityPort
   readonly diagnostics: DiagnosticsPort
@@ -741,6 +747,49 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
 
   // 管理员复核素材的预览入口：仅用于合成病例素材准备，只在 sandbox 世界挂载，不进入 Operation Catalog、CLI 或 Agent Tools。
   if (worldMode === 'sandbox') {
+    router.post('/api/sim/v1/imaging/studio', async context => {
+      context.header('Cache-Control', 'private, no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const origin = context.req.header('origin')
+        if (actor.actorKind !== 'human' || actor.delegatingActorId ||
+            !['administrator', 'outpatient-doctor', 'inpatient-doctor'].includes(actor.roleCode) ||
+            !origin || origin !== new URL(context.req.url).origin || new URL(origin).hostname !== '127.0.0.1') {
+          throw new ImagingStudyReadError('ROLE_NOT_ALLOWED', 'Local clinician session required')
+        }
+        if (!deps.imagingViewerEnabled?.() || !deps.imagingAssetDirectory || !deps.studio) {
+          throw new ImagingStudyReadError('IMAGING_STUDY_NOT_FOUND', 'Imaging unavailable')
+        }
+        const { release } = z.strictObject({ release: z.uuid().optional() }).parse(await context.req.json())
+        const session = await deps.studio.session(deps.imagingAssetDirectory, actor, origin, release).catch(() => undefined)
+        if (!session) return context.json(apiErrorBody(context, 'STUDIO_UNAVAILABLE', 'Studio unavailable'), 503)
+        return context.json(session)
+      } catch (error) {
+        return diagnosticsErrorResponse(context, error)
+      }
+    })
+
+    router.get('/api/sim/v1/liver-atlas/:entry', async (context) => {
+      context.header('Cache-Control', 'private, no-store')
+      try {
+        const session = await identity.resolveSessionContext(context.req.raw.headers)
+        if (!['administrator', 'outpatient-doctor', 'inpatient-doctor'].includes(session.actor.roleCode)) {
+          throw new ImagingStudyReadError('ROLE_NOT_ALLOWED', 'Teaching cases require a clinical or administrator session')
+        }
+        const entry = context.req.param('entry')
+        if (!deps.imagingViewerEnabled?.() || !deps.imagingAssetDirectory) {
+          throw new ImagingStudyReadError('IMAGING_STUDY_NOT_FOUND', 'Imaging unavailable')
+        }
+        const data = await readAtlasCase(join(deps.imagingAssetDirectory, 'liver-atlas'), entry).catch(() => undefined)
+        if (entry === 'catalog') return context.json(data ?? [])
+        if (!Buffer.isBuffer(data)) throw new ImagingStudyReadError('IMAGING_STUDY_NOT_FOUND', 'Unknown teaching case')
+        return context.body(new Uint8Array(data), 200, { 'Content-Type': 'application/octet-stream' })
+      } catch (error) {
+        return diagnosticsErrorResponse(context, error)
+      }
+    })
+
     router.get('/api/sim/v1/admin/imaging-assets/:assetId', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {

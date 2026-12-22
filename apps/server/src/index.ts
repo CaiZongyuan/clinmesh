@@ -53,6 +53,8 @@ async function main(): Promise<void> {
       drgRulesReviewPath: resolve(config.drgRulesReviewPath!),
     }),
     imagingAssetDirectory: resolve(config.imagingAssetDirectory),
+    ...(environment.CLINMESH_SPATIAL_ROOT && isServerDevelopmentMode(environment.NODE_ENV)
+      ? { studioRoot: resolve(environment.CLINMESH_SPATIAL_ROOT) } : {}),
     imagingCatalogDirectory: resolve(config.imagingCatalogDirectory),
     inboundReliability: {
       deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { ImagingSeriesView, ImagingStudyView } from '@clinmesh/contracts/imaging'
+import { elementOf } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import { clinmeshUiAgentBridge as bridge } from '../../shell/ui-agent-bridge.ts'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ImagingViewer } from './imaging-viewer.tsx'
+import { stackGeometry, type StackSeries } from './ct-spatial.ts'
 
 const blockBytes = 4
 /** 两帧、每帧六个像素块的胸片式序列：一次显示加邻帧预取共十二个块请求。 */
@@ -28,12 +31,49 @@ const study: ImagingStudyView = {
   studyId: 'study-1',
 }
 
+function ctSeries(positions: number[]): StackSeries {
+  return {
+    kind: 'frame-stack', modality: 'CT', pixelFormat: 'int16', valueUnit: 'hu', spatialPreview: true,
+    frames: positions.map(positionMm => ({ ...radiographSeries.frames[0]!, pixelSpacingMm: [0.9, 0.7], positionMm })),
+  }
+}
+
+it('accepts a regular superior-first HU stack and rejects drift, reordered planes and overlapping blocks', () => {
+  expect(stackGeometry(ctSeries([6, 4, 2]))).toEqual({ dimensions: [2, 6, 3], spacing: [0.7, 0.9, 2] })
+  expect(stackGeometry(ctSeries([6, 3, 2]))).toBeUndefined()
+  expect(stackGeometry(ctSeries([2, 4, 6]))).toBeUndefined()
+  expect(stackGeometry({ ...ctSeries([6, 4, 2]), spatialPreview: false })).toBeUndefined()
+  const series = ctSeries([6, 4, 2])
+  const first = series.frames[0]!
+  first.blocks = first.blocks.map(block => ({ ...block, rowStart: 0 }))
+  expect(stackGeometry(series)).toBeUndefined()
+})
+
 describe('imaging viewer', () => {
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => undefined } as never)
     vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} })
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it.runIf(Object.keys(import.meta.glob('../../../.medical-spatial/ct-stack.js')).length > 0)('lets the clinical UI agent open an authorized CT and change MPR planes', async () => {
+    const ct: ImagingStudyView = { ...study, examCode: 'chest-ct-plain', series: [ctSeries([6, 4, 2]), radiographSeries] }
+    const shown = vi.fn()
+    render(<ImagingViewer locale="zh-CN" onFrameShown={shown} source={{ study: ct, loadBlock: async () => new Uint8Array(blockBytes) }} />)
+    await waitFor(() => expect(shown).toHaveBeenCalledTimes(1))
+    for (const name of ['多平面阅片', '冠状位', '下一层']) {
+      const control = await screen.findByRole('button', { name })
+      const ref = bridge.snapshot().find(entry => elementOf(entry.ref) === control)?.ref
+      expect(ref).toBeDefined()
+      await act(async () => { expect((await bridge.act({ steps: [{ ref: ref!, action: 'press' }] })).result.ok).toBe(true) })
+    }
+    expect(await screen.findByText('冠状位 5 / 6')).toBeTruthy()
+    expect(bridge.scopedSnapshot().find(entry => entry.label === '冠状位')).toMatchObject({ checked: true })
+    await userEvent.click(screen.getByRole('button', { name: '序列 2' }))
+    expect(screen.queryByRole('button', { name: '三维重建' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '多平面阅片' })).toBeNull()
+    expect(shown).toHaveBeenCalledTimes(1)
+  })
 
   it('tracks full screen inside a shadow root, where the document reports the shadow host', async () => {
     const host = document.createElement('div')

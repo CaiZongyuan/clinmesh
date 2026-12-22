@@ -1,3 +1,4 @@
+import { StudioSessions } from '../../infrastructure/imaging-assets/studio.ts'
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
 import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
@@ -82,6 +83,8 @@ import {
 } from './ports.ts'
 
 export interface CreateDiagnosticsModuleOptions {
+  readonly imagingViewerEnabled?: () => boolean
+  readonly studioRoot?: string | undefined
   /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
   readonly diagnostics?: DiagnosticsPort | undefined
   readonly aiTimeoutMs?: number | undefined
@@ -723,10 +726,14 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         { providerModuleId: 'diagnostics' },
       )
 
+      const studio = options.studioRoot && context.worldMode === 'sandbox' ? new StudioSessions(options.studioRoot) : undefined
       context.mountRoutes('/', createDiagnosticsRouter({
+        ...(studio ? { studio } : {}),
         commands,
         identity,
         diagnostics,
+        imagingViewerEnabled: options.imagingViewerEnabled,
+        imagingAssetDirectory: options.imagingAssetDirectory,
         runWithPaymentGate: (target, fn) => paymentGate.runWithEvaluatedGate(target, fn),
         worldMode: context.worldMode,
       }))
@@ -835,7 +842,8 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             outboxHandlerCount: unregisterOutbox.length,
           },
         }),
-        shutdown: () => {
+        shutdown: async () => {
+          await studio?.shutdown()
           unregisterAccessContributor?.()
           unregisterAccessContributor = undefined
           accessJudgment = undefined

@@ -253,6 +253,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     extraHeaders?: Record<string, string>
     idempotencyKey?: string
     method?: 'DELETE' | 'PATCH' | 'POST' | 'PUT'
+    keepalive?: boolean
     practitionerRoleId?: string | undefined
     signal?: AbortSignal
   } = {},
@@ -270,6 +271,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     credentials: 'same-origin',
     headers,
     method: options.method ?? 'POST',
+    ...(options.keepalive ? { keepalive: true } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   }, response => parseResponse(response, schema, false), {
     practitionerRoleId: options.practitionerRoleId,

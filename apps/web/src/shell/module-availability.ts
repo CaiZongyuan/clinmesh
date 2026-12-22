@@ -218,6 +218,7 @@ export function isSpaceEnabled(
   if (space === 'chat' || space === 'agents') {
     return isModuleEnabled(enabledModules, 'agent-runtime', runtimeDisabled)
   }
+  if (space === 'imaging') return isModuleEnabled(enabledModules, 'imaging-viewer', runtimeDisabled)
   // Research space requires the lakehouse optional plugin.
   return isModuleEnabled(enabledModules, 'lakehouse', runtimeDisabled)
 }
@@ -229,6 +230,7 @@ export function isPlatformSpaceSectionEnabled(
 ): boolean {
   if (section === 'chatSpace') return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (section === 'agentsSpace') return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
+  if (section === 'imagingSpace') return isSpaceEnabled('imaging', enabledModules, runtimeDisabled)
   return isSpaceEnabled('research', enabledModules, runtimeDisabled)
 }
 
@@ -282,6 +284,7 @@ export function isPathEnabled(
   if (path === '/chat' || path.startsWith('/chat/')) return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (path === '/agents' || path.startsWith('/agents/')) return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
   if (path === '/research' || path.startsWith('/research/')) return isSpaceEnabled('research', enabledModules, runtimeDisabled)
+  if (path === '/imaging' || path.startsWith('/imaging/')) return isSpaceEnabled('imaging', enabledModules, runtimeDisabled)
   if (path === '/care-operations' || path.startsWith('/care-operations/')) {
     if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')) return false
     return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
@@ -338,7 +341,7 @@ export function isAppSectionEnabled(
   runtimeDisabled?: readonly ContractModuleId[],
   demoProfile?: DemoProfileId,
 ): boolean {
-  if (section === 'chatSpace' || section === 'agentsSpace' || section === 'researchSpace') {
+  if (section === 'chatSpace' || section === 'agentsSpace' || section === 'researchSpace' || section === 'imagingSpace') {
     return isPlatformSpaceSectionEnabled(section, enabledModules, runtimeDisabled)
   }
   if (

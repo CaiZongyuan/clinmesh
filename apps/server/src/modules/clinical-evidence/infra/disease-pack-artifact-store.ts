@@ -42,9 +42,8 @@ export class DiseasePackArtifactStore {
       }
     }
     try {
-      writeFileSync(candidate, bytes, { flag: 'wx', mode: 0o600 })
-      const descriptor = openSync(candidate, 'r')
-      try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+      // Flush while the descriptor is writable. Windows rejects flushing a read-only handle.
+      writeFileSync(candidate, bytes, { flag: 'wx', mode: 0o600, flush: true })
       assertSameFiles(readDiseasePackArchiveFile(candidate))
       try {
         linkSync(candidate, target)
@@ -55,7 +54,10 @@ export class DiseasePackArtifactStore {
     } finally {
       rmSync(staging, { recursive: true, force: true })
     }
-    const descriptor = openSync(directory, 'r')
-    try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+    // Node on Windows cannot open a directory as a regular file for fsync.
+    if (process.platform !== 'win32') {
+      const descriptor = openSync(directory, 'r')
+      try { fsyncSync(descriptor) } finally { closeSync(descriptor) }
+    }
   }
 }

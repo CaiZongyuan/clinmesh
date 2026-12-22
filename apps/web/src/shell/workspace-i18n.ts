@@ -27,6 +27,7 @@ const zhCN = {
   chatSpace: '全屏聊天',
   agentsSpace: '个人智能体工作台',
   researchSpace: '临床科研',
+  imagingSpace: '医疗影像',
   settingsNavigation: '设置导航',
   mobileSettingsNavigationDescription: '显示移动端设置导航。',
   developer: '开发者',

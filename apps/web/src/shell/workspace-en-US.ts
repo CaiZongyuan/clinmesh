@@ -27,6 +27,7 @@ const enUS = {
   chatSpace: 'Chat',
   agentsSpace: 'Personal Agent Workbench',
   researchSpace: 'Clinical Research',
+  imagingSpace: 'Medical Imaging',
   settingsNavigation: 'Settings navigation',
   mobileSettingsNavigationDescription: 'Displays the mobile settings navigation.',
   developer: 'Developer',

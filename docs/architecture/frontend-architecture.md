@@ -78,6 +78,8 @@ packages/agent-mirage    ──> packages/contracts
 
 `frame-stack` 条目是灰度堆叠引擎，CT 与胸片共用，像素块路径为 `frames/{帧}/blocks/{块}`。它用 canvas 渲染，按帧读取并缓存像素：同一阅片器同时最多四个像素块请求，解码缓存不超过 64 MiB 并按最久未用淘汰；换帧、切换序列或切换病例时取消未完成的请求，迟到的结果不会显示，读取失败时可重试。支持滚轮与方向键连续翻片（滚轮使用非被动监听，不带动外层容器滚动）、缩放平移、CT 窗位预设（肺窗、纵隔窗、骨窗）、拖动调窗、胸片灰度反相和复位。显示正确性分两段负责：摄取时由服务端 `dicom-canonical.ts` 规范为 HU、放射学方向与默认窗；显示时由 `@clinmesh/core/imaging-display` 纯函数计算窗宽窗位、反相与视口适配。
 
+安装 Medical Spatial 后，影像插件为同尺寸、等间距、层位置递减且行块完整的 int16 HU 序列提供「多平面阅片」。按需加载 SDK 与整卷数据，最多四个并发请求，原始 HU 缓冲上限 256 MiB，退出时中止请求。序列内的三平面按实际行列间距和层位置显示，WebGL2 用于阈值三维预览。见[接入决策](../decisions/implemented/architecture/2026-12-21-spatial-ct-preview.md)。
+
 `tiled-pyramid` 条目是 RGB 分层瓦片引擎，病理切片使用，瓦片路径为 `levels/{层级}/tiles/{列}/{行}`，第 0 层是最高分辨率。平移、连续缩放、导航小图和瓦片调度由 OpenSeadragon（BSD-3-Clause）完成，用二维 canvas 绘制；OpenSeadragon 不按 URL 读取任何内容，所有瓦片均经外壳读取函数解码后绘制并释放，主视图与导航小图合计同时最多六个瓦片请求，主视图解码缓存不超过 64 MiB，不应用切片 ICC profile 并在页面注明未做颜色管理。切片金字塔几何与倍率规则由 `@clinmesh/core/imaging-pyramid` 纯函数提供，最高显示 20×，引擎选型依据与实测见 [病理切片阅片引擎决策](../decisions/implemented/architecture/2026-10-02-slide-pyramid-engine.md)。
 
 ## 状态所有权

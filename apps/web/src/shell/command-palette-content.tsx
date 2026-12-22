@@ -20,6 +20,7 @@ import {
   ClockIcon,
   MessageSquareIcon,
   MicroscopeIcon,
+  ScanLineIcon,
   MoonIcon,
   PaletteIcon,
   PanelLeftIcon,
@@ -231,6 +232,18 @@ export default function CommandPaletteContent({
                   <MicroscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
                   <CommandItemText>{zh ? '前往临床科研空间' : 'Go to Clinical Research'}</CommandItemText>
                   <CommandShortcut shortcut="alt+4" />
+                </CommandItem>
+              ) : null}
+              {pluginRegistry.isEnabled('imaging-viewer') && isModuleEnabled(enabledModules, 'imaging-viewer', runtimeDisabled) ? (
+                <CommandItem
+                  keywords={['imaging', 'CT', '阅片', '三维重建']}
+                  label={zh ? '医疗影像' : 'Medical Imaging'}
+                  onSelect={() => { onNavigate('/imaging'); closePalette() }}
+                  value="space:imaging"
+                >
+                  <ScanLineIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <CommandItemText>{zh ? '医疗影像' : 'Medical Imaging'}</CommandItemText>
+                  <CommandShortcut shortcut="alt+5" />
                 </CommandItem>
               ) : null}
             </CommandGroup>

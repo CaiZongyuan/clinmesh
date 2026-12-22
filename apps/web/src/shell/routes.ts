@@ -22,6 +22,7 @@ import {
   LayoutDashboardIcon,
   MessageSquareIcon,
   MicroscopeIcon,
+  ScanLineIcon,
   PaletteIcon,
   PillIcon,
   ReceiptTextIcon,
@@ -50,6 +51,7 @@ export const platformSpaceRoutes = [
   { key: 'chatSpace', path: '/chat', icon: MessageSquareIcon },
   { key: 'agentsSpace', path: '/agents', icon: BotIcon },
   { key: 'researchSpace', path: '/research', icon: MicroscopeIcon },
+  { key: 'imagingSpace', path: '/imaging', icon: ScanLineIcon },
 ] as const
 
 export type PlatformSpaceSection = (typeof platformSpaceRoutes)[number]['key']
@@ -88,6 +90,7 @@ export function sectionToAppSpace(section: AppSection): AppSpaceId {
   if (section === 'chatSpace') return 'chat'
   if (section === 'agentsSpace') return 'agents'
   if (section === 'researchSpace') return 'research'
+  if (section === 'imagingSpace') return 'imaging'
   return 'clinical'
 }
 

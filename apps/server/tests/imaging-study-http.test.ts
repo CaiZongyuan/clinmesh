@@ -125,6 +125,7 @@ describe('Imaging study read boundary HTTP contract', () => {
     // 一例 CT 有数百层，每层至少一次像素块请求：每个请求的数据库开销必须固定且只读。
     const ctSeries = study.series[0]
     if (ctSeries?.kind !== 'frame-stack') throw new Error('Expected a frame-stack series')
+    expect(ctSeries.spatialPreview).toBe(true)
     for (const [frameIndex, frame] of ctSeries.frames.entries()) {
       for (const blockIndex of frame.blocks.keys()) {
         probe.reset()

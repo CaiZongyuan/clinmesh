@@ -41,7 +41,17 @@ export interface UiNavigateResult {
   error?: string
 }
 
+export type MedicalViewTool = {
+  name: string
+  execute(input: Record<string, unknown>): Promise<{ output: { slice: number; sliceCount: number } }>
+}
+let medicalView: MedicalViewTool | undefined
+export function bindMedicalTools(tools: MedicalViewTool[]) {
+  medicalView = tools.find(tool => tool.name === 'medical_view')
+}
+
 export interface ClinMeshUiAgentBridge {
+  medicalView?(input: Record<string, unknown>): Promise<{ slice: number; sliceCount: number }>
   readonly agent: ReturnType<typeof createAgent>
   readonly history: ReturnType<typeof createHistory>
   snapshot(): AgentComponent[]
@@ -459,13 +469,25 @@ if (import.meta.hot) {
 }
 
 export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
+  async medicalView(input) {
+    const active = medicalView
+    if (!active) throw new Error('No active study')
+    const { output } = await active.execute(input)
+    if (active !== medicalView) throw new Error('Study closed')
+    return { slice: output.slice, sliceCount: output.sliceCount }
+  },
   agent,
   history,
   snapshot() {
     return agent.snapshot().filter(entry => !entry.offPage)
   },
   scopedSnapshot(selector?: string) {
-    const all = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
+    const all = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more').map(entry => {
+      // Toggle buttons convey their selection through aria-pressed. The assistant wire format carries checked.
+      if (entry.component !== 'button') return entry
+      const pressed = elementOf(entry.ref)?.getAttribute('aria-pressed')
+      return pressed === 'true' || pressed === 'false' ? { ...entry, checked: pressed === 'true' } : entry
+    })
     if (!selector) return all
     const container = document.querySelector(selector)
     if (!container) return all
@@ -804,5 +826,6 @@ if (typeof window !== 'undefined') {
 }
 
 registerSignOutCleanup(() => {
+  medicalView = undefined
   clinmeshUiAgentBridge.resetScope()
 })

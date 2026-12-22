@@ -480,6 +480,7 @@ export const agentUiBridgeActionSchema = z.enum([
   'query',
   'stage',
   'act',
+  'medicalView',
   'undoAgent',
 ])
 export type AgentUiBridgeAction = z.infer<typeof agentUiBridgeActionSchema>

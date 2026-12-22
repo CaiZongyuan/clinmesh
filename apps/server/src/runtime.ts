@@ -340,6 +340,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 仅 sandbox × full-hospital 可选配置维度：'full-hospital'（默认全院）或 'm1-outpatient'（首期演示配置）。 */
   demoProfile?: DemoProfileId | undefined
   imagingAssetDirectory?: string
+  studioRoot?: string
   imagingCatalogDirectory?: string
   inboundReliability?: {
     readonly blobStore?: BlobStorePort
@@ -1564,6 +1565,8 @@ async function bootClinMeshRuntime(
         }),
         createDiagnosticsModule({
           aiTimeoutMs,
+          imagingViewerEnabled: () => resolveImagingViewer()?.enabled === true,
+          studioRoot: options.studioRoot,
           generationAbortSignal: generationAbort.signal,
           ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
           ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),

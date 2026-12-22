@@ -63,6 +63,7 @@ import {
   MenuIcon,
   MessageSquareIcon,
   MicroscopeIcon,
+  ScanLineIcon,
   MinimizeIcon,
   MonitorIcon,
   MoonIcon,
@@ -381,6 +382,7 @@ function UserMenu({
   const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
   const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
   const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const imagingEnabled = useIsPluginEnabled('imaging-viewer') && isSpaceEnabled('imaging', session.enabledModules, runtimeDisabled)
   const cachedScenarios = queryClient.getQueriesData<ScenarioState>({ queryKey: ['scenario-current'] })
   const activeHandoffs = cachedScenarios.find(([, data]) => data?.epoch === session.actor.epoch)?.[1]?.handoffs ?? []
   const roleTodoCount = (code: RoleCode): number => {
@@ -541,6 +543,11 @@ function UserMenu({
           {researchEnabled ? (
             <DropdownMenuItem render={<Link to="/research" />}>
               <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
+            </DropdownMenuItem>
+          ) : null}
+          {imagingEnabled ? (
+            <DropdownMenuItem render={<Link to="/imaging" />}>
+              <ScanLineIcon aria-hidden="true" />{messages.imagingSpace}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
@@ -801,6 +808,7 @@ function CompactSpaceSheet({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const imagingEnabled = useIsPluginEnabled('imaging-viewer')
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const allItems: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
@@ -808,6 +816,9 @@ function CompactSpaceSheet({
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
     ...(lakehouseEnabled
       ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
+      : []),
+    ...(imagingEnabled
+      ? [{ id: 'imaging' as const, label: zh ? '医疗影像' : 'Medical Imaging', icon: ScanLineIcon }]
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
@@ -1120,9 +1131,10 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
+  const assistantAvailable = agentRuntimeEnabled && (clinicalMode || activeSection === 'imagingSpace')
   const railVisible = assistantOpen ?? (doctorStation && !isNarrowRightRailViewport)
   const showAdvicePane = doctorStation && railVisible && !chatSelected
-  const showChatPane = clinicalMode && agentRuntimeEnabled && railVisible && (!doctorStation || chatSelected)
+  const showChatPane = assistantAvailable && railVisible && (!doctorStation || chatSelected)
   const railVisuallyOpen = railVisible && (!showAdvicePane || hasAdviceContent)
   const assistantRailControls = useMemo<AssistantRailControls>(() => ({
     open: railVisuallyOpen,
@@ -1183,7 +1195,7 @@ export function WorkspaceShell({
             ? '/agents'
             : space === 'research'
               ? '/research'
-              : '/settings'
+              : space === 'imaging' ? '/imaging' : '/settings'
     // Clicking another space restores its last visited path; clicking active space returns to its home.
     const target = space === activeSpace ? home : (spaceLastUrls[space] ?? home)
     handleNavigate(target)
@@ -1290,7 +1302,7 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode && agentRuntimeEnabled ? (
+          {assistantAvailable ? (
             <Button
               aria-expanded={railVisuallyOpen}
               aria-label={locale === 'zh-CN'
@@ -1387,7 +1399,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => {
+      onToggleAssistant={assistantAvailable ? () => {
         if (railVisuallyOpen) {
           setAssistantOpen(false)
         } else {
@@ -1527,7 +1539,7 @@ export function WorkspaceShell({
                   </SectionErrorBoundary>
                 ) : null}
               </aside>}
-              {!doctorStation && clinicalMode && agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
+              {!doctorStation && assistantAvailable && (assistantOpen !== undefined || showChatPane) ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={showChatPane ? 'w-80 shrink-0 border-l bg-card' : undefined}

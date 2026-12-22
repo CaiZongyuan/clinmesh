@@ -23,6 +23,7 @@
     "imaging:record": "pnpm --filter @clinmesh/server imaging record",
     "imaging:repair": "pnpm --filter @clinmesh/server imaging repair",
     "imaging:review": "pnpm --filter @clinmesh/server imaging review",
+    "imaging:setup": "node scripts/dev/install-medical-spatial.mjs --prepare",
     "imaging:sync": "pnpm --filter @clinmesh/server imaging sync",
     "imaging:verify": "pnpm --filter @clinmesh/server imaging verify",
     "pathology:check": "pnpm --filter @clinmesh/server pathology check",

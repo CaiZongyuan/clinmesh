@@ -530,6 +530,9 @@ importers:
       chart.js:
         specifier: 4.4.9
         version: 4.4.9
+      dcmjs:
+        specifier: 0.52.0
+        version: 0.52.0
       dompurify:
         specifier: 3.2.6
         version: 3.2.6

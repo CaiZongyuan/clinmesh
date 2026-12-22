@@ -63,6 +63,8 @@ export type PixelBlock = z.infer<typeof pixelBlockSchema>
 export type SeriesGeometry = z.infer<typeof seriesGeometrySchema>
 
 export interface CanonicalSeries {
+  /** Relative axial preview only. The signed v1 series description stays byte-compatible. */
+  spatialPreview?: boolean
   /** 每一帧对应的输入实例下标，顺序与 `geometry.frames` 一致。 */
   frameInstances: number[]
   frames: Uint8Array
@@ -330,9 +332,17 @@ function canonicalizeChestCt(instances: ParsedInstance[]): CanonicalSeries {
     if (position === undefined) {
       throw new ImagingAssetError('IMAGING_DICOM_INVALID', 'Each CT slice requires ImagePositionPatient')
     }
-    return { dataset, instance, z: position[2]! }
+    return { dataset, instance, position, z: position[2]! }
   }).toSorted((left, right) => right.z - left.z)
 
+  const origin = slices[0]!.position
+  const frameUid = textAttribute(first, 'FrameOfReferenceUID')
+  const step = (slices[0]!.z - slices.at(-1)!.z) / (slices.length - 1)
+  // Flips apply the same offset to every slice. Compare original in-plane origins before discarding them.
+  const spatialPreview = step > 0 && slices.every(({ dataset, position, z }, index) =>
+    nearlyEqual(position[0]!, origin[0]!) && nearlyEqual(position[1]!, origin[1]!)
+    && nearlyEqual(z, origin[2]! - index * step)
+    && textAttribute(dataset, 'FrameOfReferenceUID') === frameUid)
   const gaps = slices.slice(1).map((slice, index) => slices[index]!.z - slice.z)
   const sortedGaps = gaps.toSorted((left, right) => left - right)
   const medianGap = sortedGaps[Math.floor(sortedGaps.length / 2)] ?? 0
@@ -369,6 +379,7 @@ function canonicalizeChestCt(instances: ParsedInstance[]): CanonicalSeries {
   })
   return {
     frameInstances: slices.map(slice => slice.instance),
+    spatialPreview,
     frames: writer.bytes(),
     geometry: {
       frames,

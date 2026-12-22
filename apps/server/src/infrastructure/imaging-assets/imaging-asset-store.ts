@@ -42,8 +42,13 @@ import {
 } from './imaging-report-check.ts'
 import { lidcAnnotation } from './lidc-annotation.ts'
 
+function gridMarker(series: ImagingAssetOutput['series'][number]): string {
+  return sha256(Buffer.from('axial-grid-v1:' + series.geometrySha256 + ':' + series.framesSha256))
+}
+
 /** 放射序列的读取入口：几何描述加按帧与像素块读取。 */
 export interface InstalledImagingSeries {
+  spatialPreview?: boolean
   geometry: SeriesGeometry
   readBlock(frameIndex: number, blockIndex: number): Promise<Uint8Array>
 }
@@ -75,11 +80,16 @@ export const radiologyImagingAdapter: ImagingIngestAdapter<ImagingCatalogAsset, 
       await writeFile(join(directory, String(seriesIndex), 'series.json'), geometry)
       await writeFile(join(directory, String(seriesIndex), 'frames.bin'), canonical.frames)
       instanceOrder.push(canonical.frameInstances)
-      output.series.push({
+      const recorded = {
         framesBytes: canonical.frames.byteLength,
         framesSha256: sha256(canonical.frames),
         geometrySha256: sha256(geometry),
-      })
+      }
+      output.series.push(recorded)
+      if (canonical.spatialPreview) {
+        await writeFile(join(directory, String(seriesIndex), 'axial-grid-v1.sha256'),
+          gridMarker(recorded))
+      }
     }
     return { instanceOrder, output }
   },
@@ -101,7 +111,11 @@ export const radiologyImagingAdapter: ImagingIngestAdapter<ImagingCatalogAsset, 
       } catch {
         return undefined
       }
+      const marker = geometry.modality === 'CT'
+        ? await readFile(join(seriesDirectory, 'axial-grid-v1.sha256'), 'utf8').catch(() => '')
+        : ''
       series.push({
+        spatialPreview: marker === gridMarker(recorded),
         geometry,
         async readBlock(frameIndex: number, blockIndex: number) {
           const block = geometry.frames[frameIndex]?.blocks[blockIndex]

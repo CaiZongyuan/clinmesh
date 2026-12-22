@@ -139,6 +139,11 @@ async function executeBrowserUiBridgeRequest(
   const presence = useAgentPresenceStore.getState()
 
   try {
+    if (request.action === 'medicalView') {
+      if (!bridge.medicalView) return { ok: false, error: 'No active study' }
+      const result = await bridge.medicalView(payload)
+      return { ok: true, resultJson: JSON.stringify(result) }
+    }
     if (request.action === 'scopedSnapshot') {
       const selector = typeof payload.selector === 'string' && payload.selector.trim().length > 0
         ? payload.selector.trim()

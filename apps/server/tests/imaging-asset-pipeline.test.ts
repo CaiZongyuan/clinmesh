@@ -159,6 +159,19 @@ describe('imaging asset pipeline', () => {
     return { catalogDirectory, root }
   }
 
+  it('retains 2D reading and withholds spatial preview for in-plane CT drift', async () => {
+    const { catalogDirectory, root } = await workspace()
+    const slices = ctInstances()
+    slices[2] = ctInstances({ attributes: { ImagePositionPatient: [-8, -10, -80] } })[2]!
+    const assetDirectory = join(root, 'assets')
+    await recordImagingAssets({ assetDirectory, catalogDirectory, sourceClient: sourceClient(new Map([
+      [ctSeries, slices], [radiographSeries, radiographInstances()],
+    ])) })
+    const ct = await openInstalled(assetDirectory, 'synthetic-ct')
+    expect(ct.series[0]?.spatialPreview).toBe(false)
+    expect(ct.series[0]?.geometry.frames).toHaveLength(3)
+  })
+
   it('records source and output hashes and installs canonical chest CT and radiograph pixels', async () => {
     const { catalogDirectory, root } = await workspace()
     const series = new Map([[ctSeries, ctInstances()], [radiographSeries, radiographInstances()]])
@@ -201,6 +214,7 @@ describe('imaging asset pipeline', () => {
 
     const ct = await openInstalled(deployedAssets, 'synthetic-ct')
     expect(ct.series).toHaveLength(1)
+    expect(ct.series[0]?.spatialPreview).toBe(true)
     const [ctGeometry] = ct.series.map(item => item.geometry)
     expect(ctGeometry).toMatchObject({
       modality: 'CT',

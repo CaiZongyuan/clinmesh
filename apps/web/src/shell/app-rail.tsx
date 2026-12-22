@@ -10,6 +10,7 @@ import {
   MoonIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  ScanLineIcon,
   SearchIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -74,6 +75,15 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
     shortcut: 'Alt+4',
     icon: MicroscopeIcon,
   },
+  {
+    id: 'imaging',
+    shortZh: '医疗影像',
+    shortEn: 'Images',
+    fullZh: '医疗影像',
+    fullEn: 'Medical Imaging',
+    shortcut: 'Alt+5',
+    icon: ScanLineIcon,
+  },
 ]
 
 export function AppRail({
@@ -93,12 +103,14 @@ export function AppRail({
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const imagingEnabled = useIsPluginEnabled('imaging-viewer')
   const assistantUx = useAssistantUxPreferences()
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const visibleSpaceItems = MAIN_SPACE_ITEMS.filter(item =>
     isSpaceEnabled(item.id, enabledModules, runtimeDisabled)
-    && (item.id !== 'research' || lakehouseEnabled),
+    && (item.id !== 'research' || lakehouseEnabled)
+    && (item.id !== 'imaging' || imagingEnabled),
   )
   const {
     appearance,

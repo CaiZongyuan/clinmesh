@@ -39,3 +39,5 @@ dsh-upstreams.discovery.json
 .upstream-evidence/
 .baseline-ui/
 .dev-reflections/
+/apps/web/.medical-spatial/
+/apps/server/.medical-spatial/

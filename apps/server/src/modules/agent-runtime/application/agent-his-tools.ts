@@ -151,6 +151,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '3. **表单代填边界（仅限未切入单轨的工作面）**：未接入待签批变更单轨的表单仍可调用 `ui_stage_form_draft({ changes })` 在浏览器内预填（自动跳过医生手改字段、绝不点击任何提交控件，支持 `ui_undo_agent_edits` 撤销）；已切入待签批变更单轨的门诊／住院核心临床表单禁止使用表单代填，须改用 `clinical_changeset_propose`。',
     '4. **体格检查起草红线**：严禁臆造或表单代填。仅可通过 clinical_changeset_propose 逐字引用同诊次口述查体专道定稿（保留医生提供的 ambientSource 和 value），或附已记录的客观测量来源与原值；普通听写不得生成查体发现。',
     '5. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；提交、签署、确认、作废、发送与取消／重试等责任控件一律拒绝，助手只可高亮说明。',
+    '6. **医疗影像**：在医疗影像页，可按医生指定选择「肝脏案例 01」等教学案例，用「定位病灶层」「下一层」「四视图」和图层按钮调整显示。切换后用 ui_read_workspace 重新读取状态。文件选择、导出和完整标注工作台由医生操作。只操作医生明确指定的当前检查。用 ui_read_workspace 查找「多平面阅片」，用 ui_act_workspace 按 ref 执行 press。界面切换后重新读取控件，按需选择「冠状位」「矢状位」「三维重建」、HU 阈值或「侧视」。同名控件有歧义时请医生指定。只反馈控件状态，禁止读像素、截图、推断诊断或代为确认已阅。',
   ].join('\n'),
 }
 
@@ -1470,6 +1471,10 @@ export function createProductionHisToolsBundle(
   // Frontend UI-SDK Park Bridge Extension
   type UiCheckpoint = { requestId: string; action: AgentUiBridgeAction }
 
+  const studioEnabled = () => {
+    const { enabledModules, worldMode } = resolveAssemblyFilter()
+    return worldMode === 'sandbox' && enabledModules !== undefined && Array.from(enabledModules).includes('imaging-viewer')
+  }
   const makeUiBridgeTool = <S extends Record<string, unknown>>(
     name: string,
     description: string,
@@ -1483,6 +1488,12 @@ export function createProductionHisToolsBundle(
     replay: 'unsafe',
     execute: async (rawArgs, api: ToolExecutionApi<JsonValue, UiCheckpoint>, context) => {
       if (api.wake === undefined) {
+        if (action === 'medicalView') {
+          const role = options.getSessionScope(api.conversationId)?.roleCode
+          if (!studioEnabled() || !role || !['inpatient-doctor', 'outpatient-doctor', 'administrator'].includes(role)) {
+            return { isError: true, output: [{ type: 'text', text: 'Studio unavailable' }] }
+          }
+        }
         if (action === 'stage' || action === 'act') {
           const blockedPhysicalExamRef = findPhysicalExamAutofillRef(rawArgs)
           if (blockedPhysicalExamRef !== undefined) {
@@ -1687,9 +1698,15 @@ export function createProductionHisToolsBundle(
     ),
   ]
 
+  const medicalView = makeUiBridgeTool(
+    'medical_view',
+    '完整标注工作台中查询当前轴位层号和总层数。仅按医生要求传入从 1 起算的 slice 跳层，仅返回层号和总层数。',
+    'medicalView',
+    { type: 'object', properties: { slice: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+  )
   const uiBridgeExtension = defineExtension({
     name: 'clinmesh.ui_bridge',
-    tools: uiBridgeTools,
+    tools: [...uiBridgeTools, medicalView],
   })
 
   const roleTools = (roleCode: string): readonly ToolRegistration[] => {
@@ -1707,7 +1724,7 @@ export function createProductionHisToolsBundle(
     uiBridgeExtension,
     allCatalogTools,
     macroTools,
-    uiBridgeTools,
+    get uiBridgeTools() { return studioEnabled() ? [...uiBridgeTools, medicalView] : uiBridgeTools },
     getRoleAllowedHisTools: roleTools,
     getRoleDelegatedHisTools: roleTools,
     executeHisOperation,

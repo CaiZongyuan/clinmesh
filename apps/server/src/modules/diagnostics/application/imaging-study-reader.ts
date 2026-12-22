@@ -28,6 +28,7 @@ function seriesView(series: InstalledImagingSeries): ImagingSeriesView {
       ...(frame.window === undefined ? {} : { window: frame.window }),
     })),
     kind: 'frame-stack',
+    ...(series.spatialPreview ? { spatialPreview: true } : {}),
     modality: geometry.modality,
     pixelFormat: geometry.pixelFormat,
     valueUnit: geometry.valueUnit,

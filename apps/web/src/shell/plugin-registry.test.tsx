@@ -167,6 +167,17 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
     expect(screen.getByRole('button', { name: '打开影像' })).toBeTruthy()
   })
 
+  it('exposes the imaging space from the app rail only with the imaging plugin', () => {
+    const select = vi.fn()
+    const rail = <AppRail activeSpace="clinical" locale="zh-CN" onOpenCommandPalette={() => undefined} onSelectSpace={select} />
+    renderWithProviders(<PluginRegistryProvider enabledModules={[]}>{rail}</PluginRegistryProvider>)
+    expect(screen.queryByRole('button', { name: '医疗影像' })).toBeNull()
+    cleanup()
+    renderWithProviders(<PluginRegistryProvider enabledModules={['imaging-viewer']}>{rail}</PluginRegistryProvider>)
+    screen.getByRole('button', { name: '医疗影像' }).click()
+    expect(select).toHaveBeenCalledWith('imaging')
+  })
+
   it('hides clinical research rail entry when lakehouse plugin is disabled and shows it when enabled', () => {
     renderWithProviders(
       <PluginRegistryProvider enabledModules={['imaging-viewer']}>

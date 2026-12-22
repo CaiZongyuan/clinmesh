@@ -192,6 +192,8 @@ export const imagingSeriesViewSchema = z.discriminatedUnion('kind', [
   z.object({
     frames: z.array(imagingFrameViewSchema).min(1),
     kind: z.literal('frame-stack'),
+    /** True only for stacks whose original DICOM geometry was checked during ingest. */
+    spatialPreview: z.boolean().optional(),
     modality: z.enum(['CR', 'CT', 'DX']),
     pixelFormat: z.enum(['int16', 'uint16']),
     /** `hu` 表示像素值即 CT 值；`stored` 表示设备存储值，只做窗宽窗位显示。 */
@@ -212,6 +214,19 @@ export const imagingStudyViewSchema = z.object({
   studyId: z.string().min(1).max(128),
 }).strict()
 export type ImagingStudyView = z.infer<typeof imagingStudyViewSchema>
+
+/** Public teaching derivatives use a crop-local grid. These are independent of hospital studies. */
+const atlasSize = z.number().int().min(1).max(512)
+const atlasStep = z.number().positive().max(20)
+export const liverAtlasCatalogSchema = z.array(z.object({
+  id: z.string().regex(/^case(0[1-9]|10)$/),
+  shape: z.tuple([atlasSize, atlasSize, atlasSize]),
+  spacing: z.tuple([atlasStep, atlasStep, atlasStep]),
+  cols: z.number().int().positive().max(24),
+  focalSlice: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict().refine(entry => entry.focalSlice < entry.shape[0])).max(10)
+export type LiverAtlasCase = z.infer<typeof liverAtlasCatalogSchema>[number]
 
 /** 管理员复核一套素材所需的信息：来源标注、报告修订与自动检查结果、发布状态和读取描述。 */
 export const administratorImagingAssetSchema = z.object({
@@ -235,3 +250,18 @@ export const administratorImagingAssetSchema = z.object({
   study: imagingStudyViewSchema,
 }).strict()
 export type AdministratorImagingAsset = z.infer<typeof administratorImagingAssetSchema>
+
+export const studioSessionSchema = z.strictObject({
+  leaseId: z.uuid(),
+  origin: z.string().url().refine(value => {
+    if (!URL.canParse(value)) return false
+    const url = new URL(value)
+    return url.origin === value && url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number(url.port) > 0
+  }),
+  workspaceId: z.string().min(1),
+  projectId: z.literal('clinmesh-research'),
+  volumeRef: z.string().min(1),
+  segmentationRef: z.string().min(1),
+  sessionToken: z.string().min(1),
+})
+export type StudioSession = z.infer<typeof studioSessionSchema>

@@ -7,6 +7,7 @@ import {
   Suspense,
   useContext,
   useMemo,
+  useState,
   type ComponentType,
   type LazyExoticComponent,
   type ReactNode,
@@ -112,6 +113,11 @@ const defaultRegistryValue: PluginRegistryContextValue = {
 }
 
 const PluginRegistryContext = createContext<PluginRegistryContextValue>(defaultRegistryValue)
+const RecentStudyContext = createContext<{ studyId?: string; remember?: (id: string) => void }>({})
+
+export function useRecentStudyId() {
+  return useContext(RecentStudyContext).studyId
+}
 
 export function PluginRegistryProvider({
   enabledModules,
@@ -122,6 +128,7 @@ export function PluginRegistryProvider({
   pluginLoaders?: Partial<{ [K in WebPluginId]: () => Promise<WebPluginModuleMap[K]> }> | undefined
   children: ReactNode
 }): React.JSX.Element {
+  const [studyId, remember] = useState('')
   const value = useMemo<PluginRegistryContextValue>(() => {
     const enabledSet = new Set<string>(enabledModules ?? DEFAULT_WEB_ENABLED_PLUGINS)
     const isInstalled = (id: WebPluginId): boolean => (
@@ -140,7 +147,7 @@ export function PluginRegistryProvider({
 
   return (
     <PluginRegistryContext.Provider value={value}>
-      {children}
+      <RecentStudyContext.Provider value={{ studyId, remember }}>{children}</RecentStudyContext.Provider>
     </PluginRegistryContext.Provider>
   )
 }
@@ -169,6 +176,16 @@ function createPluginLazyComponent<K extends WebPluginId, P extends object>(
 }
 
 const LazyImagingViewer = createPluginLazyComponent('imaging-viewer', mod => mod.ImagingViewer)
+const LazyImagingWorkspace = createPluginLazyComponent('imaging-viewer', mod => mod.ImagingWorkspace)
+
+export function ImagingWorkspaceSlot({ locale, sandbox }: { locale: WorkspaceLocale; sandbox: boolean }) {
+  const enabled = useIsPluginEnabled('imaging-viewer')
+  const studyId = useRecentStudyId()
+  if (!enabled) return <p className="p-6">{locale === 'zh-CN' ? '请启用影像阅片器插件。' : 'Enable the imaging viewer plugin.'}</p>
+  return <Suspense fallback={<Skeleton className="m-4 h-56" />}>
+    <LazyImagingWorkspace locale={locale} sandbox={sandbox} studyId={studyId} />
+  </Suspense>
+}
 const LazyClinicalResearchSpace = createPluginLazyComponent('lakehouse', mod => mod.ClinicalResearchSpace)
 const LazyArtifactRemotesSettings = createPluginLazyComponent('remote-distribution', mod => mod.ArtifactRemotesSettingsPage)
 const LazyCollaborationCanvasSettings = createPluginLazyComponent('collaboration-canvas', mod => mod.OpenArtifactSettingsPage)
@@ -213,6 +230,7 @@ function PluginDisabledNotice({
 
 export function ImagingViewerSlot(props: ImagingViewerSlotProps): React.JSX.Element | null {
   const registry = usePluginRegistry()
+  const { remember } = useContext(RecentStudyContext)
   if (!registry.isEnabled('imaging-viewer')) return null
   return (
     <Suspense
@@ -222,7 +240,12 @@ export function ImagingViewerSlot(props: ImagingViewerSlotProps): React.JSX.Elem
         </p>
       )}
     >
-      <LazyImagingViewer {...props} />
+      <LazyImagingViewer {...props} onFrameShown={() => {
+        if (props.onFrameShown && props.source.study.series.some(s => s.kind === 'frame-stack')) {
+          remember?.(props.source.study.studyId)
+        }
+        props.onFrameShown?.()
+      }} />
     </Suspense>
   )
 }

@@ -90,6 +90,7 @@ const loadChatSpace = () => import('./spaces/chat-space.tsx').then(mod => ({ def
 const loadPersonalAgentSpace = () => import('./spaces/personal-agent-space.tsx').then(mod => ({ default: mod.PersonalAgentSpace }))
 const StaffActivationPage = lazyWorkspace(loadStaffActivationPage)
 const ChatSpace = lazyWorkspace(loadChatSpace)
+const ImagingSpace = lazyWorkspace(() => import('./spaces/imaging-space.tsx'))
 const PersonalAgentSpace = lazyWorkspace(loadPersonalAgentSpace)
 const SettingsWorkspace = lazyWorkspace(loadSettingsWorkspace)
 
@@ -284,7 +285,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const zh = preferences.locale === 'zh-CN'
 
   return (
-    <PluginRegistryProvider enabledModules={pluginEnabledModules}>
+    <PluginRegistryProvider enabledModules={pluginEnabledModules} key={getWorkspaceShellKey(session.data) + ':' + session.data.actor.epoch}>
       <WorkspaceShell
         key={getWorkspaceShellKey(session.data)}
         activeSection={effectiveSection}
@@ -370,6 +371,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             onNavigate={path => handleJump(path)}
             session={session.data}
           />
+        ) : effectiveSection === 'imagingSpace' ? (
+          <ImagingSpace locale={preferences.locale} sandbox={session.data.worldMode === 'sandbox'} />
         ) : effectiveSection === 'researchSpace' ? (
           <ClinicalResearchSpaceSlot
             locale={preferences.locale}
