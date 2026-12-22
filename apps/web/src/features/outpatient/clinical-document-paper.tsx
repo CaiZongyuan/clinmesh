@@ -24,7 +24,7 @@ import {
 } from '../../shell/clinical-document-paper-chrome.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { ClinicalSignPaperMeta } from '../clinical-proposal/index.ts'
-import { diagnosisStatusLabel } from './catalog-picker-dialogs.tsx'
+import { diagnosisStatusLabel } from './diagnosis-status-label.ts'
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
 import { patientAge } from './patient-summary.tsx'
 

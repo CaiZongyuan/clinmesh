@@ -233,11 +233,11 @@ export function PaperSheetShell({
         </>
       ) : null}
 
-      <header className="cm-emr-header">
+      <div className="cm-emr-header">
         <div className="cm-emr-hospital">{hospitalTitle}</div>
         <div className="cm-emr-subtitle">{documentTitle}</div>
         {headerBadges}
-      </header>
+      </div>
 
       {meta !== undefined ? (
         <>
