@@ -7,6 +7,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingWorkspace } from '../features/billing-drg/billing-workspace.tsx'
+import { ClinicalDocumentPage } from '../features/outpatient/clinical-document-page.tsx'
+import { OutpatientTestChangesetProvider } from '../features/outpatient/outpatient-changeset.test-support.tsx'
 import { OutpatientClinicalScoresDisclosure } from '../features/cds/clinical-scores-panel.tsx'
 import { PatientCaseTruth } from '../features/simulation/patient-case-truth.tsx'
 import { PharmacyWorkspace } from '../features/pharmacy/pharmacy-workspace.tsx'
@@ -708,5 +710,125 @@ describe('Agent-ready UI SDK contracts', () => {
     })
     expect(approved.ok, approved.error?.message).toBe(true)
     await waitFor(() => expect(reviewCalls).toBe(1))
+  })
+
+  it('#1079 names all A4 clinical document paper controls and keeps data-agent-responsibility on draft adoption buttons', () => {
+    const messages = getWorkspaceMessages('zh-CN')
+    const queryClient = createTestQueryClient()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OutpatientTestChangesetProvider
+          initialChangeset={{
+            changesetId: 'cs-agent-1079',
+            patientId: samplePatient.id,
+            subjectKind: 'outpatient',
+            subjectId: 'case-agent-1079',
+            rev: 1,
+            status: 'open',
+            attentionReason: null,
+            lastPreviewRev: null,
+            lastPreviewAt: null,
+            openedByActorId: 'actor-outpatient-doctor',
+            closedReason: null,
+            createdAt: '2026-12-21T09:00:00+08:00',
+            updatedAt: '2026-12-21T09:00:00+08:00',
+            closedAt: null,
+            groups: [{
+              groupId: 'grp-note-agent-1079',
+              groupKind: 'clinical-note',
+              investigationKind: null,
+              orderAction: null,
+              stepNo: 1,
+              createdSeq: 1,
+              status: 'draft',
+              payload: { chiefComplaint: '活动后胸闷 1 周。' },
+              lockedFieldPaths: ['clinicalNote.chiefComplaint'],
+              agentDrafts: [{
+                draftId: 'draft-hpi-1079',
+                fieldPath: 'clinicalNote.presentIllness',
+                kind: 'fill',
+                value: '近 1 周快走时出现胸骨后闷痛。',
+                turnId: 'turn-1',
+                proposedByActorId: 'actor-assistant',
+                proposedByPractitionerRoleId: null,
+                proposedAt: '2026-12-21T09:00:00+08:00',
+                sourceReferences: [],
+                stale: false,
+                staleReason: null,
+                staleDetectedAt: null,
+                precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-12-21T09:00:00+08:00', issues: [] },
+              }],
+              executionBinding: 'internal-command',
+              executionIdempotencyKey: null,
+              attemptActorId: null,
+              attemptPractitionerRoleId: null,
+              leaseVersion: 0,
+              reconciliationState: null,
+              supersededByGroupId: null,
+              directiveReceipt: null,
+              error: null,
+              downstreamStatus: null,
+              downstreamSource: null,
+              downstreamReason: null,
+              returnResolution: null,
+              createdAt: '2026-12-21T09:00:00+08:00',
+              updatedAt: '2026-12-21T09:00:00+08:00',
+            }],
+          }}
+          subjectId="case-agent-1079"
+        >
+          <ClinicalDocumentPage
+            actions={{
+              prepareSign: { data: undefined, error: null, onReset: vi.fn(), onSubmit: vi.fn(), pending: false },
+              revise: { error: null, onSubmit: vi.fn(), pending: false, success: false },
+              sign: { error: null, onSubmit: vi.fn(), pending: false, success: false },
+            }}
+            allowRevision
+            detail={{
+              allergies: [],
+              caseId: 'case-agent-1079',
+              clinicalDocument: { signed: [] },
+              encounter: { id: 'enc-agent-1079', status: 'in-progress', versionId: '1' },
+              patient: samplePatient,
+              presentation: null,
+              priorFacts: [],
+              registrationNumber: 'MZ-20261221-009',
+              status: 'first-visit',
+              taskId: 'task-agent-1079',
+              taskVersion: '1',
+            }}
+            elementId="clinical-document-agent-1079"
+            locale="zh-CN"
+            messages={messages}
+            onDocumentChange={vi.fn()}
+            workingDocument={{
+              allergyHistory: '',
+              assessment: '',
+              auxiliaryExamination: '',
+              chiefComplaint: '活动后胸闷 1 周。',
+              disposition: '',
+              familyHistory: '',
+              followUp: '',
+              historyOfPresentIllness: '',
+              menstrualHistory: '',
+              obstetricHistory: '',
+              physicalExamination: '',
+              priorMedicalHistory: '',
+            }}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    )
+
+    const entries = expectEveryComponentNamed()
+    const labels = entries.map(entry => entry.label)
+    expect(labels).toContain('编辑')
+    expect(labels).toContain('预览')
+    expect(labels).toContain('缩小病历')
+    expect(labels).toContain('病历缩放比例')
+    expect(labels).toContain('放大病历')
+    expect(labels).toContain('打印病历')
+    expect(screen.getByRole('button', { name: '全部采纳 1' }).hasAttribute('data-agent-responsibility')).toBe(true)
+    expect(screen.getByRole('button', { name: '采纳' }).hasAttribute('data-agent-responsibility')).toBe(true)
   })
 })

@@ -25,6 +25,7 @@ export {
   ClinicalSignBar,
   type ClinicalSignBarProps,
 } from './clinical-sign-bar.tsx'
+export type { ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 export {
   ClinicalFieldIssueList,
   InlineDraftFieldWrapper,

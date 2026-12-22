@@ -494,11 +494,12 @@ describe('W2-6 前端 503 MODULE_DISABLED 停轮询、语音降级与按模块�
 
     await screen.findByRole('heading', { level: 1 })
 
-    // 1. 左侧主导航轨隐藏 chat / agents（agent-runtime 已关闭），保留 clinical / research / settings
+    // 1. 左侧主导航轨隐藏 chat / agents（agent-runtime 已关闭），保留 clinical / research 与左下角用户菜单
     const rail = screen.getByRole('navigation', { name: '应用顶层空间导航' })
     expect(within(rail).getByRole('button', { name: '临床工作台' })).toBeTruthy()
     expect(within(rail).getByRole('button', { name: '临床科研' })).toBeTruthy()
-    expect(within(rail).getByRole('button', { name: '设置中心' })).toBeTruthy()
+    expect(within(rail).getByRole('button', { name: '用户菜单' })).toBeTruthy()
+    expect(within(rail).queryByRole('button', { name: '设置中心' })).toBeNull()
     expect(within(rail).queryByRole('button', { name: '全屏聊天' })).toBeNull()
     expect(within(rail).queryByRole('button', { name: '个人智能体' })).toBeNull()
 
@@ -526,7 +527,8 @@ describe('W2-6 前端 503 MODULE_DISABLED 停轮询、语音降级与按模块�
     await user.keyboard('{Escape}')
 
     // 4. 设置页侧边栏按启用态隐藏依赖 agent-runtime 的设置项
-    await user.click(within(rail).getByRole('button', { name: '设置中心' }))
+    await user.click(within(rail).getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置' }))
     const settingsNav = await screen.findByRole('navigation', { name: '设置导航' })
     expect(within(settingsNav).getByText('通用')).toBeTruthy()
     expect(within(settingsNav).getByText('模块与数据包')).toBeTruthy()

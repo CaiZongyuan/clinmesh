@@ -10,6 +10,7 @@ import type {
   LaboratoryServiceSnapshot,
 } from '@clinmesh/contracts/his'
 import { diagnosisVerificationStatusSchema, prescriptionDraftItemSchema, type DiagnosisVerificationStatus } from '@clinmesh/contracts/his'
+import { diagnosisStatusLabel } from './diagnosis-status-label.ts'
 import { useDiagnosisComposerDraft } from './diagnosis-draft-storage.ts'
 import type {
   ReferenceConcept,
@@ -583,11 +584,7 @@ export function DiagnosisCatalogPicker({
 
 
 
-export function diagnosisStatusLabel(locale: WorkspaceLocale, status: DiagnosisVerificationStatus = 'provisional') {
-  return locale === 'zh-CN'
-    ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }[status]
-    : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }[status]
-}
+export { diagnosisStatusLabel }
 
 export interface DiagnosisComposerTarget {
   evidence?: DiagnosisDraftEntry['evidence']

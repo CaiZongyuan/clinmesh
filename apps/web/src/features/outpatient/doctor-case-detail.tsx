@@ -23,11 +23,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import type { useQuery, UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, PanelRightOpenIcon } from 'lucide-react'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
-import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
   getClinicalCatalog,
@@ -49,6 +49,7 @@ import {
   type ClinicalDocumentPageActions,
   type VisibleChiefComplaintState,
 } from './clinical-document-page.tsx'
+import type { ClinicalDocumentPaperMeta } from './clinical-document-paper.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary } from './doctor-assistant-summary.tsx'
@@ -87,7 +88,7 @@ import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
-const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'))
+const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
 const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
 const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
@@ -104,7 +105,7 @@ const LaboratoryPage = lazyWorkspace(loadLaboratory)
 const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
 const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
-const OutpatientReportReader = lazyWorkspace(loadReportReader)
+const OutpatientReportReader = lazyWorkspace(loadReportReader, 'overlay')
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -143,6 +144,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled,
   onPreviewSign,
   onLaboratoryItemChange,
+  paperMeta,
   pillContainer,
   prescriptionActions,
   referenceCatalogSearches,
@@ -205,6 +207,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled: () => void
   onPreviewSign: () => void
   onLaboratoryItemChange: (value: string) => void
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
   pillContainer?: HTMLElement | null | undefined
   prescriptionActions: PrescriptionPageActions
   referenceCatalogSearches: ReferenceCatalogSearches
@@ -318,7 +321,6 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
-  const railControls = useAssistantRailControls()
   const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted && detail.encounter.status !== 'completed')
   const [viewDocument, setViewDocument] = useState<string>()
   const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
@@ -809,19 +811,6 @@ export function CaseDetail({
               {!visitNotStarted ? (
                 <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
               ) : null}
-              {railControls !== null && !railControls.open ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="gap-1 border-info/40 text-info hover:bg-info/10"
-                  data-testid="expand-assistant-rail-btn"
-                  onClick={() => railControls.openRail('advice')}
-                >
-                  <PanelRightOpenIcon aria-hidden="true" className="size-3.5" />
-                  <span>{locale === 'zh-CN' ? '展开助手' : 'Assistant'}</span>
-                </Button>
-              ) : null}
             </>
           )}
           patientActions={demoPresetNoiseReduction || handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
@@ -941,6 +930,7 @@ export function CaseDetail({
                     formalCorrectionMode={correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
+                    diagnosisCatalog={catalog.data?.diagnoses}
                     hideInlineActions
                     updates={clinicalDocumentUpdates}
                     elementId={encounterCompletionTargetElementIds['clinical-document']}
@@ -949,6 +939,7 @@ export function CaseDetail({
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
                     onVisibleChiefComplaintChange={handleVisibleChiefComplaintChange}
+                    paperMeta={paperMeta}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

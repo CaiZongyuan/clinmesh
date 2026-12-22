@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
 import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
-import { afterEach, expect, it } from 'vitest'
-import { useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ClinicalDocumentUpdateControl, useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 
 afterEach(cleanup)
 const initial: ClinicalDocumentContent = {
@@ -49,4 +49,32 @@ it('keeps a newer update when an older display completes, ignores unchanged resp
   expect(result.current.fields.historyOfPresentIllness).toBeDefined()
   rerender({ document: first, editable: false })
   expect(result.current.fields).toEqual({})
+})
+
+it('renders update flow marker inside A4 filling island and clears after viewed duration', () => {
+  vi.useFakeTimers()
+  try {
+    const onSeen = vi.fn()
+    const updates = {
+      fields: { historyOfPresentIllness: 7 },
+      viewedMilliseconds: new Map<number, number>(),
+      onSeen,
+    }
+    const { container } = render(
+      <ClinicalDocumentUpdateControl field="historyOfPresentIllness" updates={updates}>
+        <div data-print-value="外部更新现病史">
+          <span>外部更新现病史</span>
+        </div>
+      </ClinicalDocumentUpdateControl>,
+    )
+    const wrapper = container.firstElementChild as HTMLElement
+    expect(wrapper.getAttribute('data-clinical-document-update')).toBe('visible')
+    expect(screen.getByText('外部更新现病史')).toBeTruthy()
+    act(() => { vi.advanceTimersByTime(4_100) })
+    expect(wrapper.getAttribute('data-clinical-document-update')).toBe('fading')
+    act(() => { vi.advanceTimersByTime(800) })
+    expect(onSeen).toHaveBeenCalledWith('historyOfPresentIllness', 7)
+  } finally {
+    vi.useRealTimers()
+  }
 })
