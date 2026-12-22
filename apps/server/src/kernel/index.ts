@@ -242,6 +242,17 @@ export {
   createAttachablePort,
   type KernelModelBoundRuntime,
   type KernelModelExecutionPort,
+  type PrevisitMultiStepMessage,
+  type PrevisitMultiStepProgressEvent,
+  type PrevisitMultiStepProvider,
+  type PrevisitMultiStepStepInput,
+  type PrevisitMultiStepStepResult,
+  type PrevisitMultiStepToolCall,
+  type PrevisitMultiStepToolDef,
+  type PrevisitMultiStepToolExecutionResult,
+  type PrevisitMultiStepTurnInput,
+  type PrevisitMultiStepTurnOutcome,
+  type PrevisitMultiStepUsage,
 } from './model-execution-port.ts'
 
 export {

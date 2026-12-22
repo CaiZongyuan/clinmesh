@@ -19,6 +19,7 @@ import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
 import type { JsonChatCompletionsProvider } from './infrastructure/ai/openai-chat-completions.ts'
+import type { PrevisitMultiStepProvider } from './kernel/index.ts'
 import {
   applyMigrations,
   configureLiveSqliteConnection,
@@ -362,6 +363,7 @@ export interface CreateClinMeshRuntimeOptions {
   pathologyCatalogDirectory?: string
   migrationMode: 'apply' | 'verify'
   chatCompletionsProvider?: JsonChatCompletionsProvider
+  previsitMultiStepProvider?: PrevisitMultiStepProvider
   mockResponder?: CustomMockResponder
   mockTokensPerSecond?: number
   localProviders?: LocalCliProviderDiscoveryOptions
@@ -1614,6 +1616,9 @@ async function bootClinMeshRuntime(
           ...(options.chatCompletionsProvider === undefined
             ? {}
             : { chatCompletionsProvider: options.chatCompletionsProvider }),
+          ...(options.previsitMultiStepProvider === undefined
+            ? {}
+            : { previsitMultiStepProvider: options.previsitMultiStepProvider }),
           ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
           ...(consultationModel === undefined ? {} : { consultationModel }),
           ...(investigationModel === undefined ? {} : { investigationModel }),

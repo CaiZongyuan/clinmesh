@@ -16,12 +16,15 @@ import {
   previsitReceiptSchema,
   previsitSimulationSchema,
   previsitSupplementSchema,
+  previsitSuspectedRiskSchema,
   previsitTaskViewSchema,
   type PrevisitAcceptedUtterance,
   type PrevisitSupplement,
   type PrevisitTaskView,
 } from '@clinmesh/contracts/previsit-task'
-import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
+import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type PrevisitMultiStepProgressEvent, type UnitOfWork } from '../../../kernel/index.ts'
+import { suggestMultiStep } from '../multi-step.ts'
+import { previsitTopicTrackingSchema } from '../skills.ts'
 import type { ClinicalEvidencePort, DiseasePackDeclarationReadPort, VisitFactsPort } from '../../clinical-evidence/ports.ts'
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import type { PrevisitTaskPort, RecordTurnOptions, TaskScope } from '../ports.ts'
@@ -32,6 +35,8 @@ const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: tru
   processing: z.array(z.strictObject({ turn: z.int().nonnegative(), stats: processingSchema })).optional(),
   fallbacks: z.array(z.strictObject({ turn: z.int().nonnegative(), reason: fallbackReasonSchema })).optional(),
   collections: z.array(z.string()).optional(),
+  tracking: previsitTopicTrackingSchema.optional(),
+  suspectedRisks: z.array(previsitSuspectedRiskSchema).max(32).optional(),
   records: z.array(previsitRecordSchema).max(256).optional(),
   organization: previsitOrganizationSchema.extend({ chiefComplaint: previsitHandoffSchema.shape.chiefComplaint }).optional(),
   intake: previsitIntakeSchema.optional(),
@@ -230,6 +235,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
         urgentInPerson: last.needsOnsite, wrapUp: last.closure !== null, wrapUpReason: last.closure,
         modelUnavailable: last.mode === 'raw',
         card: last.presentation ?? null,
+        ...(last.widget !== undefined ? { widget: last.widget } : {}),
       } }),
       ...(task.content.opening && { opened: true }),
       waiting: display?.waiting,
@@ -277,6 +283,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
     verified: boolean
     opening: boolean
     controller: AbortController
+    progressListeners: Set<(event: PrevisitMultiStepProgressEvent) => void>
+    previewListeners: Set<(text: string) => void>
     result: Promise<Suggestion>
   }>()
 
@@ -382,21 +390,65 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (current.text !== text || current.verified !== session.verified || (text && current.sessionId !== session.sessionId)) {
         throw new CommandConflictError('本轮正在处理其他原话')
       }
-      return current.result
+      if (context?.onProgress) current.progressListeners.add(context.onProgress)
+      if (context?.onPreview) current.previewListeners.add(context.onPreview)
+      try {
+        return await current.result
+      } finally {
+        if (context?.onProgress) current.progressListeners.delete(context.onProgress)
+        if (context?.onPreview) current.previewListeners.delete(context.onPreview)
+      }
     }
-    const { records = [], collections = [], intake } = task.content
-    context ??= this.waitingRoom?.(session)
-    const registration = context?.registration ?? view.registration
-    const revisit = context?.revisit ?? intake?.visit === 'return'
-    const { layers, terms } = knowledge(this.declarations, session, { ...context, registration, revisit }, collections)
+    const { records = [], collections = [], intake, tracking } = task.content
+    const waiting = this.waitingRoom?.(session)
+    const resolvedContext = context ? { ...waiting, ...context } : waiting
+    const registration = resolvedContext?.registration ?? view.registration
+    const revisit = resolvedContext?.revisit ?? intake?.visit === 'return'
+    const { layers, terms } = knowledge(this.declarations, session, { ...resolvedContext, registration, revisit }, collections)
     const trusted = intake && intakeContext(intake)
     const controller = new AbortController()
-    const signal = context?.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal
-    const result = suggest(this.runtime(), session, view, text, intake?.respondent ?? respondent, {
-      ...trusted, signal, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
-      records: [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []],
-      forbiddenTerms: [...terms, ...trusted?.forbiddenTerms ?? [], ...context?.forbiddenTerms ?? []],
-    }).then(suggestion => {
+    const signal = resolvedContext?.signal ? AbortSignal.any([controller.signal, resolvedContext.signal]) : controller.signal
+    const progressListeners = new Set<(event: PrevisitMultiStepProgressEvent) => void>()
+    const previewListeners = new Set<(text: string) => void>()
+    if (resolvedContext?.onProgress) progressListeners.add(resolvedContext.onProgress)
+    if (resolvedContext?.onPreview) previewListeners.add(resolvedContext.onPreview)
+    const emitProgress = (event: PrevisitMultiStepProgressEvent) => {
+      for (const listener of progressListeners) listener(event)
+    }
+    const emitPreview = (preview: string) => {
+      for (const listener of previewListeners) listener(preview)
+    }
+    const runtime = this.runtime()
+    const mergedRecords = [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []]
+    const mergedForbidden = [...terms, ...trusted?.forbiddenTerms ?? [], ...resolvedContext?.forbiddenTerms ?? []]
+    const useMultiStep = Boolean(text && runtime?.previsitMultiStepProvider && runtime.executePrevisitMultiStepTurn)
+    const result = (useMultiStep
+      ? suggestMultiStep(runtime!, this.declarations, session, view, text, intake?.respondent ?? respondent, {
+          ...trusted,
+          signal,
+          registration,
+          departmentCode: resolvedContext?.departmentCode,
+          clinicCode: resolvedContext?.clinicCode,
+          revisit,
+          layers,
+          visitDate: task.visitDate,
+          records: mergedRecords,
+          forbiddenTerms: mergedForbidden,
+          previousTracking: tracking,
+          onProgress: emitProgress,
+          onPreview: emitPreview,
+        })
+      : suggest(runtime, session, view, text, intake?.respondent ?? respondent, {
+          ...trusted,
+          signal,
+          registration,
+          visit: revisit ? 'return' : 'first',
+          layers,
+          visitDate: task.visitDate,
+          records: mergedRecords,
+          forbiddenTerms: mergedForbidden,
+        })
+    ).then(suggestion => {
       if (controller.signal.aborted) {
         throw new CommandConflictError(text ? '预问诊任务已交接' : '患者已开始填写')
       }
@@ -414,6 +466,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
       verified: session.verified,
       opening: !text,
       controller,
+      progressListeners,
+      previewListeners,
     })
     try {
       return await result
@@ -456,6 +510,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       const stats = recordProcessing(content, turns.length + 1, suggestion)
       const resolveSource = (ref: { kind: string; sessionId?: string; turn?: number }) =>
         ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined
+      const candidateWrite = options?.candidateWrite ?? suggestion?.candidateWrite
       const output = suggestion?.output
       if (output && suggestion) {
         const { changes, clues, collections, ...reply } = output
@@ -466,11 +521,11 @@ export class PrevisitTasks implements PrevisitTaskPort {
         const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
         let snapshot = current
         const updated = new Set<string>()
-        if (options?.candidateWrite) {
-          for (const change of options.candidateWrite.changes) {
+        if (candidateWrite) {
+          for (const change of candidateWrite.changes) {
             if (change.factId) updated.add(change.factId)
           }
-          snapshot = this.facts.writeInCurrentTransaction(actor, scope, options.candidateWrite, resolveSource)
+          snapshot = this.facts.writeInCurrentTransaction(actor, scope, candidateWrite, resolveSource)
         } else {
           const batch = changes.flatMap(({ quote, ...fact }) => {
             const old = current.facts.find(item => item.factId === fact.factId)
@@ -504,7 +559,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
             }, resolveSource)
           }
         }
-        result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
+        result = {
+          ...reply,
+          ...(suggestion.presentation && { presentation: suggestion.presentation }),
+          ...(suggestion.widget !== undefined ? { widget: suggestion.widget } : {}),
+          mode: 'model',
+          changes: snapshot.facts.filter(item => item.version > current.version),
+        }
         stats.accepted = result.changes.length
         // 更正或切换代填对象后，不能沿用旧主体的主诉和摘要。
         const reset = updated.size > 0 || subject !== previousSubject
@@ -516,10 +577,32 @@ export class PrevisitTasks implements PrevisitTaskPort {
           ...(departmentMismatch && { departmentMismatch }),
         }
         delete content.organization.degraded
-      } else if (options?.candidateWrite) {
-        const snapshot = this.facts.writeInCurrentTransaction(actor, scope, options.candidateWrite, resolveSource)
+      } else if (candidateWrite) {
+        const snapshot = this.facts.writeInCurrentTransaction(actor, scope, candidateWrite, resolveSource)
         result = { ...result, changes: snapshot.facts.filter(item => item.version > current.version) }
         stats.accepted = result.changes.length
+      } else if (suggestion?.fallbackTurn) {
+        result = {
+          ...result,
+          reply: suggestion.fallbackTurn.reply,
+          gap: suggestion.fallbackTurn.gap,
+          widget: suggestion.fallbackTurn.widget,
+        }
+      }
+      if (suggestion?.trackingPatch) {
+        content.tracking = suggestion.trackingPatch
+      }
+      if (suggestion?.suspectedRisks?.length) {
+        content.suspectedRisks = [
+          ...(content.suspectedRisks ?? []),
+          ...suggestion.suspectedRisks.map(risk => ({
+            sessionId,
+            turn,
+            at: messageAt,
+            quote: risk.quote,
+            label: risk.label,
+          })),
+        ].slice(0, 32)
       }
       if (content.organization?.priority) {
         delete result.presentation
@@ -697,7 +780,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const { factsVersion, ...receipt } = task.receipt
     const visitFacts = this.facts.read(actor, scope, factsVersion)
     if (!visitFacts) throw new CommandConflictError('交接引用的事实版本不存在')
-    const { organization, messages } = task.content
+    const { organization, messages, suspectedRisks } = task.content
     const unorganizedMessages = this.listUtterances(actor, scope, 'unorganized')
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
@@ -705,6 +788,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }),
       ...organizationState(task.content),
       ...(unorganizedMessages.length > 0 && { organized: false, unorganizedMessages }),
+      ...(suspectedRisks?.length ? { suspectedRisks } : {}),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
       }),

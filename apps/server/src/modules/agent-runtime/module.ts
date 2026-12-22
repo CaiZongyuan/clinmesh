@@ -27,6 +27,7 @@ import {
   type DeploymentPolicyGuard,
   type KernelModelExecutionPort,
   type ModuleDefinition,
+  type PrevisitMultiStepProvider,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import {
@@ -118,6 +119,7 @@ export interface CreateAgentRuntimeModuleOptions {
   readonly closeOnShutdown?: boolean | undefined
   readonly ai?: AgentRuntimeAiConfig | undefined
   readonly chatCompletionsProvider?: JsonChatCompletionsProvider | undefined
+  readonly previsitMultiStepProvider?: PrevisitMultiStepProvider | undefined
   readonly patientPersonaModel?: string | undefined
   readonly consultationModel?: string | undefined
   readonly investigationModel?: string | undefined
@@ -567,6 +569,11 @@ export function createAgentRuntimeModule(
           },
         } : {}),
         executePrevisitTurn: input => agentSessions.executePrevisitTurn(input),
+        ...(options.previsitMultiStepProvider !== undefined ? {
+          previsitMultiStepProvider: options.previsitMultiStepProvider,
+          executePrevisitMultiStepTurn: input =>
+            agentSessions.executePrevisitMultiStepTurn(input, options.previsitMultiStepProvider!),
+        } : {}),
         hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
           modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),
         hasPendingModelReplyWait: (scope, attemptId) =>

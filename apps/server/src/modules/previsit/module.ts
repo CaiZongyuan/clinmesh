@@ -157,37 +157,99 @@ export const previsitModule: ModuleDefinition = {
             expectedFactsVersion: input.expectedFactsVersion,
           })
         : undefined
+      const wantsSse = (c.req.header('accept') ?? '').includes('text/event-stream')
+      const commitTaskAction = (suggestion: Awaited<ReturnType<typeof tasks.suggest>> | undefined) =>
+        channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
+          const { patientId, sessionId, scopeId: visitId } = currentSession
+          const receipt = unit.commands.execute({
+            context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
+            idempotencyKey,
+            input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
+          }, () => {
+            const now = new Date(unit.businessClock.now(raw)).toISOString()
+            if (input.action === 'message') {
+              const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source, {
+                acceptedUtterance,
+                expectedFactsVersion: input.expectedFactsVersion,
+              })
+              tasks.patientTurn?.(currentSession, view, input.text, turn, now)
+            }
+            else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion, input.expectedFactsVersion)
+            else tasks.submit(raw, { visitId, patientId }, now, {
+              revision: input.revision,
+              ...(input.expectedFactsVersion !== undefined && { expectedFactsVersion: input.expectedFactsVersion }),
+            })
+            return { data: tasks.view(currentSession), effects: [
+              { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
+            ] }
+          })
+          return receipt.data
+        })
+
+      if (wantsSse) {
+        const encoder = new TextEncoder()
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const send = (event: string, data: unknown) => {
+              try {
+                controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+              } catch {
+                // 客户端断开连接时静默忽略写入失败。
+              }
+            }
+            try {
+              if (acceptedUtterance) {
+                send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
+              }
+              const respondent = input.action === 'message'
+                ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
+                : 'self'
+              const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
+                ? await tasks.suggest(session, '', 'self', {
+                    onProgress: event => send('progress', event),
+                    onPreview: text => send('preview', { text }),
+                  })
+                : input.action === 'message' && writable
+                  ? await tasks.suggest(session, input.text, respondent, {
+                      onProgress: event => send('progress', event),
+                      onPreview: text => send('preview', { text }),
+                    })
+                  : undefined
+              const resultView = commitTaskAction(suggestion)
+              send('complete', resultView)
+            } catch (error) {
+              const code = error instanceof IdentityError
+                ? error.code
+                : error instanceof CommandConflictError
+                  ? error.code
+                  : 'PREVISIT_ERROR'
+              const message = error instanceof Error ? error.message : '预问诊处理失败'
+              send('error', { code, message, recoverable: error instanceof CommandConflictError })
+            } finally {
+              try {
+                controller.close()
+              } catch {
+                // 流可能已被取消。
+              }
+            }
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-store',
+            Connection: 'keep-alive',
+          },
+        })
+      }
+
       const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
         ? await tasks.suggest(session, '', 'self')
         : input.action === 'message' && writable
         ? await tasks.suggest(session, input.text, input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self'))
         : undefined
-      return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
-        const { patientId, sessionId, scopeId: visitId } = currentSession
-        const receipt = unit.commands.execute({
-          context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
-          idempotencyKey,
-          input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
-        }, () => {
-          const now = new Date(unit.businessClock.now(raw)).toISOString()
-          if (input.action === 'message') {
-            const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source, {
-              acceptedUtterance,
-              expectedFactsVersion: input.expectedFactsVersion,
-            })
-            tasks.patientTurn?.(currentSession, view, input.text, turn, now)
-          }
-          else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion, input.expectedFactsVersion)
-          else tasks.submit(raw, { visitId, patientId }, now, {
-            revision: input.revision,
-            ...(input.expectedFactsVersion !== undefined && { expectedFactsVersion: input.expectedFactsVersion }),
-          })
-          return { data: tasks.view(currentSession), effects: [
-            { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
-          ] }
-        })
-        return receipt.data
-      }))
+      return c.json(commitTaskAction(suggestion))
     })
     router.post('/api/previsit/tasks/:visitId/organize', async c => {
       c.header('Cache-Control', 'no-store')

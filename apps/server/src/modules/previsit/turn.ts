@@ -5,14 +5,16 @@ import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord 
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
 import { emptyProcessing, rejectSchema, type TurnProcessing } from './diagnostics.ts'
 import { unsafe, guardRule } from './output-guard.ts'
-import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
+import type { PrevisitTurn, PrevisitWidget } from '@clinmesh/contracts/previsit-turn'
+import type { VisitFactWrite } from '@clinmesh/contracts/visit-facts'
+import type { PrevisitTopicTracking } from './skills.ts'
 
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { visitFactConceptNames, visitFactVocabulary, visitFactWriteSchema, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import { previsitTurnSchema, previsitGuideSchema, previsitReferenceSchema, type PrevisitReference } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
-import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort } from '../../kernel/index.ts'
+import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort, type PrevisitMultiStepProgressEvent } from '../../kernel/index.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 
 export function openingReply(respondent: 'self' | 'family' = 'self') {
@@ -338,10 +340,17 @@ export interface TurnContext extends RegistrationKnowledge, Partial<Pick<Previsi
   records?: readonly PrevisitRecord[]
   visitDate?: string
   layers?: readonly string[]
+  onProgress?: ((event: PrevisitMultiStepProgressEvent) => void) | undefined
+  onPreview?: ((text: string) => void) | undefined
 }
 
 export interface Suggestion {
   presentation?: Presentation
+  widget?: PrevisitWidget | null | undefined
+  candidateWrite?: VisitFactWrite | undefined
+  suspectedRisks?: ReadonlyArray<{ readonly quote: string; readonly label: string }> | undefined
+  trackingPatch?: PrevisitTopicTracking | undefined
+  fallbackTurn?: { readonly reply: string; readonly widget: PrevisitWidget | null; readonly gap: string | null } | undefined
   rejected: string[]
   processing?: TurnProcessing
   fallbackReason?: FallbackReason

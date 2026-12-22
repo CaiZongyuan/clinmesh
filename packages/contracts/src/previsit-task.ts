@@ -20,6 +20,15 @@ export const previsitAcceptedUtteranceSchema = z.strictObject({
 })
 export type PrevisitAcceptedUtterance = z.infer<typeof previsitAcceptedUtteranceSchema>
 
+export const previsitSuspectedRiskSchema = z.strictObject({
+  sessionId: z.uuid(),
+  turn: z.int().positive(),
+  quote: z.string().min(1).max(4000),
+  at: timestamp,
+  label: z.string().trim().min(1).max(120),
+})
+export type PrevisitSuspectedRisk = z.infer<typeof previsitSuspectedRiskSchema>
+
 export const previsitSupplementSchema = z.strictObject({
   supplementId: z.uuid(),
   sessionId: z.uuid(),
@@ -64,6 +73,7 @@ export const previsitTaskViewSchema = z.strictObject({
     urgentInPerson: z.boolean(), wrapUp: z.boolean(), wrapUpReason: previsitTurnSchema.shape.closure,
     modelUnavailable: z.boolean(),
     card: z.nullable(presentationSchema),
+    widget: previsitTurnSchema.shape.widget,
   }).optional(),
   revision, turns: z.array(previsitTurnSchema).default([]), visitFacts: visitFactsSchema.default({ version: 0, facts: [], clues: [] }), registration: z.optional(previsitRegistrationContextSchema),
   messages: z.array(message),
@@ -100,6 +110,7 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   questions: previsitOrganizationSchema.shape.questions,
   departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,
   priority: z.strictObject({ at: timestamp, quote: z.string().min(1) }).optional(),
+  suspectedRisks: z.array(previsitSuspectedRiskSchema).max(32).optional(),
   summary: previsitOrganizationSchema.shape.summary,
   proxy: previsitOrganizationSchema.shape.proxy,
   degraded: previsitOrganizationSchema.shape.degraded,
@@ -107,6 +118,9 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   const ids = visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId)
   return ids.length === unasked.length && ids.every((id, index) => id === unasked[index])
 }).refine(({ messages, priority }) => !priority || messages.some(item => item.text === priority.quote && item.at === priority.at))
+  .refine(({ messages, suspectedRisks }) => !suspectedRisks?.length || suspectedRisks.every(risk =>
+    messages.some(item => item.sessionId === risk.sessionId && item.turn === risk.turn && item.at === risk.at && item.text.includes(risk.quote)),
+  ))
   .refine(({ degraded, organized, visitFacts }) => !degraded || (!organized && visitFacts.facts.length === 0))
   .refine(({ unorganizedMessages, organized }) => !unorganizedMessages?.length || !organized)
 export type PrevisitHandoff = z.infer<typeof previsitHandoffSchema>
