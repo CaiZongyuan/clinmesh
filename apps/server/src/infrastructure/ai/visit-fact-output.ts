@@ -67,7 +67,7 @@ function omitNulls(value: unknown, keys: readonly string[]) {
   return Object.fromEntries(Object.entries(value).filter(([key, item]) => item !== null || !keys.includes(key)))
 }
 
-const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject']), change.extend({
+const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject', 'unknownReason']), change.extend({
   q: z.preprocess(value => {
     const q = omitNulls(value, Object.keys(change.shape.q.shape))
     if (!q || typeof q !== 'object' || Array.isArray(q)) return q

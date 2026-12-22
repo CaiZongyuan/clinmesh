@@ -9,11 +9,22 @@ import { buildPrevisitForbiddenTerms } from '../output-guard.ts'
 import { openingReply, rawTurn, suggest, type Suggestion, type TurnContext } from '../turn.ts'
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { z } from 'zod'
-import { previsitSimulationSchema, previsitOrganizationSchema, previsitHandoffSchema, previsitReceiptSchema, previsitTaskViewSchema, type PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
+import {
+  previsitAcceptedUtteranceSchema,
+  previsitHandoffSchema,
+  previsitOrganizationSchema,
+  previsitReceiptSchema,
+  previsitSimulationSchema,
+  previsitSupplementSchema,
+  previsitTaskViewSchema,
+  type PrevisitAcceptedUtterance,
+  type PrevisitSupplement,
+  type PrevisitTaskView,
+} from '@clinmesh/contracts/previsit-task'
 import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
 import type { ClinicalEvidencePort, DiseasePackDeclarationReadPort, VisitFactsPort } from '../../clinical-evidence/ports.ts'
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
-import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
+import type { PrevisitTaskPort, RecordTurnOptions, TaskScope } from '../ports.ts'
 
 const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: true, registration: true, turns: true }).extend({
   organized: z.boolean().optional(),
@@ -41,6 +52,24 @@ function recordFallback(content: z.infer<typeof contentSchema>, turn: number, su
 }
 
 const receiptSchema = previsitReceiptSchema.safeExtend({ factsVersion: z.int().nonnegative() })
+const utteranceRowSchema = z.object({
+  utteranceId: z.string(),
+  sessionId: z.string(),
+  turn: z.int().positive(),
+  baseRevision: z.int().nonnegative(),
+  text: z.string(),
+  source: z.literal('guide').nullable(),
+  acceptedAt: z.string(),
+  status: z.enum(['pending', 'committed', 'unorganized']),
+})
+const supplementRowSchema = z.object({
+  supplementId: z.string(),
+  sessionId: z.string(),
+  author: z.enum(['patient', 'family']),
+  source: z.enum(['patient-text', 'patient-voice']),
+  text: z.string(),
+  at: z.string(),
+})
 const taskSchema = z.object({
   revision: z.int().nonnegative(), patientId: z.string().min(1), visitDate: z.iso.date(),
   content: z.string().transform(value => readContent(value)),
@@ -100,9 +129,48 @@ export class PrevisitTasks implements PrevisitTaskPort {
     return reject
   }
 
-  open(actor: ActorContext, session: PatientChannelSession, revision: number, suggestion?: Suggestion) {
+  private listUtterances(
+    actor: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    scope: TaskScope,
+    status: 'pending' | 'committed' | 'unorganized',
+  ): PrevisitAcceptedUtterance[] {
+    const rows = z.array(utteranceRowSchema).parse(this.unit.database.driver.prepare(`
+      SELECT utterance_id AS utteranceId, session_id AS sessionId, turn, base_revision AS baseRevision,
+             text, source, accepted_at AS acceptedAt, status
+      FROM previsit_task_utterance
+      WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND status=?
+      ORDER BY accepted_at ASC, utterance_id ASC
+    `).all(actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, status))
+    return rows.map(row => previsitAcceptedUtteranceSchema.parse({
+      utteranceId: row.utteranceId,
+      sessionId: row.sessionId,
+      turn: row.turn,
+      text: row.text,
+      at: row.acceptedAt,
+      ...(row.source && { source: row.source }),
+    }))
+  }
+
+  private listSupplements(
+    actor: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    scope: TaskScope,
+  ): PrevisitSupplement[] {
+    const rows = z.array(supplementRowSchema).parse(this.unit.database.driver.prepare(`
+      SELECT supplement_id AS supplementId, session_id AS sessionId, author, source, text, created_at AS at
+      FROM previsit_task_supplement
+      WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=?
+      ORDER BY created_at ASC, supplement_id ASC
+    `).all(actor.workspaceId, actor.epoch, scope.visitId, scope.patientId))
+    return rows.map(row => previsitSupplementSchema.parse(row))
+  }
+
+  open(actor: ActorContext, session: PatientChannelSession, revision: number, suggestion?: Suggestion, expectedFactsVersion?: number) {
     this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
       if (content.opening || content.messages.length) throw new CommandConflictError('已开场')
+      if (expectedFactsVersion !== undefined) {
+        const currentFacts = this.facts.read(actor, { visitId: session.scopeId, patientId: session.patientId })!
+        if (currentFacts.version !== expectedFactsVersion) throw new CommandConflictError('就诊事实版本已变化')
+      }
       this.auditRejections(actor, session.sessionId, 0, suggestion)
       recordProcessing(content, 0, suggestion)
       if (!suggestion?.output) recordFallback(content, 0, suggestion)
@@ -151,6 +219,10 @@ export class PrevisitTasks implements PrevisitTaskPort {
     }
     const last = turns.at(-1)
     const display = this.waitingRoom?.(session)
+    const scope = { patientId: session.patientId, visitId: session.scopeId }
+    const pendingMessages = this.listUtterances(session, scope, 'pending')
+    const unorganizedMessages = this.listUtterances(session, scope, 'unorganized')
+    const supplements = this.listSupplements(session, scope)
     return previsitTaskViewSchema.parse({
       ...organizationState(task.content),
       ...(last && { latestTurn: {
@@ -165,9 +237,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
       visitFacts: {
         version: snapshot.version,
         facts: snapshot.facts.filter(item => item.sources.every(visible) && item.revisions.every(revision => visible(revision.source))),
-        clues: this.facts.pendingClues(session, { patientId: session.patientId, visitId: session.scopeId }, snapshot.clues.filter(item => visible(item.source))),
+        clues: this.facts.pendingClues(session, scope, snapshot.clues.filter(item => visible(item.source))),
       },
-      revision: task.revision, turns: task.content.turns, messages: task.content.messages, registration: display?.registration ?? task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
+      revision: task.revision, turns: task.content.turns, messages: task.content.messages,
+      ...(pendingMessages.length > 0 && { pendingMessages }),
+      ...(unorganizedMessages.length > 0 && { unorganizedMessages }),
+      ...(supplements.length > 0 && { supplements }),
+      registration: display?.registration ?? task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
     })
   }
 
@@ -191,8 +267,106 @@ export class PrevisitTasks implements PrevisitTaskPort {
   }
 
   private readonly pending = new Map<string, {
-    text: string; sessionId: string; verified: boolean; result: Promise<Suggestion>; opening?: AbortController
+    workspaceId: string
+    epoch: string
+    visitId: string
+    patientId: string
+    revision: number
+    text: string
+    sessionId: string
+    verified: boolean
+    opening: boolean
+    controller: AbortController
+    result: Promise<Suggestion>
   }>()
+
+  acceptUtterance: PrevisitTaskPort['acceptUtterance'] = (session, input) => {
+    return this.unit.runInTransaction(() => {
+      const { workspaceId, epoch, scopeId: visitId, patientId, sessionId } = session
+      const scope = { visitId, patientId }
+      const task = this.find(session)
+      if (!task || task.patientId !== patientId || task.receipt) {
+        throw new CommandConflictError('预问诊任务已关闭')
+      }
+      if (task.revision !== input.revision) {
+        throw new CommandConflictError('预问诊已更新或交出')
+      }
+      if (input.expectedFactsVersion !== undefined) {
+        const currentFacts = this.facts.read(session, scope)!
+        if (currentFacts.version !== input.expectedFactsVersion) {
+          throw new CommandConflictError('就诊事实版本已变化')
+        }
+      }
+      const existingRows = z.array(utteranceRowSchema).parse(this.unit.database.driver.prepare(`
+        SELECT utterance_id AS utteranceId, session_id AS sessionId, turn, base_revision AS baseRevision,
+               text, source, accepted_at AS acceptedAt, status
+        FROM previsit_task_utterance
+        WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=?
+          AND status='pending' AND base_revision=?
+        ORDER BY accepted_at ASC, utterance_id ASC
+      `).all(workspaceId, epoch, visitId, patientId, input.revision))
+      const expectedSource = input.source ?? null
+      const same = existingRows.find(row =>
+        row.sessionId === sessionId && row.text === input.text && row.source === expectedSource,
+      )
+      if (same) {
+        return previsitAcceptedUtteranceSchema.parse({
+          utteranceId: same.utteranceId,
+          sessionId: same.sessionId,
+          turn: same.turn,
+          text: same.text,
+          at: same.acceptedAt,
+          ...(same.source && { source: same.source }),
+        })
+      }
+      const key = JSON.stringify([workspaceId, epoch, visitId, patientId, input.revision])
+      const active = this.pending.get(key)
+      if (existingRows.length > 0 && active && !active.opening) {
+        throw new CommandConflictError('本轮正在处理其他原话')
+      }
+      const committedCount = task.content.messages.filter(item => item.sessionId === sessionId).length
+      const maxRow = z.object({ maxTurn: z.int().nonnegative().nullable() }).parse(this.unit.database.driver.prepare(`
+        SELECT MAX(turn) AS maxTurn
+        FROM previsit_task_utterance
+        WHERE workspace_id=? AND epoch=? AND visit_id=? AND session_id=?
+      `).get(workspaceId, epoch, visitId, sessionId))
+      const turn = 1 + Math.max(committedCount, maxRow.maxTurn ?? 0)
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
+      const nowMs = this.unit.businessClock.now({ workspaceId, epoch, ...(scenarioRunId && { scenarioRunId }) })
+      const acceptedAt = new Date(nowMs).toISOString()
+      const utteranceId = randomUUID()
+      this.unit.database.driver.prepare(`
+        INSERT INTO previsit_task_utterance
+          (workspace_id, epoch, visit_id, patient_id, utterance_id, session_id, turn, base_revision, text, source, accepted_at, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      `).run(workspaceId, epoch, visitId, patientId, utteranceId, sessionId, turn, input.revision, input.text, expectedSource, acceptedAt)
+      return previsitAcceptedUtteranceSchema.parse({
+        utteranceId,
+        sessionId,
+        turn,
+        text: input.text,
+        at: acceptedAt,
+        ...(input.source && { source: input.source }),
+      })
+    })
+  }
+
+  abortActive: PrevisitTaskPort['abortActive'] = (actor, scope) => {
+    let aborted = false
+    for (const [key, entry] of this.pending) {
+      if (
+        entry.workspaceId === actor.workspaceId
+        && entry.epoch === actor.epoch
+        && entry.visitId === scope.visitId
+        && entry.patientId === scope.patientId
+      ) {
+        this.pending.delete(key)
+        entry.controller.abort(new CommandConflictError('预问诊任务已交接'))
+        aborted = true
+      }
+    }
+    return aborted
+  }
 
   suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
     const task = this.find(session)
@@ -202,7 +376,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, session.patientId, view.revision])
     const current = this.pending.get(key)
     if (current?.opening && text) {
-      current.opening.abort()
+      current.controller.abort()
     } else if (current) {
       // 只允许相同核验权限的开场跨入口合并。原话的出处必须绑定提交会话。
       if (current.text !== text || current.verified !== session.verified || (text && current.sessionId !== session.sessionId)) {
@@ -216,17 +390,31 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const revisit = context?.revisit ?? intake?.visit === 'return'
     const { layers, terms } = knowledge(this.declarations, session, { ...context, registration, revisit }, collections)
     const trusted = intake && intakeContext(intake)
-    const opening = text ? undefined : new AbortController()
-    const signal = opening && context?.signal ? AbortSignal.any([opening.signal, context.signal]) : opening?.signal ?? context?.signal
+    const controller = new AbortController()
+    const signal = context?.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal
     const result = suggest(this.runtime(), session, view, text, intake?.respondent ?? respondent, {
       ...trusted, signal, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
       records: [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []],
       forbiddenTerms: [...terms, ...trusted?.forbiddenTerms ?? [], ...context?.forbiddenTerms ?? []],
     }).then(suggestion => {
-      if (opening?.signal.aborted) throw new CommandConflictError('患者已开始填写')
+      if (controller.signal.aborted) {
+        throw new CommandConflictError(text ? '预问诊任务已交接' : '患者已开始填写')
+      }
       return suggestion
     })
-    this.pending.set(key, { text, result, sessionId: session.sessionId, verified: session.verified, ...(opening && { opening }) })
+    this.pending.set(key, {
+      workspaceId: session.workspaceId,
+      epoch: session.epoch,
+      visitId: session.scopeId,
+      patientId: session.patientId,
+      revision: view.revision,
+      text,
+      result,
+      sessionId: session.sessionId,
+      verified: session.verified,
+      opening: !text,
+      controller,
+    })
     try {
       return await result
     } finally {
@@ -240,16 +428,34 @@ export class PrevisitTasks implements PrevisitTaskPort {
     })
   }
 
-  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number, sourceKind?: 'guide') {
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number, sourceKind?: 'guide', options?: RecordTurnOptions) {
     const { sessionId, scopeId: visitId, patientId } = session
     const scope = { visitId, patientId }
     let result = rawTurn()
     this.update(session, scope, content => {
+      const current = this.facts.read(actor, scope)!
+      if (options?.expectedFactsVersion !== undefined && current.version !== options.expectedFactsVersion) {
+        throw new CommandConflictError('就诊事实版本已变化')
+      }
       const { messages, turns } = content
-      const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
-      messages.push({ text, at, sessionId, turn, ...(sourceKind && { source: sourceKind }) })
+      const accepted = options?.acceptedUtterance
+      if (accepted && (accepted.sessionId !== sessionId || accepted.text !== text || accepted.source !== sourceKind)) {
+        throw new CommandConflictError('已受理原话不匹配')
+      }
+      const turn = accepted?.turn ?? (1 + messages.filter(item => item.sessionId === sessionId).length)
+      const messageAt = accepted?.at ?? at
+      messages.push({ text, at: messageAt, sessionId, turn, ...(sourceKind && { source: sourceKind }) })
+      if (accepted) {
+        const committed = this.unit.database.driver.prepare(`
+          UPDATE previsit_task_utterance SET status='committed'
+          WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND utterance_id=? AND status='pending'
+        `).run(session.workspaceId, session.epoch, visitId, patientId, accepted.utteranceId)
+        if (!committed.changes) throw new CommandConflictError('已受理原话状态已变化')
+      }
       const reject = this.auditRejections(actor, sessionId, turn, suggestion)
       const stats = recordProcessing(content, turns.length + 1, suggestion)
+      const resolveSource = (ref: { kind: string; sessionId?: string; turn?: number }) =>
+        ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined
       const output = suggestion?.output
       if (output && suggestion) {
         const { changes, clues, collections, ...reply } = output
@@ -257,37 +463,47 @@ export class PrevisitTasks implements PrevisitTaskPort {
         const { questions, departmentMismatch, chiefComplaint, summary } = reply
         const previousSubject = organizationState(content).speakingFor
         const subject = reply.speakingFor ?? previousSubject
-        const current = this.facts.read(actor, scope)!
         const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
+        let snapshot = current
         const updated = new Set<string>()
-        const batch = changes.flatMap(({ quote, ...fact }) => {
-          const old = current.facts.find(item => item.factId === fact.factId)
-          const value = visitFactWriteSchema.shape.changes.element.safeParse({
-            ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
+        if (options?.candidateWrite) {
+          for (const change of options.candidateWrite.changes) {
+            if (change.factId) updated.add(change.factId)
+          }
+          snapshot = this.facts.writeInCurrentTransaction(actor, scope, options.candidateWrite, resolveSource)
+        } else {
+          const batch = changes.flatMap(({ quote, ...fact }) => {
+            const old = current.facts.find(item => item.factId === fact.factId)
+            const value = visitFactWriteSchema.shape.changes.element.safeParse({
+              ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
+            })
+            if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
+              if (value.success) stats.rejected.push('fact-id')
+              else rejectSchema(stats, 'write-schema', fact, value.error.issues)
+              reject('change')
+              return []
+            }
+            // 模型可能复述旧事实。没有实际修订时，不能把本轮无关的原话追加为新出处。
+            if (old && old.subject === value.data.subject && old.concept === value.data.concept
+              && old.conceptName === value.data.conceptName && old.status === value.data.status
+              && old.unknownReason === value.data.unknownReason
+              && old.time === value.data.time && isDeepStrictEqual(old.q, value.data.q)) {
+              stats.rejected.push('unchanged')
+              return []
+            }
+            if (fact.factId) updated.add(fact.factId)
+            return [value.data]
           })
-          if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
-            if (value.success) stats.rejected.push('fact-id')
-            else rejectSchema(stats, 'write-schema', fact, value.error.issues)
-            reject('change')
-            return []
+          const acceptedClues = clues?.slice(0, 64 - current.clues.length)
+          if (acceptedClues?.length !== clues?.length) reject('limit')
+          if (batch.length || acceptedClues?.length) {
+            snapshot = this.facts.writeInCurrentTransaction(actor, scope, {
+              expectedVersion: suggestion.expectedVersion, changes: batch,
+              ...(acceptedClues?.length && { clues: [...current.clues, ...acceptedClues.map(({ title, quote }) =>
+                ({ clueId: randomUUID(), title, status: 'not-uploaded' as const, source: source(quote) }))] }),
+            }, resolveSource)
           }
-          // 模型可能复述旧事实。没有实际修订时，不能把本轮无关的原话追加为新出处。
-          if (old && old.subject === value.data.subject && old.concept === value.data.concept
-            && old.conceptName === value.data.conceptName && old.status === value.data.status
-            && old.time === value.data.time && isDeepStrictEqual(old.q, value.data.q)) {
-            stats.rejected.push('unchanged')
-            return []
-          }
-          if (fact.factId) updated.add(fact.factId)
-          return [value.data]
-        })
-        const acceptedClues = clues?.slice(0, 64 - current.clues.length)
-        if (acceptedClues?.length !== clues?.length) reject('limit')
-        const snapshot = batch.length || acceptedClues?.length ? this.facts.writeInCurrentTransaction(actor, scope, {
-          expectedVersion: suggestion.expectedVersion, changes: batch,
-          ...(acceptedClues?.length && { clues: [...current.clues, ...acceptedClues.map(({ title, quote }) =>
-            ({ clueId: randomUUID(), title, status: 'not-uploaded' as const, source: source(quote) }))] }),
-        }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
+        }
         result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
         stats.accepted = result.changes.length
         // 更正或切换代填对象后，不能沿用旧主体的主诉和摘要。
@@ -300,6 +516,10 @@ export class PrevisitTasks implements PrevisitTaskPort {
           ...(departmentMismatch && { departmentMismatch }),
         }
         delete content.organization.degraded
+      } else if (options?.candidateWrite) {
+        const snapshot = this.facts.writeInCurrentTransaction(actor, scope, options.candidateWrite, resolveSource)
+        result = { ...result, changes: snapshot.facts.filter(item => item.version > current.version) }
+        stats.accepted = result.changes.length
       }
       if (content.organization?.priority) {
         delete result.presentation
@@ -318,7 +538,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     return result
   }
 
-  organize: PrevisitTaskPort['organize'] = (actor, scope, input) => {
+  organize: PrevisitTaskPort['organize'] = (actor, scope, input, expectedRevision) => {
     this.update(actor, scope, content => {
       const organization = previsitOrganizationSchema.parse(input)
       const ref = organization.priority
@@ -330,11 +550,11 @@ export class PrevisitTasks implements PrevisitTaskPort {
       }
       content.organization = { ...organization, chiefComplaint: content.organization?.chiefComplaint }
       content.organized = !organization.degraded && !!content.messages.length
-    })
+    }, expectedRevision)
   }
 
   submit: PrevisitTaskPort['submit'] = (actor, scope, handedAt, options) => {
-    this.freeze(actor, scope, handedAt, 'patient', options?.revision, options?.patientFailed)
+    this.freeze(actor, scope, handedAt, 'patient', options?.revision, options?.patientFailed, options?.expectedFactsVersion)
   }
 
   receive(actor: ActorContext, scope: TaskScope, now: string) {
@@ -344,26 +564,92 @@ export class PrevisitTasks implements PrevisitTaskPort {
     return this.handoff(actor, scope)
   }
 
-  private freeze(actor: ActorContext, scope: TaskScope, handedAt: string, method: 'patient' | 'reception',
-    revision?: number, patientFailed = false) {
+  supplements: PrevisitTaskPort['supplements'] = (actor, scope) => {
     const task = this.find({ ...actor, scopeId: scope.visitId })
-    if (!task || task.patientId !== scope.patientId || task.receipt) throw new CommandConflictError('预问诊任务已关闭')
-    // 未提交的尝试只有状态，不产生患者原话或事实。与交接回执一次冻结。
-    const simulation = task.content.simulation
-    if (simulation && (method === 'reception' || patientFailed)) {
-      const turn = task.content.messages.length + 1
-      simulation.push({ turn, source: turn === 1 ? 'preset' : 'model', status: patientFailed ? 'degraded' : 'aborted' })
+    if (!task || task.patientId !== scope.patientId) throw new CommandConflictError('预问诊任务不存在')
+    return this.listSupplements(actor, scope)
+  }
+
+  supplement: PrevisitTaskPort['supplement'] = (actor, session, at, input) => {
+    const { workspaceId, epoch, scopeId: visitId, patientId, sessionId } = session
+    if (actor.workspaceId !== workspaceId || actor.epoch !== epoch) {
+      throw new CommandConflictError('预问诊任务不存在')
     }
-    const currentFacts = this.facts.read(actor, scope)!
-    if (task.content.organization?.degraded && currentFacts.facts.length > 0) {
-      throw new CommandConflictError('存在就诊事实时不能标记未经智能整理')
-    }
-    const factsVersion = currentFacts.version
-    const receipt = receiptSchema.parse({ factsVersion, method, reviewed: method === 'patient', handedAt, version: 1 })
-    const result = this.unit.database.driver.prepare(`UPDATE previsit_task SET revision=revision+1,receipt=?,content=?
-      WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND revision=? AND receipt IS NULL`)
-      .run(JSON.stringify(receipt), JSON.stringify(task.content), actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, revision ?? task.revision)
-    if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
+    const task = this.find(session)
+    if (!task || task.patientId !== patientId) throw new CommandConflictError('预问诊任务不存在')
+    if (!task.receipt) throw new CommandConflictError('预问诊尚未交接，请直接发送消息')
+    const speakingFor = organizationState(task.content).speakingFor
+    const author = input.author ?? (speakingFor && speakingFor !== 'self' ? 'family' : 'patient')
+    const source = input.source ?? 'patient-text'
+    const record = previsitSupplementSchema.parse({
+      supplementId: randomUUID(),
+      sessionId,
+      author,
+      source,
+      text: input.text,
+      at,
+    })
+    this.unit.database.driver.prepare(`
+      INSERT INTO previsit_task_supplement
+        (workspace_id, epoch, visit_id, patient_id, supplement_id, session_id, author, source, text, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      workspaceId,
+      epoch,
+      visitId,
+      patientId,
+      record.supplementId,
+      record.sessionId,
+      record.author,
+      record.source,
+      record.text,
+      record.at,
+    )
+    return record
+  }
+
+  private freeze(
+    actor: ActorContext,
+    scope: TaskScope,
+    handedAt: string,
+    method: 'patient' | 'reception',
+    revision?: number,
+    patientFailed = false,
+    expectedFactsVersion?: number,
+  ) {
+    this.unit.runInTransaction(() => {
+      const task = this.find({ ...actor, scopeId: scope.visitId })
+      if (!task || task.patientId !== scope.patientId || task.receipt) throw new CommandConflictError('预问诊任务已关闭')
+      if (revision !== undefined && task.revision !== revision) throw new CommandConflictError('预问诊已更新或交出')
+      const currentFacts = this.facts.read(actor, scope)!
+      if (expectedFactsVersion !== undefined && currentFacts.version !== expectedFactsVersion) {
+        throw new CommandConflictError('就诊事实版本已变化')
+      }
+      if (task.content.organization?.degraded && currentFacts.facts.length > 0) {
+        throw new CommandConflictError('存在就诊事实时不能标记未经智能整理')
+      }
+      this.abortActive(actor, scope)
+      const pendingUtterances = this.listUtterances(actor, scope, 'pending')
+      if (pendingUtterances.length > 0) {
+        this.unit.database.driver.prepare(`
+          UPDATE previsit_task_utterance SET status='unorganized'
+          WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND status='pending'
+        `).run(actor.workspaceId, actor.epoch, scope.visitId, scope.patientId)
+        task.content.organized = false
+      }
+      // 未提交的尝试只有状态，不产生患者原话或事实。与交接回执一次冻结。
+      const simulation = task.content.simulation
+      if (simulation && (method === 'reception' || patientFailed)) {
+        const turn = task.content.messages.length + 1
+        simulation.push({ turn, source: turn === 1 ? 'preset' : 'model', status: patientFailed ? 'degraded' : 'aborted' })
+      }
+      const factsVersion = currentFacts.version
+      const receipt = receiptSchema.parse({ factsVersion, method, reviewed: method === 'patient', handedAt, version: 1 })
+      const result = this.unit.database.driver.prepare(`UPDATE previsit_task SET revision=revision+1,receipt=?,content=?
+        WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND revision=? AND receipt IS NULL`)
+        .run(JSON.stringify(receipt), JSON.stringify(task.content), actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, revision ?? task.revision)
+      if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
+    })
   }
 
   turnDiagnostics(actor: ActorContext, scope: TaskScope) {
@@ -412,11 +698,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const visitFacts = this.facts.read(actor, scope, factsVersion)
     if (!visitFacts) throw new CommandConflictError('交接引用的事实版本不存在')
     const { organization, messages } = task.content
+    const unorganizedMessages = this.listUtterances(actor, scope, 'unorganized')
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
       ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }),
       ...organizationState(task.content),
+      ...(unorganizedMessages.length > 0 && { organized: false, unorganizedMessages }),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
       }),

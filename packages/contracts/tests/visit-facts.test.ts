@@ -3,6 +3,7 @@ import {
   latestVisitFacts, visitFactConceptNames, visitFactDisplayName, visitFactsSchema, visitFactVocabulary,
   visitFactWriteSchema, type VisitFact,
 } from '@clinmesh/contracts/visit-facts'
+import { formatFactStatus, formatPatientFact } from '@clinmesh/contracts/visit-fact-display'
 
 const source = { kind: 'patient', sessionId: '00000000-0000-4000-8000-000000000001', turn: 1, quote: '这几天头晕' } as const
 const first: VisitFact = {
@@ -67,4 +68,70 @@ it('多诱因与多性质在最终事实中须有主项、无重复且符合概�
   expect(accepts({ trigger: 'exercise', additionalTriggers: ['exercise'] })).toBe(false)
   expect(accepts({ trigger: 'exercise', additionalTriggers: ['emotion', 'emotion'] })).toBe(false)
   expect(accepts({ character: 'pain', additionalCharacters: ['pressure'] })).toBe(false)
+})
+
+it('拒答与不详仅在 unknown 状态下允许，且展示文案不会退化为否认', () => {
+  const base = {
+    subject: 'self' as const,
+    concept: 'history.hypertension',
+    q: {},
+    time: null,
+    sources: [source],
+  }
+  const declined = visitFactWriteSchema.parse({
+    expectedVersion: 0,
+    changes: [{ ...base, status: 'unknown', unknownReason: 'declined' }],
+  })
+  const unsure = visitFactWriteSchema.parse({
+    expectedVersion: 0,
+    changes: [{ ...base, status: 'unknown', unknownReason: 'unsure' }],
+  })
+  expect(declined.changes[0]).toMatchObject({ status: 'unknown', unknownReason: 'declined' })
+  expect(unsure.changes[0]).toMatchObject({ status: 'unknown', unknownReason: 'unsure' })
+
+  for (const status of ['present', 'absent', 'not-asked'] as const) {
+    expect(visitFactWriteSchema.safeParse({
+      expectedVersion: 0,
+      changes: [{ ...base, status, unknownReason: 'declined' }],
+    }).success).toBe(false)
+    expect(visitFactsSchema.safeParse({
+      version: 1,
+      facts: [{ ...first, concept: base.concept, status, unknownReason: 'unsure' }],
+      clues: [],
+    }).success).toBe(false)
+  }
+
+  expect(formatFactStatus('unknown', true, 'declined')).toBe('拒答')
+  expect(formatFactStatus('unknown', false, 'declined')).toBe('Declined')
+  expect(formatFactStatus('unknown', true, 'unsure')).toBe('不详')
+  expect(formatFactStatus('unknown', true)).toBe('不详')
+  expect(formatFactStatus('absent', true)).toBe('否认')
+  expect(formatFactStatus('not-asked', true)).toBe('未问及')
+  expect(formatPatientFact({ concept: base.concept, q: {}, time: null, status: 'unknown', unknownReason: 'declined' })).toBe('暂不回答有没有高血压')
+  expect(formatPatientFact({ concept: base.concept, q: {}, time: null, status: 'unknown', unknownReason: 'unsure' })).toBe('说不清有没有高血压')
+  expect(formatPatientFact({ concept: base.concept, q: {}, time: null, status: 'unknown' })).toBe('说不清有没有高血压')
+  expect(formatPatientFact({ concept: base.concept, q: {}, time: null, status: 'not-asked' })).toBe('有没有高血压')
+  expect(formatPatientFact({ concept: base.concept, q: {}, time: null, status: 'absent' })).toBe('没有高血压')
+})
+
+it('A01 自建耳鸣概念支持左耳定位与三天改口五天校验', () => {
+  const day3 = {
+    subject: 'self' as const,
+    concept: 'symptom.tinnitus',
+    conceptName: '耳鸣',
+    status: 'present' as const,
+    q: { location: '左耳', onset: { min: 3, max: 3, unit: 'day' as const } },
+    time: '三天',
+    sources: [{ ...source, quote: '左耳耳鸣三天了' }],
+  }
+  const day5 = {
+    ...day3,
+    factId: first.factId,
+    q: { location: '左耳', onset: { min: 5, max: 5, unit: 'day' as const } },
+    time: '五天',
+    sources: [...day3.sources, { ...source, turn: 2, quote: '不对，是五天了' }],
+  }
+  expect(visitFactWriteSchema.parse({ expectedVersion: 0, changes: [day3] }).changes[0]).toMatchObject(day3)
+  expect(visitFactWriteSchema.parse({ expectedVersion: 1, changes: [day5] }).changes[0]).toMatchObject(day5)
+  expect(visitFactDisplayName(day3)).toBe('耳鸣')
 })

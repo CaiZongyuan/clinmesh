@@ -14,6 +14,7 @@ class PrevisitTaskNotFoundError extends Error {}
 
 const organizeRequestSchema = z.strictObject({
   input: z.strictObject({
+    expectedRevision: z.int().nonnegative().optional(),
     facts: visitFactWriteSchema.optional(),
     organization: previsitOrganizationSchema.optional(),
   }).refine(value => value.facts !== undefined || value.organization !== undefined),
@@ -100,35 +101,87 @@ export const previsitModule: ModuleDefinition = {
       const parsed = previsitTaskInputSchema.safeParse(await c.req.json())
       if (!parsed.success) return invalidInputResponse(c)
       const input = parsed.data
+      const clientKeyHeader = c.req.header('idempotency-key')
+      const clientKey = clientKeyHeader === undefined
+        ? undefined
+        : z.string().trim().min(8).max(128).safeParse(clientKeyHeader)
+      if (clientKey && !clientKey.success) return invalidInputResponse(c)
+      const parsedClientKey = clientKey?.data
       const cookie = getCookie(c, 'cm_patient') ?? ''
       const page = c.req.header('x-patient-page') ?? ''
       const session = channel.authenticate(cookie, page)
       if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }
+      if (input.action === 'supplement') {
+        if (!parsedClientKey) return invalidInputResponse(c)
+        return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
+          const { sessionId, scopeId: visitId } = currentSession
+          const receipt = unit.commands.execute({
+            context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
+            idempotencyKey: `previsit-task-supplement-${sessionId}-${parsedClientKey}`,
+            input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
+          }, () => {
+            const now = new Date(unit.businessClock.now(raw)).toISOString()
+            tasks.supplement(raw, currentSession, now, input)
+            const updated = tasks.view(currentSession)
+            return { data: updated, effects: [
+              { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(updated.revision) },
+            ] }
+          })
+          return receipt.data
+        }))
+      }
       const view = tasks.view(session)
-      const current = view.revision === input.revision
-      if (current && input.action === 'message' && input.source === 'guide'
+      const idempotencyKey = parsedClientKey
+        ? `previsit-task-${session.sessionId}-${parsedClientKey}`
+        : `previsit-task-${session.sessionId}-${input.revision}`
+      const existingReceipt = parsedClientKey
+        ? unit.commands.lookupCommandReceiptForScope(
+            { workspaceId: session.workspaceId, epoch: session.epoch },
+            'system:patient-channel',
+            [['outpatient.previsit.answer', idempotencyKey]],
+          )
+        : undefined
+      const writable = !existingReceipt
+        && !view.receipt
+        && view.revision === input.revision
+        && (input.expectedFactsVersion === undefined || view.visitFacts.version === input.expectedFactsVersion)
+      if (writable && input.action === 'message' && input.source === 'guide'
         && !(view.latestTurn ?? view.opening)?.guides.some(guide => guide === input.text)) return invalidInputResponse(c)
-      const suggestion = input.action === 'open' && current && !view.messages.length && !view.opened
+      const acceptedUtterance = writable && input.action === 'message'
+        ? tasks.acceptUtterance(session, {
+            revision: input.revision,
+            text: input.text,
+            source: input.source,
+            expectedFactsVersion: input.expectedFactsVersion,
+          })
+        : undefined
+      const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
         ? await tasks.suggest(session, '', 'self')
-        : input.action === 'message' && current
+        : input.action === 'message' && writable
         ? await tasks.suggest(session, input.text, input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self'))
         : undefined
       return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
         const { patientId, sessionId, scopeId: visitId } = currentSession
         const receipt = unit.commands.execute({
           context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
-          idempotencyKey: `previsit-task-${sessionId}-${input.revision}`,
+          idempotencyKey,
           input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
         }, () => {
           const now = new Date(unit.businessClock.now(raw)).toISOString()
           if (input.action === 'message') {
-            const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source)
+            const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source, {
+              acceptedUtterance,
+              expectedFactsVersion: input.expectedFactsVersion,
+            })
             tasks.patientTurn?.(currentSession, view, input.text, turn, now)
           }
-          else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion)
-          else tasks.submit(raw, { visitId, patientId }, now, { revision: input.revision })
+          else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion, input.expectedFactsVersion)
+          else tasks.submit(raw, { visitId, patientId }, now, {
+            revision: input.revision,
+            ...(input.expectedFactsVersion !== undefined && { expectedFactsVersion: input.expectedFactsVersion }),
+          })
           return { data: tasks.view(currentSession), effects: [
             { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
           ] }
@@ -153,6 +206,9 @@ export const previsitModule: ModuleDefinition = {
         const task = tasks.find({ workspaceId: actor.workspaceId, epoch: actor.epoch, scopeId: visitId })
         if (!task) throw new PrevisitTaskNotFoundError()
         if (task.receipt) throw new CommandConflictError('预问诊任务已关闭')
+        if (input.expectedRevision !== undefined && task.revision !== input.expectedRevision) {
+          throw new CommandConflictError('预问诊已更新或交出')
+        }
         const scope = { visitId, patientId: task.patientId }
         if (input.facts) {
           if (task.content.organization?.degraded && input.facts.changes.length > 0) {
@@ -164,7 +220,7 @@ export const previsitModule: ModuleDefinition = {
           })
         }
         if (input.organization) {
-          tasks.organize(actor, scope, input.organization)
+          tasks.organize(actor, scope, input.organization, input.expectedRevision)
         }
         const updated = tasks.find({ workspaceId: actor.workspaceId, epoch: actor.epoch, scopeId: visitId })!
         const snapshot = visitFacts.read(actor, scope)!

@@ -222,7 +222,7 @@ export const jsonSchema = z.toJSONSchema(wireSchema, {
   },
 })
 
-const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject']), change.extend({
+const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject', 'unknownReason']), change.extend({
   clearQ: z.array(change.shape.q.keyof()).max(Object.keys(change.shape.q.shape).length).optional(),
   q: z.preprocess(value => {
     const fields = omitNulls(value, Object.keys(change.shape.q.shape))

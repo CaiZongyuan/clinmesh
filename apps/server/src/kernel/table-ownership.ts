@@ -188,6 +188,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_reported_fact: { owner: 'clinical-evidence' },
   visit_fact_snapshot: { owner: 'clinical-evidence' },
   previsit_task: { owner: 'previsit' },
+  previsit_task_utterance: { owner: 'previsit' },
+  previsit_task_supplement: { owner: 'previsit' },
   clinical_fact_verification: { owner: 'clinical-evidence' },
   clinical_finding_link: { owner: 'clinical-evidence' },
   disease_pack_activation_override: { owner: 'clinical-evidence' },

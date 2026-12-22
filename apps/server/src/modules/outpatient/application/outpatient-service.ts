@@ -324,8 +324,11 @@ export class OutpatientService implements OutpatientPort {
     const tasks = this.context.previsitTasks()
     const scope = { visitId: visit.registration_id, patientId: visit.patient_id }
     const handoff = tasks?.handoff(context, scope)
+    const supplements = tasks && handoff ? tasks.supplements(context, scope) : []
     return previsitSummarySchema.parse({
-      sessions, ...(tasks && handoff && { handoff, liveLinkedClueIds: tasks.liveLinkedClueIds(context, scope, handoff.visitFacts.clues) }),
+      sessions,
+      ...(tasks && handoff && { handoff, liveLinkedClueIds: tasks.liveLinkedClueIds(context, scope, handoff.visitFacts.clues) }),
+      ...(supplements.length > 0 && { supplements }),
     })
   }
 

@@ -33,7 +33,7 @@ it('0180 保留问诊轮次和回复尝试，新建、升级和恢复三路径�
     INSERT INTO consultation_reply_intent VALUES ('w','e','doctor','ask','key','attempt');
       `)
     }
-    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql', '0200_consultation-grant.sql', '0201_previsit-task-baseline.sql'])
     for (const database of [legacy, fresh]) {
       provisionWorkspaceSystemActors(database, { workspaceId: 'w' })
       expect(database.driver.prepare('SELECT mode, version FROM consultation').get()).toEqual({ mode: 'simulated-agent', version: 7 })
