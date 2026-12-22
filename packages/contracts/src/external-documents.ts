@@ -19,12 +19,53 @@ export const documentVersionTextSchema = z.string().regex(/^[1-9]\d{0,8}$/)
 export const supplementTargetSchema = z.strictObject({ id: z.uuid(), version: documentVersionTextSchema })
 export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/) })
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
+export const externalDocumentCategorySchema = z.enum([
+  'report',
+  'medication-box',
+  'prescription',
+  'other',
+  'irrelevant',
+  'unrecognized',
+])
+export const externalDocumentRecognitionReportItemSchema = z.strictObject({
+  name: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/),
+  value: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/),
+  unit: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/).optional(),
+  reference: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/).optional(),
+  flag: z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常']).optional(),
+  status: z.enum(['high', 'low', 'marked', 'within', 'unknown', 'conflict']).optional(),
+  explanation: z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/).optional(),
+})
+export const externalDocumentRecognitionMedicationSchema = z.strictObject({
+  name: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/),
+  genericName: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/).optional(),
+  specification: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/).optional(),
+  manufacturer: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/).optional(),
+  packageDirections: z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/).optional(),
+})
+export const externalDocumentRecognitionSchema = z.strictObject({
+  name: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/),
+  source: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/),
+  date: z.iso.date(),
+  category: externalDocumentCategorySchema.optional(),
+  summary: z.string().trim().min(1).max(400).regex(/^[^\r\n]+$/).optional(),
+  reportKind: z.enum(['lab', 'exam']).optional(),
+  reportItems: z.array(externalDocumentRecognitionReportItemSchema).max(32).optional(),
+  medications: z.array(externalDocumentRecognitionMedicationSchema).max(16).optional(),
+  duplicateOf: z.uuid().optional(),
+  relevant: z.boolean().optional(),
+  recognizedAt: z.iso.datetime().optional(),
+})
+export type ExternalDocumentRecognition = z.infer<typeof externalDocumentRecognitionSchema>
+
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
   ...documentOriginSchema.shape,
   edition: z.int().positive().optional(), withdrawn: z.boolean().optional(),
   title: z.string().trim().min(1).max(120).optional(),
   supplementOwner: z.string().optional(), viewedByMe: z.boolean().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
+  recognition: externalDocumentRecognitionSchema.optional(),
+  duplicateOf: z.uuid().optional(),
   source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf', 'application/json']),
   uploadedAt: z.iso.datetime(), supplements: z.uuid().nullable(), size: z.int().positive(), available: z.boolean(),
 })) })
