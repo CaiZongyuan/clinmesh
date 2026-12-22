@@ -50,6 +50,17 @@ it('尚无主诊断时采纳专病包非排除诊断建议自动落为主诊断�
     { rowId: 'dx-pack-1', catalogItemId: 'dx-cad', role: 'secondary', verificationStatus: 'unconfirmed' },
   ])
 
+  // 省略 verificationStatus 的非排除次诊断建议采纳后同样默认落为 unconfirmed（疑似/待查）
+  const omittedStatus = applyAgentDraftEntryToPayload({ items: [] }, 'diagnosis-set', {
+    fieldPath: 'diagnosis.items[dx-pack-omitted]',
+    kind: 'list-add',
+    rowId: 'dx-pack-omitted',
+    value: { rowId: 'dx-pack-omitted', catalogItemId: 'dx-cad', role: 'secondary' },
+  }, { hasConfirmedPrimaryDiagnosis: false })
+  expect(omittedStatus.payload.items).toEqual([
+    { rowId: 'dx-pack-omitted', catalogItemId: 'dx-cad', role: 'primary', verificationStatus: 'unconfirmed' },
+  ])
+
   // 已排除建议永不自动升为主诊断
   const refuted = applyAgentDraftEntryToPayload({ items: [] }, 'diagnosis-set', {
     fieldPath: 'diagnosis.items[dx-refuted]',

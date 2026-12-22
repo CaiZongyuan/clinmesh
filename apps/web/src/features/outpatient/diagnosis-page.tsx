@@ -246,6 +246,54 @@ export function DiagnosisPage({
     [adoptedItems],
   )
 
+  const upsertDiagnosisRow = (
+    rowId: string,
+    entry: {
+      readonly catalogItemId: string
+      readonly evidence?: DiagnosisDraftEntry['evidence'] | undefined
+      readonly note?: string | undefined
+      readonly role: DiagnosisDraftEntry['role']
+      readonly verificationStatus?: DiagnosisVerificationStatus | undefined
+    },
+  ): ClinicianFieldEditOperation => {
+    const trimmedNote = entry.note?.trim()
+    return {
+      kind: 'upsert-row',
+      fieldPath: 'diagnosis.items',
+      rowId,
+      value: {
+        rowId,
+        catalogItemId: entry.catalogItemId,
+        ...(entry.evidence === undefined ? {} : { evidence: entry.evidence }),
+        role: entry.role,
+        verificationStatus: entry.verificationStatus ?? 'provisional',
+        ...(trimmedNote === undefined || trimmedNote.length === 0 ? {} : { note: trimmedNote }),
+      },
+    }
+  }
+
+  const demoteOtherPrimaries = (excludeRowId?: string): ClinicianFieldEditOperation[] =>
+    adoptedItems
+      .filter(existing => existing.role === 'primary' && existing.rowId !== excludeRowId)
+      .map(existing => upsertDiagnosisRow(existing.rowId, { ...existing, role: 'secondary' }))
+
+  const buildConfirmedUpsertOperations = (
+    entries: NonNullable<DoctorCaseDetail['diagnosis']>['confirmation'] extends { entries: infer E } | undefined ? E : never,
+    promoteCatalogItemId?: string,
+  ): ClinicianFieldEditOperation[] =>
+    entries.map((entry) => {
+      referenceDisplayCache.current.set(entry.catalogItemId, {
+        code: entry.code,
+        display: entry.display,
+        ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
+      })
+      const rowId = buildSafeChangesetRowId('dx', entry.catalogItemId)
+      const role: DiagnosisDraftEntry['role'] = promoteCatalogItemId === undefined
+        ? entry.role
+        : entry.catalogItemId === promoteCatalogItemId ? 'primary' : 'secondary'
+      return upsertDiagnosisRow(rowId, { ...entry, role })
+    })
+
   const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus, evidence: DiagnosisDraftEntry['evidence']): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 || adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) return false
@@ -255,40 +303,10 @@ export function DiagnosisPage({
       ...(selection.referenceConcept === undefined ? {} : { referenceConcept: selection.referenceConcept }),
     })
     const rowId = buildSafeChangesetRowId('dx', selection.catalogItemId)
-    const operations: ClinicianFieldEditOperation[] = []
-    if (role === 'primary') {
-      for (const existing of adoptedItems) {
-        if (existing.role === 'primary') {
-          operations.push({
-            kind: 'upsert-row',
-            fieldPath: 'diagnosis.items',
-            rowId: existing.rowId,
-            value: {
-              rowId: existing.rowId,
-              catalogItemId: existing.catalogItemId,
-              evidence: existing.evidence,
-              role: 'secondary',
-              verificationStatus: existing.verificationStatus ?? 'provisional',
-              ...(existing.note === undefined ? {} : { note: existing.note }),
-            },
-          })
-        }
-      }
-    }
-    const trimmedNote = note.trim()
-    operations.push({
-      kind: 'upsert-row',
-      fieldPath: 'diagnosis.items',
-      rowId,
-      value: {
-        rowId,
-        catalogItemId: selection.catalogItemId,
-        ...(evidence && { evidence }),
-        verificationStatus,
-        role,
-        ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
-      },
-    })
+    const operations: ClinicianFieldEditOperation[] = [
+      ...(role === 'primary' ? demoteOtherPrimaries() : []),
+      upsertDiagnosisRow(rowId, { catalogItemId: selection.catalogItemId, evidence, note, role, verificationStatus }),
+    ]
     return runGroupEdit(operations)
   }
 
@@ -304,45 +322,10 @@ export function DiagnosisPage({
       ...(selection.referenceConcept === undefined ? {} : { referenceConcept: selection.referenceConcept }),
     })
 
-    const hasOtherPrimary = adoptedItems.some(item => item.rowId !== rowId && item.role === 'primary')
-    const nextRole: DiagnosisDraftEntry['role'] = target.role === 'primary' && role === 'secondary' && !hasOtherPrimary
-      ? 'primary'
-      : role
-
-    const operations: ClinicianFieldEditOperation[] = []
-    if (nextRole === 'primary') {
-      for (const existing of adoptedItems) {
-        if (existing.rowId !== rowId && existing.role === 'primary') {
-          operations.push({
-            kind: 'upsert-row',
-            fieldPath: 'diagnosis.items',
-            rowId: existing.rowId,
-            value: {
-              rowId: existing.rowId,
-              catalogItemId: existing.catalogItemId,
-              evidence: existing.evidence,
-              role: 'secondary',
-              verificationStatus: existing.verificationStatus ?? 'provisional',
-              ...(existing.note === undefined ? {} : { note: existing.note }),
-            },
-          })
-        }
-      }
-    }
-    const trimmedNote = note.trim()
-    operations.push({
-      kind: 'upsert-row',
-      fieldPath: 'diagnosis.items',
-      rowId,
-      value: {
-        rowId,
-        catalogItemId: selection.catalogItemId,
-        ...(evidence && { evidence }),
-        verificationStatus,
-        role: nextRole,
-        ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
-      },
-    })
+    const operations: ClinicianFieldEditOperation[] = [
+      ...(role === 'primary' ? demoteOtherPrimaries(rowId) : []),
+      upsertDiagnosisRow(rowId, { catalogItemId: selection.catalogItemId, evidence, note, role, verificationStatus }),
+    ]
     return runGroupEdit(operations)
   }
 
@@ -364,24 +347,10 @@ export function DiagnosisPage({
     if (readOnly || mutationPending) return
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined || target.role === 'primary' || target.verificationStatus === 'refuted') return
-    const operations: ClinicianFieldEditOperation[] = []
-    for (const existing of adoptedItems) {
-      if (existing.rowId === rowId || existing.role === 'primary') {
-        operations.push({
-          kind: 'upsert-row',
-          fieldPath: 'diagnosis.items',
-          rowId: existing.rowId,
-          value: {
-            rowId: existing.rowId,
-            catalogItemId: existing.catalogItemId,
-            ...(existing.evidence === undefined ? {} : { evidence: existing.evidence }),
-            role: existing.rowId === rowId ? 'primary' : 'secondary',
-            verificationStatus: existing.verificationStatus ?? 'provisional',
-            ...(existing.note === undefined ? {} : { note: existing.note }),
-          },
-        })
-      }
-    }
+    const operations: ClinicianFieldEditOperation[] = [
+      ...demoteOtherPrimaries(rowId),
+      upsertDiagnosisRow(target.rowId, { ...target, role: 'primary' }),
+    ]
     if (operations.length > 0) void runGroupEdit(operations)
   }
 
@@ -389,27 +358,7 @@ export function DiagnosisPage({
     if (readOnly || mutationPending || adoptedItems.length > 0 || state?.confirmation === undefined) return
     const target = state.confirmation.entries.find(entry => entry.catalogItemId === catalogItemId)
     if (target === undefined || target.role === 'primary' || target.verificationStatus === 'refuted') return
-    const operations: ClinicianFieldEditOperation[] = state.confirmation.entries.map((entry) => {
-      referenceDisplayCache.current.set(entry.catalogItemId, {
-        code: entry.code,
-        display: entry.display,
-        ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
-      })
-      const rowId = buildSafeChangesetRowId('dx', entry.catalogItemId)
-      return {
-        kind: 'upsert-row',
-        fieldPath: 'diagnosis.items',
-        rowId,
-        value: {
-          rowId,
-          catalogItemId: entry.catalogItemId,
-          role: entry.catalogItemId === catalogItemId ? 'primary' : 'secondary',
-          ...(entry.evidence === undefined ? {} : { evidence: entry.evidence }),
-          verificationStatus: entry.verificationStatus ?? 'provisional',
-          ...(entry.note !== undefined && entry.note.trim().length > 0 ? { note: entry.note.trim() } : {}),
-        },
-      }
-    })
+    const operations = buildConfirmedUpsertOperations(state.confirmation.entries, catalogItemId)
     if (operations.length > 0) void runGroupEdit(operations)
   }
 
@@ -417,27 +366,7 @@ export function DiagnosisPage({
     if (readOnly || mutationPending || state?.confirmation === undefined) return
     const entries = adoptedItems.length === 0 ? state.confirmation.entries
       : state.confirmation.entries.filter(entry => entry.role === 'primary' && !usedCatalogItemIds.has(entry.catalogItemId))
-    const operations: ClinicianFieldEditOperation[] = entries.map((entry) => {
-      referenceDisplayCache.current.set(entry.catalogItemId, {
-        code: entry.code,
-        display: entry.display,
-        ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
-      })
-      const rowId = buildSafeChangesetRowId('dx', entry.catalogItemId)
-      return {
-        kind: 'upsert-row',
-        fieldPath: 'diagnosis.items',
-        rowId,
-        value: {
-          rowId,
-          catalogItemId: entry.catalogItemId,
-          role: entry.role,
-          evidence: entry.evidence,
-          verificationStatus: entry.verificationStatus ?? 'provisional',
-          ...(entry.note !== undefined && entry.note.trim().length > 0 ? { note: entry.note.trim() } : {}),
-        },
-      }
-    })
+    const operations = buildConfirmedUpsertOperations(entries)
     if (operations.length > 0) {
       void runGroupEdit(operations).then(saved => {
         const primary = state.confirmation?.entries.find(entry => entry.role === 'primary')
@@ -854,9 +783,9 @@ export function DiagnosisPage({
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-10">#</TableHead>
-                      <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
-                      <TableHead>{messages.diagnosisDisplay}</TableHead>
                       <TableHead className="w-28">{messages.diagnosisRole}</TableHead>
+                      <TableHead>{messages.diagnosisDisplay}</TableHead>
+                      <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
                       <TableHead className="w-28">{zh ? '诊断状态' : 'Diagnosis status'}</TableHead>
                       <TableHead>{zh ? '依据' : 'Evidence'}</TableHead>
                       <TableHead>{messages.diagnosisNote}</TableHead>
@@ -866,12 +795,6 @@ export function DiagnosisPage({
                     {confirmedEntries.map((entry, index) => (
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
                         <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">{index + 1}</TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">{entry.code}</TableCell>
-                        <TableCell className="whitespace-normal break-words font-medium">
-                          <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : undefined} data-agent-diagnosis-entry="">
-                            {entry.display}
-                          </span>
-                        </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <DiagnosisRoleControl
@@ -895,6 +818,12 @@ export function DiagnosisPage({
                             </>}
                           </div>
                         </TableCell>
+                        <TableCell className="whitespace-normal break-words font-medium">
+                          <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : undefined} data-agent-diagnosis-entry="">
+                            {entry.display}
+                          </span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">{entry.code}</TableCell>
                         <TableCell>
                           <Badge variant={diagnosisStatusVariant(entry.verificationStatus)}>
                             {diagnosisStatusLabel(locale, entry.verificationStatus)}

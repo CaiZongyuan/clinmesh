@@ -65,7 +65,6 @@ export function assertEnabledGroupKind(
   options?: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
-    readonly hasConfirmedPrimaryDiagnosis?: boolean | undefined
   },
 ): EnabledChangesetGroupKind {
   if (!isEnabledChangesetGroupKind(groupKind)) {
@@ -449,15 +448,22 @@ export function applyAgentDraftEntryToPayload(
       ? parsedPath.listField
       : 'items'
     const rowCanonical = `${parsedPath.root}.${listField}[${rowId}]`
-    // 尚无有效主诊断时，采纳首条非排除诊断建议自动落为主诊断（保留原核实状态，如专病包默认的 unconfirmed）。
-    const normalizedRowValue = (
+    // 尚无有效主诊断时，采纳首条非排除诊断建议自动落为主诊断；省略 verificationStatus 的非排除次诊断建议默认标为 unconfirmed（疑似/待查）。
+    const isNonRefutedSecondaryDiagnosis =
       groupKind === 'diagnosis-set'
       && rowValue.role === 'secondary'
       && rowValue.verificationStatus !== 'refuted'
-      && options?.hasConfirmedPrimaryDiagnosis === false
+      && options?.hasConfirmedPrimaryDiagnosis !== undefined
+    const promoteToPrimary =
+      isNonRefutedSecondaryDiagnosis
+      && options.hasConfirmedPrimaryDiagnosis === false
       && !readItemsArray(payload, listField).some(item => item.role === 'primary')
-    )
-      ? { ...rowValue, role: 'primary' }
+    const normalizedRowValue = isNonRefutedSecondaryDiagnosis
+      ? {
+          ...rowValue,
+          ...(promoteToPrimary ? { role: 'primary' } : {}),
+          ...(rowValue.verificationStatus === undefined ? { verificationStatus: 'unconfirmed' } : {}),
+        }
       : rowValue
     return {
       payload: applyRowUpsert(payload, parsedPath, rowId, normalizedRowValue),

@@ -27,7 +27,7 @@ export function DiagnosisRoleControl({
 
   if (role === 'primary') {
     return (
-      <Badge className="justify-self-start border-success/40 bg-success/10 text-success" variant="outline">
+      <Badge className="justify-self-start" variant="success">
         {primaryText}
       </Badge>
     )
@@ -36,14 +36,15 @@ export function DiagnosisRoleControl({
   if (canPromote && onPromote !== undefined) {
     return (
       <Button
+        agentResponsibility
         aria-label={`${zh ? '设为主诊断' : 'Set as primary'} ${display}`}
-        className="h-5 justify-self-start rounded-md border border-border bg-secondary px-2 text-xs font-medium text-secondary-foreground hover:border-info/50 hover:bg-info/10 hover:text-info"
+        className="justify-self-start"
         disabled={disabled}
         onClick={onPromote}
         size="xs"
         title={zh ? '点击切换为主诊断并置顶至 1 号位' : 'Click to set as primary diagnosis'}
         type="button"
-        variant="ghost"
+        variant="secondary"
       >
         {secondaryText}
       </Button>

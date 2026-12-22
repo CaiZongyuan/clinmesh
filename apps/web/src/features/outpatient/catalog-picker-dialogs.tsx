@@ -692,16 +692,13 @@ export function DiagnosisComposerDialog({
                     composer.save(previous => previous && { ...previous, role: next })
                   }} size="sm" spacing={1} value={[role]} variant="outline">
                     <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                    {/* 已有主诊断仍保留保护；新增次诊断、尚未保存的次诊断升主或已排除主诊断允许切回次诊断。 */}
-                    <ToggleGroupItem disabled={role === 'primary' && (target?.role ?? defaultRole) !== 'secondary' && verificationStatus !== 'refuted'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
                   </ToggleGroup>
-                  <FieldDescription>{locale === 'zh-CN'
-                    ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
-                    : 'Keep one primary diagnosis; all other diagnoses are secondary.'}</FieldDescription>
                 </Field>
                 <Field data-invalid={primaryRefuted} draftKey="diagnosis-composer-verificationStatus">
                   <FieldLabel htmlFor="diagnosis-composer-verificationStatus">{locale === 'zh-CN' ? '诊断状态' : 'Diagnosis status'}</FieldLabel>
                   <WorkspaceSelect
+                    alignItemWithTrigger={false}
                     aria-invalid={primaryRefuted}
                     disabled={disabled}
                     id="diagnosis-composer-verificationStatus"
