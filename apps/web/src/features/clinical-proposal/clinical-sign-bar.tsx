@@ -38,7 +38,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
-  FileSignatureIcon,
   ShieldAlertIcon,
   XIcon,
 } from 'lucide-react'
@@ -817,30 +816,34 @@ export function ClinicalSignBar({
             </span>
           ) : (
             <>
-              {signableCount > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                  <FileSignatureIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                  {(outpatient ? selectedCount > 1 : signableCount === 1 || selectedCount === 0) ? <span className="text-foreground">
-                    {signableGroups
-                      .filter(group => !unselectedIds.has(group.groupId))
-                      .map(group => labelForGroup(group))
-                      .join(' · ') || (zh ? '未选择签批项' : 'No groups selected')}
-                  </span> : null}
-                  {signableCount > 1 ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 px-1.5 text-xs"
-                      onClick={() => setGroupSelectorOpen(open => !open)}
-                    >
-                      {groupSelectorOpen
-                        ? (zh ? '收起选择' : 'Hide')
-                        : (zh ? '选择签批项' : 'Select')}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
+              {(() => {
+                const showSummary = outpatient ? selectedCount > 1 : (signableCount === 1 || selectedCount === 0)
+                const showSelector = signableCount > 1
+                if (signableCount === 0 || (!showSummary && !showSelector)) return null
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    {showSummary ? <span className="text-foreground">
+                      {signableGroups
+                        .filter(group => !unselectedIds.has(group.groupId))
+                        .map(group => labelForGroup(group))
+                        .join(' · ') || (zh ? '未选择签批项' : 'No groups selected')}
+                    </span> : null}
+                    {showSelector ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-1.5 text-xs"
+                        onClick={() => setGroupSelectorOpen(open => !open)}
+                      >
+                        {groupSelectorOpen
+                          ? (zh ? '收起选择' : 'Hide')
+                          : (zh ? '选择签批项' : 'Select')}
+                      </Button>
+                    ) : null}
+                  </div>
+                )
+              })()}
               {hasAttentionBlocker && onFocusRecovery !== undefined ? (
                 <Button
                   type="button"

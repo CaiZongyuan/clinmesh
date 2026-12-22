@@ -58,8 +58,15 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await closeQueue(page)
     await openWorkspaceTab(page, '病历记录')
 
-    // 1) A4 纸张基础版式：医院抬头、患者就诊信息、体征去重、只读印象诊断（无插入诊断）与医生签字栏
+    // 1) A4 纸张基础版式：医院抬头、患者就诊信息、体征去重、只读印象诊断（无插入诊断）与医生签字栏；表头透明且不吸顶
     const recordSection = page.locator('[data-changeset-section="record"]')
+    const toolbar = recordSection.locator('#structured-clinical-document-heading').locator('xpath=ancestor::div[contains(@class,"cm-emr-print-hide")]')
+    const toolbarStyle = await toolbar.evaluate(el => {
+      const style = getComputedStyle(el)
+      return { position: style.position, backgroundColor: style.backgroundColor }
+    })
+    expect(toolbarStyle.position).toBe('static')
+    expect(toolbarStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)')
     const paper = recordSection.getByRole('article')
     await expect(paper).toBeVisible()
     await expect(paper).toHaveAttribute('data-emr-paper-mode', 'edit')
@@ -314,6 +321,28 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await expect(signedPaper).toHaveAttribute('data-emr-paper-mode', 'clean')
     await expect(signedPaper.locator('[data-clinical-document-section="impression-diagnosis"]')).toContainText(firstDx!.nameZh)
     await expect(signedPaper.getByRole('group', { name: '医生签字栏' })).toContainText('电子病历已签章生效')
+
+    // 已签署态表头状态标题、缩放、打印与「修改病历」位于同一行，不串行且可切换修订表单
+    const signedHeading = recordSection.getByRole('heading', { name: '门诊病历已签署', exact: true })
+    const printBtn = recordSection.getByRole('button', { name: '打印病历', exact: true })
+    const editBtn = recordSection.getByRole('button', { name: '修改病历', exact: true })
+    await expect(signedHeading).toBeVisible()
+    await expect(editBtn).toBeVisible()
+    const [headingBox, printBox, editBox] = await Promise.all([
+      signedHeading.boundingBox(),
+      printBtn.boundingBox(),
+      editBtn.boundingBox(),
+    ])
+    expect(headingBox).not.toBeNull()
+    expect(printBox).not.toBeNull()
+    expect(editBox).not.toBeNull()
+    expect(Math.abs(headingBox!.y - editBox!.y)).toBeLessThan(12)
+    expect(Math.abs(printBox!.y - editBox!.y)).toBeLessThan(4)
+
+    await editBtn.click()
+    await expect(recordSection.getByRole('heading', { name: '更新病历记录', exact: true })).toBeVisible()
+    await recordSection.getByRole('button', { name: '收起修订表单', exact: true }).click()
+    await expect(signedHeading).toBeVisible()
 
     // 签署已暂存诊断、确认无需用药并完诊，核验完诊病例列表中的清洁 A4 只读纸张
     await signChangesetInWorkspace(page, { expectedGroups: 1 })

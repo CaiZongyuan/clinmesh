@@ -3,7 +3,6 @@ import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-gro
 import { RecordEditing, RecordSuggestionRow } from './record-suggestion-row.tsx'
 import { noteDraftMode, noteFieldLimit, RecordDraftField } from './record-draft-field.tsx'
 import {
-  ClinicalDocumentPaper,
   ClinicalDocumentPaperContentBody,
   ClinicalDocumentPaperDiagnosisSection,
   ClinicalDocumentPaperFrame,
@@ -299,7 +298,7 @@ function ClinicalDocumentPageContent({
   const paperDiagnoses = useResolvedPaperDiagnoses(detail, diagnosisCatalog, locale, diagnosisGroup)
   const [paperMode, setPaperMode] = useState<'edit' | 'clean'>('edit')
   const [zoomPercent, setZoomPercent] = useState<EmrPaperZoomPercent>(DEFAULT_EMR_PAPER_ZOOM)
-  const editPaperRef = useRef<HTMLElement>(null)
+  const paperRef = useRef<HTMLElement>(null)
   const previewGroup: ChangesetSignPreviewGroupResult | undefined = noteGroup === undefined || previewResult === null
     ? undefined
     : previewResult.groups.find(group => group.groupId === noteGroup.groupId)
@@ -703,24 +702,29 @@ function ClinicalDocumentPageContent({
   const root = useRef<HTMLElement>(null)
 
   const signedPaper = latestSignedDocument && (
-    <ClinicalDocumentPaper
-      detail={detail}
-      key={latestSignedDocument.documentId}
-      locale={locale}
-      messages={messages}
-      paperMeta={paperMeta}
-      revisionNumber={latestSignedDocument.revisionNumber}
-      signed
-      signedAt={latestSignedDocument.signedAt}
-    >
-      <ClinicalDocumentContentView
-        content={latestSignedDocument.content}
+    <div className="cm-emr-stage">
+      <ClinicalDocumentPaperFrame
+        clean
         detail={detail}
-        diagnoses={paperDiagnoses}
+        key={latestSignedDocument.documentId}
         locale={locale}
         messages={messages}
-      />
-    </ClinicalDocumentPaper>
+        paperMeta={paperMeta}
+        paperRef={paperRef}
+        revisionNumber={latestSignedDocument.revisionNumber}
+        signed
+        signedAt={latestSignedDocument.signedAt}
+        zoomPercent={zoomPercent}
+      >
+        <ClinicalDocumentContentView
+          content={latestSignedDocument.content}
+          detail={detail}
+          diagnoses={paperDiagnoses}
+          locale={locale}
+          messages={messages}
+        />
+      </ClinicalDocumentPaperFrame>
+    </div>
   )
 
   if (signedDocuments.length === 0 && !isInProgress) {
@@ -728,6 +732,12 @@ function ClinicalDocumentPageContent({
   }
 
   const isEditingSurface = signedDocuments.length === 0 || (allowRevision && revisionOpen)
+  const showRevisionControls = signedDocuments.length > 0 && allowRevision && latestSignedDocument !== undefined
+  const headingText = showRevisionControls
+    ? (revisionOpen
+      ? (zh ? '更新病历记录' : 'Update clinical document')
+      : (zh ? '门诊病历已签署' : 'Signed clinical document'))
+    : (zh ? '门诊病历' : messages.structuredClinicalDocument)
   const mutationPending = confirming || controller !== undefined
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
@@ -744,7 +754,7 @@ function ClinicalDocumentPageContent({
         locale={locale}
         messages={messages}
         paperMeta={paperMeta}
-        paperRef={editPaperRef}
+        paperRef={paperRef}
         revisionNumber={latestSignedDocument === undefined ? 1 : latestSignedDocument.revisionNumber + 1}
         signed={false}
         zoomPercent={zoomPercent}
@@ -834,21 +844,78 @@ function ClinicalDocumentPageContent({
       {demoPresetNoiseReduction ? null : (
         <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       )}
-      <div className="cm-emr-print-hide sticky top-0 z-10 flex flex-wrap items-center gap-1.5 bg-background py-1 text-xs">
-        <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{zh ? '门诊病历' : messages.structuredClinicalDocument}</h3>
-        {ambient.toolbar}
-        <span className="ms-auto" />
-        {!readOnly && isEditingSurface && count > 0 && <Button agentResponsibility type="button" size="xs"
-          disabled={!!editing || mutationPending || !!localEdits.auxiliaryExamination} onClick={() => void adopt(reports, pendingDrafts)}>
-          <CheckIcon />{zh ? '全部采纳' : 'Adopt all'} {count}
-        </Button>}
-        {!readOnly && isEditingSurface && conflictCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('conflict')}>{zh ? '冲突' : 'Conflicts'} {conflictCount}</Button>}
-        {!readOnly && isEditingSurface && reviewCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('review')}>{zh ? '待核对' : 'Review'} {reviewCount}</Button>}
-        {!readOnly && isEditingSurface && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-          <Switch checked={showSources} onCheckedChange={setShowSources} />{zh ? '来源' : 'Sources'}
-        </label>}
-        {isEditingSurface ? (
-          <>
+      <div
+        className={cn(
+          'cm-emr-print-hide flex flex-col gap-1.5 py-0.5 text-xs',
+          isEditingSurface ? '@min-[960px]/case-content:flex-row @min-[960px]/case-content:items-center @min-[960px]/case-content:justify-between' : 'flex-row flex-wrap items-center justify-between gap-x-3',
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold whitespace-nowrap" id="structured-clinical-document-heading">{headingText}</h3>
+            {ambient.toolbar}
+          </div>
+          {isEditingSurface ? (
+            <div className="ms-auto flex flex-wrap items-center justify-end gap-1.5">
+              {!readOnly && count > 0 && <Button agentResponsibility type="button" size="xs"
+                disabled={!!editing || mutationPending || !!localEdits.auxiliaryExamination} onClick={() => void adopt(reports, pendingDrafts)}>
+                <CheckIcon />{zh ? '全部采纳' : 'Adopt all'} {count}
+              </Button>}
+              {!readOnly && conflictCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('conflict')}>{zh ? '冲突' : 'Conflicts'} {conflictCount}</Button>}
+              {!readOnly && reviewCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('review')}>{zh ? '待核对' : 'Review'} {reviewCount}</Button>}
+              {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Switch checked={showSources} onCheckedChange={setShowSources} />{zh ? '来源' : 'Sources'}
+              </label>}
+              {!readOnly && changesetContext?.onPreviewSign && <Button agentResponsibility type="button" size="xs" variant="outline"
+                disabled={!!editing || mutationPending || changesetContext.previewSignDisabled} onClick={changesetContext.onPreviewSign}>
+                <FileSignatureIcon />{zh ? '预览并签署' : 'Preview and sign'}
+              </Button>}
+              {showRevisionControls && isInProgress && hasPendingInProgressRevision ? (
+                <Button
+                  agentResponsibility
+                  disabled={mutationPending}
+                  onClick={() => { void handleDiscardNoteGroup() }}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '放弃修订草稿' : 'Discard revision draft'}
+                </Button>
+              ) : null}
+              {showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
+                <Button
+                  onClick={() => setRevisionOpen(current => !current)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  {zh ? '收起修订表单' : 'Collapse revision form'}
+                </Button>
+              ) : null}
+              {!readOnly && (latestTurnId || (!latestSignedDocument && hasAdoptedNoteContent)) && <Popover>
+                <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={locale === 'zh-CN' ? '病历更多操作' : 'More record actions'} />}><EllipsisIcon /></PopoverTrigger>
+                <PopoverContent className="flex w-auto flex-col items-start gap-1 p-1">
+              {!readOnly && latestTurnId && <Button agentResponsibility size="xs" type="button" variant="ghost"
+                disabled={mutationPending} onClick={() => handleUndoTurn(latestTurnId)}>{locale === 'zh-CN' ? '撤销本轮' : 'Undo turn'}</Button>}
+              {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
+                <Button
+                  agentResponsibility
+                  disabled={mutationPending}
+                  onClick={() => { void handleDiscardNoteGroup() }}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {locale === 'zh-CN' ? '清空未签草稿' : 'Discard draft'}
+                </Button>
+              ) : null}
+                </PopoverContent>
+              </Popover>}
+            </div>
+          ) : null}
+        </div>
+        <div className="ms-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {isEditingSurface ? (
             <ToggleGroup
               aria-label={zh ? '病历视图模式' : 'Document view mode'}
               data-view-switch=""
@@ -870,41 +937,28 @@ function ClinicalDocumentPageContent({
                 {zh ? '清洁预览' : 'Clean view'}
               </ToggleGroupItem>
             </ToggleGroup>
-            <ClinicalDocumentZoomControl locale={locale} onChange={setZoomPercent} value={zoomPercent} />
+          ) : null}
+          <ClinicalDocumentZoomControl locale={locale} onChange={setZoomPercent} value={zoomPercent} />
+          <Button
+            onClick={() => printPaperElement(paperRef.current)}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <PrinterIcon aria-hidden="true" data-icon="inline-start" />
+            {zh ? '打印病历' : 'Print record'}
+          </Button>
+          {!isEditingSurface && showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
             <Button
-              onClick={() => printPaperElement(editPaperRef.current)}
+              onClick={() => setRevisionOpen(current => !current)}
               size="xs"
               type="button"
               variant="outline"
             >
-              <PrinterIcon aria-hidden="true" data-icon="inline-start" />
-              {zh ? '打印病历' : 'Print record'}
+              {zh ? '修改病历' : 'Edit clinical document'}
             </Button>
-          </>
-        ) : null}
-        {!readOnly && isEditingSurface && changesetContext?.onPreviewSign && <Button agentResponsibility type="button" size="xs" variant="outline"
-          disabled={!!editing || mutationPending || changesetContext.previewSignDisabled} onClick={changesetContext.onPreviewSign}>
-          <FileSignatureIcon />{zh ? '预览并签署' : 'Preview and sign'}
-        </Button>}
-        {!readOnly && (latestTurnId || (!latestSignedDocument && hasAdoptedNoteContent)) && <Popover>
-          <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={locale === 'zh-CN' ? '病历更多操作' : 'More record actions'} />}><EllipsisIcon /></PopoverTrigger>
-          <PopoverContent className="flex w-auto flex-col items-start gap-1 p-1">
-        {!readOnly && latestTurnId && <Button agentResponsibility size="xs" type="button" variant="ghost"
-          disabled={mutationPending} onClick={() => handleUndoTurn(latestTurnId)}>{locale === 'zh-CN' ? '撤销本轮' : 'Undo turn'}</Button>}
-        {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
-          <Button
-            agentResponsibility
-            disabled={mutationPending}
-            onClick={() => { void handleDiscardNoteGroup() }}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            {locale === 'zh-CN' ? '清空未签草稿' : 'Discard draft'}
-          </Button>
-        ) : null}
-          </PopoverContent>
-        </Popover>}
+          ) : null}
+        </div>
       </div>
 
       {editError === null ? null : (
@@ -937,40 +991,6 @@ function ClinicalDocumentPageContent({
           {!allowRevision && latestSignedDocument !== undefined ? signedPaper : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold">
-                  {revisionOpen
-                    ? (locale === 'zh-CN' ? '更新病历记录' : 'Update clinical document')
-                    : (locale === 'zh-CN' ? '门诊病历已签署' : 'Signed clinical document')}
-                </h4>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isInProgress && hasPendingInProgressRevision ? (
-                    <Button
-                      agentResponsibility
-                      disabled={mutationPending}
-                      onClick={() => { void handleDiscardNoteGroup() }}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {locale === 'zh-CN' ? '放弃修订草稿' : 'Discard revision draft'}
-                    </Button>
-                  ) : null}
-                  {defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision ? null : (
-                    <Button
-                      onClick={() => setRevisionOpen(current => !current)}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      {revisionOpen
-                        ? (locale === 'zh-CN' ? '收起修订表单' : 'Collapse revision form')
-                        : (locale === 'zh-CN' ? '修改病历' : 'Edit clinical document')}
-                    </Button>
-                  )}
-                </div>
-              </div>
-
               {!revisionOpen ? (
                 signedPaper
               ) : isInProgress && !formalCorrectionMode ? (
@@ -999,7 +1019,7 @@ function ClinicalDocumentPageContent({
                     reason,
                   })}
                   paperMeta={paperMeta}
-                  paperRef={editPaperRef}
+                  paperRef={paperRef}
                   pending={actions.revise.pending}
                   pendingLabel={messages.revisingClinicalDocument}
                   revisionNumber={latestSignedDocument.revisionNumber + 1}
