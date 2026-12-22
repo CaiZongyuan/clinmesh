@@ -368,7 +368,16 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
 
     await editBtn.click()
     await expect(recordSection.getByRole('heading', { name: '更新病历记录', exact: true })).toBeVisible()
-    await recordSection.getByRole('button', { name: '收起修订表单', exact: true }).click()
+    const collapseBtn = recordSection.getByRole('button', { name: '收起修订表单', exact: true })
+    const [revisionPrintBox, collapseBox] = await Promise.all([
+      printBtn.boundingBox(),
+      collapseBtn.boundingBox(),
+    ])
+    expect(revisionPrintBox).not.toBeNull()
+    expect(collapseBox).not.toBeNull()
+    expect(collapseBox!.x).toBeGreaterThan(revisionPrintBox!.x)
+    expect(Math.abs((collapseBox!.x + collapseBox!.width) - (editBox!.x + editBox!.width))).toBeLessThan(4)
+    await collapseBtn.click()
     await expect(signedHeading).toBeVisible()
 
     // 签署已暂存诊断、确认无需用药并完诊，核验完诊病例列表中的清洁 A4 只读纸张

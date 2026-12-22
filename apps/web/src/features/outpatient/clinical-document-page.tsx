@@ -882,16 +882,6 @@ function ClinicalDocumentPageContent({
                   {zh ? '放弃修订草稿' : 'Discard revision draft'}
                 </Button>
               ) : null}
-              {showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
-                <Button
-                  onClick={() => setRevisionOpen(current => !current)}
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  {zh ? '收起修订表单' : 'Collapse revision form'}
-                </Button>
-              ) : null}
               {!readOnly && (latestTurnId || (!latestSignedDocument && hasAdoptedNoteContent)) && <Popover>
                 <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={locale === 'zh-CN' ? '病历更多操作' : 'More record actions'} />}><EllipsisIcon /></PopoverTrigger>
                 <PopoverContent className="flex w-auto flex-col items-start gap-1 p-1">
@@ -948,14 +938,16 @@ function ClinicalDocumentPageContent({
             <PrinterIcon aria-hidden="true" data-icon="inline-start" />
             {zh ? '打印病历' : 'Print record'}
           </Button>
-          {!isEditingSurface && showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
+          {showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
             <Button
               onClick={() => setRevisionOpen(current => !current)}
               size="xs"
               type="button"
               variant="outline"
             >
-              {zh ? '修改病历' : 'Edit clinical document'}
+              {isEditingSurface
+                ? (zh ? '收起修订表单' : 'Collapse revision form')
+                : (zh ? '修改病历' : 'Edit clinical document')}
             </Button>
           ) : null}
         </div>
