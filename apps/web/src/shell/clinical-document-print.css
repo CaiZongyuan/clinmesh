@@ -157,11 +157,19 @@
     padding-top: 1px !important;
   }
 
-  [data-print-record] .cm-emr-row {
+  [data-print-record] .cm-emr-row,
+  [data-print-record] .cm-emr-row--revised {
     background: transparent !important;
     box-shadow: none !important;
     padding-inline: 0 !important;
     margin-inline: 0 !important;
+  }
+
+  [data-print-record] .cm-emr-diff-ins {
+    background: transparent !important;
+    color: #111827 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
   }
 
   [data-print-record] [data-agent-draft-source] {

@@ -453,6 +453,7 @@ test('#1079 A4 公文纸张编辑、字段内统一建议行与 SourceWindow 光
     await page.getByRole('tab', { name: '完诊', exact: true }).click()
     await page.getByRole('button', { name: '查看病例 张琴', exact: true }).click()
     const completedRegion = page.getByRole('region', { name: '已完诊病例详情', exact: true })
+    await completedRegion.getByRole('tab', { name: /正式病历/ }).click()
     const completedPaper = completedRegion.getByRole('article').first()
     await expect(completedPaper).toBeVisible()
     await expect(completedPaper).toHaveAttribute('data-emr-paper-mode', 'clean')

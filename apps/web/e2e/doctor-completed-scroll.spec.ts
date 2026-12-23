@@ -24,23 +24,31 @@ test('completed doctor case reaches its final timeline and preserves navigation 
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('tab', { name: '完诊', exact: true }).click()
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
   await page.getByRole('button', { name: '查看病例 滚动测试患者', exact: true }).click()
   const region = page.getByRole('region', { name: '已完诊病例详情', exact: true })
+  await region.getByRole('tab', { name: /数据血缘与审计/ }).click()
+  await region.getByRole('radio', { name: '全链路审计轴 & 原始问诊', exact: true }).click()
   const end = region.locator('[data-timeline-reference="Encounter/scroll-event-29"]')
   await expect(end).toBeAttached()
-  for (const width of [1440, 390, 1440]) {
+  const governanceHeader = region.locator('header').first()
+  for (const width of [1440, 720, 390, 1440]) {
     await page.setViewportSize({ width, height: 700 })
-    const viewport = await region.evaluateHandle(findScrollViewport)
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const viewport = await end.evaluateHandle(findScrollViewport)
     await viewport.evaluate(element => { element.scrollTop = 0 })
     await expect(end).not.toBeInViewport()
-    const bounds = await region.boundingBox()
+    const bounds = await viewport.boundingBox()
     expect(bounds).not.toBeNull()
     const queueTab = page.getByRole('tab', { name: '完诊', exact: true, includeHidden: true })
     // 800px 以下队列改为浮层，单栏只核对固定页头与展开入口。
     const queueTop = width >= 800 ? await queueTab.evaluate(element => element.getBoundingClientRect().top) : undefined
-    const pageHeader = page.locator('.clinmesh-web-root header')
+    const pageHeader = page.locator('.clinmesh-web-root header[data-cm="header"]')
     const headerTop = await pageHeader.evaluate(element => element.getBoundingClientRect().top)
-    await page.mouse.move(bounds!.x + bounds!.width / 2, Math.min(bounds!.y + 100, 600))
+    const governanceTop = width >= 720 ? await governanceHeader.evaluate(element => element.getBoundingClientRect().top) : undefined
+    if (governanceTop !== undefined) expect(governanceTop).toBeGreaterThanOrEqual(0)
+    await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + Math.min(100, bounds!.height / 2))
     await page.mouse.wheel(0, 10000)
     await expect(end).toBeInViewport()
     if (queueTop !== undefined) expect(await queueTab.evaluate(element => element.getBoundingClientRect().top)).toBe(queueTop)
@@ -48,7 +56,12 @@ test('completed doctor case reaches its final timeline and preserves navigation 
       expect(await pageHeader.evaluate(element => element.getBoundingClientRect().top)).toBe(headerTop)
       await expect(page.getByRole('button', { name: '展开队列', exact: true })).toBeInViewport()
     }
+    if (governanceTop !== undefined) {
+      expect(Math.abs(await governanceHeader.evaluate(element => element.getBoundingClientRect().top) - governanceTop)).toBeLessThanOrEqual(1)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
     expect(await viewport.evaluate(element => element.getBoundingClientRect().bottom <= innerHeight)).toBe(true)
     await viewport.dispose()
   }
+  expect(pageErrors).toEqual([])
 })
