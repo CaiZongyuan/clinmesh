@@ -123,6 +123,7 @@ export {
   ClinicianApprovalSignal,
   UiBridgeResultSignal,
   canonicalIdempotencyInputHash,
+  compactHisOperationOutput,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
   hisOpToToolName,

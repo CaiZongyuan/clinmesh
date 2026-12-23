@@ -1,8 +1,5 @@
 import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
-  InvestigationGenerationCapability,
-} from '@clinmesh/contracts/his'
-import type {
   administratorImagingPreparationSchema,
   ImagingCoverage,
   imagingPreparationBatchSchema,
@@ -148,6 +145,13 @@ export interface CaseSimulationAiPort {
 }
 
 // ── Public CaseSimulationPort ───────────────────────────────────────────────
+
+export type InvestigationOrderingCapability =
+  | { readonly supported: true }
+  | {
+      readonly reason: 'agent-unavailable' | 'metadata-incomplete' | 'no-case-source'
+      readonly supported: false
+    }
 
 export interface CaseSimulationPort {
   // Scenario lifecycle & virtual time
@@ -338,12 +342,12 @@ export interface CaseSimulationPort {
   }>
 
   // Simulator Result Resolvers (consumed by outbox handlers & diagnostics external resolvers)
-  generationCapabilityForCase(
+  orderingCapabilityForCase(
     workspaceId: string,
     epoch: string,
     outpatientCaseId: string,
     concept: z.infer<typeof referenceConceptSnapshotSchema>,
-  ): InvestigationGenerationCapability
+  ): InvestigationOrderingCapability
   resolveLaboratoryRequest(
     workspaceId: string,
     epoch: string,

@@ -2689,7 +2689,7 @@ export class OutpatientLaboratoryService {
     const hasReferenceItem = this.#outpatientHost.hasReferenceLaboratoryItem(context, catalogItemId)
     const supported = !materialized && !hasReferenceItem
       ? this.#legacyLaboratoryResultFact(context, catalogItemId) !== undefined
-      : this.#outpatientHost.generationCapabilityForCase?.(
+      : this.#outpatientHost.orderingCapabilityForCase?.(
           context.workspaceId,
           context.epoch,
           outpatientCaseId,
