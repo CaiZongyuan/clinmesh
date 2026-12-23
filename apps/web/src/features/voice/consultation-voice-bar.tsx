@@ -277,12 +277,6 @@ export function ConsultationVoiceBar({
           </Button>
         </div>
 
-        <span
-          aria-orientation="vertical"
-          className={compact ? 'h-4 shrink-0 border-l border-border' : 'hidden h-4 border-l border-border sm:inline-block'}
-          role="separator"
-        />
-
         <div
           aria-label={zh ? '患者语音朗读与设备' : 'Patient speech playback and device'}
           className={compact ? 'flex shrink-0 flex-nowrap items-center gap-1' : 'flex flex-wrap items-center gap-1.5'}

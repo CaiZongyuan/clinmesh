@@ -525,7 +525,9 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
     // Accessible toolbar structure
     const toolbar = screen.getByRole('toolbar', { name: '问诊语音控制' })
     expect(toolbar).toBeTruthy()
-    expect(container.querySelector('[role="separator"]')).toBeTruthy()
+    expect(screen.getByRole('group', { name: '医生语音输入' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: '患者语音朗读与设备' })).toBeTruthy()
+    expect(container.querySelector('[role="separator"]')).toBeNull()
     // Historical turn must NOT auto-speak on mount
     expect(spokenUtterances).toHaveLength(0)
 
