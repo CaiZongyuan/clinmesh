@@ -647,6 +647,24 @@ export function FloatingConsultationWidget({
 
             <div className="inline-flex shrink-0 items-center gap-0.5">
               <Button
+                aria-label={zh ? '轻透' : 'Peek'}
+                aria-pressed={peek}
+                className="size-6 shrink-0 p-0"
+                data-consultation-pip-peek-btn=""
+                onClick={event => {
+                  togglePeek()
+                  if (!peek && event.detail > 0) event.currentTarget.blur()
+                }}
+                size="icon-xs"
+                title={zh
+                  ? `轻透：移开鼠标且失焦时以 ${peekOpacityPct}% 不透明度穿看背后病历，悬停或聚焦恢复清晰（可在「设置 → 外观」调节）`
+                  : `Peek: translucent at ${peekOpacityPct}% opacity when unfocused and unhovered (adjustable in Settings → Appearance)`}
+                type="button"
+                variant={peek ? 'secondary' : 'ghost'}
+              >
+                <EyeIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+              <Button
                 aria-label={compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}
                 aria-pressed={compact}
                 className="size-6 shrink-0 p-0"
@@ -662,24 +680,6 @@ export function FloatingConsultationWidget({
                 {compact
                   ? <Maximize2Icon aria-hidden="true" className="size-3.5" />
                   : <Minimize2Icon aria-hidden="true" className="size-3.5" />}
-              </Button>
-              <Button
-                aria-pressed={peek}
-                className="h-6 shrink-0 gap-1 px-1.5 text-[11px]"
-                data-consultation-pip-peek-btn=""
-                onClick={event => {
-                  togglePeek()
-                  if (!peek && event.detail > 0) event.currentTarget.blur()
-                }}
-                size="xs"
-                title={zh
-                  ? `移开鼠标且失焦时以 ${peekOpacityPct}% 不透明度穿看背后病历，悬停或聚焦恢复清晰（可在「设置 → 外观」调节）`
-                  : `Translucent at ${peekOpacityPct}% opacity when unfocused and unhovered (adjustable in Settings → Appearance)`}
-                type="button"
-                variant={peek ? 'secondary' : 'ghost'}
-              >
-                <EyeIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '轻透' : 'Peek'}</span>
               </Button>
             </div>
           </div>
