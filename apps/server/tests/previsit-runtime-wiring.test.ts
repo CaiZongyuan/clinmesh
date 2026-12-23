@@ -132,6 +132,23 @@ describe('预问诊四项核心运行态接线', () => {
     const cookie = trialRes.headers.get('set-cookie')!.split(';')[0]!
     const pageId = trialRes.headers.get('x-patient-page') ?? sessionId
 
+    const openRes = await runtime.app.request('/api/patient-channel/previsit/task', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'content-type': 'application/json',
+        'x-patient-page': pageId,
+        'idempotency-key': `open-${randomUUID()}`,
+      },
+      body: JSON.stringify({ action: 'open', revision: 0 }),
+    })
+    expect(openRes.status, await openRes.clone().text()).toBe(200)
+    const taskAfterOpen = previsitTaskViewSchema.parse(await openRes.json())
+    expect(taskAfterOpen.opened).toBe(true)
+    expect(taskAfterOpen.opening?.reply).toContain('我是预问诊助手')
+    expect(taskAfterOpen.opening?.mode).toBe('model')
+
     const msgRes = await runtime.app.request('/api/patient-channel/previsit/task', {
       method: 'POST',
       headers: {
@@ -141,7 +158,7 @@ describe('预问诊四项核心运行态接线', () => {
         'x-patient-page': pageId,
         'idempotency-key': `msg-${randomUUID()}`,
       },
-      body: JSON.stringify({ action: 'message', revision: 0, text: '我这两天有点胸闷' }),
+      body: JSON.stringify({ action: 'message', revision: taskAfterOpen.revision, text: '我这两天有点胸闷' }),
     })
     expect(msgRes.status, await msgRes.clone().text()).toBe(200)
     const taskView = previsitTaskViewSchema.parse(await msgRes.json())

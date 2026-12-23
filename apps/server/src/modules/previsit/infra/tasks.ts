@@ -421,29 +421,45 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const runtime = this.runtime()
     const mergedRecords = [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []]
     const mergedForbidden = [...terms, ...trusted?.forbiddenTerms ?? [], ...resolvedContext?.forbiddenTerms ?? []]
-    const useMultiStep = Boolean(
-      text
-      && runtime?.previsitMultiStepProvider
+    const effectiveRespondent = intake?.respondent ?? respondent
+    const multiStepReady = Boolean(
+      runtime?.previsitMultiStepProvider
       && runtime.executePrevisitMultiStepTurn
       && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
     )
-    const result = (useMultiStep
-      ? suggestMultiStep(runtime!, this.declarations, session, view, text, intake?.respondent ?? respondent, {
-          ...trusted,
-          signal,
-          registration,
-          departmentCode: resolvedContext?.departmentCode,
-          clinicCode: resolvedContext?.clinicCode,
-          revisit,
-          layers,
-          visitDate: task.visitDate,
-          records: mergedRecords,
-          forbiddenTerms: mergedForbidden,
-          previousTracking: tracking,
-          onProgress: emitProgress,
-          onPreview: emitPreview,
-        })
-      : suggest(runtime, session, view, text, intake?.respondent ?? respondent, {
+    const result = (multiStepReady
+      ? (text
+          ? suggestMultiStep(runtime!, this.declarations, session, view, text, effectiveRespondent, {
+              ...trusted,
+              signal,
+              registration,
+              departmentCode: resolvedContext?.departmentCode,
+              clinicCode: resolvedContext?.clinicCode,
+              revisit,
+              layers,
+              visitDate: task.visitDate,
+              records: mergedRecords,
+              forbiddenTerms: mergedForbidden,
+              previousTracking: tracking,
+              onProgress: emitProgress,
+              onPreview: emitPreview,
+            })
+          : Promise.resolve<Suggestion>({
+              rejected: [],
+              revision: view.revision,
+              expectedVersion: view.visitFacts.version,
+              output: {
+                reply: openingReply(effectiveRespondent),
+                gap: null,
+                guides: [],
+                card: null,
+                intents: [],
+                changes: [],
+                needsOnsite: false,
+                closure: null,
+              },
+            }))
+      : suggest(runtime, session, view, text, effectiveRespondent, {
           ...trusted,
           signal,
           registration,

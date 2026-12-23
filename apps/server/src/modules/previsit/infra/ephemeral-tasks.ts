@@ -600,26 +600,41 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       for (const listener of previewListeners) listener(preview)
     }
     const runtime = this.runtime()
-    const useMultiStep = Boolean(
-      text
-      && runtime?.previsitMultiStepProvider
+    const multiStepReady = Boolean(
+      runtime?.previsitMultiStepProvider
       && runtime.executePrevisitMultiStepTurn
       && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
     )
-    const result = (useMultiStep
-      ? suggestMultiStep(runtime!, this.declarations, session, view, text, respondent, {
-          signal,
-          registration,
-          departmentCode: record.departmentCode,
-          revisit: false,
-          layers,
-          visitDate: record.visitDate,
-          records: [],
-          forbiddenTerms: terms,
-          previousTracking: record.tracking,
-          onProgress: emitProgress,
-          onPreview: emitPreview,
-        })
+    const result = (multiStepReady
+      ? (text
+          ? suggestMultiStep(runtime!, this.declarations, session, view, text, respondent, {
+              signal,
+              registration,
+              departmentCode: record.departmentCode,
+              revisit: false,
+              layers,
+              visitDate: record.visitDate,
+              records: [],
+              forbiddenTerms: terms,
+              previousTracking: record.tracking,
+              onProgress: emitProgress,
+              onPreview: emitPreview,
+            })
+          : Promise.resolve<Suggestion>({
+              rejected: [],
+              revision: view.revision,
+              expectedVersion: view.visitFacts.version,
+              output: {
+                reply: openingReply(respondent),
+                gap: null,
+                guides: [],
+                card: null,
+                intents: [],
+                changes: [],
+                needsOnsite: false,
+                closure: null,
+              },
+            }))
       : suggest(runtime, session, view, text, respondent, {
           signal,
           registration,
