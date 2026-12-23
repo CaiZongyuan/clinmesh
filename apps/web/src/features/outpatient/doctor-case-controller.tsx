@@ -9,7 +9,6 @@ import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { CarePlanActions } from './care-plan-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -775,7 +774,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
               previsitProgress={<PrevisitProgressBadge progress={model.previsitProgress} messages={messages} />}
-              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} completed={detail.data.encounter.status === 'completed'} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
+              previsit={showPrevisitHandoff ? {
+                completed: detail.data.encounter.status === 'completed',
+                consultationTurns: consulting ? detail.data.consultation?.turns : undefined,
+                session,
+                canWrite,
+              } : undefined}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
                 reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,

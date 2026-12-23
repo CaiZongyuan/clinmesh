@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
@@ -83,7 +82,9 @@ import { investigationStage } from '../../shell/outpatient-report-records.ts'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
-import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
+import { DocumentEntry } from './doctor-history-panel.tsx'
+import { OutpatientRecordReferenceStrip } from './outpatient-record-reference-strip.tsx'
+import type { PrevisitReferenceConfig } from './previsit-handoff-panel.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { useExaminationServices, useImagingServices, usePathologyServices } from './outpatient-reference-queries.ts'
 import { buildOutpatientTabPendingTooltip } from './outpatient-tab-pending.ts'
@@ -175,7 +176,7 @@ export function CaseDetail({
 }: {
   demoPresetNoiseReduction?: boolean | undefined
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
-  previsit?: ReactNode
+  previsit?: PrevisitReferenceConfig | undefined
   previsitProgress?: ReactNode
   patientActions: ReactNode
   clinicalDocumentUpdates: ClinicalDocumentUpdates
@@ -933,22 +934,21 @@ export function CaseDetail({
 
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
-              {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
-                if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
-                onSelectInvestigation(kind, requestId, reportId)
-                setActiveSection('laboratory')
-              }} />}
-              {previsit}
-              {clinicalReadOnly ? null : (
-                <SectionErrorBoundary
-                  locale={locale}
-                  resetKey={detail.caseId}
-                  sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
-                  variant="inline"
-                >
-                  <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
-                </SectionErrorBoundary>
-              )}
+              <OutpatientRecordReferenceStrip
+                key={`${recommendationScope}:${detail.caseId}`}
+                activeSection={activeSection}
+                clinicalReadOnly={clinicalReadOnly}
+                detail={detail}
+                locale={locale}
+                onOpenReport={(kind, requestId, reportId) => {
+                  if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
+                  onSelectInvestigation(kind, requestId, reportId)
+                  setActiveSection('laboratory')
+                }}
+                previsit={previsit}
+                revision={recommendationRevision}
+                scope={recommendationScope}
+              />
               <div className="min-w-0">
                 {visitNotStarted ? (
                   <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 text-sm">

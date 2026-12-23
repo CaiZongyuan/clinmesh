@@ -673,6 +673,21 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await expect(signBar.getByRole('button', { name: '核对门诊病历', exact: true })).toBeVisible()
   await expect(page.locator('.clinmesh-card-action')).toHaveCount(1)
   await expect(signBar.locator('[data-consultation-pill]')).toHaveAttribute('data-consultation-pill-placement', 'action-bar')
+  // 主卡底部挂载签批栏时消除外层圆角框与内层重复顶边，保证单线清爽底栏与胶囊无挤压
+  const signBarBorderStyle = await signBar.evaluate(el => {
+    const outer = getComputedStyle(el)
+    const inner = el.querySelector('.clinmesh-card-action')
+    return {
+      outerBorderRadius: outer.borderRadius,
+      outerPaddingTop: outer.paddingTop,
+      innerBorderTopWidth: inner ? getComputedStyle(inner).borderTopWidth : null,
+    }
+  })
+  expect(signBarBorderStyle).toEqual({
+    outerBorderRadius: '0px',
+    outerPaddingTop: '0px',
+    innerBorderTopWidth: '0px',
+  })
   await openFloatingConsultation(page)
   await expect(consultation.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue(consultationDraft)
   await collapseFloatingConsultation(page)
