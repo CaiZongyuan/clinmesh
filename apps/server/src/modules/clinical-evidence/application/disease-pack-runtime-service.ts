@@ -854,7 +854,8 @@ export interface DiseasePackRuntimeServiceOptions {
 }
 
 function projectOutpatientSelection(entries: DiseasePackRuntimeEntry[]) {
-  const adopted = entries.filter(entry => entry.bindingStatus === 'adopted')
+  const isManagementPack = (entry: DiseasePackRuntimeEntry) => entry.packType !== 'recognition'
+  const adopted = entries.filter(entry => entry.bindingStatus === 'adopted' && isManagementPack(entry))
   const eligible = (entry: DiseasePackRuntimeEntry) => entry.status === 'active' && !entry.exited
     && !entry.reviewReason && entry.activationStatus !== 'inapplicable'
   const available = adopted.filter(entry => eligible(entry) && entry.activationStatus === 'active')
@@ -863,10 +864,11 @@ function projectOutpatientSelection(entries: DiseasePackRuntimeEntry[]) {
   for (const entry of entries) {
     const state = entry.bindingStatus === 'adopted' ? 'adopted' : !eligible(entry) ? 'unavailable'
       : entry.bindingStatus === 'disabled' ? 'disabled' : 'candidate'
+    const management = isManagementPack(entry)
     entry.outpatientSelection = {
       state, forAdvice: entry === selected,
       actions: state === 'adopted' ? ['disable'] : state === 'unavailable' ? []
-        : adopted.length ? ['replace'] : state === 'disabled' ? ['enable'] : ['enable', 'ignore'],
+        : management && adopted.length ? ['replace'] : state === 'disabled' ? ['enable'] : ['enable', 'ignore'],
     }
   }
 }
@@ -2063,10 +2065,21 @@ export class DiseasePackRuntimeService {
     }
     const capability = 'longitudinal-enrollment-and-multi-pack'
     const demoProfile = this.#scopeOptions.demoProfile
-    if (subject.kind === 'outpatient' && body.overrideMode === 'enabled' && demoProfile
-      && isDemoProfileCapabilityDisabled(demoProfile, capability)
-      && [...bindings.values()].some(row => row.status === 'adopted' && row !== previous)) {
-      throw new DemoProfileCapabilityError({ demoProfile, capability, message: '首期演示每次就诊只能启用一个专病包，请刷新后选择“更换”。' })
+    if (subject.kind === 'outpatient' && body.overrideMode === 'enabled'
+      && effective.pack.manifest.packType !== 'recognition'
+      && demoProfile && isDemoProfileCapabilityDisabled(demoProfile, capability)) {
+      const hasOtherAdoptedManagementPack = [...bindings.values()].some(row => {
+        if (row.status !== 'adopted' || row === previous) return false
+        const adoptedPack = registry.hasPack(row.packId, row.packVersion)
+          ? registry.getEffective(row.packId, row.packVersion)
+          : this.registry.hasPack(row.packId, row.packVersion)
+            ? this.registry.getEffective(row.packId, row.packVersion)
+            : undefined
+        return adoptedPack === undefined || adoptedPack.pack.manifest.packType !== 'recognition'
+      })
+      if (hasOtherAdoptedManagementPack) {
+        throw new DemoProfileCapabilityError({ demoProfile, capability, message: '首期演示每次就诊只能启用一个专病包，请刷新后选择“更换”。' })
+      }
     }
     // 两个绑定共用 Command 事务，任一写入失败都会回滚。
     const disabled = previous && this.#bindings.applySubject(context, {
@@ -2294,7 +2307,9 @@ export class DiseasePackRuntimeService {
       vocabulary,
     }
     const activation = evaluatePackActivation(effective, ledger, evalOptions)
-    return override?.bindingStatus === 'suggested' && activation.active
+    const suppressAutoActivation = override?.bindingStatus === 'suggested'
+      && !(effective.pack.manifest.packType === 'recognition' && override.source === 'clinician-confirm')
+    return suppressAutoActivation && activation.active
       ? { ...activation, active: false, activationStatus: 'inactive' as const }
       : activation
   }

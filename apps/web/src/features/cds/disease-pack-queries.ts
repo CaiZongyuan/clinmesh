@@ -132,7 +132,7 @@ export function useToggleDiseasePack(target: DiseasePackTarget, scope: unknown) 
     mutationKey: [...diseasePackKeys.subject(scope, target), 'toggle'],
     mutationFn: ({ packId, ...body }: DiseasePackToggleBody & { packId: string }) =>
       toggleDiseasePack(target, packId, body, newIdempotencyKey()),
-    onSuccess: response => {
+    onSuccess: (response, variables) => {
       const entry = response.data
       void client.cancelQueries({ queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] })
       client.setQueriesData<DiseasePackRuntimeBundle>(
@@ -141,8 +141,30 @@ export function useToggleDiseasePack(target: DiseasePackTarget, scope: unknown) 
           ? current
           : {
               ...current,
-              packs: current.packs.map(item => item.packId === entry.packId
-                && (!item.bindingStatus || entry.manualOverrideVersion >= item.manualOverrideVersion) ? entry : item),
+              packs: current.packs.map(item => {
+                if (item.packId === entry.packId && (!item.bindingStatus || entry.manualOverrideVersion >= item.manualOverrideVersion)) {
+                  return entry
+                }
+                if (variables.replace && item.packId === variables.replace.packId && item.manualOverrideVersion <= variables.replace.expectedVersion) {
+                  return {
+                    ...item,
+                    activationReason: 'manual-disabled',
+                    activationStatus: 'inactive',
+                    bindingStatus: 'disabled',
+                    manualOverride: 'disabled',
+                    manualOverrideVersion: variables.replace.expectedVersion + 1,
+                    ...(item.outpatientSelection !== undefined && {
+                      outpatientSelection: {
+                        ...item.outpatientSelection,
+                        actions: ['replace' as const],
+                        forAdvice: false,
+                        state: 'disabled' as const,
+                      },
+                    }),
+                  }
+                }
+                return item
+              }),
             },
       )
       // 不返回失效 Promise：按钮与表单在 toggle 返回后立即解阻收起，慢查询在后台非阻塞重拉。

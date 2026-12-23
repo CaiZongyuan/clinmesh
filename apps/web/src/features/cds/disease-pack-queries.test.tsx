@@ -203,6 +203,90 @@ describe('disease pack write hooks', () => {
     releaseSlowRefetch()
   })
 
+  it('toggle with replace optimistically disables replaced pack and updates outpatientSelection without regressing newer versions', async () => {
+    const opTarget = { caseId: 'case-1', kind: 'outpatient' } as const
+    const basePack = {
+      activationReason: 'automatic-adoption' as const, activationStatus: 'active' as const, allowedTools: [], bindingStatus: 'adopted' as const, currentStageId: null, forbiddenActions: [], localizations: {},
+      manualOverride: null, manualOverrideVersion: 2, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: ['t-1'], matchedTriggers: [],
+      outpatientSelection: { actions: ['disable' as const], forAdvice: true, state: 'adopted' as const },
+      packId: 'p-old', packType: 'full' as const, readinessTasks: [], recognitionCard: null, specialty: 'cardiology', stages: [], status: 'active' as const, titleEn: 'Old', titleZh: '旧包', version: '1',
+    }
+    const candidatePack = {
+      ...basePack,
+      activationReason: 'trigger-matched' as const,
+      activationStatus: 'inactive' as const,
+      bindingStatus: 'suggested' as const,
+      manualOverrideVersion: 1,
+      outpatientSelection: { actions: ['replace' as const], forAdvice: false, state: 'candidate' as const },
+      packId: 'p-new',
+      titleEn: 'New',
+      titleZh: '新包',
+    }
+    const adoptedNewPack = {
+      ...candidatePack,
+      activationReason: 'manual-enabled' as const,
+      activationStatus: 'active' as const,
+      bindingStatus: 'adopted' as const,
+      manualOverride: 'enabled' as const,
+      manualOverrideVersion: 2,
+    }
+    let releaseSlowRefetch!: () => void
+    const slowRefetch = new Promise<void>(resolve => { releaseSlowRefetch = resolve })
+    const { client, wrapper } = setup()
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/toggle')) {
+        return Response.json({ auditId: 'a', data: adoptedNewPack, effects: [], requestId: 'r', warnings: [] })
+      }
+      await slowRefetch
+      return Response.json({ evaluatedAt: at, packs: [adoptedNewPack], subjectId: 'case-1', subjectKind: 'outpatient' })
+    }))
+    client.setQueryData(diseasePackKeys.packs(scope, opTarget), {
+      evaluatedAt: at,
+      packs: [basePack, candidatePack],
+      subjectId: 'case-1',
+      subjectKind: 'outpatient',
+    })
+
+    const { result } = renderHook(() => useToggleDiseasePack(opTarget, scope), { wrapper })
+    await act(async () => {
+      await result.current.mutateAsync({
+        expectedVersion: 1,
+        overrideMode: 'enabled',
+        packId: 'p-new',
+        replace: { expectedVersion: 2, packId: 'p-old' },
+      })
+    })
+    const patched = client.getQueryData<{ packs: Array<typeof basePack> }>(diseasePackKeys.packs(scope, opTarget))
+    const oldEntry = patched?.packs.find(pack => pack.packId === 'p-old')
+    expect(oldEntry).toMatchObject({
+      activationReason: 'manual-disabled',
+      activationStatus: 'inactive',
+      bindingStatus: 'disabled',
+      manualOverride: 'disabled',
+      manualOverrideVersion: 3,
+      outpatientSelection: { actions: ['replace'], forAdvice: false, state: 'disabled' },
+    })
+
+    // 若缓存中旧包已有更高版本（例如并发重拉已落地），不应回退版本
+    client.setQueryData(diseasePackKeys.packs(scope, opTarget), {
+      evaluatedAt: at,
+      packs: [{ ...basePack, manualOverrideVersion: 5 }, candidatePack],
+      subjectId: 'case-1',
+      subjectKind: 'outpatient',
+    })
+    await act(async () => {
+      await result.current.mutateAsync({
+        expectedVersion: 1,
+        overrideMode: 'enabled',
+        packId: 'p-new',
+        replace: { expectedVersion: 2, packId: 'p-old' },
+      })
+    })
+    const guarded = client.getQueryData<{ packs: Array<typeof basePack> }>(diseasePackKeys.packs(scope, opTarget))
+    expect(guarded?.packs.find(pack => pack.packId === 'p-old')?.manualOverrideVersion).toBe(5)
+    releaseSlowRefetch()
+  })
+
   it('invalidateDiseasePackQueries touches this subject (plus clinical-scores and guideline-topics) only', () => {
     const { client } = setup()
     seed(client)
