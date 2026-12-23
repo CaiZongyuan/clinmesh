@@ -532,7 +532,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' })).toBeTruthy()
   })
 
-  it('单行顶栏与窗口控制副栏：支持贴边/精简/轻透、放大/还原协同、拖拽／缩放、模式切换与助手代问开关', async () => {
+  it('单行顶栏与窗口控制副栏：支持贴边/精简/轻透、拖拽／缩放、模式切换与助手代问开关（顶栏无重复缩放按钮）', async () => {
     const user = userEvent.setup()
     const participate = vi.fn(async () => {})
     let grantEnabled = false
@@ -583,8 +583,8 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     const subbar = pip.querySelector('[data-consultation-pip-subbar]') as HTMLElement
     const modeBar = pip.querySelector('[data-consultation-pip-mode-bar]') as HTMLElement
 
-    // 顶栏保持简洁单行，仅承接标题/状态与右上角放大/收起；模式切换与助手代问开关位于独立模式条而非顶栏
-    expect(dragHeader.querySelector('[data-consultation-pip-maximize]')).not.toBeNull()
+    // 顶栏保持简洁单行，仅承接标题/状态与右上角唯一「收起」；不重复放置放大/还原按钮，模式切换与助手代问开关位于独立模式条
+    expect(dragHeader.querySelector('[data-consultation-pip-maximize]')).toBeNull()
     expect(dragHeader.querySelector('[data-consultation-pip-collapse]')).not.toBeNull()
     expect(dragHeader.textContent).not.toContain('真人面对面')
     expect(dragHeader.textContent).not.toContain('允许助手直接提问')
@@ -608,26 +608,13 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     // 副栏精简模式与轻透穿看切换
     await user.click(screen.getByRole('button', { name: '精简' }))
     expect(pip.getAttribute('data-consultation-pip-compact')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '展开完整' }))
+    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
     await user.click(screen.getByRole('button', { name: '轻透' }))
     expect(pip.getAttribute('data-consultation-pip-peek')).toBe('true')
     expect(pip.className).toContain('clinmesh-consultation-pip-peek')
     await user.click(screen.getByRole('button', { name: '轻透' }))
     expect(pip.getAttribute('data-consultation-pip-peek')).toBe('false')
-
-    // 放大 / 还原与精简、贴边协同：精简态点击放大自动退出精简；放大态点击贴边自动还原并吸附
-    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
-    await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
-    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
-    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
-    await user.click(screen.getByRole('button', { name: '右下' }))
-    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
-    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
-
-    // 放大后再还原
-    await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
-    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
-    await user.click(screen.getByRole('button', { name: '还原问诊悬浮窗' }))
-    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
 
     // 拖拽标题栏进入 custom 位置
     fireEvent.pointerDown(dragHeader, { button: 0, clientX: 200, clientY: 300 })

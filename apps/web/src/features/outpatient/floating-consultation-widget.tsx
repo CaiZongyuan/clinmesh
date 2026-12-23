@@ -67,6 +67,40 @@ function readViewport(): ViewportSize {
   }
 }
 
+function SnapPositionIcon({
+  snap,
+}: {
+  snap: Exclude<FloatingConsultationSnap, 'custom'>
+}): React.JSX.Element {
+  const x = snap === 'left-bottom' ? 4.5 : snap === 'mid-bottom' ? 8.75 : 13
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-3.5"
+      fill="none"
+      viewBox="0 0 24 24"
+    >
+      <rect
+        height="16"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        width="20"
+        x="2"
+        y="4"
+      />
+      <rect
+        fill="currentColor"
+        height="5.5"
+        rx="1"
+        width="6.5"
+        x={x}
+        y="12"
+      />
+    </svg>
+  )
+}
+
 function ConsultationCollapsedPill({
   action,
   input,
@@ -338,7 +372,6 @@ export function FloatingConsultationWidget({
   const portalContainer = usePortalContainer()
   const anchorRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
-  const [maximized, setMaximized] = useState(false)
   const [pendingMode, setPendingMode] = useState<ParticipationMode | undefined>(undefined)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [modeError, setModeError] = useState(false)
@@ -381,23 +414,14 @@ export function FloatingConsultationWidget({
 
   const isNarrow = viewport.width < FLOATING_CONSULTATION_DEFAULTS.narrowBreakpoint
   const resolvedSize = resolveFloatingConsultationSize(rect, compact, viewport)
-  const baseRect = isNarrow
+  const effectiveRect = isNarrow
     ? computeFloatingConsultationSnapRect('mid-bottom', resolvedSize, viewport)
     : snap !== 'custom' || rect.x === null || rect.y === null
       ? computeFloatingConsultationSnapRect(snap === 'custom' ? defaultSnap : snap, resolvedSize, viewport)
       : clampFloatingConsultationRect({ x: rect.x, y: rect.y, w: resolvedSize.w, h: resolvedSize.h }, viewport)
 
-  const effectiveRect = maximized
-    ? {
-      w: Math.min(720, Math.max(320, viewport.width - 32)),
-      h: Math.min(640, Math.max(360, viewport.height - 96)),
-      x: Math.max(16, Math.round((viewport.width - Math.min(720, Math.max(320, viewport.width - 32))) / 2)),
-      y: Math.max(52, Math.round((viewport.height - Math.min(640, Math.max(360, viewport.height - 96))) / 2)),
-    }
-    : baseRect
-
   const handleDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || maximized || event.button !== 0) return
+    if (isNarrow || event.button !== 0) return
     if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="button"]')) return
     event.preventDefault()
     const startX = event.clientX
@@ -423,7 +447,7 @@ export function FloatingConsultationWidget({
   }
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || maximized || event.button !== 0) return
+    if (isNarrow || event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const startX = event.clientX
@@ -449,7 +473,6 @@ export function FloatingConsultationWidget({
   }
 
   const handleSnap = (targetSnap: Exclude<FloatingConsultationSnap, 'custom'>) => {
-    if (maximized) setMaximized(false)
     const currentViewport = readViewport()
     const next = computeFloatingConsultationSnapRect(
       targetSnap,
@@ -532,7 +555,6 @@ export function FloatingConsultationWidget({
           )}
           data-consultation-pip=""
           data-consultation-pip-compact={compact ? 'true' : 'false'}
-          data-consultation-pip-maximized={maximized ? 'true' : 'false'}
           data-consultation-pip-mode={currentMode}
           data-consultation-pip-peek={peek ? 'true' : 'false'}
           data-consultation-pip-peek-opacity={String(peekOpacityPct)}
@@ -545,18 +567,18 @@ export function FloatingConsultationWidget({
             '--consultation-peek-opacity': (peekOpacityPct / 100).toFixed(2),
           } as CSSProperties & { '--consultation-peek-opacity'?: string }}
         >
-          {/* Single-row drag header with window actions permanently anchored top-right */}
+          {/* Single-row drag header with collapse permanently anchored top-right */}
           <div
             className={cn(
               'flex h-10 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-2.5 select-none',
-              !isNarrow && !maximized && 'cursor-move',
+              !isNarrow && 'cursor-move',
             )}
             data-consultation-pip-drag=""
             onPointerDown={handleDragPointerDown}
-            title={isNarrow || maximized ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
+            title={isNarrow ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              {isNarrow || maximized ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+              {isNarrow ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="truncate text-xs font-semibold">
                 {zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`}
               </span>
@@ -581,39 +603,18 @@ export function FloatingConsultationWidget({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label={maximized ? (zh ? '还原问诊悬浮窗' : 'Restore consultation window') : (zh ? '放大问诊悬浮窗' : 'Maximize consultation window')}
-                className="size-6 p-0"
-                data-consultation-pip-maximize=""
-                onClick={() => {
-                  const next = !maximized
-                  setMaximized(next)
-                  if (next && compact) setCompact(false)
-                }}
-                size="xs"
-                title={maximized ? (zh ? '还原悬浮窗尺寸' : 'Restore window size') : (zh ? '放大悬浮窗' : 'Maximize window')}
-                type="button"
-                variant="ghost"
-              >
-                {maximized
-                  ? <Minimize2Icon aria-hidden="true" className="size-3.5" />
-                  : <Maximize2Icon aria-hidden="true" className="size-3.5" />}
-              </Button>
-
-              <Button
-                aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
-                className="shrink-0 gap-1"
-                data-consultation-pip-collapse=""
-                onClick={() => setExpanded(false)}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '收起' : 'Minimize'}</span>
-              </Button>
-            </div>
+            <Button
+              aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
+              className="shrink-0 gap-1"
+              data-consultation-pip-collapse=""
+              onClick={() => setExpanded(false)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Minimize'}</span>
+            </Button>
           </div>
 
           {/* Snap & view controls sub-bar */}
@@ -625,19 +626,20 @@ export function FloatingConsultationWidget({
               <span className="truncate text-[11px]">{zh ? '悬浮问诊' : 'Floating view'}</span>
             ) : (
               <div aria-label={zh ? '快捷贴边吸附' : 'Snap position'} className="inline-flex shrink-0 items-center gap-0.5" role="group">
-                <span className="hidden text-[11px] @[360px]/pip:inline">{zh ? '贴边：' : 'Snap:'}</span>
                 {snapButtons.map(item => (
                   <Button
-                    aria-pressed={!maximized && snap === item.value}
-                    className="h-5 shrink-0 px-1.5 text-[11px]"
+                    aria-label={item.label}
+                    aria-pressed={snap === item.value}
+                    className="size-6 shrink-0 p-0"
                     data-consultation-pip-snap-btn={item.value}
                     key={item.value}
                     onClick={() => handleSnap(item.value)}
-                    size="xs"
+                    size="icon-xs"
+                    title={zh ? `贴边吸附：${item.label}` : `Dock: ${item.label}`}
                     type="button"
-                    variant={!maximized && snap === item.value ? 'secondary' : 'ghost'}
+                    variant={snap === item.value ? 'secondary' : 'ghost'}
                   >
-                    {item.label}
+                    <SnapPositionIcon snap={item.value} />
                   </Button>
                 ))}
               </div>
@@ -645,30 +647,25 @@ export function FloatingConsultationWidget({
 
             <div className="inline-flex shrink-0 items-center gap-0.5">
               <Button
-                aria-pressed={!maximized && compact}
-                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
+                aria-label={compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}
+                aria-pressed={compact}
+                className="size-6 shrink-0 p-0"
                 data-consultation-pip-compact-btn=""
-                onClick={() => {
-                  if (maximized) {
-                    setMaximized(false)
-                    setCompact(true)
-                  } else {
-                    toggleCompact()
-                  }
-                }}
-                size="xs"
-                title={zh ? '精简模式缩小悬浮窗尺寸，仍可滚动查看全部问诊记录' : 'Compact mode shrinks the window while keeping all messages scrollable'}
+                onClick={toggleCompact}
+                size="icon-xs"
+                title={compact
+                  ? (zh ? '展开完整尺寸' : 'Expand to full size')
+                  : (zh ? '精简尺寸（仍可滚动查看全部问诊记录）' : 'Compact size (keeps all messages scrollable)')}
                 type="button"
-                variant={!maximized && compact ? 'secondary' : 'ghost'}
+                variant={compact ? 'secondary' : 'ghost'}
               >
-                {!maximized && compact
-                  ? <Maximize2Icon aria-hidden="true" className="size-3" />
-                  : <Minimize2Icon aria-hidden="true" className="size-3" />}
-                <span>{!maximized && compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}</span>
+                {compact
+                  ? <Maximize2Icon aria-hidden="true" className="size-3.5" />
+                  : <Minimize2Icon aria-hidden="true" className="size-3.5" />}
               </Button>
               <Button
                 aria-pressed={peek}
-                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
+                className="h-6 shrink-0 gap-1 px-1.5 text-[11px]"
                 data-consultation-pip-peek-btn=""
                 onClick={event => {
                   togglePeek()
@@ -681,7 +678,7 @@ export function FloatingConsultationWidget({
                 type="button"
                 variant={peek ? 'secondary' : 'ghost'}
               >
-                <EyeIcon aria-hidden="true" className="size-3" />
+                <EyeIcon aria-hidden="true" className="size-3.5" />
                 <span>{zh ? '轻透' : 'Peek'}</span>
               </Button>
             </div>
@@ -772,7 +769,7 @@ export function FloatingConsultationWidget({
           </div>
 
           {/* Bottom-right corner resize handle */}
-          {isNarrow || maximized ? null : (
+          {isNarrow ? null : (
             <div
               aria-hidden="true"
               className="absolute right-0 bottom-0 z-10 flex size-4 cursor-nwse-resize items-end justify-end p-0.5 select-none"

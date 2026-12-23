@@ -684,15 +684,13 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const minPipBox = (await pip.boundingBox())!
   expect(minPipBox.width).toBeLessThanOrEqual(340)
   expect(minPipBox.height).toBeGreaterThanOrEqual(316)
-  // 最小尺寸下验证单行顶栏（收起稳稳位于弹窗右上角不折行）、窗口控制副栏单行紧致、语音工具栏与输入区无遮挡、无越界且对话区仍有可读高度
+  // 最小尺寸下验证单行顶栏（右上角仅留唯一「收起」不折行）、窗口控制副栏单行紧致、语音工具栏与输入区无遮挡、无越界且对话区仍有可读高度
   const minDragHeaderBox = (await pip.locator('[data-consultation-pip-drag]').boundingBox())!
   expect(minDragHeaderBox.height).toBeLessThanOrEqual(44)
-  const minMaxBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-maximize]'))
+  await expect(pip.locator('[data-consultation-pip-maximize]')).toHaveCount(0)
   const minCollapseBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-collapse]'))
-  expect(minCollapseBtnBox.x - (minMaxBtnBox.x + minMaxBtnBox.width)).toBeGreaterThanOrEqual(2)
   expect(Math.abs((minCollapseBtnBox.y + minCollapseBtnBox.height / 2) - (minDragHeaderBox.y + minDragHeaderBox.height / 2))).toBeLessThanOrEqual(4)
   expect(minPipBox.x + minPipBox.width - (minCollapseBtnBox.x + minCollapseBtnBox.width)).toBeLessThanOrEqual(20)
-  expect(minMaxBtnBox.x).toBeGreaterThanOrEqual(minPipBox.x)
   expect(minCollapseBtnBox.x + minCollapseBtnBox.width).toBeLessThanOrEqual(minPipBox.x + minPipBox.width + 1)
   const subbarBox = (await pip.locator('[data-consultation-pip-subbar]').boundingBox())!
   expect(subbarBox.height).toBeLessThanOrEqual(34)
@@ -710,7 +708,7 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const minConsultInputBox = await expectUnoccluded(pip.getByRole('textbox', { name: '向患者提问', exact: true }))
   expect(minConsultInputBox.y + minConsultInputBox.height).toBeLessThanOrEqual(minPipBox.y + minPipBox.height + 1)
 
-  // 6. 窗口控制副栏贴边吸附、精简/轻透与顶栏放大/还原协同
+  // 6. 窗口控制副栏贴边吸附与精简/轻透切换
   await pip.locator('[data-consultation-pip-snap-btn="right-bottom"]').click()
   await expect(pip).toHaveAttribute('data-consultation-pip-snap', 'right-bottom')
   const rightBox = (await pip.boundingBox())!
@@ -724,30 +722,14 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const compactBox = (await pip.boundingBox())!
   expect(compactBox.width).toBeLessThanOrEqual(360)
   expect(compactBox.height).toBeLessThanOrEqual(352)
+  await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toBeVisible()
+  await pip.locator('[data-consultation-pip-compact-btn]').click()
+  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'false')
+
   await pip.locator('[data-consultation-pip-peek-btn]').click()
   await expect(pip).toHaveAttribute('data-consultation-pip-peek', 'true')
   await pip.locator('[data-consultation-pip-peek-btn]').click()
   await expect(pip).toHaveAttribute('data-consultation-pip-peek', 'false')
-
-  await pip.locator('[data-consultation-pip-maximize]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'true')
-  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'false')
-  const maximizedBox = (await pip.boundingBox())!
-  const maximizedHeaderBox = (await pip.locator('[data-consultation-pip-drag]').boundingBox())!
-  expect(maximizedHeaderBox.height).toBeLessThanOrEqual(44)
-  const maximizedCollapseBox = await expectUnoccluded(pip.locator('[data-consultation-pip-collapse]'))
-  expect(Math.abs((maximizedCollapseBox.y + maximizedCollapseBox.height / 2) - (maximizedHeaderBox.y + maximizedHeaderBox.height / 2))).toBeLessThanOrEqual(4)
-  expect(maximizedBox.x + maximizedBox.width - (maximizedCollapseBox.x + maximizedCollapseBox.width)).toBeLessThanOrEqual(20)
-  expect(maximizedBox.width).toBeGreaterThan(minPipBox.width + 100)
-  expect(maximizedBox.x).toBeGreaterThanOrEqual(0)
-  expect(maximizedBox.y).toBeGreaterThanOrEqual(0)
-  expect(maximizedBox.x + maximizedBox.width).toBeLessThanOrEqual(1280)
-  expect(maximizedBox.y + maximizedBox.height).toBeLessThanOrEqual(860)
-  await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toBeVisible()
-  await pip.locator('[data-consultation-pip-maximize]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'false')
-  const restoredBox = (await pip.boundingBox())!
-  expect(restoredBox.width).toBeLessThanOrEqual(minPipBox.width + 4)
 
   // 7. 悬浮窗展开时仍可并行编辑背后病历记录，且问诊未发送草稿在收起/再展开后保留
   const historyInput = page.getByLabel('现病史', { exact: true })
@@ -775,9 +757,7 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   expect(narrowOverflow).toBeLessThanOrEqual(1)
   const narrowDragHeaderBox = (await pip.locator('[data-consultation-pip-drag]').boundingBox())!
   expect(narrowDragHeaderBox.height).toBeLessThanOrEqual(44)
-  const narrowMaxBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-maximize]'))
   const narrowCollapseBtnBox = await expectUnoccluded(pip.locator('[data-consultation-pip-collapse]'))
-  expect(narrowCollapseBtnBox.x - (narrowMaxBtnBox.x + narrowMaxBtnBox.width)).toBeGreaterThanOrEqual(2)
   expect(Math.abs((narrowCollapseBtnBox.y + narrowCollapseBtnBox.height / 2) - (narrowDragHeaderBox.y + narrowDragHeaderBox.height / 2))).toBeLessThanOrEqual(4)
   expect(narrowCollapseBtnBox.x + narrowCollapseBtnBox.width).toBeLessThanOrEqual(narrowBox.x + narrowBox.width + 1)
   const narrowVoiceBox = (await pip.getByRole('toolbar', { name: '问诊语音控制', exact: true }).boundingBox())!
