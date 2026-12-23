@@ -742,7 +742,8 @@ test('A10 七项白名单首次弹窗一次、保护手改、撤回保留手改�
 
     await signChangesetInWorkspace(page, { onlyGroupLabels: ['门诊病历'] })
     await expect(page.locator('[data-clinical-record-verification-status="doctor-verified-signed"]')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByText('已签章 · 第 1 版')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '门诊病历已签署', exact: true })).toBeVisible()
+    await expect(page.getByRole('group', { name: '医生签字栏' })).toContainText('电子病历已签章生效（第 1 版）')
     await expect(regionAfterReload).toContainText('医生已核验并签署')
     await expect(page.getByText('患者自述导入（待医生核对）')).toHaveCount(0)
     await expect(regionAfterReload.getByRole('button', { name: '撤回导入', exact: true })).toHaveCount(0)

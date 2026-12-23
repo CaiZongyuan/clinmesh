@@ -61,7 +61,7 @@ import {
   summarizeFirstLayerHighlights,
 } from './previsit-handoff-format.ts'
 
-const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
+const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 
 // Remember collapsed preference per case across tab switches & reloads without auto-collapsing on edits.
 const COLLAPSED_STORAGE_KEY = 'clinmesh.previsit-handoff-collapsed:v1'

@@ -553,7 +553,7 @@ export function PhysicalExamMeasurementsDraftList({
   if (drafts.length === 0) return null
   const zh = locale === 'zh-CN'
   return (
-    <div className="mt-1.5 flex flex-col gap-1.5" data-testid="physical-exam-measurement-drafts">
+    <div className="mt-1.5 flex flex-col gap-1.5" data-physical-exam-measurement-drafts="" data-testid="physical-exam-measurement-drafts">
       {drafts.map(({ draft, items }) => {
         const text = items
           .map(item => `${item.label ?? item.code} ${item.value} ${item.unit}`)

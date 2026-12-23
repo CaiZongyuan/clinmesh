@@ -9,7 +9,7 @@ import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './sourc
 const loadEncounterReviewWindow = () => import('./encounter-review-window.tsx').then(mod => ({
   default: mod.EncounterReviewWindow,
 }))
-const EncounterReviewWindow = lazyWorkspace(loadEncounterReviewWindow)
+const EncounterReviewWindow = lazyWorkspace(loadEncounterReviewWindow, 'overlay')
 
 export function EncounterReviewEntry({ caseId, locale, patientName }: {
   caseId: string

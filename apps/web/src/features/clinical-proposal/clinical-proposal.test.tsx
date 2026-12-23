@@ -662,7 +662,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog.textContent).toContain('现病史 · 数分钟')
+    expect(dialog.textContent).toContain('现病史：数分钟')
     expect(dialog.textContent).toContain('采纳助手整理1')
     expect(dialog.textContent).toContain('冲突待选1')
     expect(within(dialog).queryByRole('button', { name: '全部确认' })).toBeNull()
@@ -825,10 +825,11 @@ describe('底部签批栏与原位／汇总确认流', () => {
     )
     const { rerender } = render(view('cs-1', '胸闷'))
     fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
-    expect(await screen.findByText('主诉 · 胸闷')).toBeDefined()
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.querySelector('[data-clinical-sign-paper="true"]')?.textContent).toContain('主诉：胸闷')
     rerender(view('cs-2', '头痛'))
     expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
-    expect(screen.queryByText('主诉 · 头痛')).toBeNull()
+    expect(screen.queryByText('头痛')).toBeNull()
   })
 
   it('门诊单组预演无提示时仍在中央核对，底栏入口保持原位，按钮带 data-agent-confirm', async () => {
@@ -862,7 +863,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
     expect(signBtn.textContent).toBe('核对门诊病历')
     expect(onSign).not.toHaveBeenCalled()
-    expect(dialog.textContent).toContain('评估 · 初步待查')
+    expect(dialog.textContent).toContain('评估：初步待查')
     const confirmBtn = within(dialog).getByRole('button', { name: '签署门诊病历' })
     expect(confirmBtn.hasAttribute('data-agent-confirm')).toBe(true)
     fireEvent.click(confirmBtn)
@@ -877,6 +878,164 @@ describe('底部签批栏与原位／汇总确认流', () => {
       previewDigest: DIGEST,
       expectedVersions: { 'Encounter/enc-1': '1' },
     }))
+  })
+
+  it('#1079 门诊签批预览纸张以清洁 A4 呈现 3×3 就诊信息、体征条、只读印象诊断与 2×2 签字栏', async () => {
+    const cs = makeChangeset([
+      makeGroup({
+        payload: {
+          chiefComplaint: '活动后胸闷 3 周。',
+          physicalExamination: '双肺呼吸音清，心律齐。',
+          assessment: '考虑稳定型心绞痛。',
+        },
+      }),
+    ])
+    render(
+      <ClinicalSignBar
+        changeset={cs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={async () => makePreview()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        paperMeta={{
+          departmentName: '心血管内科门诊',
+          practitionerName: '林医生',
+          patientName: '沈明辉',
+          patientGender: '男',
+          patientAge: '56 岁',
+          patientIdentifier: 'PAT-1079',
+          registrationNumber: 'MZ-20261221-001',
+          visitKind: '初诊',
+          visitTime: '2026-12-21 09:00',
+          revisionNumber: 1,
+          vitalSigns: {
+            temperatureC: 36.6,
+            pulseBpm: 78,
+            respirationBpm: 18,
+            bloodPressure: { systolicMmHg: 132, diastolicMmHg: 82 },
+            oxygenSaturationPct: 99,
+          },
+          diagnoses: [
+            { code: 'I20.8', display: '稳定型心绞痛', role: 'primary', verificationStatusLabel: '已确认' },
+            { code: 'I10', display: '原发性高血压', role: 'secondary', verificationStatusLabel: '初步' },
+          ],
+        }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    const paper = dialog.querySelector<HTMLElement>('[data-clinical-sign-paper="true"]')
+    expect(paper).not.toBeNull()
+    expect(paper?.getAttribute('data-emr-paper-mode')).toBe('clean')
+    const metaGroup = within(paper!).getByRole('group', { name: '患者就诊信息' })
+    for (const text of ['沈明辉', 'PAT-1079', 'MZ-20261221-001', '心血管内科门诊', '林医生']) {
+      expect(metaGroup.textContent).toContain(text)
+    }
+    expect(within(paper!).getByRole('group', { name: '生命体征' }).textContent).toContain('132/82')
+    const impression = paper?.querySelector<HTMLElement>('[data-clinical-document-section="impression-diagnosis"]')
+    expect(impression?.textContent).toContain('1. 稳定型心绞痛')
+    expect(impression?.textContent).toContain('主诊断')
+    expect(impression?.textContent).toContain('2. 原发性高血压')
+    expect(within(paper!).queryByRole('button', { name: /插入诊断/ })).toBeNull()
+    expect(within(paper!).getByRole('group', { name: '医生签字栏' }).textContent).toContain('医生签字：[待签署 · 林医生]')
+  })
+
+  it('门诊签批预览复用共享体征去重逻辑，且无体格检查时回落体征行位于辅助检查之前', async () => {
+    const vitals = {
+      temperatureC: 36.6,
+      pulseBpm: 78,
+      respirationBpm: 18,
+      bloodPressure: { systolicMmHg: 132, diastolicMmHg: 82 },
+      oxygenSaturationPct: 99,
+    }
+    // 1) 与分诊一致的预填体征前缀自动剥离并仅展示格式化体征条 + 补充正文
+    const matchingCs = makeChangeset([
+      makeGroup({
+        payload: {
+          chiefComplaint: '活动后胸闷。',
+          physicalExamination: '分诊生命体征：T 36.6 °C，P 78 次/分，R 18 次/分，BP 132/82 mmHg，SpO₂ 99%。双肺呼吸音清。',
+        },
+      }),
+    ])
+    const view = render(
+      <ClinicalSignBar
+        changeset={matchingCs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={async () => makePreview()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        paperMeta={{ patientName: '沈明辉', practitionerName: '林医生', vitalSigns: vitals }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    let dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    let paper = dialog.querySelector<HTMLElement>('[data-clinical-sign-paper="true"]')!
+    expect(within(paper).getByRole('group', { name: '生命体征' }).textContent).toContain('132/82')
+    expect(paper.textContent).toContain('双肺呼吸音清。')
+    expect(paper.textContent).not.toContain('分诊生命体征：')
+    view.unmount()
+
+    // 2) 仅写体温或复测变动的体征不丢失正文，且不混入过时分诊体征条
+    const revisedCs = makeChangeset([
+      makeGroup({
+        payload: {
+          chiefComplaint: '发热咳嗽。',
+          physicalExamination: 'T 38.4 °C，P 96 次/分，R 20 次/分，BP 128/80 mmHg，SpO₂ 97%。咽部充血。',
+        },
+      }),
+    ])
+    const view2 = render(
+      <ClinicalSignBar
+        changeset={revisedCs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={async () => makePreview()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        paperMeta={{ patientName: '沈明辉', practitionerName: '林医生', vitalSigns: vitals }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    paper = dialog.querySelector<HTMLElement>('[data-clinical-sign-paper="true"]')!
+    expect(within(paper).queryByRole('group', { name: '生命体征' })).toBeNull()
+    expect(paper.textContent).toContain('T 38.4 °C')
+    view2.unmount()
+
+    // 3) 缺少体格检查字段但存在辅助检查时，回落生命体征行必须排在辅助检查之前
+    const fallbackCs = makeChangeset([
+      makeGroup({
+        payload: {
+          chiefComplaint: '胸闷。',
+          auxiliaryExamination: '心电图正常。',
+          assessment: '待进一步观察。',
+        },
+      }),
+    ])
+    render(
+      <ClinicalSignBar
+        changeset={fallbackCs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={async () => makePreview()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        paperMeta={{ patientName: '沈明辉', practitionerName: '林医生', vitalSigns: vitals }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    paper = dialog.querySelector<HTMLElement>('[data-clinical-sign-paper="true"]')!
+    const text = paper.textContent ?? ''
+    expect(text.indexOf('体格检查：')).toBeGreaterThan(-1)
+    expect(text.indexOf('辅助检查：')).toBeGreaterThan(text.indexOf('体格检查：'))
   })
 
   it('单组无提示但预演降级时使用汇总确认，并仍能成功提交同一签批载荷', async () => {

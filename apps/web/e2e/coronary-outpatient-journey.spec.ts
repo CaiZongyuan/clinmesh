@@ -915,6 +915,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await row.hover()
     await expect(row.getByRole('button', { name: '采纳', exact: true })).toBeVisible()
     const all = doctor.getByRole('button', { name: '全部采纳 4' })
+    await all.scrollIntoViewIfNeeded()
     await expect(all).toBeInViewport()
     await all.click()
     await expect(doctor.getByLabel('随访', { exact: true })).toHaveValue(record.value)

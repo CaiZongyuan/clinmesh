@@ -1,7 +1,22 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
+import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { RecordEditing, RecordSuggestionRow } from './record-suggestion-row.tsx'
 import { noteDraftMode, noteFieldLimit, RecordDraftField } from './record-draft-field.tsx'
-import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
+import {
+  ClinicalDocumentPaperContentBody,
+  ClinicalDocumentPaperDiagnosisSection,
+  ClinicalDocumentPaperFrame,
+  ClinicalDocumentPaperVitalsStrip,
+  ClinicalDocumentZoomControl,
+  DEFAULT_EMR_PAPER_ZOOM,
+  extractPaperDiagnoses,
+  hasLeadingVitalsText,
+  printPaperElement,
+  useResolvedPaperDiagnoses,
+  type ClinicalDocumentPaperMeta,
+  type EmrPaperZoomPercent,
+  type PaperDiagnosisEntry,
+} from './clinical-document-paper.tsx'
 import { pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
 import { reportReviewDecision, ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
 import { useAmbientRecordControls } from './consultation-record.tsx'
@@ -13,10 +28,11 @@ import type {
   ChangesetSignPreviewGroupResult,
   ClinicalChangesetGroupView,
   ClinicalChangesetSignPreviewResult,
+  ClinicalNoteReportSummary,
   ClinicianFieldEditOperation,
   ReportChoice,
 } from '@clinmesh/contracts/clinical-proposal'
-import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalCatalog, ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -38,12 +54,15 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   CheckIcon,
   EllipsisIcon,
+  EyeIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CircleAlertIcon,
   ClipboardPenIcon,
   FileSignatureIcon,
+  PencilIcon,
   PlusIcon,
+  PrinterIcon,
   RefreshCwIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -83,6 +102,8 @@ import {
   type PrevisitImportableField,
   type PrevisitRecordEditorBridge,
 } from './previsit-import-mapper.ts'
+
+export type { ClinicalDocumentPaperMeta }
 
 function ErrorAlert({ message, title }: { message: string; title: string }): React.JSX.Element {
   return (
@@ -236,12 +257,14 @@ function ClinicalDocumentPageContent({
   changesetController: propChangesetController,
   demoPresetNoiseReduction = false,
   detail,
+  diagnosisCatalog,
   updates,
   elementId,
   locale,
   messages,
   onDocumentChange,
   onVisibleChiefComplaintChange,
+  paperMeta,
   previewResult: propPreviewResult,
   workingDocument,
   defaultRevisionOpen = true,
@@ -254,12 +277,14 @@ function ClinicalDocumentPageContent({
   changesetController?: ClinicalChangesetController | undefined
   demoPresetNoiseReduction?: boolean | undefined
   detail: DoctorCaseDetail
+  diagnosisCatalog?: ClinicalCatalog['diagnoses'] | undefined
   updates?: ClinicalDocumentUpdates | undefined
   elementId: string
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDocumentChange: (document: ClinicalDocumentContent) => void
   onVisibleChiefComplaintChange?: ((next: VisibleChiefComplaintState) => void) | undefined
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
   previewResult?: ClinicalChangesetSignPreviewResult | null | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
@@ -267,6 +292,7 @@ function ClinicalDocumentPageContent({
   formalCorrectionMode?: boolean | undefined
   openRevisionRequest?: number | undefined
 }): React.JSX.Element | null {
+  const zh = locale === 'zh-CN'
   const changesetContext = useOutpatientChangeset()
   const controller = propChangesetController ?? changesetContext?.controller
   const previewResult = propPreviewResult ?? changesetContext?.previewResult ?? null
@@ -281,6 +307,13 @@ function ClinicalDocumentPageContent({
   const noteGroup: ClinicalChangesetGroupView | undefined = isInProgress
     ? findOpenDraftGroup(controller?.changeset, 'clinical-note')
     : undefined
+  const diagnosisGroup: ClinicalChangesetGroupView | undefined = isInProgress
+    ? findOpenDraftGroup(controller?.changeset, 'diagnosis-set')
+    : undefined
+  const paperDiagnoses = useResolvedPaperDiagnoses(detail, diagnosisCatalog, locale, diagnosisGroup)
+  const [paperMode, setPaperMode] = useState<'edit' | 'clean'>('edit')
+  const [zoomPercent, setZoomPercent] = useState<EmrPaperZoomPercent>(DEFAULT_EMR_PAPER_ZOOM)
+  const paperRef = useRef<HTMLElement>(null)
   const previewGroup: ChangesetSignPreviewGroupResult | undefined = noteGroup === undefined || previewResult === null
     ? undefined
     : previewResult.groups.find(group => group.groupId === noteGroup.groupId)
@@ -965,78 +998,107 @@ function ClinicalDocumentPageContent({
   const root = useRef<HTMLElement>(null)
 
   const signedPaper = latestSignedDocument && (
-    <ClinicalDocumentPaper key={latestSignedDocument.documentId} locale={locale}>
-      <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
-        <div>
-          <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
-          <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
-          <Badge variant="success" data-clinical-record-verification-status="doctor-verified-signed">
-            {locale === 'zh-CN' ? '医生已核验并签署' : 'Doctor verified & signed'}
-          </Badge>
-          <time className="tabular-nums">{messages.signedAt} {formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
-        </div>
-      </header>
-      <ClinicalDocumentContentView
-        content={latestSignedDocument.content}
+    <div className="cm-emr-stage">
+      <div className="cm-emr-print-hide mb-2 flex justify-end">
+        <Badge variant="success" data-clinical-record-verification-status="doctor-verified-signed">
+          {zh ? '医生已核验并签署' : 'Doctor verified & signed'}
+        </Badge>
+      </div>
+      <ClinicalDocumentPaperFrame
+        clean
+        detail={detail}
+        key={latestSignedDocument.documentId}
+        locale={locale}
         messages={messages}
-        verifiedImportedFields={verifiedImportedFields}
-      />
-    </ClinicalDocumentPaper>
+        paperMeta={paperMeta}
+        paperRef={paperRef}
+        revisionNumber={latestSignedDocument.revisionNumber}
+        signed
+        signedAt={latestSignedDocument.signedAt}
+        zoomPercent={zoomPercent}
+      >
+        <ClinicalDocumentContentView
+          content={latestSignedDocument.content}
+          detail={detail}
+          diagnoses={paperDiagnoses}
+          locale={locale}
+          messages={messages}
+          verifiedImportedFields={verifiedImportedFields}
+        />
+      </ClinicalDocumentPaperFrame>
+    </div>
   )
 
   if (signedDocuments.length === 0 && !isInProgress) {
     return null
   }
 
+  const isEditingSurface = signedDocuments.length === 0 || (allowRevision && revisionOpen)
+  const showRevisionControls = signedDocuments.length > 0 && allowRevision && latestSignedDocument !== undefined
+  const headingText = showRevisionControls
+    ? (revisionOpen
+      ? (zh ? '更新病历记录' : 'Update clinical document')
+      : (zh ? '门诊病历已签署' : 'Signed clinical document'))
+    : (zh ? '门诊病历' : messages.structuredClinicalDocument)
   const mutationPending = confirming || controller !== undefined
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
   const reportReview = (field: keyof ClinicalDocumentContent) => {
     if (!reportSummary || reportSummary.status === 'stale' || !needsReportReview(field)) return
-    return reportReviewDecision(reportSummary, mergedDocument[field] ?? '', locale === 'zh-CN',
+    return reportReviewDecision(reportSummary, mergedDocument[field] ?? '', zh,
       text => handleFieldChange(field, text), () => jump('review'))
   }
   const renderSingleTrackEditor = () => (
-    <div className="flex flex-col gap-3">
-      <ClinicalRecordEditor
-        reportBaseline={detail.clinicalDocument?.requiresReportUpdate ? latestSignedDocument?.content : undefined}
-        initial={!latestSignedDocument}
-        content={mergedDocument}
-        recordChanges={ambient.recordChanges}
-        group={noteGroup}
-        edits={localEdits}
-        review={reportReview}
-        fieldSource={(field, label) => <>
-          {showSources && ambient.fieldSource(field, label)}
-          {field === 'auxiliaryExamination' && reportSummary?.sources.map(item =>
-            <ReportSuggestion key={item.reportId + '/' + item.version} source={item} value={reportValue} zh={locale === 'zh-CN'}
-              batchEligible={reports.some(choice => choice.reportId === item.reportId && choice.version === item.version)}
-              stale={reportSummary.status === 'stale'} manualEdit={() => document.getElementById('clinical-record-' + detail.caseId + '-' + field)?.focus()}
-              disabled={mutationPending || !!localEdits.auxiliaryExamination} submit={choice => void adopt([choice])} />)}
-        </>}
-        origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
-        previsitImportBatch={latestSignedDocument === undefined ? activeImportBatch : undefined}
-        disabled={readOnly}
-        historyRequirements={detail.clinicalHistory}
-        caseId={detail.caseId}
-        idPrefix={`clinical-record-${detail.caseId}`}
-        resolutions={resolutions}
+    <div className="cm-emr-stage">
+      <ClinicalDocumentPaperFrame
+        clean={paperMode === 'clean'}
+        detail={detail}
         locale={locale}
-        measurementDrafts={measurementDrafts}
         messages={messages}
-        onAdoptFill={handleAdoptFill}
-        onApplySuggestion={handleApplySuggestion}
-        onBlur={handleFieldBlur}
-        onChange={(field, value, fromDraft) => {
-          handleFieldChange(field, value, fromDraft)
-        }}
-        onDismissDraft={handleDismissDraft}
-        pending={mutationPending}
-        updates={updates}
-      />
+        paperMeta={paperMeta}
+        paperRef={paperRef}
+        revisionNumber={latestSignedDocument === undefined ? 1 : latestSignedDocument.revisionNumber + 1}
+        signed={false}
+        zoomPercent={zoomPercent}
+      >
+        <ClinicalRecordEditor
+          detail={detail}
+          diagnoses={paperDiagnoses}
+          reportBaseline={detail.clinicalDocument?.requiresReportUpdate ? latestSignedDocument?.content : undefined}
+          initial={!latestSignedDocument}
+          content={mergedDocument}
+          recordChanges={ambient.recordChanges}
+          group={noteGroup}
+          edits={localEdits}
+          review={reportReview}
+          reportSources={reportSummary?.sources}
+          reportValue={reportValue}
+          reportStale={reportSummary?.status === 'stale'}
+          safeReportChoices={reports}
+          reportDisabled={mutationPending || !!localEdits.auxiliaryExamination}
+          onSubmitReportChoice={choice => void adopt([choice])}
+          ambientFieldSource={(field, label) => (showSources ? ambient.fieldSource(field, label) : null)}
+          origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
+          previsitImportBatch={latestSignedDocument === undefined ? activeImportBatch : undefined}
+          disabled={readOnly}
+          historyRequirements={detail.clinicalHistory}
+          caseId={detail.caseId}
+          idPrefix={`clinical-record-${detail.caseId}`}
+          resolutions={resolutions}
+          locale={locale}
+          measurementDrafts={measurementDrafts}
+          messages={messages}
+          onAdoptFill={handleAdoptFill}
+          onApplySuggestion={handleApplySuggestion}
+          onBlur={handleFieldBlur}
+          onChange={(field, value, fromDraft) => {
+            handleFieldChange(field, value, fromDraft)
+          }}
+          onDismissDraft={handleDismissDraft}
+          pending={mutationPending}
+          updates={updates}
+        />
+      </ClinicalDocumentPaperFrame>
     </div>
   )
 
@@ -1085,42 +1147,113 @@ function ClinicalDocumentPageContent({
       {demoPresetNoiseReduction ? null : (
         <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       )}
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 bg-background py-1 text-xs">
-        <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{locale === 'zh-CN' ? '门诊病历' : messages.structuredClinicalDocument}</h3>
-        {ambient.toolbar}
-        <span className="ms-auto" />
-        {!readOnly && count > 0 && <Button agentResponsibility type="button" size="xs"
-          disabled={!!editing || mutationPending || !!localEdits.auxiliaryExamination} onClick={() => void adopt(reports, pendingDrafts)}>
-          <CheckIcon />{locale === 'zh-CN' ? '全部采纳' : 'Adopt all'} {count}
-        </Button>}
-        {!readOnly && conflictCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('conflict')}>{locale === 'zh-CN' ? '冲突' : 'Conflicts'} {conflictCount}</Button>}
-        {!readOnly && reviewCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('review')}>{locale === 'zh-CN' ? '待核对' : 'Review'} {reviewCount}</Button>}
-        {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-          <Switch checked={showSources} onCheckedChange={setShowSources} />{locale === 'zh-CN' ? '来源' : 'Sources'}
-        </label>}
-        {!readOnly && changesetContext?.onPreviewSign && <Button agentResponsibility type="button" size="xs" variant="outline"
-          disabled={!!editing || mutationPending || changesetContext.previewSignDisabled} onClick={changesetContext.onPreviewSign}>
-          <FileSignatureIcon />{locale === 'zh-CN' ? '预览并签署' : 'Preview and sign'}
-        </Button>}
-        {!readOnly && (latestTurnId || (!latestSignedDocument && hasAdoptedNoteContent)) && <Popover>
-          <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={locale === 'zh-CN' ? '病历更多操作' : 'More record actions'} />}><EllipsisIcon /></PopoverTrigger>
-          <PopoverContent className="flex w-auto flex-col items-start gap-1 p-1">
-        {!readOnly && latestTurnId && <Button agentResponsibility size="xs" type="button" variant="ghost"
-          disabled={mutationPending} onClick={() => handleUndoTurn(latestTurnId)}>{locale === 'zh-CN' ? '撤销本轮' : 'Undo turn'}</Button>}
-        {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
+      <div
+        className={cn(
+          'cm-emr-print-hide flex flex-col gap-1.5 py-0.5 text-xs',
+          isEditingSurface ? '@min-[960px]/case-content:flex-row @min-[960px]/case-content:items-center @min-[960px]/case-content:justify-between' : 'flex-row flex-wrap items-center justify-between gap-x-3',
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold whitespace-nowrap" id="structured-clinical-document-heading">{headingText}</h3>
+            {ambient.toolbar}
+          </div>
+          {isEditingSurface ? (
+            <div className="ms-auto flex flex-wrap items-center justify-end gap-1.5">
+              {!readOnly && count > 0 && <Button agentResponsibility type="button" size="xs"
+                disabled={!!editing || mutationPending || !!localEdits.auxiliaryExamination} onClick={() => void adopt(reports, pendingDrafts)}>
+                <CheckIcon />{zh ? '全部采纳' : 'Adopt all'} {count}
+              </Button>}
+              {!readOnly && conflictCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('conflict')}>{zh ? '冲突' : 'Conflicts'} {conflictCount}</Button>}
+              {!readOnly && reviewCount > 0 && <Button size="xs" variant="ghost" className="rounded-full bg-warning/10 text-warning" onClick={() => jump('review')}>{zh ? '待核对' : 'Review'} {reviewCount}</Button>}
+              {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Switch checked={showSources} onCheckedChange={setShowSources} />{zh ? '来源' : 'Sources'}
+              </label>}
+              {!readOnly && changesetContext?.onPreviewSign && <Button agentResponsibility type="button" size="xs" variant="outline"
+                disabled={!!editing || mutationPending || changesetContext.previewSignDisabled} onClick={changesetContext.onPreviewSign}>
+                <FileSignatureIcon />{zh ? '预览并签署' : 'Preview and sign'}
+              </Button>}
+              {showRevisionControls && isInProgress && hasPendingInProgressRevision ? (
+                <Button
+                  agentResponsibility
+                  disabled={mutationPending}
+                  onClick={() => { void handleDiscardNoteGroup() }}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '放弃修订草稿' : 'Discard revision draft'}
+                </Button>
+              ) : null}
+              {!readOnly && (latestTurnId || (!latestSignedDocument && hasAdoptedNoteContent)) && <Popover>
+                <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={locale === 'zh-CN' ? '病历更多操作' : 'More record actions'} />}><EllipsisIcon /></PopoverTrigger>
+                <PopoverContent className="flex w-auto flex-col items-start gap-1 p-1">
+              {!readOnly && latestTurnId && <Button agentResponsibility size="xs" type="button" variant="ghost"
+                disabled={mutationPending} onClick={() => handleUndoTurn(latestTurnId)}>{locale === 'zh-CN' ? '撤销本轮' : 'Undo turn'}</Button>}
+              {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
+                <Button
+                  agentResponsibility
+                  disabled={mutationPending}
+                  onClick={() => { void handleDiscardNoteGroup() }}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {locale === 'zh-CN' ? '清空未签草稿' : 'Discard draft'}
+                </Button>
+              ) : null}
+                </PopoverContent>
+              </Popover>}
+            </div>
+          ) : null}
+        </div>
+        <div className="ms-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {isEditingSurface ? (
+            <ToggleGroup
+              aria-label={zh ? '病历视图模式' : 'Document view mode'}
+              data-view-switch=""
+              onValueChange={values => {
+                const next = values[0]
+                if (next === 'edit' || next === 'clean') setPaperMode(next)
+              }}
+              size="sm"
+              spacing={0}
+              value={[paperMode]}
+              variant="outline"
+            >
+              <ToggleGroupItem className="h-6 gap-1 px-2 text-xs" value="edit">
+                <PencilIcon aria-hidden="true" data-icon="inline-start" />
+                {zh ? '编辑' : 'Edit'}
+              </ToggleGroupItem>
+              <ToggleGroupItem className="h-6 gap-1 px-2 text-xs" value="clean">
+                <EyeIcon aria-hidden="true" data-icon="inline-start" />
+                {zh ? '预览' : 'Preview'}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          ) : null}
+          <ClinicalDocumentZoomControl locale={locale} onChange={setZoomPercent} value={zoomPercent} />
           <Button
-            agentResponsibility
-            disabled={mutationPending}
-            onClick={() => { void handleDiscardNoteGroup() }}
+            onClick={() => printPaperElement(paperRef.current)}
             size="xs"
             type="button"
-            variant="ghost"
+            variant="outline"
           >
-            {locale === 'zh-CN' ? '清空未签草稿' : 'Discard draft'}
+            <PrinterIcon aria-hidden="true" data-icon="inline-start" />
+            {zh ? '打印病历' : 'Print record'}
           </Button>
-        ) : null}
-          </PopoverContent>
-        </Popover>}
+          {showRevisionControls && !(defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision) ? (
+            <Button
+              onClick={() => setRevisionOpen(current => !current)}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {isEditingSurface
+                ? (zh ? '收起修订表单' : 'Collapse revision form')
+                : (zh ? '修改病历' : 'Edit clinical document')}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {editError === null ? null : (
@@ -1153,40 +1286,6 @@ function ClinicalDocumentPageContent({
           {!allowRevision && latestSignedDocument !== undefined ? signedPaper : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold">
-                  {revisionOpen
-                    ? (locale === 'zh-CN' ? '更新病历记录' : 'Update clinical document')
-                    : (locale === 'zh-CN' ? '门诊病历已签署' : 'Signed clinical document')}
-                </h4>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isInProgress && hasPendingInProgressRevision ? (
-                    <Button
-                      agentResponsibility
-                      disabled={mutationPending}
-                      onClick={() => { void handleDiscardNoteGroup() }}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {locale === 'zh-CN' ? '放弃修订草稿' : 'Discard revision draft'}
-                    </Button>
-                  ) : null}
-                  {defaultRevisionOpen || !!detail.clinicalDocument?.requiresReportUpdate || hasPendingInProgressRevision ? null : (
-                    <Button
-                      onClick={() => setRevisionOpen(current => !current)}
-                      size="sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      {revisionOpen
-                        ? (locale === 'zh-CN' ? '收起修订表单' : 'Collapse revision form')
-                        : (locale === 'zh-CN' ? '修改病历' : 'Edit clinical document')}
-                    </Button>
-                  )}
-                </div>
-              </div>
-
               {!revisionOpen ? (
                 signedPaper
               ) : isInProgress && !formalCorrectionMode ? (
@@ -1194,12 +1293,16 @@ function ClinicalDocumentPageContent({
               ) : (
                 /* 完诊后纠错路径：待签批变更已关闭，沿用完诊纠错修订提交 */
                 <ClinicalDocumentForm
+                  clean={paperMode === 'clean'}
+                  detail={detail}
+                  diagnoses={paperDiagnoses}
                   historyRequirements={detail.clinicalHistory}
                   content={latestSignedDocument.content}
                   formName={messages.clinicalDocumentRevisionForm}
                   idPrefix={`clinical-document-revision-${latestSignedDocument.compositionId}`}
                   includeRevisionReason
                   key={`${detail.caseId}:${latestSignedDocument.compositionId}`}
+                  locale={locale}
                   messages={messages}
                   onSubmit={(document, reason) => setRevisionPreview({
                     caseId: detail.caseId,
@@ -1210,9 +1313,13 @@ function ClinicalDocumentPageContent({
                     encounterVersion: detail.encounter.versionId,
                     reason,
                   })}
+                  paperMeta={paperMeta}
+                  paperRef={paperRef}
                   pending={actions.revise.pending}
                   pendingLabel={messages.revisingClinicalDocument}
+                  revisionNumber={latestSignedDocument.revisionNumber + 1}
                   submitLabel={messages.submitClinicalDocumentRevision}
+                  zoomPercent={zoomPercent}
                 />
               )}
 
@@ -1223,7 +1330,7 @@ function ClinicalDocumentPageContent({
                 }}
                 open={revisionPreview !== undefined}
               >
-                <AlertDialogContent className="sm:max-w-2xl">
+                <AlertDialogContent className="w-[calc(100%-2rem)] data-[size=default]:max-w-4xl data-[size=default]:sm:max-w-4xl">
                   <AlertDialogHeader>
                     <AlertDialogTitle>{messages.confirmClinicalDocumentRevision}</AlertDialogTitle>
                     <AlertDialogDescription>
@@ -1231,12 +1338,28 @@ function ClinicalDocumentPageContent({
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   {revisionPreview === undefined ? null : (
-                    <div className="flex max-h-[55vh] flex-col gap-4 overflow-y-auto text-sm">
-                      <ClinicalDocumentContentView
-                        content={revisionPreview.document}
-                        messages={messages}
-                      />
-                      <div>
+                    <div className="flex max-h-[65vh] flex-col gap-3 overflow-y-auto text-sm">
+                      <div className="rounded-md bg-muted/50 p-3">
+                        <ClinicalDocumentPaperFrame
+                          clean
+                          detail={detail}
+                          inDialog
+                          locale={locale}
+                          messages={messages}
+                          paperMeta={paperMeta}
+                          revisionNumber={latestSignedDocument.revisionNumber + 1}
+                          signed={false}
+                        >
+                          <ClinicalDocumentContentView
+                            content={revisionPreview.document}
+                            detail={detail}
+                            diagnoses={paperDiagnoses}
+                            locale={locale}
+                            messages={messages}
+                          />
+                        </ClinicalDocumentPaperFrame>
+                      </div>
+                      <div className="rounded-md border bg-muted/30 px-3 py-2">
                         <div className="text-xs text-muted-foreground">{messages.revisionReason}</div>
                         <div className="mt-1 whitespace-pre-wrap break-words font-medium">
                           {revisionPreview.reason}
@@ -1271,44 +1394,22 @@ function ClinicalDocumentPageContent({
             </div>
           )}
 
-          {signedDocuments.length < 2 ? null : <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
+          {signedDocuments.length < 2 ? null : <section aria-labelledby="signed-clinical-document-history-heading" className="cm-emr-print-hide flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
             <h4 className="text-sm font-semibold" id="signed-clinical-document-history-heading">
               {messages.signedClinicalDocumentHistory}
             </h4>
             <ol className="flex min-w-0 flex-col gap-3">
               {signedDocuments.map(document => (
-                <li className="min-w-0" key={document.documentId}>
-                  <details className="group rounded-md border">
-                    <summary className="flex cursor-pointer list-none items-start gap-3 rounded-md p-3 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                      <span className="flex min-w-0 flex-1 flex-col gap-2">
-                        <span className="flex flex-wrap items-center gap-2">
-                          <Badge variant="outline">
-                            {locale === 'zh-CN' ? `第 ${document.revisionNumber} 次签署` : `Signed #${document.revisionNumber}`}
-                          </Badge>
-                          {document.documentId === latestSignedDocument?.documentId
-                            ? <Badge variant="secondary">{locale === 'zh-CN' ? '当前生效' : 'Current'}</Badge> : null}
-                          <time className="text-xs text-muted-foreground" dateTime={document.signedAt}>
-                            {messages.signedAt} {formatClinicalDateTime(document.signedAt, locale)}
-                          </time>
-                        </span>
-                        {document.revisionReason === undefined ? null : (
-                          <span className="line-clamp-2 break-words text-sm text-muted-foreground">
-                            {messages.revisionReason}：{document.revisionReason}
-                          </span>
-                        )}
-                      </span>
-                      <ChevronDownIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 group-open:rotate-180" />
-                    </summary>
-                    <div className="flex min-w-0 flex-col gap-3 border-t p-3">
-                      {document.revisionReason === undefined ? null : (
-                        <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
-                          {messages.revisionReason}：{document.revisionReason}
-                        </p>
-                      )}
-                      <ClinicalDocumentContentView content={document.content} messages={messages} />
-                    </div>
-                  </details>
-                </li>
+                <SignedDocumentHistoryItem
+                  detail={detail}
+                  diagnoses={paperDiagnoses}
+                  document={document}
+                  isLatest={document.documentId === latestSignedDocument?.documentId}
+                  key={document.documentId}
+                  locale={locale}
+                  messages={messages}
+                  paperMeta={paperMeta}
+                />
               ))}
             </ol>
           </section>}
@@ -1329,8 +1430,103 @@ function ClinicalDocumentPageContent({
   )
 }
 
-const editorGridClassName = 'grid grid-cols-1 gap-0 divide-y'
-const revisionGridClassName = 'grid grid-cols-1 gap-3'
+type SignedClinicalDocumentRecord = NonNullable<DoctorCaseDetail['clinicalDocument']>['signed'][number]
+
+function SignedDocumentHistoryItem({
+  detail,
+  diagnoses,
+  document,
+  isLatest,
+  locale,
+  messages,
+  paperMeta,
+}: {
+  detail: DoctorCaseDetail
+  diagnoses: readonly PaperDiagnosisEntry[]
+  document: SignedClinicalDocumentRecord
+  isLatest: boolean
+  locale: WorkspaceLocale
+  messages: ReturnType<typeof getWorkspaceMessages>
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
+}): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false)
+  const [percent, setPercent] = useState<EmrPaperZoomPercent>(DEFAULT_EMR_PAPER_ZOOM)
+  const paperRef = useRef<HTMLElement>(null)
+  const zh = locale === 'zh-CN'
+  return (
+    <li className="min-w-0">
+      <details className="group rounded-md border bg-card" open={expanded}>
+        <summary
+          className="flex cursor-pointer list-none items-start gap-3 rounded-md p-3 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden"
+          onClick={event => {
+            event.preventDefault()
+            setExpanded(current => !current)
+          }}
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-2">
+            <span className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">
+                {zh ? `第 ${document.revisionNumber} 次签署` : `Signed #${document.revisionNumber}`}
+              </Badge>
+              {isLatest
+                ? <Badge variant="secondary">{zh ? '当前生效' : 'Current'}</Badge> : null}
+              <time className="text-xs text-muted-foreground tabular-nums" dateTime={document.signedAt}>
+                {messages.signedAt} {formatClinicalDateTime(document.signedAt, locale)}
+              </time>
+            </span>
+            {document.revisionReason === undefined ? null : (
+              <span className="line-clamp-2 break-words text-sm text-muted-foreground">
+                {messages.revisionReason}：{document.revisionReason}
+              </span>
+            )}
+          </span>
+          <ChevronDownIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 group-open:rotate-180" />
+        </summary>
+        <div className="flex min-w-0 flex-col gap-3 border-t p-3">
+          {document.revisionReason === undefined ? null : (
+            <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+              {messages.revisionReason}：{document.revisionReason}
+            </p>
+          )}
+          {expanded ? (
+            <div className="cm-emr-print-hide flex flex-wrap items-center justify-end gap-2">
+              <ClinicalDocumentZoomControl locale={locale} onChange={setPercent} value={percent} />
+              <Button onClick={() => printPaperElement(paperRef.current)} size="xs" type="button" variant="outline">
+                <PrinterIcon aria-hidden="true" data-icon="inline-start" />
+                {zh ? '打印病历' : 'Print record'}
+              </Button>
+            </div>
+          ) : null}
+          <div className="cm-emr-stage">
+            <ClinicalDocumentPaperFrame
+              clean
+              detail={detail}
+              locale={locale}
+              messages={messages}
+              paperMeta={paperMeta}
+              paperRef={paperRef}
+              revisionNumber={document.revisionNumber}
+              signed
+              signedAt={document.signedAt}
+              zoomPercent={percent}
+            >
+              <ClinicalDocumentContentView
+                content={document.content}
+                detail={detail}
+                diagnoses={diagnoses}
+                locale={locale}
+                messages={messages}
+              />
+            </ClinicalDocumentPaperFrame>
+          </div>
+        </div>
+      </details>
+    </li>
+  )
+}
+
+const paperStackClassName = 'flex flex-col gap-2'
+const reproductiveGridClassName = 'cm-emr-repro-grid grid grid-cols-1 gap-2 @min-[540px]/emr-paper:grid-cols-2'
 
 function applicableHistory(policy: ClinicalHistoryRequirements | undefined) {
   return policy?.reason !== 'non-female' && policy?.reason !== 'under-ten'
@@ -1347,20 +1543,22 @@ function isReproductiveHistoryRequired(
   return (historyRequirements?.requiredFields ?? []).includes(field)
 }
 
-function ClinicalFieldLabel({ htmlFor, label, muted = false, required }: {
+function ClinicalFieldLabel({ htmlFor, label, locale, muted = false, required }: {
   htmlFor: string
   label: string
+  locale: WorkspaceLocale
   muted?: boolean | undefined
   required: boolean
 }): React.JSX.Element {
   return (
-    <div className="inline-flex items-center gap-0.5">
-      <FieldLabel className={cn('pe-0!', muted && 'text-muted-foreground')} htmlFor={htmlFor}>{label}</FieldLabel>
+    <div className="cm-emr-label-col inline-flex items-baseline gap-0.5">
+      <FieldLabel className={cn('pe-0! font-bold text-foreground', muted && 'font-normal text-muted-foreground')} htmlFor={htmlFor}>{label}</FieldLabel>
       {required ? (
-        <span aria-hidden="true" data-required-indicator="" className="text-sm leading-none font-medium text-destructive select-none">
+        <span aria-hidden="true" data-required-indicator="" className="font-sans text-sm leading-none font-medium text-destructive select-none">
           *
         </span>
       ) : null}
+      <span aria-hidden="true" className={cn(muted && 'text-muted-foreground')}>{locale === 'zh-CN' ? '：' : ': '}</span>
     </div>
   )
 }
@@ -1398,11 +1596,11 @@ function ReproductiveHistoryGroup({
       expandButton.current?.focus({ preventScroll: true })
     }
   }, [collapsible, isOpen])
-  if (!collapsible) return <>{children(null)}</>
+  if (!collapsible) return <div className={gridClassName}>{children(null)}</div>
   const collapseAction = isOpen && !hasContent ? (
     <Button
       aria-expanded={true}
-      className="-my-1 text-muted-foreground"
+      className="cm-emr-edit-only -my-1 font-sans text-muted-foreground"
       disabled={disabled}
       onClick={() => {
         focusTarget.current = 'trigger'
@@ -1420,8 +1618,8 @@ function ReproductiveHistoryGroup({
     <div
       data-reproductive-history-disclosure={isOpen ? 'expanded' : 'collapsed'}
       className={cn(
-        'col-span-full min-w-0',
-        !isOpen && 'rounded-lg border border-dashed bg-muted/20',
+        'min-w-0',
+        !isOpen && 'cm-emr-edit-only rounded-md border border-dashed bg-muted/20 font-sans',
       )}
     >
       {!isOpen ? (
@@ -1435,9 +1633,9 @@ function ReproductiveHistoryGroup({
           ref={expandButton}
           type="button"
           variant="ghost"
-          className="h-auto w-full justify-between gap-3 rounded-lg border border-transparent px-3 py-2 text-left font-normal hover:bg-muted/45"
+          className="h-auto w-full justify-between gap-3 rounded-md border border-transparent px-3 py-1.5 text-left font-normal hover:bg-muted/45"
         >
-          <span className="min-w-0 text-sm font-medium text-muted-foreground">{messages.reproductiveHistoryGroup}</span>
+          <span className="min-w-0 text-xs font-medium text-muted-foreground">{messages.reproductiveHistoryGroup}</span>
           <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
             {messages.expandReproductiveHistory}
             <ChevronDownIcon aria-hidden="true" className="size-3.5" />
@@ -1458,10 +1656,18 @@ interface EditorFieldSpec {
 }
 
 function ClinicalRecordEditor({
+  detail,
+  diagnoses,
   reportBaseline,
   initial,
   origins, group, edits, review, recordChanges, previsitImportBatch,
-  fieldSource,
+  reportSources,
+  reportValue,
+  reportStale,
+  safeReportChoices,
+  reportDisabled,
+  onSubmitReportChoice,
+  ambientFieldSource,
   caseId,
   content,
   disabled,
@@ -1479,6 +1685,8 @@ function ClinicalRecordEditor({
   updates,
   historyRequirements,
 }: {
+  detail: DoctorCaseDetail
+  diagnoses: readonly PaperDiagnosisEntry[]
   reportBaseline: ClinicalDocumentContent | undefined
   initial: boolean
   group: ClinicalChangesetGroupView | undefined
@@ -1487,7 +1695,13 @@ function ClinicalRecordEditor({
   review(field: keyof ClinicalDocumentContent): ReturnType<typeof reportReviewDecision> | undefined
   origins: ClinicalChangesetGroupView['fieldOrigins']
   previsitImportBatch?: PrevisitImportBatch | undefined
-  fieldSource: (field: keyof ClinicalDocumentContent, label: string) => ReactNode
+  reportSources: ClinicalNoteReportSummary['sources'] | undefined
+  reportValue: string
+  reportStale: boolean
+  safeReportChoices: readonly ReportChoice[]
+  reportDisabled: boolean
+  onSubmitReportChoice: (choice: ReportChoice) => void
+  ambientFieldSource: (field: keyof ClinicalDocumentContent, label: string) => ReactNode
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
@@ -1505,6 +1719,7 @@ function ClinicalRecordEditor({
   pending: boolean
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
+  const zh = locale === 'zh-CN'
   const [expanded, setExpanded] = useState<ReadonlySet<keyof ClinicalDocumentContent>>(new Set())
   const focusTarget = useRef<string | null>(null)
   useLayoutEffect(() => {
@@ -1532,9 +1747,11 @@ function ClinicalRecordEditor({
     { field: 'menstrualHistory', label: messages.menstrualHistory, multiline: true },
     { field: 'obstetricHistory', label: messages.obstetricHistory, multiline: true },
   ] : []
-  const trailingFields: EditorFieldSpec[] = [
+  const examFields: EditorFieldSpec[] = [
     { field: 'physicalExamination', label: messages.physicalExamination, multiline: true },
     { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, multiline: true },
+  ]
+  const conclusionFields: EditorFieldSpec[] = [
     { field: 'assessment', label: messages.assessment, multiline: true },
     { field: 'disposition', label: messages.disposition, multiline: true },
     { field: 'followUp', label: messages.followUp, multiline: true },
@@ -1546,7 +1763,6 @@ function ClinicalRecordEditor({
     const optional = (initial && (field === 'disposition' || field === 'followUp'))
       || field === 'familyHistory' || field === 'allergyHistory'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
-    const trailing = collapseAction
     const fieldPath = clinicalDocumentFieldToChangesetPath(field)
     const fieldReview = review(field)
     const resolution = resolutions.get(field)!
@@ -1561,87 +1777,129 @@ function ClinicalRecordEditor({
       : []
     const remaining = value.split('\n').filter(line => !reportLines.includes(line.trim())).join('\n')
     const activeFillDraftId = resolution.mode === 'fill' ? resolution.draft.draftId : undefined
+    const printValue = resolution.mode === 'fill' && edits[field] === undefined ? '' : value
+    const hasMetaRow = Boolean(needsUpdate || updates?.fields[field] !== undefined)
 
     return (
-      <Field key={field} data-clinical-document-field={field} className="grid grid-cols-1 items-start gap-1.5 py-2 @min-[420px]/case-content:grid-cols-[5rem_minmax(0,1fr)]">
-        <div className="flex flex-wrap items-center justify-between gap-0.5 py-0.5 text-muted-foreground">
+      <Field key={field} data-clinical-document-field={field} className="cm-emr-row gap-1!">
+        <div className="cm-emr-row-layout flex flex-col gap-1 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
           <ClinicalFieldLabel
             htmlFor={id}
             label={label}
+            locale={locale}
             muted={reproductiveHistory && historyRequirements?.showByDefault === false}
             required={!optional}
           />
-          {needsUpdate && <Button size="xs" variant="link" type="button" className="h-auto p-0 text-warning"
-            aria-label={locale === 'zh-CN' ? `${label}复签需更新` : `Update ${label} to sign`}
-            onClick={() => document.getElementById(id)?.focus()}>
-            {locale === 'zh-CN' ? '复签需更新' : 'Update to sign'}
-          </Button>}
-          {updates?.fields[field] !== undefined || trailing != null ? (
-            <div className="flex items-center gap-1.5">
-              {updates?.fields[field] === undefined ? null : <span className="clinical-document-update-label" role="status">{messages.clinicalDocumentFieldUpdated}</span>}
-              {trailing}
-            </div>
-          ) : null}
-        </div>
-        <div className="min-w-0">
-        <RecordDraftField
-          change={resolution.mode === 'none' ? undefined : recordChanges.find(item => item.draftId === resolution.draft.draftId)}
-          group={edits[field] ? undefined : group}
-          review={fieldReview}
-          currentDoctorValue={value}
-          disabled={disabled}
-          fieldPath={fieldPath}
-          inlineDiffStrip
-          locale={locale}
-          onAdoptFill={onAdoptFill}
-          onAppendSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
-          onDismissDraft={onDismissDraft}
-          onReplaceWithSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
-          pending={pending}
-          resolution={resolution}
-        >
-          <div className={cn('relative flex min-w-0 flex-col gap-1', assistant && 'rounded-sm bg-info/10')}>
-            <div className={remaining !== value ? 'peer absolute inset-0 opacity-0 focus-within:static focus-within:opacity-100' : undefined}>
-            <ClinicalDocumentUpdateControl field={field} updates={updates}>
-              {multiline ? (
-                <Textarea
-                  data-dictation-case={caseId}
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {hasMetaRow ? (
+              <div className="cm-emr-edit-only cm-emr-print-hide flex flex-wrap items-center gap-1.5 font-sans">
+                {needsUpdate ? (
+                  <Button
+                    aria-label={zh ? `${label}复签需更新` : `Update ${label} to sign`}
+                    className="h-auto p-0 text-warning"
+                    onClick={() => document.getElementById(id)?.focus()}
+                    size="xs"
+                    type="button"
+                    variant="link"
+                  >
+                    {zh ? '复签需更新' : 'Update to sign'}
+                  </Button>
+                ) : null}
+                {updates?.fields[field] === undefined ? null : (
+                  <span className="clinical-document-update-label" role="status">{messages.clinicalDocumentFieldUpdated}</span>
+                )}
+              </div>
+            ) : null}
+            {field === 'physicalExamination' && !hasLeadingVitalsText(value) ? (
+              <ClinicalDocumentPaperVitalsStrip detail={detail} locale={locale} />
+            ) : null}
+            <div className="cm-emr-island" data-print-value={printValue}>
+              <span aria-hidden="true" className="cm-emr-island-bracket">[</span>
+              <div className="min-w-0 flex-1">
+                <RecordDraftField
+                  change={resolution.mode === 'none' ? undefined : recordChanges.find(item => item.draftId === resolution.draft.draftId)}
+                  group={edits[field] ? undefined : group}
+                  review={fieldReview}
+                  currentDoctorValue={value}
                   disabled={disabled}
-                  className="min-h-6 field-sizing-content resize-none border-transparent bg-transparent px-1 py-0 text-sm leading-6 shadow-none hover:bg-muted/40"
-                  id={id}
-                  maxLength={maxLength}
-                  minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
-                  onBlur={onBlur}
-                  onChange={event => {
-                    if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
-                    onChange(field, event.currentTarget.value, activeFillDraftId)
-                  }}
-                  required={!optional}
-                  value={value}
-                />
-              ) : (
-                <Input
-                  className="h-6 border-transparent bg-transparent px-1 py-0 text-sm shadow-none hover:bg-muted/40"
-                  data-dictation-case={caseId}
-                  disabled={disabled}
-                  id={id}
-                  maxLength={maxLength}
-                  minLength={optional ? undefined : 2}
-                  onBlur={onBlur}
-                  onChange={event => {
-                    if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
-                    onChange(field, event.currentTarget.value, activeFillDraftId)
-                  }}
-                  required={!optional}
-                  value={value}
-                />
-              )}
-            </ClinicalDocumentUpdateControl>
+                  fieldPath={fieldPath}
+                  inlineDiffStrip
+                  locale={locale}
+                  onAdoptFill={onAdoptFill}
+                  onAppendSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
+                  onDismissDraft={onDismissDraft}
+                  onReplaceWithSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
+                  pending={pending}
+                  resolution={resolution}
+                >
+                  <div className={cn('relative flex min-w-0 flex-col gap-1', assistant && 'rounded-sm bg-info/10')}>
+                    <div className={remaining !== value ? 'peer absolute inset-0 opacity-0 focus-within:static focus-within:opacity-100' : undefined}>
+                      <ClinicalDocumentUpdateControl field={field} updates={updates}>
+                        {multiline ? (
+                          <Textarea
+                            className="cm-emr-island-control field-sizing-content w-full resize-none"
+                            data-dictation-case={caseId}
+                            disabled={disabled}
+                            id={id}
+                            maxLength={maxLength}
+                            minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
+                            onBlur={onBlur}
+                            onChange={event => {
+                              if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
+                              onChange(field, event.currentTarget.value, activeFillDraftId)
+                            }}
+                            required={!optional}
+                            value={value}
+                          />
+                        ) : (
+                          <Input
+                            className="cm-emr-island-control h-8 w-full"
+                            data-dictation-case={caseId}
+                            disabled={disabled}
+                            id={id}
+                            maxLength={maxLength}
+                            minLength={optional ? undefined : 2}
+                            onBlur={onBlur}
+                            onChange={event => {
+                              if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
+                              onChange(field, event.currentTarget.value, activeFillDraftId)
+                            }}
+                            required={!optional}
+                            value={value}
+                          />
+                        )}
+                      </ClinicalDocumentUpdateControl>
+                    </div>
+                    {remaining !== value && <div className="px-1 text-sm leading-6 whitespace-pre-wrap peer-focus-within:hidden">{remaining}</div>}
+                  </div>
+                </RecordDraftField>
+                {resolution.mode !== 'none' && fieldReview && (
+                  <RecordSuggestionRow decision={fieldReview} zh={zh} disabled={disabled || pending} />
+                )}
+                {field === 'auxiliaryExamination' && reportSources?.map(item => (
+                  <ReportSuggestion
+                    batchEligible={safeReportChoices.some(choice => choice.reportId === item.reportId && choice.version === item.version)}
+                    disabled={reportDisabled}
+                    key={item.reportId + '/' + item.version}
+                    manualEdit={() => document.getElementById(id)?.focus()}
+                    source={item}
+                    stale={reportStale}
+                    submit={onSubmitReportChoice}
+                    value={reportValue}
+                    zh={zh}
+                  />
+                ))}
+              </div>
+              {collapseAction !== null ? (
+                <span className="cm-emr-edit-only cm-emr-print-hide self-center font-sans">{collapseAction}</span>
+              ) : null}
+              <span aria-hidden="true" className="cm-emr-island-bracket">]</span>
             </div>
-            {remaining !== value && <div className="px-1 text-sm leading-6 whitespace-pre-wrap peer-focus-within:hidden">{remaining}</div>}
-          </div>
-        </RecordDraftField>
-        {resolution.mode !== 'none' && fieldReview && <RecordSuggestionRow decision={fieldReview} zh={locale === 'zh-CN'} disabled={disabled || pending} />}
+            {assistant ? (
+              <span className="cm-emr-edit-only cm-emr-print-hide font-sans text-xs text-muted-foreground" title={origin.rationale}>
+                {zh ? (edited ? '基于助手修改' : '采纳助手') : (edited ? 'Edited from assistant' : 'Assistant accepted')}
+              </span>
+            ) : null}
             {(() => {
               const importedRecord = previsitImportBatch?.fields[field as PrevisitImportableField]
               if (!importedRecord) return null
@@ -1649,7 +1907,7 @@ function ClinicalRecordEditor({
               const firstQuote = importedRecord.citations[0]?.quote
               return (
                 <div
-                  className="mt-1 flex flex-wrap items-center gap-1.5 text-xs"
+                  className="cm-emr-edit-only cm-emr-print-hide mt-1 flex flex-wrap items-center gap-1.5 font-sans text-xs"
                   data-previsit-import-field-status={untouched ? 'self-reported-unverified' : 'doctor-edited'}
                 >
                   <Badge
@@ -1657,37 +1915,43 @@ function ClinicalRecordEditor({
                     className="px-1.5 py-0 text-[11px] font-normal"
                   >
                     {untouched
-                      ? (locale === 'zh-CN' ? '患者自述导入（待医生核对）' : 'Self-reported import (pending review)')
-                      : (locale === 'zh-CN' ? '医生已修改（待签署）' : 'Edited by doctor (pending sign)')}
+                      ? (zh ? '患者自述导入（待医生核对）' : 'Self-reported import (pending review)')
+                      : (zh ? '医生已修改（待签署）' : 'Edited by doctor (pending sign)')}
                   </Badge>
                   {untouched && firstQuote ? (
                     <span className="max-w-full truncate text-muted-foreground" title={firstQuote}>
-                      {locale === 'zh-CN' ? `出处：“${firstQuote}”` : `Quote: "${firstQuote}"`}
+                      {zh ? `出处：“${firstQuote}”` : `Quote: "${firstQuote}"`}
                     </span>
                   ) : null}
                 </div>
               )
             })()}
-            {assistant && <span className="text-xs text-muted-foreground" title={origin.rationale}>
-              {locale === 'zh-CN' ? edited ? '基于助手修改' : '采纳助手' : edited ? 'Edited from assistant' : 'Assistant accepted'}
-            </span>}
-            {fieldSource(field, label)}
+            {(() => {
+              const sourceNode = ambientFieldSource(field, label)
+              return sourceNode ? (
+                <div className="cm-emr-edit-only cm-emr-print-hide font-sans">{sourceNode}</div>
+              ) : null
+            })()}
             {field === 'physicalExamination' ? (
-              <PhysicalExamMeasurementsDraftList
-                disabled={disabled}
-                drafts={measurementDrafts}
-                locale={locale}
-                onAdopt={onAdoptFill}
-                onDismiss={onDismissDraft}
-                pending={pending}
-              />
+              <div className="cm-emr-edit-only cm-emr-print-hide font-sans">
+                <PhysicalExamMeasurementsDraftList
+                  disabled={disabled}
+                  drafts={measurementDrafts}
+                  locale={locale}
+                  onAdopt={onAdoptFill}
+                  onDismiss={onDismissDraft}
+                  pending={pending}
+                />
+              </div>
             ) : null}
+          </div>
         </div>
       </Field>
     )
   }
+
   const folded: EditorFieldSpec[] = []
-  const fields = [...leadingFields, ...reproductiveFields, ...trailingFields].map(spec => {
+  const mapFieldSpec = (spec: EditorFieldSpec) => {
     const { field, label } = spec
     const optional = field === 'familyHistory' || ((field === 'menstrualHistory' || field === 'obstetricHistory')
       && !isReproductiveHistoryRequired(historyRequirements, field))
@@ -1696,16 +1960,48 @@ function ClinicalRecordEditor({
       folded.push(spec)
       return null
     }
-    return renderField(spec, <Button size="xs" variant="ghost" type="button" onClick={() => toggle(field, false)}
-      aria-label={locale === 'zh-CN' ? '收起' + label : 'Collapse ' + label}><ChevronUpIcon /></Button>)
-  })
+    return renderField(spec, (
+      <Button
+        aria-label={zh ? '收起' + label : 'Collapse ' + label}
+        onClick={() => toggle(field, false)}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        <ChevronUpIcon aria-hidden="true" />
+      </Button>
+    ))
+  }
+
+  const renderedLeading = leadingFields.map(mapFieldSpec)
+  const renderedReproductive = reproductiveFields.map(mapFieldSpec)
+  const renderedExam = examFields.map(mapFieldSpec)
+  const renderedConclusion = conclusionFields.map(mapFieldSpec)
+
   return (
-    <FieldGroup className={editorGridClassName}>
-      {fields}
-      {folded.length > 0 && <div className="flex flex-wrap gap-1 py-2 text-muted-foreground">
-        {folded.map(({ field, label }) => <Button key={field} type="button" id={`${idPrefix}-${field}-expand`} variant="ghost"
-          size="xs" onClick={() => toggle(field, true)}><PlusIcon />{label}</Button>)}
-      </div>}
+    <FieldGroup className={paperStackClassName}>
+      {renderedLeading}
+      {renderedReproductive}
+      {renderedExam}
+      <ClinicalDocumentPaperDiagnosisSection diagnoses={diagnoses} locale={locale} />
+      {renderedConclusion}
+      {folded.length > 0 && (
+        <div className="cm-emr-edit-only cm-emr-print-hide flex flex-wrap gap-1 pt-1 font-sans text-muted-foreground">
+          {folded.map(({ field, label }) => (
+            <Button
+              id={`${idPrefix}-${field}-expand`}
+              key={field}
+              onClick={() => toggle(field, true)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              <PlusIcon aria-hidden="true" />
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
     </FieldGroup>
   )
 }
@@ -1732,27 +2028,43 @@ function readFormDocument(form: HTMLFormElement): { document: ClinicalDocumentCo
 }
 
 function ClinicalDocumentForm({
+  clean = false,
+  detail,
+  diagnoses,
   historyRequirements,
   content,
   formName,
   idPrefix,
   includeRevisionReason = false,
+  locale,
   messages,
   onSubmit,
+  paperMeta,
+  paperRef,
   pending,
   pendingLabel,
+  revisionNumber,
   submitLabel,
+  zoomPercent = DEFAULT_EMR_PAPER_ZOOM,
 }: {
+  clean?: boolean | undefined
+  detail: DoctorCaseDetail
+  diagnoses: readonly PaperDiagnosisEntry[]
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   formName: string
   idPrefix: string
   includeRevisionReason?: boolean
+  locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onSubmit: (document: ClinicalDocumentContent, reason: string) => void
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
+  paperRef?: React.Ref<HTMLElement> | undefined
   pending: boolean
   pendingLabel: string
+  revisionNumber?: number | undefined
   submitLabel: string
+  zoomPercent?: EmrPaperZoomPercent | undefined
 }): React.JSX.Element {
   const formRef = useRef<HTMLFormElement>(null)
   const [reasonText, setReasonText] = useState('')
@@ -1760,9 +2072,79 @@ function ClinicalDocumentForm({
     menstrualHistory: content.menstrualHistory ?? '',
     obstetricHistory: content.obstetricHistory ?? '',
   }))
+  const [physicalExamValue, setPhysicalExamValue] = useState(() => content.physicalExamination ?? '')
+  const renderRevisionRow = (
+    field: keyof ClinicalDocumentContent,
+    idSuffix: string,
+    label: string,
+    options: {
+      maxLength: number
+      minLength?: number | undefined
+      required: boolean
+      muted?: boolean | undefined
+      trailing?: ReactNode
+      onValueChange?: ((value: string) => void) | undefined
+    },
+  ) => {
+    const id = `${idPrefix}-${idSuffix}`
+    const defaultVal = content[field] ?? ''
+    const isReproductive = field === 'menstrualHistory' || field === 'obstetricHistory'
+    return (
+      <Field key={field} data-clinical-document-field={field} className="cm-emr-row gap-1!">
+        <div className={cn('flex flex-col gap-1', !isReproductive && 'cm-emr-row-layout @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5')}>
+          {isReproductive ? (
+            <div className="flex min-h-6 items-center justify-between gap-2">
+              <ClinicalFieldLabel
+                htmlFor={id}
+                label={label}
+                locale={locale}
+                muted={options.muted}
+                required={options.required}
+              />
+              {options.trailing}
+            </div>
+          ) : (
+            <ClinicalFieldLabel
+              htmlFor={id}
+              label={label}
+              locale={locale}
+              muted={options.muted}
+              required={options.required}
+            />
+          )}
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {field === 'physicalExamination' && !hasLeadingVitalsText(physicalExamValue) ? (
+              <ClinicalDocumentPaperVitalsStrip detail={detail} locale={locale} />
+            ) : null}
+            <div className="cm-emr-island" data-print-value={defaultVal}>
+              <span aria-hidden="true" className="cm-emr-island-bracket">[</span>
+              <Textarea
+                className="cm-emr-island-control field-sizing-content w-full flex-1 resize-none"
+                defaultValue={defaultVal}
+                id={id}
+                maxLength={options.maxLength}
+                minLength={options.minLength}
+                name={field}
+                onChange={event => {
+                  const nextVal = event.currentTarget.value
+                  event.currentTarget.closest<HTMLElement>('.cm-emr-island')?.setAttribute('data-print-value', nextVal)
+                  if (field === 'physicalExamination') setPhysicalExamValue(nextVal)
+                  options.onValueChange?.(nextVal)
+                }}
+                required={options.required}
+              />
+              <span aria-hidden="true" className="cm-emr-island-bracket">]</span>
+            </div>
+          </div>
+        </div>
+      </Field>
+    )
+  }
+
   return (
     <form
       aria-label={formName}
+      className="flex flex-col gap-3"
       ref={formRef}
       onSubmit={event => {
         event.preventDefault()
@@ -1770,203 +2152,112 @@ function ClinicalDocumentForm({
         onSubmit(document, reason)
       }}
     >
-      <FieldGroup className={revisionGridClassName}>
-        <Field className="flex flex-col gap-1.5 col-span-full">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-chief-complaint`} label={messages.chiefComplaint} required />
-          <Textarea
-            defaultValue={content.chiefComplaint}
-            id={`${idPrefix}-chief-complaint`}
-            maxLength={1_000}
-            minLength={2}
-            name="chiefComplaint"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-history`} label={messages.historyOfPresentIllness} required />
-          <Textarea
-            className="min-h-20"
-            defaultValue={content.historyOfPresentIllness}
-            id={`${idPrefix}-history`}
-            maxLength={5_000}
-            minLength={2}
-            name="historyOfPresentIllness"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-prior-history`} label={messages.priorMedicalHistory} required />
-          <Textarea
-            defaultValue={content.priorMedicalHistory}
-            id={`${idPrefix}-prior-history`}
-            maxLength={4_000}
-            minLength={2}
-            name="priorMedicalHistory"
-            required
-          />
-        </Field>
-        {(['familyHistory', 'allergyHistory'] as const).map(field => (
-          <Field key={field} className="flex flex-col gap-1.5">
-            <ClinicalFieldLabel htmlFor={`${idPrefix}-${field}`} label={messages[field]} required={false} />
-            <Textarea defaultValue={content[field] ?? ''} id={`${idPrefix}-${field}`} maxLength={4_000} name={field} />
-          </Field>
-        ))}
-        {(applicableHistory(historyRequirements) || hasReproductiveHistoryContent(content)) && <ReproductiveHistoryGroup
-          key={`${idPrefix}-reproductive`}
-          collapsible={historyRequirements?.showByDefault === false}
-          disabled={pending}
-          gridClassName={revisionGridClassName}
-          hasContent={hasReproductiveHistoryContent(reproductiveDraft)}
+      <div className="cm-emr-stage">
+        <ClinicalDocumentPaperFrame
+          clean={clean}
+          detail={detail}
+          locale={locale}
           messages={messages}
+          paperMeta={paperMeta}
+          paperRef={paperRef}
+          revisionNumber={revisionNumber}
+          signed={false}
+          zoomPercent={zoomPercent}
         >
-          {collapseAction => (['menstrualHistory', 'obstetricHistory'] as const).map(field => {
-            const required = isReproductiveHistoryRequired(historyRequirements, field)
-            const trailing = field === 'obstetricHistory' ? collapseAction : null
-            return (
-              <Field key={field} className="flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <ClinicalFieldLabel
-                    htmlFor={`${idPrefix}-${field}`}
-                    label={messages[field]}
-                    muted={historyRequirements?.showByDefault === false}
-                    required={required}
-                  />
-                  {trailing}
-                </div>
-                <Textarea
-                  defaultValue={content[field] ?? ''}
-                  id={`${idPrefix}-${field}`}
-                  maxLength={4_000}
-                  name={field}
-                  onChange={event => {
-                    const value = event.currentTarget.value
-                    setReproductiveDraft(current => ({ ...current, [field]: value }))
-                  }}
-                  required={required}
-                />
-              </Field>
-            )
-          })}
-        </ReproductiveHistoryGroup>}
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-examination`} label={messages.physicalExamination} required />
+          <FieldGroup className={paperStackClassName}>
+            {renderRevisionRow('chiefComplaint', 'chief-complaint', messages.chiefComplaint, { maxLength: 1_000, minLength: 2, required: true })}
+            {renderRevisionRow('historyOfPresentIllness', 'history', messages.historyOfPresentIllness, { maxLength: 5_000, minLength: 2, required: true })}
+            {renderRevisionRow('priorMedicalHistory', 'prior-history', messages.priorMedicalHistory, { maxLength: 4_000, minLength: 2, required: true })}
+            {renderRevisionRow('familyHistory', 'familyHistory', messages.familyHistory, { maxLength: 4_000, required: false })}
+            {renderRevisionRow('allergyHistory', 'allergyHistory', messages.allergyHistory, { maxLength: 4_000, required: false })}
+            {(applicableHistory(historyRequirements) || hasReproductiveHistoryContent(content)) && (
+              <ReproductiveHistoryGroup
+                key={`${idPrefix}-reproductive`}
+                collapsible={historyRequirements?.showByDefault === false}
+                disabled={pending}
+                gridClassName={reproductiveGridClassName}
+                hasContent={hasReproductiveHistoryContent(reproductiveDraft)}
+                messages={messages}
+              >
+                {collapseAction => (['menstrualHistory', 'obstetricHistory'] as const).map(field => renderRevisionRow(
+                  field,
+                  field,
+                  messages[field],
+                  {
+                    maxLength: 4_000,
+                    required: isReproductiveHistoryRequired(historyRequirements, field),
+                    muted: historyRequirements?.showByDefault === false,
+                    trailing: field === 'obstetricHistory' ? collapseAction : null,
+                    onValueChange: value => setReproductiveDraft(current => ({ ...current, [field]: value })),
+                  },
+                ))}
+              </ReproductiveHistoryGroup>
+            )}
+            {renderRevisionRow('physicalExamination', 'examination', messages.physicalExamination, { maxLength: 4_000, minLength: 2, required: true })}
+            {renderRevisionRow('auxiliaryExamination', 'auxiliary', messages.auxiliaryExamination, { maxLength: 4_000, minLength: 2, required: true })}
+            <ClinicalDocumentPaperDiagnosisSection diagnoses={diagnoses} locale={locale} />
+            {renderRevisionRow('assessment', 'assessment', messages.assessment, { maxLength: 4_000, minLength: 2, required: true })}
+            {renderRevisionRow('disposition', 'disposition', messages.disposition, { maxLength: 4_000, minLength: 2, required: true })}
+            {renderRevisionRow('followUp', 'follow-up', messages.followUp, { maxLength: 4_000, minLength: 2, required: true })}
+          </FieldGroup>
+        </ClinicalDocumentPaperFrame>
+      </div>
+      {includeRevisionReason ? (
+        <Field className="cm-emr-print-hide flex flex-col gap-1.5 rounded-md border border-warning/40 bg-warning/10 p-3 font-sans">
+          <ClinicalFieldLabel htmlFor={`${idPrefix}-reason`} label={messages.revisionReason} locale={locale} required />
           <Textarea
-            defaultValue={content.physicalExamination}
-            id={`${idPrefix}-examination`}
-            maxLength={4_000}
+            className="bg-card"
+            id={`${idPrefix}-reason`}
+            maxLength={500}
             minLength={2}
-            name="physicalExamination"
+            name="revisionReason"
+            onChange={event => setReasonText(event.currentTarget.value)}
             required
           />
         </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-auxiliary`} label={messages.auxiliaryExamination} required />
-          <Textarea
-            defaultValue={content.auxiliaryExamination}
-            id={`${idPrefix}-auxiliary`}
-            maxLength={4_000}
-            minLength={2}
-            name="auxiliaryExamination"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-assessment`} label={messages.assessment} required />
-          <Textarea
-            defaultValue={content.assessment}
-            id={`${idPrefix}-assessment`}
-            maxLength={4_000}
-            minLength={2}
-            name="assessment"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-disposition`} label={messages.disposition} required />
-          <Textarea
-            defaultValue={content.disposition}
-            id={`${idPrefix}-disposition`}
-            maxLength={4_000}
-            minLength={2}
-            name="disposition"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5 col-span-full">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-follow-up`} label={messages.followUp} required />
-          <Textarea
-            defaultValue={content.followUp}
-            id={`${idPrefix}-follow-up`}
-            maxLength={4_000}
-            minLength={2}
-            name="followUp"
-            required
-          />
-        </Field>
-        {includeRevisionReason ? (
-          <Field className="flex flex-col gap-1.5 col-span-full">
-            <ClinicalFieldLabel htmlFor={`${idPrefix}-reason`} label={messages.revisionReason} required />
-            <Textarea
-              id={`${idPrefix}-reason`}
-              maxLength={500}
-              minLength={2}
-              name="revisionReason"
-              onChange={event => setReasonText(event.currentTarget.value)}
-              required
-            />
-          </Field>
-        ) : null}
-        <div className="flex flex-wrap justify-end gap-2 col-span-full">
-          <Button
-            data-unavailable={includeRevisionReason && reasonText.trim().length < 2 ? '' : undefined}
-            disabled={pending}
-            type="submit"
-            variant="outline"
-          >
-            {pending
-              ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
-              : <ClipboardPenIcon aria-hidden="true" data-icon="inline-start" />}
-            {pending ? pendingLabel : submitLabel}
-          </Button>
-        </div>
-      </FieldGroup>
+      ) : null}
+      <div className="cm-emr-print-hide flex flex-wrap justify-end gap-2">
+        <Button
+          data-unavailable={includeRevisionReason && reasonText.trim().length < 2 ? '' : undefined}
+          disabled={pending}
+          type="submit"
+          variant="outline"
+        >
+          {pending
+            ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
+            : <ClipboardPenIcon aria-hidden="true" data-icon="inline-start" />}
+          {pending ? pendingLabel : submitLabel}
+        </Button>
+      </div>
     </form>
   )
 }
 
 export function ClinicalDocumentContentView({
   content,
+  detail,
+  diagnoses,
+  locale = 'zh-CN',
   messages,
   verifiedImportedFields,
 }: {
   content: ClinicalDocumentContent
+  detail?: DoctorCaseDetail | undefined
+  diagnoses?: readonly PaperDiagnosisEntry[] | undefined
+  locale?: WorkspaceLocale | undefined
   messages: ReturnType<typeof getWorkspaceMessages>
   verifiedImportedFields?: ReadonlySet<PrevisitImportableField> | undefined
 }): React.JSX.Element {
-  const fields = ['chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory', 'menstrualHistory', 'obstetricHistory', 'physicalExamination',
-    'auxiliaryExamination', 'assessment', 'disposition', 'followUp'] as const
-  const zh = messages.patient === '患者'
+  const resolvedDiagnoses = diagnoses ?? extractPaperDiagnoses(detail, undefined, locale)
   return (
-    <dl className="grid grid-cols-1 gap-3 text-sm @min-[768px]/case-content:grid-cols-2">
-      {fields.map(field => {
-        if (content[field] === undefined || ((field === 'menstrualHistory' || field === 'obstetricHistory') && !content[field])) return null
-        const verifiedImport = verifiedImportedFields?.has(field as PrevisitImportableField) === true
-        return <div key={field} data-clinical-document-field={field}>
-          <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-            <span>{messages[field]}</span>
-            {verifiedImport ? (
-              <Badge
-                variant="outline"
-                data-previsit-import-field-status="doctor-verified-signed"
-                className="px-1.5 py-0 text-[10px] font-normal"
-              >
-                {zh ? '医生已核验签署' : 'Verified & signed'}
-              </Badge>
-            ) : null}
-          </dt>
-          <dd className="whitespace-pre-wrap break-words font-medium">{content[field] || messages.clinicalHistoryNotRecorded}</dd>
-        </div>
-      })}
-    </dl>
+    <ClinicalDocumentPaperContentBody
+      content={content}
+      detail={detail}
+      diagnoses={resolvedDiagnoses}
+      locale={locale}
+      messages={messages}
+      showEmptyDiagnosis={detail !== undefined}
+      verifiedImportedFields={verifiedImportedFields}
+    />
   )
 }

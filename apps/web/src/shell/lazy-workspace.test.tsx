@@ -107,3 +107,25 @@ it('没有文件失效证据时，浏览器导入异常仍在原页重试', asyn
     vi.unstubAllGlobals()
   }
 })
+
+it('overlay 模式加载浮层模块时不渲染占位骨架屏，避免顶栏按钮下方跳出空白区块', async () => {
+  let resolveLoad!: () => void
+  const gate = new Promise<void>(resolve => { resolveLoad = resolve })
+  const Overlay = lazyWorkspace(async () => {
+    await gate
+    return { default: () => <p>已挂载浮层</p> }
+  }, 'overlay')
+
+  const { container } = render(
+    <div>
+      <button type="button">诊疗回顾</button>
+      <Overlay />
+    </div>,
+  )
+
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull()
+  expect(container.querySelectorAll('div')).toHaveLength(1)
+
+  await act(async () => { resolveLoad() })
+  expect(await screen.findByText('已挂载浮层')).toBeDefined()
+})

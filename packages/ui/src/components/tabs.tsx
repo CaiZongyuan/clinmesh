@@ -124,8 +124,33 @@ function TabsTrigger({
   )
 }
 
+const OPEN_MODAL_DIALOG_SELECTOR = '[aria-modal="true"][data-open]'
+const OPEN_BACKDROP_SELECTOR = '[data-slot$="-backdrop"][data-open]'
+
+function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === "function") {
+    ref(value)
+  } else if (ref && "current" in ref) {
+    ;(ref as React.MutableRefObject<T | null>).current = value
+  }
+}
+
+function hasExternalOpenModal(el: HTMLElement): boolean {
+  const doc = el.ownerDocument
+  const modals = doc.querySelectorAll<HTMLElement>(OPEN_MODAL_DIALOG_SELECTOR)
+  if (modals.length > 0) {
+    for (const modal of modals) {
+      if (!modal.contains(el)) return true
+    }
+    return false
+  }
+  return doc.querySelector(OPEN_BACKDROP_SELECTOR) !== null
+}
+
 function TabsContent({
   className,
+  ref,
+  inert,
   ...props
 }: RelaxOptional<
   Omit<
@@ -136,9 +161,47 @@ function TabsContent({
   className?: string | undefined
   children?: React.ReactNode | undefined
 }) {
+  const [panelEl, setPanelEl] = React.useState<HTMLDivElement | null>(null)
+  const mergedRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      setPanelEl(node)
+      assignRef(ref, node)
+    },
+    [ref]
+  )
+
+  React.useEffect(() => {
+    if (!panelEl) return
+
+    // Guard against an @ui-sdk/core tabs + presence bug: when a keepMounted panel exits while
+    // made `inert` by a modal that closes in the same tick, synchronous `animateOut` captures
+    // `wasInert = true` and leaves its cleanup in `stop`. Returning to that tab later invokes the
+    // stale cleanup and re-applies `inert=""` onto the active panel.
+    const clearStaleInert = () => {
+      if (inert) return
+      if (!panelEl.hasAttribute("data-selected") || panelEl.hasAttribute("hidden")) {
+        return
+      }
+      if (!panelEl.inert && !panelEl.hasAttribute("inert")) return
+      if (hasExternalOpenModal(panelEl)) return
+      panelEl.inert = false
+      panelEl.removeAttribute("inert")
+    }
+
+    clearStaleInert()
+
+    const Observer = panelEl.ownerDocument?.defaultView?.MutationObserver
+    if (!Observer) return
+    const observer = new Observer(clearStaleInert)
+    observer.observe(panelEl, { attributeFilter: ["data-selected", "hidden"] })
+    return () => observer.disconnect()
+  }, [panelEl, inert])
+
   return (
     <TabsPanelPrimitive
+      ref={mergedRef}
       className={cn("flex-1 text-sm outline-none", className)}
+      {...(inert !== undefined ? { inert } : {})}
       {...omitUndefined(props)}
     />
   )

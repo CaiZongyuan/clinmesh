@@ -63,11 +63,12 @@ test('Step 3.5: default theme parity, Left Primary Rail multi-space switching, R
     const expandedWidth = await rail.evaluate(el => Math.round(el.getBoundingClientRect().width))
     expect(expandedWidth).toBeGreaterThanOrEqual(180)
     await maybeShot('02-clinical-expanded-rail')
-    await rail.getByRole('button', { name: '折叠为极窄图标轨' }).click()
+    await rail.getByRole('button', { name: '收起左侧主导航栏' }).click()
     await expect(rail).toHaveAttribute('data-rail-mode', 'rail')
 
     // 3. Enable Mock Mode in Settings -> Models so fullscreen /chat can run deterministic pi-durable turns
-    await rail.getByRole('button', { name: '设置中心' }).click()
+    await rail.getByRole('button', { name: '用户菜单' }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await expect(page).toHaveURL(`${server.origin}/settings`)
     await page.getByRole('link', { name: '模型与服务商' }).click()
     await expect(page).toHaveURL(`${server.origin}/settings/models`)
@@ -109,11 +110,13 @@ test('Step 3.5: default theme parity, Left Primary Rail multi-space switching, R
 
     // 6. Searchable Settings Center (with clear & keyboard), Space Last-URL Memory, UI Components Sink, Shortcuts, multi-theme, Safe Mode, and "← 返回工作台"
     // First click on Settings restores the last visited settings sub-route (/settings/models from Step 3)
-    await rail.getByRole('button', { name: '设置中心' }).click()
+    await rail.getByRole('button', { name: '用户菜单' }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await expect(page).toHaveURL(`${server.origin}/settings/models`)
     await expect(page.locator('[data-cm="settings-back-to-app"]')).toBeVisible()
-    // Clicking the already-active Settings rail button resets to /settings root
-    await rail.getByRole('button', { name: '设置中心' }).click()
+    // Clicking Settings again while already in Settings resets to /settings root
+    await rail.getByRole('button', { name: '用户菜单' }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await expect(page).toHaveURL(`${server.origin}/settings`)
     await maybeShot('06-settings-appearance-default')
 

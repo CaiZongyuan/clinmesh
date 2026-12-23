@@ -168,7 +168,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       const widthWithoutRail = (await detailRegion.boundingBox())!.width
       expect(widthWithoutRail).toBeGreaterThan(widthWithRail + 200)
 
-      const expandRailBtn = adminPage.getByTestId('expand-assistant-rail-btn')
+      const expandRailBtn = adminPage.locator('[data-cm="header-assistant-trigger"]')
       await expect(expandRailBtn).toBeVisible()
       await expandRailBtn.click()
       await expect(assistantRail).toBeVisible()

@@ -1,0 +1,450 @@
+/* 门诊 A4 公文结构化病历单样式（全部派生自 ClinMesh 语义 Token，兼容 6 套主题、深浅色与缩放） */
+
+.cm-emr-stage {
+  container-type: inline-size;
+  container-name: emr-stage;
+  background: color-mix(in oklab, var(--muted) 72%, var(--background));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 12px 20px;
+  overflow-x: auto;
+}
+
+.cm-emr-paper {
+  --emr-effective-scale: var(--clinmesh-font-scale, 1);
+  position: relative;
+  container-type: inline-size;
+  container-name: emr-paper;
+  width: 100%;
+  max-width: 794px;
+  margin-inline: auto;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid color-mix(in oklab, var(--border-strong, var(--border)) 72%, var(--border));
+  border-radius: 2px;
+  padding: 34px 42px 26px;
+}
+
+.cm-emr-paper--dialog {
+  max-width: 100%;
+  padding: 24px 28px 18px;
+}
+
+.cm-emr-crop {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  opacity: 0.65;
+  transition: opacity var(--cm-duration-feedback, 120ms) ease;
+}
+
+.cm-emr-paper--clean .cm-emr-crop {
+  opacity: 0;
+}
+
+.cm-emr-crop--tl {
+  top: 16px;
+  left: 20px;
+  border-right: 1px solid var(--muted-foreground);
+  border-bottom: 1px solid var(--muted-foreground);
+}
+
+.cm-emr-crop--tr {
+  top: 16px;
+  right: 20px;
+  border-left: 1px solid var(--muted-foreground);
+  border-bottom: 1px solid var(--muted-foreground);
+}
+
+.cm-emr-crop--bl {
+  bottom: 16px;
+  left: 20px;
+  border-right: 1px solid var(--muted-foreground);
+  border-top: 1px solid var(--muted-foreground);
+}
+
+.cm-emr-crop--br {
+  bottom: 16px;
+  right: 20px;
+  border-left: 1px solid var(--muted-foreground);
+  border-top: 1px solid var(--muted-foreground);
+}
+
+.cm-emr-header {
+  position: relative;
+  text-align: center;
+  padding-bottom: 10px;
+  border-bottom: 1.5px solid color-mix(in oklab, var(--foreground) 78%, transparent);
+  margin-bottom: 12px;
+}
+
+.cm-emr-hospital {
+  font-family: "Heiti SC", "SimHei", var(--font-ui);
+  font-size: calc(1.3125rem * var(--emr-effective-scale));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.cm-emr-subtitle {
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", Georgia, serif;
+  font-size: calc(0.975rem * var(--emr-effective-scale));
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  margin-top: 3px;
+  color: var(--foreground);
+}
+
+.cm-emr-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  border-left: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  margin-bottom: 12px;
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.84375rem * var(--emr-effective-scale));
+}
+
+.cm-emr-meta-cell {
+  border-right: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  padding: 5px 8px;
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.cm-emr-meta-key {
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--foreground);
+}
+
+.cm-emr-meta-val {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+
+.cm-emr-meta-val.font-mono {
+  font-size: calc(0.75rem * var(--emr-effective-scale));
+}
+
+.cm-emr-divider {
+  border: none;
+  border-top: 1.5px solid color-mix(in oklab, var(--foreground) 78%, transparent);
+  margin: 0 0 14px;
+}
+
+.cm-emr-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.90625rem * var(--emr-effective-scale));
+  line-height: 1.68;
+}
+
+.cm-emr-row {
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-inline: -4px;
+}
+
+.cm-emr-label-col {
+  flex-shrink: 0;
+  min-width: 84px;
+  padding-top: 4px;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.cm-emr-label-col [data-slot="field-label"] {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.cm-emr-paper--clean .cm-emr-label-col {
+  padding-top: 1px;
+}
+
+.cm-emr-island {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--info) 6.5%, var(--card));
+  border: 1px solid transparent;
+  padding: 1px 4px;
+  transition: background var(--cm-duration-feedback, 120ms) ease,
+    border-color var(--cm-duration-feedback, 120ms) ease,
+    box-shadow var(--cm-duration-feedback, 120ms) ease;
+}
+
+.cm-emr-island:hover {
+  background: color-mix(in oklab, var(--info) 10%, var(--card));
+  border-color: color-mix(in oklab, var(--ring) 28%, transparent);
+}
+
+.cm-emr-island:focus-within {
+  background: var(--card);
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 24%, transparent);
+}
+
+.cm-emr-island-bracket {
+  color: color-mix(in oklab, var(--info) 58%, var(--muted-foreground));
+  font-family: var(--font-ui);
+  font-size: calc(0.8125rem * var(--emr-effective-scale));
+  line-height: 1.85;
+  user-select: none;
+  flex-shrink: 0;
+  padding-inline: 1px;
+}
+
+.cm-emr-island-control {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  min-height: 1.75rem !important;
+  padding: 2px 4px !important;
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui) !important;
+  font-size: calc(0.90625rem * var(--emr-effective-scale)) !important;
+  line-height: 1.65 !important;
+  color: var(--foreground) !important;
+}
+
+.cm-emr-island-control:focus-visible {
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+/* 填写岛内的 RecordSuggestionRow 保留清晰 UI 字体与差异高亮，并兼容光标恢复 */
+.cm-emr-island [data-record-decision] {
+  font-family: var(--font-ui);
+}
+
+.cm-emr-island [data-record-decision="suggestion"],
+.cm-emr-island [data-record-decision="conflict"],
+.cm-emr-island [data-record-decision="review"] {
+  margin-inline-start: 3px;
+}
+
+.cm-emr-paper--clean .cm-emr-island [data-record-decision] {
+  margin-inline-start: 0;
+}
+
+.cm-emr-island [data-record-suggestion-strip] {
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.90625rem * var(--emr-effective-scale));
+  line-height: 1.65;
+  padding: 2px 4px;
+}
+
+/* 清洁预览模式：保留原表单 DOM 与键盘焦点环，隐藏裁切线、填写岛底色、括号、必填星号与仅编辑态辅件 */
+.cm-emr-paper--clean .cm-emr-island {
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
+}
+
+.cm-emr-paper--clean .cm-emr-island:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.cm-emr-paper--clean .cm-emr-island:focus-within {
+  background: transparent;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 24%, transparent);
+}
+
+.cm-emr-paper--clean .cm-emr-island-bracket,
+.cm-emr-paper--clean .cm-emr-edit-only,
+.cm-emr-paper--clean [data-required-indicator] {
+  display: none !important;
+}
+
+.cm-emr-paper--clean .cm-emr-island-control {
+  resize: none !important;
+  padding-inline: 0 !important;
+  min-height: 1.55rem !important;
+}
+
+.cm-emr-paper--clean .cm-emr-island-control::placeholder {
+  color: transparent !important;
+}
+
+@media (forced-colors: active) {
+  .cm-emr-island:focus-within,
+  .cm-emr-paper--clean .cm-emr-island:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+.cm-emr-vitals-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 2px 0 4px;
+  font-size: calc(0.875rem * var(--emr-effective-scale));
+  color: var(--foreground);
+}
+
+.cm-emr-vital-val {
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+  font-size: calc(0.8125rem * var(--emr-effective-scale));
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--info) 7%, var(--card));
+}
+
+.cm-emr-paper--clean .cm-emr-vital-val {
+  background: transparent;
+  padding: 0 1px;
+}
+
+.cm-emr-diag-item {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--info) 6.5%, var(--card));
+}
+
+.cm-emr-diag-item .text-xs {
+  font-size: calc(0.75rem * var(--emr-effective-scale));
+}
+
+.cm-emr-paper--clean .cm-emr-diag-item {
+  background: transparent;
+  padding: 1px 0;
+}
+
+.cm-emr-sign-grid {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  border-left: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.84375rem * var(--emr-effective-scale));
+}
+
+.cm-emr-sign-grid .text-xs {
+  font-size: calc(0.75rem * var(--emr-effective-scale));
+}
+
+.cm-emr-sign-cell {
+  border-right: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 55%, var(--border));
+  padding: 6px 12px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.cm-emr-footer-note {
+  margin-top: 14px;
+  text-align: center;
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.78125rem * var(--emr-effective-scale));
+  color: var(--muted-foreground);
+}
+
+.cm-emr-page-num {
+  margin-top: 8px;
+  text-align: center;
+  font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+  font-size: calc(0.71875rem * var(--emr-effective-scale));
+  color: var(--muted-foreground);
+}
+
+/* 容器宽度 <= 720px（覆盖诊中、已完诊、历史版本等所有舞台容器）或窄屏（< 768px）统一回落 2 列并收平末行；独立弹窗纸张按 emr-paper <= 560px 回落 */
+@container case-content (max-width: 720px) {
+  .cm-emr-stage {
+    padding: 10px 8px 18px;
+  }
+}
+
+@container emr-stage (max-width: 720px) {
+  .cm-emr-paper {
+    padding: 18px 14px 16px;
+  }
+
+  .cm-emr-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cm-emr-meta-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .cm-emr-sign-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cm-emr-sign-blank {
+    display: none;
+  }
+}
+
+@container emr-paper (max-width: 560px) {
+  .cm-emr-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cm-emr-meta-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .cm-emr-sign-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cm-emr-sign-blank {
+    display: none;
+  }
+}
+
+@media screen and (max-width: 767px) {
+  .cm-emr-stage {
+    padding: 10px 8px 18px;
+  }
+
+  .cm-emr-paper {
+    padding: 18px 14px 14px;
+  }
+
+  .cm-emr-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cm-emr-meta-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .cm-emr-sign-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cm-emr-sign-blank {
+    display: none;
+  }
+}
