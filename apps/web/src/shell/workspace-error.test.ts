@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiClientError } from './api-client.ts'
-import { getWorkspaceErrorMessage } from './workspace-error.ts'
+import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
 import { getWorkspaceMessages } from './workspace-catalogs.ts'
 
 function signedConflict(owner: 'clinical-document' | 'prescription') {
@@ -128,4 +128,42 @@ it.each([
 ] as const)('explains the default admission ward in %s', (locale, expected) => {
   expect(getWorkspaceErrorMessage(new ApiClientError(409, 'INPATIENT_WARD_UNAVAILABLE', 'private ward detail'), getWorkspaceMessages(locale)))
     .toBe(expected)
+})
+
+it('maps 403 DEMO_PROFILE_CAPABILITY_DISABLED, PATIENT_CHANNEL_SCOPE_DENIED, and PRACTITIONER_ROLE_REQUIRED before generic permission denied', () => {
+  const zh = getWorkspaceMessages('zh-CN')
+  const en = getWorkspaceMessages('en-US')
+
+  const multiPack = new ApiClientError(403, 'DEMO_PROFILE_CAPABILITY_DISABLED', 'POST /api/his/v1/raw', undefined, undefined, {
+    details: {
+      capability: 'longitudinal-enrollment-and-multi-pack',
+      demoProfile: 'm1-outpatient',
+    },
+  })
+  expect(getWorkspaceErrorTitle(multiPack, zh, zh.operationFailed)).toBe('当前演示配置未开放此能力')
+  expect(getWorkspaceErrorTitle(multiPack, en, en.operationFailed)).toBe('Disabled in demo profile')
+  expect(getWorkspaceErrorMessage(multiPack, zh)).toBe('首期演示每次就诊仅支持启用一个完整专病管理包；请先停用当前专病包、点击“更换”，或切换至完整医院配置。')
+  expect(getWorkspaceErrorMessage(multiPack, zh)).not.toBe(zh.permissionDeniedDescription)
+  expect(getWorkspaceErrorMessage(multiPack, zh)).not.toContain('/api/his/v1/raw')
+  expect(getWorkspaceErrorMessage(multiPack, en)).toBe('The M1 outpatient demo profile supports one active management disease pack per visit. Disable or replace the active pack, or switch to the full-hospital profile.')
+
+  const inpatientDemo = new ApiClientError(403, 'DEMO_PROFILE_CAPABILITY_DISABLED', 'POST /api/his/v1/inpatient/secret', undefined, undefined, {
+    details: {
+      capability: 'inpatient',
+      demoProfile: 'm1-outpatient',
+    },
+  })
+  expect(getWorkspaceErrorMessage(inpatientDemo, zh)).toBe('当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。')
+  expect(getWorkspaceErrorMessage(inpatientDemo, en)).toBe('This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.')
+
+  const scopeDenied = new ApiClientError(403, 'PATIENT_CHANNEL_SCOPE_DENIED', 'raw')
+  expect(getWorkspaceErrorMessage(scopeDenied, zh)).toContain('患者通道')
+  expect(getWorkspaceErrorMessage(scopeDenied, zh)).not.toBe(zh.permissionDeniedDescription)
+
+  const roleRequired = new ApiClientError(403, 'PRACTITIONER_ROLE_REQUIRED', 'raw')
+  expect(getWorkspaceErrorMessage(roleRequired, zh)).toContain('有效岗位上下文')
+
+  const roleNotAllowed = new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'raw')
+  expect(getWorkspaceErrorTitle(roleNotAllowed, zh, zh.operationFailed)).toBe(zh.permissionDenied)
+  expect(getWorkspaceErrorMessage(roleNotAllowed, zh)).toBe(zh.permissionDeniedDescription)
 })
