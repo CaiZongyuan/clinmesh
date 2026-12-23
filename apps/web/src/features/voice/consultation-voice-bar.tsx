@@ -15,6 +15,7 @@ import {
   MicIcon,
   MicOffIcon,
   PauseCircleIcon,
+  RadioIcon,
   SquareIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -234,13 +235,24 @@ export function ConsultationVoiceBar({
             aria-label={zh ? '持续收音或按住说话' : 'Dictate or hold to talk'}
             className={compact ? 'h-7 shrink-0 touch-none select-none gap-1 px-2 text-xs' : 'min-h-8 touch-none select-none gap-1.5'}
             data-testid="voice-continuous-btn"
+            data-voice-mode={capture.activeMode ?? 'idle'}
             onFocus={() => setFocusedToolbarIndex(0)}
             size="xs"
             tabIndex={rovingTabIndex(0)}
+            title={zh
+              ? '点击开启/关闭持续录音；长按临时说话，松开发送（上滑取消）'
+              : 'Click to toggle hands-free recording; hold to talk and release to send (slide up to cancel)'}
             type="button"
             variant={slideCancelling ? 'destructive' : capture.isListening ? 'default' : 'outline'}
           >
-            <MicIcon aria-hidden="true" className="size-3.5" />
+            {continuousActive ? (
+              <RadioIcon
+                aria-hidden="true"
+                className="size-3.5 animate-pulse motion-reduce:animate-none"
+              />
+            ) : (
+              <MicIcon aria-hidden="true" className="size-3.5" />
+            )}
             <span>{slideCancelling ? (zh ? '松开取消' : 'Release to cancel')
               : capture.status === 'committing' ? (zh ? '整理中…' : 'Saving…')
                 : holdingActive ? (zh ? '松开发送' : 'Release to send')

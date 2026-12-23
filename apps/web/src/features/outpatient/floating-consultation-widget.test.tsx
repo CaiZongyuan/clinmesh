@@ -532,15 +532,43 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' })).toBeTruthy()
   })
 
-  it('#1013 精简顶栏去除贴边/精简/轻透冗余栏，支持放大/还原、拖拽／缩放与 AI/面对面模式切换', async () => {
+  it('单行顶栏与窗口控制副栏：支持贴边/精简/轻透、放大/还原协同、拖拽／缩放、模式切换与助手代问开关', async () => {
     const user = userEvent.setup()
     const participate = vi.fn(async () => {})
+    let grantEnabled = false
+    vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/voice/config')) {
+        return Response.json({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          sttAvailable: false,
+          ttsAvailable: false,
+          browserFallbackAllowed: true,
+          ttsOptions: [],
+          serverTokenConfigured: false,
+          policyDisabled: voicePolicyDisabled,
+          defaultVoice: null,
+          sampleRate: 16_000,
+          voices: [],
+        })
+      }
+      if (url.includes('/api/agents/consultation/enc-1/grant')) {
+        if (init?.method === 'POST') {
+          const parsed = JSON.parse(String(init.body)) as { enabled: boolean }
+          grantEnabled = parsed.enabled
+        }
+        return Response.json({ available: true, enabled: grantEnabled })
+      }
+      return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+    }))
     renderWidget(
       <FloatingConsultationWidget
         action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), participate, pending: false }}
         caseId="case-1"
         consultation={makeConsultation(4)}
         documentUpdateCount={0}
+        grantTarget={{ encounterId: 'enc-1', scope: 'scope-1' }}
         locale="zh-CN"
         messages={messages}
         onOpenRecord={vi.fn()}
@@ -551,38 +579,160 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
 
     await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
+    const dragHeader = pip.querySelector('[data-consultation-pip-drag]') as HTMLElement
+    const subbar = pip.querySelector('[data-consultation-pip-subbar]') as HTMLElement
+    const modeBar = pip.querySelector('[data-consultation-pip-mode-bar]') as HTMLElement
 
-    // 冗余副栏（贴边/精简/轻透）与音频上传试验已彻底移除
-    expect(screen.queryByRole('button', { name: '右下' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '精简' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '轻透' })).toBeNull()
+    // 顶栏保持简洁单行，仅承接标题/状态与右上角放大/收起；模式切换与助手代问开关位于独立模式条而非顶栏
+    expect(dragHeader.querySelector('[data-consultation-pip-maximize]')).not.toBeNull()
+    expect(dragHeader.querySelector('[data-consultation-pip-collapse]')).not.toBeNull()
+    expect(dragHeader.textContent).not.toContain('真人面对面')
+    expect(dragHeader.textContent).not.toContain('允许助手直接提问')
+    expect(subbar).not.toBeNull()
+    expect(modeBar).not.toBeNull()
+    const grantSwitch = await screen.findByRole('switch', { name: '允许助手直接提问' })
+    expect(modeBar.contains(grantSwitch)).toBe(true)
+    expect(grantSwitch.getAttribute('aria-checked')).toBe('false')
+    await user.click(grantSwitch)
+    await waitFor(() => expect(grantSwitch.getAttribute('aria-checked')).toBe('true'))
     expect(screen.queryByText(/患者同意本次上传百炼并转写/)).toBeNull()
 
-    // 放大 / 还原切换
+    // 副栏贴边吸附（右下 -> 中下 -> 左下）
+    await user.click(screen.getByRole('button', { name: '右下' }))
+    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
+    await user.click(screen.getByRole('button', { name: '中下' }))
+    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('mid-bottom')
+    await user.click(screen.getByRole('button', { name: '左下' }))
+    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('left-bottom')
+
+    // 副栏精简模式与轻透穿看切换
+    await user.click(screen.getByRole('button', { name: '精简' }))
+    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '轻透' }))
+    expect(pip.getAttribute('data-consultation-pip-peek')).toBe('true')
+    expect(pip.className).toContain('clinmesh-consultation-pip-peek')
+    await user.click(screen.getByRole('button', { name: '轻透' }))
+    expect(pip.getAttribute('data-consultation-pip-peek')).toBe('false')
+
+    // 放大 / 还原与精简、贴边协同：精简态点击放大自动退出精简；放大态点击贴边自动还原并吸附
     expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
+    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '右下' }))
+    expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
+    expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
+
+    // 放大后再还原
     await user.click(screen.getByRole('button', { name: '放大问诊悬浮窗' }))
     expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('true')
     await user.click(screen.getByRole('button', { name: '还原问诊悬浮窗' }))
     expect(pip.getAttribute('data-consultation-pip-maximized')).toBe('false')
 
     // 拖拽标题栏进入 custom 位置
-    const dragHandle = pip.querySelector('[data-consultation-pip-drag]') as HTMLElement
-    fireEvent.pointerDown(dragHandle, { button: 0, clientX: 200, clientY: 300 })
+    fireEvent.pointerDown(dragHeader, { button: 0, clientX: 200, clientY: 300 })
     fireEvent.pointerMove(window, { clientX: 260, clientY: 260 })
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-snap')).toBe('custom')
 
-    // 拖动右下角缩放正常生效
+    // 拖动右下角缩放自动退出精简模式
+    await user.click(screen.getByRole('button', { name: '精简' }))
+    expect(pip.getAttribute('data-consultation-pip-compact')).toBe('true')
     const resizeHandle = pip.querySelector('[data-consultation-pip-resize]') as HTMLElement
     fireEvent.pointerDown(resizeHandle, { button: 0, clientX: 500, clientY: 500 })
     fireEvent.pointerMove(window, { clientX: 580, clientY: 560 })
     fireEvent.pointerUp(window)
     expect(pip.getAttribute('data-consultation-pip-compact')).toBe('false')
 
-    // 顶栏直接切换「真人面对面」并走确认
+    // 独立模式条切换「真人面对面」并走确认
     await user.click(screen.getByRole('button', { name: '真人面对面' }))
     await user.click(screen.getByRole('button', { name: '确认切换' }))
     expect(participate).toHaveBeenCalledWith('face-to-face', 5, undefined)
+  })
+
+  it('无模式切换与只读态不渲染冗余模式条；收起胶囊朗读中展示状态并支持一键打断', async () => {
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'case-pill-stop-speech',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '陈志远',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+
+    // 新患者回复到达触发自动朗读：收起胶囊展示「正在朗读患者回复…」与「打断」按钮
+    rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(4)} />
+      </QueryClientProvider>,
+    )
+    expect(spokenUtterances).toHaveLength(1)
+    const pill = screen.getByRole('region', { name: '诊室问诊收起胶囊条' })
+    expect(pill.textContent).toContain('正在朗读患者回复…')
+    const stopSpeechBtn = screen.getByRole('button', { name: '停止当前患者朗读' })
+    expect(stopSpeechBtn.getAttribute('data-consultation-pill-stop-speech')).toBe('')
+    const cancelCount = cancelSpeech.mock.calls.length
+    await user.click(stopSpeechBtn)
+    expect(cancelSpeech).toHaveBeenCalledTimes(cancelCount + 1)
+    expect(screen.queryByRole('button', { name: '停止当前患者朗读' })).toBeNull()
+
+    // 展开且未提供 participate/grantTarget 时，不渲染模式条
+    await openRoleConsultationWindow(user)
+    const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
+    expect(pip.querySelector('[data-consultation-pip-mode-bar]')).toBeNull()
+
+    // 只读态即使传入 participate 与 grantTarget，也不渲染模式条
+    rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget
+          {...props}
+          action={{ ...props.action, participate: vi.fn(async () => {}) }}
+          consultation={makeConsultation(4)}
+          grantTarget={{ encounterId: 'enc-ro', scope: 'scope-ro' }}
+          readOnly={true}
+        />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole('complementary', { name: '诊室问诊悬浮窗' }).querySelector('[data-consultation-pip-mode-bar]')).toBeNull()
+  })
+
+  it('收起胶囊完整展示暂停收音、长按说话与上滑取消多态提示并支持点击恢复', async () => {
+    await renderSpeakingWidget()
+    const pill = screen.getByRole('region', { name: '诊室问诊收起胶囊条' })
+    expect(pill.textContent).toContain('点击开启持续录音，长按可临时说话')
+
+    // 长按与上滑取消提示
+    vi.useFakeTimers()
+    const voiceBtn = screen.getByRole('button', { name: '开始诊室语音听写' })
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 1, clientY: 160 })
+    act(() => vi.advanceTimersByTime(320))
+    expect(pill.textContent).toContain('请说话，松开发送（上滑取消）…')
+    expect(screen.getByRole('button', { name: '松开发送诊室语音' }).textContent).toContain('松开发送')
+    fireEvent.pointerMove(voiceBtn, { pointerId: 1, clientY: 90 })
+    expect(pill.textContent).toContain('松开即可取消本次语音发送')
+    expect(voiceBtn.textContent).toContain('松开取消')
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 1, clientY: 90 })
+    vi.useRealTimers()
+
+    // 展开后点击暂停收音，收起回胶囊应展示暂停态文案并支持点击一键恢复
+    const user = userEvent.setup()
+    await openRoleConsultationWindow(user)
+    await user.click(await screen.findByTestId('voice-pause-btn'))
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    const pausedPill = screen.getByRole('region', { name: '诊室问诊收起胶囊条' })
+    expect(pausedPill.textContent).toContain('已暂停收音 · 麦克风已关闭（点击右侧恢复）')
+    const resumeBtn = screen.getByRole('button', { name: '恢复诊室语音收音' })
+    expect(resumeBtn.getAttribute('data-voice-paused')).toBe('true')
+    expect(resumeBtn.textContent).toContain('已暂停')
+    await user.click(resumeBtn)
+    expect(screen.getByRole('button', { name: '开始诊室语音听写' }).getAttribute('data-voice-paused')).toBe('false')
   })
 
   it('未发送草稿跨收起／展开保留，且不同病例间严格隔离', async () => {
