@@ -148,14 +148,118 @@ const finishIntakeArgsSchema = z.strictObject({
 })
 
 const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
-  { name: 'read_knowledge', description: '按当前挂号与患者自述只读检索跨科采集参考，不含专病包名与未授权既往', parameters: { type: 'object', properties: { collections: { type: 'array', items: { type: 'string' } } } } },
-  { name: 'stage_visit_fact', description: '暂存本轮新增或修订的候选就诊事实（仅在整轮提交事务内正式落库）', parameters: { type: 'object', required: ['concept', 'status', 'time', 'quote'] } },
-  { name: 'remove_candidate_fact', description: '撤回本轮误暂存的候选事实', parameters: { type: 'object', required: ['candidateId'] } },
-  { name: 'stage_document_clue', description: '暂存患者口头提及但尚未上传的资料线索', parameters: { type: 'object', required: ['title', 'quote'] } },
-  { name: 'mark_suspected_risk', description: '仅向医生端重点展示的疑似风险及原话引用，不触发患者告警或队列变更', parameters: { type: 'object', required: ['quote', 'label'] } },
-  { name: 'select_question_widget', description: '选定下一问主题与受控交互控件，结束工具阶段并输出患者回复', parameters: { type: 'object' }, terminal: true },
-  { name: 'keep_question', description: '中途答疑或解释填写方式，保留原问题与控件继续问诊', parameters: { type: 'object' }, terminal: true },
-  { name: 'finish_intake', description: '收尾或应患者要求提前结束，生成 final_review 核对清单', parameters: { type: 'object' }, terminal: true },
+  {
+    name: 'read_knowledge',
+    description: '按当前挂号与患者自述只读检索跨科采集参考，不含专病包名与未授权既往',
+    parameters: {
+      type: 'object',
+      properties: {
+        collections: { type: 'array', items: { type: 'string' }, description: '要检索的采集集合标识列表' },
+      },
+    },
+  },
+  {
+    name: 'stage_visit_fact',
+    description: '暂存本轮新增或修订的候选就诊事实（仅在整轮提交事务内正式落库）',
+    parameters: {
+      type: 'object',
+      properties: {
+        candidateId: { type: 'string', description: '修订本轮已有候选事实时填写其编号' },
+        factId: { type: 'string', description: '修订既有就诊事实时填写其 UUID' },
+        subject: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '事实归属主体' },
+        concept: { type: 'string', description: '标准临床概念键（如 symptom.chest-discomfort）' },
+        conceptName: { type: 'string', description: '仅自定义概念填写的中文名称' },
+        status: { type: 'string', enum: ['present', 'absent', 'unknown', 'not-asked'], description: '事实状态' },
+        unknownReason: { type: 'string', enum: ['unsure', 'declined'], description: '状态为 unknown 时的原因' },
+        q: { type: 'object', description: '限定属性键值对象（如 onset、character、trigger、relief 等）' },
+        clearQ: { type: 'array', items: { type: 'string' }, description: '需要清空的限定属性键名列表' },
+        time: { type: ['string', 'null'], description: '患者原话中的时间表述，无则填 null' },
+        quote: { type: 'string', description: '本轮患者原话连续引用片段' },
+      },
+      required: ['concept', 'status', 'time', 'quote'],
+    },
+  },
+  {
+    name: 'remove_candidate_fact',
+    description: '撤回本轮误暂存的候选事实',
+    parameters: {
+      type: 'object',
+      properties: {
+        candidateId: { type: 'string', description: '待撤回的候选事实编号' },
+      },
+      required: ['candidateId'],
+    },
+  },
+  {
+    name: 'stage_document_clue',
+    description: '暂存患者口头提及但尚未上传的资料线索',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '资料名称' },
+        quote: { type: 'string', description: '本轮患者原话连续引用' },
+      },
+      required: ['title', 'quote'],
+    },
+  },
+  {
+    name: 'mark_suspected_risk',
+    description: '仅向医生端重点展示的疑似风险及原话引用，不触发患者告警或队列变更',
+    parameters: {
+      type: 'object',
+      properties: {
+        quote: { type: 'string', description: '本轮患者原话连续引用' },
+        label: { type: 'string', description: '简短风险提示标签' },
+      },
+      required: ['quote', 'label'],
+    },
+  },
+  {
+    name: 'select_question_widget',
+    description: '选定下一问主题与受控交互控件，结束工具阶段并输出患者回复',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string', description: '下一问主题键（简短英文/点分标识）' },
+        widget: {
+          type: 'object',
+          description: '受控交互控件对象；支持 kind 为 free_text/single_choice/multi_choice/timeline/number/scale/body_atlas/medication/document/conflict，均含 id 与 title，选项类含 options 数组（每项含 id 与 label）',
+        },
+        speakingFor: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '如患者明确切换代填主体则填写' },
+        chiefComplaint: { type: 'string', description: '面向医生的简短主诉概括' },
+        summary: { type: 'string', description: '面向医生的第三人称最新摘要' },
+        questions: { type: 'array', items: { type: 'string' }, description: '患者想问医生的原话列表' },
+        departmentMismatch: { type: 'string', description: '若症状与挂号科室明显不符则填写提示' },
+        intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
+      },
+    },
+    terminal: true,
+  },
+  {
+    name: 'keep_question',
+    description: '中途答疑或解释填写方式，保留原问题与控件继续问诊',
+    parameters: {
+      type: 'object',
+      properties: {
+        questions: { type: 'array', items: { type: 'string' }, description: '患者提问原话列表' },
+        intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
+      },
+    },
+    terminal: true,
+  },
+  {
+    name: 'finish_intake',
+    description: '收尾或应患者要求提前结束，生成 final_review 核对清单',
+    parameters: {
+      type: 'object',
+      properties: {
+        closure: { type: 'string', enum: ['clear', 'low-yield', 'declined', 'calling'], description: '收尾原因' },
+        chiefComplaint: { type: 'string', description: '面向医生的最终主诉概括' },
+        summary: { type: 'string', description: '面向医生的最终第三人称摘要' },
+      },
+    },
+    terminal: true,
+  },
 ]
 
 function hashKey(data: unknown) {
@@ -437,6 +541,9 @@ export async function suggestMultiStep(
   const outcome = await runtime.executePrevisitMultiStepTurn!({
     taskKey,
     requestId,
+    workspaceId: session.workspaceId,
+    epoch: session.epoch,
+    sessionId: session.sessionId,
     instructions: fullInstructions,
     userPayload: payload,
     tools: TOOL_DEFS,

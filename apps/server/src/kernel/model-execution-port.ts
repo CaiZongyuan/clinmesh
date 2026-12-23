@@ -76,6 +76,10 @@ export interface PrevisitMultiStepStepInput {
   readonly tools: readonly PrevisitMultiStepToolDef[]
   readonly signal: AbortSignal
   readonly onTextDelta?: ((delta: string) => void) | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+  readonly sessionId?: string | undefined
+  readonly requestId?: string | undefined
 }
 
 export interface PrevisitMultiStepUsage {
@@ -95,6 +99,8 @@ export interface PrevisitMultiStepStepResult {
 
 export interface PrevisitMultiStepProvider {
   readonly supportsUsageAccounting?: boolean | undefined
+  readonly isAvailable?: ((workspaceId: string) => boolean) | undefined
+  readonly isRuntimeAdapter?: boolean | undefined
   runStep(input: PrevisitMultiStepStepInput): Promise<PrevisitMultiStepStepResult>
 }
 
@@ -125,6 +131,9 @@ export interface PrevisitMultiStepTurnInput {
   readonly validatePreview?: ((text: string) => boolean) | undefined
   readonly validateFinalReply?: ((text: string) => boolean) | undefined
   readonly skills?: readonly string[] | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+  readonly sessionId?: string | undefined
 }
 
 export type PrevisitMultiStepTurnOutcome =
@@ -209,6 +218,43 @@ export const KERNEL_MODEL_EXECUTION_PORT = createPortToken<KernelModelExecutionP
   {
     owner: 'kernel',
     description: 'L0 bridge port for optional model execution, metering, and task recovery provided by agent-runtime',
+  },
+)
+
+export type PrevisitRuntimeLlmTarget =
+  | { readonly mode: 'mock'; readonly modelId: string }
+  | {
+      readonly mode: 'live'
+      readonly provider: 'openai-compatible' | 'anthropic' | 'gemini'
+      readonly modelId: string
+      readonly baseUrl?: string | undefined
+      readonly apiKey: string
+      readonly timeoutMs: number
+      readonly maxResponseBytes: number
+      readonly isServerDefault: boolean
+    }
+
+export type PrevisitRuntimeVoiceTarget =
+  | { readonly mode: 'inherit' }
+  | { readonly mode: 'mock'; readonly modelId: string }
+  | {
+      readonly mode: 'custom'
+      readonly provider: 'bailian' | 'funasr' | 'cosyvoice' | 'openai-compatible'
+      readonly modelId: string
+      readonly baseUrl?: string | undefined
+      readonly apiKey?: string | undefined
+    }
+
+export interface PrevisitServiceModelResolverPort {
+  resolveRuntimeLlm(workspaceId: string, capability: 'intake' | 'vision'): PrevisitRuntimeLlmTarget | undefined
+  resolveRuntimeVoice(workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget
+}
+
+export const PREVISIT_SERVICE_MODEL_RESOLVER_PORT = createPortToken<PrevisitServiceModelResolverPort>(
+  'previsit.service-model-resolver',
+  {
+    owner: 'previsit',
+    description: 'Internal runtime resolver for workspace previsit service models',
   },
 )
 

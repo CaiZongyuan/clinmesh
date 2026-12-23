@@ -421,7 +421,12 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const runtime = this.runtime()
     const mergedRecords = [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []]
     const mergedForbidden = [...terms, ...trusted?.forbiddenTerms ?? [], ...resolvedContext?.forbiddenTerms ?? []]
-    const useMultiStep = Boolean(text && runtime?.previsitMultiStepProvider && runtime.executePrevisitMultiStepTurn)
+    const useMultiStep = Boolean(
+      text
+      && runtime?.previsitMultiStepProvider
+      && runtime.executePrevisitMultiStepTurn
+      && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
+    )
     const result = (useMultiStep
       ? suggestMultiStep(runtime!, this.declarations, session, view, text, intake?.respondent ?? respondent, {
           ...trusted,

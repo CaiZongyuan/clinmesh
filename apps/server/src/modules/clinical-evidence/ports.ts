@@ -948,6 +948,11 @@ export interface DocumentRecognitionContext {
   readonly uploadedAt: string
   readonly force: boolean
   readonly signal?: AbortSignal | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+  readonly sessionId?: string | undefined
+  readonly bytes?: Buffer | undefined
+  readonly assertCurrent?: (() => void) | undefined
 }
 
 export type DocumentRecognizer = (

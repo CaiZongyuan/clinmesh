@@ -92,8 +92,10 @@ export interface ServerDefaultLlmConfig {
   baseUrl: string
   apiKey: string
   defaultModel: string
+  consultationModel?: string | undefined
   patientModel?: string | undefined
   timeoutMs: number
+  maxResponseBytes?: number | undefined
 }
 
 export interface ParsedLlmHeaders {
@@ -831,6 +833,10 @@ export class ClinMeshProviderRegistry {
 
   setMockResponder(responder: CustomMockResponder | undefined): void {
     this.#customMockResponder = responder
+  }
+
+  getServerDefaultConfig(): ServerDefaultLlmConfig | undefined {
+    return this.#serverDefault
   }
 
   get serverDefaultStatus(): LlmProviderStatusResponse {

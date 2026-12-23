@@ -19,7 +19,8 @@ import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
 import type { JsonChatCompletionsProvider } from './infrastructure/ai/openai-chat-completions.ts'
-import type { PrevisitMultiStepProvider } from './kernel/index.ts'
+import { createPrevisitVisionRecognizer } from './infrastructure/ai/previsit-vision-recognizer.ts'
+import { PREVISIT_SERVICE_MODEL_RESOLVER_PORT, type PrevisitMultiStepProvider } from './kernel/index.ts'
 import {
   applyMigrations,
   configureLiveSqliteConnection,
@@ -1761,6 +1762,18 @@ async function bootClinMeshRuntime(
     const caseSimulation = moduleHost.ports.tryResolve(CASE_SIMULATION_PORT)
     const laboratoryServicePublisher = moduleHost.ports.tryResolve(LABORATORY_SERVICE_PUBLISHER_PORT)
     const modelExec = moduleHost.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+    const bootClinicalEvidence = moduleHost.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+    const bootPrevisitModelResolver = moduleHost.ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
+    if (
+      bootClinicalEvidence?.attachDocumentRecognizer !== undefined
+      && bootPrevisitModelResolver !== undefined
+      && agentRuntime?.modelUsageMeter !== undefined
+    ) {
+      bootClinicalEvidence.attachDocumentRecognizer(createPrevisitVisionRecognizer({
+        resolveTarget: workspaceId => bootPrevisitModelResolver.resolveRuntimeLlm(workspaceId, 'vision'),
+        usage: agentRuntime.modelUsageMeter,
+      }))
+    }
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
       leaseDurationMs: computeOutboxLeaseDurationMs(aiTimeoutMs),

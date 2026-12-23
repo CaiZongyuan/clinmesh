@@ -600,7 +600,12 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       for (const listener of previewListeners) listener(preview)
     }
     const runtime = this.runtime()
-    const useMultiStep = Boolean(text && runtime?.previsitMultiStepProvider && runtime.executePrevisitMultiStepTurn)
+    const useMultiStep = Boolean(
+      text
+      && runtime?.previsitMultiStepProvider
+      && runtime.executePrevisitMultiStepTurn
+      && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
+    )
     const result = (useMultiStep
       ? suggestMultiStep(runtime!, this.declarations, session, view, text, respondent, {
           signal,

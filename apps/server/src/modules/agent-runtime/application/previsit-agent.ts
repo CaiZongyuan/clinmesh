@@ -348,6 +348,10 @@ export async function runMultiStepPrevisitTurn(
         tools: offeredTools,
         signal: input.signal,
         ...(onTextDelta !== undefined ? { onTextDelta } : {}),
+        ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+        ...(input.epoch !== undefined ? { epoch: input.epoch } : {}),
+        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        requestId: input.requestId,
       })
     } catch {
       if (input.signal.aborted) {

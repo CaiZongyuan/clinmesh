@@ -1,0 +1,495 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import jpeg from 'jpeg-js'
+import { describe, expect, it, type TestContext } from 'vitest'
+import WebSocket from 'ws'
+import {
+  documentReceiptSchema,
+  documentRecognitionResponseSchema,
+  previsitTrialIssueResponseSchema,
+} from '@clinmesh/contracts/patient-channel'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import {
+  previsitMonitorSessionDetailSchema,
+  previsitServiceModelsResponseSchema,
+} from '@clinmesh/contracts/previsit-monitor'
+import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
+import { voiceSttServerMessageSchema, type VoiceSttServerMessage } from '@clinmesh/contracts/voice'
+import { readServerConfig } from '../src/config.ts'
+import { createPrevisitMultiStepRuntimeProvider } from '../src/infrastructure/ai/previsit-multistep-model.ts'
+import { createPrevisitVisionRecognizer } from '../src/infrastructure/ai/previsit-vision-recognizer.ts'
+import { startServer } from '../src/server.ts'
+import { commandHeaders, createRegisteredCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { syntheticGuidelinePdf } from './fixtures/synthetic-guideline-pdf.ts'
+import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
+
+const ORIGIN = 'http://localhost'
+const PASSWORD = 'Synthetic-Wiring-Password-2026!'
+
+function makeSyntheticJpeg(seed = 1): Buffer {
+  const data = Buffer.alloc(64)
+  for (let i = 0; i < 64; i += 4) {
+    data[i] = (seed * 41 + i * 7) & 255
+    data[i + 1] = (seed * 59 + i * 11) & 255
+    data[i + 2] = (seed * 97 + i * 17) & 255
+    data[i + 3] = 255
+  }
+  return Buffer.from(jpeg.encode({ data, width: 4, height: 4 }, 90).data)
+}
+
+function createBaseOptions(context: TestContext, prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  return {
+    databasePath: join(root, 'wiring.sqlite'),
+    migrationMode: 'apply' as const,
+    demoPassword: PASSWORD,
+    passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    authBaseUrl: ORIGIN,
+    trustedOrigins: [ORIGIN],
+    authSecret: 'synthetic-wiring-auth-secret-at-least-32-chars',
+    cursorSecret: 'synthetic-wiring-cursor-secret-at-least-32-chars',
+    dataGovernance: { runtimeDataDir: root, syncOnBoot: false },
+    skipStartupExamVerification: true,
+    trialEntryEnabled: true,
+  }
+}
+
+function sseResponse(events: readonly unknown[]): Response {
+  const payload = [
+    ...events.map(event => `data: ${JSON.stringify(event)}\n\n`),
+    'data: [DONE]\n\n',
+  ].join('')
+  return new Response(payload, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
+
+describe('预问诊四项核心运行态接线', () => {
+  it('CLINMESH_PREVISIT_TRIAL_ENTRY 在 sandbox 默认开启、在 live 默认关闭并允许显式覆盖', () => {
+    const baseEnv = {
+      CLINMESH_DATABASE_PATH: '/tmp/synthetic-previsit-config.sqlite',
+      CLINMESH_AUTH_SECRET: 'synthetic-config-auth-secret-at-least-32-chars',
+      CLINMESH_CURSOR_SECRET: 'synthetic-config-cursor-secret-at-least-32-chars',
+    }
+    const sandboxDefault = readServerConfig({ ...baseEnv, CLINMESH_DEMO_PASSWORD: PASSWORD }, '/isolated-config-dir', { worldMode: 'sandbox' })
+    expect(sandboxDefault.previsitTrialEntry).toBe(true)
+
+    const sandboxOff = readServerConfig(
+      { ...baseEnv, CLINMESH_DEMO_PASSWORD: PASSWORD, CLINMESH_PREVISIT_TRIAL_ENTRY: 'false' },
+      '/isolated-config-dir',
+      { worldMode: 'sandbox' },
+    )
+    expect(sandboxOff.previsitTrialEntry).toBe(false)
+
+    const liveDefault = readServerConfig(baseEnv, '/isolated-config-dir', { worldMode: 'live' })
+    expect(liveDefault.previsitTrialEntry).toBe(false)
+
+    const liveOn = readServerConfig(
+      { ...baseEnv, CLINMESH_PREVISIT_TRIAL_ENTRY: 'true' },
+      '/isolated-config-dir',
+      { worldMode: 'live' },
+    )
+    expect(liveOn.previsitTrialEntry).toBe(true)
+  })
+
+  it('未注入测试桩时默认装配多步适配器，切换 intake=mock 即可真实走 multi-step 并写入监控 Trace', async context => {
+    const runtime = await createTestClinMeshRuntime(createBaseOptions(context, 'cm-wiring-intake-'))
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+
+    const initialModelsRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      headers: commandHeaders(adminCookie),
+    })
+    expect(initialModelsRes.status).toBe(200)
+    const initialModels = previsitServiceModelsResponseSchema.parse(await initialModelsRes.json())
+    // 默认真实运行时适配器不应在无服务端默认配置时误报 inherited-mock
+    expect(initialModels.effective.intake.effectiveSource).toBe('unconfigured')
+
+    const updateRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({
+        services: {
+          intake: { mode: 'custom', provider: 'mock', modelId: 'mock-intake-v1' },
+        },
+      }),
+    })
+    expect(updateRes.status, await updateRes.clone().text()).toBe(200)
+
+    const trialRes = await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'cardiology' }),
+    })
+    expect(trialRes.status).toBe(200)
+    const { sessionId } = previsitTrialIssueResponseSchema.parse(await trialRes.json())
+    const cookie = trialRes.headers.get('set-cookie')!.split(';')[0]!
+    const pageId = trialRes.headers.get('x-patient-page') ?? sessionId
+
+    const msgRes = await runtime.app.request('/api/patient-channel/previsit/task', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'content-type': 'application/json',
+        'x-patient-page': pageId,
+        'idempotency-key': `msg-${randomUUID()}`,
+      },
+      body: JSON.stringify({ action: 'message', revision: 0, text: '我这两天有点胸闷' }),
+    })
+    expect(msgRes.status, await msgRes.clone().text()).toBe(200)
+    const taskView = previsitTaskViewSchema.parse(await msgRes.json())
+    expect(taskView.turns.at(-1)?.mode).toBe('model')
+    expect(taskView.turns.at(-1)?.widget?.kind).toBe('free_text')
+    expect(taskView.turns.at(-1)?.reply).toContain('持续多久')
+
+    const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: commandHeaders(adminCookie),
+    })
+    expect(detailRes.status).toBe(200)
+    const detail = previsitMonitorSessionDetailSchema.parse(await detailRes.json())
+    expect(detail.session.hasTrace).toBe(true)
+    expect(detail.turns.at(-1)?.provider).toBe('mock')
+    expect(detail.turns.at(-1)?.model).toBe('mock-intake-v1')
+  })
+
+  it('runtime 默认挂载视觉识别适配器：vision=mock 可识别 JPEG、PDF 保持未识别且撤回后不回写', async context => {
+    const runtime = await createTestClinMeshRuntime(createBaseOptions(context, 'cm-wiring-vision-'))
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const { registration, registrarCookie } = await createRegisteredCase(runtime, PASSWORD)
+
+    const issue = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: commandHeaders(registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }),
+    })
+    expect(issue.status).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
+    const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ entryToken }),
+    })
+    const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+    const pageId = exchange.headers.get('x-patient-page')!
+
+    const updateVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({
+        services: {
+          vision: { mode: 'custom', provider: 'mock', modelId: 'mock-vision-v1' },
+        },
+      }),
+    })
+    expect(updateVision.status).toBe(200)
+
+    const uploadJpeg = async (seed: number) => {
+      const bytes = makeSyntheticJpeg(seed)
+      const res = await runtime.app.request('/api/patient-channel/documents', {
+        method: 'POST',
+        headers: {
+          origin: ORIGIN,
+          cookie,
+          'content-type': 'image/jpeg',
+          'x-patient-page': pageId,
+          'idempotency-key': randomUUID(),
+          'x-document-institution': encodeURIComponent('模拟外院'),
+          'x-document-date': '2026-12-20',
+        },
+        body: new Uint8Array(bytes),
+      })
+      expect(res.status, await res.clone().text()).toBe(200)
+      return documentReceiptSchema.parse(await res.json())
+    }
+
+    const receipt = await uploadJpeg(7)
+    const recRes = await runtime.app.request(`/api/patient-channel/documents/${receipt.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json', 'x-patient-page': pageId },
+      body: JSON.stringify({}),
+    })
+    expect(recRes.status, await recRes.clone().text()).toBe(200)
+    const rec = documentRecognitionResponseSchema.parse(await recRes.json())
+    expect(rec.status).toBe('recognized')
+    if (rec.status === 'recognized') {
+      expect(rec.recognition.category).toBe('report')
+      expect(rec.recognition.reportItems?.[0]?.name).toBe('白细胞计数')
+    }
+
+    // 撤回后再识别返回 409 withdrawn，不回写识别摘要
+    const withdrawRes = await runtime.app.request(`/api/patient-channel/documents/${receipt.documentId}/withdraw`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId },
+    })
+    expect(withdrawRes.status, await withdrawRes.clone().text()).toBe(200)
+    const afterWithdrawRec = await runtime.app.request(`/api/patient-channel/documents/${receipt.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json', 'x-patient-page': pageId },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(afterWithdrawRec.status).toBe(409)
+    expect(documentRecognitionResponseSchema.parse(await afterWithdrawRec.json()).status).toBe('withdrawn')
+
+    // PDF 保持 unrecognized 且不抛错
+    const pdfUpload = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'content-type': 'application/pdf',
+        'x-patient-page': pageId,
+        'idempotency-key': randomUUID(),
+        'x-document-institution': encodeURIComponent('模拟外院'),
+        'x-document-date': '2026-12-20',
+      },
+      body: new Uint8Array(syntheticGuidelinePdf([['Synthetic note']])),
+    })
+    expect(pdfUpload.status).toBe(200)
+    const pdfReceipt = documentReceiptSchema.parse(await pdfUpload.json())
+    const pdfRecRes = await runtime.app.request(`/api/patient-channel/documents/${pdfReceipt.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json', 'x-patient-page': pageId },
+      body: JSON.stringify({}),
+    })
+    expect(pdfRecRes.status).toBe(200)
+    expect(documentRecognitionResponseSchema.parse(await pdfRecRes.json()).status).toBe('unrecognized')
+  })
+
+  it('患者端语音路由实时消费工作区 stt / tts 自定义 mock 配置', async context => {
+    const runtime = await createTestClinMeshRuntime(createBaseOptions(context, 'cm-wiring-voice-'))
+    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port: 0, identity: runtime.identity, voice: runtime.voice })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const { port } = server.address() as AddressInfo
+    context.onTestFinished(async () => {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await runtime.close()
+    })
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const trialRes = await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'ent' }),
+    })
+    expect(trialRes.status).toBe(200)
+    const { sessionId } = previsitTrialIssueResponseSchema.parse(await trialRes.json())
+    const cookie = trialRes.headers.get('set-cookie')!.split(';')[0]!
+    const pageId = trialRes.headers.get('x-patient-page') ?? sessionId
+
+    const beforeRes = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(beforeRes.status).toBe(200)
+    expect(await beforeRes.json()).toMatchObject({ sttAvailable: false, ttsAvailable: false })
+
+    const updateVoice = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({
+        services: {
+          stt: { mode: 'custom', provider: 'mock', modelId: 'mock-stt-v1' },
+          tts: { mode: 'custom', provider: 'mock', modelId: 'mock-tts-v1' },
+        },
+      }),
+    })
+    expect(updateVoice.status).toBe(200)
+
+    const afterRes = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(afterRes.status).toBe(200)
+    expect(await afterRes.json()).toMatchObject({ available: true, sttAvailable: true, ttsAvailable: true })
+
+    const ttsRes = await runtime.app.request('/api/patient-channel/previsit/voice/tts', {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json', 'x-patient-page': pageId },
+      body: JSON.stringify({ text: '请问今天哪里不舒服？' }),
+    })
+    expect(ttsRes.status).toBe(200)
+    expect(ttsRes.headers.get('content-type')).toBe('audio/wav')
+    expect(ttsRes.headers.get('x-clinmesh-voice')).toBe('mock')
+    const wav = Buffer.from(await ttsRes.arrayBuffer())
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF')
+    expect(wav.toString('ascii', 8, 12)).toBe('WAVE')
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/patient-channel/previsit/voice/stt`, ['cm-previsit-v1', pageId], {
+      headers: { origin: ORIGIN, cookie },
+    })
+    const received: VoiceSttServerMessage[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.once('error', reject)
+      ws.on('message', data => {
+        const msg = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+        received.push(msg)
+        if (msg.type === 'ready') ws.send(JSON.stringify({ type: 'stop' }))
+        if (msg.type === 'final') {
+          ws.close()
+          resolve()
+        }
+      })
+      ws.once('open', () => {
+        ws.send(JSON.stringify({ type: 'start', mode: 'hold' }))
+      })
+    })
+    expect(received.map(item => item.type)).toEqual(['ready', 'final'])
+  })
+
+  it('live 适配器通过 pi-ai 正确处理 OpenAI 兼容工具调用流、文本预览与视觉 JSON 摘录并计账', async () => {
+    const attempts: Array<{ begun: unknown; settled: unknown }> = []
+    const usageRecorder = {
+      run: async <T>(_ws: string, signal: AbortSignal | undefined, fn: (s: AbortSignal) => Promise<T>) =>
+        fn(signal ?? AbortSignal.timeout(5_000)),
+      begin: (input: unknown) => {
+        attempts.push({ begun: input, settled: undefined })
+        return `attempt-${attempts.length}`
+      },
+      settle: (_id: string, outcome: unknown) => {
+        attempts[attempts.length - 1]!.settled = outcome
+      },
+    }
+
+    const requestBodies: Array<Record<string, unknown>> = []
+    let callIdx = 0
+    const provider = createPrevisitMultiStepRuntimeProvider({
+      resolveTarget: () => ({
+        mode: 'live',
+        provider: 'openai-compatible',
+        modelId: 'glm-5.3-flash',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'sk-synthetic-not-real',
+        timeoutMs: 10_000,
+        maxResponseBytes: 1_048_576,
+        isServerDefault: true,
+      }),
+      usage: usageRecorder,
+      fetchImpl: async (_url, init) => {
+        requestBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        callIdx += 1
+        if (callIdx === 1) {
+          return sseResponse([
+            {
+              id: 'chatcmpl-1',
+              model: 'glm-5.3-flash',
+              choices: [{
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [{
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'select_question_widget', arguments: '{"topic":"onset"}' },
+                  }],
+                },
+                finish_reason: 'tool_calls',
+              }],
+              usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+            },
+          ])
+        }
+        return sseResponse([
+          {
+            id: 'chatcmpl-2',
+            model: 'glm-5.3-flash',
+            choices: [{ index: 0, delta: { role: 'assistant', content: '请问胸闷' }, finish_reason: null }],
+          },
+          {
+            id: 'chatcmpl-2',
+            model: 'glm-5.3-flash',
+            choices: [{ index: 0, delta: { content: '多久了？' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 80, completion_tokens: 10, total_tokens: 90 },
+          },
+        ])
+      },
+    })
+
+    const step1 = await provider.runStep({
+      stepIndex: 1,
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      sessionId: 'sess-1',
+      requestId: 'req-1',
+      instructions: 'system',
+      messages: [{ role: 'user', content: '我胸闷' }],
+      tools: [{ name: 'select_question_widget', description: '选控件', parameters: { type: 'object', properties: { topic: { type: 'string' } } }, terminal: true }],
+      signal: AbortSignal.timeout(5_000),
+    })
+    expect(step1.stopReason).toBe('toolUse')
+    expect(step1.model).toBe('glm-5.3-flash')
+    expect(step1.toolCalls).toMatchObject([{ id: 'call_1', name: 'select_question_widget', arguments: { topic: 'onset' } }])
+    expect(requestBodies[0]?.model).toBe('glm-5.3-flash')
+    expect(requestBodies[0]?.thinking).toEqual({ type: 'disabled' })
+
+    const deltas: string[] = []
+    const step2 = await provider.runStep({
+      stepIndex: 2,
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      sessionId: 'sess-1',
+      requestId: 'req-1',
+      instructions: 'system',
+      messages: [
+        { role: 'user', content: '我胸闷' },
+        { role: 'assistant', text: '', toolCalls: step1.toolCalls },
+        { role: 'toolResult', toolCallId: 'call_1', toolName: 'select_question_widget', isError: false, content: '{"ok":true}' },
+      ],
+      tools: [],
+      signal: AbortSignal.timeout(5_000),
+      onTextDelta: delta => deltas.push(delta),
+    })
+    expect(step2.stopReason).toBe('stop')
+    expect(step2.text).toBe('请问胸闷多久了？')
+    expect(deltas.join('')).toBe('请问胸闷多久了？')
+
+    const vision = createPrevisitVisionRecognizer({
+      resolveTarget: () => ({
+        mode: 'live',
+        provider: 'openai-compatible',
+        modelId: 'glm-5.3-flash',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'sk-synthetic-not-real',
+        timeoutMs: 10_000,
+        maxResponseBytes: 1_048_576,
+        isServerDefault: true,
+      }),
+      usage: usageRecorder,
+      fetchImpl: async () => sseResponse([
+        {
+          id: 'chatcmpl-v1',
+          model: 'glm-5.3-flash',
+          choices: [{
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: '```json\n{"kind":"lab","name":"血常规","source":"市一院","date":"2026-12-20","items":[{"name":"血红蛋白","value":"109","unit":"g/L","reference":"115-150","flag":"L"}]}\n```',
+            },
+            finish_reason: 'stop',
+          }],
+        },
+      ]),
+    })
+    const recognized = await vision({
+      documentId: randomUUID(),
+      digest: 'a'.repeat(64),
+      mediaType: 'image/jpeg',
+      size: 128,
+      uploadedAt: '2026-12-20T08:00:00.000Z',
+      force: false,
+      workspaceId: 'workspace-demo',
+      bytes: makeSyntheticJpeg(3),
+    })
+    expect(recognized?.category).toBe('report')
+    expect(recognized?.reportKind).toBe('lab')
+    expect(recognized?.reportItems?.[0]).toMatchObject({ name: '血红蛋白', value: '109', status: 'low' })
+    expect(attempts).toHaveLength(3)
+  })
+})

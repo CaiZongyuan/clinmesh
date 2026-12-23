@@ -9,7 +9,6 @@ import {
 } from '@clinmesh/contracts/voice'
 import { bodyLimit } from 'hono/body-limit'
 import { Hono, type Context } from 'hono'
-import { parse as parseCookies } from 'hono/utils/cookie'
 import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
@@ -25,6 +24,7 @@ import {
   DeploymentPolicyError,
   type DeploymentPolicyGuard,
   type ActorContext,
+  type PrevisitRuntimeVoiceTarget,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import type { PatientChannelPort, PatientChannelSession } from '../../identity/ports.ts'
@@ -52,8 +52,7 @@ function requirePrevisitSession(
   page: string,
   write = false,
 ): PatientChannelSession {
-  const cookie = parseCookies(headers.get('cookie') ?? '', 'cm_patient').cm_patient ?? ''
-  const session = channel.authenticate(cookie, page, write ? 'write' : undefined)
+  const session = channel.authenticateCookieHeader(headers.get('cookie') ?? '', page, write ? 'write' : undefined)
   if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
     throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
   }
@@ -94,16 +93,51 @@ function voiceErrorResponse(
   throw error
 }
 
+function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceCredentialOverrides | undefined {
+  if (target.mode !== 'custom') return undefined
+  const baseUrl = target.baseUrl
+  const isWsUrl = typeof baseUrl === 'string' && /^wss?:\/\//i.test(baseUrl)
+  return {
+    ...(target.apiKey ? { apiKey: target.apiKey } : {}),
+    ...(baseUrl
+      ? isWsUrl
+        ? { wsUrl: baseUrl }
+        : { workspace: baseUrl }
+      : {}),
+  }
+}
+
+function buildPrevisitMockWav(): ArrayBuffer {
+  const dataBytes = 3_200 // 100ms of 16kHz mono PCM16 silence
+  const buffer = new ArrayBuffer(44 + dataBytes)
+  const view = new DataView(buffer)
+  view.setUint32(0, 0x52494646, false) // RIFF
+  view.setUint32(4, 36 + dataBytes, true)
+  view.setUint32(8, 0x57415645, false) // WAVE
+  view.setUint32(12, 0x666d7420, false) // fmt 
+  view.setUint32(16, 16, true) // PCM chunk size
+  view.setUint16(20, 1, true) // PCM format
+  view.setUint16(22, 1, true) // mono
+  view.setUint32(24, VOICE_SAMPLE_RATE, true)
+  view.setUint32(28, VOICE_SAMPLE_RATE * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  view.setUint32(36, 0x64617461, false) // data
+  view.setUint32(40, dataBytes, true)
+  return buffer
+}
+
 export interface VoiceRouterDeps {
   readonly ambient?: AmbientScribeService | undefined
   readonly patientChannel?: PatientChannelPort | undefined
   readonly identity: IdentityPort
   readonly voice: VoicePort
+  readonly resolvePrevisitVoice?: ((workspaceId: string, capability: 'stt' | 'tts') => PrevisitRuntimeVoiceTarget) | undefined
 }
 
 export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
   const router = new Hono()
-  const { identity, voice, patientChannel } = deps
+  const { identity, voice, patientChannel, resolvePrevisitVoice } = deps
   const ambient = deps.ambient
   if (ambient) {
     router.get('/api/his/v1/voice/ambient-scribe', async context => {
@@ -146,18 +180,30 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     router.get(PREVISIT_VOICE_PATH, (context) => {
       context.header('Cache-Control', 'no-store')
       try {
-        requirePrevisitSession(
+        const patient = requirePrevisitSession(
           patientChannel,
           context.req.raw.headers,
           context.req.header('x-patient-page') ?? '',
           false,
         )
-        const config = voice.getConfig()
+        const sttTarget = resolvePrevisitVoice?.(patient.workspaceId, 'stt') ?? { mode: 'inherit' }
+        const ttsTarget = resolvePrevisitVoice?.(patient.workspaceId, 'tts') ?? { mode: 'inherit' }
+        const baseConfig = voice.getConfig()
+        const sttAvailable = sttTarget.mode === 'mock'
+          ? true
+          : sttTarget.mode === 'custom'
+            ? voice.getConfig(buildPrevisitVoiceOverrides(sttTarget)).sttAvailable
+            : baseConfig.sttAvailable
+        const ttsAvailable = ttsTarget.mode === 'mock'
+          ? true
+          : ttsTarget.mode === 'custom'
+            ? voice.getConfig(buildPrevisitVoiceOverrides(ttsTarget)).ttsAvailable
+            : baseConfig.ttsAvailable
         return context.json({
-          available: config.sttAvailable || config.ttsAvailable,
-          sttAvailable: config.sttAvailable,
-          ttsAvailable: config.ttsAvailable,
-          browserFallbackAllowed: config.browserFallbackAllowed,
+          available: sttAvailable || ttsAvailable,
+          sttAvailable,
+          ttsAvailable,
+          browserFallbackAllowed: baseConfig.browserFallbackAllowed,
         })
       } catch (error) {
         return voiceErrorResponse(context, error)
@@ -186,7 +232,19 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
           )
         }
         try {
-          const result = await voice.synthesize(body, undefined, context.req.raw.signal)
+          const ttsTarget = resolvePrevisitVoice?.(patient.workspaceId, 'tts') ?? { mode: 'inherit' }
+          if (ttsTarget.mode === 'mock') {
+            return new Response(buildPrevisitMockWav(), {
+              status: 200,
+              headers: {
+                'Cache-Control': 'no-store',
+                'Content-Type': 'audio/wav',
+                'X-ClinMesh-Voice': 'mock',
+                'X-ClinMesh-Voice-Rate': '1',
+              },
+            })
+          }
+          const result = await voice.synthesize(body, buildPrevisitVoiceOverrides(ttsTarget), context.req.raw.signal)
           const wavBuffer = new ArrayBuffer(result.wav.byteLength)
           new Uint8Array(wavBuffer).set(result.wav)
           return new Response(wavBuffer, {
@@ -407,6 +465,8 @@ function handleVoiceSttConnection(
   ambient: AmbientScribeService | undefined,
   deploymentPolicy?: DeploymentPolicyGuard | undefined,
   verifyPrevisit?: (() => void) | undefined,
+  previsitSttOverrides?: VoiceCredentialOverrides | undefined,
+  previsitMockStt = false,
 ): void {
   const isPrevisit = verifyPrevisit !== undefined
   const actorId = actor?.actorId
@@ -417,6 +477,7 @@ function handleVoiceSttConnection(
   let generation = 0
   let closed = false
   let patientStarted = false
+  let mockActive = false
   let nextSessionCheck = 0
   let pendingBinaryBytes = 0
   const pendingBinary: Uint8Array[] = []
@@ -477,11 +538,12 @@ function handleVoiceSttConnection(
 
   const assertVoicePolicyActive = (): boolean => {
     try {
+      if (previsitMockStt) return true
       if (stream && (!stream.valid() || (stream.browser && !voice.getConfig({ actorId }).browserFallbackAllowed))) {
         closeWithError('AMBIENT_SCRIBE_FORBIDDEN', '听写授权失效', 1008, 'scribe-closed')
         return false
       }
-      assertSttAdmission(voice, isPrevisit ? {} : { actorId }, deploymentPolicy)
+      assertSttAdmission(voice, isPrevisit ? (previsitSttOverrides ?? {}) : { actorId }, deploymentPolicy)
       return true
     } catch (error) {
       const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
@@ -560,7 +622,7 @@ function handleVoiceSttConnection(
         closeWithError('VOICE_RATE_LIMITED', audioDecision.message, 1008, 'audio-rate-limited')
         return
       }
-      if (chunk.byteLength === 0 || stream?.browser) return
+      if (chunk.byteLength === 0 || stream?.browser || mockActive) return
       resetIdleTimer()
       if (activeSession !== null) {
         activeSession.feedAudio(chunk)
@@ -630,6 +692,11 @@ function handleVoiceSttConnection(
       }
       if (!assertVoicePolicyActive()) return
       teardownSession('cancel')
+      if (previsitMockStt) {
+        mockActive = true
+        sendJson(ws, { type: 'ready', provider: 'server', mode: 'hold', sampleRate: VOICE_SAMPLE_RATE })
+        return
+      }
       if (!isPrevisit && message.ambient) {
         try {
           if (!ambient || !actor || message.mode !== 'continuous') throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
@@ -651,7 +718,7 @@ function handleVoiceSttConnection(
         mode,
         languageHints: message.languageHints,
         overrides: isPrevisit
-          ? undefined
+          ? previsitSttOverrides
           : {
               actorId,
               ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
@@ -727,6 +794,18 @@ function handleVoiceSttConnection(
 
     if (message.type === 'commit') {
       if (!assertVoicePolicyActive()) return
+      if (mockActive) {
+        mockActive = false
+        if (hasAccess()) {
+          const text = '模拟语音听写内容'
+          sendJson(ws, {
+            type: 'final',
+            text,
+            segments: [{ id: 'mock-1', text, finalized: true, timing: { status: 'unknown' } }],
+          })
+        }
+        return
+      }
       if (activeSession !== null) {
         activeSession.commit()
       } else if (openingPromise !== null) {
@@ -741,12 +820,25 @@ function handleVoiceSttConnection(
     }
 
     if (message.type === 'cancel') {
+      mockActive = false
       teardownSession('cancel')
       return
     }
 
     if (message.type === 'stop') {
       if (!assertVoicePolicyActive()) return
+      if (mockActive) {
+        mockActive = false
+        if (hasAccess()) {
+          const text = '模拟语音听写内容'
+          sendJson(ws, {
+            type: 'final',
+            text,
+            segments: [{ id: 'mock-1', text, finalized: true, timing: { status: 'unknown' } }],
+          })
+        }
+        return
+      }
       if (activeSession !== null) {
         activeSession.stop()
       } else if (openingPromise !== null) {
@@ -772,6 +864,7 @@ export function attachVoiceSttWebSocket(
     deploymentPolicy?: DeploymentPolicyGuard | undefined
     limiter?: VoiceRateLimiter | undefined
     ambient?: AmbientScribeService | undefined
+    resolvePrevisitVoice?: ((workspaceId: string, capability: 'stt' | 'tts') => PrevisitRuntimeVoiceTarget) | undefined
   },
 ): WebSocketServer {
   const limiter = options.limiter ?? options.voice.limiter ?? new VoiceRateLimiter()
@@ -816,6 +909,8 @@ export function attachVoiceSttWebSocket(
       let actorId: string
       let actor: ActorContext | undefined
       let verifyPrevisit: (() => void) | undefined
+      let previsitSttOverrides: VoiceCredentialOverrides | undefined
+      let previsitMockStt = false
       try {
         if (isPrevisit) {
           options.identity.assertTrustedMutation(new Headers({ origin: headers.get('origin') ?? '' }))
@@ -851,15 +946,21 @@ export function attachVoiceSttWebSocket(
             return
           }
           const session = requirePrevisitSession(channel, headers, page, true)
-          const config = options.voice.getConfig()
-          if (!config.sttAvailable) {
-            if (config.policyDisabled || !config.browserFallbackAllowed) {
-              options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+          const sttTarget = options.resolvePrevisitVoice?.(session.workspaceId, 'stt') ?? { mode: 'inherit' }
+          if (sttTarget.mode === 'mock') {
+            previsitMockStt = true
+          } else {
+            previsitSttOverrides = buildPrevisitVoiceOverrides(sttTarget)
+            const config = options.voice.getConfig(previsitSttOverrides)
+            if (!config.sttAvailable) {
+              if (config.policyDisabled || !config.browserFallbackAllowed) {
+                options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+              }
+              rejectUpgrade(socket, 503, 'Speech recognition is not configured', {
+                code: 'VOICE_PROVIDER_UNCONFIGURED',
+              })
+              return
             }
-            rejectUpgrade(socket, 503, 'Speech recognition is not configured', {
-              code: 'VOICE_PROVIDER_UNCONFIGURED',
-            })
-            return
           }
           actorId = `previsit:${session.sessionId}`
           verifyPrevisit = () => {
@@ -918,6 +1019,8 @@ export function attachVoiceSttWebSocket(
             isPrevisit ? undefined : options.ambient,
             options.deploymentPolicy,
             verifyPrevisit,
+            previsitSttOverrides,
+            previsitMockStt,
           )
         })
       } catch {

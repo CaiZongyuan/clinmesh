@@ -52,6 +52,9 @@ import {
   type ActorContext,
   type DeploymentPolicyGuard,
   type KernelModelExecutionPort,
+  type PrevisitRuntimeLlmTarget,
+  type PrevisitRuntimeVoiceTarget,
+  type PrevisitServiceModelResolverPort,
   type ServerCredentialStorePort,
   type UnitOfWork,
 } from '../../../kernel/index.ts'
@@ -123,6 +126,16 @@ export interface AgentRuntimeBridgeView {
   readonly agentSessions: {
     readonly providers: {
       readonly serverDefaultStatus: unknown
+      getServerDefaultConfig?(): {
+        readonly provider: 'openai-compatible'
+        readonly baseUrl: string
+        readonly apiKey: string
+        readonly defaultModel: string
+        readonly consultationModel?: string | undefined
+        readonly patientModel?: string | undefined
+        readonly timeoutMs: number
+        readonly maxResponseBytes?: number | undefined
+      } | undefined
       testConnection(
         body: unknown,
         headers: Headers,
@@ -426,7 +439,7 @@ interface AggregatedSessionBundle {
   readonly capturedContext: boolean
 }
 
-export class PrevisitMonitorService {
+export class PrevisitMonitorService implements PrevisitServiceModelResolverPort {
   readonly #observationsByTaskKey = new Map<string, StoredTurnObservation[]>()
   readonly #taskKeyBySessionId = new Map<string, string>()
   readonly #ephemeralSecrets = new Map<string, string>()
@@ -1523,6 +1536,83 @@ export class PrevisitMonitorService {
     }
   }
 
+  resolveRuntimeLlm(workspaceId: string, capability: 'intake' | 'vision'): PrevisitRuntimeLlmTarget | undefined {
+    const entry = this.#readStoredModels(workspaceId).services[capability]
+    const serverDefault = this.deps.agentRuntime()?.agentSessions?.providers?.getServerDefaultConfig?.()
+    if (entry.mode === 'custom') {
+      if (entry.provider === 'mock') {
+        return { mode: 'mock', modelId: entry.modelId ?? 'mock-previsit' }
+      }
+      if (
+        entry.provider
+        && LLM_PROVIDERS.has(entry.provider)
+        && entry.modelId
+      ) {
+        try {
+          this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+        } catch {
+          return undefined
+        }
+        const apiKey = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+        if (!apiKey || apiKey.trim().length === 0) return undefined
+        return {
+          mode: 'live',
+          provider: entry.provider as 'openai-compatible' | 'anthropic' | 'gemini',
+          modelId: entry.modelId,
+          ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
+          apiKey,
+          timeoutMs: serverDefault?.timeoutMs ?? 60_000,
+          maxResponseBytes: serverDefault?.maxResponseBytes ?? 1_048_576,
+          isServerDefault: false,
+        }
+      }
+      return undefined
+    }
+
+    if (serverDefault && serverDefault.apiKey.trim().length > 0) {
+      try {
+        this.deps.deploymentPolicy?.assertServerLlmEndpointAllowed(serverDefault.baseUrl, serverDefault.baseUrl)
+      } catch {
+        return undefined
+      }
+      return {
+        mode: 'live',
+        provider: serverDefault.provider,
+        modelId: serverDefault.consultationModel ?? serverDefault.defaultModel,
+        baseUrl: serverDefault.baseUrl,
+        apiKey: serverDefault.apiKey,
+        timeoutMs: serverDefault.timeoutMs,
+        maxResponseBytes: serverDefault.maxResponseBytes ?? 1_048_576,
+        isServerDefault: true,
+      }
+    }
+    return undefined
+  }
+
+  resolveRuntimeVoice(workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget {
+    const entry = this.#readStoredModels(workspaceId).services[capability]
+    if (entry.mode === 'inherit') return { mode: 'inherit' }
+    if (entry.provider === 'mock') {
+      return { mode: 'mock', modelId: entry.modelId ?? 'mock-voice' }
+    }
+    if (
+      entry.provider
+      && CAPABILITY_ALLOWED_PROVIDERS[capability].has(entry.provider)
+      && entry.modelId
+    ) {
+      this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+      const apiKey = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+      return {
+        mode: 'custom',
+        provider: entry.provider as 'bailian' | 'funasr' | 'cosyvoice' | 'openai-compatible',
+        modelId: entry.modelId,
+        ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      }
+    }
+    return { mode: 'inherit' }
+  }
+
   resolveEffectiveServiceModel(
     workspaceId: string,
     capability: PrevisitServiceCapability,
@@ -1587,7 +1677,7 @@ export class PrevisitMonitorService {
         available: true,
       })
     }
-    if (runtime?.previsitMultiStepProvider) {
+    if (runtime?.previsitMultiStepProvider && !runtime.previsitMultiStepProvider.isRuntimeAdapter) {
       return previsitResolvedServiceModelSchema.parse({
         capability,
         mode: 'inherit',
@@ -1784,7 +1874,7 @@ export class PrevisitMonitorService {
       })
     }
 
-    if (resolved.mode === 'inherit' && this.deps.runtime()?.previsitMultiStepProvider) {
+    if (resolved.mode === 'inherit' && this.deps.runtime()?.previsitMultiStepProvider && !this.deps.runtime()?.previsitMultiStepProvider?.isRuntimeAdapter) {
       return validatePrevisitServiceModelResponseSchema.parse({
         ok: true,
         capability: input.capability,

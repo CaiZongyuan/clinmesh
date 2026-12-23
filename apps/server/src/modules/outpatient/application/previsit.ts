@@ -192,7 +192,11 @@ export class IntakeService implements PrevisitIntakePort {
     const runtime = this.model()
     const answer = intakeInputSchema.parse({ action: 'answer', cardId: first.card.id, version: first.card.version,
       value: role.openingStatement.replace(/\s+/g, ' ').trim(), revision: first.revision })
-    const hasMultiStep = Boolean(runtime?.previsitMultiStepProvider && runtime.executePrevisitMultiStepTurn)
+    const hasMultiStep = Boolean(
+      runtime?.previsitMultiStepProvider
+      && runtime.executePrevisitMultiStepTurn
+      && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
+    )
     const hasLegacyModel = Boolean(runtime?.consultationModel && runtime.rawChatCompletions?.supportsUsageAccounting)
     if (!hasMultiStep && !hasLegacyModel) {
       const next = this.write(raw, recorder, session, answer, undefined, true)

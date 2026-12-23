@@ -6,9 +6,12 @@ import { CLINICAL_PROPOSAL_PORT, type ClinicalProposalPort } from '../clinical-p
 import { CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import { AmbientRepository } from './infra/ambient-repository.ts'
 import {
+  PREVISIT_SERVICE_MODEL_RESOLVER_PORT,
   assertLiveModuleCredentialsReady,
   type DeploymentPolicyGuard,
   type ModuleDefinition,
+  type PrevisitRuntimeVoiceTarget,
+  type PrevisitServiceModelResolverPort,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import { IDENTITY_PORT, PATIENT_CHANNEL_PORT, type IdentityPort, type PatientChannelPort } from '../identity/ports.ts'
@@ -57,6 +60,7 @@ function bindVoicePort(
   deploymentPolicy?: DeploymentPolicyGuard,
   ambient?: AmbientScribeService,
   patientChannel?: PatientChannelPort,
+  resolvePrevisitVoice?: (workspaceId: string, capability: 'stt' | 'tts') => PrevisitRuntimeVoiceTarget,
 ): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
@@ -66,7 +70,7 @@ function bindVoicePort(
     ...(voice.transcribeFile ? { transcribeFile: voice.transcribeFile.bind(voice) } : {}),
     openSttSession: input => voice.openSttSession(input),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
-      attachVoiceSttWebSocket(server, { identity, voice, patientChannel, deploymentPolicy, ambient })
+      attachVoiceSttWebSocket(server, { identity, voice, patientChannel, deploymentPolicy, ambient, resolvePrevisitVoice })
     ),
     ...(ambient
       ? {
@@ -99,9 +103,12 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         credentials: options.credentials ?? context.credentials,
         now: options.now,
       })
+      let previsitVoiceResolver: PrevisitServiceModelResolverPort | undefined
+      const resolvePrevisitVoice = (workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget =>
+        previsitVoiceResolver?.resolveRuntimeVoice(workspaceId, capability) ?? { mode: 'inherit' }
       const ambient = context.unitOfWork && new AmbientScribeService(context.unitOfWork, (actor, caseId) =>
         context.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)?.isActiveResponsibleCase(actor, caseId) === true)
-      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy, ambient, patientChannel)
+      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy, ambient, patientChannel, resolvePrevisitVoice)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
@@ -109,6 +116,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         voice: boundVoice,
         patientChannel,
         ambient,
+        resolvePrevisitVoice,
       }))
       options.onAttach?.(boundVoice)
 
@@ -117,6 +125,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
       let agentRuntime: AgentRuntimePort | undefined
       return {
         link({ ports, unitOfWork }) {
+          previsitVoiceResolver = ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
           proposal = ports.tryResolve(CLINICAL_PROPOSAL_PORT)
           agentRuntime = ports.tryResolve(AGENT_RUNTIME_PORT)
           if (ambient && agentRuntime?.attachAmbientVoiceReader) {
@@ -184,6 +193,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         close: () => {
           if (closed) return
           closed = true
+          previsitVoiceResolver = undefined
           proposal?.attachAmbientSource?.(undefined)
           agentRuntime?.attachAmbientVoiceReader?.(undefined)
           options.onDetach?.()
@@ -196,6 +206,9 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
 export const voiceModule: ModuleDefinition = {
   ...VOICE_MODULE_METADATA,
   register(context) {
+    let previsitVoiceResolver: PrevisitServiceModelResolverPort | undefined
+    const resolvePrevisitVoice = (workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget =>
+      previsitVoiceResolver?.resolveRuntimeVoice(workspaceId, capability) ?? { mode: 'inherit' }
     const identity = context.ports.resolve(IDENTITY_PORT)
     const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
     const voice = context.ports.has(VOICE_PORT)
@@ -205,6 +218,7 @@ export const voiceModule: ModuleDefinition = {
           context.deploymentPolicy,
           undefined,
           patientChannel,
+          resolvePrevisitVoice,
         )
     if (!context.ports.has(VOICE_PORT)) {
       context.ports.register(VOICE_PORT, voice, { providerModuleId: 'voice' })
@@ -214,9 +228,13 @@ export const voiceModule: ModuleDefinition = {
       identity,
       voice,
       patientChannel,
+      resolvePrevisitVoice,
     }))
 
     return {
+      link({ ports }) {
+        previsitVoiceResolver = ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
+      },
       start(startContext) {
         assertLiveModuleCredentialsReady({
           moduleId: 'voice',

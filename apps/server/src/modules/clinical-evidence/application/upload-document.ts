@@ -152,7 +152,8 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
         }
       }
     }
-    const raw = recognizer
+    const byHash = recognize(initial.row.digest)
+    const raw = byHash ?? (recognizer
       ? await recognizer({
           documentId,
           digest: initial.row.digest,
@@ -160,9 +161,19 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
           size: initial.row.size,
           uploadedAt: initial.row.uploaded_at,
           force: Boolean(options?.force),
+          workspaceId: session.workspaceId,
+          epoch: session.epoch,
+          sessionId: session.sessionId,
+          bytes: store.original(initial.row),
+          assertCurrent: () => {
+            options?.recheckSession?.()
+            if (!checkActiveDocument(session, documentId).active) {
+              throw new CommandConflictError('Document withdrawn')
+            }
+          },
           ...(options?.signal ? { signal: options.signal } : {}),
         })
-      : recognize(initial.row.digest)
+      : undefined)
     options?.recheckSession?.()
     return unit.runInTransaction((): DocumentRecognitionResponse => {
       const after = checkActiveDocument(session, documentId)

@@ -237,6 +237,7 @@ export {
   DEFAULT_AI_TIMEOUT_MS,
   KERNEL_MODEL_EXECUTION_PORT,
   OUTBOX_LEASE_BUFFER_MS,
+  PREVISIT_SERVICE_MODEL_RESOLVER_PORT,
   computeOutboxLeaseDurationMs,
   computeRecommendationTimeoutMs,
   createAttachablePort,
@@ -253,6 +254,9 @@ export {
   type PrevisitMultiStepTurnInput,
   type PrevisitMultiStepTurnOutcome,
   type PrevisitMultiStepUsage,
+  type PrevisitRuntimeLlmTarget,
+  type PrevisitRuntimeVoiceTarget,
+  type PrevisitServiceModelResolverPort,
 } from './model-execution-port.ts'
 
 export {

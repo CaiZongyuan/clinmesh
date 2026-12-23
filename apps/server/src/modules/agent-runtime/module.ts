@@ -10,6 +10,7 @@ import {
   OpenAIChatCompletionsClient,
   type JsonChatCompletionsProvider,
 } from '../../infrastructure/ai/openai-chat-completions.ts'
+import { createPrevisitMultiStepRuntimeProvider } from '../../infrastructure/ai/previsit-multistep-model.ts'
 import {
   applySqliteSynchronousMode,
   type SqliteSynchronousMode,
@@ -18,6 +19,7 @@ import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.
 import {
   DEFAULT_AI_TIMEOUT_MS,
   KERNEL_MODEL_EXECUTION_PORT,
+  PREVISIT_SERVICE_MODEL_RESOLVER_PORT,
   ModuleDisabledError,
   assertLiveModuleCredentialsReady,
   computeRecommendationTimeoutMs,
@@ -28,6 +30,7 @@ import {
   type KernelModelExecutionPort,
   type ModuleDefinition,
   type PrevisitMultiStepProvider,
+  type PrevisitServiceModelResolverPort,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import {
@@ -255,6 +258,7 @@ export function createAgentRuntimeModule(
       let longitudinalScopeRef: LongitudinalScopeLookupPort | undefined
       let personaResponderRef: PatientPersonaResponderPort | undefined
       let telemetryRef: AgentOutputTelemetryPort | undefined
+      let previsitModelResolverRef: PrevisitServiceModelResolverPort | undefined
       let outpatientPortRef: OutpatientPort | undefined
       let clinicalProposalPortRef: ClinicalProposalPort | undefined
       let clinicalEvidencePortRef: ClinicalEvidencePort | undefined
@@ -379,8 +383,9 @@ export function createAgentRuntimeModule(
                 baseUrl: options.ai.baseUrl,
                 apiKey: options.ai.apiKey,
                 defaultModel: serverDefaultModel,
-                ...(options.ai.consultationModel === undefined ? {} : { patientModel: options.ai.consultationModel }),
+                ...(options.ai.consultationModel === undefined ? {} : { consultationModel: options.ai.consultationModel, patientModel: options.ai.consultationModel }),
                 timeoutMs: options.ai.timeoutMs ?? 60_000,
+                maxResponseBytes: options.ai.maxResponseBytes ?? 1_048_576,
               },
             }),
         ...(recoverableChatCompletions === undefined ? {} : { injectedChatCompletions: recoverableChatCompletions }),
@@ -559,6 +564,30 @@ export function createAgentRuntimeModule(
         telemetry: () => telemetryRef,
       })
 
+      const activePrevisitMultiStepProvider: PrevisitMultiStepProvider | undefined = options.previsitMultiStepProvider
+        ?? (options.chatCompletionsProvider === undefined
+          ? createPrevisitMultiStepRuntimeProvider({
+              resolveTarget: workspaceId => {
+                if (previsitModelResolverRef !== undefined) {
+                  return previsitModelResolverRef.resolveRuntimeLlm(workspaceId, 'intake')
+                }
+                const serverDefault = providerRegistry.getServerDefaultConfig()
+                if (!serverDefault || serverDefault.apiKey.trim().length === 0) return undefined
+                return {
+                  mode: 'live',
+                  provider: serverDefault.provider,
+                  modelId: serverDefault.consultationModel ?? serverDefault.defaultModel,
+                  baseUrl: serverDefault.baseUrl,
+                  apiKey: serverDefault.apiKey,
+                  timeoutMs: serverDefault.timeoutMs,
+                  maxResponseBytes: serverDefault.maxResponseBytes ?? 1_048_576,
+                  isServerDefault: true,
+                }
+              },
+              usage: modelUsage,
+            })
+          : undefined)
+
       const kernelModelExecutionPort: KernelModelExecutionPort = {
         ...(chatCompletions?.supportsUsageAccounting ? {
           async executeStructuredOnce(input) {
@@ -569,10 +598,10 @@ export function createAgentRuntimeModule(
           },
         } : {}),
         executePrevisitTurn: input => agentSessions.executePrevisitTurn(input),
-        ...(options.previsitMultiStepProvider !== undefined ? {
-          previsitMultiStepProvider: options.previsitMultiStepProvider,
+        ...(activePrevisitMultiStepProvider !== undefined ? {
+          previsitMultiStepProvider: activePrevisitMultiStepProvider,
           executePrevisitMultiStepTurn: input =>
-            agentSessions.executePrevisitMultiStepTurn(input, options.previsitMultiStepProvider!),
+            agentSessions.executePrevisitMultiStepTurn(input, activePrevisitMultiStepProvider),
         } : {}),
         hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
           modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),
@@ -709,6 +738,7 @@ export function createAgentRuntimeModule(
         agentOutputScorer,
         artifacts,
         modelUsage,
+        modelUsageMeter: modelUsage,
         consultationDialogue,
         visibleCaseReader,
         ambientTrigger,
@@ -814,6 +844,7 @@ export function createAgentRuntimeModule(
           longitudinalScopeRef = linkContext.ports.tryResolve(LONGITUDINAL_SCOPE_LOOKUP_PORT)
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
+          previsitModelResolverRef = linkContext.ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
           agentOutputScorer.attachAccessJudgment(accessJudgment)
           artifacts.attachAccessJudgment(accessJudgment)
@@ -872,6 +903,7 @@ export function createAgentRuntimeModule(
             longitudinalScopeRef = undefined
             personaResponderRef = undefined
             telemetryRef = undefined
+            previsitModelResolverRef = undefined
             agentOutputScorer.attachAccessJudgment(undefined)
             artifacts.attachAccessJudgment(undefined)
             agentSessions.attachAccessJudgment(undefined)

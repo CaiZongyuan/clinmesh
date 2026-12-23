@@ -1007,6 +1007,7 @@ export interface AgentRuntimePort {
   readonly artifacts?: ArtifactsRouterPort | undefined
   readonly openArtifact?: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
+  readonly modelUsageMeter?: ModelUsageMeterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined

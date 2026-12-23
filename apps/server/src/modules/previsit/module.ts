@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { previsitOrganizationSchema, previsitTaskInputSchema, previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { apiErrorBody, invalidInputResponse, requestIdempotencyKey } from '../../http/http-helpers.ts'
-import { CommandConflictError, KERNEL_MODEL_EXECUTION_PORT, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
+import { CommandConflictError, KERNEL_MODEL_EXECUTION_PORT, PREVISIT_SERVICE_MODEL_RESOLVER_PORT, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
 import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
@@ -48,7 +48,7 @@ export const previsitModule: ModuleDefinition = {
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'clinical-evidence'],
   ownedTables: getTablesByOwner('previsit'),
-  providesPorts: [PREVISIT_TASK_PORT, PREVISIT_TRIAL_MONITOR_PORT, PREVISIT_MONITOR_SERVICE_PORT],
+  providesPorts: [PREVISIT_TASK_PORT, PREVISIT_TRIAL_MONITOR_PORT, PREVISIT_MONITOR_SERVICE_PORT, PREVISIT_SERVICE_MODEL_RESOLVER_PORT],
   consumesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, VISIT_FACTS_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT],
   register(context) {
     const unit = context.unitOfWork
@@ -77,6 +77,7 @@ export const previsitModule: ModuleDefinition = {
       deploymentPolicy: context.deploymentPolicy,
     })
     context.ports.register(PREVISIT_MONITOR_SERVICE_PORT, monitor, { providerModuleId: 'previsit' })
+    context.ports.register(PREVISIT_SERVICE_MODEL_RESOLVER_PORT, monitor, { providerModuleId: 'previsit' })
     const unsubscribeEviction = channel.onTrialSessionEvicted(sessionId => {
       ephemeral.evict(sessionId)
       monitor.evictSession(sessionId)

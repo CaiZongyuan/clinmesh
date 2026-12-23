@@ -230,6 +230,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS: boundedPositiveIntEnv(30_000, 100, 120_000),
   CLINMESH_VOICE_FINISH_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 50, 10_000),
   CLINMESH_VOICE_FILE_TRIAL: z.enum(['true', 'false']).optional(),
+  CLINMESH_PREVISIT_TRIAL_ENTRY: z.enum(['true', 'false']).optional(),
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
@@ -372,6 +373,7 @@ export interface ServerConfig {
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
   voiceLimits: VoiceRateLimitConfig
+  previsitTrialEntry?: boolean | undefined
   webRoot?: string
   patientRoot?: string
 }
@@ -784,6 +786,9 @@ export function readServerConfig(
       ttsMaxRequestsPerMinPerUser: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER,
       ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
     },
+    previsitTrialEntry: parsed.CLINMESH_PREVISIT_TRIAL_ENTRY === undefined
+      ? worldMode === 'sandbox'
+      : parsed.CLINMESH_PREVISIT_TRIAL_ENTRY === 'true',
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
     ...(parsed.CLINMESH_PATIENT_ROOT === undefined ? {} : { patientRoot: parsed.CLINMESH_PATIENT_ROOT }),
   }

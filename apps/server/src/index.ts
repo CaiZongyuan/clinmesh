@@ -80,6 +80,7 @@ async function main(): Promise<void> {
           referenceDatabaseVerifyMode: config.referenceVerifyMode,
         }),
     trustedOrigins: config.trustedOrigins,
+    ...(config.previsitTrialEntry === undefined ? {} : { trialEntryEnabled: config.previsitTrialEntry }),
     telemetry: config.telemetry,
     ...(config.voice === undefined ? {} : { voice: config.voice }),
     voiceLimits: config.voiceLimits,
