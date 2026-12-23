@@ -61,7 +61,7 @@
 
 ### Case Truth、Persona 与 Action Trace
 
-Case Truth 表示普通岗位不能直接读取、只能通过问诊和合规检查发现的隐藏病例事实。管理员在模拟数据患者详情展开默认折叠的“本次病例真值”时才请求 `GET /api/sim/v1/admin/synthetic-cases/:caseId/truth`（校验受信 administrator 会话与 Workspace，返回 `Cache-Control: no-store`，非管理员 403、不存在 404，收起或切换患者立即销毁正文）；该入口不加入 Operation Catalog、CLI 或内置 `Clinician Assistant` 工具。Patient Persona、Case Truth 与 Investigation Result Snapshot 均不进入普通 FHIR Search、Visible Source History、HIS 查询或可选 `@clinmesh/agent-mirage` 只读 VFS（由 Mirage `SessionProfile` `hide` 策略与字段递归剥离双重阻断）。
+Case Truth 表示普通岗位不能直接读取、只能通过问诊和合规检查发现的隐藏病例事实。管理员在模拟数据患者详情展开默认折叠的“本次病例真值”时才请求 `GET /api/sim/v1/admin/synthetic-cases/:caseId/truth`（校验受信 administrator 会话与 Workspace，返回 `Cache-Control: no-store`，非管理员 403、不存在 404，收起或切换患者立即销毁正文）；该入口不加入 Operation Catalog、CLI 或内置 `Clinician Assistant` 工具。Patient Persona、Case Truth 与 Investigation Result Snapshot 均不进入普通 FHIR Search、Visible Source History、HIS 查询或可选 `@clinmesh/agent-mirage` 只读 VFS（由 Mirage `SessionProfile` `hide` 策略与字段递归剥离双重阻断）。此外，`AuthoredCasePackCompiler` 对全部可见 `Patient` 与 `Visible Source History` 资源及其 `subject.reference`/`encounter.reference` 均以确定性 SHA-256 派生的无语义 UUID 替换病例、受试者与条目 ID，检验申请草稿与签发前置校验（`orderingCapabilityForCase`）保持真值盲而不探测 `hiddenResources`，防止初诊前透题（决策见[匿名化 Authored 病例可见既往史引用并阻断检验草稿真值探测](../decisions/implemented/bug-fix/2026-12-23-case-truth-anti-leak-hardening.md)）。
 
 Action Trace 按 Scenario Run 记录 Command 尝试、结果、Effect 引用和资源版本，事件时间使用当前 Epoch Virtual Time（Audit Event 继续保存真实接收时间）；它本身不记录普通读取或模型 chain-of-thought，也不内建自动评分规则或 evaluator service account（面向离线与仿真基准的受控 Agent 输出双轨评测见[临床决策支持与质控](clinical-decision-support.md)）。
 

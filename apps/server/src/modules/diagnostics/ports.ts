@@ -20,7 +20,6 @@ import type {
   imagingRequestActionResponseSchema,
   imagingRequestDraftResponseSchema,
   imagingRequestStateSchema,
-  InvestigationGenerationCapability,
   issueExaminationRequestResponseSchema,
   issueImagingRequestResponseSchema,
   issueLaboratoryRequestResponseSchema,
@@ -381,6 +380,13 @@ export interface DiagnosticsLegacyCompletedLabRefs {
   service_request_id: string | null
 }
 
+export type DiagnosticsOrderingCapability =
+  | { readonly supported: true }
+  | {
+      readonly reason: 'agent-unavailable' | 'metadata-incomplete' | 'no-case-source'
+      readonly supported: false
+    }
+
 export interface DiagnosticsOutpatientHostPort {
   requiresSameVisitReview?(context: ActorContext, caseId: string): boolean
   assertRole(context: ActorContext, roles: readonly string[]): void
@@ -454,12 +460,12 @@ export interface DiagnosticsOutpatientHostPort {
     caseId: string,
   ): DiagnosticsLegacyCompletedLabRefs | undefined
   hasReferenceLaboratoryItem(context: ActorContext, catalogItemId: string): boolean
-  generationCapabilityForCase?: (
+  orderingCapabilityForCase?: (
     workspaceId: string,
     epoch: string,
     outpatientCaseId: string,
     concept: z.infer<typeof referenceConceptSnapshotSchema>,
-  ) => InvestigationGenerationCapability
+  ) => DiagnosticsOrderingCapability
 }
 
 export interface DiagnosticsInpatientAdmissionBinding {
@@ -1241,12 +1247,12 @@ export interface DiagnosticSimulationResolverPort {
     workspaceId: string,
     sourceCaseId: string,
   ): { readonly hiddenResources?: ReadonlyArray<{ readonly resource: unknown }> } | undefined
-  generationCapabilityForCase?: (
+  orderingCapabilityForCase?: (
     workspaceId: string,
     epoch: string,
     outpatientCaseId: string,
     concept: z.infer<typeof referenceConceptSnapshotSchema>,
-  ) => InvestigationGenerationCapability
+  ) => DiagnosticsOrderingCapability
   resolveLaboratoryRequest?(input: {
     readonly event: OutboxHandlerInput
     readonly generationAttempt?: number

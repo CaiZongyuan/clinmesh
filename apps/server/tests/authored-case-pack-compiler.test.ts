@@ -10,8 +10,15 @@ import {
 import {
   cardiorenalAuthoredCasePackDefinition,
   compiledCardiorenalAuthoredCasePack,
+  compiledDsapExtraGoldenCasePack,
+  coronaryPack,
+  dsapExtraGoldenCasePackDefinition,
 } from '../src/modules/case-simulation/index.ts'
 import { buildTruthStagePriority } from '../src/modules/case-simulation/index.ts'
+import {
+  FORBIDDEN_REFERENCE_SUBSTRINGS,
+  OPAQUE_VISIBLE_HISTORY_UUID_PATTERN,
+} from './fixtures/case-truth-anti-leak.ts'
 
 describe('AuthoredCasePackCompiler', () => {
   it('compiles all 5 specialist cases deterministically with male/female, 0/1 stents, visible history, and exact clinical math', () => {
@@ -197,6 +204,91 @@ describe('AuthoredCasePackCompiler', () => {
       ...cardiorenalAuthoredCasePackDefinition,
       cases: [first, { ...first, id: 'other-case-id' }],
     })).toThrowError(/Duplicate authored patient id/)
+  })
+
+  it('anonymizes visibleHistory and Patient resource IDs deterministically without leaking case IDs, patient IDs, or event slugs', () => {
+    const coronaryCases = [
+      ...coronaryPack('anti-leak-scope', '2026-12-15', {
+        draftId: 'chest-a',
+        participation: 'human',
+        previsitMode: 'human',
+        runId: 'anti-leak-run-a',
+        version: '2026-12-15.r1',
+      }).cases,
+      ...coronaryPack('anti-leak-scope', '2026-12-15', {
+        draftId: 'chest-b',
+        participation: 'human',
+        previsitMode: 'human',
+        runId: 'anti-leak-run-b',
+        version: '2026-12-15.r1',
+      }).cases,
+    ]
+    const allCases = [
+      ...compiledCardiorenalAuthoredCasePack.cases,
+      ...compiledDsapExtraGoldenCasePack.cases,
+      ...coronaryCases,
+    ]
+    expect(allCases.length).toBeGreaterThanOrEqual(12)
+
+    expect(compileAuthoredCasePack(cardiorenalAuthoredCasePackDefinition).contentHash)
+      .toBe(compiledCardiorenalAuthoredCasePack.contentHash)
+    expect(compileAuthoredCasePack(dsapExtraGoldenCasePackDefinition).contentHash)
+      .toBe(compiledDsapExtraGoldenCasePack.contentHash)
+
+    for (const item of allCases) {
+      const def = item.definition
+      const recomputed = compileAuthoredCase(def)
+      expect(recomputed.compiled.visibleHistory).toEqual(item.compiled.visibleHistory)
+      expect(recomputed.compiled.visibleResourceReferences).toEqual(item.compiled.visibleResourceReferences)
+
+      const visibleEncRefs = new Set<string>()
+      const rawEntries = (item.source.raw as { entry: Array<{ fullUrl: string; resource: Record<string, unknown> }> }).entry
+      const visibleRefSet = new Set(item.compiled.visibleResourceReferences)
+      const patientEntry = rawEntries.find(entry => entry.resource.resourceType === 'Patient')
+      expect(patientEntry).toBeDefined()
+      expect(patientEntry!.fullUrl).toMatch(OPAQUE_VISIBLE_HISTORY_UUID_PATTERN)
+      expect(`urn:uuid:${String(patientEntry!.resource.id)}`).toBe(patientEntry!.fullUrl)
+      expect(patientEntry!.fullUrl.toLowerCase()).not.toContain(def.patient.id.toLowerCase())
+      expect(patientEntry!.fullUrl.toLowerCase()).not.toContain(def.id.toLowerCase())
+
+      for (const historyEntry of item.compiled.visibleHistory) {
+        expect(historyEntry.sourceReference).toMatch(OPAQUE_VISIBLE_HISTORY_UUID_PATTERN)
+        const lowerRef = historyEntry.sourceReference.toLowerCase()
+        expect(lowerRef).not.toContain(def.id.toLowerCase())
+        expect(lowerRef).not.toContain(def.patient.id.toLowerCase())
+        for (const token of FORBIDDEN_REFERENCE_SUBSTRINGS) {
+          expect(lowerRef).not.toContain(token)
+        }
+        for (const event of def.visibleHistory) {
+          expect(lowerRef).not.toContain(event.id.toLowerCase())
+        }
+        if (historyEntry.resourceType === 'Encounter') {
+          visibleEncRefs.add(historyEntry.sourceReference)
+        }
+      }
+
+      for (const entry of rawEntries) {
+        if (!visibleRefSet.has(entry.fullUrl)) continue
+        expect(entry.fullUrl).toMatch(OPAQUE_VISIBLE_HISTORY_UUID_PATTERN)
+        expect(`urn:uuid:${String(entry.resource.id)}`).toBe(entry.fullUrl)
+        if (entry.resource.resourceType === 'Patient') continue
+        const subjectRef = (entry.resource.subject as { reference?: string } | undefined)?.reference
+        expect(subjectRef).toBe(patientEntry!.fullUrl)
+        expect(subjectRef!.toLowerCase()).not.toContain(def.patient.id.toLowerCase())
+        if (entry.resource.resourceType !== 'Encounter') {
+          const encRef = (entry.resource.encounter as { reference?: string } | undefined)?.reference
+          expect(encRef).toBeDefined()
+          expect(visibleEncRefs.has(encRef!)).toBe(true)
+        }
+      }
+    }
+
+    // Duplicate visibleHistory local IDs still fail compilation deterministically.
+    const baseCase = compiledCardiorenalAuthoredCasePack.cases[0]!.definition
+    expect(() => compileAuthoredCase({
+      ...baseCase,
+      visibleHistory: [baseCase.visibleHistory[0]!, baseCase.visibleHistory[0]!],
+    })).toThrowError(/DUPLICATE_RESOURCE_ID|duplicate FHIR resource identifier/)
   })
 
   it('never routes post-discharge revisits into inpatient repeat stage truth', () => {

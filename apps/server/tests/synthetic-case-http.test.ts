@@ -1380,25 +1380,25 @@ describe('Synthetic Case generation HTTP contract', () => {
       system: 'http://loinc.org',
       version: '2.83',
     } as const
-    expect(runtime.investigation.generationCapabilityForCase(
+    expect(runtime.investigation.orderingCapabilityForCase(
       'workspace-demo',
       'epoch-1',
       startedCommand.data.outpatientCaseId,
       exactConcept,
-    )).toEqual({ source: 'synthea-exact', supported: true })
-    expect(runtime.investigation.generationCapabilityForCase(
+    )).toEqual({ supported: true })
+    expect(runtime.investigation.orderingCapabilityForCase(
       'workspace-demo',
       'epoch-1',
       startedCommand.data.outpatientCaseId,
       agentConcept,
-    )).toEqual({ source: 'investigation-agent', supported: true })
-    expect(runtime.investigation.generationCapabilityForCase(
+    )).toEqual({ supported: true })
+    expect(runtime.investigation.orderingCapabilityForCase(
       'workspace-demo',
       'epoch-1',
       startedCommand.data.outpatientCaseId,
       profiledAgentConcept,
-    )).toEqual({ source: 'investigation-agent', supported: true })
-    expect(runtime.investigation.generationCapabilityForCase(
+    )).toEqual({ supported: true })
+    expect(runtime.investigation.orderingCapabilityForCase(
       'workspace-demo',
       'epoch-1',
       startedCommand.data.outpatientCaseId,

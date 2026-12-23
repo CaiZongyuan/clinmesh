@@ -1,3 +1,4 @@
+import { useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { execFile, spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -104,9 +105,9 @@ function generatedPatientBundle() {
   const observation = {
     code: {
       coding: [{
-        code: 'CBC',
-        display: '血常规',
-        system: 'urn:clinmesh:operational:laboratory',
+        code: '6690-2',
+        display: '白细胞计数',
+        system: 'http://loinc.org',
       }],
     },
     effectiveDateTime: '2026-08-01T09:15:00+08:00',
@@ -581,6 +582,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       syntheaProvider: new CliE2eSyntheaProvider(),
       trustedOrigins: [serverOrigin],
     })
+    useSyntheticLaboratoryCatalog(runtime)
     const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
     expect(await listen(server)).toBe(serverOrigin)
     onClose(async () => {

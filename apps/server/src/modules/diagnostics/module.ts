@@ -393,9 +393,9 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         hasReferenceLaboratoryItem(actor, catalogItemId) {
           return referenceData?.laboratoryById(actor, catalogItemId) !== undefined
         },
-        generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept) {
-          if (simulationResolver?.generationCapabilityForCase !== undefined) {
-            return simulationResolver.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept)
+        orderingCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept) {
+          if (simulationResolver?.orderingCapabilityForCase !== undefined) {
+            return simulationResolver.orderingCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept)
           }
           return {
             reason: 'agent-unavailable',

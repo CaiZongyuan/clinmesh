@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { coronaryVesselSchema } from '@clinmesh/contracts/inpatient-angiography'
 import {
   patientPersonaContentSchema,
@@ -213,15 +214,35 @@ function stageExtension(stage: CaseTruthStage | undefined) {
   return stage === undefined ? [] : [{ url: TRUTH_STAGE_EXTENSION_URL, valueCode: stage }]
 }
 
+/**
+ * Derives a deterministic, opaque RFC 4122 v5-shaped UUID for visible external-history
+ * FHIR resources so neither `definition.id` (which often encodes diagnosis or trap labels)
+ * nor authored event/item slugs leak into clinician-visible history or fact-ledger IDs.
+ */
+function opaqueVisibleHistoryId(
+  caseId: string,
+  resourceType: 'Patient' | 'Encounter' | 'Condition' | 'Observation' | 'MedicationRequest',
+  ...localIds: readonly string[]
+): string {
+  const digest = createHash('sha256')
+    .update(['clinmesh:visible-history:v1', caseId, resourceType, ...localIds].join('\0'))
+    .digest()
+  const bytes = Buffer.from(digest.subarray(0, 16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
 function buildLabObservationResource(input: {
   encounterRef: string
   fallbackTime: string
+  id: string
   observation: AuthoredLabObservation
   patientRef: string
-  prefix: string
 }) {
   const obs = input.observation
-  const id = `${input.prefix}-${obs.id}`
+  const id = input.id
   const extensions = stageExtension(obs.stage)
   return {
     fullUrl: `urn:uuid:${id}`,
@@ -535,7 +556,8 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
     }
   }
 
-  const patientRef = `urn:uuid:${definition.patient.id}`
+  const opaquePatientId = opaqueVisibleHistoryId(definition.id, 'Patient', definition.patient.id)
+  const patientRef = `urn:uuid:${opaquePatientId}`
   const indexEncounterId = `${definition.id}-index-encounter`
   const indexEncounterRef = `urn:uuid:${indexEncounterId}`
 
@@ -545,7 +567,7 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
       resource: {
         birthDate: definition.patient.birthDate,
         gender: definition.patient.gender,
-        id: definition.patient.id,
+        id: opaquePatientId,
         name: [{ text: definition.patient.name }],
         resourceType: 'Patient',
       },
@@ -553,7 +575,7 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
   ]
 
   for (const event of definition.visibleHistory) {
-    const encId = `${definition.id}-history-enc-${event.id}`
+    const encId = opaqueVisibleHistoryId(definition.id, 'Encounter', event.id)
     const encRef = `urn:uuid:${encId}`
     entries.push({
       fullUrl: encRef,
@@ -567,7 +589,7 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
       },
     })
     for (const condition of event.conditions) {
-      const condId = `${definition.id}-history-cond-${event.id}-${condition.id}`
+      const condId = opaqueVisibleHistoryId(definition.id, 'Condition', event.id, condition.id)
       entries.push({
         fullUrl: `urn:uuid:${condId}`,
         resource: {
@@ -593,13 +615,13 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
       entries.push(buildLabObservationResource({
         encounterRef: encRef,
         fallbackTime: event.encounterDateTime,
+        id: opaqueVisibleHistoryId(definition.id, 'Observation', event.id, obs.id),
         observation: obs,
         patientRef,
-        prefix: `${definition.id}-history-obs-${event.id}`,
       }))
     }
     for (const med of event.medications) {
-      const medId = `${definition.id}-history-med-${event.id}-${med.id}`
+      const medId = opaqueVisibleHistoryId(definition.id, 'MedicationRequest', event.id, med.id)
       entries.push({
         fullUrl: `urn:uuid:${medId}`,
         resource: {
@@ -664,9 +686,9 @@ function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<s
     entries.push(buildLabObservationResource({
       encounterRef: indexEncounterRef,
       fallbackTime: definition.indexDateTime,
+      id: `${definition.id}-lab-${obs.id}`,
       observation: obs,
       patientRef,
-      prefix: `${definition.id}-lab`,
     }))
   }
 

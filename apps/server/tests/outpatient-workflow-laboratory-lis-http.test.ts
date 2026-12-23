@@ -1122,7 +1122,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expectCommandAuditOutcomes(runtime, 'laboratory-request.cancel', ['failed', 'failed'])
   })
 
-  it('does not advertise report delivery when the Scenario has no laboratory result facts', async () => {
+  it('keeps draft and issue truth-blind and fails cleanly in LIS simulation when the Scenario lacks laboratory result facts', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-laboratory-report-capability-http-'))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -1175,6 +1175,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       syntheticCaseIdForIssue,
     )
 
+    // Pre-execution issue validation must not peek into synthetic_case_truth.hiddenResources.
     const issueResponse = await runtime.app.request(
       `/api/his/v1/encounters/${started.encounterId}/laboratory-request/actions/issue`,
       {
@@ -1186,10 +1187,12 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
         method: 'POST',
       },
     )
-    expect(issueResponse.status).toBe(409)
-    expect(apiErrorSchema.parse(await issueResponse.json())).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT' },
-    })
+    expect(issueResponse.status).toBe(200)
+    const issued = issueLaboratoryRequestResponseSchema.parse(await issueResponse.json()).data.request
+    await payIndependentLaboratoryRequest(runtime, password, started.caseId, issued)
+    while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {
+      // drain bounded LIS outbox pipeline to terminal generation-failed state
+    }
 
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.caseId}`,
@@ -1197,7 +1200,14 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     )
 
     expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
-      laboratoryRequests: { reportingSupported: expect.any(Boolean) },
+      laboratoryRequests: {
+        reportingSupported: expect.any(Boolean),
+        requests: [expect.objectContaining({
+          generationError: expect.objectContaining({ code: 'INVESTIGATION_UNSUPPORTED' }),
+          id: issued.id,
+          status: 'generation-failed',
+        })],
+      },
     })
   })
 
