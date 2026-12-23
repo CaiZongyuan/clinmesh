@@ -38,7 +38,6 @@ const MATERIAL_CONTEXT_INSTRUCTION = [
   '- 已撤回、无关（irrelevant）或无法识别（unrecognized）的资料不会进入上下文，严禁继续引用或推测其内容。',
 ].join('\n')
 
-const BOX_UPLOAD_ONLY_RE = /(?:(?:拍|传|上传|发|看看|这是).*(?:药盒|包装)|药盒.*(?:照片|图片|上传|传上去|拍好|发给你))/u
 const CONFIRMED_USE_RE = /(?:在吃|正在吃|每天|每日|一次|两次|三次|早晚|服用|吃着|用着|按时吃|续开|继续吃|在用|一直吃|口服|(?:\d|[一二两三四五六半])\s*(?:片|粒|颗|袋|支|滴|mg|毫克))/iu
 
 function parseRecordRecognition(record: Extract<PrevisitRecord, { type: 'document' }>): DocumentRecognition | undefined {
@@ -270,7 +269,6 @@ export async function suggestMultiStep(
         hasMedicationBox
         && parsed.data.concept.startsWith('med.')
         && parsed.data.status === 'present'
-        && BOX_UPLOAD_ONLY_RE.test(parsed.data.quote)
         && !CONFIRMED_USE_RE.test(parsed.data.quote)
       ) {
         rejected.push('change')

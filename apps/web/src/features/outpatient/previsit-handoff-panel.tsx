@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { z } from 'zod'
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
@@ -68,6 +69,8 @@ const COLLAPSED_STORAGE_KEY = 'clinmesh.previsit-handoff-collapsed:v1'
 const collapsedStateByCase = new Map<string, boolean>()
 let collapsedStorageDisabled = false
 
+const collapsedStateMapSchema = z.record(z.string(), z.boolean())
+
 function readCollapsedState(key: string): boolean {
   const cached = collapsedStateByCase.get(key)
   if (cached !== undefined) return cached
@@ -75,10 +78,10 @@ function readCollapsedState(key: string): boolean {
   try {
     const raw = window.sessionStorage.getItem(COLLAPSED_STORAGE_KEY)
     if (!raw) return false
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed[key] === 'boolean') {
-      collapsedStateByCase.set(key, parsed[key] as boolean)
-      return parsed[key] as boolean
+    const parsed = collapsedStateMapSchema.safeParse(JSON.parse(raw))
+    if (parsed.success && typeof parsed.data[key] === 'boolean') {
+      collapsedStateByCase.set(key, parsed.data[key])
+      return parsed.data[key]
     }
   } catch {
     collapsedStorageDisabled = true
@@ -91,8 +94,8 @@ function writeCollapsedState(key: string, collapsed: boolean): void {
   if (collapsedStorageDisabled || typeof window === 'undefined') return
   try {
     const raw = window.sessionStorage.getItem(COLLAPSED_STORAGE_KEY)
-    const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {}
-    const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {}
+    const parsed = raw ? collapsedStateMapSchema.safeParse(JSON.parse(raw)) : undefined
+    const next = parsed?.success ? { ...parsed.data } : {}
     next[key] = collapsed
     window.sessionStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next))
   } catch {

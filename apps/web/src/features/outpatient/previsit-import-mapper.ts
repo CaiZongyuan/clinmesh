@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { z } from 'zod'
 import type { PrevisitHandoff } from '@clinmesh/contracts/previsit-task'
 import type { VisitFact } from '@clinmesh/contracts/visit-facts'
 import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
@@ -423,12 +424,49 @@ const AUTO_PROMPT_STORAGE_KEY = 'clinmesh.previsit-import-auto-prompt:v1'
 const BATCHES_STORAGE_KEY = 'clinmesh.previsit-import-batches:v1'
 let storageSyncDisabled = false
 
-function readStorageJson<T>(key: string, fallback: T): T {
+const previsitImportableFieldSchema = z.enum(PREVISIT_IMPORTABLE_FIELDS)
+const previsitFieldCitationSchema = z.object({
+  kind: z.enum(['message', 'fact']),
+  quote: z.string(),
+  turn: z.number().optional(),
+  at: z.string().optional(),
+  label: z.string().optional(),
+})
+const previsitImportedFieldRecordSchema = z.object({
+  field: previsitImportableFieldSchema,
+  previousValue: z.string(),
+  hadServerValue: z.boolean(),
+  importedValue: z.string(),
+  citations: z.array(previsitFieldCitationSchema),
+})
+const previsitImportBatchSchema = z.object({
+  batchId: z.string(),
+  caseId: z.string(),
+  scopeKey: z.string(),
+  handoffKey: z.string(),
+  importedAt: z.string(),
+  fields: z.record(z.string(), previsitImportedFieldRecordSchema).transform(record => {
+    const out: Partial<Record<PrevisitImportableField, PrevisitImportedFieldRecord>> = {}
+    for (const field of PREVISIT_IMPORTABLE_FIELDS) {
+      const entry = record[field]
+      if (entry) out[field] = entry
+    }
+    return out
+  }),
+  importedFields: z.array(previsitImportableFieldSchema),
+  skippedFields: z.array(previsitImportableFieldSchema),
+  revertedAt: z.string().optional(),
+})
+const autoPromptedStorageSchema = z.record(z.string(), z.unknown())
+const batchesStorageSchema = z.record(z.string(), z.unknown())
+
+function readStorageJson<T>(key: string, schema: z.ZodType<T>, fallback: T): T {
   if (storageSyncDisabled || typeof window === 'undefined') return fallback
   try {
     const raw = window.sessionStorage.getItem(key)
     if (!raw) return fallback
-    return JSON.parse(raw) as T
+    const parsed = schema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : fallback
   } catch {
     storageSyncDisabled = true
     return fallback
@@ -454,23 +492,20 @@ function removeStorageKey(key: string): void {
 }
 
 function loadAutoPrompted(): Record<string, true> {
-  const data = readStorageJson<Record<string, unknown>>(AUTO_PROMPT_STORAGE_KEY, {})
+  const data = readStorageJson(AUTO_PROMPT_STORAGE_KEY, autoPromptedStorageSchema, {})
   const next: Record<string, true> = {}
-  if (data && typeof data === 'object' && !Array.isArray(data)) {
-    for (const [k, v] of Object.entries(data)) {
-      if (v === true) next[k] = true
-    }
+  for (const [k, v] of Object.entries(data)) {
+    if (v === true) next[k] = true
   }
   return next
 }
 
 function loadBatches(): Record<string, PrevisitImportBatch[]> {
-  const data = readStorageJson<Record<string, unknown>>(BATCHES_STORAGE_KEY, {})
+  const data = readStorageJson(BATCHES_STORAGE_KEY, batchesStorageSchema, {})
   const next: Record<string, PrevisitImportBatch[]> = {}
-  if (data && typeof data === 'object' && !Array.isArray(data)) {
-    for (const [k, v] of Object.entries(data)) {
-      if (Array.isArray(v)) next[k] = v as PrevisitImportBatch[]
-    }
+  for (const [k, v] of Object.entries(data)) {
+    const parsedList = z.array(previsitImportBatchSchema).safeParse(v)
+    if (parsedList.success) next[k] = parsedList.data
   }
   return next
 }

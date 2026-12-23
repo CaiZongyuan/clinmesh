@@ -68,26 +68,36 @@ function sanitizeTraceSummary(raw: string, maxLen = 240): string {
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
 }
 
+const tracePayloadMetaSchema = z.object({
+  text: z.string().optional(),
+  registration: z.object({
+    department: z.string().optional(),
+    visitDate: z.string().optional(),
+  }).optional(),
+  records: z.array(z.unknown()).optional(),
+  materialExcerpts: z.array(z.unknown()).optional(),
+})
+
 function extractTracePayloadMeta(rawPayload: string): {
   patientText: string | null
   authorizedContextSummary: string | null
 } {
   try {
-    const parsed = JSON.parse(rawPayload) as Record<string, unknown>
-    const patientText = typeof parsed.text === 'string' && parsed.text.trim().length > 0
+    const parsedResult = tracePayloadMetaSchema.safeParse(JSON.parse(rawPayload))
+    if (!parsedResult.success) return { patientText: null, authorizedContextSummary: null }
+    const parsed = parsedResult.data
+    const patientText = parsed.text && parsed.text.trim().length > 0
       ? sanitizeTraceSummary(parsed.text, 400)
       : null
     const parts: string[] = []
-    if (parsed.registration && typeof parsed.registration === 'object') {
-      const reg = parsed.registration as Record<string, unknown>
-      const dep = typeof reg.department === 'string' ? reg.department : undefined
-      const visitDate = typeof reg.visitDate === 'string' ? reg.visitDate : undefined
+    if (parsed.registration) {
+      const { department: dep, visitDate } = parsed.registration
       if (dep || visitDate) parts.push([dep, visitDate].filter(Boolean).join(' · '))
     }
-    if (Array.isArray(parsed.records)) {
+    if (parsed.records) {
       parts.push(`records:${parsed.records.length}`)
     }
-    if (Array.isArray(parsed.materialExcerpts) && parsed.materialExcerpts.length > 0) {
+    if (parsed.materialExcerpts && parsed.materialExcerpts.length > 0) {
       parts.push(`materials:${parsed.materialExcerpts.length}`)
     }
     return {
