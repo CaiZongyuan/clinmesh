@@ -534,13 +534,13 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   await captureAndVerify(page, 'doctor-tab-consultation-light-1440', report)
   await collapseFloatingConsultation(page)
 
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await captureAndVerify(page, 'doctor-tab-record-light-1440', report)
 
   await openWorkspaceTab(page, '诊断')
   await captureAndVerify(page, 'doctor-tab-diagnosis-light-1440', report)
 
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await captureAndVerify(page, 'doctor-tab-lab-light-1440', report)
 
   await openWorkspaceTab(page, '处方')
@@ -556,15 +556,15 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
 
   // 医生工作台多主题、多字号、多视口矩阵
   await setPreferences(page, { theme: 'dark', fontSize: 'standard' })
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await captureAndVerify(page, 'doctor-tab-record-dark-1440', report)
 
   await setPreferences(page, { theme: 'light', fontSize: 'larger' })
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await captureAndVerify(page, 'doctor-tab-record-light-larger-1440', report)
 
   await setPreferences(page, { theme: 'light', fontSize: 'large' })
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await captureAndVerify(page, 'doctor-tab-record-light-large-1440', report)
 
   await setPreferences(page, { theme: 'light', fontSize: 'standard' })

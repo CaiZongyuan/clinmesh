@@ -173,3 +173,119 @@ it('「更多」弹出带摘要的页签菜单，选中后切换并关闭，Esca
     vi.unstubAllGlobals()
   }
 })
+
+it('页签配置 pendingTooltip 后悬停展开待处理明细、点击正常切签，关闭态不污染 DOM', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 960 })
+  try {
+    const change = vi.fn()
+    render(
+      <WorkspaceTabs
+        id="doctor-case-section"
+        value="record"
+        onValueChange={change}
+        items={[
+          {
+            value: 'record',
+            label: '病历',
+            count: 2,
+            status: 'current',
+            pendingTooltip: {
+              title: '病历 · 待处理',
+              items: [
+                { label: '门诊病历草稿待签署', detail: '已编辑：主诉、现病史，核对后正式签署' },
+                { label: '评估 · 助手草稿', detail: '「考虑稳定性心绞痛」待采纳或忽略' },
+              ],
+              hint: '在当前页签处理并签批后，数字提示会自动消除',
+            },
+          },
+          {
+            value: 'diagnosis',
+            label: '诊断',
+            count: 1,
+            assistant: 1,
+            pendingTooltip: {
+              title: '诊断 · 待处理',
+              items: [
+                { label: '待签署诊断草稿（1 项）', detail: '主诊断：冠心病（初步诊断）', tone: 'warning' },
+                { label: '建议更新诊断 · 冠心病', detail: '建议状态改为「确诊」，待采纳或忽略', tone: 'info' },
+              ],
+              hint: '点击页签前往处理并签批，完成后数字提示会自动消除',
+            },
+          },
+        ]}
+      />,
+    )
+    const user = userEvent.setup()
+    const recordTab = screen.getByRole('tab', { name: '病历' })
+    const diagnosisTab = screen.getByRole('tab', { name: '诊断' })
+    expect(recordTab.getAttribute('data-slot')).toBe('tabs-tab')
+    expect(recordTab.textContent).toContain('门诊病历草稿待签署、评估 · 助手草稿')
+    expect(screen.queryByText('已编辑：主诉、现病史，核对后正式签署')).toBeNull()
+
+    await user.hover(diagnosisTab)
+    const tooltip = screen.getByTestId('doctor-case-section-diagnosis-pending-tooltip')
+    expect(await within(tooltip).findByText('诊断 · 待处理')).toBeTruthy()
+    expect(within(tooltip).getByText('1 项')).toBeTruthy()
+    expect(within(tooltip).getByText('助手 1')).toBeTruthy()
+    expect(within(tooltip).getByText('待签署诊断草稿（1 项）')).toBeTruthy()
+    expect(within(tooltip).getByText('建议更新诊断 · 冠心病')).toBeTruthy()
+
+    await user.click(diagnosisTab)
+    expect(change).toHaveBeenCalledWith('diagnosis')
+  } finally {
+    Object.defineProperty(Element.prototype, 'clientWidth', clientWidth)
+    vi.unstubAllGlobals()
+  }
+})
+
+it('pendingTooltip 从无到有切换时不卸载页签按钮，保留 DOM 节点与键盘焦点', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 960 })
+  try {
+    const view = render(
+      <WorkspaceTabs
+        id="doctor-case-section"
+        value="record"
+        onValueChange={() => {}}
+        items={[
+          { value: 'record', label: '病历', status: 'current' },
+          { value: 'diagnosis', label: '诊断' },
+        ]}
+      />,
+    )
+    const tabBefore = screen.getByRole('tab', { name: '病历' })
+    tabBefore.focus()
+    expect(document.activeElement).toBe(tabBefore)
+    expect(screen.queryByTestId('doctor-case-section-record-pending-tooltip')).toBeNull()
+
+    view.rerender(
+      <WorkspaceTabs
+        id="doctor-case-section"
+        value="record"
+        onValueChange={() => {}}
+        items={[
+          {
+            value: 'record',
+            label: '病历',
+            count: 1,
+            status: 'current',
+            pendingTooltip: {
+              title: '病历 · 待处理',
+              items: [{ label: '门诊病历草稿待签署', detail: '已编辑：主诉，核对后正式签署' }],
+            },
+          },
+          { value: 'diagnosis', label: '诊断' },
+        ]}
+      />,
+    )
+    const tabAfter = screen.getByRole('tab', { name: '病历' })
+    expect(tabAfter).toBe(tabBefore)
+    expect(document.activeElement).toBe(tabBefore)
+  } finally {
+    Object.defineProperty(Element.prototype, 'clientWidth', clientWidth)
+    vi.unstubAllGlobals()
+  }
+})

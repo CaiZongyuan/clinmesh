@@ -107,7 +107,7 @@ test('检验一次加入完整建议，待补指征项保留', async ({ page, si
     }] } }
   server.runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
     .run(JSON.stringify([...group.agentDrafts, legacy]), group.groupId)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   const panel = page.getByRole('region', { name: '待签批检验项目' })
   await expect(panel.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(2)
   const adoption = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/adopt'))
@@ -134,7 +134,7 @@ test('W3-23 门诊预填遇新报告后保留修改，医生核对并追加才�
       }] }] } },
   })
   expect(proposal.status(), await proposal.text()).toBe(200)
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const history = page.getByLabel('现病史', { exact: true })
   await expect(history).toHaveValue('合成病史补充')
   const cookie = (await page.context().cookies(server.origin)).map(item => `${item.name}=${item.value}`).join('; ')
@@ -225,7 +225,7 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await bell.click()
   const keyQuery = await openItem(page.getByRole('dialog', { name: '本人事项' }).getByRole('button', { name: /处方退回/ }))
   expect((await server.runtime.app.request(myItems + keyQuery, { headers: { cookie, 'x-clinmesh-practitioner-role': actor.practitionerRoleId! } })).status).toBe(403)
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await openQueue(page)
   expect(await openItem(list.getByRole('button', { name: /处方退回/ }))).toBe(keyQuery)
   await closeQueue(page)
@@ -599,14 +599,56 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect(propose1.status(), await propose1.text()).toBe(200)
 
   await initialRefresh
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
 
-  // B1：仅有未采纳草稿时，底部签批栏仍不出现；页签仅对非零项显示数字（处方为 0 不带数字）
+  // B1：仅有未采纳草稿时，底部签批栏仍不出现；页签仅对非零项显示数字（处方为 0 不带数字），悬浮页签可展开详细明细卡片
   await expect(signBar).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '病历记录', exact: true })).toContainText('2')
-  await expect(page.getByRole('tab', { name: '诊断', exact: true })).toContainText('1')
-  await expect(page.getByRole('tab', { name: '检验检查', exact: true })).toContainText('1')
-  await expect(page.getByRole('tab', { name: '处方', exact: true })).not.toContainText('0')
+  const workTabs = page.getByRole('tablist', { name: '工作分区' })
+  const recordTab = workTabs.getByRole('tab', { name: '病历', exact: true })
+  const diagnosisTab = workTabs.getByRole('tab', { name: '诊断', exact: true })
+  const laboratoryTab = workTabs.getByRole('tab', { name: '检验', exact: true })
+  const prescriptionTab = workTabs.getByRole('tab', { name: '处方', exact: true })
+  await expect(recordTab).toContainText('2')
+  await expect(diagnosisTab).toContainText('1')
+  await expect(laboratoryTab).toContainText('1')
+  await expect(prescriptionTab).not.toContainText('0')
+
+  // 悬浮「病历」页签：先将指针移出刚点击的页签，核对底线对齐「病历」文字（不因数字徽章右偏）并展开待处理字段明细卡片
+  await page.mouse.move(10, 10)
+  const indicator = workTabs.locator('[data-slot="tabs-indicator"]')
+  await expect.poll(async () => {
+    const [labelBox, indBox] = await Promise.all([
+      recordTab.locator('[data-tab-label]').boundingBox(),
+      indicator.boundingBox(),
+    ])
+    if (!labelBox || !indBox) return 999
+    return Math.abs((indBox.x + indBox.width / 2) - (labelBox.x + labelBox.width / 2))
+  }).toBeLessThan(2)
+  await recordTab.hover()
+  const recordTooltip = page.getByTestId('doctor-case-section-record-pending-tooltip')
+  await expect(recordTooltip).toBeVisible()
+  await expect(recordTooltip).toContainText('病历 · 待处理')
+  await expect(recordTooltip).toContainText('主诉 · 助手草稿')
+  await expect(recordTooltip).toContainText('现病史 · 助手草稿')
+
+  // 悬浮「检验」页签：展开检验建议明细
+  await laboratoryTab.hover()
+  const labTooltip = page.getByTestId('doctor-case-section-laboratory-pending-tooltip')
+  await expect(labTooltip).toBeVisible()
+  await expect(labTooltip).toContainText('检验 · 助手建议')
+  await expect(labTooltip).toContainText('检验申请建议')
+
+  // 悬浮「诊断」页签：展开助手建议明细，点击切签后自动收起悬浮卡片，再切回「病历」继续测试
+  await diagnosisTab.hover()
+  const diagnosisTooltip = page.getByTestId('doctor-case-section-diagnosis-pending-tooltip')
+  await expect(diagnosisTooltip).toBeVisible()
+  await expect(diagnosisTooltip).toContainText('诊断 · 助手建议')
+  await expect(diagnosisTooltip).toContainText('建议新增诊断')
+  await diagnosisTab.click()
+  await expect(diagnosisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(diagnosisTooltip).toBeHidden()
+  await openWorkspaceTab(page, '病历')
+  await page.mouse.move(10, 10)
 
   // 空字段原位淡色填充，不贴“助手建议”等文字标签
   const noteSection = page.locator('[data-changeset-section="record"]')
@@ -749,7 +791,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await expect(signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true })).toBeVisible()
 
   // 检验页签：助手新增行可通过区块顶部「撤销本轮」撤回
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   const labRegion = page.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
   await signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true }).click()
@@ -779,7 +821,7 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
 
   // 依次在门诊病历、诊断、功能检查页签暂存待签批内容（全部未签批）
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const fields: ReadonlyArray<readonly [string, string]> = [
     ['主诉', defaultE2eOutpatientGateDocument.chiefComplaint],
     ['现病史', defaultE2eOutpatientGateDocument.historyOfPresentIllness],
@@ -800,7 +842,7 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   await dxDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await dxDialog.getByRole('button', { name: '完成选择', exact: true }).click()
 
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
   await page.getByLabel('检查指征', { exact: true }).fill('阵发性咳嗽伴发热，常规排查心电改变')
   await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
@@ -859,7 +901,7 @@ test('W3-24 直接修改当前预填后独立手写，另一位提出者的建�
   const { groupId, agentDrafts } = second.groups[0]!
   expect(new Set(agentDrafts.map(draft => draft.proposedByActorId)).size).toBe(2)
   await page.reload()
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const history = page.getByLabel('现病史', { exact: true })
   await expect(history).toHaveValue('第二份合成病史')
   const edit = async (value: string) => {
@@ -924,12 +966,12 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   expect(proposal.status(), await proposal.text()).toBe(200)
   const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
   expect(proposed.groups.flatMap(group => group.agentDrafts.map(draft => draft.draftId))).toEqual(['assessment', 'family'])
-  const tab = page.getByRole('tab', { name: '病历记录', exact: true })
+  const tab = page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '病历', exact: true })
   const expectRecordCount = async (count: number) => {
     const badge = tab.locator('[data-slot="badge"]')
     await expect(badge).toBeVisible()
     await expect(badge).toHaveText(String(count))
-    await expect(tab).toHaveAccessibleDescription(`正在办理，待办 ${count} 项`)
+    await expect(tab).toHaveAccessibleDescription(new RegExp(`^正在办理，待办 ${count} 项`))
   }
   const adopt = async (field: string) => {
     const container = page.locator(`[data-changeset-field="clinicalNote.${field}"]`)
@@ -953,7 +995,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   }
 
   await page.reload()
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   // 页签合计已采纳的待签组和逐条未处理建议。
   await expectRecordCount(3)
   await adopt('assessment')
@@ -964,7 +1006,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   expect(first[0]!.content.familyHistory).toBeUndefined()
 
   await page.reload()
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   await expectRecordCount(1)
   await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
   await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"] textarea')).toHaveValue(document.familyHistory!)
@@ -978,7 +1020,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
 
 test('first-note prefilled baseline survives leaving the record tab and signs with the displayed fields', async ({ page, singleTrackServer: server, outpatientCase }) => {
   await openStartedOutpatientCase(page, server.origin, server.password)
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const baseline = {
     chiefComplaint: await page.getByLabel('主诉', { exact: true }).inputValue(),
     historyOfPresentIllness: await page.getByLabel('现病史', { exact: true }).inputValue(),
@@ -1063,7 +1105,7 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   await openWorkspaceTab(page, '诊断')
   await expect(page.getByRole('region', { name: '待签批诊断清单', exact: true })).toContainText(fever.nameZh)
   await assertAssistantCannotActivate(page, `移除 ${fever.nameZh}`)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: /^功能检查 1$/ }).click()
   await expect(page.getByRole('region', { name: '待签批功能检查', exact: true })).toContainText('旧私稿迁入心电图指征')
 

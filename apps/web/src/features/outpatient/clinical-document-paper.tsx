@@ -24,7 +24,7 @@ import {
 } from '../../shell/clinical-document-paper-chrome.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { ClinicalSignPaperMeta } from '../clinical-proposal/index.ts'
-import { diagnosisStatusLabel } from './diagnosis-status-label.ts'
+import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
 import { patientAge } from './patient-summary.tsx'
 
@@ -220,6 +220,7 @@ export function buildClinicalSignPaperMeta({
       note: entry.note,
       role: entry.role,
       verificationStatusLabel: diagnosisStatusLabel(locale, entry.verificationStatus),
+      verificationStatusVariant: diagnosisStatusVariant(entry.verificationStatus),
     })),
   }
 }
@@ -515,6 +516,7 @@ export function ClinicalDocumentPaperDiagnosisSection({
         note: entry.note,
         role: entry.role,
         verificationStatusLabel: diagnosisStatusLabel(locale, entry.verificationStatus),
+        verificationStatusVariant: diagnosisStatusVariant(entry.verificationStatus),
       }))}
       locale={locale}
       showEmpty

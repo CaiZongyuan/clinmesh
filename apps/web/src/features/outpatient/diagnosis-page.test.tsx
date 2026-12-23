@@ -241,7 +241,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: 'diagnosis-1', note: '医生未保存的备注' })]))
   })
 
-  it('报告后加入鉴别仍可核实原主诊断，不覆盖待签批鉴别', async () => {
+  it('报告后加入次诊断仍可核实原主诊断，不覆盖待签批次诊断', async () => {
     const item = { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary' as const }
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     render(<DiagnosisPage {...props({ state: confirmedDiagnosisState() })} />, {
@@ -249,13 +249,13 @@ describe('outpatient single-track diagnosis workspace', () => {
     })
     expect(screen.getByText('必须且只能选择一个主诊断。')).toBeTruthy()
     const dialog = await openComposer(userEvent.setup(), '核实主诊断 · 合成诊断1')
-    expect(dialog.getByText('已确认')).toBeTruthy()
+    expect(dialog.getByRole('combobox', { name: '诊断状态' }).textContent).toContain('初步诊断')
     expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([
       item, expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }),
     ])
   })
 
-  it('dx 主诊断置顶，只允许鉴别项排除，已确认的诊断可以引用报告', async () => {
+  it('主诊断置顶，仅提供主/次双角色与独立四态下拉，主诊断设为已排除拦截提交，确诊可引用报告', async () => {
     const initialChangeset = makeDiagnosisChangeset({
       items: [
         { rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'refuted' },
@@ -267,15 +267,23 @@ describe('outpatient single-track diagnosis workspace', () => {
     const user = userEvent.setup()
     const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
     expect(pending.getAllByText(/^合成诊断/).map(node => node.textContent)).toEqual(['合成诊断2', '合成诊断1'])
-    expect(pending.getByText('鉴别')).toBeTruthy()
+    expect(pending.queryByText('鉴别')).toBeNull()
+    expect(pending.getByText('次诊断')).toBeTruthy()
     const dialog = await openComposer(user, '编辑 合成诊断2')
-    expect(dialog.queryByText('已排除')).toBeNull()
-    await user.click(dialog.getByText('已确认'))
+    expect(dialog.queryByRole('button', { name: '鉴别' })).toBeNull()
+    const statusSelect = dialog.getByRole('combobox', { name: '诊断状态' })
+    await user.click(statusSelect)
+    expect(document.querySelector('[data-slot="select-content"]')?.getAttribute('data-align-trigger')).toBe('false')
+    await user.click(screen.getByRole('option', { name: '已排除' }))
+    expect(dialog.getByText('已排除的诊断不能作为主诊断。')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '保存修改' }).hasAttribute('disabled')).toBe(true)
+    await user.click(statusSelect)
+    await user.click(screen.getByRole('option', { name: '确诊' }))
     await user.click(dialog.getByText('合成检查'))
     await user.click(dialog.getByRole('button', { name: '保存修改' }))
     await user.click(await pending.findByRole('button', { name: '合成检查' }))
     expect(screen.getByText('合成结果')).toBeTruthy()
-    expect(pending.getByText('已确认')).toBeTruthy()
+    expect(pending.getByText('确诊')).toBeTruthy()
   })
 
   it('mid-dx 核实状态与新增诊断展示依据，逐条采纳与忽略互不影响', async () => {
@@ -289,7 +297,7 @@ describe('outpatient single-track diagnosis workspace', () => {
       agentDrafts: [
         { ...common, draftId: 'status', fieldPath: 'diagnosis.items[dx-1].verificationStatus', kind: 'suggestion', value: 'refuted', rationale: '合成检查结果已排除' },
         { ...common, draftId: 'add', fieldPath: 'diagnosis.items', kind: 'list-add', rowId: 'dx-2',
-          value: { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary' }, rationale: '合成指南第十页' },
+          value: { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary', verificationStatus: 'unconfirmed' }, rationale: '合成指南第十页' },
       ],
     })
     render(<DiagnosisPage {...props()} />, { initialChangeset })
@@ -298,8 +306,8 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(pending.getByText(/改为 已排除/)).toBeTruthy()
     expect(pending.getByText(/依据 合成检查结果已排除/)).toBeTruthy()
     expect(pending.getByText(/依据 合成指南第十页/)).toBeTruthy()
-    expect(pending.getByText('初步')).toBeTruthy()
-    expect(pending.getByText('鉴别 · 初步')).toBeTruthy()
+    expect(pending.getByText('初步诊断')).toBeTruthy()
+    expect(pending.getByText('次诊断 · 疑似/待查')).toBeTruthy()
     await user.click(pending.getByRole('button', { name: '采纳' }))
     expect(await pending.findByText('已排除')).toBeTruthy()
     expect(pending.queryByText(/改为 已排除/)).toBeNull()
@@ -353,7 +361,8 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(dialog.getByRole('region', { name: '本次待签批诊断' }).textContent).toContain('第一项已核实')
 
     await user.click(dialog.getByRole('button', { name: '选择 合成诊断2 SYN-2' }))
-    expect(dialog.getByRole('button', { name: '鉴别' }).getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.getByRole('button', { name: '次诊断' }).getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.getByRole('combobox', { name: '诊断状态' }).textContent).toContain('初步诊断')
     expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '')
     await user.type(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }), '第二项已核实')
     await user.click(dialog.getByRole('button', { name: '加入诊断' }))
@@ -495,8 +504,10 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.queryByRole('textbox', { name: '搜索本次诊断' })).toBeNull()
     expect(list.queryByRole('group', { name: '筛选诊断' })).toBeNull()
     expect(list.getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
-    expect(list.getByText(page.messages.primaryDiagnosis + ' · 初步')).toBeTruthy()
-    expect(list.getByText('鉴别 · 初步')).toBeTruthy()
+    expect(list.getByText(page.messages.primaryDiagnosis)).toBeTruthy()
+    expect(list.getByRole('button', { name: '设为主诊断 合成诊断2' })).toBeTruthy()
+    expect(list.getAllByText('初步诊断')).toHaveLength(2)
+    expect(list.queryByText('鉴别')).toBeNull()
     expect(recorder.current?.edits).toHaveLength(0)
 
     expect(screen.queryByText('修改签批诊断')).toBeNull()
@@ -504,6 +515,58 @@ describe('outpatient single-track diagnosis workspace', () => {
     await user.click(list.getByRole('button', { name: '核实主诊断 · 合成诊断1' }))
     expect(recorder.current?.edits).toHaveLength(1)
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(2)
+  })
+
+  it('待签批与已确认诊断均支持一键点击非排除次诊断升为主诊断并置顶', async () => {
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const initialChangeset = makeDiagnosisChangeset({
+      items: [
+        { rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' },
+        { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary', verificationStatus: 'unconfirmed' },
+      ],
+    })
+    const view = render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
+    const user = userEvent.setup()
+    const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
+    expect(pending.getByText('疑似/待查')).toBeTruthy()
+    const promoteButton = pending.getByRole('button', { name: '设为主诊断 合成诊断2' })
+    expect(promoteButton.hasAttribute('data-agent-responsibility')).toBe(true)
+    await user.click(promoteButton)
+    await waitFor(() => expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ rowId: 'dx-1', role: 'secondary', verificationStatus: 'provisional' }),
+      expect.objectContaining({ rowId: 'dx-2', role: 'primary', verificationStatus: 'unconfirmed' }),
+    ]))
+    view.unmount()
+
+    // 唯一主诊断改标已排除并切换为次诊断后保存，真实落库 secondary + refuted（不静默写回 primary + refuted）
+    const demoteRecorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const solePrimary = makeDiagnosisChangeset({
+      items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
+    })
+    const demoteView = render(<DiagnosisPage {...props()} />, { initialChangeset: solePrimary, recorder: demoteRecorder })
+    const editSoleDialog = await openComposer(user, '编辑 合成诊断1')
+    await user.click(editSoleDialog.getByRole('combobox', { name: '诊断状态' }))
+    await user.click(screen.getByRole('option', { name: '已排除' }))
+    expect(editSoleDialog.getByRole('button', { name: '保存修改' }).hasAttribute('disabled')).toBe(true)
+    await user.click(editSoleDialog.getByRole('button', { name: '次诊断' }))
+    expect(editSoleDialog.getByRole('button', { name: '保存修改' }).hasAttribute('disabled')).toBe(false)
+    await user.click(editSoleDialog.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(demoteRecorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ rowId: 'dx-1', role: 'secondary', verificationStatus: 'refuted' }),
+    ]))
+    expect(screen.getByText('必须且只能选择一个主诊断。')).toBeTruthy()
+    demoteView.unmount()
+
+    const confirmedRecorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props({ state: confirmedDiagnosisState() })} />, { recorder: confirmedRecorder })
+    const list = within(screen.getByRole('region', { name: '诊断列表' }))
+    const confirmedPromote = list.getByRole('button', { name: '设为主诊断 合成诊断2' })
+    expect(confirmedPromote.hasAttribute('data-agent-responsibility')).toBe(true)
+    await user.click(confirmedPromote)
+    await waitFor(() => expect(confirmedRecorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'secondary' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'primary' }),
+    ]))
   })
 
   it('replaces a diagnosis from local fallback catalog while preserving role and note, and shows read-only view without draft controls', async () => {
@@ -555,7 +618,7 @@ describe('outpatient single-track diagnosis workspace', () => {
   })
 })
 
-it('助手鉴别在签署和编辑时保留角色，排除后仍为鉴别', async () => {
+it('疑似/待查次诊断编辑时保留原状态，改标已排除后仍为次诊断并正确生成签批摘要', async () => {
   const initialChangeset = makeDiagnosisChangeset({ items: [
     { rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'unconfirmed' },
   ] })
@@ -563,8 +626,11 @@ it('助手鉴别在签署和编辑时保留角色，排除后仍为鉴别', asyn
   render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
   const user = userEvent.setup()
   const dialog = await openComposer(user, '编辑 合成诊断1')
-  expect(dialog.getByRole('button', { name: '鉴别' }).getAttribute('aria-pressed')).toBe('true')
-  await user.click(dialog.getByText('已排除'))
+  expect(dialog.getByRole('button', { name: '次诊断' }).getAttribute('aria-pressed')).toBe('true')
+  const statusSelect = dialog.getByRole('combobox', { name: '诊断状态' })
+  expect(statusSelect.textContent).toContain('疑似/待查')
+  await user.click(statusSelect)
+  await user.click(screen.getByRole('option', { name: '已排除' }))
   await user.click(dialog.getByRole('button', { name: '保存修改' }))
-  await waitFor(() => expect(signFacts(recorder.current!.getChangeset()!.groups[0]!, true, () => '合成诊断1')[0]?.text).toBe('鉴别 · 合成诊断1 · 已排除'))
+  await waitFor(() => expect(signFacts(recorder.current!.getChangeset()!.groups[0]!, true, () => '合成诊断1')[0]?.text).toBe('次诊断 · 合成诊断1 · 已排除'))
 })

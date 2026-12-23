@@ -397,6 +397,7 @@ export function applyAgentDraftEntryToPayload(
   options?: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+    readonly hasConfirmedPrimaryDiagnosis?: boolean | undefined
   },
 ): {
   readonly payload: Record<string, unknown>
@@ -447,8 +448,25 @@ export function applyAgentDraftEntryToPayload(
       ? parsedPath.listField
       : 'items'
     const rowCanonical = `${parsedPath.root}.${listField}[${rowId}]`
+    // 尚无有效主诊断时，采纳首条非排除诊断建议自动落为主诊断；省略 verificationStatus 的非排除次诊断建议默认标为 unconfirmed（疑似/待查）。
+    const isNonRefutedSecondaryDiagnosis =
+      groupKind === 'diagnosis-set'
+      && rowValue.role === 'secondary'
+      && rowValue.verificationStatus !== 'refuted'
+      && options?.hasConfirmedPrimaryDiagnosis !== undefined
+    const promoteToPrimary =
+      isNonRefutedSecondaryDiagnosis
+      && options.hasConfirmedPrimaryDiagnosis === false
+      && !readItemsArray(payload, listField).some(item => item.role === 'primary')
+    const normalizedRowValue = isNonRefutedSecondaryDiagnosis
+      ? {
+          ...rowValue,
+          ...(promoteToPrimary ? { role: 'primary' } : {}),
+          ...(rowValue.verificationStatus === undefined ? { verificationStatus: 'unconfirmed' } : {}),
+        }
+      : rowValue
     return {
-      payload: applyRowUpsert(payload, parsedPath, rowId, rowValue),
+      payload: applyRowUpsert(payload, parsedPath, rowId, normalizedRowValue),
       lockPaths: [rowCanonical],
     }
   }

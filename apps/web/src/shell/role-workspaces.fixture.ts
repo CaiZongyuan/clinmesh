@@ -1460,8 +1460,8 @@ export async function waitForRoleWorkspace() {
 }
 
 export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await screen.findByRole('tablist', { name: /^(工作分区|Work sections)$/ })
-  const tab = screen.queryByRole('tab', { name })
+  const tablist = await screen.findByRole('tablist', { name: /^(工作分区|Work sections)$/ })
+  const tab = within(tablist).queryByRole('tab', { name })
   if (tab !== null) {
     await user.click(tab)
   } else {

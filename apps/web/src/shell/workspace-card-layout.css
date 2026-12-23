@@ -243,7 +243,9 @@
   color: var(--info);
 }
 [data-doctor-region] .clinmesh-workspace-tabs-list [data-slot='tabs-indicator'] {
-  --cm-tab-indicator-width: min(1.5rem, var(--active-tab-width, 0px));
+  --cm-tab-label-left: var(--cm-active-label-left, var(--active-tab-left, 0px));
+  --cm-tab-label-width: var(--cm-active-label-width, var(--active-tab-width, 0px));
+  --cm-tab-indicator-width: min(1.5rem, var(--cm-tab-label-width));
   left: 0;
   top: auto;
   bottom: -1px;
@@ -252,7 +254,7 @@
   border-radius: 9999px;
   background: var(--info);
   transform: translate3d(
-    calc(var(--active-tab-left, 0px) + (var(--active-tab-width, 0px) - var(--cm-tab-indicator-width)) / 2),
+    calc(var(--cm-tab-label-left) + (var(--cm-tab-label-width) - var(--cm-tab-indicator-width)) / 2),
     0,
     0
   );

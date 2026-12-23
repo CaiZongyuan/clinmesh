@@ -302,7 +302,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.paste(consultationDraft)
     await collapseConsultation()
     expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
     await openRoleWorkspaceTab(user, '诊断')
@@ -372,7 +372,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       ])
     }, { timeout: 3_000 })
     expect((await currentActions().findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }) as HTMLButtonElement).disabled).toBe(false)
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
     expect(signCount).toBe(1)
   })
@@ -545,7 +545,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     releaseQueue()
     expect(await screen.findByRole('button', { name: '选择病例 李静' })).toBeTruthy()
 
-    expect(await screen.findByRole('tab', { name: '病历记录' })).toBeTruthy()
+    expect(await screen.findByRole('tab', { name: '病历' })).toBeTruthy()
     const queueRegion = await screen.findByRole('complementary', { name: '候诊队列' })
     expect(within(queueRegion).getByRole('tab', { name: '在诊' })).toBeTruthy()
     expect(within(queueRegion).getByRole('tab', { name: '待诊' })).toBeTruthy()
@@ -594,7 +594,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('heading', { name: '李静' })).toBeTruthy()
     expect(screen.queryByText('操作冲突')).toBeNull()
     await user.click(within(queueRegion).getByRole('button', { name: '选择病例 王晓明' }))
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
     const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
     expect(displayedExam.length).toBeGreaterThan(0)
@@ -802,10 +802,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(await screen.findByRole('complementary', { name: '候诊队列' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: '病历记录', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '病历', hidden: true })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '诊断', hidden: true })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '处方', hidden: true })).toBeTruthy()
-    expect(screen.getByRole('tab', { name: '检验检查', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '检验', hidden: true })).toBeTruthy()
     const trigger = await screen.findByRole('button', { name: '完诊核对 7/7' })
     // 完诊入口与完整清单共用底部操作栏。
     expect(trigger.closest('[role="region"][aria-label="当前操作"]')).not.toBeNull()
@@ -824,7 +824,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '签署并完诊' })).toBeNull()
     await openRoleWorkspaceTab(user, '处方')
     expect(await screen.findByText('已确认无需用药')).toBeTruthy()
-    await openRoleWorkspaceTab(user, '病历记录')
+    await openRoleWorkspaceTab(user, '病历')
     expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
     expect(screen.getByText(structuredClinicalDocument.historyOfPresentIllness)).toBeTruthy()
   })
@@ -1972,6 +1972,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await screen.findByRole('tab', { name: '完诊' }))
     expect(await screen.findByText('未找到已完诊病例')).toBeTruthy()
 
+    await user.click(screen.getByRole('button', { name: '筛选' }))
     await user.type(screen.getByLabelText('患者 ID'), 'patient-synthetic-1')
     await user.type(screen.getByLabelText('完诊开始日期'), '2026-08-01')
     await user.type(screen.getByLabelText('完诊结束日期'), '2026-08-24')
@@ -2160,7 +2161,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByText('处方号 RX-COMPLETED-001')).toBeTruthy()
     expect(screen.getByText('已确认无需用药')).toBeTruthy()
     expect(screen.queryByText('Composition/composition-completed-1')).toBeNull()
-    const timeline = screen.getByRole('region', { name: '诊疗时间线' })
+    for (const name of ['保存病历草稿', '提交病历修订', '确认已阅', '撤回处方', '签署并完诊']) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+    await user.click(screen.getByRole('tab', { name: /数据血缘与审计/ }))
+    await user.click(await screen.findByRole('radio', { name: '全链路审计轴 & 原始问诊' }))
+    const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
     expect(within(timeline).getAllByRole('listitem').map(item => item.textContent)).toEqual([
       expect.stringContaining('记录问诊'),
       expect.stringContaining('签署病历'),
@@ -2170,9 +2176,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       expect.stringContaining('确认无需用药'),
       expect.stringContaining('完成门诊接诊'),
     ])
-    for (const name of ['保存病历草稿', '提交病历修订', '确认已阅', '撤回处方', '签署并完诊']) {
-      expect(screen.queryByRole('button', { name })).toBeNull()
-    }
   })
 
   it('withdraws a paid undispensed prescription from its completed case', async () => {
@@ -2323,7 +2326,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     await user.click(await screen.findByRole('tab', { name: '完诊' }))
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
-    await user.click(await screen.findByRole('button', { name: '撤回处方' }))
+    await user.click(await screen.findByRole('button', { name: '受控更正' }))
+    await user.click(await screen.findByRole('menuitem', { name: '撤回处方' }))
     await waitFor(() => {
       expect(document.activeElement?.id).toBe('encounter-completion-target-medication-conclusion')
     })
@@ -2342,7 +2346,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
     await user.click(screen.getByRole('tab', { name: '完诊' }))
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
-    expect(await screen.findByText(/处方已撤回/)).toBeTruthy()
+    expect((await screen.findAllByText(/处方已撤回/)).length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByRole('button', { name: '受控更正' })).toBeNull()
     expect(screen.queryByRole('button', { name: '撤回处方' })).toBeNull()
   })
 
@@ -2459,6 +2464,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(await screen.findByText('甲型流感，生命体征稳定。')).toBeTruthy()
     expect(screen.getByText('甲型流感抗原阳性。')).toBeTruthy()
     expect(screen.getByText('处方号 RX-COMPLETED-LEGACY-001')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '受控更正' })).toBeNull()
     expect(screen.queryByRole('button', { name: '更正病历' })).toBeNull()
     expect(screen.queryByRole('button', { name: '更正检验报告' })).toBeNull()
     expect(screen.queryByRole('button', { name: '撤回处方' })).toBeNull()
@@ -3112,7 +3118,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       </QueryClientProvider>,
     )
 
-    await openRoleWorkspaceTab(user, '检验检查')
+    await openRoleWorkspaceTab(user, '检验')
     const labPending = await screen.findByRole('region', { name: '待签批检验项目' })
     await user.click(within(labPending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())
@@ -3173,7 +3179,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByText('偏高').getAttribute('data-variant')).toBe('warning')
     expect(screen.queryByRole('button', { name: '提交病历修订' })).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: '更正病历' }))
+    await user.click(screen.getByRole('button', { name: '受控更正' }))
+    await user.click(await screen.findByRole('menuitem', { name: '更正病历' }))
     await waitFor(() => {
       expect(document.activeElement?.id).toBe('encounter-completion-target-clinical-document')
     })
@@ -3197,9 +3204,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     await user.click(screen.getByRole('tab', { name: '完诊' }))
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
-    expect(await screen.findByText('第 2 次签署')).toBeTruthy()
+    await user.click(await screen.findByRole('tab', { name: /正式病历/ }))
+    expect(await screen.findByText(/第 2 次签署/)).toBeTruthy()
     expect(screen.getByText('补充检验复核后的处置说明。')).toBeTruthy()
-    await user.click(await screen.findByRole('button', { name: '更正检验报告' }))
+    await user.click(screen.getByRole('button', { name: '受控更正' }))
+    await user.click(await screen.findByRole('menuitem', { name: '更正检验报告' }))
     await waitFor(() => {
       expect(document.activeElement?.id).toBe('encounter-completion-target-laboratory')
     })
@@ -3236,9 +3245,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     await user.click(screen.getByRole('tab', { name: '完诊' }))
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    await user.click(await screen.findByRole('tab', { name: /检验检查与闭环/ }))
     expect(await screen.findByText('当前报告')).toBeTruthy()
     expect(screen.getByText('复核后 C 反应蛋白仍升高。')).toBeTruthy()
-    const timeline = screen.getByRole('region', { name: '诊疗时间线' })
+    await user.click(await screen.findByRole('tab', { name: /数据血缘与审计/ }))
+    await user.click(await screen.findByRole('radio', { name: '全链路审计轴 & 原始问诊' }))
+    const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
     expect(within(timeline).getByText('签署病历')).toBeTruthy()
     expect(within(timeline).getByText('修订病历')).toBeTruthy()
     expect(within(timeline).getByText('删除检验草稿')).toBeTruthy()

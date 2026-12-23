@@ -12,6 +12,13 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
+import {
+  computeCompletedCaseGovernanceMetrics,
+  hasPositiveImpressionFinding,
+  IMAGING_ABNORMAL_PATTERN,
+  parseLabReferenceRangeGeometry,
+  projectCompletedCaseSqlOnFhir,
+} from './completed-case-governance-model.ts'
 import { examinationFixture } from './examination.test-support.ts'
 
 const clients: QueryClient[] = []
@@ -146,13 +153,20 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       throw new Error(`Unexpected status request: ${path}`)
     }))
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-    for (const [locale, label, openLabel] of [['zh-CN', zh, `查看病例 ${patient.name}`], ['en-US', en, `View case ${patient.name}`]] as const) {
+    for (const [locale, label, openLabel, diagTabPattern] of [
+      ['zh-CN', zh, `查看病例 ${patient.name}`, /检验检查与闭环/],
+      ['en-US', en, `View case ${patient.name}`, /Diagnostics/],
+    ] as const) {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
       clients.push(client)
+      const user = userEvent.setup()
       const rendered = render(<QueryClientProvider client={client}><DoctorCompletedCaseLibrary locale={locale} navigation={null} onOpenCorrection={() => {}} session={doctorSession} /></QueryClientProvider>)
-      await userEvent.setup().click(await screen.findByRole('button', { name: openLabel }))
+      await user.click(await screen.findByRole('button', { name: openLabel }))
+      await user.click(await screen.findByRole('tab', { name: diagTabPattern }))
       for (const title of ['常规十二导联心电图', '合成检验']) {
-        const header = (await screen.findByText(title)).parentElement!
+        const header = (await screen.findByText(title)).closest<HTMLElement>('[data-slot="card-header"]')
+        expect(header).not.toBeNull()
+        if (header === null) throw new Error(`Missing card header for ${title}`)
         expect(within(header).getByText(label, { selector: '[data-slot="badge"]' })).toBeTruthy()
       }
       rendered.unmount()
@@ -501,6 +515,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     )
 
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    await user.click(await screen.findByRole('tab', { name: /检验检查与闭环/ }))
     expect(await screen.findByText('第三版结论：窦性心律，偶发房性期前收缩。')).toBeTruthy()
     expect(screen.getByText(/更正原因：完诊后第二次复核节律条更正/)).toBeTruthy()
     const summary = screen.getByText('历史报告 · 2')
@@ -603,6 +618,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     )
 
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    await user.click(await screen.findByRole('tab', { name: /正式病历/ }))
     const paper = await screen.findByRole('article')
     expect(paper.getAttribute('data-emr-paper-mode')).toBe('clean')
     expect(paper.textContent).toContain('ClinMesh 医疗中心')
@@ -625,5 +641,375 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     await user.click(screen.getByRole('button', { name: '打印病历' }))
     expect(printedTarget).toBe(paper)
     expect(paper.hasAttribute('data-print-record')).toBe(false)
+  })
+
+  it('supports five-tab governance posture, document diff/matrix, lineage DAG jump, and SQL on FHIR v2 projection', async () => {
+    const patient = {
+      birthDate: '1970-04-12',
+      gender: 'male',
+      id: 'pat-gov-1',
+      identifier: 'P-GOV-001',
+      name: '合成治理患者',
+      synthetic: true,
+      versionId: '1',
+    } as const
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-gov-1',
+      clinicalDocuments: [
+        {
+          bundleId: 'bundle-gov-1',
+          compositionId: 'comp-gov-1',
+          compositionVersion: '1',
+          content: {
+            allergyHistory: '否认药物过敏。',
+            assessment: '初诊待查胸闷原因。',
+            auxiliaryExamination: '待完善检验。',
+            chiefComplaint: '活动后胸闷一周。',
+            disposition: '完善心肌损伤标志物。',
+            familyHistory: '父亲有高血压史。',
+            followUp: '结果回报后复诊。',
+            historyOfPresentIllness: '近一周快走后胸闷。',
+            physicalExamination: '双肺清，心律齐。',
+            priorMedicalHistory: '高血压 8 年。',
+          },
+          correctionSupported: true,
+          documentId: 'doc-gov-1',
+          provenanceId: 'prov-gov-1',
+          revisionNumber: 1,
+          signedAt: '2026-12-14T14:15:00+08:00',
+        },
+        {
+          bundleId: 'bundle-gov-2',
+          compositionId: 'comp-gov-2',
+          compositionVersion: '1',
+          content: {
+            allergyHistory: '否认药物过敏。',
+            assessment: '不稳定型心绞痛。',
+            auxiliaryExamination: '高敏肌钙蛋白升高。',
+            chiefComplaint: '活动后胸闷一周。',
+            disposition: '规范抗血小板及调脂治疗。',
+            familyHistory: '父亲有高血压史。',
+            followUp: '3 日内复诊。',
+            historyOfPresentIllness: '近一周快走后胸闷。',
+            physicalExamination: '双肺清，心律齐。',
+            priorMedicalHistory: '高血压 8 年。',
+          },
+          correctionSupported: true,
+          documentId: 'doc-gov-2',
+          provenanceId: 'prov-gov-2',
+          revisionNumber: 2,
+          revisionOfCompositionId: 'comp-gov-1',
+          revisionReason: '结合心肌标志物回报修订评估与处置。',
+          signedAt: '2026-12-14T14:35:00+08:00',
+        },
+      ],
+      completedAt: '2026-12-14T14:42:00+08:00',
+      diagnosis: {
+        confirmedAt: '2026-12-14T14:32:00+08:00',
+        entries: [{
+          catalogItemId: 'dx-ua',
+          code: 'I20.0',
+          conditionId: 'cond-gov-1',
+          conditionVersion: '1',
+          display: '不稳定型心绞痛',
+          role: 'primary',
+          system: 'http://hl7.org/fhir/sid/icd-10',
+          verificationStatus: 'confirmed',
+        }],
+        id: 'dx-conf-gov-1',
+        provenanceId: 'prov-dx-gov-1',
+        revisionNumber: 1,
+      },
+      encounter: { id: 'enc-gov-1', status: 'completed', versionId: '4' },
+      laboratoryRequests: [{
+        authoredAt: '2026-12-14T14:16:00+08:00',
+        catalogDisplay: '心肌损伤标志物',
+        catalogItemId: 'lab-trop',
+        correctionSupported: false,
+        id: 'lab-req-gov-1',
+        indicationCode: 'chest-pain',
+        previousReports: [],
+        report: {
+          acknowledgement: {
+            acknowledgedAt: '2026-12-14T14:30:00+08:00',
+            acknowledgedBy: 'actor-outpatient-doctor',
+            id: 'ack-gov-1',
+          },
+          conclusion: '高敏肌钙蛋白 I 升高，提示心肌损伤可能。',
+          diagnosticReportId: 'dr-gov-1',
+          diagnosticReportVersion: '1',
+          issuedAt: '2026-12-14T14:28:00+08:00',
+          results: [{
+            code: '89579-7',
+            critical: true,
+            display: '高敏肌钙蛋白 I',
+            interpretation: 'high',
+            observationId: 'obs-gov-1',
+            referenceRange: { high: 0.034, text: '< 0.034 ng/mL' },
+            unit: { code: 'ng/mL', display: 'ng/mL', system: 'http://unitsofmeasure.org' },
+            value: 0.086,
+          }],
+          revisionNumber: 1,
+          specimenId: 'spec-gov-1',
+          status: 'final',
+        },
+        serviceRequestId: 'sr-gov-1',
+        serviceRequestVersion: '1',
+        status: 'acknowledged',
+        taskId: 'task-gov-1',
+        taskVersion: '2',
+        version: 2,
+      }],
+      patient,
+      timeline: [
+        {
+          kind: 'clinical-document-signed',
+          occurredAt: '2026-12-14T14:15:00+08:00',
+          reference: 'Composition/comp-gov-1',
+          relatedReferences: ['Bundle/bundle-gov-1'],
+        },
+        {
+          kind: 'clinical-document-revised',
+          occurredAt: '2026-12-14T14:35:00+08:00',
+          reference: 'Composition/comp-gov-2',
+          relatedReferences: ['Composition/comp-gov-1'],
+        },
+        {
+          kind: 'prescription-draft-deleted',
+          occurredAt: '2026-12-14T14:36:00+08:00',
+          reference: 'PrescriptionDraft/draft-gov-1',
+          relatedReferences: [],
+        },
+        {
+          kind: 'encounter-completed',
+          occurredAt: '2026-12-14T14:42:00+08:00',
+          reference: 'Encounter/enc-gov-1',
+          relatedReferences: [],
+        },
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (path === '/api/his/v1/doctor/completed-cases') {
+        return Response.json({
+          items: [{ caseId: detail.caseId, completedAt: detail.completedAt, encounterId: detail.encounter.id, encounterVersion: '4', patient }],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+        })
+      }
+      if (path === `/api/his/v1/doctor/completed-cases/${detail.caseId}`) return Response.json(detail)
+      throw new Error(`Unexpected gov request: ${path}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <DoctorCompletedCaseLibrary locale="zh-CN" navigation={null} onOpenCorrection={() => {}} session={doctorSession} />
+      </QueryClientProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    const posture = await screen.findByTestId('completed-case-governance-strip')
+    expect(posture.textContent).toContain('10/10 (100%)')
+    expect(posture.textContent).toContain('ICD-10 · 1/1')
+    expect(posture.textContent).toContain('报告已阅 1/1')
+
+    // Document tab: diff (semantic del hidden on print + ins) + field matrix
+    await user.click(screen.getByRole('tab', { name: /正式病历/ }))
+    expect(screen.getByText('高血压 8 年。')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: /对比修订差异/ }))
+    expect(screen.getByText(/修订留痕比对：v1/)).toBeTruthy()
+    const deletedText = screen.getByText('初诊待查胸闷原因。', { selector: 'del' })
+    expect(deletedText.classList.contains('cm-emr-print-hide')).toBe(true)
+    expect(screen.getByText('不稳定型心绞痛。', { selector: 'ins' })).toBeTruthy()
+    await user.click(screen.getByRole('radio', { name: '结构化字段矩阵' }))
+    expect(screen.getByText('priorMedicalHistory')).toBeTruthy()
+    expect(screen.getByText('auxiliaryExamination')).toBeTruthy()
+
+    // Diagnostics tab: ServiceRequest + Observation
+    await user.click(screen.getByRole('tab', { name: /检验检查与闭环/ }))
+    expect(screen.getByText('ServiceRequest/sr-gov-1')).toBeTruthy()
+    expect(screen.getByText('obs-gov-1')).toBeTruthy()
+
+    // Lineage tab: Audit trail -> click FHIR reference -> DAG inspector -> SQL on FHIR v2
+    await user.click(screen.getByRole('tab', { name: /数据血缘与审计/ }))
+    await user.click(screen.getByRole('radio', { name: '全链路审计轴 & 原始问诊' }))
+    const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
+    const draftDisclosure = within(timeline).getByTestId('timeline-draft-actions')
+    expect(draftDisclosure.hasAttribute('open')).toBe(false)
+    expect(within(draftDisclosure).getByText('删除处方草稿')).toBeTruthy()
+
+    await user.click(within(timeline).getByRole('button', { name: 'Composition/comp-gov-2' }))
+    const inspector = await screen.findByTestId('lineage-node-inspector')
+    expect(inspector.textContent).toContain('Composition/comp-gov-2')
+
+    await user.click(screen.getByRole('radio', { name: '资产清单 & SQL on FHIR v2' }))
+    expect(screen.getByText(/clinmesh-clinical-observations-v1/)).toBeTruthy()
+    expect(screen.getByText('obs-gov-1')).toBeTruthy()
+  })
+
+  it('parses bounded, upper-only, lower-only lab ranges, guards negated impressions, and projects SQL on FHIR v2 views', () => {
+    const bounded = parseLabReferenceRangeGeometry(2.4, '0.0–5.0', 'zh-CN')
+    expect(bounded).toBeDefined()
+    expect(bounded!.lowerTickLabel).toBe('0')
+    expect(bounded!.upperTickLabel).toBe('5')
+    expect(bounded!.dotPct).toBeGreaterThan(bounded!.normLeftPct)
+    expect(bounded!.dotPct).toBeLessThan(bounded!.normLeftPct + bounded!.normWidthPct)
+
+    const upperOnly = parseLabReferenceRangeGeometry(0.086, '< 0.034', 'zh-CN')
+    expect(upperOnly).toBeDefined()
+    expect(upperOnly!.upperTickLabel).toBe('上限 0.034')
+    expect(upperOnly!.dotPct).toBeGreaterThan(upperOnly!.normWidthPct)
+
+    const lowerOnly = parseLabReferenceRangeGeometry(46, '≥ 60', 'zh-CN')
+    expect(lowerOnly).toBeDefined()
+    expect(lowerOnly!.lowerTickLabel).toBe('下限 60')
+    expect(lowerOnly!.dotPct).toBeLessThan(lowerOnly!.normLeftPct)
+
+    expect(parseLabReferenceRangeGeometry('positive', '阴性', 'zh-CN')).toBeUndefined()
+    expect(hasPositiveImpressionFinding('双肺未见明显异常，无气胸及积液。', IMAGING_ABNORMAL_PATTERN)).toBe(false)
+    expect(hasPositiveImpressionFinding('右肺下叶见斑片状渗出影。', IMAGING_ABNORMAL_PATTERN)).toBe(true)
+
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-sql-fhir-1',
+      clinicalDocuments: [],
+      completedAt: '2026-12-14T14:42:00+08:00',
+      diagnosis: {
+        confirmedAt: '2026-12-14T14:32:00+08:00',
+        entries: [{
+          code: 'I20.0',
+          conditionId: 'cond-1',
+          conditionVersion: '1',
+          display: '不稳定型心绞痛',
+          role: 'primary',
+          system: 'http://hl7.org/fhir/sid/icd-10',
+          verificationStatus: 'confirmed',
+        }],
+        id: 'diag-1',
+        provenanceId: 'prov-1',
+        revisionNumber: 1,
+      },
+      encounter: { id: 'enc-1', status: 'completed', versionId: '3' },
+      laboratoryRequests: [{
+        authoredAt: '2026-12-14T14:16:00+08:00',
+        catalogDisplay: '心肌损伤标志物',
+        catalogItemId: 'lab-trop',
+        correctionSupported: false,
+        id: 'lab-req-sql-1',
+        indicationCode: 'chest-pain',
+        previousReports: [],
+        report: {
+          conclusion: '高敏肌钙蛋白 I 升高。',
+          diagnosticReportId: 'dr-sql-1',
+          diagnosticReportVersion: '1',
+          issuedAt: '2026-12-14T14:28:00+08:00',
+          results: [{
+            code: '89579-7',
+            critical: true,
+            display: '高敏肌钙蛋白 I',
+            interpretation: 'high',
+            observationId: 'obs-sql-1',
+            referenceRange: { high: 0.034, text: '< 0.034 ng/mL' },
+            unit: { code: 'ng/mL', display: 'ng/mL', system: 'http://unitsofmeasure.org' },
+            value: 0.086,
+          }],
+          revisionNumber: 1,
+          specimenId: 'spec-sql-1',
+          status: 'final',
+        },
+        serviceRequestId: 'sr-sql-1',
+        serviceRequestVersion: '1',
+        status: 'reported',
+        taskId: 'task-sql-1',
+        taskVersion: '1',
+        version: 1,
+      }],
+      medicationConclusion: {
+        prescription: {
+          authoredAt: '2026-12-14T14:36:00+08:00',
+          authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+          id: 'rx-returned-1',
+          items: [{
+            catalogItemId: 'medication-oseltamivir',
+            courseDays: 5,
+            display: '磷酸奥司他韦胶囊',
+            doseText: '75 mg',
+            frequencyCode: 'BID',
+            medicationRequestId: 'mr-returned-1',
+            medicationRequestVersion: '1',
+            quantity: 10,
+            routeCode: 'PO',
+          }],
+          number: 'RX-RET-001',
+          status: 'returned',
+          version: 1,
+          withdrawalSupported: false,
+        },
+      },
+      patient: {
+        birthDate: '1968-04-12',
+        gender: 'male',
+        id: 'pat-1',
+        identifier: 'P-001',
+        name: '林致远',
+        synthetic: true,
+        versionId: '1',
+      },
+      timeline: [],
+    })
+
+    const metrics = computeCompletedCaseGovernanceMetrics(detail, undefined, 'zh-CN')
+    expect(metrics.medicationClosureLabel).toBe('处方已退回')
+    expect(metrics.medicationClosureTone).toBe('warning')
+
+    expect(projectCompletedCaseSqlOnFhir(detail, 'patient_demographics', 'zh-CN').rows[0]).toContain('pat-1')
+    expect(projectCompletedCaseSqlOnFhir(detail, 'clinical_encounters', 'zh-CN').rows[0]).toContain('AMB')
+    expect(projectCompletedCaseSqlOnFhir(detail, 'clinical_conditions', 'zh-CN').rows[0]).toContain('I20.0')
+    const observations = projectCompletedCaseSqlOnFhir(detail, 'clinical_observations', 'zh-CN')
+    expect(observations.rows).toHaveLength(1)
+    expect(observations.rows[0]).toEqual([
+      'obs-sql-1',
+      'pat-1',
+      'enc-1',
+      'final',
+      'http://loinc.org',
+      '89579-7',
+      '高敏肌钙蛋白 I',
+      '0.086',
+      'ng/mL',
+      '—',
+      '2026-12-14T14:28:00+08:00',
+      'urn:clinmesh:operational:outpatient',
+    ])
+
+    const withdrawnNoMedDetail = doctorCompletedCaseDetailSchema.parse({
+      ...detail,
+      laboratoryRequests: [],
+      medicationConclusion: {
+        noMedication: {
+          authoredAt: '2026-12-14T14:30:00+08:00',
+          authoredByActorId: 'actor-outpatient-doctor',
+          authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+          id: 'no-med-withdrawn-1',
+          version: 2,
+          withdrawal: {
+            conclusionId: 'no-med-withdrawn-1',
+            id: 'no-med-withdrawal-1',
+            version: 1,
+            withdrawnAt: '2026-12-14T14:35:00+08:00',
+            withdrawnByActorId: 'actor-outpatient-doctor',
+            withdrawnByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+          },
+        },
+      },
+    })
+    const withdrawnNoMedMetrics = computeCompletedCaseGovernanceMetrics(withdrawnNoMedDetail, undefined, 'zh-CN')
+    expect(withdrawnNoMedMetrics.medicationClosureLabel).toBe('无需用药已撤回')
+    expect(withdrawnNoMedMetrics.medicationClosureTone).toBe('warning')
   })
 })

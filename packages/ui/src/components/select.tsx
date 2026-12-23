@@ -272,7 +272,7 @@ function SelectContent({
         : {})}
       data-align-trigger={alignItemWithTrigger}
       className={cn(
-        "relative isolate z-50 max-h-(--available-height) w-(--anchor-width) min-w-36 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border-0 bg-popover p-0 text-popover-foreground shadow-md ring-1 ring-foreground/10 data-closed:pointer-events-none",
+        "relative isolate z-50 max-h-(--available-height) w-(--anchor-width) min-w-36 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-border bg-popover p-0 text-popover-foreground shadow-md data-closed:pointer-events-none",
         className
       )}
       {...omitUndefined(props)}
