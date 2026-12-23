@@ -286,7 +286,7 @@ test('普通号接诊只展示通用建议，医生手动启用专病包才显�
     const { doctor } = await startGoldenVisit(browser, app, pages, errors, '普通门诊挂号费')
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(doctor.getByRole('button', { name: /诊前交接/ })).toHaveAttribute('aria-expanded', 'false')
-    await expect(advice.getByRole('heading')).toHaveText(['当前判断', '建议补问', '缺失信息'])
+    await expect(advice.getByRole('heading')).toHaveText(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
     await expect(advice.getByText('可启用：', { exact: false })).toBeVisible()
     await expect(advice.getByRole('button', { name: '为什么这样建议' })).toBeEnabled()
     await captureAdvice(doctor, 'general')
@@ -452,7 +452,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice.getByRole('textbox')).toHaveCount(0)
     await expect(advice).toBeVisible()
-    await expect(advice.getByRole('heading', { name: '建议补问', exact: true })).toBeVisible()
+    await expect(advice.getByTestId('advice-followup-questions')).toBeVisible()
     await expect(advice).toContainText('按号别启用')
     const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
     await rail.getByRole('button', { name: '收起临床助手', exact: true }).click()
@@ -664,7 +664,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
   await expect(advice.getByText('十二导联心电图 · 窦性心律（76 次/分）')).toBeVisible()
   await expect(advice.getByText('低密度脂蛋白胆固醇 (LDL-C) · 5.2 mmol/L')).toBeVisible()
-  await expect(advice.getByRole('heading', { name: '当前判断 有更新' })).toBeVisible()
+  await expect(advice.getByRole('heading', { name: '关键信息分析 有更新' })).toBeVisible()
   await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
   await expect(advice.locator('time[title^="第 "]')).toHaveAttribute('title', /^第 (?:[2-9]|\d{2,}) 版$/)
   if (handwritten) {

@@ -570,7 +570,7 @@ export function ClinicianAssistantSidebar({
       <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
     </div>}
     <header className={embedded
-      ? 'flex h-10 shrink-0 items-center justify-between gap-1.5 border-y border-border/70 px-3'
+      ? 'flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-border/70 px-3'
       : 'flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3'}>
       <span className="truncate text-xs font-semibold text-muted-foreground" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
       {chatStatus && <span role="status" aria-label={zh ? '助手对话' : 'Assistant chat'}

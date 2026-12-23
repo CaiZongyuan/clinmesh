@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AdvicePortal } from './advice-slot.tsx'
+import { AdvicePortal, useAssistantRailControls } from './advice-slot.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { doctorSession } from './role-workspaces.fixture.ts'
 import { WebRuntimeProvider } from './web-runtime.tsx'
@@ -51,7 +52,23 @@ function createViewportMediaController(initialNarrow: boolean) {
   }
 }
 
-async function renderDoctorShell() {
+function AdviceStubWithCount({ count }: { readonly count: number }) {
+  const rail = useAssistantRailControls()
+  const setCount = rail?.setAdvicePendingCount
+  useEffect(() => {
+    setCount?.(count)
+    return () => setCount?.(0)
+  }, [count, setCount])
+  return (
+    <AdvicePortal>
+      <section aria-label="诊疗建议">
+        <p>合成诊疗建议内容</p>
+      </section>
+    </AdvicePortal>
+  )
+}
+
+async function renderDoctorShell(pendingCount = 0) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -76,11 +93,7 @@ async function renderDoctorShell() {
             signOutPending={false}
             theme="light"
           >
-            <AdvicePortal>
-              <section aria-label="诊疗建议">
-                <p>合成诊疗建议内容</p>
-              </section>
-            </AdvicePortal>
+            <AdviceStubWithCount count={pendingCount} />
             <div>医生站中栏</div>
           </WorkspaceShell>
         </AppearanceProvider>
@@ -166,5 +179,29 @@ describe('WorkspaceShell 医生站统一右栏响应式默认态', () => {
     expect(headerTrigger).not.toBeNull()
     expect(headerTrigger?.textContent).toContain('临床助手')
     expect(header!.querySelector('[data-cm="header-user-menu"]')).toBeNull()
+  })
+
+  it('医生站右栏使用 1030 单行双页签顶栏：展示待核对徽标、保持精准无障碍名并支持宽屏切换', async () => {
+    vi.stubGlobal('scrollTo', vi.fn())
+    createViewportMediaController(false)
+    const user = userEvent.setup()
+    await renderDoctorShell(3)
+
+    const rail = document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')
+    expect(rail).not.toBeNull()
+    await waitFor(() => {
+      expect(screen.getByTestId('advice-rail-pending-count').textContent).toBe('3')
+    })
+    // 精准按钮无障碍名不受视觉数字徽标影响
+    expect(screen.getByRole('button', { name: '诊疗建议' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '助手对话' })).toBeTruthy()
+
+    // 宽屏阅读模式切换
+    const wideToggle = screen.getByTestId('right-rail-wide-toggle')
+    expect(rail?.getAttribute('data-wide')).toBe('false')
+    await user.click(wideToggle)
+    expect(rail?.getAttribute('data-wide')).toBe('true')
+    await user.click(wideToggle)
+    expect(rail?.getAttribute('data-wide')).toBe('false')
   })
 })

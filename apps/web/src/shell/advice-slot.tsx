@@ -8,6 +8,7 @@ export interface AssistantRailControls {
   readonly mode: 'advice' | 'chat'
   readonly openRail: (mode?: 'advice' | 'chat') => void
   readonly closeRail: () => void
+  readonly setAdvicePendingCount?: ((count: number) => void) | undefined
 }
 
 export const AssistantRailContext = createContext<AssistantRailControls | null>(null)

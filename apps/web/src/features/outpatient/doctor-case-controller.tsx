@@ -793,6 +793,9 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                   patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}</>}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}
+              onOpenCompletion={activeCaseId !== undefined && completion.data !== undefined && !completion.isPending && !completion.isError
+                ? () => setCompletionReview({ caseId: activeCaseId, signature: completionSignature })
+                : undefined}
               recommendationScope={pageScope}
               recommendationRevision={recommendationRevision}
               agentDraftHydrationRevisions={agentDraftHydrationRevisions[detail.data.caseId]

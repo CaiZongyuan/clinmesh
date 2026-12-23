@@ -389,3 +389,89 @@
 @keyframes cm-advice-progress { from { left: -40%; } to { left: 100%; } }
 @keyframes cm-advice-ring { from { box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 55%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
 @keyframes cm-advice-sweep { 0% { transform: translateX(-100%); } 45%, 100% { transform: translateX(100%); } }
+
+/* ─── Right Advice Rail Sticky Bottom Dock & Inline Working Equalizer (1030 Style) ─── */
+.cm-suggestions-dock {
+  box-shadow: 0 -6px 18px color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.dark .cm-suggestions-dock {
+  box-shadow: 0 -8px 22px color-mix(in srgb, var(--background) 78%, transparent);
+}
+
+.cm-agent-action-btn[data-working='true'] {
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--info) 48%, transparent);
+  background: color-mix(in srgb, var(--info) 9%, var(--card));
+  color: var(--info);
+  opacity: 1;
+}
+
+.cm-agent-action-btn[data-working='true']::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    color-mix(in srgb, var(--info) 18%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translate3d(-115%, 0, 0);
+  pointer-events: none;
+}
+
+.cm-agent-working-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 12px;
+}
+
+.cm-agent-working-bar {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--info);
+  transform-origin: center;
+  transform: scaleY(0.45);
+}
+
+@keyframes cm-agent-bar-bounce {
+  0%, 100% {
+    transform: scaleY(0.38);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cm-agent-dock-sweep {
+  0% {
+    transform: translate3d(-115%, 0, 0);
+  }
+  70%, 100% {
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduced']):not([data-cm-asleep='true']) .cm-agent-action-btn[data-working='true']::after {
+    animation: cm-agent-dock-sweep 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  :root:not([data-motion='reduced']):not([data-cm-asleep='true']) .cm-agent-working-bar {
+    animation: cm-agent-bar-bounce 0.8s ease-in-out infinite;
+  }
+
+  :root:not([data-motion='reduced']):not([data-cm-asleep='true']) .cm-agent-working-bar:nth-child(2) {
+    animation-delay: 0.16s;
+  }
+
+  :root:not([data-motion='reduced']):not([data-cm-asleep='true']) .cm-agent-working-bar:nth-child(3) {
+    animation-delay: 0.32s;
+  }
+}
