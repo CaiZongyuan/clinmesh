@@ -451,7 +451,12 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expectConsultationStarted(doctorPage)
   await closeQueue(doctorPage)
 
-  // 核验诊前交接区只读交接包并展示患者提交的原话
+  // 核验诊前交接区默认收起并带“未经整理”提示，展开后展示只读交接包与患者提交的原话
+  const previsitTrigger = doctorPage.getByRole('button', { name: /诊前交接/ })
+  await expect(previsitTrigger).toBeVisible()
+  await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(previsitTrigger).toContainText('未经整理')
+  await previsitTrigger.click()
   const previsitRegion = doctorPage.getByRole('region', { name: '诊前交接', exact: true })
   await expect(previsitRegion).toBeVisible()
   // 本旅程未配置模型，预问诊走降级路径（#1035 决策 13、PF-10）：只保存原话、不推断事实，
