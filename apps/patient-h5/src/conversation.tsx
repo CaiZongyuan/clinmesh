@@ -24,6 +24,7 @@ export function Composer({
   voiceAllowed,
   dismiss,
   inputRef,
+  placeholder,
   slots,
 }: {
   text: string
@@ -34,6 +35,7 @@ export function Composer({
   voiceAllowed: boolean
   dismiss: () => void
   inputRef?: RefObject<HTMLTextAreaElement | null>
+  placeholder?: string | undefined
   slots?: PrevisitExtensionSlots | undefined
 }) {
   const [notice, setNotice] = useState('')
@@ -95,7 +97,7 @@ export function Composer({
           maxLength={4096}
           value={text}
           disabled={busy || listening}
-          placeholder="直接输入您想说的情况…"
+          placeholder={placeholder ?? '直接输入您想说的情况…'}
           data-agent-secret=""
           onChange={(e) => {
             setNotice('')
@@ -150,7 +152,7 @@ export function Conversation({
   const last = view.turns.at(-1)
   const guides = last?.guides ?? (view.opened ? view.opening.guides : [])
   const interactive = !view.receipt && !pending && !view.turns.some((turn) => turn.needsOnsite)
-  const activeWidget = interactive && last && !last.needsOnsite ? last.widget ?? undefined : undefined
+  const activeWidget = interactive && last && !last.needsOnsite && last.widget?.kind !== 'free_text' ? last.widget ?? undefined : undefined
   useEffect(() => {
     const panel = thread.current
     if (panel) panel.scrollTop = panel.scrollHeight

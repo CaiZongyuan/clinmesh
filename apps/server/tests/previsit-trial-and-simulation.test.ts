@@ -79,20 +79,16 @@ function createControlledMultiStepProvider(options: {
         }
         toolCalls.push({
           id: `call-select-${randomUUID()}`,
-          name: 'select_question_widget',
+          name: 'ask_single_choice',
           arguments: {
             topic: 'symptom.onset',
+            title: '起病方式',
             chiefComplaint: '体验自述症状',
             summary: '患者在独立试诊中描述症状。',
-            widget: {
-              kind: 'single_choice',
-              id: 'onset_choice',
-              title: '起病方式',
-              options: [
-                { id: 'sudden', label: '突然出现' },
-                { id: 'gradual', label: '慢慢加重' },
-              ],
-            },
+            options: [
+              { id: 'sudden', label: '突然出现' },
+              { id: 'gradual', label: '慢慢加重' },
+            ],
           },
         })
         return {
@@ -640,7 +636,7 @@ describe('A09 黄金案例双模式统一入口、多步模拟与零 Case Truth 
           model: 'synthetic-ms',
           provider: 'synthetic',
           text: '',
-          toolCalls: [{ id: `sel-${stepCalls}`, name: 'select_question_widget', arguments: { topic: 'symptom.duration' } }],
+          toolCalls: [{ id: `sel-${stepCalls}`, name: 'ask_free_text', arguments: { topic: 'symptom.duration' } }],
           stopReason: 'toolUse',
         }
       },

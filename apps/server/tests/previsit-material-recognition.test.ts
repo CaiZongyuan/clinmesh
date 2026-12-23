@@ -317,7 +317,7 @@ describe('Wave 4 #1090 资料识别、撤回竞态与权限矩阵', () => {
         })
         return {
           text: '', stopReason: 'toolUse',
-          toolCalls: [{ id: 't1', name: 'select_question_widget', arguments: { topic: 'symptom.onset' } }],
+          toolCalls: [{ id: 't1', name: 'ask_free_text', arguments: { topic: 'symptom.onset' } }],
         }
       }
       return { text: '好的，请问症状什么时候开始的？', stopReason: 'stop', toolCalls: [] }
@@ -515,7 +515,7 @@ describe('Wave 4 #1090 资料识别、撤回竞态与权限矩阵', () => {
         if (input.stepIndex === 2) {
           return {
             text: '', stopReason: 'toolUse',
-            toolCalls: [{ id: 'q1', name: 'select_question_widget', arguments: { topic: 'med.antihypertensive' } }],
+            toolCalls: [{ id: 'q1', name: 'ask_free_text', arguments: { topic: 'med.antihypertensive' } }],
           }
         }
         return { text: '看到您上传的药盒照片了，请问您现在每天还在吃这个药吗？每次吃多少？', stopReason: 'stop', toolCalls: [] }
@@ -540,7 +540,7 @@ describe('Wave 4 #1090 资料识别、撤回竞态与权限矩阵', () => {
       if (input.stepIndex === 2) {
         return {
           text: '', stopReason: 'toolUse',
-          toolCalls: [{ id: 'q2', name: 'select_question_widget', arguments: { topic: 'safety.allergy' } }],
+          toolCalls: [{ id: 'q2', name: 'ask_free_text', arguments: { topic: 'safety.allergy' } }],
         }
       }
       return { text: '好的，已记下您目前每天早上服用 5mg 氨氯地平。请问有药物过敏吗？', stopReason: 'stop', toolCalls: [] }

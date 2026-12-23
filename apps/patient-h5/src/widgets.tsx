@@ -51,17 +51,7 @@ export function PrevisitWidgetCard({
 
   switch (widget.kind) {
     case 'free_text':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          {widget.placeholder && <p className="pv-widget-hint">{widget.placeholder}</p>}
-          <div className="pv-widget-actions">
-            <button type="button" className="btn ghost" disabled={disabled} onClick={() => onFocusComposer?.()}>
-              去输入
-            </button>
-          </div>
-        </div>
-      )
+      return null
 
     case 'single_choice':
       return (

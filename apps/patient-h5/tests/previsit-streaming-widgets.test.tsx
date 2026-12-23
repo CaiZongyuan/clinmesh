@@ -91,9 +91,9 @@ describe('PrevisitWidgetCard 11 类受控控件', () => {
   const cases: Array<{ widget: PrevisitWidget; interact: (root: HTMLElement, spies: ReturnType<typeof makeSpies>) => void }> = [
     {
       widget: { kind: 'free_text', id: 'w1', title: '补充描述', placeholder: '请简单说明' },
-      interact: (root, spies) => {
-        fireEvent.click(within(root).getByRole('button', { name: '去输入' }))
-        expect(spies.onFocusComposer).toHaveBeenCalledOnce()
+      interact: (root) => {
+        expect(root.innerHTML).toBe('')
+        expect(within(root).queryByRole('button', { name: '去输入' })).toBeNull()
       },
     },
     {
@@ -331,5 +331,24 @@ describe('核对清单、接诊自动交出与交接后补充', () => {
         source: 'patient-text',
       }]),
     )
+  })
+
+  it('历史 free_text 控件不渲染「去输入」重复卡片，仅把 placeholder 透传给底部输入框', () => {
+    const view = taskSchema.parse({
+      ...baseTask,
+      turns: [{
+        mode: 'model',
+        reply: '方便说一下具体症状吗？',
+        guides: [],
+        needsOnsite: false,
+        closure: null,
+        widget: { kind: 'free_text', id: 'legacy_ft', title: '请重复描述您的胸闷部位和持续时间', placeholder: '例如：胸口发闷约两天' },
+      }],
+    })
+    const screen = render(<Previsit view={view} page="page-legacy" send={async () => true} />)
+    expect(screen.queryByRole('button', { name: '去输入' })).toBeNull()
+    expect(screen.queryByText('请重复描述您的胸闷部位和持续时间')).toBeNull()
+    const input = screen.getByLabelText('回复') as HTMLTextAreaElement
+    expect(input.placeholder).toBe('例如：胸口发闷约两天')
   })
 })

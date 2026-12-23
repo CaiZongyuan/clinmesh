@@ -154,6 +154,10 @@ export function Previsit({
     },
   }
   const receptionHandoff = view.receipt?.method === 'reception'
+  const lastTurnWidget = view.turns.at(-1)?.widget
+  const legacyFreeTextPlaceholder = !view.receipt && lastTurnWidget?.kind === 'free_text'
+    ? lastTurnWidget.placeholder
+    : undefined
   return (
     <div className="app">
       <Registration
@@ -310,6 +314,7 @@ export function Previsit({
             send={() => void answer(text)}
             busy={!!pending}
             voiceAllowed={voiceAllowed}
+            placeholder={legacyFreeTextPlaceholder}
             slots={composedSlots}
           />
         )}

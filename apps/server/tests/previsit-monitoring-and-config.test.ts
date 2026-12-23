@@ -82,22 +82,18 @@ function createControlledProvider(options: {
         }
         toolCalls.push({
           id: `call-select-${randomUUID()}`,
-          name: 'select_question_widget',
+          name: 'ask_single_choice',
           arguments: {
             topic: 'symptom.onset',
+            title: '起病方式',
             chiefComplaint: options.stageSymptom ? `${options.stageSymptom.conceptName}自述` : '症状咨询',
             summary: options.includeSecretAndThink
               ? '患者自述。sk-FAKE_SECRET_1234567890 <think>隐藏推理不应出现</think>'
               : '患者完成诊前自述。',
-            widget: {
-              kind: 'single_choice',
-              id: 'onset_choice',
-              title: '起病方式',
-              options: [
-                { id: 'sudden', label: '突然出现' },
-                { id: 'gradual', label: '慢慢加重' },
-              ],
-            },
+            options: [
+              { id: 'sudden', label: '突然出现' },
+              { id: 'gradual', label: '慢慢加重' },
+            ],
           },
         })
         return {

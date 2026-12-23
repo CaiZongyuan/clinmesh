@@ -293,7 +293,8 @@ function runMockStep(
     return { model: modelId, provider: 'mock', text: '', toolCalls: [], stopReason: 'aborted' }
   }
   if (input.tools.length > 0) {
-    const preferred = input.tools.find(tool => tool.name === 'select_question_widget')
+    const preferred = input.tools.find(tool => tool.name === 'ask_single_choice')
+      ?? input.tools.find(tool => tool.name === 'ask_free_text')
       ?? input.tools.find(tool => tool.terminal === true)
       ?? input.tools[0]!
     return {
@@ -304,17 +305,20 @@ function runMockStep(
         {
           id: `mock-call-${input.stepIndex}`,
           name: preferred.name,
-          arguments: preferred.name === 'select_question_widget'
+          arguments: preferred.name === 'ask_single_choice'
             ? {
-                topic: 'mock-followup',
-                widget: {
-                  kind: 'free_text',
-                  id: `mock-free-text-${input.stepIndex}`,
-                  title: '补充说明',
-                  placeholder: '请描述持续时间或伴随不适',
-                },
+                topic: 'mock.symptom.duration',
+                title: '持续时间',
+                options: [
+                  { label: '不到1天' },
+                  { label: '2～3天' },
+                  { label: '一周以上' },
+                  { label: '说不清', role: 'unknown' },
+                ],
               }
-            : {},
+            : preferred.name === 'ask_free_text'
+              ? { topic: 'mock.followup' }
+              : {},
         },
       ],
       stopReason: 'toolUse',

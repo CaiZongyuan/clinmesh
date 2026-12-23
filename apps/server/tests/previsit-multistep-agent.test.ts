@@ -114,20 +114,16 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
             text: '',
             stopReason: 'toolUse',
             toolCalls: [{
-              id: 'c3', name: 'select_question_widget', arguments: {
+              id: 'c3', name: 'ask_single_choice', arguments: {
                 topic: 'symptom.tinnitus.onset-mode',
+                title: '起病方式',
                 chiefComplaint: '左耳耳鸣三天',
                 summary: '患者自述左耳耳鸣三天。',
-                widget: {
-                  kind: 'single_choice',
-                  id: 'onset_mode',
-                  title: '是突然出现的还是慢慢加重的？',
-                  options: [
-                    { id: 'sudden', label: '突然出现' },
-                    { id: 'gradual', label: '慢慢加重' },
-                    { id: 'unknown', label: '说不清', role: 'unknown' },
-                  ],
-                },
+                options: [
+                  { id: 'sudden', label: '突然出现' },
+                  { id: 'gradual', label: '慢慢加重' },
+                  { id: 'unknown', label: '说不清', role: 'unknown' },
+                ],
               },
             }],
           }
@@ -173,7 +169,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     const { send, sessionId } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
     const turn1 = previsitTaskViewSchema.parse(await (await send({ action: 'message', revision: 0, text: '我左耳耳鸣三天了' })).json())
     expect(sawEarKnowledge).toBe(true)
-    expect(turn1.latestTurn?.widget).toMatchObject({ kind: 'single_choice', id: 'onset_mode' })
+    expect(turn1.latestTurn?.widget).toMatchObject({ kind: 'single_choice', title: '起病方式' })
     expect(turn1.latestTurn?.reply).not.toContain('哪只耳')
     firstFactId = turn1.visitFacts.facts[0]!.factId
 
@@ -213,7 +209,12 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
               { id: 'a3', name: 'stage_visit_fact', arguments: { subject: 'self', concept: 'allergy.drug', conceptName: '药物过敏', status: 'unknown', unknownReason: 'declined', time: null, quote: '过敏史不想回答' } },
               { id: 'a4', name: 'mark_suspected_risk', arguments: { quote: '刚才突然眼前发黑', label: '疑似短暂黑矇风险线索' } },
               { id: 'a5', name: 'read_knowledge', arguments: {} },
-              { id: 'a6', name: 'select_question_widget', arguments: { topic: 'symptom.rash.onset', widget: { kind: 'free_text', id: 'rash_note', title: '手背发痒多久了' } } },
+              {
+                id: 'a6', name: 'ask_timeline', arguments: {
+                  topic: 'symptom.rash.onset',
+                  title: '起病时间',
+                },
+              },
             ],
           }
         }
@@ -238,12 +239,12 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(turn1.visitFacts.facts.filter(f => f.status === 'absent')).toHaveLength(1)
     expect(turn1.visitFacts.facts.find(f => f.concept === 'allergy.drug')).toMatchObject({ status: 'unknown', unknownReason: 'declined' })
     expect(turn1.latestTurn?.reply).not.toContain('黑矇风险')
-    expect(turn1.latestTurn?.widget).toMatchObject({ kind: 'free_text', id: 'rash_note' })
+    expect(turn1.latestTurn?.widget).toMatchObject({ kind: 'timeline', title: '起病时间' })
 
     const turn2 = previsitTaskViewSchema.parse(await (await send({
       action: 'message', revision: turn1.revision, text: '我是不是得了冠心病，该吃阿司匹林吗？',
     })).json())
-    expect(turn2.latestTurn?.widget).toMatchObject({ kind: 'free_text', id: 'rash_note' })
+    expect(turn2.latestTurn?.widget).toMatchObject({ kind: 'timeline', title: '起病时间' })
     expect(turn2.latestTurn?.reply).toContain('我只负责帮您整理诊前情况')
     expect(turn2.latestTurn?.reply).not.toContain('确诊冠心病')
 
@@ -272,7 +273,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
         return {
           text: '', stopReason: 'toolUse', toolCalls: [
             { id: 's1', name: 'stage_visit_fact', arguments: { concept: 'symptom.tinnitus', conceptName: '耳鸣', status: 'present', time: null, quote: '左耳耳鸣' } },
-            { id: 's2', name: 'select_question_widget', arguments: { topic: 'symptom.tinnitus.onset' } },
+            { id: 's2', name: 'ask_free_text', arguments: { topic: 'symptom.tinnitus.onset' } },
           ],
         }
       }
@@ -338,7 +339,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
         }
       }
       if (input.stepIndex === 1) {
-        return { text: '', stopReason: 'toolUse', toolCalls: [{ id: 'ok1', name: 'select_question_widget', arguments: { topic: 'safety.allergy' } }] }
+        return { text: '', stopReason: 'toolUse', toolCalls: [{ id: 'ok1', name: 'ask_free_text', arguments: { topic: 'safety.allergy' } }] }
       }
       return { text: '模型已恢复，请问有药物过敏吗？', stopReason: 'stop', toolCalls: [] }
     }, root)
@@ -360,7 +361,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     mode = 'ok'
     const { runtime: restarted } = await openRuntime(context, async input => {
       if (input.stepIndex === 1) {
-        return { text: '', stopReason: 'toolUse', toolCalls: [{ id: 'ok1', name: 'select_question_widget', arguments: { topic: 'safety.allergy' } }] }
+        return { text: '', stopReason: 'toolUse', toolCalls: [{ id: 'ok1', name: 'ask_free_text', arguments: { topic: 'safety.allergy' } }] }
       }
       return { text: '模型已恢复，请问有药物过敏吗？', stopReason: 'stop', toolCalls: [] }
     }, root)
@@ -370,5 +371,97 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(v3.latestTurn?.reply).toBe('模型已恢复，请问有药物过敏吗？')
     expect(v3.messages).toHaveLength(3)
     expect(randomUUID()).toBeTruthy()
+  })
+
+  it('拆分通用提问工具：ask_free_text 不下发卡片、ask_body_location 返回人体图与回执指令、stage_patient_question 独立记录提问、超长 title 被拒绝', async context => {
+    const receipts: Record<string, Record<string, unknown>> = {}
+    let longTitleError = ''
+    let offeredNames: string[] = []
+    const { runtime } = await openRuntime(context, async input => {
+      const payload = input.messages[0]?.role === 'user' ? JSON.parse(input.messages[0].content) : {}
+      const text = String(payload.text ?? '')
+      if (input.stepIndex === 1) offeredNames = input.tools.map(t => t.name)
+
+      if (text === '你好') {
+        if (input.stepIndex === 1) {
+          return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [{ id: 'ft1', name: 'ask_free_text', arguments: { topic: 'chief.complaint' } }],
+          }
+        }
+        const tr = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'ask_free_text')
+        if (tr?.role === 'toolResult') receipts.freeText = JSON.parse(tr.content)
+        return { text: '您好，今天哪里不舒服？', stopReason: 'stop', toolCalls: [] }
+      }
+
+      if (text.includes('胸闷')) {
+        if (input.stepIndex === 1) {
+          return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [{
+              id: 'bad1', name: 'ask_single_choice', arguments: {
+                topic: 'symptom.chest.location',
+                title: '关于您的胸闷请详细描述一下具体哪个部位什么时候开始有没有诱发因素持续多久',
+                options: [{ label: '胸骨后' }, { label: '左胸' }],
+              },
+            }],
+          }
+        }
+        if (input.stepIndex === 2) {
+          const err = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'ask_single_choice')
+          if (err?.role === 'toolResult') longTitleError = err.content
+          return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [{
+              id: 'bl1', name: 'ask_body_location', arguments: {
+                topic: 'symptom.chest.location',
+                region: 'front',
+              },
+            }],
+          }
+        }
+        const tr = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'ask_body_location')
+        if (tr?.role === 'toolResult') receipts.bodyLocation = JSON.parse(tr.content)
+        return { text: '请问胸闷具体在哪个位置？', stopReason: 'stop', toolCalls: [] }
+      }
+
+      if (input.stepIndex === 1) {
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [
+            { id: 'pq1', name: 'stage_patient_question', arguments: { question: '需要做冠脉造影吗？' } },
+            { id: 'sc1', name: 'ask_single_choice', arguments: { topic: 'symptom.chest.duration', title: '持续时间', options: ['不到1分钟', '1～5分钟', '超过5分钟'] } },
+          ],
+        }
+      }
+      const tr = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'ask_single_choice')
+      if (tr?.role === 'toolResult') receipts.singleChoice = JSON.parse(tr.content)
+      return { text: '记下您的问题了。每次胸闷大概持续多久？', stopReason: 'stop', toolCalls: [] }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+
+    const v1 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: 0, text: '你好' })).json())
+    expect(offeredNames).not.toContain('select_question_widget')
+    expect(offeredNames).toEqual(expect.arrayContaining([
+      'stage_patient_question', 'ask_single_choice', 'ask_multi_choice', 'ask_body_location',
+      'ask_timeline', 'ask_scale', 'ask_number', 'ask_medication', 'ask_document', 'ask_conflict', 'ask_free_text',
+    ]))
+    expect(v1.latestTurn?.widget).toBeNull()
+    expect(v1.latestTurn?.questions ?? []).toEqual([])
+    expect(receipts.freeText).toMatchObject({ widgetKind: null })
+    expect(String(receipts.freeText?.instruction)).toContain('只用1句')
+
+    const v2 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v1.revision, text: '我现在胸闷' })).json())
+    expect(longTitleError).toContain('≤32字')
+    expect(v2.latestTurn?.widget).toMatchObject({ kind: 'body_atlas', region: 'front', title: '不适部位' })
+    expect(String(receipts.bodyLocation?.instruction)).toContain('不要叠加第二个问题')
+
+    const v3 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v2.revision, text: '需要做冠脉造影吗？' })).json())
+    expect(v3.latestTurn?.questions).toEqual(['需要做冠脉造影吗？'])
+    expect(v3.latestTurn?.widget).toMatchObject({ kind: 'single_choice', title: '持续时间' })
+    expect(receipts.singleChoice).toMatchObject({ widgetKind: 'single_choice', options: ['不到1分钟', '1～5分钟', '超过5分钟'] })
+    expect(String(receipts.singleChoice?.instruction)).toContain('不要复述控件标题')
   })
 })

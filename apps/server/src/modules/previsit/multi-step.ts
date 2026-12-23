@@ -30,6 +30,15 @@ export interface MultiStepSuspectedRiskDraft {
 
 const SCOPE_DISCLAIMER_REPLY = '我只负责帮您整理诊前情况，诊断、用药和治疗方案需要由接诊医生当面为您判断。请问还有其他想补充给医生的情况吗？'
 
+const TURN_WORKFLOW_INSTRUCTION = [
+  '[turn-workflow] 工具执行顺序与回复要求：',
+  '- 若患者本轮提供新症状、既往史、用药、过敏史、主体或更正信息，先调用 stage_visit_fact 暂存。',
+  '- 仅当患者明确提出希望转达给医生解答的具体疑问时调用 stage_patient_question；打招呼（如“你好”）、简单应答或症状陈述不要调用。',
+  '- 结束工具阶段前必须且只能调用一个终结工具：优先选用结构化提问工具（ask_body_location / ask_timeline / ask_single_choice / ask_multi_choice / ask_scale / ask_number / ask_medication / ask_document / ask_conflict），仅在确实无法预设选项时才用 ask_free_text；中途答疑用 keep_question；收尾用 finish_intake。',
+  '- 控件 title 仅写 2～16 字短标签（如“不适部位”“持续时间”），不要写完整问句。',
+  '- 工具回执后，只用 1 句简短自然的口语承接患者刚才的话并提出这 1 个问题：不要叠加第二个问题，不要复述控件标题或逐条念出选项。',
+].join('\n')
+
 const MATERIAL_CONTEXT_INSTRUCTION = [
   '[material-recognition-guard] 授权外院资料识别摘录仅作诊前核实参考，必须严格区分来源类别：',
   '- external-report-excerpt（外院报告摘录）：未经接诊医生核对原件，仅作核实参考，不得下诊断或直接当作已确认临床结论。',
@@ -125,20 +134,129 @@ const readKnowledgeArgsSchema = z.strictObject({
   collections: z.array(z.string().max(128)).max(32).optional(),
 })
 
-const selectWidgetArgsSchema = z.strictObject({
-  topic: z.string().trim().min(1).max(160).optional(),
-  widget: z.unknown().optional(),
-  speakingFor: z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative']).optional(),
+const stagePatientQuestionArgsSchema = z.strictObject({
+  question: z.string().trim().min(1).max(4000),
+})
+
+const speakingForSchema = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'])
+const intentSchema = z.enum(['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'])
+const optionRoleSchema = z.enum(['normal', 'deny', 'unknown', 'decline'])
+const shortWidgetTitleSchema = z.string().trim().min(1).max(32)
+
+const baseTurnMetaShape = {
+  topic: z.string().trim().min(1).max(160),
+  speakingFor: speakingForSchema.optional(),
   chiefComplaint: z.string().trim().min(1).max(240).optional(),
   summary: z.string().trim().min(1).max(2000).optional(),
-  questions: z.array(z.string().trim().min(1).max(4000)).max(64).optional(),
   departmentMismatch: z.string().trim().min(1).max(400).optional(),
-  intents: z.array(z.enum(['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'])).max(5).optional(),
+  intents: z.array(intentSchema).max(5).optional(),
+}
+
+const simpleOptionInputSchema = z.union([
+  z.string().trim().min(1).max(60),
+  z.strictObject({
+    id: z.string().trim().min(1).max(64).optional(),
+    label: z.string().trim().min(1).max(60),
+  }),
+])
+
+const baseChoiceOptionInputSchema = z.union([
+  z.string().trim().min(1).max(60),
+  z.strictObject({
+    id: z.string().trim().min(1).max(64).optional(),
+    label: z.string().trim().min(1).max(60),
+    description: z.string().trim().min(1).max(120).optional(),
+    role: optionRoleSchema.optional(),
+  }),
+])
+
+const multiChoiceOptionInputSchema = z.union([
+  z.string().trim().min(1).max(60),
+  z.strictObject({
+    id: z.string().trim().min(1).max(64).optional(),
+    label: z.string().trim().min(1).max(60),
+    description: z.string().trim().min(1).max(120).optional(),
+    role: optionRoleSchema.optional(),
+    exclusive: z.boolean().optional(),
+  }),
+])
+
+const askSingleChoiceArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema,
+  options: z.array(baseChoiceOptionInputSchema).min(2).max(8),
+})
+
+const askMultiChoiceArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema,
+  options: z.array(multiChoiceOptionInputSchema).min(2).max(10),
+})
+
+const askBodyLocationArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  region: z.enum(['front', 'back', 'abdomen', 'ear', 'head']),
+  title: shortWidgetTitleSchema.optional(),
+})
+
+const askTimelineArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional(),
+  options: z.array(simpleOptionInputSchema).min(2).max(8).optional(),
+  allowExactDate: z.boolean().optional(),
+})
+
+const askScaleArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  scaleType: z.enum(['pain', 'symptom', 'severity', 'temperature']),
+  title: shortWidgetTitleSchema.optional(),
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().positive().finite().optional(),
+  unit: z.string().trim().min(1).max(16).optional(),
+  ticks: z.array(z.strictObject({ value: z.number().finite(), label: z.string().trim().min(1).max(24) })).max(12).optional(),
+})
+
+const askNumberArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema,
+  unit: z.string().trim().min(1).max(20),
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().positive().finite().optional(),
+  placeholder: z.string().trim().min(1).max(60).optional(),
+})
+
+const askMedicationArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional(),
+  prompt: z.string().trim().min(1).max(240).optional(),
+  recordIds: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+})
+
+const askDocumentArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional(),
+  prompt: z.string().trim().min(1).max(240).optional(),
+  accept: z.array(z.enum(['image', 'pdf'])).min(1).max(2).optional(),
+})
+
+const askConflictArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional(),
+  factId: z.uuid(),
+  previousValue: z.string().trim().min(1).max(240),
+  currentQuote: z.string().trim().min(1).max(400),
+  options: z.array(simpleOptionInputSchema).min(2).max(6),
+})
+
+const askFreeTextArgsSchema = z.strictObject({
+  ...baseTurnMetaShape,
 })
 
 const keepQuestionArgsSchema = z.strictObject({
   questions: z.array(z.string().trim().min(1).max(4000)).max(64).optional(),
-  intents: z.array(z.enum(['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'])).max(5).optional(),
+  intents: z.array(intentSchema).max(5).optional(),
 })
 
 const finishIntakeArgsSchema = z.strictObject({
@@ -146,6 +264,113 @@ const finishIntakeArgsSchema = z.strictObject({
   chiefComplaint: z.string().trim().min(1).max(240).optional(),
   summary: z.string().trim().min(1).max(2000).optional(),
 })
+
+const DEFAULT_TIMELINE_OPTIONS = ['今天', '昨天', '几天前', '1周以上', '说不清'] as const
+
+const BASE_TURN_META_PROPERTIES = {
+  topic: { type: 'string', description: '本轮唯一追问主题键（如 symptom.chest.location、symptom.chest.duration）' },
+  speakingFor: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '如患者明确切换代填主体则填写' },
+  chiefComplaint: { type: 'string', description: '面向医生的简短主诉概括' },
+  summary: { type: 'string', description: '面向医生的第三人称最新摘要' },
+  departmentMismatch: { type: 'string', description: '若症状与挂号科室明显不符则填写提示' },
+  intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
+}
+
+const SIMPLE_OPTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    label: { type: 'string', description: '选项文字' },
+  },
+  required: ['label'],
+}
+
+const CHOICE_OPTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    label: { type: 'string', description: '简短自然中文选项文字' },
+    description: { type: 'string', description: '可选补充说明' },
+    role: { type: 'string', enum: ['normal', 'deny', 'unknown', 'decline'], description: '选项语义角色' },
+  },
+  required: ['label'],
+}
+
+const MULTI_CHOICE_OPTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    label: { type: 'string', description: '简短自然中文选项文字' },
+    description: { type: 'string', description: '可选补充说明' },
+    role: { type: 'string', enum: ['normal', 'deny', 'unknown', 'decline'], description: '选项语义角色' },
+    exclusive: { type: 'boolean', description: '是否为互斥项（如“以上都没有”）' },
+  },
+  required: ['label'],
+}
+
+function toWidgetId(topic: string, fallback: string): string {
+  let out = ''
+  for (const ch of topic) {
+    const code = ch.charCodeAt(0)
+    const isAsciiAlphaNum = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    out += (isAsciiAlphaNum || ch === '_' || ch === '-') ? ch : '_'
+    if (out.length >= 64) break
+  }
+  return out.length > 0 ? out : fallback
+}
+
+function nextUniqueOptionId(used: Set<string>, preferred: string | undefined, index: number): string {
+  if (preferred && !used.has(preferred)) {
+    used.add(preferred)
+    return preferred
+  }
+  let candidate = `opt_${index + 1}`
+  let suffix = 2
+  while (used.has(candidate)) {
+    candidate = `opt_${index + 1}_${suffix}`
+    suffix += 1
+  }
+  used.add(candidate)
+  return candidate
+}
+
+function normalizeSimpleOptions(raw: ReadonlyArray<z.infer<typeof simpleOptionInputSchema>>) {
+  const used = new Set<string>()
+  return raw.map((item, idx) => {
+    if (typeof item === 'string') {
+      return { id: nextUniqueOptionId(used, undefined, idx), label: item }
+    }
+    return { id: nextUniqueOptionId(used, item.id, idx), label: item.label }
+  })
+}
+
+function normalizeChoiceOptions(raw: ReadonlyArray<z.infer<typeof baseChoiceOptionInputSchema>>) {
+  const used = new Set<string>()
+  return raw.map((item, idx) => {
+    if (typeof item === 'string') {
+      return { id: nextUniqueOptionId(used, undefined, idx), label: item }
+    }
+    return {
+      id: nextUniqueOptionId(used, item.id, idx),
+      label: item.label,
+      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.role !== undefined ? { role: item.role } : {}),
+    }
+  })
+}
+
+function normalizeMultiChoiceOptions(raw: ReadonlyArray<z.infer<typeof multiChoiceOptionInputSchema>>) {
+  const used = new Set<string>()
+  return raw.map((item, idx) => {
+    if (typeof item === 'string') {
+      return { id: nextUniqueOptionId(used, undefined, idx), label: item }
+    }
+    return {
+      id: nextUniqueOptionId(used, item.id, idx),
+      label: item.label,
+      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.role !== undefined ? { role: item.role } : {}),
+      ...(item.exclusive !== undefined ? { exclusive: item.exclusive } : {}),
+    }
+  })
+}
 
 const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
   {
@@ -215,23 +440,165 @@ const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
     },
   },
   {
-    name: 'select_question_widget',
-    description: '选定下一问主题与受控交互控件，结束工具阶段并输出患者回复',
+    name: 'stage_patient_question',
+    description: '仅当患者明确提出希望转达给医生解答的具体疑问时调用（如“需要做造影吗”“能吃什么药”）；打招呼（如“你好”）、简单应答或陈述症状时不要调用',
     parameters: {
       type: 'object',
       properties: {
-        topic: { type: 'string', description: '下一问主题键（简短英文/点分标识）' },
-        widget: {
-          type: 'object',
-          description: '受控交互控件对象；支持 kind 为 free_text/single_choice/multi_choice/timeline/number/scale/body_atlas/medication/document/conflict，均含 id 与 title，选项类含 options 数组（每项含 id 与 label）',
-        },
-        speakingFor: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '如患者明确切换代填主体则填写' },
-        chiefComplaint: { type: 'string', description: '面向医生的简短主诉概括' },
-        summary: { type: 'string', description: '面向医生的第三人称最新摘要' },
-        questions: { type: 'array', items: { type: 'string' }, description: '患者想问医生的原话列表' },
-        departmentMismatch: { type: 'string', description: '若症状与挂号科室明显不符则填写提示' },
-        intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
+        question: { type: 'string', description: '本轮患者明确提出的具体疑问原话' },
       },
+      required: ['question'],
+    },
+  },
+  {
+    name: 'ask_single_choice',
+    description: '弹出单选卡片追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '简短主题标签（2～16字，如“单次持续时长”），不要写完整问句' },
+        options: { type: 'array', items: CHOICE_OPTION_SCHEMA, description: '2～8个贴合问题的具体自然中文选项（建议包含“说不清”等角色）' },
+      },
+      required: ['topic', 'title', 'options'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_multi_choice',
+    description: '弹出多选卡片一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '简短主题标签（2～16字，如“伴随症状”），不要写完整问句' },
+        options: { type: 'array', items: MULTI_CHOICE_OPTION_SCHEMA, description: '2～10个可同时成立的简短中文选项' },
+      },
+      required: ['topic', 'title', 'options'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_body_location',
+    description: '弹出人体图或分区定位卡供患者点选不适部位',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        region: { type: 'string', enum: ['front', 'back', 'abdomen', 'ear', 'head'], description: '部位分区（胸前/全身正面选 front）' },
+        title: { type: 'string', description: '可选短标签（默认“不适部位”）' },
+      },
+      required: ['topic', 'region'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_timeline',
+    description: '弹出起病时间线与可选日期选择器询问症状从何时开始（单次发作时长请用 ask_single_choice）',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '可选短标签（默认“起病时间”）' },
+        options: { type: 'array', items: SIMPLE_OPTION_SCHEMA, description: '可选 2～8 个时间选项；省略时使用服务端默认选项' },
+        allowExactDate: { type: 'boolean', description: '是否允许选择具体日期（默认 true）' },
+      },
+      required: ['topic'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_scale',
+    description: '弹出滑块量表自评疼痛、不适严重程度或实测体温',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        scaleType: { type: 'string', enum: ['pain', 'symptom', 'severity', 'temperature'], description: '量表类型' },
+        title: { type: 'string', description: '可选短标签（省略时按类型自动生成）' },
+        min: { type: 'number', description: '可选下限' },
+        max: { type: 'number', description: '可选上限' },
+        step: { type: 'number', description: '可选步长' },
+        unit: { type: 'string', description: '可选单位' },
+      },
+      required: ['topic', 'scaleType'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_number',
+    description: '弹出带单位的数值输入框采集血压、体温、心率、次数等精确数值',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '简短主题标签（2～16字）' },
+        unit: { type: 'string', description: '单位（如 ℃、次/分、天）' },
+        min: { type: 'number', description: '可选下限' },
+        max: { type: 'number', description: '可选上限' },
+        step: { type: 'number', description: '可选步长' },
+        placeholder: { type: 'string', description: '可选输入提示' },
+      },
+      required: ['topic', 'title', 'unit'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_medication',
+    description: '弹出用药核对卡核实患者当前实际是否在服用授权处方记录中的药物',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '可选短标签（默认“当前用药核对”）' },
+        prompt: { type: 'string', description: '可选核对提示' },
+        recordIds: { type: 'array', items: { type: 'string' }, description: '可选授权处方记录 ID 列表' },
+      },
+      required: ['topic'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_document',
+    description: '弹出资料上传卡请患者补充外院报告、检查单或药盒照片',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '可选短标签（默认“上传相关资料”）' },
+        prompt: { type: 'string', description: '可选上传说明' },
+        accept: { type: 'array', items: { type: 'string', enum: ['image', 'pdf'] }, description: '允许的文件类型' },
+      },
+      required: ['topic'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_conflict',
+    description: '检测到前后描述矛盾时弹出冲突核对卡让患者确认最新情况',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+        title: { type: 'string', description: '可选短标签（默认“核对前后差异”）' },
+        factId: { type: 'string', description: '冲突的既有就诊事实 UUID' },
+        previousValue: { type: 'string', description: '之前记录的内容' },
+        currentQuote: { type: 'string', description: '本轮患者原话' },
+        options: { type: 'array', items: SIMPLE_OPTION_SCHEMA, description: '2～6 个确认选项' },
+      },
+      required: ['topic', 'factId', 'previousValue', 'currentQuote', 'options'],
+    },
+    terminal: true,
+  },
+  {
+    name: 'ask_free_text',
+    description: '仅在药名、具体经过等确实无法预设选项时使用；本轮不下发卡片，患者直接在输入框打字回复',
+    parameters: {
+      type: 'object',
+      properties: {
+        ...BASE_TURN_META_PROPERTIES,
+      },
+      required: ['topic'],
     },
     terminal: true,
   },
@@ -305,7 +672,7 @@ export async function suggestMultiStep(
   const forbiddenTerms = [...new Set([...(context.forbiddenTerms ?? []), ...knowledgeBase.forbiddenTerms])]
   const { filteredRecords: authorizedRecords, materialExcerpts } = buildAuthorizedMaterialContext(context.records ?? [])
   const hasMedicationBox = materialExcerpts.some(item => item.sourceKind === 'medication-box-packaging-unverified')
-  const fullInstructions = `${instructions}\n${MATERIAL_CONTEXT_INSTRUCTION}`
+  const fullInstructions = `${instructions}\n${TURN_WORKFLOW_INSTRUCTION}\n${MATERIAL_CONTEXT_INSTRUCTION}`
   const visibleFactIds = new Set(view.visitFacts.facts.map(fact => fact.factId))
 
   const turnNumber = 1 + view.messages.filter(message => message.sessionId === session.sessionId).length
@@ -320,7 +687,7 @@ export async function suggestMultiStep(
   })
 
   const suspectedRisks: MultiStepSuspectedRiskDraft[] = []
-  let selectedTerminal: 'select_question_widget' | 'keep_question' | 'finish_intake' | undefined
+  let selectedTerminal: string | undefined
   let selectedWidget: PrevisitWidget | null = view.latestTurn?.widget ?? null
   let selectedGap: string | null = view.latestTurn?.nextTarget ?? null
   let closure: PrevisitTurn['closure'] = null
@@ -444,37 +811,228 @@ export async function suggestMultiStep(
       return { result: { ok: true, recordedForDoctorOnly: true } }
     }
 
-    if (name === 'select_question_widget') {
-      const parsed = selectWidgetArgsSchema.safeParse(args ?? {})
-      if (!parsed.success) return { error: true, result: { error: 'select_question_widget 参数无效' } }
-      let builtWidget: PrevisitWidget | null = null
-      if (parsed.data.widget !== undefined && parsed.data.widget !== null) {
-        const snap = workspace.snapshot()
-        const previewIds = new Set([...visibleFactIds, ...snap.previewFacts.map(item => item.factId)])
-        const checked = validateAndBuildWidget(parsed.data.widget, {
-          forbiddenTerms,
-          authorizedRecords,
-          visibleFactIds: previewIds,
-        })
-        if (!checked.ok) {
-          rejected.push('widget')
-          return { error: true, result: { error: `控件校验失败：${checked.reason}` } }
-        }
-        builtWidget = checked.widget
+    if (name === 'stage_patient_question') {
+      const parsed = stagePatientQuestionArgsSchema.safeParse(args)
+      if (!parsed.success || !text.includes(parsed.data.question) || unsafe(parsed.data.question, forbiddenTerms)) {
+        rejected.push('question')
+        return { error: true, result: { error: '患者提问必须逐字出自本轮原话且内容合规' } }
       }
-      selectedTerminal = 'select_question_widget'
-      selectedWidget = builtWidget
-      selectedGap = parsed.data.topic && !unsafe(parsed.data.topic, forbiddenTerms) ? parsed.data.topic : null
+      if (!questions.includes(parsed.data.question) && questions.length < 64) {
+        questions.push(parsed.data.question)
+      }
+      return { result: { ok: true, recordedQuestionCount: questions.length } }
+    }
+
+    const applyTurnMeta = (meta: {
+      topic: string
+      speakingFor?: VisitFact['subject'] | undefined
+      chiefComplaint?: string | undefined
+      summary?: string | undefined
+      departmentMismatch?: string | undefined
+      intents?: PrevisitTurn['intents'] | undefined
+    }) => {
+      selectedGap = !unsafe(meta.topic, forbiddenTerms) ? meta.topic : null
       if (selectedGap) extraAskedTopics.push(selectedGap)
-      speakingFor = parsed.data.speakingFor
-      chiefComplaint = safeText(parsed.data.chiefComplaint)
-      summary = safeText(parsed.data.summary)
-      departmentMismatch = safeText(parsed.data.departmentMismatch)
-      questions = (parsed.data.questions ?? []).filter(q => text.includes(q))
-      intents = parsed.data.intents ?? []
+      speakingFor = meta.speakingFor
+      chiefComplaint = safeText(meta.chiefComplaint)
+      summary = safeText(meta.summary)
+      departmentMismatch = safeText(meta.departmentMismatch)
+      intents = meta.intents ?? []
+    }
+
+    const commitStructuredAsk = (
+      toolName: string,
+      meta: Parameters<typeof applyTurnMeta>[0],
+      rawWidget: unknown,
+    ): PrevisitMultiStepToolExecutionResult => {
+      const snap = workspace.snapshot()
+      const previewIds = new Set([...visibleFactIds, ...snap.previewFacts.map(item => item.factId)])
+      const checked = validateAndBuildWidget(rawWidget, {
+        forbiddenTerms,
+        authorizedRecords,
+        visibleFactIds: previewIds,
+      })
+      if (!checked.ok) {
+        rejected.push('widget')
+        return { error: true, result: { error: `控件校验失败：${checked.reason}` } }
+      }
+      selectedTerminal = toolName
+      selectedWidget = checked.widget
+      applyTurnMeta(meta)
       return {
         terminal: true,
-        result: { selected: name, topic: selectedGap, widgetKind: builtWidget?.kind ?? null },
+        result: {
+          selected: toolName,
+          topic: selectedGap,
+          widgetKind: checked.widget.kind,
+          widgetTitle: checked.widget.title,
+          ...('options' in checked.widget ? { options: checked.widget.options.map(option => option.label) } : {}),
+          instruction: '控件已在下方展示。接下来请只用1句简短自然的口语承接患者刚才的话并提出这1个问题：不要叠加第二个问题，不要复述控件标题或逐条念出选项。',
+        },
+      }
+    }
+
+    if (name === 'ask_single_choice') {
+      const parsed = askSingleChoiceArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_single_choice 参数无效（需提供 topic、≤32字短标题 title 和 2～8 个 options）' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'single_choice',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title,
+        options: normalizeChoiceOptions(parsed.data.options),
+      })
+    }
+
+    if (name === 'ask_multi_choice') {
+      const parsed = askMultiChoiceArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_multi_choice 参数无效（需提供 topic、≤32字短标题 title 和 2～10 个 options）' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'multi_choice',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title,
+        options: normalizeMultiChoiceOptions(parsed.data.options),
+      })
+    }
+
+    if (name === 'ask_body_location') {
+      const parsed = askBodyLocationArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_body_location 参数无效（需提供 topic 和有效 region）' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'body_atlas',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? '不适部位',
+        region: parsed.data.region,
+      })
+    }
+
+    if (name === 'ask_timeline') {
+      const parsed = askTimelineArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_timeline 参数无效（需提供 topic，options 可选 2～8 项）' } }
+      const rawOptions = parsed.data.options ?? [...DEFAULT_TIMELINE_OPTIONS]
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'timeline',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? '起病时间',
+        options: normalizeSimpleOptions(rawOptions),
+        allowExactDate: parsed.data.allowExactDate ?? true,
+      })
+    }
+
+    if (name === 'ask_scale') {
+      const parsed = askScaleArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_scale 参数无效（需提供 topic 和 scaleType）' } }
+      const isTemp = parsed.data.scaleType === 'temperature'
+      const defaultTitle = isTemp ? '实测体温' : parsed.data.scaleType === 'pain' ? '疼痛程度' : '不适程度'
+      const min = parsed.data.min ?? (isTemp ? 35 : 0)
+      const max = parsed.data.max ?? (isTemp ? 42 : 10)
+      const step = parsed.data.step ?? (isTemp ? 0.5 : 1)
+      const unit = parsed.data.unit ?? (isTemp ? '℃' : '分')
+      const ticks = parsed.data.ticks ?? (isTemp
+        ? [
+            { value: 35, label: '35℃' },
+            { value: 37, label: '37℃' },
+            { value: 39, label: '39℃' },
+            { value: 42, label: '42℃' },
+          ]
+        : [
+            { value: min, label: '轻微' },
+            { value: Number(((min + max) / 2).toFixed(1)), label: '明显' },
+            { value: max, label: '严重' },
+          ])
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'scale',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? defaultTitle,
+        scaleType: parsed.data.scaleType,
+        min,
+        max,
+        step,
+        unit,
+        ticks,
+      })
+    }
+
+    if (name === 'ask_number') {
+      const parsed = askNumberArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_number 参数无效（需提供 topic、≤32字短标题 title 和 unit）' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'number',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title,
+        unit: parsed.data.unit,
+        ...(parsed.data.min !== undefined ? { min: parsed.data.min } : {}),
+        ...(parsed.data.max !== undefined ? { max: parsed.data.max } : {}),
+        ...(parsed.data.step !== undefined ? { step: parsed.data.step } : {}),
+        ...(parsed.data.placeholder !== undefined ? { placeholder: parsed.data.placeholder } : {}),
+      })
+    }
+
+    if (name === 'ask_medication') {
+      const parsed = askMedicationArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_medication 参数无效' } }
+      let records: PrevisitRecord[] | undefined
+      if (parsed.data.recordIds && parsed.data.recordIds.length > 0) {
+        const byId = new Map(authorizedRecords.filter(item => item.type === 'prescription').map(item => [item.id, item] as const))
+        const matched: PrevisitRecord[] = []
+        for (const id of parsed.data.recordIds) {
+          const found = byId.get(id)
+          if (!found) {
+            rejected.push('widget')
+            return { error: true, result: { error: '包含未授权或非处方记录编号' } }
+          }
+          matched.push(found)
+        }
+        records = matched
+      }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'medication',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? '当前用药核对',
+        ...(parsed.data.prompt !== undefined ? { prompt: parsed.data.prompt } : {}),
+        ...(records !== undefined ? { records } : {}),
+      })
+    }
+
+    if (name === 'ask_document') {
+      const parsed = askDocumentArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_document 参数无效' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'document',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? '上传相关资料',
+        ...(parsed.data.prompt !== undefined ? { prompt: parsed.data.prompt } : {}),
+        ...(parsed.data.accept !== undefined ? { accept: parsed.data.accept } : {}),
+      })
+    }
+
+    if (name === 'ask_conflict') {
+      const parsed = askConflictArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_conflict 参数无效（需提供 topic、factId、previousValue、currentQuote 和 2～6 个 options）' } }
+      return commitStructuredAsk(name, parsed.data, {
+        kind: 'conflict',
+        id: toWidgetId(parsed.data.topic, name),
+        title: parsed.data.title ?? '核对前后差异',
+        factId: parsed.data.factId,
+        previousValue: parsed.data.previousValue,
+        currentQuote: parsed.data.currentQuote,
+        options: normalizeSimpleOptions(parsed.data.options),
+      })
+    }
+
+    if (name === 'ask_free_text') {
+      const parsed = askFreeTextArgsSchema.safeParse(args)
+      if (!parsed.success) return { error: true, result: { error: 'ask_free_text 参数无效（需提供 topic）' } }
+      selectedTerminal = name
+      selectedWidget = null
+      applyTurnMeta(parsed.data)
+      return {
+        terminal: true,
+        result: {
+          selected: name,
+          topic: selectedGap,
+          widgetKind: null,
+          instruction: '本轮不展示卡片，患者将直接在输入框文字回复。请只用1句简短自然的口语提出这1个问题，不要一口气连问多个问题。',
+        },
       }
     }
 
@@ -484,11 +1042,19 @@ export async function suggestMultiStep(
       selectedTerminal = 'keep_question'
       selectedWidget = view.latestTurn?.widget ?? null
       selectedGap = view.latestTurn?.nextTarget ?? null
-      questions = (parsed.data.questions ?? []).filter(q => text.includes(q))
+      for (const q of parsed.data.questions ?? []) {
+        if (text.includes(q) && !questions.includes(q) && questions.length < 64) {
+          questions.push(q)
+        }
+      }
       intents = parsed.data.intents ?? ['intent.question']
       return {
         terminal: true,
-        result: { selected: name, keptWidgetKind: selectedWidget?.kind ?? null },
+        result: {
+          selected: name,
+          keptWidgetKind: selectedWidget?.kind ?? null,
+          instruction: '请用日常口语简短回应患者疑问，不提供诊断、用药或治疗建议，自然引导回到原问题。',
+        },
       }
     }
 
@@ -508,7 +1074,11 @@ export async function suggestMultiStep(
       summary = safeText(parsed.data.summary)
       return {
         terminal: true,
-        result: { selected: name, closure },
+        result: {
+          selected: name,
+          closure,
+          instruction: '核对卡片已在下方展示。请用1句简短自然的话请患者核对后提交，或告知仍可继续补充。',
+        },
       }
     }
 

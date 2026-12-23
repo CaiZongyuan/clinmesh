@@ -163,7 +163,7 @@ describe('预问诊四项核心运行态接线', () => {
     expect(msgRes.status, await msgRes.clone().text()).toBe(200)
     const taskView = previsitTaskViewSchema.parse(await msgRes.json())
     expect(taskView.turns.at(-1)?.mode).toBe('model')
-    expect(taskView.turns.at(-1)?.widget?.kind).toBe('free_text')
+    expect(taskView.turns.at(-1)?.widget?.kind).toBe('single_choice')
     expect(taskView.turns.at(-1)?.reply).toContain('持续多久')
 
     const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${encodeURIComponent(sessionId)}`, {
@@ -404,7 +404,7 @@ describe('预问诊四项核心运行态接线', () => {
                     index: 0,
                     id: 'call_1',
                     type: 'function',
-                    function: { name: 'select_question_widget', arguments: '{"topic":"onset"}' },
+                    function: { name: 'ask_timeline', arguments: '{"topic":"onset"}' },
                   }],
                 },
                 finish_reason: 'tool_calls',
@@ -437,12 +437,12 @@ describe('预问诊四项核心运行态接线', () => {
       requestId: 'req-1',
       instructions: 'system',
       messages: [{ role: 'user', content: '我胸闷' }],
-      tools: [{ name: 'select_question_widget', description: '选控件', parameters: { type: 'object', properties: { topic: { type: 'string' } } }, terminal: true }],
+      tools: [{ name: 'ask_timeline', description: '询问起病时间', parameters: { type: 'object', properties: { topic: { type: 'string' } }, required: ['topic'] }, terminal: true }],
       signal: AbortSignal.timeout(5_000),
     })
     expect(step1.stopReason).toBe('toolUse')
     expect(step1.model).toBe('glm-5.3-flash')
-    expect(step1.toolCalls).toMatchObject([{ id: 'call_1', name: 'select_question_widget', arguments: { topic: 'onset' } }])
+    expect(step1.toolCalls).toMatchObject([{ id: 'call_1', name: 'ask_timeline', arguments: { topic: 'onset' } }])
     expect(requestBodies[0]?.model).toBe('glm-5.3-flash')
     expect(requestBodies[0]?.thinking).toEqual({ type: 'disabled' })
 
@@ -457,7 +457,7 @@ describe('预问诊四项核心运行态接线', () => {
       messages: [
         { role: 'user', content: '我胸闷' },
         { role: 'assistant', text: '', toolCalls: step1.toolCalls },
-        { role: 'toolResult', toolCallId: 'call_1', toolName: 'select_question_widget', isError: false, content: '{"ok":true}' },
+        { role: 'toolResult', toolCallId: 'call_1', toolName: 'ask_timeline', isError: false, content: '{"ok":true}' },
       ],
       tools: [],
       signal: AbortSignal.timeout(5_000),
