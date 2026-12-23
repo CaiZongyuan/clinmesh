@@ -179,6 +179,7 @@ function OverviewCollapsibleCard({
   collapsedHint,
   open,
   updatedLabel,
+  zh,
   onToggle,
   children,
 }: {
@@ -187,45 +188,45 @@ function OverviewCollapsibleCard({
   readonly collapsedHint: string
   readonly open: boolean
   readonly updatedLabel?: string | undefined
+  readonly zh: boolean
   readonly onToggle: () => void
   readonly children: ReactNode
 }): React.JSX.Element {
   return (
     <section
-      className="cm-advice-card overflow-hidden rounded-lg border border-border bg-card"
+      className="cm-advice-card relative overflow-hidden rounded-lg border border-border bg-card"
       data-testid={`overview-card-${cardKey}`}
       data-updated={updatedLabel ? '' : undefined}
     >
       <div className="relative flex items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-muted/40">
-        <h3 className="m-0 shrink-0 text-[13.5px] font-semibold text-foreground">
-          <Button
-            aria-expanded={open}
-            className="h-auto gap-1.5 rounded-none p-0 text-left text-[13.5px] font-semibold text-foreground hover:bg-transparent before:absolute before:inset-0"
-            data-testid={`overview-toggle-${cardKey}`}
-            onClick={onToggle}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <span>{title}</span>
-            {updatedLabel ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info">
-                <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
-                {updatedLabel}
-              </span>
-            ) : null}
-          </Button>
+        <h3 className="pointer-events-none m-0 inline-flex shrink-0 items-center gap-1.5 text-[13.5px] font-semibold text-foreground">
+          <span>{title}</span>
+          {updatedLabel ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
+              {updatedLabel}
+            </span>
+          ) : null}
         </h3>
         {!open ? (
           <span className="pointer-events-none min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">
             {collapsedHint}
           </span>
         ) : null}
-        <span aria-hidden="true" className="pointer-events-none shrink-0 text-muted-foreground">
+        <Button
+          aria-expanded={open}
+          aria-label={open ? (zh ? `收起${title}` : `Collapse ${title}`) : (zh ? `展开${title}` : `Expand ${title}`)}
+          className="static size-6 shrink-0 cursor-pointer p-0 text-muted-foreground hover:bg-transparent hover:text-foreground aria-expanded:bg-transparent active:not-aria-[haspopup]:translate-none before:absolute before:inset-0 before:cursor-pointer before:content-['']"
+          data-testid={`overview-toggle-${cardKey}`}
+          onClick={onToggle}
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
           {open
-            ? <ChevronUpIcon className="size-3.5" />
-            : <ChevronDownIcon className="size-3.5" />}
-        </span>
+            ? <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+            : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
+        </Button>
       </div>
       {open ? (
         <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[13px] leading-relaxed text-foreground/90">
@@ -389,13 +390,16 @@ export function AdviceCards({
     && overviewOpen.treatment
 
   const toggleOverviewCard = (key: AdviceOverviewCardKey) => {
-    setManualOverviewOpen(prev => ({
-      ...prev,
-      [overviewScopeKey]: {
-        ...prev[overviewScopeKey],
-        [key]: !overviewOpen[key],
-      },
-    }))
+    setManualOverviewOpen(prev => {
+      const currentOpen = prev[overviewScopeKey]?.[key] ?? overview.defaultOpen[key]
+      return {
+        ...prev,
+        [overviewScopeKey]: {
+          ...prev[overviewScopeKey],
+          [key]: !currentOpen,
+        },
+      }
+    })
   }
 
   const toggleAllOverviewCards = () => {
@@ -677,6 +681,7 @@ export function AdviceCards({
             open={overviewOpen.keyInfo}
             title={zh ? '关键信息分析' : 'Key Clinical Info'}
             updatedLabel={overview.keyInfo.updated ? changed : undefined}
+            zh={zh}
           >
             <p className="m-0 leading-[1.65]">
               {overview.keyInfo.judgment ?? overview.keyInfo.deterministicSummary}
@@ -731,6 +736,7 @@ export function AdviceCards({
             open={overviewOpen.diagnosis}
             title={zh ? '临床诊断与评估' : 'Diagnosis & Assessment'}
             updatedLabel={sectionUpdateLabel('differential')}
+            zh={zh}
           >
             {overview.diagnosis.confirmedEntries.length === 0 && differentialItems.length === 0 ? (
               <p className="m-0 text-xs text-muted-foreground">
@@ -781,6 +787,7 @@ export function AdviceCards({
             open={overviewOpen.workup}
             title={zh ? '检查建议' : 'Workup Recommendations'}
             updatedLabel={sectionUpdateLabel('investigation')}
+            zh={zh}
           >
             {detail?.caseId === caseId && detail.patient.id ? (
               <AdviceReports
@@ -837,6 +844,7 @@ export function AdviceCards({
             open={overviewOpen.treatment}
             title={zh ? '治疗与处方建议' : 'Treatment & Prescription'}
             updatedLabel={sectionUpdateLabel('management')}
+            zh={zh}
           >
             {overview.treatment.allergyLabels.length > 0 ? (
               <div className="flex items-start gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">

@@ -287,6 +287,30 @@ test('普通号接诊只展示通用建议，医生手动启用专病包才显�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(doctor.getByRole('button', { name: /诊前交接/ })).toHaveAttribute('aria-expanded', 'false')
     await expect(advice.getByRole('heading')).toHaveText(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
+    const keyInfoToggle = advice.getByTestId('overview-toggle-keyInfo')
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    const headerBox = await advice.getByTestId('overview-card-keyInfo').locator('> div').first().boundingBox()
+    expect(headerBox).not.toBeNull()
+    await doctor.mouse.click(headerBox!.x + headerBox!.width * 0.5, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await doctor.mouse.click(headerBox!.x + 24, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    const cardContainment = await advice.locator('.cm-advice-card').evaluateAll(nodes =>
+      nodes.map(node => {
+        const style = getComputedStyle(node)
+        return { position: style.position, overflow: style.overflow }
+      }),
+    )
+    expect(cardContainment).toEqual([
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+    ])
     await expect(advice.getByText('可启用：', { exact: false })).toBeVisible()
     await expect(advice.getByRole('button', { name: '为什么这样建议' })).toBeEnabled()
     await captureAdvice(doctor, 'general')

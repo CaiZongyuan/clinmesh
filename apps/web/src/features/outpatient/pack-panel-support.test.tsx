@@ -1004,7 +1004,13 @@ it('1030 样式右栏支持四卡总览全部展开收起、点击建议补问�
   expect(useFloatingConsultationStore.getState().expanded).toBe(true)
   expect(useFloatingConsultationStore.getState().draftsByCaseId['case-1']).toBe('何时开始？')
 
-  // 四卡总览支持全部展开与全部收起
+  // 单卡折叠按钮可独立开关该栏，四卡总览也支持全部展开与全部收起
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
+  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+
   await user.click(screen.getByTestId('overview-toggle-all'))
   expect(screen.getByTestId('overview-toggle-treatment').getAttribute('aria-expanded')).toBe('true')
   await user.click(screen.getByTestId('overview-toggle-all'))

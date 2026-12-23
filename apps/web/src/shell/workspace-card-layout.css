@@ -365,6 +365,11 @@
   }
 }
 
+.cm-advice-card,
+.cm-advice-progress {
+  position: relative;
+  overflow: hidden;
+}
 .cm-advice-progress::after {
   content: "";
   position: absolute;
@@ -383,6 +388,7 @@
   }
   [data-advice-updating] .cm-advice-card:nth-of-type(2)::after { animation-delay: .25s; }
   [data-advice-updating] .cm-advice-card:nth-of-type(3)::after { animation-delay: .5s; }
+  [data-advice-updating] .cm-advice-card:nth-of-type(4)::after { animation-delay: .75s; }
   .cm-advice-progress::after { animation: cm-advice-progress 1.2s ease-in-out infinite; }
   .cm-advice-card[data-updated] { animation: cm-advice-ring 2.4s ease-out both; }
 }

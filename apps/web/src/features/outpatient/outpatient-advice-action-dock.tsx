@@ -61,7 +61,7 @@ export function OutpatientAdviceActionDock({
         <div className="flex items-center gap-1.5">
           {updating ? (
             <Button
-              className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-1.5 text-xs font-medium"
+              className="cm-agent-action-btn relative h-8 min-w-0 flex-1 justify-center gap-1.5 overflow-hidden text-xs font-medium"
               data-testid="advice-dock-working-btn"
               data-working="true"
               disabled
@@ -134,7 +134,7 @@ export function OutpatientAdviceActionDock({
           <div className="flex items-center gap-1.5">
             {updating ? (
               <Button
-                className="cm-agent-action-btn h-8.5 min-w-0 flex-1 justify-center gap-2 text-xs font-medium"
+                className="cm-agent-action-btn relative h-8.5 min-w-0 flex-1 justify-center gap-2 overflow-hidden text-xs font-medium"
                 data-testid="advice-dock-working-btn"
                 data-working="true"
                 disabled
