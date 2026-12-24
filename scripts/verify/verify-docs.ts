@@ -60,6 +60,12 @@ function collectMarkdownAnchors(markdown: string): Set<string> {
 
 const defaultRoot = resolve(import.meta.dirname, '../..')
 
+const ALLOWED_REPO_ROOT_DOCS = new Set([
+  'README.md',
+  'AGENTS.md',
+  'GLOSSARY-MAP.md',
+])
+
 const ALLOWED_TOP_LEVEL_DOCS = new Set([
   'AGENTS.md',
   'PRODUCT.md',
@@ -71,18 +77,37 @@ const ALLOWED_TOP_LEVEL_DOCS = new Set([
   'ROADMAP.md',
 ])
 
-export function verifyTopLevelDocsAllowlist(repoRoot: string): string[] {
-  const docsDir = resolve(repoRoot, 'docs')
-  if (!existsSync(docsDir)) return []
+function verifyDirMarkdownAllowlist(
+  dir: string,
+  allowlist: ReadonlySet<string>,
+  formatError: (name: string) => string,
+): string[] {
+  if (!existsSync(dir)) return []
   const errors: string[] = []
-  for (const entry of readdirSync(docsDir, { withFileTypes: true })) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.toLowerCase().endsWith('.md')) {
-      if (!ALLOWED_TOP_LEVEL_DOCS.has(entry.name)) {
-        errors.push(`docs/${entry.name}: top-level docs/*.md is restricted to the 8 fixed UPPERCASE files (${[...ALLOWED_TOP_LEVEL_DOCS].join(', ')})`)
+      if (!allowlist.has(entry.name)) {
+        errors.push(formatError(entry.name))
       }
     }
   }
   return errors.sort()
+}
+
+export function verifyRepoRootDocsAllowlist(repoRoot: string): string[] {
+  return verifyDirMarkdownAllowlist(
+    repoRoot,
+    ALLOWED_REPO_ROOT_DOCS,
+    name => `${name}: repository root *.md is restricted to the 3 fixed entry files (${[...ALLOWED_REPO_ROOT_DOCS].join(', ')})`,
+  )
+}
+
+export function verifyTopLevelDocsAllowlist(repoRoot: string): string[] {
+  return verifyDirMarkdownAllowlist(
+    resolve(repoRoot, 'docs'),
+    ALLOWED_TOP_LEVEL_DOCS,
+    name => `docs/${name}: top-level docs/*.md is restricted to the 8 fixed UPPERCASE files (${[...ALLOWED_TOP_LEVEL_DOCS].join(', ')})`,
+  )
 }
 
 function isExternalOrRootRelativeUrl(url: string): boolean {
@@ -205,6 +230,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
     .filter(path => !trackedSymlinks.has(path) && !lstatSync(resolve(defaultRoot, path)).isSymbolicLink()).sort()
 
   const errors = [
+    ...verifyRepoRootDocsAllowlist(defaultRoot),
     ...verifyTopLevelDocsAllowlist(defaultRoot),
     ...verifyMarkdownFiles(defaultRoot, files),
   ]

@@ -4,7 +4,7 @@
 
 ## 目录铁律
 
-- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`）以及单一受控数据治理目录 `data/`（`data/{manifests,hospital-packs,imaging,pathology,recipes,view-definitions}/`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
+- **仓库根目录清爽化**：根目录只保留工作区清单、构建配置与极少数根入口文件（`README.md`、`AGENTS.md`、`GLOSSARY-MAP.md`，根级 `*.md` 白名单由 `scripts/verify/verify-docs.ts` 自动门禁守卫）以及单一受控数据治理目录 `data/`（`data/{manifests,hospital-packs,imaging,pathology,recipes,view-definitions}/`）；严禁向根目录新增杂项目录。运行期 DRG 审核配置归 `apps/server/config/drg/`，产品运行时 CLI Skills 归 `apps/cli/skills/`，业务本体归 `docs/ontology/`，PR 模板归 `.github/PULL_REQUEST_TEMPLATE.md`，工程脚本归 `scripts/{ci,dev,verify}/`，门户投影与产物扫描脚本归 `apps/docs/scripts/`。
 - **`docs/` 顶层固定 8 份全大写核心文档**：`docs/` 顶层仅允许存在下表列出的 8 份全大写 `.md` 文件，严禁新增第 9 份散落 `.md`，`scripts/verify/verify-docs.ts` 自动门禁会直接阻断任何违规文件。原 `docs/index.md` 已退役，门户首页由 Rspress 落地页 `/` 与 [`docs/PRODUCT.md`](PRODUCT.md) 共同承担。
 - **单一事实源与唯一 owner**：当前行为由代码实现、业务本体（`docs/ontology/`）与唯一合同文档共同说明；正式活动需求归 GitHub Issue，长期取舍理由归 Agent Note，外部标准核验归研究记录，排障线索归工程记忆。修改事实时只改详细 owner，其余导航与索引仅写摘要并用相对链接指向 owner。
 

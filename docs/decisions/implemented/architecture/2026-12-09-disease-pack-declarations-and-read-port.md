@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-在 W5-1a 建立专病包 v2 制品格式与单一注册服务（[专病包制品格式 v2、安全归档读取与单一加载器](../../proposed/architecture/2026-12-09-disease-pack-v2-artifact-and-single-loader.md)）之后，后续随访计划、诊前追问、门诊摘要积木、选包判定与多包槽位仲裁都需要从专病包读取结构化声明，并且不能直接访问 `DiseasePackRegistry` 内部可变状态或在热路径引入数据库写入与模型调用。同时，在 v2 格式内扩展清单元数据与四个新数据节时，必须守住三项硬约束：第一，未改动的旧 v2 制品在升级后内容哈希（`contentHash`）与既有审批恢复不能发生漂移；第二，新增的诊前问句、随访异常分级规则与安全声明必须由严格 schema 守住临床中性、采集输入闭环与逐字引文锚点边界；第三，跨模块端口注册必须保持编译期与启动期强校验，避免静默空回退掩盖装配缺陷。
+在 W5-1a 建立专病包 v2 制品格式与单一注册服务（[专病包制品格式 v2、安全归档读取与单一加载器](2026-12-09-disease-pack-v2-artifact-and-single-loader.md)）之后，后续随访计划、诊前追问、门诊摘要积木、选包判定与多包槽位仲裁都需要从专病包读取结构化声明，并且不能直接访问 `DiseasePackRegistry` 内部可变状态或在热路径引入数据库写入与模型调用。同时，在 v2 格式内扩展清单元数据与四个新数据节时，必须守住三项硬约束：第一，未改动的旧 v2 制品在升级后内容哈希（`contentHash`）与既有审批恢复不能发生漂移；第二，新增的诊前问句、随访异常分级规则与安全声明必须由严格 schema 守住临床中性、采集输入闭环与逐字引文锚点边界；第三，跨模块端口注册必须保持编译期与启动期强校验，避免静默空回退掩盖装配缺陷。
 
 ## Decision
 
@@ -16,7 +16,7 @@ Status: implemented
    - `data/follow-up-protocols.json`：每条 `applicableStageIds` 无条件校验存在于 `data/stages.json`（无阶段识别包不允许绕过）；每条 `abnormalityRules` 强制经 `inputSource` 显式绑定到具体 `collectionItemIds` 或 `derivedInputs`（且派生输入的 `sourceCollectionConceptCodes` 须在时点采集项中出现），并支持 `discontinuation-inquiry` 独立表达“尚未停药的停药询问”。
    - `data/summary-blocks.json`：限定三类只述临床态势的积木（`key-metrics-and-scores` 强制声明缺失展示策略、`multi-timepoint-trend`、`cross-period-lesion-comparison`），拒绝任何建议动作或额外字段。
    - `data/safety-declarations.json`：覆盖禁忌、禁止动作、红线阈值与数值目标四类条目，每条强制绑定 `citationClaimId` 与逐项一致的包内知识主张 `anchor`；官方包首期仅承载由包内已有知识主张直接支撑的数值目标，现有红线、质量收紧与禁忌保持原位置至 W5-5 统一迁移。
-3. **跨模块只读端口 `DISEASE_PACK_DECLARATION_READ_PORT` 与启动期强校验**：在 `apps/server/src/modules/clinical-evidence/ports.ts` 定义 `DiseasePackDeclarationReadPort`（含 `getDeclaration`、`listEnabledDeclarations`、`findTriggerCandidates`），由 `DiseasePackDeclarationReadService` 提供深度冻结的不可变快照（经 `registry.getOrComputeDerived` 缓存）并在 `clinical-evidence` 模块注册阶段强制校验端口实现完整存在（缺失时启动失败，禁止静默空回退）。W5-3 启用表落地前，“已启用”按现行激活机制筛选 `active` 包，科室范围与全院一致且后续保持端口签名不变；`findTriggerCandidates` 的主诉文本仅按制品自身 `pack.conceptVocabulary.nodes[].synonyms` 确定性匹配（不读医院叠覆词表、不匹配 `displayZh`，零模型调用、零数据库写入）。本记录延续并补充 [专病包纯数据格式、三层叠覆与受控运行时](2026-11-24-disease-pack-format-and-runtime.md) 与 [专病包制品格式 v2、安全归档读取与单一加载器](../../proposed/architecture/2026-12-09-disease-pack-v2-artifact-and-single-loader.md)。
+3. **跨模块只读端口 `DISEASE_PACK_DECLARATION_READ_PORT` 与启动期强校验**：在 `apps/server/src/modules/clinical-evidence/ports.ts` 定义 `DiseasePackDeclarationReadPort`（含 `getDeclaration`、`listEnabledDeclarations`、`findTriggerCandidates`），由 `DiseasePackDeclarationReadService` 提供深度冻结的不可变快照（经 `registry.getOrComputeDerived` 缓存）并在 `clinical-evidence` 模块注册阶段强制校验端口实现完整存在（缺失时启动失败，禁止静默空回退）。W5-3 启用表落地前，“已启用”按现行激活机制筛选 `active` 包，科室范围与全院一致且后续保持端口签名不变；`findTriggerCandidates` 的主诉文本仅按制品自身 `pack.conceptVocabulary.nodes[].synonyms` 确定性匹配（不读医院叠覆词表、不匹配 `displayZh`，零模型调用、零数据库写入）。本记录延续并补充 [专病包纯数据格式、三层叠覆与受控运行时](2026-11-24-disease-pack-format-and-runtime.md) 与 [专病包制品格式 v2、安全归档读取与单一加载器](2026-12-09-disease-pack-v2-artifact-and-single-loader.md)。
 
 ## Alternatives considered
 
