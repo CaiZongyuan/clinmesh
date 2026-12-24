@@ -47,6 +47,22 @@ export interface AdviceOverviewDiagnosisEntry {
   readonly statusLabel: string
   readonly tone: AdviceOverviewTone
   readonly note?: string | undefined
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
+}
+
+export interface AdviceOverviewDiagnosisAssessmentItem {
+  readonly id: string
+  readonly candidateId?: string | undefined
+  readonly code?: string | undefined
+  readonly label: string
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
+}
+
+export interface AdviceOverviewCandidateAnnotation {
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
 }
 
 export interface AdviceOverviewOrderedWorkupEntry {
@@ -95,6 +111,8 @@ export interface OutpatientAdviceOverviewModel {
     readonly keyEvidence: readonly AdviceOverviewEvidenceEntry[]
     readonly confirmedEntries: readonly AdviceOverviewDiagnosisEntry[]
     readonly draftEntries: readonly AdviceOverviewDiagnosisEntry[]
+    readonly assessmentItems: readonly AdviceOverviewDiagnosisAssessmentItem[]
+    readonly candidateAnnotations: Readonly<Record<string, AdviceOverviewCandidateAnnotation>>
     readonly updated: boolean
   }
   readonly workup: {
@@ -113,6 +131,7 @@ export interface OutpatientAdviceOverviewModel {
     readonly strategy?: string | undefined
     readonly attentionNote?: string | undefined
     readonly admissionAssessmentHint?: string | undefined
+    readonly medicationNotes: readonly string[]
     readonly allergyLabels: readonly string[]
     readonly issuedMedications: readonly AdviceOverviewMedicationEntry[]
     readonly draftMedications: readonly AdviceOverviewMedicationEntry[]
@@ -125,6 +144,10 @@ function truncateText(text: string, maxLen: number): string {
   const clean = text.trim().replace(/\s+/gu, ' ')
   if (clean.length <= maxLen) return clean
   return `${clean.slice(0, maxLen - 1)}…`
+}
+
+function normalizeDiagnosisText(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/gu, '')
 }
 
 function computeAgeYears(birthDate: string | undefined, referenceIso?: string): number | null {
@@ -504,8 +527,19 @@ export function deriveOutpatientAdviceOverview(
     ? deterministicParts.join(zh ? '；' : '; ')
     : (zh ? '正在同步当前就诊临床事实与建议依据…' : 'Syncing clinical facts and advice…')
   const general = revision?.general
+  const llmOverview = revision?.clinicalOverview
+  const llmKeyInfo = llmOverview?.keyInfo
+  // 前端兜底隔离：普通号未启用专病包时严禁消费或透出诊断、检查与治疗四卡模型字段。
+  const llmDiagnosis = hasActiveSpecialtyPack ? llmOverview?.diagnosis : undefined
+  const llmWorkup = hasActiveSpecialtyPack ? llmOverview?.workup : undefined
+  const llmTreatment = hasActiveSpecialtyPack ? llmOverview?.treatment : undefined
+
+  const keyInfoSummary = llmKeyInfo?.summary ?? general?.judgment
+  const keyInfoMissing = (llmKeyInfo?.infoGaps && llmKeyInfo.infoGaps.length > 0
+    ? llmKeyInfo.infoGaps
+    : general?.missing) ?? []
   const keyInfoCollapsedHint = truncateText(
-    general?.judgment
+    keyInfoSummary
     || readLatestNoteField(detail, workingDocument, 'chiefComplaint')
     || detail?.presentation?.chiefComplaint
     || deterministicSummary,
@@ -513,6 +547,25 @@ export function deriveOutpatientAdviceOverview(
   )
 
   // 2. Confirmed & Draft Diagnoses
+  const llmDxItems = llmDiagnosis?.items ?? []
+  const consumedDxItemIndexes = new Set<number>()
+  const matchLlmDxItem = (code: string, display: string) => {
+    const codeNorm = code.trim().toLowerCase()
+    const displayNorm = normalizeDiagnosisText(display)
+    for (let i = 0; i < llmDxItems.length; i++) {
+      if (consumedDxItemIndexes.has(i)) continue
+      const item = llmDxItems[i]!
+      const itemCodeNorm = item.code?.trim().toLowerCase()
+      const matched = (codeNorm.length > 0 && itemCodeNorm === codeNorm)
+        || (displayNorm.length > 0 && normalizeDiagnosisText(item.label) === displayNorm)
+      if (matched) {
+        consumedDxItemIndexes.add(i)
+        return item
+      }
+    }
+    return undefined
+  }
+
   const confirmedEntries: AdviceOverviewDiagnosisEntry[] = (detail?.diagnosis?.confirmation?.entries ?? []).map(entry => {
     const roleLabel = diagnosisRoleLabel(entry, zh)
     const statusLabel = diagnosisStatusLabel(locale, entry.verificationStatus)
@@ -523,6 +576,7 @@ export function deriveOutpatientAdviceOverview(
         : entry.role === 'primary'
           ? 'info'
           : 'warning'
+    const matchedLlm = matchLlmDxItem(entry.code, entry.display)
     return {
       id: `${entry.catalogItemId}:${entry.role}`,
       code: entry.code,
@@ -531,6 +585,8 @@ export function deriveOutpatientAdviceOverview(
       statusLabel,
       tone,
       ...(entry.note?.trim() ? { note: entry.note.trim() } : {}),
+      ...(matchedLlm?.rationale ? { rationale: matchedLlm.rationale } : {}),
+      ...(matchedLlm?.missingEvidence ? { missingEvidence: matchedLlm.missingEvidence } : {}),
     }
   })
 
@@ -543,16 +599,59 @@ export function deriveOutpatientAdviceOverview(
       const cat = catalog?.diagnoses.find(d => d.id === item.catalogItemId)
       const prev = detail?.diagnosis?.confirmation?.entries.find(d => d.catalogItemId === item.catalogItemId)
       const verif = item.verificationStatus ?? 'provisional'
+      const code = cat?.code ?? prev?.code ?? ''
+      const display = cat ? (zh ? cat.nameZh : (cat.nameEn ?? cat.nameZh)) : (prev?.display ?? item.catalogItemId)
+      const matchedLlm = matchLlmDxItem(code, display)
       return {
         id: `draft:${item.rowId}`,
-        code: cat?.code ?? prev?.code ?? '',
-        display: cat ? (zh ? cat.nameZh : (cat.nameEn ?? cat.nameZh)) : (prev?.display ?? item.catalogItemId),
+        code,
+        display,
         roleLabel: diagnosisRoleLabel(item, zh),
         statusLabel: `${diagnosisStatusLabel(locale, verif)}${zh ? ' · 待签' : ' · Draft'}`,
         tone: verif === 'confirmed' ? 'success' : verif === 'refuted' ? 'secondary' : 'info',
         ...(item.note?.trim() ? { note: item.note.trim() } : {}),
+        ...(matchedLlm?.rationale ? { rationale: matchedLlm.rationale } : {}),
+        ...(matchedLlm?.missingEvidence ? { missingEvidence: matchedLlm.missingEvidence } : {}),
       }
     })
+
+  const candidateAnnotations: Record<string, AdviceOverviewCandidateAnnotation> = {}
+  for (const cand of differentialCandidates) {
+    const candLabelNorm = normalizeDiagnosisText(cand.label)
+    const candLabelLower = cand.label.toLowerCase()
+    for (let i = 0; i < llmDxItems.length; i++) {
+      if (consumedDxItemIndexes.has(i)) continue
+      const item = llmDxItems[i]!
+      const itemCodeLower = item.code?.trim().toLowerCase()
+      const itemLabelNorm = normalizeDiagnosisText(item.label)
+      const matched = (item.candidateId !== undefined && item.candidateId === cand.id)
+        || (itemCodeLower !== undefined && itemCodeLower.length > 0 && candLabelLower.includes(itemCodeLower))
+        || (itemLabelNorm.length > 0 && candLabelNorm.includes(itemLabelNorm))
+      if (matched) {
+        consumedDxItemIndexes.add(i)
+        if (item.rationale || item.missingEvidence) {
+          candidateAnnotations[cand.id] = {
+            ...(item.rationale ? { rationale: item.rationale } : {}),
+            ...(item.missingEvidence ? { missingEvidence: item.missingEvidence } : {}),
+          }
+        }
+        break
+      }
+    }
+  }
+
+  const assessmentItems: AdviceOverviewDiagnosisAssessmentItem[] = llmDxItems.flatMap((item, index) => {
+    if (consumedDxItemIndexes.has(index)) return []
+    const keySuffix = item.candidateId ?? item.code ?? normalizeDiagnosisText(item.label)
+    return [{
+      id: `llm-dx:${index}:${keySuffix}`,
+      ...(item.candidateId ? { candidateId: item.candidateId } : {}),
+      ...(item.code ? { code: item.code } : {}),
+      label: item.label,
+      ...(item.rationale ? { rationale: item.rationale } : {}),
+      ...(item.missingEvidence ? { missingEvidence: item.missingEvidence } : {}),
+    }]
+  })
 
   const prevProvisionalPrimary = (detail?.diagnosis?.confirmation?.entries ?? []).find(
     entry => entry.role === 'primary' && entry.verificationStatus === 'provisional',
@@ -567,7 +666,7 @@ export function deriveOutpatientAdviceOverview(
     : undefined
 
   const canShowDxGuidance = hasActiveSpecialtyPack || confirmedEntries.length > 0 || draftEntries.length > 0
-  const dxIntro = !canShowDxGuidance
+  const deterministicDxIntro = !canShowDxGuidance
     ? undefined
     : stage === 'preliminary-diagnosis'
       ? (zh ? '首版病历已签，可结合主诉与体征形成初步诊断并标记待排鉴别。' : 'v1 EMR signed; record preliminary diagnosis and differentials.')
@@ -576,19 +675,22 @@ export function deriveOutpatientAdviceOverview(
         : stage === 'revise-emr' || stage === 'treatment-plan' || stage === 'complete-encounter'
           ? (zh ? '主诊断已确证，可复核鉴别诊断闭环状态。' : 'Primary diagnosis confirmed; review remaining differentials.')
           : (zh ? '结合问诊与外院已核验资料，先明确重点排查方向。' : 'Review interview and verified records to guide diagnosis.')
+  const dxIntro = canShowDxGuidance ? (llmDiagnosis?.intro ?? deterministicDxIntro) : undefined
   const dxRationale = canShowDxGuidance ? revision?.guidance?.rationale?.trim() || undefined : undefined
   const dxMissingEvidence = canShowDxGuidance ? revision?.guidance?.limitation?.trim() || undefined : undefined
 
-  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length : 0)
+  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length + assessmentItems.length : 0)
   const dxCollapsedHint = confirmedEntries.length > 0
     ? `${confirmedEntries[0]!.display}${dxTotal > 1 ? (zh ? ` 等 ${dxTotal} 项` : ` +${dxTotal - 1}`) : ''}`
     : draftEntries.length > 0
       ? `${draftEntries[0]!.display}${zh ? '（待签）' : ' (draft)'}`
-      : hasActiveSpecialtyPack && differentialCandidates.length > 0
-        ? `${truncateText(differentialCandidates[0]!.label, 16)}${differentialCandidates.length > 1 ? (zh ? ` 等 ${differentialCandidates.length} 项` : ` +${differentialCandidates.length - 1}`) : ''}`
-        : hasActiveSpecialtyPack
-          ? (zh ? '待形成初步诊断' : 'Pending preliminary Dx')
-          : (zh ? '普通号 · 未启专病' : 'General · No active pack')
+      : hasActiveSpecialtyPack && assessmentItems.length > 0
+        ? `${truncateText(assessmentItems[0]!.label, 16)}${assessmentItems.length > 1 ? (zh ? ` 等 ${assessmentItems.length} 项` : ` +${assessmentItems.length - 1}`) : ''}`
+        : hasActiveSpecialtyPack && differentialCandidates.length > 0
+          ? `${truncateText(differentialCandidates[0]!.label, 16)}${differentialCandidates.length > 1 ? (zh ? ` 等 ${differentialCandidates.length} 项` : ` +${differentialCandidates.length - 1}`) : ''}`
+          : hasActiveSpecialtyPack
+            ? (zh ? '待形成初步诊断' : 'Pending preliminary Dx')
+            : (zh ? '普通号 · 未启专病' : 'General · No active pack')
 
   // 3. Workup (exclude diagnosis facts & deduplicate unit when value already carries it)
   const evidenceHighlights: AdviceOverviewEvidenceEntry[] = (revision?.evidence ?? [])
@@ -615,18 +717,20 @@ export function deriveOutpatientAdviceOverview(
       }
     })
   const showWorkupGuidance = hasActiveSpecialtyPack || reportCount > 0 || orderedPending.length > 0 || stage === 'order-investigations' || stage === 'awaiting-reports' || stage === 'confirm-diagnosis'
-  const workupGoal = !showWorkupGuidance
+  const deterministicWorkupGoal = !showWorkupGuidance
     ? undefined
     : reportCount > 0
       ? (zh ? '目标：逐份核对已回报告与异常指标，形成客观诊断依据' : 'Goal: Review returned reports and abnormal findings')
       : orderedPending.length > 0
         ? (zh ? '目标：跟进已开检验检查回报进度并及时复核' : 'Goal: Track pending workup results')
         : (zh ? '目标：完善核心检验检查以支持主诊断确证与高危排除' : 'Goal: Order core investigations to confirm Dx and rule out high-risk causes')
-  const workupStrategy = !showWorkupGuidance
+  const deterministicWorkupStrategy = !showWorkupGuidance
     ? undefined
     : reportCount > 0
       ? (zh ? '策略：先打开待查看报告全文，全部查看后同步核对病历辅助检查与评估' : 'Strategy: Read unread reports, then reconcile EMR findings and assessment')
       : (zh ? '策略：优先勾选本院可开立的核心检验与功能检查，跨类别自动分单签批' : 'Strategy: Prioritize core lab/exam items; cross-category orders split cleanly on sign')
+  const workupGoal = showWorkupGuidance ? (llmWorkup?.goal ?? deterministicWorkupGoal) : undefined
+  const workupStrategy = showWorkupGuidance ? (llmWorkup?.strategy ?? deterministicWorkupStrategy) : undefined
 
   const workupCollapsedHint = reportCount > 0
     ? (zh ? `${reportCount} 份报告${unreadReportCount > 0 ? ` · ${unreadReportCount} 待查看` : ' · 已查看'}` : `${reportCount} report(s)`)
@@ -662,27 +766,31 @@ export function deriveOutpatientAdviceOverview(
   })
   const hasNoMedication = Boolean(detail?.medicationConclusion?.noMedication && !detail.medicationConclusion.noMedication.withdrawal)
   const showTreatmentGuidance = hasActiveSpecialtyPack || issuedMedications.length > 0 || draftMedications.length > 0 || hasNoMedication || stage === 'treatment-plan' || stage === 'complete-encounter'
-  const treatmentGoal = !showTreatmentGuidance
+  const deterministicTreatmentGoal = !showTreatmentGuidance
     ? undefined
     : issuedMedications.length > 0 || hasNoMedication
       ? (zh ? '目标：复核用药结论、随访宣教与完诊核对项' : 'Goal: Verify medication conclusion, follow-up, and completion checklist')
       : (zh ? '目标：在确证主诊断与核实过敏/禁忌后拟定安全用药或无需用药结论' : 'Goal: Formulate safe prescription or no-medication conclusion after confirming Dx')
-  const treatmentStrategy = !showTreatmentGuidance
+  const deterministicTreatmentStrategy = !showTreatmentGuidance
     ? undefined
     : allergyLabels.length > 0
       ? (zh ? '策略：严格避开已记录过敏药物，开方签批前核对剂量、疗程与不良反应提示' : 'Strategy: Avoid recorded allergens and verify dose/course prior to signing')
       : (zh ? '策略：遵循循证指南优先选用本院常备目录药品，并明确复诊与急诊警示指征' : 'Strategy: Follow guideline-directed therapy and set clear follow-up red flags')
+  const treatmentGoal = showTreatmentGuidance ? (llmTreatment?.goal ?? deterministicTreatmentGoal) : undefined
+  const treatmentStrategy = showTreatmentGuidance ? (llmTreatment?.strategy ?? deterministicTreatmentStrategy) : undefined
+  const medicationNotes = llmTreatment?.medicationNotes ?? []
   const attentionNote = hasActiveSpecialtyPack ? revision?.guidance?.attention?.trim() || undefined : undefined
   const acuity = detail?.triage?.acuityCode ?? ''
   const highAcuityTriage = /^(?:1|2|level-?[12]|I{1,2}级?|一级|二级|危重|急危)/iu.test(acuity.trim())
   const highRiskRuleOut = hasActiveSpecialtyPack && managementCandidates.some(item =>
     /急性心肌梗死|肺栓塞|主动脉夹层|危重|住院|收治/u.test(item.label),
   )
-  const admissionAssessmentHint = (highAcuityTriage || highRiskRuleOut)
+  const deterministicAdmissionAssessmentHint = (highAcuityTriage || highRiskRuleOut)
     ? (zh
         ? '高危/急危线索提示：若胸痛加重、血流动力学不稳或高危指标阳性，请及时评估急诊转运或开具住院证收治。'
         : 'High-risk alert: Evaluate urgent transfer or inpatient admission if unstable or high-risk markers turn positive.')
     : undefined
+  const admissionAssessmentHint = llmTreatment?.dispositionAlert ?? deterministicAdmissionAssessmentHint
 
   const treatmentCollapsedHint = issuedMedications.length > 0
     ? (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`)
@@ -701,13 +809,15 @@ export function deriveOutpatientAdviceOverview(
   // Stage-aware default open: keep general visit calm & non-leaking while ensuring active candidates & reports are immediately visible
   const defaultOpen: Record<AdviceOverviewCardKey, boolean> = {
     keyInfo: true,
-    diagnosis: confirmedEntries.length > 0 || draftEntries.length > 0 || (hasActiveSpecialtyPack && differentialCandidates.length > 0),
+    diagnosis: confirmedEntries.length > 0
+      || draftEntries.length > 0
+      || (hasActiveSpecialtyPack && (differentialCandidates.length > 0 || assessmentItems.length > 0)),
     workup: reportCount > 0 || orderedPending.length > 0 || (hasActiveSpecialtyPack && investigationCandidates.length > 0),
     treatment: issuedMedications.length > 0
       || draftMedications.length > 0
       || hasNoMedication
       || prescriptionDraftCount > 0
-      || (hasActiveSpecialtyPack && managementCandidates.length > 0)
+      || (hasActiveSpecialtyPack && (managementCandidates.length > 0 || medicationNotes.length > 0 || Boolean(llmTreatment?.dispositionAlert)))
       || stage === 'treatment-plan'
       || stage === 'complete-encounter',
   }
@@ -721,9 +831,9 @@ export function deriveOutpatientAdviceOverview(
     keyInfo: {
       collapsedHint: keyInfoCollapsedHint,
       deterministicSummary,
-      judgment: general?.judgment,
+      judgment: keyInfoSummary,
       questions: general?.questions ?? [],
-      missing: general?.missing ?? [],
+      missing: keyInfoMissing,
       updated: updatedSet.has('judgment') || updatedSet.has('questions') || updatedSet.has('missing'),
     },
     diagnosis: {
@@ -737,6 +847,8 @@ export function deriveOutpatientAdviceOverview(
         : [],
       confirmedEntries,
       draftEntries,
+      assessmentItems,
+      candidateAnnotations,
       updated: updatedSet.has('differential'),
     },
     workup: {
@@ -755,6 +867,7 @@ export function deriveOutpatientAdviceOverview(
       ...(treatmentStrategy ? { strategy: treatmentStrategy } : {}),
       ...(attentionNote ? { attentionNote } : {}),
       ...(admissionAssessmentHint ? { admissionAssessmentHint } : {}),
+      medicationNotes,
       allergyLabels,
       issuedMedications,
       draftMedications,
