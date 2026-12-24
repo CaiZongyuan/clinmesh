@@ -292,7 +292,15 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
       const hidden = usePrevisitHidePrompt()
-      return <div>{!hidden && props.prompt}<PatientBodyAtlas onSend={onAction && (text => onAction({ kind: "message", text }))} /></div>
+      return (
+        <div>
+          {!hidden && props.prompt ? <p className="mb-2 text-sm text-foreground">{props.prompt}</p> : null}
+          <PatientBodyAtlas
+            defaultView={props.defaultView}
+            onSend={onAction && (text => onAction({ kind: 'message', text }))}
+          />
+        </div>
+      )
     },
   })
 

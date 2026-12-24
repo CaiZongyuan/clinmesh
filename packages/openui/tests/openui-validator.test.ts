@@ -55,15 +55,29 @@ describe('@clinmesh/openui/validator', () => {
     expect(urlResult.issues.some(i => i.code === 'forbidden-external-url')).toBe(true)
   })
 
-  it('enforces patient-previsit allowlist: accepts BodyAtlas and blocks Chart/NavButton/EvidenceCard', () => {
-    const validPatient = [
-      'root = Col([title, atlas])',
-      'title = Title("请标记不适部位", "md")',
-      'atlas = BodyAtlas("哪里最不舒服？")',
-    ].join('\n')
-    const okResult = validateClinMeshOpenUiProgram(validPatient, { mode: 'final', profile: 'patient-previsit' })
-    expect(okResult.ok).toBe(true)
-    expect(checkOpenUiClientGuard(validPatient, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(true)
+  it('enforces patient-previsit allowlist: accepts BodyAtlas (1-arg and 2-arg) and blocks invalid view and Chart/NavButton/EvidenceCard', () => {
+    for (const validPatient of [
+      [
+        'root = Col([title, atlas])',
+        'title = Title("请标记不适部位", "md")',
+        'atlas = BodyAtlas("哪里最不舒服？")',
+      ].join('\n'),
+      [
+        'root = Col([atlas])',
+        'atlas = BodyAtlas("哪里最不舒服？", "back")',
+      ].join('\n'),
+      [
+        'root = Col([atlas])',
+        'atlas = BodyAtlas("请选腹部部位", "abdomen")',
+      ].join('\n'),
+    ]) {
+      const okResult = validateClinMeshOpenUiProgram(validPatient, { mode: 'final', profile: 'patient-previsit' })
+      expect(okResult.ok, validPatient).toBe(true)
+      expect(checkOpenUiClientGuard(validPatient, { mode: 'final', profile: 'patient-previsit' }).ok, validPatient).toBe(true)
+    }
+
+    const badView = 'root = Col([a])\na = BodyAtlas("测试", "invalid")'
+    expect(validateClinMeshOpenUiProgram(badView, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(false)
 
     for (const forbidden of [
       'root = Col([s])\ns = ScaleSlider("程度", 0, 10)',

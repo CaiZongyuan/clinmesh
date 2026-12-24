@@ -73,13 +73,14 @@ describe('患者任务', () => {
     fireEvent.click(getByLabelText('关闭'))
     expect(reply.value).toBe('先写下的草稿文字')
     const diagram = getByLabelText('人体正面示意')
-    fireEvent.click(getByRole('button', { name: '左肩' }))
-    const send = diagram.parentElement!.querySelector('button')!
+    expect(diagram.tagName).toBe('svg')
+    fireEvent.click(getByRole('button', { name: '胸骨后' }))
+    const send = container.querySelector<HTMLButtonElement>('[data-atlas-send]')!
     expect(send.disabled).toBe(true)
     fireEvent.change(reply, { target: { value: '' } })
-    fireEvent.click(getByRole('button', { name: '左肩' }))
+    fireEvent.click(getByRole('button', { name: '胸骨后' }))
     fireEvent.click(send)
-    expect(sent).toEqual([{ action: 'message', text: '左肩' }])
+    expect(sent).toEqual([{ action: 'message', text: '胸骨后 / 心前区' }])
   })
   it('PF-09 交出后只读，回执含诊室医生且只保留补充资料，不显示医生站跳转', () => {
     const { container, getByText } = render(

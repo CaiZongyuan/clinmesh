@@ -627,13 +627,16 @@ export const CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS: Readonly<Record<Cli
   List: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List,
   KeyValue: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue,
   Progress: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress,
-  BodyAtlas: 'Front view body diagram. Args: (prompt)',
+  BodyAtlas: 'Interactive 3-view anatomical body diagram (front/back/abdomen). Args: (prompt, defaultView?)',
   ConfirmCard: 'Patient previsit summary review and confirmation card. Args: (title, summary, confirmLabel?, editLabel?)',
 }
 
 export function createClinMeshOpenUiPatientLeafSchemas() {
   return {
-    BodyAtlas: z.object({ prompt: z.string() }),
+    BodyAtlas: z.object({
+      prompt: z.string(),
+      defaultView: z.enum(['front', 'back', 'abdomen']).optional(),
+    }),
     ConfirmCard: z.object({
       title: z.string(),
       summary: z.string(),

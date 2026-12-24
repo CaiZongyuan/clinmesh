@@ -1,13 +1,11 @@
-import { useState } from 'react'
-import { PatientBodyAtlas } from '@clinmesh/openui/patient'
+import { Suspense, useState } from 'react'
+import { LazyPatientOpenUiRenderer, PatientBodyAtlas } from '@clinmesh/openui/patient'
 import { Check, FileUp, Pill } from 'lucide-react'
 import type { PrevisitWidget } from './task.ts'
 
 const REGION_PARTS = {
   ear: ['左耳', '右耳', '双耳', '耳周', '不确定位置'],
   head: ['前额', '左侧头部', '右侧头部', '头顶', '后枕部', '不确定位置'],
-  back: ['颈后', '上背部', '下背部', '左肩背', '右肩背', '腰部', '不确定位置'],
-  abdomen: ['上腹部', '中腹部', '下腹部', '左上腹', '右上腹', '左下腹', '右下腹', '不确定位置'],
 } as const
 
 function toggleValue(list: readonly string[], item: string): string[] {
@@ -255,11 +253,21 @@ export function PrevisitWidgetCard({
       )
 
     case 'body_atlas': {
-      if (widget.region === 'front') {
+      if (widget.region === 'front' || widget.region === 'back' || widget.region === 'abdomen') {
+        const openUiProgram = `root = Col([atlas])\natlas = BodyAtlas(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.region)})`
         return (
-          <div role="group" aria-label={widget.title} className="pv-widget previsit-card">
+          <div role="group" aria-label={widget.title} className="pv-widget">
             <div className="pv-widget-title">{widget.title}</div>
-            <PatientBodyAtlas disabled={disabled} onSend={answer} />
+            <Suspense fallback={<PatientBodyAtlas defaultView={widget.region} disabled={disabled} onSend={answer} />}>
+              <LazyPatientOpenUiRenderer
+                program={openUiProgram}
+                hidePrompt
+                fallbackText={widget.title}
+                onIntakeAction={disabled ? undefined : (action => {
+                  if (action.kind === 'message') answer(action.text)
+                })}
+              />
+            </Suspense>
           </div>
         )
       }

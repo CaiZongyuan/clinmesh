@@ -351,4 +351,39 @@ describe('核对清单、接诊自动交出与交接后补充', () => {
     const input = screen.getByLabelText('回复') as HTMLTextAreaElement
     expect(input.placeholder).toBe('例如：胸口发闷约两天')
   })
+
+  it('body_atlas front 与 abdomen 通过真实 OpenUI 懒加载渲染器挂载并回传标准部位文本', async () => {
+    const frontAnswer = vi.fn()
+    const front = render(
+      <PrevisitWidgetCard
+        widget={{ kind: 'body_atlas', id: 'atlas_front', title: '不适部位', region: 'front' }}
+        disabled={false}
+        answer={frontAnswer}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(front.container.querySelector('[data-cm-openui-patient-state="ready"]')).not.toBeNull()
+    })
+    expect(front.container.querySelector('[data-cm-openui-node="BodyAtlas"]')).not.toBeNull()
+    fireEvent.click(front.getByRole('button', { name: '胸骨后' }))
+    fireEvent.click(front.getByRole('button', { name: '发送' }))
+    expect(frontAnswer).toHaveBeenCalledWith('胸骨后 / 心前区')
+    front.unmount()
+
+    const abdAnswer = vi.fn()
+    const abd = render(
+      <PrevisitWidgetCard
+        widget={{ kind: 'body_atlas', id: 'atlas_abd', title: '腹部定位', region: 'abdomen' }}
+        disabled={false}
+        answer={abdAnswer}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(abd.container.querySelector('[data-cm-openui-patient-state="ready"]')).not.toBeNull()
+    })
+    expect(abd.getByLabelText('腹部九分法示意').tagName).toBe('svg')
+    fireEvent.click(abd.getByRole('button', { name: '右上腹（肝胆区）' }))
+    fireEvent.click(abd.getByRole('button', { name: '发送' }))
+    expect(abdAnswer).toHaveBeenCalledWith('右上腹')
+  })
 })

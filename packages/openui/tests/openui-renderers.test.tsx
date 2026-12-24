@@ -31,21 +31,38 @@ describe('@clinmesh/openui renderers', () => {
     expect(container.textContent).not.toContain('探索性科研层')
   })
 
-  it('正面示意支持键盘操作，只发送患者选中的部位文字', () => {
+  it('三视角解剖图谱支持键盘操作、默认视角参数与腹部九分法细分，只发送患者选中的部位文字', () => {
     const received: PrevisitIntakeAction[] = []
-    const { getByRole, getByLabelText, queryByText } = render(
+    const { getByRole, getByLabelText, queryByText, unmount } = render(
       <PatientOpenUiRenderer onIntakeAction={action => received.push(action)}
         program={'root = Col([a])\na = BodyAtlas("点选位置")'} />,
     )
     expect(getByLabelText('人体正面示意').tagName).toBe('svg')
-    expect(queryByText('背面')).toBeNull()
-    expect(queryByText('说不清 / 其他位置')).toBeNull()
-    const button = getByRole('button', { name: '上腹部' })
-    fireEvent.keyDown(button, { key: 'Enter' })
-    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(getByRole('tab', { name: '全身正面' }).getAttribute('aria-selected')).toBe('true')
+    expect(getByRole('tab', { name: '全身背面' })).toBeTruthy()
+    expect(getByRole('tab', { name: '腹部九分法' })).toBeTruthy()
+    expect(queryByText('细分腹部九分法')).toBeNull()
+    const zone = getByRole('button', { name: '上腹部（胃/肝胆）热区' })
+    fireEvent.keyDown(zone, { key: 'Enter' })
+    expect(zone.getAttribute('aria-pressed')).toBe('true')
+    expect(queryByText('细分腹部九分法')).not.toBeNull()
     expect(received).toEqual([])
     fireEvent.click(getByRole('button', { name: '发送' }))
-    expect(received).toEqual([{ kind: 'message', text: '上腹部' }])
+    expect(received).toEqual([{ kind: 'message', text: '上腹部（胃/肝胆）' }])
+    unmount()
+
+    const backReceived: PrevisitIntakeAction[] = []
+    const backScreen = render(
+      <PatientOpenUiRenderer onIntakeAction={action => backReceived.push(action)}
+        program={'root = Col([a])\na = BodyAtlas("请选背部位置", "back")'} />,
+    )
+    expect(backScreen.getByLabelText('人体背面示意').tagName).toBe('svg')
+    expect(backScreen.getByRole('tab', { name: '全身背面' }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(backScreen.getByRole('tab', { name: '腹部九分法' }))
+    expect(backScreen.getByLabelText('腹部九分法示意').tagName).toBe('svg')
+    fireEvent.click(backScreen.getByRole('button', { name: '右下腹（阑尾区）' }))
+    fireEvent.click(backScreen.getByRole('button', { name: '发送' }))
+    expect(backReceived).toEqual([{ kind: 'message', text: '右下腹' }])
   })
 
   it('仅保留核对组件的修改与确认动作', () => {
