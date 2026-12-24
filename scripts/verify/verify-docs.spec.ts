@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyMarkdownFiles, verifyTopLevelDocsAllowlist } from './verify-docs.ts'
+import { verifyMarkdownFiles, verifyRepoRootDocsAllowlist, verifyTopLevelDocsAllowlist } from './verify-docs.ts'
 
 const tempDirs: string[] = []
 
@@ -20,6 +20,18 @@ afterEach(() => {
 })
 
 describe('verify-docs core rules', () => {
+  it('enforces the 3 fixed repository root *.md allowlist', () => {
+    const repo = makeTempRepo()
+    writeFileSync(join(repo, 'README.md'), '# ClinMesh\n')
+    writeFileSync(join(repo, 'AGENTS.md'), '# Agents\n')
+    writeFileSync(join(repo, 'GLOSSARY-MAP.md'), '# Glossary\n')
+    writeFileSync(join(repo, 'report-813.md'), '# Stray report\n')
+
+    const errors = verifyRepoRootDocsAllowlist(repo)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('report-813.md')
+  })
+
   it('enforces the 8 fixed uppercase top-level docs/*.md allowlist', () => {
     const repo = makeTempRepo()
     mkdirSync(join(repo, 'docs'), { recursive: true })
