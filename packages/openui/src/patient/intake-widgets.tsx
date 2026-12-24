@@ -74,6 +74,12 @@ function isMutedRole(role: OpenUiPatientChoiceOption['role']): boolean {
   return role === 'deny' || role === 'unknown' || role === 'decline'
 }
 
+const TIMELINE_MUTED_LABEL_RE = /^(?:说不清|不确定|不清楚|记不清|不太清楚|不知道)$/u
+
+function isTimelineMutedLabel(label: string): boolean {
+  return TIMELINE_MUTED_LABEL_RE.test(label.trim())
+}
+
 export interface PatientChoiceCardsProps {
   readonly title: string
   readonly options: readonly OpenUiPatientChoiceOption[]
@@ -126,24 +132,19 @@ export function PatientChoiceCards({
         role="group"
         aria-label={title}
         data-cm-openui-node="ChoiceCards"
-        className="cm-openui-card"
+        className="cm-openui-quick-replies-slot"
       >
-        <div className="cm-openui-sec-head">
-          <span className="cm-openui-sec-title">{title}</span>
-        </div>
-        <div className="cm-openui-tile-list">
+        <div className="cm-openui-quick-tiles">
           {options.map(opt => (
             <button
               key={opt.id}
               type="button"
-              className={isMutedRole(opt.role) ? 'cm-openui-tile is-muted' : 'cm-openui-tile'}
+              className={isMutedRole(opt.role) ? 'cm-openui-quick-tile is-muted' : 'cm-openui-quick-tile'}
               disabled={effectiveDisabled}
               onClick={() => onMessage?.(opt.label)}
             >
-              <div className="cm-openui-tile-head">
-                <span className="cm-openui-tile-title">{opt.label}</span>
-              </div>
-              {opt.description ? <span className="cm-openui-tile-desc">{opt.description}</span> : null}
+              <span className="cm-openui-quick-tile-title">{opt.label}</span>
+              {opt.description ? <span className="cm-openui-quick-tile-desc">{opt.description}</span> : null}
             </button>
           ))}
         </div>
@@ -271,6 +272,7 @@ export function PatientTimelinePills({
   onMessage,
 }: PatientTimelinePillsProps) {
   const [exactDate, setExactDate] = useState('')
+  const [showDatePicker, setShowDatePicker] = useState(false)
   const effectiveDisabled = disabled || !onMessage
 
   return (
@@ -278,27 +280,34 @@ export function PatientTimelinePills({
       role="group"
       aria-label={title}
       data-cm-openui-node="TimelinePills"
-      className="cm-openui-card"
+      className="cm-openui-quick-replies-slot"
     >
-      <div className="cm-openui-sec-head">
-        <span className="cm-openui-sec-title">{title}</span>
-        {allowExactDate ? <span className="cm-openui-sec-sub">点选直发或选日期</span> : null}
-      </div>
-      <div className="cm-openui-capsules">
+      <div className="cm-openui-quick-replies">
         {options.map(opt => (
           <button
             key={opt.id}
             type="button"
-            className="cm-openui-cap"
+            className={isTimelineMutedLabel(opt.label) ? 'cm-openui-quick-btn is-deny' : 'cm-openui-quick-btn'}
             disabled={effectiveDisabled}
             onClick={() => onMessage?.(opt.label)}
           >
             {opt.label}
           </button>
         ))}
+        {allowExactDate ? (
+          <button
+            type="button"
+            aria-expanded={showDatePicker}
+            className={showDatePicker ? 'cm-openui-quick-btn is-active' : 'cm-openui-quick-btn is-deny'}
+            disabled={effectiveDisabled}
+            onClick={() => setShowDatePicker(prev => !prev)}
+          >
+            选具体日期
+          </button>
+        ) : null}
       </div>
-      {allowExactDate ? (
-        <div className="cm-openui-inline-row">
+      {allowExactDate && showDatePicker ? (
+        <div className="cm-openui-inline-row cm-openui-date-pop">
           <input
             type="date"
             aria-label="具体日期"

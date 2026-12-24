@@ -503,20 +503,20 @@
   white-space: normal;
 }
 
-[data-cm-openui-node="ChoiceCards"].cm-openui-quick-replies-slot {
+[data-cm-openui-node].cm-openui-quick-replies-slot {
   display: flex;
   flex-direction: column;
   gap: 6px;
   white-space: normal;
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-replies {
+[data-cm-openui-node] .cm-openui-quick-replies {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn {
+[data-cm-openui-node] .cm-openui-quick-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -541,26 +541,104 @@
   transition: background 110ms ease, border-color 110ms ease, color 110ms ease, transform 80ms ease;
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn:hover:not(:disabled) {
+[data-cm-openui-node] .cm-openui-quick-btn:hover:not(:disabled) {
   border-color: var(--info);
   background: color-mix(in oklab, var(--info) 16%, var(--card));
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn:active:not(:disabled) {
+[data-cm-openui-node] .cm-openui-quick-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn.is-deny {
+[data-cm-openui-node] .cm-openui-quick-btn.is-active {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+  color: var(--info-ink, var(--foreground));
+  font-weight: 600;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny {
   border-color: var(--border);
   background: transparent;
   color: var(--muted-foreground);
   font-weight: 400;
 }
 
-[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn.is-deny:hover:not(:disabled) {
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny:hover:not(:disabled) {
   border-color: var(--border-strong);
   background: var(--card);
   color: var(--foreground);
+}
+
+[data-cm-openui-node] .cm-openui-date-pop {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+[data-cm-openui-node] .cm-openui-quick-tiles {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--info) 24%, var(--border));
+  background: var(--info-soft, color-mix(in oklab, var(--info) 6%, var(--card)));
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, transform 80ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile:hover:not(:disabled) {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 12%, var(--card));
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile.is-muted {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile.is-muted:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile.is-muted .cm-openui-quick-tile-title {
+  font-weight: 400;
+}
+
+[data-cm-openui-node] .cm-openui-quick-tile-desc {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--muted-foreground);
 }
 
 .cm-openui-card {

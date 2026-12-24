@@ -80,6 +80,18 @@ describe('@clinmesh/openui renderers', () => {
     fireEvent.click(single.getByRole('button', { name: '突然出现' }))
     single.unmount()
 
+    // ChoiceCards 单选带副说明也走无框轻描边选项
+    const described = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([c])\nc = ChoiceCards("症状性质", [{"id":"a","label":"压榨感","description":"像被东西压住"},{"id":"u","label":"说不清","role":"unknown"}], false)'}
+      />,
+    )
+    expect(described.container.querySelector('[data-cm-openui-node="ChoiceCards"]')?.className).toContain('cm-openui-quick-replies-slot')
+    expect(described.container.querySelector('.cm-openui-card')).toBeNull()
+    fireEvent.click(described.getByRole('button', { name: /压榨感/ }))
+    described.unmount()
+
     // ChoiceCards 多选与互斥
     const multi = render(
       <PatientOpenUiRenderer
@@ -93,13 +105,18 @@ describe('@clinmesh/openui renderers', () => {
     fireEvent.click(multi.getByRole('button', { name: '确认发送' }))
     multi.unmount()
 
-    // TimelinePills
+    // TimelinePills 无框胶囊，按需展开日期选择
     const tl = render(
       <PatientOpenUiRenderer
         onIntakeAction={onAction}
-        program={'root = Col([t])\nt = TimelinePills("起病时间", [{"id":"d1","label":"今天"},{"id":"d3","label":"三天前"}], true)'}
+        program={'root = Col([t])\nt = TimelinePills("起病时间", [{"id":"d1","label":"今天"},{"id":"d3","label":"三天前"},{"id":"u","label":"说不清"}], true)'}
       />,
     )
+    expect(tl.container.querySelector('[data-cm-openui-node="TimelinePills"]')?.className).toContain('cm-openui-quick-replies-slot')
+    expect(tl.container.querySelector('.cm-openui-card')).toBeNull()
+    expect(tl.getByRole('button', { name: '说不清' }).className).toContain('is-deny')
+    expect(tl.queryByLabelText('具体日期')).toBeNull()
+    fireEvent.click(tl.getByRole('button', { name: '选具体日期' }))
     fireEvent.change(tl.getByLabelText('具体日期'), { target: { value: '2026-12-20' } })
     fireEvent.click(tl.getByRole('button', { name: '发送日期' }))
     tl.unmount()
@@ -170,6 +187,7 @@ describe('@clinmesh/openui renderers', () => {
 
     expect(received).toEqual([
       { kind: 'message', text: '突然出现' },
+      { kind: 'message', text: '压榨感' },
       { kind: 'message', text: '以上都没有' },
       { kind: 'message', text: '2026-12-20' },
       { kind: 'message', text: '8分' },

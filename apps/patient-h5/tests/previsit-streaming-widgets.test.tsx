@@ -140,6 +140,8 @@ describe('PrevisitWidgetCard 11 类受控控件', () => {
         allowExactDate: true,
       },
       interact: (root, spies) => {
+        expect(within(root).queryByLabelText('具体日期')).toBeNull()
+        fireEvent.click(within(root).getByRole('button', { name: '选具体日期' }))
         fireEvent.change(within(root).getByLabelText('具体日期'), { target: { value: '2026-12-18' } })
         fireEvent.click(within(root).getByRole('button', { name: '发送日期' }))
         expect(spies.answer).toHaveBeenCalledWith('2026-12-18')
