@@ -564,7 +564,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '收起右侧边栏' })).toBeNull()
     expect(within(patientBanner).queryByRole('button', { name: /^完诊清单/ })).toBeNull()
     await user.click(await screen.findByRole('button', { name: '完诊核对 2/7' }))
-    const stackCompletion = screen.getByRole('region', { name: '完诊清单' })
+    const stackCompletion = await screen.findByRole('region', { name: '完诊清单' })
     expect(within(stackCompletion).getAllByRole('listitem')).toHaveLength(7)
     expect(within(stackCompletion).getAllByRole('button')).toHaveLength(5)
     expect(within(stackCompletion).getByText('无需确认报告')).toBeTruthy()
@@ -811,7 +811,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(trigger.closest('[role="region"][aria-label="当前操作"]')).not.toBeNull()
     expect(within(screen.getByRole('region', { name: '当前患者' })).queryByRole('button', { name: /^完诊核对 \d/ })).toBeNull()
     await user.click(trigger)
-    const completion = screen.getByRole('region', { name: '完诊操作' })
+    const completion = await screen.findByRole('region', { name: '完诊操作' })
     expect(within(completion).getByRole('list', { name: '完诊条件' }).children).toHaveLength(5)
     await user.click(within(completion).getByRole('button', { name: '签署并完诊' }))
 

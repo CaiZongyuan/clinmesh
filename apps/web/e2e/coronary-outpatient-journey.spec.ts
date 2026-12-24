@@ -286,13 +286,55 @@ test('普通号接诊只展示通用建议，医生手动启用专病包才显�
     const { doctor } = await startGoldenVisit(browser, app, pages, errors, '普通门诊挂号费')
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(doctor.getByRole('button', { name: /诊前交接/ })).toHaveAttribute('aria-expanded', 'false')
-    await expect(advice.getByRole('heading')).toHaveText(['当前判断', '建议补问', '缺失信息'])
-    await expect(advice.getByText('可启用：', { exact: false })).toBeVisible()
+    await expect(advice.getByRole('heading')).toHaveText(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
+    const keyInfoToggle = advice.getByTestId('overview-toggle-keyInfo')
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    const headerBox = await advice.getByTestId('overview-card-keyInfo').locator('> div').first().boundingBox()
+    expect(headerBox).not.toBeNull()
+    await doctor.mouse.click(headerBox!.x + headerBox!.width * 0.5, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await doctor.mouse.click(headerBox!.x + 24, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    const cardContainment = await advice.locator('.cm-advice-card').evaluateAll(nodes =>
+      nodes.map(node => {
+        const style = getComputedStyle(node)
+        return { position: style.position, overflow: style.overflow }
+      }),
+    )
+    expect(cardContainment).toEqual([
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+    ])
+    const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+    await expect(rail.getByText('可启用：', { exact: false })).toBeVisible()
     await expect(advice.getByRole('button', { name: '为什么这样建议' })).toBeEnabled()
     await captureAdvice(doctor, 'general')
-    await advice.getByRole('button', { name: '启用', exact: true }).click()
+    await rail.getByRole('button', { name: '启用', exact: true }).click()
     await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
-    await expect(advice).not.toContainText('按号别启用')
+    await expect(rail).not.toContainText('按号别启用')
+
+    // S2：专病伴随条跨诊疗建议与助手对话双页签常驻，支持展开专病评分与只读指南原文抽屉
+    await rail.getByTestId('assistant-tab-chat').click()
+    await expect(rail.getByTestId('advice-specialty-dock')).toBeVisible()
+    await rail.getByTestId('assistant-tab-advice').click()
+    await rail.getByTestId('specialty-dock-scores-toggle').click()
+    await expect(rail.getByTestId('specialty-dock-scores-body')).toBeVisible()
+    await rail.getByTestId('specialty-dock-scores-toggle').click()
+    await rail.getByTestId('specialty-dock-guideline-btn').click()
+    const guidelineSheet = doctor.getByTestId('outpatient-guideline-sheet')
+    await expect(guidelineSheet).toBeVisible()
+    const sheetBox = await guidelineSheet.boundingBox()
+    expect(sheetBox).not.toBeNull()
+    expect(sheetBox!.width).toBeGreaterThanOrEqual(700)
+    await doctor.screenshot({ path: info.outputPath('guideline-sheet-1440x900.png'), animations: 'disabled' })
+    await doctor.keyboard.press('Escape')
+    await expect(guidelineSheet).toBeHidden()
     expect(errors).toEqual([])
   } finally {
     await Promise.all(pages.map(page => page.close()))
@@ -417,7 +459,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await rawDialog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(doctor.getByRole('button', { name: '外院资料', exact: true })).toContainText('外院资料 · 2 份')
     await handoff.getByRole('button', { name: '收起', exact: true }).click()
-    await expect(doctor.getByRole('region', { name: '诊疗建议' })).toContainText('按号别启用')
+    await expect(doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })).toContainText('按号别启用')
     await captureAdvice(doctor, 'pack')
     await verifyCta(doctor)
     await reviewCtaHistory(doctor)
@@ -452,9 +494,9 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice.getByRole('textbox')).toHaveCount(0)
     await expect(advice).toBeVisible()
-    await expect(advice.getByRole('heading', { name: '建议补问', exact: true })).toBeVisible()
-    await expect(advice).toContainText('按号别启用')
+    await expect(advice.getByTestId('advice-followup-questions')).toBeVisible()
     const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+    await expect(rail).toContainText('按号别启用')
     await rail.getByRole('button', { name: '收起临床助手', exact: true }).click()
     await expect(rail).toBeHidden()
     await doctor.getByRole('button', { name: '展开问诊记录' }).click()
@@ -664,7 +706,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
   await expect(advice.getByText('十二导联心电图 · 窦性心律（76 次/分）')).toBeVisible()
   await expect(advice.getByText('低密度脂蛋白胆固醇 (LDL-C) · 5.2 mmol/L')).toBeVisible()
-  await expect(advice.getByRole('heading', { name: '当前判断 有更新' })).toBeVisible()
+  await expect(advice.getByRole('heading', { name: '关键信息分析 有更新' })).toBeVisible()
   await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
   await expect(advice.locator('time[title^="第 "]')).toHaveAttribute('title', /^第 (?:[2-9]|\d{2,}) 版$/)
   if (handwritten) {

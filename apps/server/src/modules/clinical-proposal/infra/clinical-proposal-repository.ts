@@ -81,6 +81,7 @@ const clinicalChangesetGroupRowSchema = z.object({
   payload_json: z.string(),
   report_summary: z.string().nullish().transform(json => json ? clinicalNoteReportSummarySchema.parse(JSON.parse(json)) : undefined),
   field_origins: z.string().nullish().transform(json => json ? changesetFieldOriginsMapSchema.parse(JSON.parse(json)) : undefined),
+  dismissed_drafts: z.string().nullish().transform(json => json ? agentDraftArraySchema.parse(JSON.parse(json)) : undefined),
   locked_field_paths_json: z.string(),
   agent_draft_json: z.string(),
   status: clinicalChangesetGroupStatusSchema,
@@ -181,9 +182,10 @@ const DIRECTIVE_SELECT_COLUMNS = `
 const GROUP_SELECT_COLUMNS = `
   workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
   order_action, step_no, created_seq,
-  json_remove(payload_json, '$._reportSummary', '$._fieldOrigins') AS payload_json,
+  json_remove(payload_json, '$._reportSummary', '$._fieldOrigins', '$._dismissedDrafts') AS payload_json,
   json_extract(payload_json, '$._reportSummary') AS report_summary,
-  json_extract(payload_json, '$._fieldOrigins') AS field_origins, locked_field_paths_json,
+  json_extract(payload_json, '$._fieldOrigins') AS field_origins,
+  json_extract(payload_json, '$._dismissedDrafts') AS dismissed_drafts, locked_field_paths_json,
   agent_draft_json, status, run_id, saga_definition_version, execution_binding,
   catalog_operation_id, command_operation, execution_idempotency_key,
   frozen_payload_sha256, approved_by_actor_id, approved_by_practitioner_role_id,
@@ -672,11 +674,15 @@ export class ClinicalProposalRepository {
       WHEN json_type(payload_json, '$._reportSummary') IS NOT NULL
         THEN json_set(?, '$._reportSummary', json_extract(payload_json, '$._reportSummary'))
       ELSE json_remove(?, '$._reportSummary') END`
-    const fullPayloadExpr = `CASE
+    const originsPayloadExpr = `CASE
       WHEN ? = 'set' THEN json_set(${cleanPayloadExpr}, '$._fieldOrigins', json(?))
       WHEN ? = 'preserve' AND json_type(payload_json, '$._fieldOrigins') IS NOT NULL
         THEN json_set(${cleanPayloadExpr}, '$._fieldOrigins', json_extract(payload_json, '$._fieldOrigins'))
       ELSE json_remove(${cleanPayloadExpr}, '$._fieldOrigins') END`
+    const fullPayloadExpr = `CASE
+      WHEN json_type(payload_json, '$._dismissedDrafts') IS NOT NULL
+        THEN json_set(${originsPayloadExpr}, '$._dismissedDrafts', json_extract(payload_json, '$._dismissedDrafts'))
+      ELSE json_remove(${originsPayloadExpr}, '$._dismissedDrafts') END`
     const originsMode = input.fieldOrigins === undefined
       ? 'preserve'
       : Object.keys(input.fieldOrigins).length > 0
@@ -689,18 +695,22 @@ export class ClinicalProposalRepository {
       input.payloadJson,
       input.payloadJson,
     ]
-    const result = this.#database.driver.prepare(`
-      UPDATE clinical_changeset_group
-      SET payload_json = ${fullPayloadExpr},
-        locked_field_paths_json = ?, agent_draft_json = ?, updated_at = ?
-      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'draft'
-    `).run(
+    const originsArgs = [
       originsMode,
       ...cleanArgs,
       JSON.stringify(input.fieldOrigins ?? null),
       originsMode,
       ...cleanArgs,
       ...cleanArgs,
+    ]
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET payload_json = ${fullPayloadExpr},
+        locked_field_paths_json = ?, agent_draft_json = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'draft'
+    `).run(
+      ...originsArgs,
+      ...originsArgs,
       input.lockedFieldPathsJson,
       input.agentDraftJson,
       input.updatedAt,
@@ -708,6 +718,56 @@ export class ClinicalProposalRepository {
       scope.epoch,
       input.changesetId,
       input.groupId,
+    )
+    return result.changes === 1
+  }
+
+  updateGroupDraftsAndDismissed(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly expectedStatus: 'draft' | 'discarded'
+      readonly nextStatus?: 'draft' | 'discarded' | undefined
+      readonly agentDraftJson: string
+      readonly dismissedDrafts: readonly ChangesetAgentDraftEntry[]
+      readonly lockedFieldPathsJson?: string | undefined
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const nextStatus = input.nextStatus ?? input.expectedStatus
+    if (input.expectedStatus === 'discarded' && nextStatus !== 'discarded') {
+      throw new ClinicalProposalError(
+        'CHANGESET_REV_CONFLICT',
+        '已弃用组状态不可回退为草稿，请新建同槽位草稿组承接恢复建议',
+        409,
+      )
+    }
+    const hasDismissed = input.dismissedDrafts.length > 0
+    const payloadExpr = hasDismissed
+      ? "json_set(payload_json, '$._dismissedDrafts', json(?))"
+      : "json_remove(payload_json, '$._dismissedDrafts')"
+    const payloadArgs = hasDismissed ? [JSON.stringify(input.dismissedDrafts)] : []
+    const statusClause = nextStatus !== input.expectedStatus ? 'status = ?, ' : ''
+    const statusArgs = nextStatus !== input.expectedStatus ? [nextStatus] : []
+    const lockClause = input.lockedFieldPathsJson !== undefined ? ', locked_field_paths_json = ?' : ''
+    const lockArgs = input.lockedFieldPathsJson !== undefined ? [input.lockedFieldPathsJson] : []
+    const unsignedGuard = input.expectedStatus === 'discarded' ? ' AND approved_by_actor_id IS NULL' : ''
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET ${statusClause}payload_json = ${payloadExpr}, agent_draft_json = ?${lockClause}, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = ?${unsignedGuard}
+    `).run(
+      ...statusArgs,
+      ...payloadArgs,
+      input.agentDraftJson,
+      ...lockArgs,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.expectedStatus,
     )
     return result.changes === 1
   }
@@ -788,7 +848,7 @@ export class ClinicalProposalRepository {
           AND g.status IN ('draft', 'queued', 'executing', 'failed', 'ambiguous')
           AND (
             g.status != 'draft'
-            OR json_remove(g.payload_json, '$._reportSummary', '$._fieldOrigins') != '{}'
+            OR json_remove(g.payload_json, '$._reportSummary', '$._fieldOrigins', '$._dismissedDrafts') != '{}'
             OR g.locked_field_paths_json != '[]'
           )
         LIMIT 1

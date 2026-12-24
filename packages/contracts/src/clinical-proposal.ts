@@ -1058,6 +1058,7 @@ export const clinicalChangesetGroupViewSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
   lockedFieldPaths: z.array(z.string().min(1)),
   agentDrafts: z.array(changesetAgentDraftEntrySchema),
+  dismissedAgentDrafts: z.array(changesetAgentDraftEntrySchema).optional(),
   executionBinding: clinicalChangesetExecutionBindingSchema.nullable(),
   executionIdempotencyKey: z.string().min(1).nullable().optional(),
   attemptActorId: z.string().min(1).nullable().optional(),
@@ -1384,6 +1385,32 @@ export const dismissClinicalChangesetResponseSchema = commandResponseSchema(
   dismissClinicalChangesetDataSchema,
 )
 export type DismissClinicalChangesetResponse = z.infer<typeof dismissClinicalChangesetResponseSchema>
+
+// ── Operation 5b: clinical-changeset.restore ─────────────────────────────────
+
+export const restoreClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().positive(),
+  groupId: z.string().trim().min(1).max(128).optional(),
+  draftIds: z.array(z.string().trim().min(1).max(128)).min(1).max(64),
+}).strict()
+export type RestoreClinicalChangesetInput = z.infer<typeof restoreClinicalChangesetInputSchema>
+
+export const restoreClinicalChangesetRequestSchema = z.object({
+  input: restoreClinicalChangesetInputSchema,
+}).strict()
+
+export const restoreClinicalChangesetDataSchema = z.object({
+  changeset: clinicalChangesetViewSchema,
+  restoredDraftIds: z.array(z.string().min(1)),
+}).strict()
+export type RestoreClinicalChangesetData = z.infer<typeof restoreClinicalChangesetDataSchema>
+
+export const restoreClinicalChangesetResponseSchema = commandResponseSchema(
+  restoreClinicalChangesetDataSchema,
+)
+export type RestoreClinicalChangesetResponse = z.infer<typeof restoreClinicalChangesetResponseSchema>
 
 // ── Operation 6: clinical-changeset.sign.preview ─────────────────────────────
 

@@ -31,16 +31,19 @@ export function subscribeDoctorEvents(
     cursor = frame.cursor
     delay = 500
     if (frame.type === 'heartbeat') return
-    if (frame.type === 'gap' || (frame.type === 'invalidate' && frame.event.family === 'clock')) void client.invalidateQueries({ queryKey: workspaceClockQueryKey })
+    const isClockEvent = frame.type === 'invalidate' && frame.event.family === 'clock'
+    if (frame.type === 'gap' || isClockEvent) void client.invalidateQueries({ queryKey: workspaceClockQueryKey })
     for (const family of ['doctor-queue', 'doctor-completed-cases', 'personal-items']) {
       void client.invalidateQueries({ queryKey: [family, ...scope] })
     }
     const caseId = getActiveCaseId()
-    if (!caseId || (frame.type === 'invalidate' && frame.event.family !== 'clock' && frame.event.subjectId !== caseId)) return
+    if (!caseId || (frame.type === 'invalidate' && !isClockEvent && frame.event.subjectId !== caseId)) return
     void client.invalidateQueries({ queryKey: completedDownstreamKey(userId, actor, caseId), exact: true })
     void client.invalidateQueries({ queryKey: ['doctor-completed-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: ['encounter-completion', ...scope] })
+    // 常规 60 秒时钟心跳不改动临床事实与外院资料；仅在真实业务变更或 SSE gap 断线补齐时刷新草稿与右侧建议缓存。
+    if (isClockEvent) return
     void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
     const pageScope = JSON.stringify([userId, actor.workspaceId, actor.epoch, actor.actorId, role, caseId])
     void client.invalidateQueries({ queryKey: ['external-documents', pageScope, caseId] })

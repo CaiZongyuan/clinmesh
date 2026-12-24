@@ -28,14 +28,18 @@ import {
   acknowledgeClinicalDirectiveInputSchema,
   adoptClinicalChangesetDataSchema,
   adoptClinicalChangesetInputSchema,
+  changesetGroupSlotKey,
   changesetSignGroupErrorSchema,
   clinicalChangesetSignPreviewResultSchema,
   clinicalChangesetViewSchema,
   clinicalDirectiveReceiptViewSchema,
   dismissClinicalChangesetDataSchema,
   dismissClinicalChangesetInputSchema,
+  restoreClinicalChangesetDataSchema,
+  restoreClinicalChangesetInputSchema,
   editClinicalChangesetDataSchema,
   editClinicalChangesetInputSchema,
+  isEnabledChangesetGroupKind,
   inspectDownstreamReturnOccupancy,
   classifyClinicalNoteDraft,
   parseChangesetFieldPath,
@@ -74,6 +78,8 @@ import {
   type ClinicalDirectiveReceiptView,
   type DismissClinicalChangesetInput,
   type DismissClinicalChangesetResponse,
+  type RestoreClinicalChangesetInput,
+  type RestoreClinicalChangesetResponse,
   type ChangesetReturnSource,
   type EditClinicalChangesetInput,
   type EditClinicalChangesetResponse,
@@ -2351,6 +2357,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const selectedNotes = targetIdSet && group.group_kind === 'clinical-note'
           ? drafts.filter(entry => targetIdSet.has(entry.draftId)) : []
         const remaining: ChangesetAgentDraftEntry[] = []
+        const newlyDismissed: ChangesetAgentDraftEntry[] = []
         let removedInGroup = false
         for (const entry of drafts) {
           const matches = parsed.mode === 'entries'
@@ -2358,28 +2365,33 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             : entry.turnId === parsed.turnId
           if (matches) {
             dismissedDraftIds.push(entry.draftId)
+            newlyDismissed.push(entry)
             removedInGroup = true
           } else {
             remaining.push(entry)
           }
         }
         if (removedInGroup) {
-          const groupPayload = parseGroupPayloadJson(group.payload_json)
-          if (!group.report_summary && isEmptyDraftGroup(group.group_kind, groupPayload, remaining.length)) {
-            this.#repository.discardDraftGroup(input.context, {
-              changesetId: changeset.changeset_id,
-              groupId: group.group_id,
-              lockedFieldPathsJson: group.locked_field_paths_json,
-              updatedAt: now,
-            })
-          } else {
-            this.#repository.updateDraftGroupAgentDraftsOnly(input.context, {
-              changesetId: changeset.changeset_id,
-              groupId: group.group_id,
-              agentDraftJson: JSON.stringify(remaining),
-              updatedAt: now,
-            })
+          const mergedDismissedMap = new Map<string, ChangesetAgentDraftEntry>()
+          for (const prev of group.dismissed_drafts ?? []) {
+            mergedDismissedMap.set(prev.draftId, prev)
           }
+          for (const item of newlyDismissed) {
+            mergedDismissedMap.set(item.draftId, item)
+          }
+          const mergedDismissed = [...mergedDismissedMap.values()].slice(-32)
+          const groupPayload = parseGroupPayloadJson(group.payload_json)
+          const shouldDiscard = !group.report_summary && isEmptyDraftGroup(group.group_kind, groupPayload, remaining.length)
+          this.#repository.updateGroupDraftsAndDismissed(input.context, {
+            changesetId: changeset.changeset_id,
+            groupId: group.group_id,
+            expectedStatus: 'draft',
+            nextStatus: shouldDiscard ? 'discarded' : 'draft',
+            agentDraftJson: JSON.stringify(shouldDiscard ? [] : remaining),
+            dismissedDrafts: mergedDismissed,
+            ...(shouldDiscard ? { lockedFieldPathsJson: group.locked_field_paths_json } : {}),
+            updatedAt: now,
+          })
           effects.push({
             kind: 'updated',
             reference: `ClinicalChangesetGroup/${group.group_id}`,
@@ -2417,6 +2429,324 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         data: {
           changeset: changesetView,
           dismissedDraftIds,
+        },
+        effects,
+      }
+    })
+  }
+
+  // ── Operation 5b: clinical-changeset.restore ───────────────────────────────
+
+  restore(input: {
+    readonly context: ActorContext
+    readonly body: RestoreClinicalChangesetInput
+    readonly idempotencyKey: string
+  }): RestoreClinicalChangesetResponse {
+    const parsed = restoreClinicalChangesetInputSchema.parse(input.body)
+    const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
+
+    // 先校验静态身份规则并优先重放既有幂等回执，避免写事务外重复计算预检或受后续状态变更干扰
+    this.#assertClinicianActor(input.context)
+    const replayed = this.#commands.replayIfExists({
+      context: input.context,
+      dataSchema: restoreClinicalChangesetDataSchema,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: parsed,
+      operation: 'clinical-changeset.restore',
+    })
+    if (replayed !== null) {
+      return replayed
+    }
+
+    // 在开启 SQLite 写事务前同步重跑静态/CDS 预检，避免恢复已丢弃建议时沿用过期绿灯快照
+    const subjectSnapshot = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
+    const nowBeforeTx = this.#currentTime(input.context)
+    const refreshedPrechecks = new Map<string, ChangesetStaticPrecheckResult>()
+    const snapshotChangeset = this.#repository.findOpenChangesetBySubject(
+      input.context,
+      subjectSnapshot.subjectKind,
+      subjectSnapshot.subjectId,
+    )
+    if (snapshotChangeset !== undefined && snapshotChangeset.rev === parsed.expectedRev) {
+      const snapshotGroups = this.#repository.listGroupsByChangeset(input.context, snapshotChangeset.changeset_id)
+      const snapshotOpenBySlot = new Map<string, ClinicalChangesetGroupRow>()
+      for (const group of snapshotGroups) {
+        if (group.status === 'draft' || group.status === 'queued' || group.status === 'executing'
+          || group.status === 'failed' || group.status === 'ambiguous') {
+          const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+          if (slotKey !== null) snapshotOpenBySlot.set(slotKey, group)
+        }
+      }
+      const requestedIdSet = new Set(parsed.draftIds)
+      for (const group of snapshotGroups) {
+        if (group.status !== 'draft' && group.status !== 'discarded') continue
+        if (parsed.groupId !== undefined && group.group_id !== parsed.groupId) continue
+        if (!isEnabledChangesetGroupKind(group.group_kind)) continue
+        const dismissed = group.dismissed_drafts ?? []
+        if (dismissed.length === 0) continue
+
+        const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+        const targetForPayload = group.status === 'draft'
+          ? group
+          : (slotKey === null ? undefined : snapshotOpenBySlot.get(slotKey))
+        const basePayload = targetForPayload !== undefined && targetForPayload.status === 'draft'
+          ? parseGroupPayloadJson(targetForPayload.payload_json)
+          : {}
+
+        for (const entry of dismissed) {
+          if (!requestedIdSet.has(entry.draftId)) continue
+          let candidatePayload = basePayload
+          try {
+            candidatePayload = applyAgentDraftEntryToPayload(
+              basePayload,
+              group.group_kind,
+              {
+                fieldPath: entry.fieldPath,
+                kind: entry.kind,
+                ...(entry.rowId === undefined ? {} : { rowId: entry.rowId }),
+                ...(entry.value === undefined ? {} : { value: entry.value }),
+                ...(entry.committedRow === undefined ? {} : { committedRow: entry.committedRow }),
+              },
+              { investigationKind: group.investigation_kind, orderAction: group.order_action },
+            ).payload
+          } catch {
+            // 候选合并失败将交由静态预检反馈为 schema/domain 问题，不中断恢复流程
+          }
+          const precheck = runStaticPrecheck({
+            context: input.context,
+            cds: this.#optional.cds,
+            subject: {
+              subjectKind: subjectSnapshot.subjectKind,
+              subjectId: subjectSnapshot.subjectId,
+              patientId: subjectSnapshot.patientId,
+              asOf: nowBeforeTx,
+            },
+            groupKind: group.group_kind,
+            investigationKind: group.investigation_kind,
+            orderAction: group.order_action,
+            candidatePayload,
+          })
+          refreshedPrechecks.set(`${group.group_id}:${entry.draftId}`, precheck)
+        }
+      }
+    }
+
+    return this.#commands.execute({
+      authorize: () => {
+        this.#assertClinicianActor(input.context)
+        this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
+      },
+      context: input.context,
+      dataSchema: restoreClinicalChangesetDataSchema,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: parsed,
+      operation: 'clinical-changeset.restore',
+    }, () => {
+      const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
+      const now = this.#currentTime(input.context)
+      const changeset = this.#requireOpenWritableChangeset(input.context, subject, parsed.expectedRev)
+      const groups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+
+      const candidateGroups = groups.filter(group =>
+        (group.status === 'draft' || group.status === 'discarded')
+        && (parsed.groupId === undefined || group.group_id === parsed.groupId)
+        && (group.dismissed_drafts?.length ?? 0) > 0,
+      )
+      const requestedIds = [...new Set(parsed.draftIds)]
+      if (parsed.groupId === undefined) {
+        for (const draftId of requestedIds) {
+          const hits = candidateGroups.filter(group => group.dismissed_drafts?.some(entry => entry.draftId === draftId))
+          if (hits.length > 1) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+              '待恢复草稿编号跨组重号，请重新读取后按 groupId 指定恢复目标',
+              409,
+            )
+          }
+        }
+      }
+
+      const targetIdSet = new Set(requestedIds)
+      const matchedDraftIds = new Set<string>()
+      const restoredDraftIds: string[] = []
+      const effects: CommandEffect[] = []
+      const openBySlot = new Map<string, ClinicalChangesetGroupRow>()
+      for (const group of groups) {
+        if (group.status === 'draft' || group.status === 'queued' || group.status === 'executing'
+          || group.status === 'failed' || group.status === 'ambiguous') {
+          const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+          if (slotKey !== null) openBySlot.set(slotKey, group)
+        }
+      }
+
+      for (const group of candidateGroups) {
+        const dismissed = group.dismissed_drafts ?? []
+        const toRestore: ChangesetAgentDraftEntry[] = []
+        const remainingDismissed: ChangesetAgentDraftEntry[] = []
+        for (const entry of dismissed) {
+          if (targetIdSet.has(entry.draftId)) {
+            const freshPrecheck = refreshedPrechecks.get(`${group.group_id}:${entry.draftId}`)
+            toRestore.push(freshPrecheck === undefined ? entry : { ...entry, precheck: freshPrecheck })
+            matchedDraftIds.add(entry.draftId)
+          } else {
+            remainingDismissed.push(entry)
+          }
+        }
+        if (toRestore.length === 0) continue
+
+        if (group.status === 'draft') {
+          const active = addressableDrafts(group)
+          const existingIds = new Set(active.map(entry => entry.draftId))
+          const added = toRestore.filter(entry => !existingIds.has(entry.draftId))
+          const nextActive = [...active, ...added]
+          const updated = this.#repository.updateGroupDraftsAndDismissed(input.context, {
+            changesetId: changeset.changeset_id,
+            groupId: group.group_id,
+            expectedStatus: 'draft',
+            nextStatus: 'draft',
+            agentDraftJson: JSON.stringify(nextActive),
+            dismissedDrafts: remainingDismissed,
+            updatedAt: now,
+          })
+          if (!updated) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+              '待签批变更组状态已变化，请重新读取后重试',
+              409,
+            )
+          }
+          for (const entry of added) restoredDraftIds.push(entry.draftId)
+          effects.push({
+            kind: 'updated',
+            reference: `ClinicalChangesetGroup/${group.group_id}`,
+            versionId: String(changeset.rev + 1),
+          })
+          continue
+        }
+
+        const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+        const occupying = slotKey === null ? undefined : openBySlot.get(slotKey)
+        if (occupying !== undefined && occupying.status !== 'draft') {
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+            '目标草稿槽位当前正在签批或待处理，请先完成处理后再恢复建议',
+            409,
+          )
+        }
+        const archivedUpdated = this.#repository.updateGroupDraftsAndDismissed(input.context, {
+          changesetId: changeset.changeset_id,
+          groupId: group.group_id,
+          expectedStatus: 'discarded',
+          nextStatus: 'discarded',
+          agentDraftJson: '[]',
+          dismissedDrafts: remainingDismissed,
+          updatedAt: now,
+        })
+        if (!archivedUpdated) {
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+            '历史已丢弃组不可修改，请重新读取后重试',
+            409,
+          )
+        }
+
+        if (occupying !== undefined && occupying.group_id !== group.group_id) {
+          const active = addressableDrafts(occupying)
+          const existingIds = new Set(active.map(entry => entry.draftId))
+          const added = toRestore.filter(entry => !existingIds.has(entry.draftId))
+          const nextActive = [...active, ...added]
+          const mergedJson = JSON.stringify(nextActive)
+          const merged = this.#repository.updateDraftGroupAgentDraftsOnly(input.context, {
+            changesetId: changeset.changeset_id,
+            groupId: occupying.group_id,
+            agentDraftJson: mergedJson,
+            updatedAt: now,
+          })
+          if (!merged) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+              '目标草稿组已变化，请重新读取后重试',
+              409,
+            )
+          }
+          for (const entry of added) restoredDraftIds.push(entry.draftId)
+          if (slotKey !== null) {
+            openBySlot.set(slotKey, { ...occupying, agent_draft_json: mergedJson })
+          }
+          effects.push({
+            kind: 'updated',
+            reference: `ClinicalChangesetGroup/${occupying.group_id}`,
+            versionId: String(changeset.rev + 1),
+          })
+        } else {
+          // discarded 为终态，按不可变状态机新建同槽位 draft 组承接恢复草稿
+          const newGroupId = uuidv7()
+          const restoredJson = JSON.stringify(toRestore)
+          const createdSeq = this.#repository.nextGroupCreatedSeq(input.context, changeset.changeset_id)
+          this.#repository.insertDraftGroup(input.context, {
+            changesetId: changeset.changeset_id,
+            groupId: newGroupId,
+            groupKind: group.group_kind,
+            investigationKind: group.investigation_kind,
+            orderAction: group.order_action,
+            stepNo: group.step_no,
+            createdSeq,
+            payloadJson: '{}',
+            lockedFieldPathsJson: group.locked_field_paths_json,
+            agentDraftJson: restoredJson,
+            now,
+          })
+          for (const entry of toRestore) restoredDraftIds.push(entry.draftId)
+          if (slotKey !== null) {
+            openBySlot.set(slotKey, {
+              ...group,
+              group_id: newGroupId,
+              created_seq: createdSeq,
+              status: 'draft',
+              payload_json: '{}',
+              agent_draft_json: restoredJson,
+              dismissed_drafts: undefined,
+            })
+          }
+          effects.push({
+            kind: 'created',
+            reference: `ClinicalChangesetGroup/${newGroupId}`,
+            versionId: String(changeset.rev + 1),
+          })
+        }
+      }
+
+      if (requestedIds.some(id => !matchedDraftIds.has(id))) {
+        throw new ClinicalProposalError('CHANGESET_DRAFT_NOT_FOUND', '未找到待恢复的已丢弃草稿，请核对组与草稿编号', 404)
+      }
+      if (matchedDraftIds.size > 0) {
+        const bumped = this.#repository.incrementChangesetRevOptimistic(
+          input.context,
+          changeset.changeset_id,
+          changeset.rev,
+          now,
+        )
+        if (!bumped) {
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+            '待签批变更修订号已变化，请重新读取后重试',
+            409,
+          )
+        }
+        effects.unshift({
+          kind: 'updated',
+          reference: `ClinicalChangeset/${changeset.changeset_id}`,
+          versionId: String(changeset.rev + 1),
+        })
+      }
+
+      const changesetView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
+      return {
+        data: {
+          changeset: changesetView,
+          restoredDraftIds,
         },
         effects,
       }
@@ -3241,6 +3571,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         ...(group.report_summary && { reportSummary: group.status === 'draft' && this.#reportSummaryStale(context, row.subject_id, group)
           ? { ...group.report_summary, status: 'stale' as const } : group.report_summary }),
         ...(group.field_origins && Object.keys(group.field_origins).length > 0 ? { fieldOrigins: group.field_origins } : {}),
+        ...(group.dismissed_drafts && group.dismissed_drafts.length > 0 ? { dismissedAgentDrafts: group.dismissed_drafts } : {}),
         executionBinding: group.execution_binding,
         executionIdempotencyKey: group.execution_idempotency_key,
         attemptActorId: group.attempt_actor_id,

@@ -23,7 +23,7 @@ import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { interruptClinicalCapture, useUnifiedVoiceButton, type UseSpeechPlaybackResult } from '../voice/index.ts'
 import type { ConsultationPageAction } from './consultation-page.tsx'
-import { FaceToFaceScribePanel, type ScribeDisplay } from './face-to-face-scribe-panel.tsx'
+import type { ScribeDisplay } from './face-to-face-scribe-panel.tsx'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -38,7 +38,9 @@ import { useConsultationInput } from './use-consultation-input.ts'
 import { useConsultationSpeech } from './use-consultation-speech.ts'
 
 const loadConsultation = () => import('./consultation-page.tsx').then(mod => ({ default: mod.ConsultationPage }))
+const loadFaceToFaceScribePanel = () => import('./face-to-face-scribe-panel.tsx').then(mod => ({ default: mod.FaceToFaceScribePanel }))
 const ConsultationPage = lazyWorkspace(loadConsultation)
+const FaceToFaceScribePanel = lazyWorkspace(loadFaceToFaceScribePanel, 'parent')
 
 type ParticipationMode = ClinicianParticipationInput['mode']
 
