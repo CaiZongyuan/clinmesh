@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { recognitionSchema, type DocumentRecognition, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import type { PrevisitTurn, PrevisitWidget } from '@clinmesh/contracts/previsit-turn'
-import type { VisitFact } from '@clinmesh/contracts/visit-facts'
+import { visitFactVocabulary, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import {
   CommandConflictError,
   DEFAULT_AI_TIMEOUT_MS,
@@ -102,61 +102,159 @@ function buildAuthorizedMaterialContext(records: readonly PrevisitRecord[]) {
   return { filteredRecords, materialExcerpts }
 }
 
+function toPortableToolSchema(schema: z.ZodObject): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, {
+    target: 'draft-7',
+    reused: 'inline',
+    override({ jsonSchema }) {
+      delete jsonSchema.minLength
+      delete jsonSchema.maxLength
+      delete jsonSchema.minItems
+      delete jsonSchema.maxItems
+      delete jsonSchema.minimum
+      delete jsonSchema.maximum
+      delete jsonSchema.exclusiveMinimum
+      delete jsonSchema.exclusiveMaximum
+      delete jsonSchema.additionalProperties
+      delete jsonSchema.format
+      delete jsonSchema.pattern
+      delete jsonSchema.propertyNames
+    },
+  }) as Record<string, unknown>
+  delete json.$schema
+  return json
+}
+
+function defineTool(def: {
+  name: string
+  description: string
+  wireSchema: z.ZodObject
+  terminal?: boolean
+}): PrevisitMultiStepToolDef {
+  return {
+    name: def.name,
+    description: def.description,
+    parameters: toPortableToolSchema(def.wireSchema),
+    ...(def.terminal ? { terminal: true } : {}),
+  }
+}
+
+const QUALIFIER_WIRE_SHAPE = {
+  trigger: z.string().describe('主要诱因（日常活动/用力填 exertion，体育锻炼填 exercise，情绪填 emotion，其余填简短中文）'),
+  additionalTriggers: z.array(z.string()).describe('除主诱因 trigger 外的补充诱因（须先填 trigger 且不重复）'),
+  relief: z.string().describe('缓解方式（停止活动或休息缓解填 rest，其余填简短中文）'),
+  onset: z.string().describe('起病至今总时长（原话表述如“三天”“两周前”，不要填单次时长）'),
+  episodeDuration: z.string().describe('单次发作持续时长（如“3～5分钟”，缓解方式不能算时长）'),
+  frequency: z.string().describe('发作频率（如“每周2次”“每天一次”）'),
+  character: z.string().describe('症状性质（发闷发紧填 tightness，压迫感填 pressure，疼痛填 pain，其余填简短中文）'),
+  additionalCharacters: z.array(z.string()).describe('除主性质 character 外的补充性质（须先填 character 且不重复）'),
+  severity: z.string().describe('严重程度或评分（如“6分”“中度”）'),
+  context: z.string().describe('发生情境或体位（坐位填 sitting，其余填简短中文）'),
+  location: z.string().describe('不适部位（如“胸骨后 / 心前区”“左耳”；左肩填 left-shoulder，右下腹填 right-lower-abdomen）'),
+  timing: z.string().describe('发作时段（晨起填 morning，其余填简短中文）'),
+  example: z.string().describe('活动能力受限举例（爬楼填 stairs，其余填简短中文）'),
+  years: z.string().describe('病史、用药或行为持续年限（如“5年”“十余年”）'),
+  medicationName: z.string().describe('患者明确说出的具体药名（不得推测未说出的药名）'),
+  dose: z.string().describe('每次用药剂量（保留单位，如“5mg”“1片”）'),
+  amount: z.string().describe('服用频次或每日用量（如“每日一次”“每天半包”）'),
+  source: z.string().describe('信息来源（体检发现填 checkup，其余填简短中文）'),
+  current: z.boolean().describe('行为史目前是否仍在持续（已戒除填 false）'),
+  quitAgo: z.string().describe('戒除至今的时长（如“3年前”）'),
+  adherence: z.string().describe('服药规律性（按时填 regular，不规律填 irregular）'),
+  stoppedAgo: z.string().describe('停药至今的时长（如“两周前”）'),
+} satisfies Record<keyof VisitFact['q'], z.ZodType>
+
+const QUALIFIER_KEYS = Object.keys(QUALIFIER_WIRE_SHAPE) as [keyof VisitFact['q'], ...(keyof VisitFact['q'])[]]
+const subjectEnumSchema = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'])
+const unknownReasonEnumSchema = z.enum(['unsure', 'declined'])
+const factStatusEnumSchema = z.enum(['present', 'absent', 'unknown', 'not-asked'])
+
+const stageFactWireSchema = z.object({
+  candidateId: z.string().optional().describe('修订本轮已有候选事实时填写其编号'),
+  factId: z.string().optional().describe('修订既有就诊事实时填写其 UUID'),
+  subject: subjectEnumSchema.optional().describe('事实归属主体'),
+  concept: z.string().describe('标准临床概念键（如 symptom.chest-discomfort、med.antihypertensive）；词表外使用 symptom./history./behavior./med./allergy./procedure. 前缀'),
+  conceptName: z.string().optional().describe('仅词表外自定义概念填写的中文名称；词表内概念请省略'),
+  status: factStatusEnumSchema.describe('事实状态'),
+  unknownReason: unknownReasonEnumSchema.optional().describe('状态为 unknown 时的原因'),
+  q: z.object(QUALIFIER_WIRE_SHAPE).partial().optional().describe('限定属性对象（按患者原话填写，仅填本概念允许的字段）'),
+  clearQ: z.array(z.enum(QUALIFIER_KEYS)).optional().describe('修订既有事实时需要清空的限定属性键名列表'),
+  time: z.string().optional().describe('患者原话中的时间表述（如“三天前”“昨天晚上”）；无时间信息时直接省略'),
+  quote: z.string().describe('本轮患者原话连续引用片段'),
+})
+
 const stageFactArgsSchema = z.strictObject({
   candidateId: z.string().min(1).max(128).optional(),
   factId: z.string().min(1).max(128).optional(),
-  subject: z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative']).optional(),
+  subject: subjectEnumSchema.optional(),
   concept: z.string().min(1).max(128),
   conceptName: z.string().min(1).max(40).optional(),
-  status: z.enum(['present', 'absent', 'unknown', 'not-asked']),
-  unknownReason: z.enum(['unsure', 'declined']).optional(),
+  status: factStatusEnumSchema,
+  unknownReason: unknownReasonEnumSchema.optional(),
   q: z.record(z.string(), z.unknown()).optional(),
   clearQ: z.array(z.string()).optional(),
-  time: z.string().max(4000).nullable(),
+  time: z.string().max(4000).nullable().optional(),
   quote: z.string().min(1).max(4000),
 })
 
 const removeCandidateArgsSchema = z.strictObject({
-  candidateId: z.string().min(1).max(128),
+  candidateId: z.string().min(1).max(128).describe('待撤回的候选事实编号'),
 })
 
 const stageClueArgsSchema = z.strictObject({
-  title: z.string().min(1).max(240),
-  quote: z.string().min(1).max(4000),
+  title: z.string().min(1).max(240).describe('资料名称'),
+  quote: z.string().min(1).max(4000).describe('本轮患者原话连续引用'),
 })
 
 const suspectedRiskArgsSchema = z.strictObject({
-  quote: z.string().min(1).max(4000),
-  label: z.string().trim().min(1).max(120),
+  quote: z.string().min(1).max(4000).describe('本轮患者原话连续引用'),
+  label: z.string().trim().min(1).max(120).describe('简短风险提示标签'),
 })
 
 const readKnowledgeArgsSchema = z.strictObject({
-  collections: z.array(z.string().max(128)).max(32).optional(),
+  collections: z.array(z.string().max(128)).max(32).optional().describe('要检索的采集集合标识列表'),
 })
 
 const stagePatientQuestionArgsSchema = z.strictObject({
-  question: z.string().trim().min(1).max(4000),
+  question: z.string().trim().min(1).max(4000).describe('本轮患者明确提出的具体疑问原话'),
 })
 
-const speakingForSchema = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'])
+const speakingForSchema = subjectEnumSchema
 const intentSchema = z.enum(['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'])
 const optionRoleSchema = z.enum(['normal', 'deny', 'unknown', 'decline'])
 const shortWidgetTitleSchema = z.string().trim().min(1).max(32)
 
 const baseTurnMetaShape = {
-  topic: z.string().trim().min(1).max(160),
-  speakingFor: speakingForSchema.optional(),
-  chiefComplaint: z.string().trim().min(1).max(240).optional(),
-  summary: z.string().trim().min(1).max(2000).optional(),
-  departmentMismatch: z.string().trim().min(1).max(400).optional(),
-  intents: z.array(intentSchema).max(5).optional(),
+  topic: z.string().trim().min(1).max(160).describe('本轮唯一追问主题键（如 symptom.chest.location、symptom.chest.duration）'),
+  speakingFor: speakingForSchema.optional().describe('如患者明确切换代填主体则填写'),
+  chiefComplaint: z.string().trim().min(1).max(240).optional().describe('面向医生的简短主诉概括'),
+  summary: z.string().trim().min(1).max(2000).optional().describe('面向医生的第三人称最新摘要'),
+  departmentMismatch: z.string().trim().min(1).max(400).optional().describe('若症状与挂号科室明显不符则填写提示'),
+  intents: z.array(intentSchema).max(5).optional().describe('本轮有效就诊意图列表'),
 }
+
+const simpleOptionWireSchema = z.object({
+  label: z.string().trim().min(1).max(60).describe('选项文字'),
+})
+
+const choiceOptionWireSchema = z.object({
+  label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
+  description: z.string().trim().min(1).max(120).optional().describe('可选补充说明'),
+  role: optionRoleSchema.optional().describe('选项语义角色'),
+})
+
+const multiChoiceOptionWireSchema = z.object({
+  label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
+  description: z.string().trim().min(1).max(120).optional().describe('可选补充说明'),
+  role: optionRoleSchema.optional().describe('选项语义角色'),
+  exclusive: z.boolean().optional().describe('是否为互斥项（如“以上都没有”）'),
+})
 
 const simpleOptionInputSchema = z.union([
   z.string().trim().min(1).max(60),
   z.strictObject({
     id: z.string().trim().min(1).max(64).optional(),
-    label: z.string().trim().min(1).max(60),
+    label: simpleOptionWireSchema.shape.label,
   }),
 ])
 
@@ -164,9 +262,7 @@ const baseChoiceOptionInputSchema = z.union([
   z.string().trim().min(1).max(60),
   z.strictObject({
     id: z.string().trim().min(1).max(64).optional(),
-    label: z.string().trim().min(1).max(60),
-    description: z.string().trim().min(1).max(120).optional(),
-    role: optionRoleSchema.optional(),
+    ...choiceOptionWireSchema.shape,
   }),
 ])
 
@@ -174,17 +270,26 @@ const multiChoiceOptionInputSchema = z.union([
   z.string().trim().min(1).max(60),
   z.strictObject({
     id: z.string().trim().min(1).max(64).optional(),
-    label: z.string().trim().min(1).max(60),
-    description: z.string().trim().min(1).max(120).optional(),
-    role: optionRoleSchema.optional(),
-    exclusive: z.boolean().optional(),
+    ...multiChoiceOptionWireSchema.shape,
   }),
 ])
+
+const askSingleChoiceWireSchema = z.object({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.describe('简短主题标签（2～16字，如“单次持续时长”），不要写完整问句'),
+  options: z.array(choiceOptionWireSchema).describe('2～8个贴合问题的具体自然中文选项（建议包含“说不清”等角色）'),
+})
 
 const askSingleChoiceArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
   title: shortWidgetTitleSchema,
   options: z.array(baseChoiceOptionInputSchema).min(2).max(8),
+})
+
+const askMultiChoiceWireSchema = z.object({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.describe('简短主题标签（2～16字，如“伴随症状”），不要写完整问句'),
+  options: z.array(multiChoiceOptionWireSchema).describe('2～10个可同时成立的简短中文选项'),
 })
 
 const askMultiChoiceArgsSchema = z.strictObject({
@@ -195,8 +300,15 @@ const askMultiChoiceArgsSchema = z.strictObject({
 
 const askBodyLocationArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
-  region: z.enum(['front', 'back', 'abdomen', 'ear', 'head']),
-  title: shortWidgetTitleSchema.optional(),
+  region: z.enum(['front', 'back', 'abdomen', 'ear', 'head']).describe('部位分区（胸前/全身正面选 front）'),
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（默认“不适部位”）'),
+})
+
+const askTimelineWireSchema = z.object({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（默认“起病时间”）'),
+  options: z.array(simpleOptionWireSchema).optional().describe('可选 2～8 个时间选项；省略时使用服务端默认选项'),
+  allowExactDate: z.boolean().optional().describe('是否允许选择具体日期（默认 true）'),
 })
 
 const askTimelineArgsSchema = z.strictObject({
@@ -206,39 +318,53 @@ const askTimelineArgsSchema = z.strictObject({
   allowExactDate: z.boolean().optional(),
 })
 
+const scaleTickSchema = z.strictObject({
+  value: z.number().finite().describe('刻度数值'),
+  label: z.string().trim().min(1).max(24).describe('刻度短标签'),
+})
+
 const askScaleArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
-  scaleType: z.enum(['pain', 'symptom', 'severity', 'temperature']),
-  title: shortWidgetTitleSchema.optional(),
-  min: z.number().finite().optional(),
-  max: z.number().finite().optional(),
-  step: z.number().positive().finite().optional(),
-  unit: z.string().trim().min(1).max(16).optional(),
-  ticks: z.array(z.strictObject({ value: z.number().finite(), label: z.string().trim().min(1).max(24) })).max(12).optional(),
+  scaleType: z.enum(['pain', 'symptom', 'severity', 'temperature']).describe('量表类型'),
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（省略时按类型自动生成）'),
+  min: z.number().finite().optional().describe('可选下限'),
+  max: z.number().finite().optional().describe('可选上限'),
+  step: z.number().positive().finite().optional().describe('可选步长'),
+  unit: z.string().trim().min(1).max(16).optional().describe('可选单位'),
+  ticks: z.array(scaleTickSchema).max(12).optional().describe('可选刻度标签列表'),
 })
 
 const askNumberArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
-  title: shortWidgetTitleSchema,
-  unit: z.string().trim().min(1).max(20),
-  min: z.number().finite().optional(),
-  max: z.number().finite().optional(),
-  step: z.number().positive().finite().optional(),
-  placeholder: z.string().trim().min(1).max(60).optional(),
+  title: shortWidgetTitleSchema.describe('简短主题标签（2～16字）'),
+  unit: z.string().trim().min(1).max(20).describe('单位（如 ℃、次/分、天）'),
+  min: z.number().finite().optional().describe('可选下限'),
+  max: z.number().finite().optional().describe('可选上限'),
+  step: z.number().positive().finite().optional().describe('可选步长'),
+  placeholder: z.string().trim().min(1).max(60).optional().describe('可选输入提示'),
 })
 
 const askMedicationArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
-  title: shortWidgetTitleSchema.optional(),
-  prompt: z.string().trim().min(1).max(240).optional(),
-  recordIds: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（默认“当前用药核对”）'),
+  prompt: z.string().trim().min(1).max(240).optional().describe('可选核对提示'),
+  recordIds: z.array(z.string().trim().min(1).max(128)).max(32).optional().describe('可选授权处方记录 ID 列表'),
 })
 
 const askDocumentArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
-  title: shortWidgetTitleSchema.optional(),
-  prompt: z.string().trim().min(1).max(240).optional(),
-  accept: z.array(z.enum(['image', 'pdf'])).min(1).max(2).optional(),
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（默认“上传相关资料”）'),
+  prompt: z.string().trim().min(1).max(240).optional().describe('可选上传说明'),
+  accept: z.array(z.enum(['image', 'pdf'])).min(1).max(2).optional().describe('允许的文件类型'),
+})
+
+const askConflictWireSchema = z.object({
+  ...baseTurnMetaShape,
+  title: shortWidgetTitleSchema.optional().describe('可选短标签（默认“核对前后差异”）'),
+  factId: z.string().describe('冲突的既有就诊事实 UUID'),
+  previousValue: z.string().trim().min(1).max(240).describe('之前记录的内容'),
+  currentQuote: z.string().trim().min(1).max(400).describe('本轮患者原话'),
+  options: z.array(simpleOptionWireSchema).describe('2～6 个确认选项'),
 })
 
 const askConflictArgsSchema = z.strictObject({
@@ -255,55 +381,17 @@ const askFreeTextArgsSchema = z.strictObject({
 })
 
 const keepQuestionArgsSchema = z.strictObject({
-  questions: z.array(z.string().trim().min(1).max(4000)).max(64).optional(),
-  intents: z.array(intentSchema).max(5).optional(),
+  questions: z.array(z.string().trim().min(1).max(4000)).max(64).optional().describe('患者提问原话列表'),
+  intents: z.array(intentSchema).max(5).optional().describe('本轮有效就诊意图列表'),
 })
 
 const finishIntakeArgsSchema = z.strictObject({
-  closure: z.enum(['clear', 'low-yield', 'declined', 'calling']).optional(),
-  chiefComplaint: z.string().trim().min(1).max(240).optional(),
-  summary: z.string().trim().min(1).max(2000).optional(),
+  closure: z.enum(['clear', 'low-yield', 'declined', 'calling']).optional().describe('收尾原因'),
+  chiefComplaint: z.string().trim().min(1).max(240).optional().describe('面向医生的最终主诉概括'),
+  summary: z.string().trim().min(1).max(2000).optional().describe('面向医生的最终第三人称摘要'),
 })
 
 const DEFAULT_TIMELINE_OPTIONS = ['今天', '昨天', '几天前', '1周以上', '说不清'] as const
-
-const BASE_TURN_META_PROPERTIES = {
-  topic: { type: 'string', description: '本轮唯一追问主题键（如 symptom.chest.location、symptom.chest.duration）' },
-  speakingFor: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '如患者明确切换代填主体则填写' },
-  chiefComplaint: { type: 'string', description: '面向医生的简短主诉概括' },
-  summary: { type: 'string', description: '面向医生的第三人称最新摘要' },
-  departmentMismatch: { type: 'string', description: '若症状与挂号科室明显不符则填写提示' },
-  intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
-}
-
-const SIMPLE_OPTION_SCHEMA = {
-  type: 'object',
-  properties: {
-    label: { type: 'string', description: '选项文字' },
-  },
-  required: ['label'],
-}
-
-const CHOICE_OPTION_SCHEMA = {
-  type: 'object',
-  properties: {
-    label: { type: 'string', description: '简短自然中文选项文字' },
-    description: { type: 'string', description: '可选补充说明' },
-    role: { type: 'string', enum: ['normal', 'deny', 'unknown', 'decline'], description: '选项语义角色' },
-  },
-  required: ['label'],
-}
-
-const MULTI_CHOICE_OPTION_SCHEMA = {
-  type: 'object',
-  properties: {
-    label: { type: 'string', description: '简短自然中文选项文字' },
-    description: { type: 'string', description: '可选补充说明' },
-    role: { type: 'string', enum: ['normal', 'deny', 'unknown', 'decline'], description: '选项语义角色' },
-    exclusive: { type: 'boolean', description: '是否为互斥项（如“以上都没有”）' },
-  },
-  required: ['label'],
-}
 
 function toWidgetId(topic: string, fallback: string): string {
   let out = ''
@@ -373,261 +461,111 @@ function normalizeMultiChoiceOptions(raw: ReadonlyArray<z.infer<typeof multiChoi
 }
 
 const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
-  {
+  defineTool({
     name: 'read_knowledge',
     description: '按当前挂号与患者自述只读检索跨科采集参考，不含专病包名与未授权既往',
-    parameters: {
-      type: 'object',
-      properties: {
-        collections: { type: 'array', items: { type: 'string' }, description: '要检索的采集集合标识列表' },
-      },
-    },
-  },
-  {
+    wireSchema: readKnowledgeArgsSchema,
+  }),
+  defineTool({
     name: 'stage_visit_fact',
     description: '暂存本轮新增或修订的候选就诊事实（仅在整轮提交事务内正式落库）',
-    parameters: {
-      type: 'object',
-      properties: {
-        candidateId: { type: 'string', description: '修订本轮已有候选事实时填写其编号' },
-        factId: { type: 'string', description: '修订既有就诊事实时填写其 UUID' },
-        subject: { type: 'string', enum: ['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'], description: '事实归属主体' },
-        concept: { type: 'string', description: '标准临床概念键（如 symptom.chest-discomfort）' },
-        conceptName: { type: 'string', description: '仅自定义概念填写的中文名称' },
-        status: { type: 'string', enum: ['present', 'absent', 'unknown', 'not-asked'], description: '事实状态' },
-        unknownReason: { type: 'string', enum: ['unsure', 'declined'], description: '状态为 unknown 时的原因' },
-        q: { type: 'object', description: '限定属性键值对象（如 onset、character、trigger、relief 等）' },
-        clearQ: { type: 'array', items: { type: 'string' }, description: '需要清空的限定属性键名列表' },
-        time: { type: ['string', 'null'], description: '患者原话中的时间表述，无则填 null' },
-        quote: { type: 'string', description: '本轮患者原话连续引用片段' },
-      },
-      required: ['concept', 'status', 'time', 'quote'],
-    },
-  },
-  {
+    wireSchema: stageFactWireSchema,
+  }),
+  defineTool({
     name: 'remove_candidate_fact',
     description: '撤回本轮误暂存的候选事实',
-    parameters: {
-      type: 'object',
-      properties: {
-        candidateId: { type: 'string', description: '待撤回的候选事实编号' },
-      },
-      required: ['candidateId'],
-    },
-  },
-  {
+    wireSchema: removeCandidateArgsSchema,
+  }),
+  defineTool({
     name: 'stage_document_clue',
     description: '暂存患者口头提及但尚未上传的资料线索',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: '资料名称' },
-        quote: { type: 'string', description: '本轮患者原话连续引用' },
-      },
-      required: ['title', 'quote'],
-    },
-  },
-  {
+    wireSchema: stageClueArgsSchema,
+  }),
+  defineTool({
     name: 'mark_suspected_risk',
     description: '仅向医生端重点展示的疑似风险及原话引用，不触发患者告警或队列变更',
-    parameters: {
-      type: 'object',
-      properties: {
-        quote: { type: 'string', description: '本轮患者原话连续引用' },
-        label: { type: 'string', description: '简短风险提示标签' },
-      },
-      required: ['quote', 'label'],
-    },
-  },
-  {
+    wireSchema: suspectedRiskArgsSchema,
+  }),
+  defineTool({
     name: 'stage_patient_question',
     description: '仅当患者明确提出希望转达给医生解答的具体疑问时调用（如“需要做造影吗”“能吃什么药”）；打招呼（如“你好”）、简单应答或陈述症状时不要调用',
-    parameters: {
-      type: 'object',
-      properties: {
-        question: { type: 'string', description: '本轮患者明确提出的具体疑问原话' },
-      },
-      required: ['question'],
-    },
-  },
-  {
+    wireSchema: stagePatientQuestionArgsSchema,
+  }),
+  defineTool({
     name: 'ask_single_choice',
     description: '弹出单选卡片追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '简短主题标签（2～16字，如“单次持续时长”），不要写完整问句' },
-        options: { type: 'array', items: CHOICE_OPTION_SCHEMA, description: '2～8个贴合问题的具体自然中文选项（建议包含“说不清”等角色）' },
-      },
-      required: ['topic', 'title', 'options'],
-    },
+    wireSchema: askSingleChoiceWireSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_multi_choice',
     description: '弹出多选卡片一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '简短主题标签（2～16字，如“伴随症状”），不要写完整问句' },
-        options: { type: 'array', items: MULTI_CHOICE_OPTION_SCHEMA, description: '2～10个可同时成立的简短中文选项' },
-      },
-      required: ['topic', 'title', 'options'],
-    },
+    wireSchema: askMultiChoiceWireSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_body_location',
     description: '弹出人体图或分区定位卡供患者点选不适部位',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        region: { type: 'string', enum: ['front', 'back', 'abdomen', 'ear', 'head'], description: '部位分区（胸前/全身正面选 front）' },
-        title: { type: 'string', description: '可选短标签（默认“不适部位”）' },
-      },
-      required: ['topic', 'region'],
-    },
+    wireSchema: askBodyLocationArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_timeline',
     description: '弹出起病时间线与可选日期选择器询问症状从何时开始（单次发作时长请用 ask_single_choice）',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '可选短标签（默认“起病时间”）' },
-        options: { type: 'array', items: SIMPLE_OPTION_SCHEMA, description: '可选 2～8 个时间选项；省略时使用服务端默认选项' },
-        allowExactDate: { type: 'boolean', description: '是否允许选择具体日期（默认 true）' },
-      },
-      required: ['topic'],
-    },
+    wireSchema: askTimelineWireSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_scale',
     description: '弹出滑块量表自评疼痛、不适严重程度或实测体温',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        scaleType: { type: 'string', enum: ['pain', 'symptom', 'severity', 'temperature'], description: '量表类型' },
-        title: { type: 'string', description: '可选短标签（省略时按类型自动生成）' },
-        min: { type: 'number', description: '可选下限' },
-        max: { type: 'number', description: '可选上限' },
-        step: { type: 'number', description: '可选步长' },
-        unit: { type: 'string', description: '可选单位' },
-      },
-      required: ['topic', 'scaleType'],
-    },
+    wireSchema: askScaleArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_number',
     description: '弹出带单位的数值输入框采集血压、体温、心率、次数等精确数值',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '简短主题标签（2～16字）' },
-        unit: { type: 'string', description: '单位（如 ℃、次/分、天）' },
-        min: { type: 'number', description: '可选下限' },
-        max: { type: 'number', description: '可选上限' },
-        step: { type: 'number', description: '可选步长' },
-        placeholder: { type: 'string', description: '可选输入提示' },
-      },
-      required: ['topic', 'title', 'unit'],
-    },
+    wireSchema: askNumberArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_medication',
     description: '弹出用药核对卡核实患者当前实际是否在服用授权处方记录中的药物',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '可选短标签（默认“当前用药核对”）' },
-        prompt: { type: 'string', description: '可选核对提示' },
-        recordIds: { type: 'array', items: { type: 'string' }, description: '可选授权处方记录 ID 列表' },
-      },
-      required: ['topic'],
-    },
+    wireSchema: askMedicationArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_document',
     description: '弹出资料上传卡请患者补充外院报告、检查单或药盒照片',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '可选短标签（默认“上传相关资料”）' },
-        prompt: { type: 'string', description: '可选上传说明' },
-        accept: { type: 'array', items: { type: 'string', enum: ['image', 'pdf'] }, description: '允许的文件类型' },
-      },
-      required: ['topic'],
-    },
+    wireSchema: askDocumentArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_conflict',
     description: '检测到前后描述矛盾时弹出冲突核对卡让患者确认最新情况',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-        title: { type: 'string', description: '可选短标签（默认“核对前后差异”）' },
-        factId: { type: 'string', description: '冲突的既有就诊事实 UUID' },
-        previousValue: { type: 'string', description: '之前记录的内容' },
-        currentQuote: { type: 'string', description: '本轮患者原话' },
-        options: { type: 'array', items: SIMPLE_OPTION_SCHEMA, description: '2～6 个确认选项' },
-      },
-      required: ['topic', 'factId', 'previousValue', 'currentQuote', 'options'],
-    },
+    wireSchema: askConflictWireSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'ask_free_text',
     description: '仅在药名、具体经过等确实无法预设选项时使用；本轮不下发卡片，患者直接在输入框打字回复',
-    parameters: {
-      type: 'object',
-      properties: {
-        ...BASE_TURN_META_PROPERTIES,
-      },
-      required: ['topic'],
-    },
+    wireSchema: askFreeTextArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'keep_question',
     description: '中途答疑或解释填写方式，保留原问题与控件继续问诊',
-    parameters: {
-      type: 'object',
-      properties: {
-        questions: { type: 'array', items: { type: 'string' }, description: '患者提问原话列表' },
-        intents: { type: 'array', items: { type: 'string', enum: ['intent.new-symptom', 'intent.refill', 'intent.follow-up', 'intent.report-review', 'intent.question'] }, description: '本轮有效就诊意图列表' },
-      },
-    },
+    wireSchema: keepQuestionArgsSchema,
     terminal: true,
-  },
-  {
+  }),
+  defineTool({
     name: 'finish_intake',
     description: '收尾或应患者要求提前结束，生成 final_review 核对清单',
-    parameters: {
-      type: 'object',
-      properties: {
-        closure: { type: 'string', enum: ['clear', 'low-yield', 'declined', 'calling'], description: '收尾原因' },
-        chiefComplaint: { type: 'string', description: '面向医生的最终主诉概括' },
-        summary: { type: 'string', description: '面向医生的最终第三人称摘要' },
-      },
-    },
+    wireSchema: finishIntakeArgsSchema,
     terminal: true,
-  },
+  }),
 ]
+
+export const PREVISIT_MULTI_STEP_TOOL_DEFS = TOOL_DEFS
 
 function hashKey(data: unknown) {
   return createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -754,11 +692,29 @@ export async function suggestMultiStep(
       }
       const receipt = workspace.stageChange({
         ...parsed.data,
+        time: parsed.data.time ?? null,
         q: parsed.data.q as VisitFact['q'] | undefined,
         clearQ: parsed.data.clearQ as readonly (keyof VisitFact['q'])[] | undefined,
       })
       if (!receipt.ok) {
         rejected.push('change')
+        if (receipt.code === 'INVALID_FACT' && Object.hasOwn(visitFactVocabulary.shape, parsed.data.concept)) {
+          const allowedQKeys = Object.keys(
+            visitFactVocabulary.shape[parsed.data.concept as keyof typeof visitFactVocabulary.shape].shape,
+          )
+          const qHint = allowedQKeys.length > 0
+            ? `该词表概念仅允许的 q 字段：${allowedQKeys.join('、')}`
+            : '该词表概念不允许填写 q 字段，请省略 q'
+          const nameHint = parsed.data.conceptName !== undefined ? '；词表内概念请省略 conceptName' : ''
+          return {
+            error: true,
+            result: {
+              ...receipt,
+              allowedQKeys,
+              message: `${receipt.message}（${qHint}${nameHint}）`,
+            },
+          }
+        }
         return { error: true, result: receipt }
       }
       const snap = workspace.snapshot()

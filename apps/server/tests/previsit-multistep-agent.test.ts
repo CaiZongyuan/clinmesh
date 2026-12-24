@@ -6,8 +6,10 @@ import { describe, expect, it, type TestContext } from 'vitest'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
+import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import type { PrevisitMultiStepProvider, PrevisitMultiStepStepInput, PrevisitMultiStepStepResult } from '../src/kernel/index.ts'
 import { VISIT_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { PREVISIT_MULTI_STEP_TOOL_DEFS } from '../src/modules/previsit/multi-step.ts'
 import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -463,5 +465,104 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(v3.latestTurn?.widget).toMatchObject({ kind: 'single_choice', title: '持续时间' })
     expect(receipts.singleChoice).toMatchObject({ widgetKind: 'single_choice', options: ['不到1分钟', '1～5分钟', '超过5分钟'] })
     expect(String(receipts.singleChoice?.instruction)).toContain('不要复述控件标题')
+  })
+
+  it('全部 18 个工具由 Zod 生成跨厂商扁平 JSON Schema，stage_visit_fact 补齐全部 q 字段并提示词表错配允许键', async context => {
+    expect(PREVISIT_MULTI_STEP_TOOL_DEFS).toHaveLength(18)
+    const forbiddenKeywords = new Set([
+      '$schema', '$ref', '$defs', 'oneOf', 'anyOf', 'allOf', 'additionalProperties', 'format', 'pattern',
+    ])
+    const inspectNode = (node: unknown, pathLabel: string) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)) return
+      const rec = node as Record<string, unknown>
+      for (const key of Object.keys(rec)) {
+        expect(forbiddenKeywords.has(key), `${pathLabel}.${key}`).toBe(false)
+      }
+      if ('type' in rec) {
+        expect(typeof rec.type, `${pathLabel}.type`).toBe('string')
+      }
+      if (Array.isArray(rec.required) && rec.properties && typeof rec.properties === 'object') {
+        const propKeys = new Set(Object.keys(rec.properties as Record<string, unknown>))
+        for (const reqKey of rec.required) {
+          expect(propKeys.has(String(reqKey)), `${pathLabel}.required:${String(reqKey)}`).toBe(true)
+        }
+      }
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+          for (const [propName, propVal] of Object.entries(v as Record<string, unknown>)) {
+            inspectNode(propVal, `${pathLabel}.${propName}`)
+          }
+        } else if (v && typeof v === 'object') {
+          inspectNode(v, `${pathLabel}.${k}`)
+        }
+      }
+    }
+    for (const def of PREVISIT_MULTI_STEP_TOOL_DEFS) {
+      const params = def.parameters as Record<string, unknown>
+      expect(params.type, def.name).toBe('object')
+      expect(typeof params.properties, def.name).toBe('object')
+      inspectNode(params, def.name)
+    }
+
+    const stageDef = PREVISIT_MULTI_STEP_TOOL_DEFS.find(d => d.name === 'stage_visit_fact')!
+    const stageParams = stageDef.parameters as {
+      properties: { q: { properties: Record<string, unknown> }; time: { type: string } }
+      required: string[]
+    }
+    const contractQKeys = Object.keys(visitFactWriteSchema.shape.changes.element.shape.q.shape).sort()
+    expect(Object.keys(stageParams.properties.q.properties).sort()).toEqual(contractQKeys)
+    expect(stageParams.properties.time.type).toBe('string')
+    expect(stageParams.required).not.toContain('time')
+
+    let mismatchReceipt: { allowedQKeys?: string[]; message?: string } | undefined
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [{
+            id: 'bad-q', name: 'stage_visit_fact', arguments: {
+              concept: 'symptom.chest-discomfort',
+              status: 'present',
+              q: { location: '胸骨后' },
+              quote: '快走时胸口发闷，大概3到5分钟，停下来就好了',
+            },
+          }],
+        }
+      }
+      if (input.stepIndex === 2) {
+        const err = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'stage_visit_fact')
+        if (err?.role === 'toolResult') mismatchReceipt = JSON.parse(err.content)
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [
+            {
+              id: 'good-q', name: 'stage_visit_fact', arguments: {
+                concept: 'symptom.chest-discomfort',
+                status: 'present',
+                q: { trigger: 'exertion', relief: 'rest', episodeDuration: '3～5分钟', character: 'tightness' },
+                quote: '快走时胸口发闷，大概3到5分钟，停下来就好了',
+              },
+            },
+            {
+              id: 'next-q', name: 'ask_timeline', arguments: { topic: 'symptom.chest.onset' },
+            },
+          ],
+        }
+      }
+      return { text: '记下了，请问是从什么时候开始的？', stopReason: 'stop', toolCalls: [] }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const view = previsitTaskViewSchema.parse(await (await p.send({
+      action: 'message', revision: 0, text: '快走时胸口发闷，大概3到5分钟，停下来就好了',
+    })).json())
+    expect(mismatchReceipt?.allowedQKeys).toEqual(expect.arrayContaining(['trigger', 'relief', 'episodeDuration']))
+    expect(mismatchReceipt?.message).toContain('该词表概念仅允许的 q 字段')
+    expect(view.visitFacts.facts[0]).toMatchObject({
+      concept: 'symptom.chest-discomfort',
+      time: null,
+      q: { trigger: 'exertion', relief: 'rest', episodeDuration: '3～5分钟', character: 'tightness' },
+    })
   })
 })
