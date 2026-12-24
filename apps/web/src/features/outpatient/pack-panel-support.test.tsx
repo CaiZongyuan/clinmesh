@@ -1033,3 +1033,56 @@ it('1030 样式右栏支持四卡总览全部展开收起、点击建议补问�
   await user.click(screen.getByTestId('suggestions-dock-toggle'))
   expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('false')
 })
+
+it('已有历史建议时静默后台重拉不闪烁「正在更新」，仅手动刷新或后端运行态才展示更新动效', async () => {
+  let promptCalls = 0
+  let releaseSecondPrompt!: () => void
+  let releaseManualRetry!: () => void
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/disease-packs')) return Response.json(packs)
+    if (url.searchParams.get('timing') !== 'encounter-open') return Response.json(bundle([]))
+    if (url.searchParams.get('retryAdvice') === 'true') {
+      await new Promise<void>(resolve => { releaseManualRetry = resolve })
+      return Response.json({
+        ...bundle([]),
+        adviceHistory: [{ ...generalAdvice, revision: 2 }],
+        adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at },
+      })
+    }
+    promptCalls += 1
+    if (promptCalls === 2) {
+      await new Promise<void>(resolve => { releaseSecondPrompt = resolve })
+    }
+    return Response.json({
+      ...bundle([]),
+      adviceHistory: [generalAdvice],
+      adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at },
+    })
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText(generalAdvice.general.judgment)).toBeTruthy()
+  expect(screen.queryByText('正在更新')).toBeNull()
+
+  // 触发后台静默重拉（例如切页签或缓存失效）：请求在途时不拉起「正在更新」动效
+  void client.invalidateQueries({ queryKey: ['disease-pack', 'scope', 'outpatient', 'case-1'] })
+  await waitFor(() => expect(promptCalls).toBe(2))
+  expect(screen.queryByText('正在更新')).toBeNull()
+  expect(document.querySelector('[data-advice-updating="true"]')).toBeNull()
+  releaseSecondPrompt()
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+
+  // 医生显式点击刷新按钮：立即进入「正在更新」态，响应返回后恢复
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '刷新建议' }))
+  expect(await screen.findByText('正在更新')).toBeTruthy()
+  releaseManualRetry()
+  await waitFor(() => expect(screen.queryByText('正在更新')).toBeNull())
+})

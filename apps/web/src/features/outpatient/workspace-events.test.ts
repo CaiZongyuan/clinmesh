@@ -142,6 +142,36 @@ it('候诊时未选择患者也立即刷新快进后的业务时钟', async () =
   }
 })
 
+it('接诊中收到常规 clock 事件仅刷新时钟与病例基础查询，不穿透失效草稿与右侧建议缓存', async () => {
+  const client = new QueryClient()
+  const scope = ['ws', 'epoch', 'doctor', 'role'] as const
+  const pageScope = JSON.stringify(['user', 'ws', 'epoch', 'doctor', 'role', 'case'])
+  const clockKey = ['workspace', 'clock']
+  const detailKey = ['doctor-case', ...scope, 'case']
+  const draftKey = ['clinical-proposal', 'changeset', 'outpatient', 'case']
+  const externalDocsKey = ['external-documents', pageScope, 'case']
+  const factLedgerKey = ['clinical-fact-ledger', pageScope, 'outpatient', 'case']
+  const promptsKey = ['disease-pack', pageScope, 'outpatient', 'case', 'prompts', [], null]
+  for (const key of [clockKey, detailKey, draftKey, externalDocsKey, factLedgerKey, promptsKey]) {
+    client.setQueryData(key, 'fresh')
+  }
+  const frame = { type: 'invalidate', cursor: '1.token', event: { family: 'clock', subjectId: 'ws', revision: 1 } }
+  vi.stubGlobal('fetch', () => new Response(JSON.stringify(frame) + '\n'))
+  const stop = subscribeDoctorEvents(client, 'user', actor, () => 'case')
+  try {
+    await vi.waitFor(() => expect(client.getQueryState(clockKey)?.isInvalidated).toBe(true))
+    expect(client.getQueryState(detailKey)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(draftKey)?.isInvalidated).toBe(false)
+    expect(client.getQueryState(externalDocsKey)?.isInvalidated).toBe(false)
+    expect(client.getQueryState(factLedgerKey)?.isInvalidated).toBe(false)
+    expect(client.getQueryState(promptsKey)?.isInvalidated).toBe(false)
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
+})
+
 it('上报 SSE 重连响应头中的 X-ClinMesh-Web-Build', async () => {
   vi.stubGlobal('document', {
     ...globalThis.document,

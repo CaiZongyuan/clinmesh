@@ -117,6 +117,8 @@ export function ClinicalAdvice({
     ? <AdviceReports detail={detail} locale={locale} onRead={onReadReport} onReview={onReviewAssessment} /> : null
 
   if (adviceRevisions[0]?.general || bundle?.adviceRun || (detail && (open.isPending || open.isError) && !adviceRevisions.length)) {
+    const isInitialAdviceLoad = adviceRevisions.length === 0 && (open.isPending || open.isFetching)
+    const adviceUpdating = retry.isPending || bundle?.adviceRun?.status === 'running' || isInitialAdviceLoad
     return (
       <AdviceCards
         catalog={catalog}
@@ -135,7 +137,7 @@ export function ClinicalAdvice({
         revision={revision}
         scope={scope}
         revisions={adviceRevisions}
-        updating={retry.isPending || open.isFetching || bundle?.adviceRun?.status === 'running'}
+        updating={adviceUpdating}
         refreshError={open.isError || bundle?.adviceRun?.status === 'failed'}
         onRetry={() => retry.mutate()}
         workingDocument={workingDocument}
