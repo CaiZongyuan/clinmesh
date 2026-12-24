@@ -842,4 +842,53 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(updatedChest?.q.onset).toBe('几天前')
     expect(v2.latestTurn?.widget?.kind).toBe('multi_choice')
   })
+
+  it('家属代填未提及具体亲属关系时，自动拦截模型臆测的 mother 并收敛为 relative', async context => {
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        return {
+          text: '',
+          stopReason: 'toolUse',
+          toolCalls: [
+            {
+              id: 'fam-fact',
+              name: 'stage_visit_fact',
+              arguments: {
+                subject: 'mother',
+                concept: 'symptom.ear-discomfort',
+                conceptName: '耳部不适',
+                status: 'present',
+                q: { location: '右耳' },
+                quote: '右耳不舒服',
+              },
+            },
+            {
+              id: 'fam-ask',
+              name: 'ask_timeline',
+              arguments: {
+                topic: 'symptom.ear.onset',
+                speakingFor: 'mother',
+                title: '起病时间',
+                options: [{ id: 'today', label: '今天' }, { id: 'week', label: '1周以上' }],
+              },
+            },
+          ],
+        }
+      }
+      return {
+        text: '好的，右耳不舒服我已经帮您记下来了。请问大概是什么时候开始的？',
+        stopReason: 'stop',
+        toolCalls: [],
+      }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const v1 = previsitTaskViewSchema.parse(
+      await (await p.send({ action: 'message', revision: 0, text: '右耳不舒服', respondent: 'family' })).json(),
+    )
+    expect(v1.speakingFor).toBe('relative')
+    expect(v1.visitFacts.facts).toHaveLength(1)
+    expect(v1.visitFacts.facts[0]?.subject).toBe('relative')
+  })
 })

@@ -255,7 +255,9 @@ export function Review({
       ) : (
         <>
           {section(
-            view.speakingFor && view.speakingFor !== 'self' ? '您' + people[view.speakingFor] + '的情况' : '主要情况',
+            view.speakingFor && view.speakingFor !== 'self'
+              ? (view.speakingFor === 'relative' ? '患者的情况' : '您' + people[view.speakingFor] + '的情况')
+              : '主要情况',
             main,
           )}
           {section('想问医生', questions)}

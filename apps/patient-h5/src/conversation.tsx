@@ -209,7 +209,7 @@ export function Conversation({
               </div>
               <div className="msg a">
                 {respondentChoice
-                  ? '好的，帮家人填写。请先告诉我您和患者的关系，以及患者这次最不舒服的情况。'
+                  ? '好的，帮家人填写。请直接告诉我患者这次最不舒服的情况吧。'
                   : '好的，请直接告诉我您现在最不舒服的情况吧。'}
               </div>
             </>

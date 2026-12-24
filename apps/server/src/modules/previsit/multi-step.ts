@@ -185,15 +185,37 @@ const QUALIFIER_WIRE_SHAPE = {
 
 const QUALIFIER_KEYS = Object.keys(QUALIFIER_WIRE_SHAPE) as [keyof VisitFact['q'], ...(keyof VisitFact['q'])[]]
 const subjectEnumSchema = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative'])
+const SPECIFIC_RELATIVE_PATTERNS: Readonly<Record<Exclude<VisitFact['subject'], 'self' | 'relative'>, RegExp>> = {
+  mother: /母|妈|老娘|娘亲|婆婆|岳母/u,
+  father: /父|爸|爹|公公|岳父/u,
+  spouse: /配偶|爱人|老伴|丈夫|老公|妻子|老婆|媳妇|先生|太太/u,
+  child: /孩子|小孩|儿子|女儿|闺女|宝宝|娃|小朋友|男孩|女孩/u,
+  brother: /兄弟|哥哥|弟弟|大哥|二哥|小弟|兄长/u,
+  sister: /姐妹|姐姐|妹妹|大姐|二姐|小妹/u,
+}
+
+function resolveGroundedSubject(
+  requested: VisitFact['subject'] | undefined,
+  sessionText: string,
+  groundedSubjects: ReadonlySet<VisitFact['subject']>,
+): VisitFact['subject'] | undefined {
+  if (requested === undefined || requested === 'self' || requested === 'relative') {
+    return requested
+  }
+  if (groundedSubjects.has(requested) || SPECIFIC_RELATIVE_PATTERNS[requested].test(sessionText)) {
+    return requested
+  }
+  return 'relative'
+}
 const unknownReasonEnumSchema = z.enum(['unsure', 'declined'])
 const factStatusEnumSchema = z.enum(['present', 'absent', 'unknown', 'not-asked'])
 
 const stageFactWireSchema = z.object({
   candidateId: z.string().optional().describe('修订本轮已有候选事实时填写其编号'),
   factId: z.string().optional().describe('修订既有就诊事实时填写其 UUID'),
-  subject: subjectEnumSchema.optional().describe('事实归属主体'),
+  subject: subjectEnumSchema.optional().describe('事实归属主体（家属代填但未主动说明具体关系时直接填 relative 或省略，严禁自行猜测 mother/father 等具体亲属）'),
   concept: z.string().describe('标准临床概念键（如 symptom.chest-discomfort、med.antihypertensive）；词表外使用 symptom./history./behavior./med./allergy./procedure. 前缀'),
-  conceptName: z.string().optional().describe('仅词表外自定义概念填写的中文名称；词表内概念请省略'),
+  conceptName: z.string().optional().describe('非内置 22 个词表概念（如耳科/消化/内分泌症状）必填中文名称；内置词表概念请省略'),
   status: factStatusEnumSchema.describe('事实状态'),
   unknownReason: unknownReasonEnumSchema.optional().describe('状态为 unknown 时的原因'),
   q: z.object(QUALIFIER_WIRE_SHAPE).partial().optional().describe('限定属性对象（按患者原话填写，仅填本概念允许的字段）'),
@@ -245,7 +267,7 @@ const shortWidgetTitleSchema = z.string().trim().min(1).max(32)
 
 const baseTurnMetaShape = {
   topic: z.string().trim().min(1).max(160).describe('本轮唯一追问主题键（如 symptom.chest.location、symptom.chest.duration）'),
-  speakingFor: speakingForSchema.optional().describe('如患者明确切换代填主体则填写'),
+  speakingFor: speakingForSchema.optional().describe('仅当对方明确说明或切换代填对象时填写；家属代填未说明具体关系时填 relative 或省略，无需追问具体关系'),
   chiefComplaint: z.string().trim().min(1).max(240).optional().describe('面向医生的简短主诉概括'),
   summary: z.string().trim().min(1).max(2000).optional().describe('面向医生的第三人称最新摘要'),
   departmentMismatch: z.string().trim().min(1).max(400).optional().describe('若症状与挂号科室明显不符则填写提示'),
@@ -665,6 +687,11 @@ export async function suggestMultiStep(
   const hasMedicationBox = materialExcerpts.some(item => item.sourceKind === 'medication-box-packaging-unverified')
   const fullInstructions = `${instructions}\n${TURN_WORKFLOW_INSTRUCTION}\n${MATERIAL_CONTEXT_INSTRUCTION}`
   const visibleFactIds = new Set(view.visitFacts.facts.map(fact => fact.factId))
+  const allPatientText = [text, ...view.messages.map(item => item.text)].join('\n')
+  const groundedSubjects = new Set<VisitFact['subject']>([
+    ...(view.speakingFor ? [view.speakingFor] : []),
+    ...view.visitFacts.facts.map(fact => fact.subject),
+  ])
 
   const turnNumber = 1 + view.messages.filter(message => message.sessionId === session.sessionId).length
   const workspace = new PrevisitCandidateWorkspace({
@@ -745,8 +772,10 @@ export async function suggestMultiStep(
           },
         }
       }
+      const groundedSubject = resolveGroundedSubject(parsed.data.subject, allPatientText, groundedSubjects)
       const receipt = workspace.stageChange({
         ...parsed.data,
+        ...(groundedSubject !== undefined ? { subject: groundedSubject } : {}),
         time: parsed.data.time ?? null,
         q: parsed.data.q as VisitFact['q'] | undefined,
         clearQ: parsed.data.clearQ as readonly (keyof VisitFact['q'])[] | undefined,
@@ -844,7 +873,7 @@ export async function suggestMultiStep(
     }) => {
       selectedGap = !unsafe(meta.topic, forbiddenTerms) ? meta.topic : null
       if (selectedGap) extraAskedTopics.push(selectedGap)
-      speakingFor = meta.speakingFor
+      speakingFor = resolveGroundedSubject(meta.speakingFor, allPatientText, groundedSubjects)
       chiefComplaint = safeText(meta.chiefComplaint)
       summary = safeText(meta.summary)
       departmentMismatch = safeText(meta.departmentMismatch)
@@ -1211,6 +1240,7 @@ export async function suggestMultiStep(
         extraAskedTopics,
         text,
       )
+      const effectiveSpeakingFor = speakingFor ?? (respondent === 'family' && view.speakingFor === undefined ? 'relative' : undefined)
       return {
         ...baseResult,
         processing,
@@ -1227,7 +1257,7 @@ export async function suggestMultiStep(
           changes: [],
           needsOnsite: false,
           closure,
-          ...(speakingFor !== undefined ? { speakingFor } : {}),
+          ...(effectiveSpeakingFor !== undefined ? { speakingFor: effectiveSpeakingFor } : {}),
           ...(chiefComplaint !== undefined ? { chiefComplaint } : {}),
           ...(summary !== undefined ? { summary } : {}),
           ...(questions.length > 0 ? { questions } : {}),
@@ -1284,6 +1314,7 @@ export async function suggestMultiStep(
     text,
   )
 
+  const effectiveSpeakingFor = speakingFor ?? (respondent === 'family' && view.speakingFor === undefined ? 'relative' : undefined)
   return {
     ...baseResult,
     processing,
@@ -1300,7 +1331,7 @@ export async function suggestMultiStep(
       changes: [],
       needsOnsite: false,
       closure,
-      ...(speakingFor !== undefined ? { speakingFor } : {}),
+      ...(effectiveSpeakingFor !== undefined ? { speakingFor: effectiveSpeakingFor } : {}),
       ...(chiefComplaint !== undefined ? { chiefComplaint } : {}),
       ...(summary !== undefined ? { summary } : {}),
       ...(questions.length > 0 ? { questions } : {}),

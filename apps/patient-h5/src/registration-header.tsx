@@ -57,7 +57,7 @@ export function Registration({
           {headerActions}
           {family && (
             <span className="who proxy">
-              {speakingFor && speakingFor !== 'self' ? '代填 · ' + people[speakingFor] : '帮家人填写'}
+              {speakingFor && speakingFor !== 'self' && speakingFor !== 'relative' ? '代填 · ' + people[speakingFor] : '帮家人填写'}
             </span>
           )}
         </div>
