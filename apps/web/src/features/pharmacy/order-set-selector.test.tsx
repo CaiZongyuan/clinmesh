@@ -269,7 +269,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     )
 
     const examSection = document.getElementById('examination-tab')!
-    expect(within(examSection).getByRole('region', { name: '待签批功能检查' }).textContent).toContain('既有超声草稿指征')
+    expect(within(examSection).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
 
     const labSection = document.getElementById('laboratory-tab')!
     await user.click(within(labSection).getByRole('button', { name: '套用组套' }))
@@ -279,12 +279,12 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     await waitFor(() => expect(within(pendingLabRegion).getByText(labService.nameZh)).toBeTruthy())
     expect(within(labSection).getByText(/已同步加入功能检查「常规十二导联心电图」/)).toBeTruthy()
     const pendingExam = within(examSection).getByRole('region', { name: '待签批功能检查' })
-    await waitFor(() => expect(pendingExam.textContent).toContain(ecgIndication))
-    expect(pendingExam.textContent).toContain('既有超声草稿指征')
+    await waitFor(() => expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy())
+    expect(within(pendingExam).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
     await user.click(within(examSection).getByRole('button', { name: '套用组套' }))
     await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
     await waitFor(() => expect(recorder.current?.edits).toHaveLength(2))
-    expect(pendingExam.textContent).toContain(ecgIndication)
+    expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy()
     const groups = recorder.current!.getChangeset()!.groups
     expect(groups.find(group => group.investigationKind === 'laboratory')?.payload.items).toEqual([expect.objectContaining({ catalogItemId: labService.id, indicationCode: 'clinical-evaluation' })])
     expect(groups.find(group => group.investigationKind === 'examination')?.payload.items).toEqual(expect.arrayContaining([

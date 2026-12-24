@@ -193,27 +193,31 @@ describe('doctor imaging page', () => {
   })
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-  it('保存失败保留放射项目和检查指征，成功重试后才清空', async () => {
+  it('保存失败在行内明确提示并保留指征，成功重试后落盘且全程无弹窗', async () => {
     stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: services.items.map(item => ({ ...item, available: true })) } : { items: [], cards: [], packs: [] }))
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.click(dialog.getByRole('button', { name: new RegExp(`^${ctService.name}`) }))
-    await user.type(dialog.getByLabelText('检查指征'), '持续咳嗽待排肺部病变')
+
+    // 1-click add from high-frequency matrix without opening any modal dialog
+    await user.click(await screen.findByRole('button', { name: ctService.name }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+
+    const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    const indicationInput = pending.getByRole('textbox', { name: `${ctService.name} 检查指征` })
     recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
-    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
-    await waitFor(() => expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false))
-    expect(dialog.getByRole('alert').textContent).toBeTruthy()
-    expect(dialog.getByLabelText('检查指征')).toHaveProperty('value', '持续咳嗽待排肺部病变')
-    expect(recorder.current?.getChangeset()).toBeNull()
-    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
-    await waitFor(() => expect(dialog.queryByLabelText('检查指征')).toBeNull())
-    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ serviceId: ctService.id, indication: '持续咳嗽待排肺部病变' })])
+    await user.clear(indicationInput)
+    await user.type(indicationInput, '持续咳嗽待排肺部病变{Enter}')
+    await waitFor(() => expect(pending.getAllByRole('alert').length).toBeGreaterThan(0))
+    expect(indicationInput).toHaveProperty('value', '持续咳嗽待排肺部病变')
+
+    await user.click(pending.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ serviceId: ctService.id, indication: '持续咳嗽待排肺部病变' }),
+    ]))
   })
 
-  it('continuously adds two independent imaging examinations directly into clinical-changeset without writing sessionStorage or legacy endpoints', async () => {
+  it('continuously adds two independent imaging examinations directly into clinical-changeset without modal dialogs or sessionStorage', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services')
       ? { items: services.items.map(item => ({ ...item, available: true })) }
       : { items: [], cards: [], packs: [] }))
@@ -221,23 +225,23 @@ describe('doctor imaging page', () => {
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
     const user = userEvent.setup()
 
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const dialog = within(screen.getByRole('dialog', { name: '选择放射检查' }))
-    for (const [service, indication] of [[ctService, '持续咳嗽，排查肺部病变'], [radiographService, '胸痛，核对胸部情况']] as const) {
-      await user.click(dialog.getByRole('button', { name: new RegExp(`^${service.name}`) }))
-      await user.type(dialog.getByLabelText('检查指征'), indication)
-      await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
-      expect(screen.getByRole('dialog', { name: '选择放射检查' })).toBeTruthy()
-      expect(dialog.queryByLabelText('检查指征')).toBeNull()
-    }
-    expect(dialog.getByText('已加入 2 项：胸部 CT 平扫、胸片').getAttribute('role')).toBe('status')
-    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await user.click(await screen.findByRole('button', { name: ctService.name }))
+    await user.click(screen.getByRole('button', { name: radiographService.name }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
 
     const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    const ctInput = pending.getByRole('textbox', { name: `${ctService.name} 检查指征` })
+    await user.clear(ctInput)
+    await user.type(ctInput, '持续咳嗽，排查肺部病变{Enter}')
+    const dxInput = pending.getByRole('textbox', { name: `${radiographService.name} 检查指征` })
+    await user.clear(dxInput)
+    await user.type(dxInput, '胸痛，核对胸部情况{Enter}')
+
     expect(pending.getByText('胸部 CT 平扫')).toBeTruthy()
-    expect(pending.getByText('持续咳嗽，排查肺部病变')).toBeTruthy()
+    expect(pending.getByDisplayValue('持续咳嗽，排查肺部病变')).toBeTruthy()
     expect(pending.getByText('胸片')).toBeTruthy()
-    expect(pending.getByText('胸痛，核对胸部情况')).toBeTruthy()
+    expect(pending.getByDisplayValue('胸痛，核对胸部情况')).toBeTruthy()
+    expect(pending.getByText('放射科 ×2')).toBeTruthy()
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(2)
     expect(Object.keys(sessionStorage)).toEqual([])
     expect(calls.every(call => call.method === 'GET')).toBe(true)
@@ -250,25 +254,24 @@ describe('doctor imaging page', () => {
     ])
   })
 
-  it('keeps eight rows and shows an in-dialog limit error without losing the ninth indication', async () => {
+  it('enforces the eight-item cap inline via autocomplete without losing the ninth search input', async () => {
     const directory = Array.from({ length: 9 }, (_, index) => ({ available: true, service: { ...ctService, id: `imaging-${index}`, name: `合成检查${index}` } }))
     stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: directory } : { items: [], cards: [], packs: [] }))
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
     const user = userEvent.setup()
 
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const composer = within(screen.getByRole('dialog'))
-    for (const item of directory) {
-      await user.click(composer.getByRole('button', { name: new RegExp(`^${item.service.name}`) }))
-      const indication = composer.getByLabelText('检查指征')
-      await user.click(indication)
-      await user.paste('该项目独立指征')
-      await user.click(composer.getByRole('button', { name: '加入放射检查' }))
+    for (let index = 0; index < 8; index += 1) {
+      await user.click(await screen.findByRole('button', { name: `合成检查${index}` }))
     }
-    expect(composer.getByRole('alert').textContent).toContain('最多保留 8 项')
-    expect(composer.getByLabelText('检查指征')).toHaveProperty('value', '该项目独立指征')
-    await user.click(composer.getByRole('button', { name: '关闭' }))
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
+
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加放射检查' })
+    await user.click(addInput)
+    await user.type(addInput, '合成检查8')
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加放射检查' })
+    await user.click(within(listbox).getByRole('option', { name: /合成检查8/ }))
+    expect(screen.getByRole('alert').textContent).toContain('最多保留 8 项')
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
   })
 
@@ -343,44 +346,50 @@ describe('doctor imaging page', () => {
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-img-1', draftId: 'draft-img-1' }])
   })
 
-  it('keeps catalog details, search filter, indication length check and English composer working cleanly', async () => {
+  it('keeps inline search filter, unavailable disabling, indication length check and English inline grid working cleanly', async () => {
     stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : { items: [], cards: [], packs: [] }))
     const { unmount } = renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
     const user = userEvent.setup()
 
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const dialog = within(screen.getByRole('dialog', { name: '选择放射检查' }))
-    await user.type(dialog.getByRole('textbox', { name: '搜索放射目录' }), 'CT')
-    expect(dialog.queryByRole('button', { name: /^胸片/ })).toBeNull()
-    await user.click(await dialog.findByRole('button', { name: /^胸部 CT 平扫/ }))
-    expect(dialog.getByText('¥25.00 / 项目 × 1')).toBeTruthy()
-    expect(dialog.getByText(ctService.applicability)).toBeTruthy()
-    await user.type(dialog.getByLabelText('检查指征'), '咳')
-    expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', true)
-    await user.type(dialog.getByLabelText('检查指征'), '嗽两周')
-    expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false)
-    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    // Unavailable imaging service is disabled with explicit reason in high-frequency matrix
+    const unavailableTile = await screen.findByRole('button', { name: `${radiographService.name}（本院当前未开展）` })
+    expect(unavailableTile).toHaveProperty('disabled', true)
+
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加放射检查' })
+    await user.click(addInput)
+    await user.type(addInput, 'CT')
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加放射检查' })
+    expect(within(listbox).queryByRole('option', { name: /^胸片/ })).toBeNull()
+    await user.click(within(listbox).getByRole('option', { name: /^胸部 CT 平扫/ }))
+
+    const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    expect(pending.getAllByText(/¥25\.00/).length).toBeGreaterThanOrEqual(1)
+    const indInput = pending.getByRole('textbox', { name: `${ctService.name} 检查指征` })
+    await user.clear(indInput)
+    await user.type(indInput, '咳{Enter}')
+    expect(pending.getByRole('alert').textContent).toContain('检查指征至少填写 2 个字')
+    await user.type(indInput, '嗽两周{Enter}')
+    expect(pending.getByDisplayValue('咳嗽两周')).toBeTruthy()
     unmount()
 
     renderPage(<Page locale="en-US" onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
-    await user.click(await screen.findByRole('button', { name: 'Add examination' }))
-    const enDialog = within(screen.getByRole('dialog', { name: 'Select an examination' }))
-    await user.click(enDialog.getByRole('button', { name: /^胸部 CT 平扫/ }))
-    await user.type(enDialog.getByLabelText('Indication'), 'Synthetic clinical indication')
-    await user.click(enDialog.getByRole('button', { name: 'Add imaging examination' }))
-    expect(enDialog.getByText('Added 1: 胸部 CT 平扫')).toBeTruthy()
-    await user.click(enDialog.getByText('Close', { selector: 'button', exact: true }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    const enAddInput = await screen.findByRole('combobox', { name: 'Search and add imaging examination' })
+    await user.click(enAddInput)
+    const enList = await screen.findByRole('listbox', { name: 'Search and add imaging examination' })
+    await user.click(within(enList).getByRole('option', { name: /^胸部 CT 平扫/ }))
+    const enPending = within(screen.getByRole('region', { name: 'Pending imaging examinations' }))
+    expect(enPending.getByText('胸部 CT 平扫')).toBeTruthy()
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
   })
 
   it('does not expose add controls in read-only mode', () => {
     const calls = stubFetch(() => Response.json(services))
     renderPage(<Page readOnly onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
-    expect(screen.queryByRole('button', { name: '添加放射检查' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: '搜索并添加放射检查' })).toBeNull()
     expect(calls).toHaveLength(0)
   })
 
-  it('shows only the selected request report and changes the detail from the request list', async () => {
+  it('shows only the selected request report, defaults matrix collapsed when reports exist, and changes detail from the request list', async () => {
     stubFetch(() => Response.json(services))
     const user = userEvent.setup()
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [
@@ -391,25 +400,28 @@ describe('doctor imaging page', () => {
     expect(await screen.findByText(report.impression)).toBeTruthy()
     expect(screen.getByText(/第 1 版/)).toBeTruthy()
     expect(screen.queryByText('胸片报告结论。')).toBeNull()
-    expect(await screen.findByRole('button', { name: '添加放射检查' })).toBeTruthy()
+    // High-frequency matrix defaults collapsed when returned reports exist
+    expect(await screen.findByRole('button', { name: '展开高频勾选板' })).toBeTruthy()
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
     await user.click(screen.getByRole('button', { name: /胸片.*待查看/ }))
     expect(screen.getByText('胸片报告结论。')).toBeTruthy()
     expect(screen.queryByText(report.impression)).toBeNull()
   })
 
-  it('keeps existing reports and single-track composer available independently of legacy recommendations', async () => {
+  it('keeps existing reports and single-track inline grid available independently of legacy recommendations', async () => {
     stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : { items: [], cards: [], packs: [] }))
     const user = userEvent.setup()
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 1, requests: [request({ report })] }} />, { recorder })
     expect(screen.getByText(report.impression)).toBeTruthy()
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.click(dialog.getByRole('button', { name: /胸部 CT 平扫/ }))
-    await user.type(dialog.getByLabelText('检查指征'), '人工核对后排查肺部病变')
-    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
-    await user.click(dialog.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加放射检查' })
+    await user.click(addInput)
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加放射检查' })
+    await user.click(within(listbox).getByRole('option', { name: /胸部 CT 平扫/ }))
+    const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    const indInput = pending.getByRole('textbox', { name: `${ctService.name} 检查指征` })
+    await user.clear(indInput)
+    await user.type(indInput, '人工核对后排查肺部病变{Enter}')
     expect(screen.getByText(report.impression)).toBeTruthy()
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(1)
   })

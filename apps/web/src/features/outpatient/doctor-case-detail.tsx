@@ -100,9 +100,11 @@ const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ 
 const DiagnosisPage = lazyWorkspace(loadDiagnosis)
 const PrescriptionPage = lazyWorkspace(loadPrescription)
 const loadLaboratory = () => import('./laboratory-page.tsx').then(mod => ({ default: mod.LaboratoryPage }))
+const loadUnifiedInvestigation = () => import('./outpatient-unified-investigation-panel.tsx').then(mod => ({ default: mod.OutpatientUnifiedInvestigationPanel }))
 const loadExamination = () => import('./examination-page.tsx').then(mod => ({ default: mod.ExaminationPage }))
 const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
 const loadInvestigationOverview = () => import('./investigation-overview.tsx').then(mod => ({ default: mod.InvestigationOverview }))
+const OutpatientUnifiedInvestigationPanel = lazyWorkspace(loadUnifiedInvestigation)
 const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
 const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
 const ImagingPage = lazyWorkspace(loadImaging)
@@ -270,6 +272,15 @@ export function CaseDetail({
   const visibleInvestigationCategory: InvestigationCategory = pathologyDisabled && investigationView.category === 'pathology'
     ? 'laboratory'
     : investigationView.category
+  const [investigationTabOverride, setInvestigationTabOverride] = useState<{ caseId: string; mode: 'all' | 'category' }>({
+    caseId: detail.caseId,
+    mode: 'all',
+  })
+  const activeInvestigationTab: 'all' | InvestigationCategory = detail.consultation === undefined
+    ? 'laboratory'
+    : investigationTabOverride.caseId === detail.caseId && investigationTabOverride.mode === 'category'
+      ? visibleInvestigationCategory
+      : 'all'
   const preparation = useDoctorPreparation()
   const changesetContext = useOutpatientChangeset()
   const changesetController = changesetContext?.controller
@@ -343,6 +354,7 @@ export function CaseDetail({
       const selected = requests?.find(request => request.status === 'reported')
         ?? requests?.find(request => request.report !== undefined)
         ?? requests?.[0]
+      setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
       onSelectInvestigation(target, selected?.id)
       setOrderingOpenFor(detail.caseId)
     }
@@ -600,8 +612,11 @@ export function CaseDetail({
         setActiveSection(target.section)
       }
     }
-    if (target.investigationKind !== undefined && investigationView.category !== target.investigationKind) {
-      onSelectInvestigation(target.investigationKind)
+    if (target.investigationKind !== undefined) {
+      setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
+      if (investigationView.category !== target.investigationKind) {
+        onSelectInvestigation(target.investigationKind)
+      }
     }
     const observer = new MutationObserver(locate)
     function locate() {
@@ -969,6 +984,7 @@ export function CaseDetail({
                 locale={locale}
                 onOpenReport={(kind, requestId, reportId) => {
                   if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
+                  setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
                   onSelectInvestigation(kind, requestId, reportId)
                   setActiveSection('laboratory')
                 }}
@@ -1072,7 +1088,10 @@ export function CaseDetail({
 
           <DoctorCasePanel value="laboratory">
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
-              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === visibleInvestigationCategory)} /> : null}
+              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch'
+                && (activeInvestigationTab === 'all'
+                  ? group.investigationKind !== 'pathology'
+                  : group.investigationKind === visibleInvestigationCategory))} /> : null}
             {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
               onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
@@ -1080,16 +1099,21 @@ export function CaseDetail({
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
                 <span className="text-xs text-muted-foreground">
                   {pathologyDisabled
-                    ? (locale === 'zh-CN' ? '检验 · 放射检查 · 功能检查' : 'Laboratory · Radiology · Functional examination')
-                    : (locale === 'zh-CN' ? '检验 · 放射检查 · 病理会诊 · 功能检查' : 'Laboratory · Radiology · Pathology · Functional examination')}
+                    ? (locale === 'zh-CN' ? '检验 · 功能检查 · 放射检查' : 'Laboratory · Functional examination · Radiology')
+                    : (locale === 'zh-CN' ? '检验 · 功能检查 · 放射检查 · 病理会诊' : 'Laboratory · Functional examination · Radiology · Pathology')}
                 </span>
               </Button>
             )}
             <Tabs className={orderingCollapsed ? 'hidden' : undefined} onValueChange={value => {
+              if (value === 'all' && detail.consultation !== undefined) {
+                setInvestigationTabOverride({ caseId: detail.caseId, mode: 'all' })
+                return
+              }
               if (value === 'laboratory' || value === 'imaging' || value === 'examination' || (value === 'pathology' && !pathologyDisabled)) {
+                setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
                 onSelectInvestigation(value)
               }
-            }} value={visibleInvestigationCategory}>
+            }} value={activeInvestigationTab}>
               {(() => {
                 const countInvestigationPending = (kind: 'laboratory' | 'imaging' | 'pathology' | 'examination'): number => {
                   const group = findOpenDraftGroup(changeset, 'investigation-batch', kind)
@@ -1102,13 +1126,24 @@ export function CaseDetail({
                 const imgPending = countInvestigationPending('imaging')
                 const pathPending = pathologyDisabled ? 0 : countInvestigationPending('pathology')
                 const examPending = countInvestigationPending('examination')
+                const highFreqPending = labPending + examPending + imgPending
                 const zh = locale === 'zh-CN'
                 return (
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
                     <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="h-auto! max-w-full flex-wrap justify-start rounded-lg bg-muted/60 p-1">
+                      {detail.consultation !== undefined ? (
+                        <TabsTrigger aria-label={`${zh ? '全部高频' : 'All high-frequency'}${highFreqPending > 0 ? ` ${highFreqPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="all">
+                          <span>{zh ? '全部高频' : 'All high-frequency'}</span>
+                          {highFreqPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{highFreqPending}</Badge> : null}
+                        </TabsTrigger>
+                      ) : null}
                       <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'}${labPending > 0 ? ` ${labPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="laboratory">
                         <span>{zh ? '检验' : 'Laboratory'}</span>
                         {labPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{labPending}</Badge> : null}
+                      </TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'}${examPending > 0 ? ` ${examPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="examination">
+                        <span>{zh ? '功能检查' : 'Functional examination'}</span>
+                        {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
                       </TabsTrigger>
                       <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'}${imgPending > 0 ? ` ${imgPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="imaging">
                         <span>{zh ? '放射检查' : 'Radiology'}</span>
@@ -1120,15 +1155,39 @@ export function CaseDetail({
                           {pathPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{pathPending}</Badge> : null}
                         </TabsTrigger>
                       )}
-                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'}${examPending > 0 ? ` ${examPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="examination">
-                        <span>{zh ? '功能检查' : 'Functional examination'}</span>
-                        {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
-                      </TabsTrigger>
                     </TabsList>
                   </div>
                 )
               })()}
-              <TabsContent keepMounted value="laboratory"><DoctorDraftScope caseId={detail.caseId} kind="laboratory" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['laboratory'] ?? 0} locale={locale}>
+              {detail.consultation !== undefined ? (
+                <TabsContent value="all"><DoctorDraftScope caseId={detail.caseId} kind="laboratory" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['laboratory'] ?? 0} locale={locale}>
+                  <SubmittingFieldset disabled={preparation?.submitting('laboratory') === true}><OutpatientUnifiedInvestigationPanel
+                    actionContext={investigationActionContext}
+                    active={activeSection === 'laboratory' && !orderingCollapsed && activeInvestigationTab === 'all'}
+                    detail={detail}
+                    imagingActions={imagingActions}
+                    key={`unified-investigation:${detail.caseId}:${agentDraftHydrationRevisions.laboratory ?? 0}`}
+                    laboratoryActions={laboratoryRequestActions}
+                    laboratoryCatalog={laboratoryCatalog}
+                    locale={locale}
+                    messages={messages}
+                    onOpenPathology={pathologyDisabled ? undefined : () => {
+                      setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
+                      onSelectInvestigation('pathology')
+                    }}
+                    onSelectRequest={(category, id) => onSelectInvestigationRequest(category, id)}
+                    orderGate={orderGate}
+                    pathologyDisabled={pathologyDisabled}
+                    readOnly={clinicalReadOnly}
+                    recommendationRevision={recommendationRevision}
+                    recommendationScope={recommendationScope}
+                    referenceSearch={referenceCatalogSearches.laboratory}
+                    selectedReportId={investigationView.reportId}
+                    showCorrection={correctionTarget === 'laboratory'}
+                  /></SubmittingFieldset>
+                </DoctorDraftScope></TabsContent>
+              ) : null}
+              <TabsContent value="laboratory"><DoctorDraftScope caseId={detail.caseId} kind="laboratory" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['laboratory'] ?? 0} locale={locale}>
                 <SubmittingFieldset disabled={preparation?.submitting('laboratory') === true}><LaboratoryPage
                   actionContext={investigationActionContext}
                   actions={laboratoryRequestActions}
@@ -1153,20 +1212,20 @@ export function CaseDetail({
                   readOnly={clinicalReadOnly}
                   referenceSearch={referenceCatalogSearches.laboratory}
                   editDraft={(agentDraftHydrationRevisions.laboratory ?? 0) > 0}
-                  active={investigationView.category === 'laboratory'}
+                  active={activeSection === 'laboratory' && !orderingCollapsed && activeInvestigationTab === 'laboratory'}
                   selectedRequestId={investigationView.selected.laboratory}
                   onSelectRequest={id => onSelectInvestigationRequest('laboratory', id)}
                   selectedReportId={investigationView.reportId}
                   showCorrection={correctionTarget === 'laboratory'}
                 /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
-              <TabsContent keepMounted value="imaging"><DoctorDraftScope caseId={detail.caseId} kind="imaging" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['imaging'] ?? 0} locale={locale}>
+              <TabsContent value="imaging"><DoctorDraftScope caseId={detail.caseId} kind="imaging" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['imaging'] ?? 0} locale={locale}>
                 <SubmittingFieldset disabled={preparation?.submitting('imaging') === true}><ImagingPage
                   actionContext={investigationActionContext}
                   actions={imagingActions}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
-                  active={investigationView.category === 'imaging'}
+                  active={activeSection === 'laboratory' && !orderingCollapsed && activeInvestigationTab === 'imaging'}
                   caseId={detail.caseId}
                   elementId={encounterCompletionTargetElementIds.imaging}
                   encounter={detail.encounter}
@@ -1181,7 +1240,7 @@ export function CaseDetail({
                   selectedReportId={investigationView.reportId}
                 /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
-              <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={visibleInvestigationCategory === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
+              <TabsContent value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={activeSection === 'laboratory' && !orderingCollapsed && activeInvestigationTab === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
               {pathologyDisabled ? null : (
                 <TabsContent keepMounted value="pathology"><DoctorDraftScope caseId={detail.caseId} kind="pathology" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['pathology'] ?? 0} locale={locale}>
                   <SubmittingFieldset disabled={preparation?.submitting('pathology') === true}><PathologyPage
@@ -1189,7 +1248,7 @@ export function CaseDetail({
                     actions={pathologyActions}
                     recommendationScope={recommendationScope}
                     recommendationRevision={recommendationRevision}
-                    active={visibleInvestigationCategory === 'pathology'}
+                    active={activeSection === 'laboratory' && !orderingCollapsed && activeInvestigationTab === 'pathology'}
                     caseId={detail.caseId}
                     elementId={encounterCompletionTargetElementIds.pathology}
                     encounter={detail.encounter}
@@ -1254,6 +1313,7 @@ export function CaseDetail({
                     if (reportId && request.report?.diagnosticReportId === reportId && investigationActionContext?.onRead) {
                       return investigationActionContext.onRead(reportId)
                     }
+                    setInvestigationTabOverride({ caseId: detail.caseId, mode: 'category' })
                     onSelectInvestigation(category, request.id, reportId)
                     setOrderingOpenFor(detail.caseId)
                     break

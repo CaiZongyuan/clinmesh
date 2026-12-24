@@ -64,18 +64,25 @@ it('功能检查项目与指征直接写入待签批变更，支持逐项移除�
     </QueryClientProvider>,
   )
   const user = userEvent.setup()
-  await within(screen.getByRole('combobox', { name: '功能检查项目' })).findByText(service.name)
-  expect(screen.getByRole('combobox', { name: '功能检查项目' }).textContent).toBe(service.name)
-  await user.click(await screen.findByRole('combobox', { name: '功能检查项目' }))
-  await user.click(await screen.findByRole('option', { name: service.name }))
-  await user.type(screen.getByLabelText('检查指征'), '胸部不适评估')
-  await user.click(screen.getByRole('button', { name: '添加功能检查' }))
+  // 1-click check from high-frequency matrix adds directly into clinical-changeset with no modal dialog
+  const matrixTile = await screen.findByRole('button', { name: service.name })
+  expect(matrixTile.getAttribute('aria-pressed')).toBe('false')
+  await user.click(matrixTile)
+  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
 
   const pending = screen.getByRole('region', { name: '待签批功能检查' })
   expect(within(pending).getByText(service.name)).toBeTruthy()
-  expect(within(pending).getByText('胸部不适评估')).toBeTruthy()
-  expect(recorder.current?.edits).toHaveLength(1)
-  expect(recorder.current?.edits[0]?.[0]).toMatchObject({
+  const indicationInput = within(pending).getByRole('textbox', { name: `${service.name} 检查指征` })
+  // Inline <2-char validation prevents invalid write
+  await user.clear(indicationInput)
+  await user.type(indicationInput, '胸{Enter}')
+  expect(within(pending).getByRole('alert').textContent).toContain('检查指征至少填写 2 个字')
+  // Valid inline edit commits immediately on Enter
+  await user.clear(indicationInput)
+  await user.type(indicationInput, '胸部不适评估{Enter}')
+
+  expect(within(pending).getByDisplayValue('胸部不适评估')).toBeTruthy()
+  expect(recorder.current?.edits.at(-1)?.[0]).toMatchObject({
     groupKind: 'investigation-batch',
     investigationKind: 'examination',
     action: 'patch',
@@ -85,6 +92,10 @@ it('功能检查项目与指征直接写入待签批变更，支持逐项移除�
       value: expect.objectContaining({ serviceId: service.id, indication: '胸部不适评估' }),
     })],
   })
+  // Phrase micro-popover fills and commits common clinical indication
+  await user.click(within(pending).getByRole('button', { name: `${service.name} 快捷指征短语` }))
+  await user.click(await screen.findByRole('button', { name: '胸痛/心悸排查' }))
+  expect(within(pending).getByDisplayValue('胸痛/心悸排查')).toBeTruthy()
   // 不再渲染旧两步按钮（保存草稿/独立开立）
   expect(screen.queryByRole('button', { name: '保存功能检查草稿' })).toBeNull()
   expect(screen.queryByRole('button', { name: '开立功能检查' })).toBeNull()
@@ -215,7 +226,7 @@ it('只读模式下仍可查看已开具的功能检查报告，不渲染添加�
       </OutpatientTestChangesetProvider>
     </QueryClientProvider>,
   )
-  expect(screen.queryByRole('button', { name: '添加功能检查' })).toBeNull()
+  expect(screen.queryByRole('combobox', { name: '搜索并添加功能检查' })).toBeNull()
   expect(screen.getAllByText(request.service.name).length).toBeGreaterThan(0)
   client.clear()
 })

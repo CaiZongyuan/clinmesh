@@ -1,6 +1,5 @@
 import { useImagingServices } from './outpatient-reference-queries.ts'
 import { investigationProgress } from '../diagnostics/index.ts'
-import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   serviceIndicationBatchItemSchema,
@@ -8,20 +7,14 @@ import {
   type ServiceIndicationBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ImagingReport, ImagingRequest, ImagingServiceSnapshot, SessionContext } from '@clinmesh/contracts/his'
-import { imagingIndicationSchema } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Spinner } from '@clinmesh/ui/components/spinner'
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
-import { Empty, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { PlusIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ImagingViewState } from './imaging-view-state.ts'
 import {
   ApiClientError,
@@ -38,22 +31,43 @@ import {
 } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
+import { useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
-import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
+import { ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  resolveListRowDisplayDrafts,
+  extractRowIssues,
+  filterSafeAgentDrafts,
   findOpenDraftGroup,
+  latestTurnIdInGroup,
+  resolveListRowDisplayDrafts,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { useReportViewerDisplay } from './use-report-viewer-display.ts'
-import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
+import {
+  InlineCatalogAddRow,
+  type InlineCatalogOption,
+  type InlineQuickChipItem,
+} from './inline-order-grid.tsx'
+import { matchesInlineCatalogQuery } from './inline-order-search.ts'
+import {
+  DEFAULT_INLINE_INDICATION_EN,
+  DEFAULT_INLINE_INDICATION_ZH,
+  HighFrequencyInvestigationMatrix,
+  InlineIndicationTextCell,
+  InlineInvestigationTable,
+  formatInlinePriceFen,
+  type InlineInvestigationAdoptedRow,
+  type InlineInvestigationAgentRow,
+  type InvestigationMatrixGroup,
+  type InvestigationMatrixItem,
+  type SpecimenFooterEntry,
+} from './outpatient-inline-investigation-grid.tsx'
 
 interface ImagingRequestState {
   draft?: { indication: string; service: ImagingServiceSnapshot } | undefined
@@ -297,103 +311,7 @@ export function ImagingRequestList({ actionContext, actions, active = true, loca
   )
 }
 
-/** 目录内逐项核对指征并连续加入；正式开立只在同次就诊待开清单中确认。 */
-function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onConfirm, onOpenChange, open, services }: {
-  addedItems: string[]
-  draftPending: boolean
-  locale: WorkspaceLocale
-  notice: string
-  onConfirm: (input: { indication: string; serviceId: string }) => Promise<boolean>
-  onOpenChange: (open: boolean) => void
-  open: boolean
-  services: Array<{ available: boolean; service: ImagingServiceSnapshot }> | undefined
-}): React.JSX.Element {
-  const zh = locale === 'zh-CN'
-  const openingRef = useRef(open)
-  const [serviceId, setServiceId] = useState<string | null>(null)
-  const [indication, setIndication] = useState('')
-  const [query, setQuery] = useState('')
-  useEffect(() => {
-    if (open && !openingRef.current) {
-      setServiceId(null)
-      setIndication('')
-      setQuery('')
-    }
-    openingRef.current = open
-  }, [open])
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  const visible = (services ?? []).filter(item => terms.every(term => (
-    `${item.service.name} ${item.service.code} ${item.service.bodySite} ${item.service.method}`.toLocaleLowerCase().includes(term)
-  )))
-  const selected = (services ?? []).find(item => item.service.id === serviceId)
-  const select = (item: { available: boolean; service: ImagingServiceSnapshot }) => {
-    setServiceId(item.service.id)
-    setIndication('')
-  }
-  const confirm = async () => {
-    if (serviceId === null || draftPending || !imagingIndicationSchema.safeParse(indication).success) return
-    if (await onConfirm({ indication: indication.trim(), serviceId })) { setServiceId(null); setIndication('') }
-  }
-  return (
-    <Dialog pending={draftPending} onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="imaging">
-        <DialogHeader>
-          <DialogTitle>{zh ? '选择放射检查' : 'Select an examination'}</DialogTitle>
-          <DialogDescription>{zh
-            ? '连续选择检查并分别填写指征，加入后可继续添加；在待开清单集中开立，最多 8 项。'
-            : 'Add examinations with their own indications, then issue them together from the pending list. Keep up to eight.'}</DialogDescription>
-        </DialogHeader>
-        <OrderComposerLayout locale={locale} catalog={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <OrderComposerSearch><Input aria-label={zh ? '搜索放射目录' : 'Search imaging catalog'} maxLength={128}
-            onChange={event => setQuery(event.target.value)}
-            placeholder={zh ? '名称、编号、部位或方式' : 'Name, code, body site, or method'} value={query} /></OrderComposerSearch>
-          <div className="min-h-0 flex-1 overflow-y-auto border-y p-1">
-            {visible.length === 0 ? <Empty role="status"><EmptyHeader><EmptyTitle>{zh ? '没有匹配的放射检查' : 'No matching imaging examinations'}</EmptyTitle></EmptyHeader></Empty> : (
-              <ul className="flex flex-col gap-0.5">
-                {visible.map(({ available, service }) => (
-                  <li key={service.id}>
-                    <OrderCatalogCandidate selected={serviceId === service.id} disabled={!available || draftPending} onSelect={() => select({ available, service })}>
-                      <span className="min-w-0"><strong className="block truncate" title={service.name}>{service.name}</strong>
-                        {available ? null : <span className="block text-xs text-muted-foreground">{zh ? '本院当前未开展' : 'Not currently available'}</span>}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{service.bodySite} · {service.method}</span>
-                      {service.outpatientBilling === undefined ? null : <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground tabular-nums">¥{(service.outpatientBilling.priceFen / 100).toFixed(2)}</span>}
-                    </OrderCatalogCandidate>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>}>
-        {selected === undefined ? null : (
-          <div className="flex min-w-0 flex-col gap-3 border-t pt-3">
-            <InvestigationServiceDetails code={selected.service.code} locale={locale} name={selected.service.name} price={selected.service.outpatientBilling}
-              facts={[
-                { label: zh ? '部位与方式' : 'Body site and method', value: `${selected.service.bodySite} · ${selected.service.method}` },
-                { label: zh ? '适用条件' : 'Applicability', value: selected.service.applicability },
-              ]} />
-            <Field>
-              <FieldLabel htmlFor="imaging-composer-indication">{zh ? '检查指征' : 'Indication'}</FieldLabel>
-              <Textarea disabled={draftPending} id="imaging-composer-indication" maxLength={500} onChange={event => setIndication(event.target.value)} value={indication} />
-            </Field>
-          </div>
-        )}
-        </OrderComposerLayout>
-        <p className="text-sm" role="status">{zh ? `已加入 ${addedItems.length} 项：${addedItems.join('、') || '暂无'}` : `Added ${addedItems.length}: ${addedItems.join(', ') || 'None'}`}</p>
-        {notice === '' ? null : <p className="text-sm text-destructive" role="alert">{notice}</p>}
-        <OrderComposerFooter hint={draftPending ? (zh ? '正在保存，请稍候' : 'Saving, please wait') : selected === undefined ? (zh ? '请先从左侧选择项目' : 'Choose an item first')
-          : !imagingIndicationSchema.safeParse(indication).success ? (indication.trim() ? (zh ? '请核对检查指征' : 'Check the indication') : (zh ? '还差：检查指征' : 'Complete the indication'))
-            : (zh ? '核对右侧信息后加入' : 'Review the fields before adding')}>
-          <DialogClose render={<Button type="button" variant="outline" />}>{zh ? '关闭' : 'Close'}</DialogClose>
-          <Button agentResponsibility data-busy={draftPending || undefined} data-unavailable={serviceId === null || !imagingIndicationSchema.safeParse(indication).success || draftPending ? '' : undefined} disabled={serviceId === null || !imagingIndicationSchema.safeParse(indication).success || draftPending} onClick={confirm} type="button">
-            {draftPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{draftPending ? (zh ? '正在保存' : 'Saving') : (zh ? '加入放射检查' : 'Add imaging examination')}
-          </Button>
-        </OrderComposerFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-/** 放射目录与申请管理复用同一表单；报告与阅片只展示当前选中的正式申请。 */
+/** 放射目录与申请管理：高频矩阵 + 行内可变表格；报告与阅片只展示当前选中的正式申请。 */
 export function ImagingPage({
   actions, active = true, caseId, elementId, encounter: _encounter, locale, readOnly, recommendationRevision, recommendationScope,
   state, selectedRequestId, onSelectRequest, selectedReportId, actionContext, orderGate,
@@ -446,7 +364,10 @@ export function ImagingPage({
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(imagingGroup)
 
-  const [composerOpen, setComposerOpen] = useState(false)
+  const requests = state?.requests ?? []
+  const hasReturnedReports = requests.some(request => request.report !== undefined)
+  const [matrixOpen, setMatrixOpen] = useState(!hasReturnedReports)
+  const [searchInput, setSearchInput] = useState('')
   const [notice, setNotice] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
   const [localSelectedRequestId, setLocalSelectedRequestId] = useState<string>()
@@ -454,12 +375,17 @@ export function ImagingPage({
     setLocalSelectedRequestId(id)
     onSelectRequest?.(id)
   }
-  const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
+  const selectedRequest = requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? requests[0]
   const recordRef = useRef<HTMLDivElement>(null)
-  const services = useImagingServices(caseId, !effectiveReadOnly)
+  const services = useImagingServices(caseId, active && !effectiveReadOnly)
+  const serviceEntries = services.data?.items ?? []
   const serviceById = useMemo(
-    () => new Map((services.data?.items ?? []).map(item => [item.service.id, item.service])),
-    [services.data?.items],
+    () => new Map(serviceEntries.map(item => [item.service.id, item.service])),
+    [serviceEntries],
+  )
+  const adoptedByServiceId = useMemo(
+    () => new Map(adoptedItems.map(item => [item.serviceId, item])),
+    [adoptedItems],
   )
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
@@ -467,9 +393,50 @@ export function ImagingPage({
     || controller.dismissMutation.isPending
   )
 
+  const defaultIndication = zh ? DEFAULT_INLINE_INDICATION_ZH : DEFAULT_INLINE_INDICATION_EN
+
+  const upsertImagingItem = async (serviceId: string, indication: string): Promise<boolean> => {
+    if (controller === undefined || effectiveReadOnly || indication.trim().length < 2) return false
+    const existing = adoptedByServiceId.get(serviceId)
+    if (adoptedItems.length >= 8 && existing === undefined) {
+      setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
+      return false
+    }
+    const rowId = existing?.rowId ?? buildSafeChangesetRowId('img', serviceId)
+    setEditError(null)
+    setNotice('')
+    try {
+      await controller.enqueueEdit([
+        {
+          groupKind: 'investigation-batch',
+          investigationKind: 'imaging',
+          action: 'patch',
+          operations: [
+            {
+              kind: 'upsert-row',
+              fieldPath: 'investigation.items',
+              rowId,
+              value: {
+                rowId,
+                serviceId,
+                indication: indication.trim(),
+              },
+            },
+          ],
+        },
+      ])
+      dismissDraftItem(serviceId)
+      return true
+    } catch (error) {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+      return false
+    }
+  }
+
   const removeImagingRow = async (rowId: string) => {
     if (controller === undefined || effectiveReadOnly) return
     setEditError(null)
+    setNotice('')
     const remaining = adoptedItems.filter(item => item.rowId !== rowId)
     try {
       await controller.enqueueEdit([
@@ -490,6 +457,7 @@ export function ImagingPage({
   const discardAllImaging = async () => {
     if (controller === undefined || effectiveReadOnly) return
     setEditError(null)
+    setNotice('')
     try {
       await controller.enqueueEdit([
         { groupKind: 'investigation-batch', investigationKind: 'imaging', action: 'discard-group' },
@@ -499,106 +467,86 @@ export function ImagingPage({
     }
   }
 
-  const addButton = (
-    <Button
-      data-agent-catalog-trigger="imaging"
-      disabled={mutationPending || adoptedItems.length >= 8}
-      onClick={() => setComposerOpen(true)}
-      size="sm"
-      type="button"
-      variant="outline"
-    >
-      <PlusIcon data-icon="inline-start" />{zh ? '添加放射检查' : 'Add examination'}
-    </Button>
-  )
+  const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
+    if (serviceEntries.length === 0) return []
+    const items: InvestigationMatrixItem[] = serviceEntries.slice(0, 12).map(({ available, service }) => {
+      const checked = adoptedByServiceId.has(service.id)
+      return {
+        id: service.id,
+        kind: 'imaging',
+        name: service.name,
+        code: service.code,
+        checked,
+        priceFen: service.outpatientBilling?.priceFen,
+        disabled: !available || (!checked && adoptedItems.length >= 8),
+        disabledReason: !available ? (zh ? '本院当前未开展' : 'Not currently available') : undefined,
+      }
+    })
+    return [{
+      id: 'imaging-common',
+      title: zh ? '高频放射检查' : 'Imaging examinations',
+      items,
+    }]
+  }, [adoptedByServiceId, adoptedItems.length, serviceEntries, zh])
 
-  const editor = effectiveReadOnly ? null : services.isPending ? <Skeleton className="mt-3 h-24 w-full" /> : services.isError ? (
-    <Alert className="mt-3" variant="destructive">
-      <AlertTitle>{zh ? '无法加载放射服务' : 'Unable to load imaging services'}</AlertTitle>
-      <AlertDescription>
-        <Button onClick={() => void services.refetch()} size="sm" variant="outline">{zh ? '重试' : 'Retry'}</Button>
-      </AlertDescription>
-    </Alert>
-  ) : (
-    <section aria-label={zh ? '开具放射申请' : 'Prepare imaging request'} className="flex min-w-0 flex-col gap-2" data-changeset-section="imaging">
-      {notice === '' ? null : <p role="alert" className="text-xs text-destructive">{notice}</p>}
-      <DoctorDraftEditorScope id={undefined} open={composerOpen}>
-        {commit => (
-          <ImagingComposerDialog
-            addedItems={adoptedItems.map(item => serviceById.get(item.serviceId)?.name ?? item.serviceId)}
-            draftPending={mutationPending}
-            locale={locale}
-            notice={editError ?? notice}
-            onConfirm={async ({ indication, serviceId }) => {
-              if (controller === undefined || effectiveReadOnly) return false
-              if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
-                setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
-                return false
-              }
-              const service = services.data?.items.find(item => item.available && item.service.id === serviceId)?.service
-              if (service === undefined) return false
-              const rowId = buildSafeChangesetRowId('img', serviceId)
-              setEditError(null)
-              setNotice('')
-              try {
-                await controller.enqueueEdit([
-                {
-                  groupKind: 'investigation-batch',
-                  investigationKind: 'imaging',
-                  action: 'patch',
-                  operations: [
-                    {
-                      kind: 'upsert-row',
-                      fieldPath: 'investigation.items',
-                      rowId,
-                      value: {
-                        rowId,
-                        serviceId,
-                        indication: indication.trim(),
-                      },
-                    },
-                  ],
-                },
-                ])
-              } catch (error) {
-                setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-                return false
-              }
-              commit()
-              dismissDraftItem(serviceId)
-              return true
-            }}
-            onOpenChange={setComposerOpen}
-            open={composerOpen}
-            services={services.data?.items}
-          />
-        )}
-      </DoctorDraftEditorScope>
-    </section>
-  )
-
-  const adoptedRows = adoptedItems.map((item) => {
-    const svc = serviceById.get(item.serviceId)
-    return {
-      rowId: item.rowId,
-      title: svc?.name ?? item.serviceId,
-      subtitle: item.indication,
-      extra: (
-        <>
-          <ListRowFieldDrafts group={imagingGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
-          <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />
-          <PendingIndicationLine
-            catalogItemId={item.serviceId}
-            revision={recommendationRevision}
-            scope={recommendationScope}
-            target={{ caseId, kind: 'outpatient' }}
-          />
-        </>
-      ),
+  const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
+    if (effectiveReadOnly || mutationPending) return
+    const existing = adoptedByServiceId.get(tile.id)
+    if (existing !== undefined) {
+      void removeImagingRow(existing.rowId)
+      return
     }
-  })
+    void upsertImagingItem(tile.id, defaultIndication)
+  }
 
-  const agentAddRows = safeDrafts
+  const autocompleteOptions = useMemo<InlineCatalogOption<{ available: boolean; service: ImagingServiceSnapshot }>[]>(() => {
+    const trimmed = searchInput.trim()
+    const filtered = trimmed === ''
+      ? serviceEntries
+      : serviceEntries.filter(({ service }) => matchesInlineCatalogQuery(trimmed, [
+          service.name,
+          service.code,
+          service.bodySite,
+          service.method,
+          service.modality,
+          service.department,
+        ]))
+    return filtered.map((entry) => {
+      const alreadyAdded = adoptedByServiceId.has(entry.service.id)
+      return {
+        id: entry.service.id,
+        label: entry.service.name,
+        code: entry.service.code,
+        secondary: `${entry.service.bodySite} · ${entry.service.method}`,
+        trailing: entry.service.outpatientBilling !== undefined ? (
+          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            {formatInlinePriceFen(entry.service.outpatientBilling.priceFen)}
+          </span>
+        ) : undefined,
+        badge: !entry.available
+          ? { text: zh ? '本院当前未开展' : 'Unavailable', variant: 'warning' }
+          : alreadyAdded
+            ? { text: zh ? '已加入' : 'Added', variant: 'secondary' }
+            : undefined,
+        disabled: !entry.available || alreadyAdded,
+        item: entry,
+      }
+    })
+  }, [adoptedByServiceId, searchInput, serviceEntries, zh])
+
+  const quickStripItems = useMemo<InlineQuickChipItem[]>(() => (
+    serviceEntries
+      .filter(entry => entry.available && !adoptedByServiceId.has(entry.service.id))
+      .slice(0, 6)
+      .map(entry => ({
+        id: entry.service.id,
+        label: entry.service.name,
+        disabled: adoptedItems.length >= 8,
+      }))
+  ), [adoptedByServiceId, adoptedItems.length, serviceEntries])
+
+  const safeGroupDrafts = imagingGroup === undefined ? [] : filterSafeAgentDrafts(imagingGroup.groupKind, imagingGroup.agentDrafts)
+  const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
     .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
     .flatMap((draft: ChangesetAgentDraftEntry) => {
       if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return []
@@ -612,46 +560,197 @@ export function ImagingPage({
       return [{
         draft,
         rowId: parsed.data.rowId,
+        kind: 'imaging' as const,
         title: svc?.name ?? parsed.data.serviceId,
         subtitle: parsed.data.indication,
         extra: <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />,
+        issues: extractRowIssues({ rowId: parsed.data.rowId, draft, previewGroup }),
+        onAdopt: (confirmStale: boolean) => {
+          if (imagingGroup !== undefined) {
+            controller?.adoptMutation.mutate({
+              scope: 'entry',
+              groupId: imagingGroup.groupId,
+              draftId: draft.draftId,
+              ...(confirmStale ? { confirmStale: true } : {}),
+            })
+          }
+        },
+        onDismiss: () => {
+          if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draft.draftId)
+        },
       }]
     })
 
-  const pending = (
-    <OutpatientInvestigationDraftList
-      adoptedRows={adoptedRows}
-      agentAddRows={agentAddRows}
-      emptyText={zh ? '暂无待签批放射检查' : 'No pending imaging examinations'}
-      errorMessage={composerOpen ? null : editError}
-      footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
-      group={imagingGroup}
-      headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
-      investigationKind="imaging"
-      locale={locale}
-      onAdoptDraft={(draft, confirmStale) => {
+  const incompleteDrafts = safeGroupDrafts.filter(draft => draft.precheck.status === 'blocked'
+    || (draft.kind === 'list-add' && !agentAddRows.some(row => row.draft.draftId === draft.draftId)))
+  const availableDrafts = safeGroupDrafts.filter(draft => !incompleteDrafts.includes(draft))
+  const eligibleDrafts = availableDrafts.filter(draft => !draft.stale && !draft.committedRow)
+  const visibleAgentAddRows = agentAddRows.filter(row => availableDrafts.some(draft => draft.draftId === row.draft.draftId))
+  const expiredRemovals = availableDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
+  const removeDraftByRowId = new Map<string, ChangesetAgentDraftEntry>()
+  for (const draft of availableDrafts) {
+    if (draft.kind === 'list-remove' && !draft.committedRow && draft.rowId !== undefined) {
+      removeDraftByRowId.set(draft.rowId, draft)
+    }
+  }
+  const latestTurnId = latestTurnIdInGroup(imagingGroup)
+  const adoptionError = imagingGroup && controller?.adoptMutation.variables?.groupId === imagingGroup.groupId
+    ? controller.adoptMutation.error?.message
+    : undefined
+
+  const adoptedRows: InlineInvestigationAdoptedRow[] = adoptedItems.map((item) => {
+    const svc = serviceById.get(item.serviceId)
+    const title = svc?.name ?? item.serviceId
+    const removeDraft = removeDraftByRowId.get(item.rowId)
+    return {
+      rowId: item.rowId,
+      kind: 'imaging',
+      title,
+      code: svc?.code,
+      specimenText: svc ? `${svc.bodySite} · ${svc.modality}` : (zh ? '放射科' : 'Radiology'),
+      tatOrMethodText: svc?.method,
+      priceNode: svc?.outpatientBilling ? (
+        <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} />
+      ) : undefined,
+      indicationNode: effectiveReadOnly ? (
+        <span className="text-xs text-muted-foreground break-words">{item.indication}</span>
+      ) : (
+        <InlineIndicationTextCell
+          disabled={mutationPending}
+          itemName={title}
+          locale={locale}
+          onCommit={next => upsertImagingItem(item.serviceId, next)}
+          value={item.indication}
+        />
+      ),
+      extra: (
+        <>
+          <ListRowFieldDrafts group={imagingGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
+          <PendingIndicationLine
+            catalogItemId={item.serviceId}
+            revision={recommendationRevision}
+            scope={recommendationScope}
+            target={{ caseId, kind: 'outpatient' }}
+          />
+        </>
+      ),
+      group: imagingGroup,
+      previewGroup,
+      removeDraft,
+      onRemove: () => { void removeImagingRow(item.rowId) },
+      onAdoptRemove: removeDraft === undefined ? undefined : (confirmStale: boolean) => {
         if (imagingGroup !== undefined) {
           controller?.adoptMutation.mutate({
             scope: 'entry',
             groupId: imagingGroup.groupId,
-            draftId: draft.draftId,
+            draftId: removeDraft.draftId,
             ...(confirmStale ? { confirmStale: true } : {}),
           })
         }
-      }}
-      onDiscardAllAdopted={() => { void discardAllImaging() }}
-      onDismissDraft={(draftId) => {
-        if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draftId)
-      }}
-      onRemoveAdoptedRow={(rowId) => { void removeImagingRow(rowId) }}
-      onUndoTurn={(turnId) => {
-        controller?.dismissMutation.mutate({ mode: 'turn', turnId })
-      }}
-      pending={mutationPending}
-      previewGroup={previewGroup}
-      readOnly={effectiveReadOnly}
-      regionLabel={zh ? '待签批放射检查' : 'Pending imaging examinations'}
+      },
+      onDismissRemove: removeDraft === undefined ? undefined : () => {
+        if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, removeDraft.draftId)
+      },
+    }
+  })
+
+  const footerEntries: SpecimenFooterEntry[] = adoptedItems.map((item) => {
+    const svc = serviceById.get(item.serviceId)
+    return {
+      id: item.rowId,
+      kind: 'imaging',
+      departmentLabel: svc?.department ?? (zh ? '放射科' : 'Radiology'),
+      priceFen: svc?.outpatientBilling?.priceFen,
+    }
+  })
+
+  const addRowControl = services.isError ? (
+    <Alert variant="destructive">
+      <AlertTitle>{zh ? '无法加载放射服务' : 'Unable to load imaging services'}</AlertTitle>
+      <AlertDescription>
+        <Button onClick={() => void services.refetch()} size="sm" variant="outline">{zh ? '重试' : 'Retry'}</Button>
+      </AlertDescription>
+    </Alert>
+  ) : (
+    <InlineCatalogAddRow
+      agentResponsibility
+      catalogType="investigation"
+      disabled={mutationPending || services.isPending}
+      emptyText={zh ? '没有匹配的放射检查' : 'No matching imaging examinations'}
+      headerHint={zh ? '放射检查目录（拼音 / 名称 / 部位 / 方式）' : 'Imaging catalog (name / site / method)'}
+      inputAriaLabel={zh ? '搜索并添加放射检查' : 'Search and add imaging examination'}
+      items={autocompleteOptions}
+      loading={services.isPending || services.isFetching}
+      onRetry={() => { void services.refetch() }}
+      onSelect={async entry => entry.available ? upsertImagingItem(entry.service.id, defaultIndication) : false}
+      onValueChange={setSearchInput}
+      placeholder={zh ? '输入放射检查名称、拼音、部位或方式，回车加入后行内填指征…' : 'Search imaging name, site, or method, Enter to add…'}
+      retryLabel={zh ? '重试' : 'Retry'}
+      value={searchInput}
     />
+  )
+
+  const entry = effectiveReadOnly ? null : (
+    <div className="flex min-w-0 flex-col gap-2.5" data-changeset-section="imaging">
+      {services.isPending ? <Skeleton className="h-24 w-full" /> : null}
+      {matrixOpen && matrixGroups.length > 0 ? (
+        <HighFrequencyInvestigationMatrix
+          disabled={mutationPending}
+          groups={matrixGroups}
+          locale={locale}
+          onToggle={handleToggleMatrixItem}
+        />
+      ) : null}
+    </div>
+  )
+
+  const pending = (
+    <section
+      aria-label={zh ? '待签批放射检查' : 'Pending imaging examinations'}
+      className="flex min-w-0 flex-col gap-2.5"
+      data-changeset-investigation="imaging"
+    >
+      <InlineInvestigationTable
+        addRowControl={addRowControl}
+        adoptedRows={adoptedRows}
+        agentAddRows={visibleAgentAddRows}
+        capCountText={zh ? `待签 ${adoptedItems.length} / 8` : `${adoptedItems.length} / 8 pending`}
+        emptyText={zh ? '暂无待签批放射检查' : 'No pending imaging examinations'}
+        errorMessage={editError ?? adoptionError ?? null}
+        expiredRemovals={expiredRemovals}
+        footerEntries={footerEntries}
+        incompleteDrafts={incompleteDrafts}
+        locale={locale}
+        matrixOpen={matrixOpen}
+        matrixToggleAvailable={matrixGroups.length > 0}
+        notice={notice}
+        onAdoptAll={() => {
+          if (imagingGroup && eligibleDrafts.length > 0) {
+            controller?.adoptMutation.mutate({
+              scope: 'section',
+              groupId: imagingGroup.groupId,
+              draftIds: eligibleDrafts.map(draft => draft.draftId),
+            })
+          }
+        }}
+        onDiscardAll={() => { void discardAllImaging() }}
+        onDismissExpiredRemoval={draft => { if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draft.draftId) }}
+        onDismissIncomplete={draft => { if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draft.draftId) }}
+        onQuickPick={id => { void upsertImagingItem(id, defaultIndication) }}
+        onToggleMatrix={() => setMatrixOpen(current => !current)}
+        onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
+        pending={mutationPending}
+        quickItems={quickStripItems}
+        readOnly={effectiveReadOnly}
+        sectionDraftToolbarProps={{
+          adoptAllLabel: eligibleDrafts.every(draft => draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all'),
+          hasNonStaleDrafts: eligibleDrafts.length > 0,
+          latestTurnId,
+          unadoptedCount: eligibleDrafts.length,
+        }}
+      />
+      {effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+    </section>
   )
   return (
     <section aria-labelledby={`${elementId}-heading`} className="flex min-w-0 flex-col gap-3 outline-none" id={elementId} tabIndex={-1}>
@@ -662,10 +761,10 @@ export function ImagingPage({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        entry={readOnly ? null : editor} pending={pending}
+        entry={entry} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}
-        requests={(state?.requests ?? []).map(request => ({
+        requests={requests.map(request => ({
           id: request.id,
           title: request.service.name,
           ...investigationProgress(request, actionContext, locale),
