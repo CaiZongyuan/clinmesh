@@ -151,35 +151,30 @@ it.each([
 })
 
 it.each([
-  { reopen: false, otherFailure: false },
-  { reopen: true, otherFailure: false },
-  { reopen: false, otherFailure: true },
-])('处方编辑在另一标签页保存并刷新后仍用原修订（重开 $reopen、其他表单失败 $otherFailure），不整行覆盖新剂量', async ({ reopen, otherFailure }) => {
+  { refreshBeforeSave: true, otherFailure: false },
+  { refreshBeforeSave: false, otherFailure: false },
+  { refreshBeforeSave: true, otherFailure: true },
+])('处方行内给药说明编辑在另一标签页保存并刷新后仍用原修订（保存前刷新 $refreshBeforeSave、其他表单失败 $otherFailure），不整行覆盖新剂量', async ({ refreshBeforeSave, otherFailure }) => {
   const state = setup('prescription', input => input.edits.some(edit => edit.groupKind === 'clinical-note') ? Response.json({ error: { code: 'SAVE_FAILED', message: '其他表单保存失败' } }, { status: 503 }) : undefined)
   state.mount('B')
   const area = await screen.findByRole('region', { name: 'B' })
   const user = userEvent.setup()
-  await user.click(within(area).getByRole('button', { name: '编辑 合成药品' }))
-  let dialog = await screen.findByRole('dialog', { name: '编辑药品' })
-  fireEvent.change(within(dialog).getByRole('textbox', { name: '给药说明' }), { target: { value: 'B 补充说明' } })
-  if (reopen) await user.click(within(dialog).getByRole('button', { name: '取消' }))
+  const instructionsInput = within(area).getByRole('textbox', { name: '合成药品 给药说明' })
+  fireEvent.change(instructionsInput, { target: { value: 'B 补充说明' } })
   state.mount('A')
   await waitFor(() => expect(state.tabs.get('A')?.changeset?.rev).toBe(1))
   await act(async () => { await state.tabs.get('A')!.enqueueEdit([{ groupKind: 'prescription-sheet', action: 'patch', operations: [{ kind: 'set', fieldPath: 'prescription.items[rx-safety].doseText', value: '1 g' }] }]) })
-  await act(async () => { await state.tabs.get('B')!.refreshChangeset() })
+  if (refreshBeforeSave) await act(async () => { await state.tabs.get('B')!.refreshChangeset() })
   if (otherFailure) await act(async () => { await expect(state.tabs.get('B')!.enqueueEdit(editNote('其他表单的失败输入'))).rejects.toBeDefined() })
-  if (reopen) {
-    await user.click(within(area).getByRole('button', { name: '编辑 合成药品' }))
-    dialog = await screen.findByRole('dialog', { name: '编辑药品' })
-  }
-  await user.click(within(dialog).getByRole('button', { name: '保存修改' }))
+  expect(instructionsInput).toHaveProperty('value', 'B 补充说明')
+  fireEvent.blur(instructionsInput)
   await waitFor(() => expect(state.router.editHistory).toHaveLength(otherFailure ? 3 : 2))
   expect(state.router.editHistory.at(-1)?.expectedRev).toBe(1)
   expect(state.saved().groups[0]?.payload.items).toEqual([expect.objectContaining({ doseText: '1 g' })])
-  expect(within(dialog).getByRole('alert').textContent).toContain('核对')
-  expect(within(dialog).getByRole('textbox', { name: '给药说明' })).toHaveProperty('value', 'B 补充说明')
-  await user.click(within(dialog).getByRole('button', { name: '保存修改' }))
-  await waitFor(() => expect(state.saved().groups[0]?.payload.items).toEqual([expect.objectContaining({ instructions: 'B 补充说明' })]))
+  expect(within(area).getAllByRole('alert').some(el => el.textContent?.includes('核对'))).toBe(true)
+  expect(instructionsInput).toHaveProperty('value', 'B 补充说明')
+  await user.click(within(area).getByRole('button', { name: '核对后重试保存' }))
+  await waitFor(() => expect(state.saved().groups[0]?.payload.items).toEqual([expect.objectContaining({ doseText: '1 g', instructions: 'B 补充说明' })]))
 })
 
 it.each(['note', 'reason'] as const)('连续 %s 输入第一请求成功、第二请求失败时始终显示最新输入，只有显式重试再发', async kind => {

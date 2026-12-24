@@ -580,14 +580,14 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     await user.click(screen.getByRole('button', { name: '套用专病组套' }))
     const pendingPanel = await screen.findByRole('region', { name: '待签批处方清单' })
     await waitFor(() => {
-      for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByRole('button', { name: `编辑 ${name}` })).toBeTruthy()
+      for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByRole('row', { name })).toBeTruthy()
     })
-    expect(within(pendingPanel).queryByRole('button', { name: /编辑.*美托洛尔/ })).toBeNull()
+    expect(within(pendingPanel).queryByRole('row', { name: /美托洛尔/ })).toBeNull()
     const riskNote = await screen.findByText('双抗出血风险增高，先核对评分和既往出血史。')
-    let row: HTMLElement | null = riskNote
-    while (row && !within(row).queryByRole('button', { name: '编辑 硫酸氢氯吡格雷片' })) row = row.parentElement
-    expect(row).not.toBeNull()
-    expect(within(row!).queryByRole('button', { name: '编辑 阿司匹林肠溶片' })).toBeNull()
+    const clopidogrelRow = within(pendingPanel).getByRole('row', { name: '硫酸氢氯吡格雷片' })
+    const aspirinRow = within(pendingPanel).getByRole('row', { name: '阿司匹林肠溶片' })
+    expect(clopidogrelRow.contains(riskNote)).toBe(true)
+    expect(aspirinRow.contains(riskNote)).toBe(false)
     expect(screen.getByText('已按禁忌剔除')).toBeTruthy()
     expect(screen.getByText(/心率 46 次\/分 低于 50 次\/分/)).toBeTruthy()
 
@@ -597,7 +597,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       expect.objectContaining({ catalogItemId: 'medication-perindopril', instructions: '早餐前口服，监测血压与血钾' }),
     ])))
     expect(actions.saveDraft.onSubmit).not.toHaveBeenCalled()
-    expect(within(pendingPanel).getByText(/早餐前口服，监测血压与血钾/)).toBeTruthy()
+    expect(within(pendingPanel).getByDisplayValue('早餐前口服，监测血压与血钾')).toBeTruthy()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()
 
     // 待核实项目退出可签批载荷，核实后由医生手动重新加入。
@@ -606,9 +606,9 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     await waitFor(() => expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
       expect.objectContaining({ catalogItemId: 'medication-pci-aspirin' }),
     ]))
-    expect(within(pendingPanel).queryByRole('button', { name: '编辑 硫酸氢氯吡格雷片' })).toBeNull()
-    expect(within(pendingPanel).queryByRole('button', { name: '编辑 培哚普利片' })).toBeNull()
-    expect(within(pendingPanel).getByRole('button', { name: '编辑 阿司匹林肠溶片' })).toBeTruthy()
+    expect(within(pendingPanel).queryByRole('row', { name: '硫酸氢氯吡格雷片' })).toBeNull()
+    expect(within(pendingPanel).queryByRole('row', { name: '培哚普利片' })).toBeNull()
+    expect(within(pendingPanel).getByRole('row', { name: '阿司匹林肠溶片' })).toBeTruthy()
     expect(screen.getByText(/已从待开清单移除受限项 2 项/)).toBeTruthy()
     expect(screen.getByText(/编码 CLOPIDOGREL/)).toBeTruthy()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()
