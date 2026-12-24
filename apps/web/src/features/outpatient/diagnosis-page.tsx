@@ -1,6 +1,6 @@
-import { DiagnosisEvidenceLinks, type EvidenceOption } from './diagnosis-evidence.tsx'
+import { DiagnosisEvidenceLinks, evidenceKey, type EvidenceOption } from './diagnosis-evidence.tsx'
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
-import { diagnosisRoleLabel, batchDraftIds, rowFillDrafts, ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
+import { diagnosisRoleLabel, batchDraftIds, rowFillDrafts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -14,9 +14,11 @@ import type { ClinicalCatalog, DiagnosisDraftEntry, DiagnosisVerificationStatus,
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
-import { CheckCircleIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { cn } from '@clinmesh/ui/lib/utils'
+import { CheckCircleIcon, CheckIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -31,17 +33,24 @@ import {
   type ClinicalChangesetController,
 } from '../clinical-proposal/index.ts'
 import {
-  DiagnosisComposerDialog,
   diagnosisReferenceSnapshot,
   type DiagnosisCatalogSelection,
-  type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
 import { DiagnosisRoleControl } from './diagnosis-role-control.tsx'
-import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
-import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
+import { diagnosisStatusLabel, diagnosisStatusVariant, diagnosisVerificationOptions } from './diagnosis-status-label.ts'
+import { useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { useRecordUpdates } from './doctor-record-review-notice.tsx'
+import {
+  InlineCatalogAddRow,
+  InlineCellPillPopover,
+  InlineOrderGridFrame,
+  InlineOrderGridQuickStrip,
+  type InlineCatalogOption,
+  type InlinePillTone,
+} from './inline-order-grid.tsx'
+import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientPackSuggestionsSection } from './pack-panel-parts.tsx'
 
@@ -90,8 +99,90 @@ function parseAgentDiagnosisDraftItem(draft: ChangesetAgentDraftEntry): Diagnosi
   return parsed.success ? parsed.data : undefined
 }
 
+function statusPillTone(status: DiagnosisVerificationStatus | undefined): InlinePillTone {
+  switch (status ?? 'provisional') {
+    case 'confirmed':
+      return 'success'
+    case 'unconfirmed':
+      return 'warning'
+    case 'refuted':
+      return 'secondary'
+    case 'provisional':
+    default:
+      return 'info'
+  }
+}
+
+function InlineDiagnosisNoteCell({
+  disabled,
+  display,
+  initialNote,
+  locale,
+  onCommit,
+}: {
+  disabled: boolean
+  display: string
+  initialNote: string
+  locale: WorkspaceLocale
+  onCommit: (nextNote: string) => Promise<boolean>
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const [draft, setDraft] = useState(initialNote)
+  const [dirty, setDirty] = useState(false)
+  const previousServerRef = useRef(initialNote)
+
+  useEffect(() => {
+    if (previousServerRef.current !== initialNote) {
+      previousServerRef.current = initialNote
+      if (!dirty) setDraft(initialNote)
+    }
+  }, [dirty, initialNote])
+
+  const commitIfChanged = async () => {
+    const trimmed = draft.trim()
+    if (trimmed === initialNote.trim()) {
+      setDirty(false)
+      return
+    }
+    const ok = await onCommit(trimmed)
+    if (ok) {
+      setDirty(false)
+    }
+  }
+
+  return (
+    <Input
+      aria-label={`${zh ? '诊断备注' : 'Diagnosis note'} ${display}`}
+      className={cn(
+        'h-7 min-w-0 border-transparent bg-transparent px-1.5 text-xs shadow-none hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card',
+        dirty && 'border-warning/50 bg-card',
+      )}
+      disabled={disabled}
+      maxLength={500}
+      onBlur={() => { void commitIfChanged() }}
+      onChange={(event) => {
+        setDraft(event.currentTarget.value)
+        setDirty(true)
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          void commitIfChanged()
+        } else if (event.key === 'Escape') {
+          setDraft(initialNote)
+          setDirty(false)
+          event.currentTarget.blur()
+        }
+      }}
+      placeholder={zh ? '填写备注…' : 'Add note…'}
+      value={draft}
+    />
+  )
+}
+
 export function DiagnosisPage({
-  verifyPrimary, onVerificationClose,
+  verifyPrimary,
+  onVerificationClose,
   caseId,
   catalog,
   changesetController: propChangesetController,
@@ -138,10 +229,7 @@ export function DiagnosisPage({
     : previewResult.groups.find(group => group.groupId === dxGroup.groupId)
 
   const adoptedItems = useMemo(() => parseAdoptedDiagnosisItems(dxGroup?.payload.items), [dxGroup?.payload.items])
-  const safeDrafts = useMemo(
-    () => resolveListRowDisplayDrafts(dxGroup),
-    [dxGroup],
-  )
+  const safeDrafts = useMemo(() => resolveListRowDisplayDrafts(dxGroup), [dxGroup])
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(dxGroup)
   const latestTurnId = latestTurnIdInGroup(dxGroup)
 
@@ -184,15 +272,35 @@ export function DiagnosisPage({
   const { referenceById } = useDiagnosisReferences(referenceIds)
 
   const [editError, setEditError] = useState<Error | null>(null)
-  const [composerOpen, setComposerOpen] = useState(false)
-  const [composerEditRowId, setComposerEditRowId] = useState<string>()
-  const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
+  const [searchInput, setSearchInput] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [lastSearchedQuery, setLastSearchedQuery] = useState<string | null>(null)
+  const [openStatusRowId, setOpenStatusRowId] = useState<string | null>(null)
+  const [openEvidenceRowId, setOpenEvidenceRowId] = useState<string | null>(null)
+  const primaryStatusTriggerRef = useRef<HTMLButtonElement>(null)
 
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
     || controller.adoptMutation.isPending
     || controller.dismissMutation.isPending
   )
+
+  const searchOnSearchRef = useRef(referenceSearch.onSearch)
+  searchOnSearchRef.current = referenceSearch.onSearch
+
+  // Trigger remote catalog search on open and debounced query changes (skip single-char noise).
+  useEffect(() => {
+    if (!searchOpen || readOnly) return
+    const trimmed = searchInput.trim()
+    if (trimmed.length === 1) return
+    if (lastSearchedQuery === trimmed) return
+    const delay = lastSearchedQuery === null ? 0 : 250
+    const timer = window.setTimeout(() => {
+      setLastSearchedQuery(trimmed)
+      searchOnSearchRef.current(trimmed, 1)
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [lastSearchedQuery, readOnly, searchInput, searchOpen])
 
   const resolveDisplay = (catalogItemId: string): { code: string; display: string; referenceConcept?: DiagnosisDraftEntry['referenceConcept'] } => {
     const local = catalogById.get(catalogItemId)
@@ -223,7 +331,7 @@ export function DiagnosisPage({
     return { code: catalogItemId, display: catalogItemId }
   }
 
-  const runGroupEdit = async (operations: readonly ClinicianFieldEditOperation[], discard = false): Promise<boolean> => {
+  const runGroupEdit = useCallback(async (operations: readonly ClinicianFieldEditOperation[], discard = false): Promise<boolean> => {
     if (controller === undefined || readOnly) return false
     setEditError(null)
     try {
@@ -231,15 +339,13 @@ export function DiagnosisPage({
         discard
           ? { groupKind: 'diagnosis-set', action: 'discard-group' }
           : { groupKind: 'diagnosis-set', action: 'patch', operations: [...operations] },
-      ], { expectedRev: composerRevision })
-      resetComposerRevision()
+      ])
       return true
     } catch (error) {
-      resetComposerRevision()
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
       return false
     }
-  }
+  }, [controller, messages.serviceErrorDescription, readOnly])
 
   const usedCatalogItemIds = useMemo(
     () => new Set(adoptedItems.map(item => item.catalogItemId)),
@@ -264,7 +370,7 @@ export function DiagnosisPage({
       value: {
         rowId,
         catalogItemId: entry.catalogItemId,
-        ...(entry.evidence === undefined ? {} : { evidence: entry.evidence }),
+        ...(entry.evidence === undefined || entry.evidence.length === 0 ? {} : { evidence: entry.evidence }),
         role: entry.role,
         verificationStatus: entry.verificationStatus ?? 'provisional',
         ...(trimmedNote === undefined || trimmedNote.length === 0 ? {} : { note: trimmedNote }),
@@ -294,7 +400,15 @@ export function DiagnosisPage({
       return upsertDiagnosisRow(rowId, { ...entry, role })
     })
 
-  const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus, evidence: DiagnosisDraftEntry['evidence']): Promise<boolean> => {
+  const addEntry = async (
+    selection: DiagnosisCatalogSelection,
+    overrides?: {
+      role?: DiagnosisDraftEntry['role']
+      verificationStatus?: DiagnosisVerificationStatus
+      note?: string
+      evidence?: DiagnosisDraftEntry['evidence']
+    },
+  ): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 || adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) return false
     referenceDisplayCache.current.set(selection.catalogItemId, {
@@ -302,29 +416,42 @@ export function DiagnosisPage({
       display: selection.display,
       ...(selection.referenceConcept === undefined ? {} : { referenceConcept: selection.referenceConcept }),
     })
+    const role: DiagnosisDraftEntry['role'] = overrides?.role ?? (adoptedItems.some(item => item.role === 'primary') ? 'secondary' : 'primary')
     const rowId = buildSafeChangesetRowId('dx', selection.catalogItemId)
     const operations: ClinicianFieldEditOperation[] = [
       ...(role === 'primary' ? demoteOtherPrimaries() : []),
-      upsertDiagnosisRow(rowId, { catalogItemId: selection.catalogItemId, evidence, note, role, verificationStatus }),
+      upsertDiagnosisRow(rowId, {
+        catalogItemId: selection.catalogItemId,
+        evidence: overrides?.evidence,
+        note: overrides?.note,
+        role,
+        verificationStatus: overrides?.verificationStatus ?? 'provisional',
+      }),
     ]
-    return runGroupEdit(operations)
+    const saved = await runGroupEdit(operations)
+    if (saved) dismissDraftItem(selection.catalogItemId)
+    return saved
   }
 
-  const applyEntryEdit = async (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus, evidence: DiagnosisDraftEntry['evidence']): Promise<boolean> => {
+  const updateRow = async (
+    rowId: string,
+    patch: Partial<Pick<DiagnosisGroupItem, 'role' | 'verificationStatus' | 'note' | 'evidence'>>,
+  ): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined) return false
-    if (adoptedItems.some(item => item.rowId !== rowId && item.catalogItemId === selection.catalogItemId)) return false
-
-    referenceDisplayCache.current.set(selection.catalogItemId, {
-      code: selection.code,
-      display: selection.display,
-      ...(selection.referenceConcept === undefined ? {} : { referenceConcept: selection.referenceConcept }),
-    })
-
+    const nextRole = patch.role ?? target.role
+    const nextStatus = patch.verificationStatus ?? target.verificationStatus ?? 'provisional'
+    if (nextRole === 'primary' && nextStatus === 'refuted') return false
     const operations: ClinicianFieldEditOperation[] = [
-      ...(role === 'primary' ? demoteOtherPrimaries(rowId) : []),
-      upsertDiagnosisRow(rowId, { catalogItemId: selection.catalogItemId, evidence, note, role, verificationStatus }),
+      ...(nextRole === 'primary' ? demoteOtherPrimaries(rowId) : []),
+      upsertDiagnosisRow(rowId, {
+        catalogItemId: target.catalogItemId,
+        role: nextRole,
+        verificationStatus: nextStatus,
+        note: patch.note !== undefined ? patch.note : target.note,
+        evidence: patch.evidence !== undefined ? patch.evidence : target.evidence,
+      }),
     ]
     return runGroupEdit(operations)
   }
@@ -336,22 +463,13 @@ export function DiagnosisPage({
       void runGroupEdit([], true)
       return
     }
-    const operations: ClinicianFieldEditOperation[] = [
-      { kind: 'delete-row', fieldPath: 'diagnosis.items', rowId },
-    ]
-
-    void runGroupEdit(operations)
+    void runGroupEdit([{ kind: 'delete-row', fieldPath: 'diagnosis.items', rowId }])
   }
 
   const promoteDraftEntryToPrimary = (rowId: string) => {
-    if (readOnly || mutationPending) return
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined || target.role === 'primary' || target.verificationStatus === 'refuted') return
-    const operations: ClinicianFieldEditOperation[] = [
-      ...demoteOtherPrimaries(rowId),
-      upsertDiagnosisRow(target.rowId, { ...target, role: 'primary' }),
-    ]
-    if (operations.length > 0) void runGroupEdit(operations)
+    void updateRow(rowId, { role: 'primary' })
   }
 
   const promoteConfirmedEntryToPrimary = (catalogItemId: string) => {
@@ -364,15 +482,17 @@ export function DiagnosisPage({
 
   const editConfirmedEntries = () => {
     if (readOnly || mutationPending || state?.confirmation === undefined) return
-    const entries = adoptedItems.length === 0 ? state.confirmation.entries
+    const entries = adoptedItems.length === 0
+      ? state.confirmation.entries
       : state.confirmation.entries.filter(entry => entry.role === 'primary' && !usedCatalogItemIds.has(entry.catalogItemId))
     const operations = buildConfirmedUpsertOperations(entries)
     if (operations.length > 0) {
-      void runGroupEdit(operations).then(saved => {
+      void runGroupEdit(operations).then((saved) => {
         const primary = state.confirmation?.entries.find(entry => entry.role === 'primary')
         if (saved && primary) {
-          setComposerEditRowId(buildSafeChangesetRowId('dx', primary.catalogItemId))
-          setComposerOpen(true)
+          const nextRowId = buildSafeChangesetRowId('dx', primary.catalogItemId)
+          setOpenStatusRowId(nextRowId)
+          requestAnimationFrame(() => primaryStatusTriggerRef.current?.focus())
         }
       })
     }
@@ -380,48 +500,122 @@ export function DiagnosisPage({
 
   const openedVerification = useRef(false)
   useEffect(() => {
-    if (!verifyPrimary) { openedVerification.current = false; return }
+    if (!verifyPrimary) {
+      openedVerification.current = false
+      return
+    }
     if (openedVerification.current || mutationPending || readOnly) return
     openedVerification.current = true
     const primary = adoptedItems.find(item => item.role === 'primary')
     if (primary) {
-      setComposerEditRowId(primary.rowId)
-      setComposerOpen(true)
+      setOpenStatusRowId(primary.rowId)
+      requestAnimationFrame(() => primaryStatusTriggerRef.current?.focus())
     } else {
       editConfirmedEntries()
     }
   })
 
   const primaryCount = adoptedItems.filter(item => item.role === 'primary').length
-
   const confirmedEntries = state?.confirmation?.entries.toSorted(primaryFirst) ?? []
 
   const hasUpdates = useRecordUpdates(caseId, state?.confirmation?.confirmedAt)
   const updateBadge = hasUpdates && !readOnly ? <Badge variant="warning">{zh ? '有新资料' : 'New information'}</Badge> : null
   const adoptionError = dxGroup && controller?.adoptMutation.variables?.groupId === dxGroup.groupId
-    ? controller.adoptMutation.error : null
+    ? controller.adoptMutation.error
+    : null
   const primaryIssue = previewGroup?.issues.find(issue => issue.code === 'DIAGNOSIS_PRIMARY_REQUIRED')
-  const composerTarget = useMemo<DiagnosisComposerTarget | undefined>(() => {
-    if (composerEditRowId === undefined) return undefined
-    const target = adoptedItems.find(item => item.rowId === composerEditRowId)
-    if (target === undefined) return undefined
-    const info = resolveDisplay(target.catalogItemId)
-    return {
-      key: target.rowId,
-      catalogItemId: target.catalogItemId,
-      code: info.code,
-      display: info.display,
-      note: target.note ?? '',
-      ...(info.referenceConcept === undefined ? {} : { referenceConcept: info.referenceConcept }),
-      role: target.role,
-      evidence: target.evidence,
-      verificationStatus: target.verificationStatus,
-    }
-  }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale, referenceById, referenceSearch.data])
 
-  const composerDefaultRole: DiagnosisDraftEntry['role'] = adoptedItems.some(item => item.role === 'primary')
-    ? 'secondary'
-    : 'primary'
+  // Build inline autocomplete catalog options (remote ICD-10 with local common fallback + pinyin matching).
+  const remoteItems = referenceSearch.data?.items ?? []
+  const useLocalCatalog = referenceSearch.isError
+    || (searchInput.trim().length === 0 && referenceSearch.data !== undefined && remoteItems.length === 0)
+    || referenceSearch.data === undefined
+
+  const catalogOptions = useMemo<InlineCatalogOption<DiagnosisCatalogSelection>[]>(() => {
+    const query = searchInput.trim()
+    if (useLocalCatalog) {
+      return catalog
+        .filter((item) => {
+          const display = zh ? item.nameZh : item.nameEn
+          return matchesInlineCatalogQuery(query, [display, item.nameZh, item.nameEn, item.code])
+        })
+        .slice(0, 12)
+        .map((item) => {
+          const display = zh ? item.nameZh : item.nameEn
+          const added = usedCatalogItemIds.has(item.id)
+          return {
+            id: item.id,
+            label: display,
+            code: item.code,
+            secondary: zh ? '本院常用' : 'Local common',
+            disabled: added || adoptedItems.length >= 8,
+            disabledReason: added ? (zh ? '已添加' : 'Added') : undefined,
+            badge: added ? { text: zh ? '已添加' : 'Added', variant: 'secondary' as const } : undefined,
+            item: { catalogItemId: item.id, code: item.code, display },
+          }
+        })
+    }
+
+    // Merge matching local common diagnoses first when typing pinyin abbreviations so doctors always get instant local hits.
+    const seenIds = new Set<string>()
+    const merged: InlineCatalogOption<DiagnosisCatalogSelection>[] = []
+    for (const item of remoteItems) {
+      seenIds.add(item.id)
+      const inactive = item.status !== 'active'
+      const added = usedCatalogItemIds.has(item.id)
+      const selection: DiagnosisCatalogSelection = {
+        catalogItemId: item.id,
+        code: item.code,
+        display: item.display,
+        referenceConcept: diagnosisReferenceSnapshot(item),
+      }
+      merged.push({
+        id: item.id,
+        label: item.display,
+        code: item.code,
+        disabled: inactive || added || adoptedItems.length >= 8,
+        disabledReason: added ? (zh ? '已添加' : 'Added') : inactive ? (zh ? '停用' : 'Inactive') : undefined,
+        badge: added
+          ? { text: zh ? '已添加' : 'Added', variant: 'secondary' as const }
+          : inactive
+            ? { text: zh ? '停用' : 'Inactive', variant: 'secondary' as const }
+            : undefined,
+        item: selection,
+      })
+    }
+    if (query.length > 0) {
+      for (const local of catalog) {
+        if (seenIds.has(local.id)) continue
+        const display = zh ? local.nameZh : local.nameEn
+        if (!matchesInlineCatalogQuery(query, [display, local.nameZh, local.nameEn, local.code])) continue
+        const added = usedCatalogItemIds.has(local.id)
+        merged.unshift({
+          id: local.id,
+          label: display,
+          code: local.code,
+          secondary: zh ? '本院常用' : 'Local common',
+          disabled: added || adoptedItems.length >= 8,
+          disabledReason: added ? (zh ? '已添加' : 'Added') : undefined,
+          badge: added ? { text: zh ? '已添加' : 'Added', variant: 'secondary' as const } : undefined,
+          item: { catalogItemId: local.id, code: local.code, display },
+        })
+      }
+    }
+    return merged.slice(0, 15)
+  }, [adoptedItems.length, catalog, remoteItems, searchInput, useLocalCatalog, usedCatalogItemIds, zh])
+
+  const quickStripItems = useMemo(() => {
+    if (readOnly || adoptedItems.length >= 8) return []
+    return catalog
+      .filter(item => !usedCatalogItemIds.has(item.id))
+      .slice(0, 6)
+      .map(item => ({
+        id: item.id,
+        label: zh ? item.nameZh : item.nameEn,
+        ariaLabel: `${zh ? '快速添加诊断' : 'Quick add diagnosis'} ${zh ? item.nameZh : item.nameEn}`,
+        title: item.code,
+      }))
+  }, [adoptedItems.length, catalog, readOnly, usedCatalogItemIds, zh])
 
   if (readOnly && state?.confirmation === undefined) {
     return (
@@ -431,37 +625,25 @@ export function DiagnosisPage({
     )
   }
 
-  const draftEntrySection = (
-    <section aria-label={zh ? '填写诊断' : 'Enter diagnosis'} className="flex min-w-0 flex-col gap-3">
+  const draftHeaderSection = (
+    <section aria-label={zh ? '填写诊断' : 'Enter diagnosis'} className="flex min-w-0 flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold" id="diagnosis-heading">{messages.diagnosis}
-          <Badge variant="outline">{zh ? '草稿' : 'Draft'}</Badge>
+        <h3 className="flex items-center gap-2 text-sm font-semibold" id="diagnosis-heading">
+          {messages.diagnosis}
+          <Badge variant="outline">{zh ? `待签批 ${adoptedItems.length} / 8` : `${adoptedItems.length} / 8 pending`}</Badge>
         </h3>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button
-            aria-label={messages.addDiagnosis}
-            data-agent-catalog-trigger="diagnosis"
-            disabled={mutationPending || adoptedItems.length >= 8}
-            onClick={() => {
-              setComposerEditRowId(undefined)
-              setComposerOpen(true)
-            }}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <PlusIcon data-icon="inline-start" />
-            {zh ? '添加' : 'Add'}
-          </Button>
           {adoptedItems.length > 0 ? (
-            <Button data-agent-responsibility=""
+            <Button
+              agentResponsibility
               disabled={mutationPending}
               onClick={() => { void runGroupEdit([], true) }}
               size="sm"
               type="button"
               variant="ghost"
             >
-              <Trash2Icon aria-hidden="true" /><span className="sr-only">{zh ? '清空待签批诊断' : 'Clear pending diagnoses'}</span>
+              <Trash2Icon aria-hidden="true" />
+              <span className="sr-only">{zh ? '清空待签批诊断' : 'Clear pending diagnoses'}</span>
             </Button>
           ) : null}
         </div>
@@ -476,81 +658,6 @@ export function DiagnosisPage({
           <AlertTitle>{primaryIssue?.message ?? messages.diagnosisPrimaryRequiredDescription}</AlertTitle>
         </Alert>
       ) : null}
-
-      <DoctorDraftEditorScope id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId} open={composerOpen}>
-        {commit => (
-          <DiagnosisComposerDialog
-            errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
-            atCapacity={adoptedItems.length >= 8}
-            defaultRole={composerDefaultRole}
-            disabled={mutationPending}
-            excludedIds={composerEditRowId === undefined
-              ? usedCatalogItemIds
-              : new Set(adoptedItems.filter(item => item.rowId !== composerEditRowId).map(item => item.catalogItemId))}
-            localCatalog={catalog}
-            locale={locale}
-            evidenceOptions={evidenceOptions}
-            onConfirm={async (selection, role, note, verificationStatus, evidence) => {
-              const previous = composerEditRowId === undefined
-                ? undefined
-                : adoptedItems.find(item => item.rowId === composerEditRowId)
-              const accepted = composerEditRowId === undefined
-                ? await addEntry(selection, role, note, verificationStatus, evidence)
-                : await applyEntryEdit(composerEditRowId, selection, role, note, verificationStatus, evidence)
-              if (!accepted) return false
-              commit()
-              if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
-              return true
-            }}
-            onOpenChange={open => {
-              setComposerOpen(open)
-              if (!open && verifyPrimary) onVerificationClose?.()
-            }}
-            open={composerOpen}
-            pendingItems={
-              <section aria-label={zh ? '本次待签批诊断' : 'Pending diagnoses'} className="flex flex-col gap-2 border-b p-4">
-                <p className="text-sm font-medium">
-                  {zh ? `待签批 ${adoptedItems.length} 项 · 最多 8 项` : `${adoptedItems.length} pending · Up to 8`}
-                </p>
-                {adoptedItems.map((entry) => {
-                  const info = resolveDisplay(entry.catalogItemId)
-                  return (
-                    <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.rowId}>
-                      <div className="min-w-0">
-                        <Button data-agent-responsibility=""
-                          aria-label={`${zh ? '编辑待签批诊断' : 'Edit pending diagnosis'} ${info.display}`}
-                          className="h-auto whitespace-normal text-left"
-                          disabled={mutationPending}
-                          onClick={() => setComposerEditRowId(entry.rowId)}
-                          type="button"
-                          variant="ghost"
-                        >
-                          {info.display} · {diagnosisRoleLabel(entry, zh)} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
-                        </Button>
-                        {entry.note ? <p className="break-words text-xs text-muted-foreground">{entry.note}</p> : null}
-                      </div>
-                      <Button data-agent-responsibility=""
-                        aria-label={`${zh ? '移除待签批诊断' : 'Remove pending diagnosis'} ${info.display}`}
-                        disabled={mutationPending}
-                        onClick={() => {
-                          removeEntry(entry.rowId)
-                          if (composerEditRowId === entry.rowId) setComposerEditRowId(undefined)
-                        }}
-                        type="button"
-                        variant="ghost"
-                      >
-                        {zh ? '移除' : 'Remove'}
-                      </Button>
-                    </div>
-                  )
-                })}
-              </section>
-            }
-            search={referenceSearch}
-            target={composerTarget}
-          />
-        )}
-      </DoctorDraftEditorScope>
     </section>
   )
 
@@ -563,6 +670,7 @@ export function DiagnosisPage({
       return removal ? [removal, ...fills] : fills
     }),
   ])
+
   const pendingSection = (
     <section aria-label={zh ? '待签批诊断清单' : 'Pending diagnosis changes'} className="flex min-w-0 flex-col gap-2.5">
       {!readOnly && unadoptedCount > 0 && dxGroup !== undefined ? (
@@ -582,21 +690,59 @@ export function DiagnosisPage({
         />
       ) : null}
 
-      {expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
-        </p>
-      ) : (
-        <div className="flex flex-col overflow-x-auto rounded-lg border [&>*]:min-w-[36rem] [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
-          <div className="grid grid-cols-[1.75rem_4.75rem_1.25fr_5.5rem_1fr_5.25rem] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-            <span>#</span><span>{messages.diagnosisRole}</span><span>{messages.diagnosis}</span><span>{zh ? '诊断状态' : 'Diagnosis status'}</span><span>{zh ? '依据' : 'Evidence'}</span>
+      <InlineOrderGridFrame
+        footer={
+          <>
+            <span>
+              {zh
+                ? '点击状态胶囊切换四态 · 点「次诊断」一键升主 · 按 / 跳转末行录入'
+                : 'Click status pill to switch · click Secondary to promote · press / to search'}
+            </span>
+            <span className="font-mono tabular-nums">
+              {zh ? `待签 ${adoptedItems.length} / 8 项` : `${adoptedItems.length} / 8 pending`}
+            </span>
+          </>
+        }
+        quickStrip={
+          <InlineOrderGridQuickStrip
+            agentResponsibility
+            disabled={mutationPending}
+            items={quickStripItems}
+            label={zh ? '高频补选：' : 'Quick add:'}
+            onPick={(catalogId) => {
+              const found = catalogById.get(catalogId)
+              if (!found) return
+              void addEntry({
+                catalogItemId: found.id,
+                code: found.code,
+                display: zh ? found.nameZh : found.nameEn,
+              })
+            }}
+          />
+        }
+      >
+        <div className="flex min-w-[40rem] flex-col [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
+          <div className="grid grid-cols-[1.75rem_4.75rem_minmax(11rem,1.25fr)_6.75rem_minmax(8rem,1fr)_minmax(8rem,0.9fr)_2.5rem] items-center gap-2 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground">
+            <span>#</span>
+            <span>{messages.diagnosisRole}</span>
+            <span>{messages.diagnosis}</span>
+            <span>{zh ? '诊断状态' : 'Diagnosis status'}</span>
+            <span>{zh ? '依据' : 'Evidence'}</span>
+            <span>{messages.diagnosisNote}</span>
+            <span className="sr-only">{zh ? '操作' : 'Actions'}</span>
           </div>
+
           {expiredRemovals.map(draft => (
             <CommittedRowRemoval
-              key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
-              pending={mutationPending} onDismiss={draftId => dxGroup && controller?.dismissDraft(dxGroup.groupId, draftId)}
+              key={draft.draftId}
+              draft={draft}
+              locale={locale}
+              disabled={readOnly}
+              pending={mutationPending}
+              onDismiss={draftId => dxGroup && controller?.dismissDraft(dxGroup.groupId, draftId)}
             />
           ))}
+
           {adoptedItems.map((entry, rowIndex) => {
             const info = resolveDisplay(entry.catalogItemId)
             const removeDraft = removeDraftByRowId.get(entry.rowId)
@@ -605,38 +751,31 @@ export function DiagnosisPage({
               draft: removeDraft,
               previewGroup,
             })
+            const currentStatus = entry.verificationStatus ?? 'provisional'
+            const entryEvidence = entry.evidence ?? []
+            const evidenceChoices = new Map(evidenceOptions.map(option => [evidenceKey(option.ref), option]))
+            for (const ref of entryEvidence) {
+              const key = evidenceKey(ref)
+              if (!evidenceChoices.has(key)) {
+                evidenceChoices.set(key, { ref, label: zh ? '依据已失效' : 'Unavailable', text: '' })
+              }
+            }
+
             return (
               <InlineDraftListRow
                 actions={
                   !readOnly && removeDraft === undefined ? (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        data-diagnosis-edit=""
-                        data-primary-verification={entry.role === 'primary' ? '' : undefined}
-                        aria-label={`${zh ? '编辑' : 'Edit'} ${info.display}`}
-                        disabled={mutationPending}
-                        onClick={() => {
-                          setComposerEditRowId(entry.rowId)
-                          setComposerOpen(true)
-                        }}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        {entry.role === 'primary' ? (zh ? '核实' : 'Verify') : (zh ? '编辑' : 'Edit')}
-                      </Button>
-                      <Button
-                        agentResponsibility
-                        aria-label={`${zh ? '移除' : 'Remove'} ${info.display}`}
-                        disabled={mutationPending}
-                        onClick={() => removeEntry(entry.rowId)}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <Trash2Icon aria-hidden="true" />
-                      </Button>
-                    </div>
+                    <Button
+                      agentResponsibility
+                      aria-label={`${zh ? '移除' : 'Remove'} ${info.display}`}
+                      disabled={mutationPending}
+                      onClick={() => removeEntry(entry.rowId)}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <Trash2Icon aria-hidden="true" className="size-3.5" />
+                    </Button>
                   ) : null
                 }
                 disabled={readOnly}
@@ -664,11 +803,11 @@ export function DiagnosisPage({
                 pending={mutationPending}
                 stale={removeDraft?.stale ?? false}
               >
-                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                  <div className="grid min-w-0 grid-cols-[1.75rem_4.75rem_1.25fr_5.5rem_1fr] items-center gap-2">
+                <div className="group/row flex min-w-0 flex-col gap-1 text-sm">
+                  <div className="grid min-w-0 grid-cols-[1.75rem_4.75rem_minmax(11rem,1.25fr)_6.75rem_minmax(8rem,1fr)_minmax(8rem,0.9fr)] items-center gap-2">
                     <span className="font-mono text-xs text-muted-foreground tabular-nums">{rowIndex + 1}</span>
                     <DiagnosisRoleControl
-                      canPromote={!readOnly && removeDraft === undefined && entry.role === 'secondary' && entry.verificationStatus !== 'refuted'}
+                      canPromote={!readOnly && removeDraft === undefined && entry.role === 'secondary' && currentStatus !== 'refuted'}
                       disabled={mutationPending}
                       display={info.display}
                       locale={locale}
@@ -678,23 +817,170 @@ export function DiagnosisPage({
                       secondaryLabel={messages.secondaryDiagnosis}
                     />
                     <div className="min-w-0 break-words">
-                      <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : 'font-medium'}>{info.display}</span>
+                      <span className={currentStatus === 'refuted' ? 'text-muted-foreground line-through' : 'font-medium'}>
+                        {info.display}
+                      </span>
                       {entry.role === 'primary' && updateBadge}
-                      <span className="ml-1 font-mono text-xs text-muted-foreground">{info.code}</span>
+                      <span className="ml-1.5 font-mono text-xs text-muted-foreground">{info.code}</span>
                     </div>
-                    <Badge className="justify-self-start" variant={diagnosisStatusVariant(entry.verificationStatus)}>
-                      {diagnosisStatusLabel(locale, entry.verificationStatus)}
-                    </Badge>
-                    <DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} />
+
+                    <div className="min-w-0">
+                      {readOnly || removeDraft !== undefined ? (
+                        <Badge variant={diagnosisStatusVariant(currentStatus)}>
+                          {diagnosisStatusLabel(locale, currentStatus)}
+                        </Badge>
+                      ) : (
+                        <InlineCellPillPopover
+                          ariaLabel={`${zh ? '诊断状态' : 'Diagnosis status'} ${info.display}`}
+                          label={diagnosisStatusLabel(locale, currentStatus)}
+                          onOpenChange={(nextOpen) => {
+                            setOpenStatusRowId(nextOpen ? entry.rowId : null)
+                            if (!nextOpen && verifyPrimary && entry.role === 'primary') {
+                              onVerificationClose?.()
+                            }
+                          }}
+                          open={openStatusRowId === entry.rowId}
+                          title={zh ? '切换诊断状态' : 'Diagnosis status'}
+                          tone={statusPillTone(currentStatus)}
+                          triggerDataAttrs={entry.role === 'primary' ? { 'data-primary-verification': '' } : undefined}
+                          triggerRef={entry.role === 'primary' ? primaryStatusTriggerRef : undefined}
+                        >
+                          {(close) => (
+                            <div className="flex flex-col gap-2">
+                              <div className="flex flex-wrap gap-1">
+                                {diagnosisVerificationOptions(locale).map((option) => {
+                                  const isCurrent = option.value === currentStatus
+                                  const primaryRefuted = entry.role === 'primary' && option.value === 'refuted'
+                                  return (
+                                    <Button
+                                      key={option.value}
+                                      agentResponsibility
+                                      aria-pressed={isCurrent}
+                                      disabled={mutationPending || primaryRefuted}
+                                      onClick={() => {
+                                        void updateRow(entry.rowId, { verificationStatus: option.value }).then((ok) => {
+                                          if (ok) {
+                                            close()
+                                            if (verifyPrimary && entry.role === 'primary') onVerificationClose?.()
+                                          }
+                                        })
+                                      }}
+                                      size="xs"
+                                      type="button"
+                                      variant={isCurrent ? 'default' : 'outline'}
+                                    >
+                                      {option.label}
+                                    </Button>
+                                  )
+                                })}
+                              </div>
+                              {entry.role === 'primary' ? (
+                                <div className="flex flex-col gap-1.5 border-t pt-2">
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {zh ? '已排除的诊断不能作为主诊断。' : 'A ruled-out diagnosis cannot be primary.'}
+                                  </p>
+                                  <Button
+                                    agentResponsibility
+                                    className="self-start"
+                                    disabled={mutationPending}
+                                    onClick={() => {
+                                      void updateRow(entry.rowId, { role: 'secondary', verificationStatus: 'refuted' }).then((ok) => {
+                                        if (ok) close()
+                                      })
+                                    }}
+                                    size="xs"
+                                    type="button"
+                                    variant="ghost"
+                                  >
+                                    {zh ? '降为次诊断并标为已排除' : 'Demote to secondary & rule out'}
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+                          )}
+                        </InlineCellPillPopover>
+                      )}
+                    </div>
+
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      {entryEvidence.length > 0 ? (
+                        <DiagnosisEvidenceLinks evidence={entryEvidence} options={evidenceOptions} locale={locale} />
+                      ) : (readOnly || evidenceChoices.size === 0 ? <span className="text-xs text-muted-foreground">—</span> : null)}
+                      {!readOnly && removeDraft === undefined && evidenceChoices.size > 0 ? (
+                        <InlineCellPillPopover
+                          ariaLabel={`${zh ? '关联诊断依据' : 'Link evidence'} ${info.display}`}
+                          contentClassName="w-72"
+                          label={
+                            <span className="inline-flex items-center gap-0.5 text-muted-foreground">
+                              <PlusIcon aria-hidden="true" className="size-3" />
+                              {zh ? '依据' : 'Evidence'}
+                            </span>
+                          }
+                          onOpenChange={nextOpen => setOpenEvidenceRowId(nextOpen ? entry.rowId : null)}
+                          open={openEvidenceRowId === entry.rowId}
+                          title={zh ? '勾选诊断依据' : 'Select supporting evidence'}
+                        >
+                          {() => (
+                            <div className="flex flex-col gap-1">
+                              {Array.from(evidenceChoices, ([key, option]) => {
+                                const active = entryEvidence.some(ref => evidenceKey(ref) === key)
+                                return (
+                                  <Button
+                                    key={key}
+                                    agentResponsibility
+                                    aria-pressed={active}
+                                    className="h-auto justify-start whitespace-normal py-1.5 text-left"
+                                    disabled={mutationPending}
+                                    onClick={() => {
+                                      const nextEvidence = active
+                                        ? entryEvidence.filter(ref => evidenceKey(ref) !== key)
+                                        : [...entryEvidence, option.ref]
+                                      void updateRow(entry.rowId, { evidence: nextEvidence })
+                                    }}
+                                    size="xs"
+                                    title={option.text}
+                                    type="button"
+                                    variant={active ? 'secondary' : 'ghost'}
+                                  >
+                                    {active ? <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-info" /> : null}
+                                    <span className="min-w-0 flex-1">{option.label}</span>
+                                  </Button>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </InlineCellPillPopover>
+                      ) : null}
+                    </div>
+
+                    <div className="min-w-0">
+                      {readOnly || removeDraft !== undefined ? (
+                        <span className="block truncate text-xs text-muted-foreground">{entry.note || '—'}</span>
+                      ) : (
+                        <InlineDiagnosisNoteCell
+                          disabled={mutationPending}
+                          display={info.display}
+                          initialNote={entry.note ?? ''}
+                          locale={locale}
+                          onCommit={nextNote => updateRow(entry.rowId, { note: nextNote })}
+                        />
+                      )}
+                    </div>
                   </div>
-                  {entry.note ? <p className="text-xs text-muted-foreground break-words">{entry.note}</p> : null}
-                  <ListRowFieldDrafts group={otherFieldsGroup} rowId={entry.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
+                  <ListRowFieldDrafts
+                    group={otherFieldsGroup}
+                    rowId={entry.rowId}
+                    controller={controller}
+                    locale={locale}
+                    disabled={readOnly}
+                    previewGroup={previewGroup}
+                  />
                 </div>
               </InlineDraftListRow>
             )
           })}
 
-          {[...statusSuggestions, ...agentAddRows.map(row => ({ ...row, status: undefined }))].map(suggestion => {
+          {[...statusSuggestions, ...agentAddRows.map(row => ({ ...row, status: undefined }))].map((suggestion) => {
             const { draft, item } = suggestion
             const info = resolveDisplay(item.catalogItemId)
             const status = suggestion.status
@@ -707,7 +993,9 @@ export function DiagnosisPage({
                 key={draft.draftId}
                 locale={locale}
                 onAdopt={confirmStale => dxGroup && controller?.adoptMutation.mutate({
-                  scope: 'entry', groupId: dxGroup.groupId, draftId: draft.draftId,
+                  scope: 'entry',
+                  groupId: dxGroup.groupId,
+                  draftId: draft.draftId,
                   ...(confirmStale ? { confirmStale: true } : {}),
                 })}
                 onDismiss={() => dxGroup && controller?.dismissDraft(dxGroup.groupId, draft.draftId)}
@@ -716,7 +1004,9 @@ export function DiagnosisPage({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{info.display}</span>
                   <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
-                  {status ? <span>{zh ? '改为' : 'Change to'} {diagnosisStatusLabel(locale, status)}</span> : (
+                  {status ? (
+                    <span>{zh ? '改为' : 'Change to'} {diagnosisStatusLabel(locale, status)}</span>
+                  ) : (
                     <span>{diagnosisRoleLabel(item, zh)} · {diagnosisStatusLabel(locale, item.verificationStatus)}</span>
                   )}
                 </div>
@@ -724,8 +1014,40 @@ export function DiagnosisPage({
               </OutpatientSuggestionRow>
             )
           })}
+
+          {!readOnly ? (
+            <div className="border-t bg-info/5 px-3 py-2">
+              <InlineCatalogAddRow
+                agentResponsibility
+                catalogType="diagnosis"
+                disabled={mutationPending || adoptedItems.length >= 8}
+                emptyText={zh ? '没有匹配的诊断记录' : 'No matching diagnoses'}
+                errorMessage={referenceSearch.isError ? (zh ? '全局目录暂不可用，已切换本院常用目录。' : 'Global catalog unavailable; showing local common items.') : null}
+                headerHint={zh ? '疾病诊断目录（名称 / 拼音 / ICD-10）' : 'Diagnosis catalog (name or ICD-10)'}
+                inputAriaLabel={messages.addDiagnosis}
+                items={catalogOptions}
+                loading={referenceSearch.isFetching}
+                onOpenChange={setSearchOpen}
+                onRetry={() => referenceSearch.onSearch(searchInput.trim(), 1)}
+                onSelect={selection => addEntry(selection)}
+                onValueChange={setSearchInput}
+                placeholder={adoptedItems.length >= 8
+                  ? (zh ? '已达 8 条诊断上限' : 'Maximum of 8 diagnoses reached')
+                  : (zh ? '输入诊断名称、拼音首字母或 ICD-10，回车新增一行…' : 'Type diagnosis name or ICD-10 and press Enter…')}
+                retryLabel={zh ? '重试目录' : 'Retry'}
+                value={searchInput}
+              />
+            </div>
+          ) : null}
+
+          {readOnly && expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRows.length === 0 ? (
+            <p className="px-3 py-3 text-xs text-muted-foreground">
+              {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
+            </p>
+          ) : null}
         </div>
-      )}
+      </InlineOrderGridFrame>
+
       <OutpatientPackSuggestionsSection
         caseId={caseId}
         disabled={readOnly || mutationPending}
@@ -747,7 +1069,7 @@ export function DiagnosisPage({
       tabIndex={-1}
     >
       {adoptionError ? <Alert variant="destructive"><AlertDescription>{adoptionError.message}</AlertDescription></Alert> : null}
-      {editError === null || composerOpen ? null : (
+      {editError === null ? null : (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}</AlertTitle>
@@ -757,7 +1079,7 @@ export function DiagnosisPage({
 
       <DoctorOrderWorkspace
         details={null}
-        entry={readOnly ? null : draftEntrySection}
+        entry={readOnly ? null : draftHeaderSection}
         hasRecords={state?.confirmation !== undefined}
         pending={pendingSection}
         records={state?.confirmation === undefined ? null : (
@@ -807,15 +1129,23 @@ export function DiagnosisPage({
                               role={entry.role}
                               secondaryLabel={messages.secondaryDiagnosis}
                             />
-                            {entry.role === 'primary' && primaryCount === 0 && !usedCatalogItemIds.has(entry.catalogItemId) && !readOnly && <>
-                              {updateBadge}
-                              <Button data-agent-responsibility="" data-primary-verification="" size="xs" variant="outline"
-                                aria-label={`${zh ? '核实主诊断' : 'Verify primary'} · ${entry.display}`}
-                                disabled={mutationPending || adoptedItems.length >= 8}
-                                onClick={() => editConfirmedEntries()} type="button">
-                                {zh ? '核实' : 'Verify'}
-                              </Button>
-                            </>}
+                            {entry.role === 'primary' && primaryCount === 0 && !usedCatalogItemIds.has(entry.catalogItemId) && !readOnly && (
+                              <>
+                                {updateBadge}
+                                <Button
+                                  agentResponsibility
+                                  data-primary-verification=""
+                                  size="xs"
+                                  variant="outline"
+                                  aria-label={`${zh ? '核实主诊断' : 'Verify primary'} · ${entry.display}`}
+                                  disabled={mutationPending || adoptedItems.length >= 8}
+                                  onClick={() => editConfirmedEntries()}
+                                  type="button"
+                                >
+                                  {zh ? '核实' : 'Verify'}
+                                </Button>
+                              </>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell className="whitespace-normal break-words font-medium">
@@ -829,7 +1159,9 @@ export function DiagnosisPage({
                             {diagnosisStatusLabel(locale, entry.verificationStatus)}
                           </Badge>
                         </TableCell>
-                        <TableCell className="whitespace-normal"><DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} /></TableCell>
+                        <TableCell className="whitespace-normal">
+                          <DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} />
+                        </TableCell>
                         <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
                           {entry.note || (zh ? '未填写备注' : 'No note recorded')}
                         </TableCell>
