@@ -2806,4 +2806,123 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
     const replayed = restoreClinicalChangesetResponseSchema.parse(await replayRes.json()).data
     expect(replayed.restoredDraftIds).toEqual(['draft-restore-assess'])
   })
+
+  it('恢复已丢弃的处方草稿时实时重算 CDS 预检：期间新增用药过敏后恢复即刻拦截，不沿用旧绿灯', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started: claimed } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const doctorSession = await fetchSessionContext(runtime, doctorCookie)
+    const doctorRoleId = doctorSession.actor.practitionerRoleId!
+    const agentGrant = await issueDoctorAssistGrant(
+      runtime,
+      adminCookie,
+      doctorRoleId,
+      ['clinical-changeset.read', 'clinical-changeset.propose'],
+    )
+
+    // 1. 尚无用药过敏时起草奥司他韦处方建议，预检应通过
+    const proposeRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${agentGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: 0,
+          turnId: 'turn-restore-rx-1',
+          proposals: [
+            {
+              groupKind: 'prescription-sheet',
+              entries: [
+                {
+                  draftId: 'draft-restore-rx',
+                  fieldPath: 'prescription.items[rx-restore-1]',
+                  operation: 'list-add',
+                  rowId: 'rx-restore-1',
+                  value: {
+                    rowId: 'rx-restore-1',
+                    catalogItemId: 'medication-oseltamivir',
+                    courseDays: 5,
+                    doseText: '75 mg',
+                    frequencyCode: 'BID',
+                    routeCode: 'PO',
+                    quantity: 10,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    })
+    expect(proposeRes.status).toBe(200)
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json()).data
+    const rxGroup = proposed.changeset.groups.find(g => g.groupKind === 'prescription-sheet')!
+    expect(rxGroup.agentDrafts[0]?.precheck.cdsEvaluated).toBe(true)
+    expect(rxGroup.agentDrafts[0]?.precheck.status).toBe('passed')
+
+    // 2. 医生忽略该处方建议，组转为 discarded 并在 dismissedAgentDrafts 留档
+    const dismissRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/dismiss', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: proposed.changeset.rev,
+          mode: 'entries',
+          groupId: rxGroup.groupId,
+          draftIds: ['draft-restore-rx'],
+        },
+      }),
+    })
+    expect(dismissRes.status).toBe(200)
+    const dismissed = dismissClinicalChangesetResponseSchema.parse(await dismissRes.json()).data
+
+    // 3. 问诊期间患者补录奥司他韦明确过敏史
+    runtime.fhir.create({ epoch: 'epoch-1', workspaceId: 'workspace-demo' }, {
+      category: ['medication'],
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }] },
+      code: {
+        coding: [{
+          code: 'OSELTAMIVIR',
+          display: '磷酸奥司他韦胶囊',
+          system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/synthetic-medication',
+        }],
+        text: '奥司他韦过敏',
+      },
+      criticality: 'high',
+      id: `allergy-${randomUUID()}`,
+      patient: { reference: `Patient/${claimed.patientId}` },
+      resourceType: 'AllergyIntolerance',
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }] },
+    })
+
+    // 4. 从已忽略列表恢复该处方草稿：应立刻重跑 CDS 预检并呈现 blocked（hard-block）
+    const restoreRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/restore', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: dismissed.changeset.rev,
+          groupId: rxGroup.groupId,
+          draftIds: ['draft-restore-rx'],
+        },
+      }),
+    })
+    const restoreText = await restoreRes.text()
+    expect(restoreRes.status, restoreText).toBe(200)
+    const restored = restoreClinicalChangesetResponseSchema.parse(JSON.parse(restoreText)).data
+    const activeRxGroup = restored.changeset.groups.find(g => g.groupKind === 'prescription-sheet' && g.status === 'draft')!
+    const restoredDraft = activeRxGroup.agentDrafts.find(d => d.draftId === 'draft-restore-rx')!
+    expect(restoredDraft.precheck.cdsEvaluated).toBe(true)
+    expect(restoredDraft.precheck.status).toBe('blocked')
+    expect(restoredDraft.precheck.issues.some(issue => issue.severity === 'hard-block' && issue.source === 'cds')).toBe(true)
+  })
 })

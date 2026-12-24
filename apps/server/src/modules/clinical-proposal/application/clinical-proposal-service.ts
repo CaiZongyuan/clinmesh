@@ -39,6 +39,7 @@ import {
   restoreClinicalChangesetInputSchema,
   editClinicalChangesetDataSchema,
   editClinicalChangesetInputSchema,
+  isEnabledChangesetGroupKind,
   inspectDownstreamReturnOccupancy,
   classifyClinicalNoteDraft,
   parseChangesetFieldPath,
@@ -2444,6 +2445,93 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const parsed = restoreClinicalChangesetInputSchema.parse(input.body)
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
 
+    // 先校验静态身份规则并优先重放既有幂等回执，避免写事务外重复计算预检或受后续状态变更干扰
+    this.#assertClinicianActor(input.context)
+    const replayed = this.#commands.replayIfExists({
+      context: input.context,
+      dataSchema: restoreClinicalChangesetDataSchema,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: parsed,
+      operation: 'clinical-changeset.restore',
+    })
+    if (replayed !== null) {
+      return replayed
+    }
+
+    // 在开启 SQLite 写事务前同步重跑静态/CDS 预检，避免恢复已丢弃建议时沿用过期绿灯快照
+    const subjectSnapshot = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
+    const nowBeforeTx = this.#currentTime(input.context)
+    const refreshedPrechecks = new Map<string, ChangesetStaticPrecheckResult>()
+    const snapshotChangeset = this.#repository.findOpenChangesetBySubject(
+      input.context,
+      subjectSnapshot.subjectKind,
+      subjectSnapshot.subjectId,
+    )
+    if (snapshotChangeset !== undefined && snapshotChangeset.rev === parsed.expectedRev) {
+      const snapshotGroups = this.#repository.listGroupsByChangeset(input.context, snapshotChangeset.changeset_id)
+      const snapshotOpenBySlot = new Map<string, ClinicalChangesetGroupRow>()
+      for (const group of snapshotGroups) {
+        if (group.status === 'draft' || group.status === 'queued' || group.status === 'executing'
+          || group.status === 'failed' || group.status === 'ambiguous') {
+          const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+          if (slotKey !== null) snapshotOpenBySlot.set(slotKey, group)
+        }
+      }
+      const requestedIdSet = new Set(parsed.draftIds)
+      for (const group of snapshotGroups) {
+        if (group.status !== 'draft' && group.status !== 'discarded') continue
+        if (parsed.groupId !== undefined && group.group_id !== parsed.groupId) continue
+        if (!isEnabledChangesetGroupKind(group.group_kind)) continue
+        const dismissed = group.dismissed_drafts ?? []
+        if (dismissed.length === 0) continue
+
+        const slotKey = changesetGroupSlotKey(group.group_kind, group.investigation_kind)
+        const targetForPayload = group.status === 'draft'
+          ? group
+          : (slotKey === null ? undefined : snapshotOpenBySlot.get(slotKey))
+        const basePayload = targetForPayload !== undefined && targetForPayload.status === 'draft'
+          ? parseGroupPayloadJson(targetForPayload.payload_json)
+          : {}
+
+        for (const entry of dismissed) {
+          if (!requestedIdSet.has(entry.draftId)) continue
+          let candidatePayload = basePayload
+          try {
+            candidatePayload = applyAgentDraftEntryToPayload(
+              basePayload,
+              group.group_kind,
+              {
+                fieldPath: entry.fieldPath,
+                kind: entry.kind,
+                ...(entry.rowId === undefined ? {} : { rowId: entry.rowId }),
+                ...(entry.value === undefined ? {} : { value: entry.value }),
+                ...(entry.committedRow === undefined ? {} : { committedRow: entry.committedRow }),
+              },
+              { investigationKind: group.investigation_kind, orderAction: group.order_action },
+            ).payload
+          } catch {
+            // 候选合并失败将交由静态预检反馈为 schema/domain 问题，不中断恢复流程
+          }
+          const precheck = runStaticPrecheck({
+            context: input.context,
+            cds: this.#optional.cds,
+            subject: {
+              subjectKind: subjectSnapshot.subjectKind,
+              subjectId: subjectSnapshot.subjectId,
+              patientId: subjectSnapshot.patientId,
+              asOf: nowBeforeTx,
+            },
+            groupKind: group.group_kind,
+            investigationKind: group.investigation_kind,
+            orderAction: group.order_action,
+            candidatePayload,
+          })
+          refreshedPrechecks.set(`${group.group_id}:${entry.draftId}`, precheck)
+        }
+      }
+    }
+
     return this.#commands.execute({
       authorize: () => {
         this.#assertClinicianActor(input.context)
@@ -2499,7 +2587,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const remainingDismissed: ChangesetAgentDraftEntry[] = []
         for (const entry of dismissed) {
           if (targetIdSet.has(entry.draftId)) {
-            toRestore.push(entry)
+            const freshPrecheck = refreshedPrechecks.get(`${group.group_id}:${entry.draftId}`)
+            toRestore.push(freshPrecheck === undefined ? entry : { ...entry, precheck: freshPrecheck })
             matchedDraftIds.add(entry.draftId)
           } else {
             remainingDismissed.push(entry)
