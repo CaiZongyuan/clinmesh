@@ -169,87 +169,56 @@ export function PatientChoiceCards({
       role="group"
       aria-label={title}
       data-cm-openui-node="ChoiceCards"
-      className="cm-openui-card"
+      className="cm-openui-quick-replies-slot"
     >
-      <div className="cm-openui-sec-head">
-        <span className="cm-openui-sec-title">{title}</span>
-        <span className="cm-openui-sec-sub">可多选</span>
+      <div className="cm-openui-quick-replies">
+        {regularOptions.map((opt) => {
+          const active = selected.includes(opt.label)
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={active}
+              title={opt.description}
+              className={`cm-openui-quick-btn${isMutedRole(opt.role) ? ' is-deny' : ''}${active ? ' is-selected' : ''}`}
+              disabled={effectiveDisabled}
+              onClick={() => handleToggle(opt)}
+            >
+              {active ? <Check size={14} aria-hidden="true" /> : null}
+              <span>{opt.label}</span>
+            </button>
+          )
+        })}
+        {exclusiveOptions.map((opt) => {
+          const active = selected.includes(opt.label)
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={active}
+              title={opt.description}
+              className={`cm-openui-quick-btn is-deny${active ? ' is-selected' : ''}`}
+              disabled={effectiveDisabled}
+              onClick={() => handleToggle(opt)}
+            >
+              {active ? <Check size={14} aria-hidden="true" /> : null}
+              <span>{opt.label}</span>
+            </button>
+          )
+        })}
       </div>
-      {hasDescriptions ? (
-        <div className="cm-openui-tile-list">
-          {regularOptions.map((opt) => {
-            const active = selected.includes(opt.label)
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                className={`cm-openui-tile${isMutedRole(opt.role) ? ' is-muted' : ''}${active ? ' is-selected' : ''}`}
-                disabled={effectiveDisabled}
-                onClick={() => handleToggle(opt)}
-              >
-                <div className="cm-openui-tile-head">
-                  <span className="cm-openui-tile-title">{opt.label}</span>
-                  {active ? (
-                    <span className="cm-openui-tile-check" aria-hidden="true">
-                      <Check size={12} />
-                    </span>
-                  ) : null}
-                </div>
-                {opt.description ? <span className="cm-openui-tile-desc">{opt.description}</span> : null}
-              </button>
-            )
-          })}
-        </div>
-      ) : (
-        <div className="cm-openui-capsules">
-          {regularOptions.map((opt) => {
-            const active = selected.includes(opt.label)
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                className={`cm-openui-cap${isMutedRole(opt.role) ? ' is-muted' : ''}${active ? ' is-selected' : ''}`}
-                disabled={effectiveDisabled}
-                onClick={() => handleToggle(opt)}
-              >
-                {active ? <Check size={14} aria-hidden="true" /> : null}
-                <span>{opt.label}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-      {exclusiveOptions.length > 0 ? (
-        <div className="cm-openui-deny-row">
-          {exclusiveOptions.map((opt) => {
-            const active = selected.includes(opt.label)
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                className={`cm-openui-cap is-muted${active ? ' is-selected' : ''}`}
-                disabled={effectiveDisabled}
-                onClick={() => handleToggle(opt)}
-              >
-                {active ? <Check size={14} aria-hidden="true" /> : null}
-                <span>{opt.label}</span>
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
-      <div className="cm-openui-card-foot">
+      <div className="cm-openui-quick-multi-foot">
+        <span className="cm-openui-quick-multi-hint">
+          {selected.length > 0 ? `已选 ${selected.length} 项` : '可多选'}
+        </span>
         <button
           type="button"
-          className="cm-openui-btn-primary"
+          className="cm-openui-quick-submit"
           disabled={effectiveDisabled || !selected.length}
           onClick={() => onMessage?.(selected.join('、'))}
         >
           <span>{submitLabel ?? '确认发送'}</span>
-          <ArrowRight size={15} aria-hidden="true" />
+          <ArrowRight size={14} aria-hidden="true" />
         </button>
       </div>
     </div>

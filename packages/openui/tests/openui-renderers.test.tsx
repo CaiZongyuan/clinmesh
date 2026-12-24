@@ -92,14 +92,17 @@ describe('@clinmesh/openui renderers', () => {
     fireEvent.click(described.getByRole('button', { name: /压榨感/ }))
     described.unmount()
 
-    // ChoiceCards 多选与互斥
+    // ChoiceCards 多选无框胶囊与互斥（含带 description 的选项）
     const multi = render(
       <PatientOpenUiRenderer
         onIntakeAction={onAction}
-        program={'root = Col([c])\nc = ChoiceCards("伴随症状", [{"id":"a","label":"气短"},{"id":"b","label":"冷汗"},{"id":"n","label":"以上都没有","exclusive":true,"role":"deny"}], true)'}
+        program={'root = Col([c])\nc = ChoiceCards("伴随症状", [{"id":"a","label":"气短","description":"喘不上气"},{"id":"b","label":"冷汗"},{"id":"n","label":"以上都没有","exclusive":true,"role":"deny"}], true)'}
       />,
     )
+    expect(multi.container.querySelector('[data-cm-openui-node="ChoiceCards"]')?.className).toContain('cm-openui-quick-replies-slot')
+    expect(multi.container.querySelector('.cm-openui-card')).toBeNull()
     fireEvent.click(multi.getByRole('button', { name: '气短' }))
+    expect(multi.container.textContent).toContain('已选 1 项')
     fireEvent.click(multi.getByRole('button', { name: '以上都没有' }))
     expect(multi.getByRole('button', { name: '气短' }).getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(multi.getByRole('button', { name: '确认发送' }))
