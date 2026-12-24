@@ -35,16 +35,16 @@ const DEFAULT_GUIDELINE_SHEET_WIDTH = 760
 
 const JOURNAL_HEADER_RE = /^(?:·\s*\d+\s*·\s*.*|.*杂志\s*\d{4}\s*年.*第\s*\d+\s*卷.*)$/u
 const TABLE_TITLE_RE = /^(?:表|图)\s*\d+[\s\S]*$/u
-const TABLE_HEADER_ONLY_RE = /^(?:推荐意见|建议分类|推荐类别|推荐等级|证据级别|证据等级|建议|分类|类别|级别|分级)(?:\s+(?:推荐意见|建议分类|推荐类别|推荐等级|证据级别|证据等级|建议|分类|类别|级别|分级))*$/u
+const TABLE_HEADER_ONLY_RE = /^(?:推荐意见|建议分类|推荐类别|推荐等级|证据级别|证据等级|推荐|建议|分类|类别|证据|级别|分级)(?:\s+(?:推荐意见|建议分类|推荐类别|推荐等级|证据级别|证据等级|推荐|建议|分类|类别|证据|级别|分级))*$/u
 const TABLE_HEADER_PREFIX_RE = /^(?:推荐意见\s*建议\s*分类\s*证据级别|建议分类\s*证据级别|分类\s*证据级别|推荐类别\s*证据级别|推荐等级\s*证据等级|证据级别|证据等级)\s*(?=[\u4e00-\u9fff])/u
 const STRUCTURAL_LINE_RE = /^(?:表\s*\d+|图\s*\d+|推荐意见|建议分类|推荐类别|推荐等级|证据级别|证据等级|建议|分类|参考文献|·\s*\d+\s*·|第[一二三四五六七八九十\d]+[章节条部分]|[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十\d]+[)）]|\d+[.、)）]\s*|[-•·*]\s+)/u
 const SECTION_HEADING_RE = /^(?:第[一二三四五六七八九十\d]+[章节条部分]|[一二三四五六七八九十]+[、.．]|\d+(?:\.\d+)+\s+)/u
 const SENTENCE_END_RE = /[。！？；：…）】」』》.!?;:]$/u
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u
 
-const REC_CLASS_TOKEN_RE = /^(?:I{1,3}|II[ab]|Ⅰ|Ⅱ[ab]|Ⅲ)$/u
+const REC_CLASS_TOKEN_RE = /^(?:I{1,3}|II\s*[ab]|I\s+I\s*[ab]?|Ⅰ|Ⅱ\s*[ab]|Ⅲ)$/u
 const EVIDENCE_LEVEL_TOKEN_RE = /^[A-D]$/u
-const INLINE_GRADE_PAIR_RE = /^(I{1,3}|II[ab]|Ⅰ|Ⅱ[ab]|Ⅲ)\s+([A-D])$/u
+const INLINE_GRADE_PAIR_RE = /^(I{1,3}|II\s*[ab]|I\s+I\s*[ab]?|Ⅰ|Ⅱ\s*[ab]|Ⅲ)\s+([A-D])$/u
 const SHORT_CATEGORY_LABEL_RE = /^[\u4e00-\u9fff]{2,7}$/u
 
 export interface GuidelineTableRow {
@@ -63,6 +63,7 @@ export type GuidelineRenderBlock =
 
 function normalizeRecClass(raw: string): string {
   return raw
+    .replace(/\s+/gu, '')
     .replaceAll('Ⅲ', 'III')
     .replaceAll('Ⅱ', 'II')
     .replaceAll('Ⅰ', 'I')
@@ -437,20 +438,26 @@ function GuidelineStructuredPassage({
           )
         }
         if (block.kind === 'table') {
+          const hasGrades = block.rows.some(row => row.recClass !== undefined || row.evidenceLevel !== undefined)
           return (
             <div
               className="overflow-hidden rounded-lg border border-border/80 bg-muted/15"
               data-testid={`${testId}-table`}
               key={`tbl-${index}`}
             >
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 bg-muted/45 px-3 py-1.5 text-[11px] font-semibold text-muted-foreground">
-                <span>{zh ? '推荐意见' : 'Recommendation'}</span>
-                <span>{zh ? '分类 / 证据' : 'Class / Level'}</span>
-              </div>
+              {hasGrades ? (
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/70 bg-muted/45 px-3 py-1.5 text-[11px] font-semibold text-muted-foreground">
+                  <span>{zh ? '推荐意见' : 'Recommendation'}</span>
+                  <span>{zh ? '分类 / 证据' : 'Class / Level'}</span>
+                </div>
+              ) : null}
               <ul className="m-0 list-none divide-y divide-border/60 p-0">
                 {block.rows.map((row, rowIdx) => (
                   <li
-                    className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 px-3 py-2 text-[13px] leading-relaxed"
+                    className={cn(
+                      'px-3 py-2 text-[13px] leading-relaxed',
+                      hasGrades ? 'grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3' : 'block',
+                    )}
                     key={`row-${rowIdx}`}
                   >
                     <div className="min-w-0 space-y-1 break-words text-foreground/90">
@@ -459,22 +466,24 @@ function GuidelineStructuredPassage({
                       ) : null}
                       <div>{row.text}</div>
                     </div>
-                    {(row.recClass || row.evidenceLevel) ? (
-                      <div className="flex shrink-0 items-center gap-1 pt-0.5">
-                        {row.recClass ? (
-                          <Badge className="px-1.5 py-0 text-[11px] tabular-nums" variant={recClassVariant(row.recClass)}>
-                            {row.recClass}
-                          </Badge>
-                        ) : null}
-                        {row.evidenceLevel ? (
-                          <Badge className="px-1.5 py-0 text-[11px] tabular-nums" variant="outline">
-                            {row.evidenceLevel}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <span className="text-[11px] text-muted-foreground">—</span>
-                    )}
+                    {hasGrades ? (
+                      (row.recClass || row.evidenceLevel) ? (
+                        <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                          {row.recClass ? (
+                            <Badge className="px-1.5 py-0 text-[11px] tabular-nums" variant={recClassVariant(row.recClass)}>
+                              {row.recClass}
+                            </Badge>
+                          ) : null}
+                          {row.evidenceLevel ? (
+                            <Badge className="px-1.5 py-0 text-[11px] tabular-nums" variant="outline">
+                              {row.evidenceLevel}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">—</span>
+                      )
+                    ) : null}
                   </li>
                 ))}
               </ul>

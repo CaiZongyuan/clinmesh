@@ -213,17 +213,23 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
       ],
     })
 
-    // 回归校验：首行以「建议…」开头时绝不误删「建议」二字，且类别列与证据级别列间存在空行仍能正确配对
+    // 回归校验：首行以「建议…」开头时绝不误删「建议」二字，独立表头词「证据」不误抓成分类标签，
+    // 带空格的推荐等级（如 `II a A`）正常合并为 `IIa / A`，类别列与证据级别列间存在空行仍能正确配对
     const edgeRaw = [
       '表 2 抗栓治疗建议',
       '推荐意见',
+      '分类',
+      '证据',
+      '级别',
       '建议所有无禁忌证患者尽早接受阿司匹林负荷治疗。',
       '对于高出血风险患者可个体化调整双抗疗程。',
       'I',
-      'IIa',
+      'II a',
       '',
       'A',
       'B',
+      '如果 cTn 和心电图结果正常，但仍怀疑 ACS，建议行 MDCT 冠脉造影检查 [7]。',
+      'II a A',
     ].join('\n')
     const edgeBlocks = parseGuidelinePassageBlocks(edgeRaw)
     expect(edgeBlocks).toEqual([
@@ -233,6 +239,7 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
         rows: [
           { text: '建议所有无禁忌证患者尽早接受阿司匹林负荷治疗。', recClass: 'I', evidenceLevel: 'A' },
           { text: '对于高出血风险患者可个体化调整双抗疗程。', recClass: 'IIa', evidenceLevel: 'B' },
+          { text: '如果 cTn 和心电图结果正常，但仍怀疑 ACS，建议行 MDCT 冠脉造影检查 [7]。', recClass: 'IIa', evidenceLevel: 'A' },
         ],
       },
     ])
@@ -419,7 +426,7 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
                   scope: '胸痛分诊',
                   publisher: '中华医学会急诊医学分会',
                   sourceHash: hash64,
-                  text: '第二条默认折叠的原文内容。',
+                  text: '表 2 ACS 的诊断标准\nSTEMI cTn>99th 正常参考值上限。\nUA cTn 阴性，缺血性胸痛。',
                 },
               ],
               limitations: ['仅作临床参考，最终由接诊医生结合临床判断。'],
@@ -460,9 +467,12 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
     // 切换为原始提取文本可逐字查看原换行
     await user.click(screen.getByTestId('guideline-raw-toggle'))
     expect(screen.getByTestId('guideline-passage-body-g-1').textContent).toContain('危险因\n素者')
-    // 展开第二条、键盘拖拽调宽与切换最大宽度
+    // 切回阅读模式后展开第二条，确认无分级列的诊断标准表不渲染「分类 / 证据」表头
+    await user.click(screen.getByTestId('guideline-raw-toggle'))
     await user.click(screen.getByTestId('guideline-passage-toggle-g-2'))
-    expect(screen.getByTestId('guideline-passage-body-g-2').textContent).toContain('第二条默认折叠')
+    const g2Body = screen.getByTestId('guideline-passage-body-g-2')
+    expect(g2Body.textContent).toContain('STEMI cTn>99th 正常参考值上限。')
+    expect(g2Body.textContent).not.toContain('分类 / 证据')
     resizer.focus()
     await user.keyboard('{ArrowLeft}')
     await user.click(screen.getByTestId('guideline-sheet-wide-toggle'))
