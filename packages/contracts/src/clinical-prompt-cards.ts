@@ -390,10 +390,68 @@ export const generalAdviceSchema = z.strictObject({
   missing: z.array(nonEmptyText).max(8),
 })
 
+export const CLINICAL_OVERVIEW_LIMITS = {
+  keyInfoSummaryMax: 320,
+  keyInfoGapMax: 160,
+  keyInfoGapCountMax: 6,
+  diagnosisIntroMax: 240,
+  diagnosisItemCountMax: 6,
+  diagnosisCandidateIdMax: 128,
+  diagnosisCodeMax: 128,
+  diagnosisLabelMax: 120,
+  diagnosisRationaleMax: 240,
+  diagnosisMissingEvidenceMax: 200,
+  workupGoalMax: 200,
+  workupStrategyMax: 240,
+  treatmentGoalMax: 200,
+  treatmentStrategyMax: 240,
+  treatmentMedicationNoteMax: 180,
+  treatmentMedicationNoteCountMax: 4,
+  treatmentDispositionAlertMax: 240,
+} as const
+
+export const outpatientAdviceClinicalOverviewDiagnosisItemSchema = z.strictObject({
+  candidateId: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisCandidateIdMax).optional(),
+  code: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisCodeMax).optional(),
+  label: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisLabelMax),
+  rationale: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisRationaleMax).optional(),
+  missingEvidence: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisMissingEvidenceMax).optional(),
+})
+export type OutpatientAdviceClinicalOverviewDiagnosisItem = z.infer<typeof outpatientAdviceClinicalOverviewDiagnosisItemSchema>
+
+export const outpatientAdviceClinicalOverviewSchema = z.strictObject({
+  keyInfo: z.strictObject({
+    summary: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.keyInfoSummaryMax).optional(),
+    infoGaps: z.array(z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.keyInfoGapMax))
+      .max(CLINICAL_OVERVIEW_LIMITS.keyInfoGapCountMax)
+      .optional(),
+  }).optional(),
+  diagnosis: z.strictObject({
+    intro: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisIntroMax).optional(),
+    items: z.array(outpatientAdviceClinicalOverviewDiagnosisItemSchema)
+      .max(CLINICAL_OVERVIEW_LIMITS.diagnosisItemCountMax)
+      .optional(),
+  }).optional(),
+  workup: z.strictObject({
+    goal: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.workupGoalMax).optional(),
+    strategy: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.workupStrategyMax).optional(),
+  }).optional(),
+  treatment: z.strictObject({
+    goal: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.treatmentGoalMax).optional(),
+    strategy: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.treatmentStrategyMax).optional(),
+    medicationNotes: z.array(z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteMax))
+      .max(CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteCountMax)
+      .optional(),
+    dispositionAlert: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.treatmentDispositionAlertMax).optional(),
+  }).optional(),
+})
+export type OutpatientAdviceClinicalOverview = z.infer<typeof outpatientAdviceClinicalOverviewSchema>
+
 export const outpatientAdviceSchema = chestPainAssessmentSchema.partial({
   sessionId: true, respondent: true, complaint: true, packId: true, packVersion: true,
 }).extend({
   general: generalAdviceSchema.optional(),
+  clinicalOverview: outpatientAdviceClinicalOverviewSchema.optional(),
   candidates: z.array(outpatientAdviceCandidateSchema).optional(),
   suggestedPack: z.strictObject({
     packId: nonEmptyId, packVersion: nonEmptyId, quote: z.string().min(1).optional(), factVersion: z.int().nonnegative(),

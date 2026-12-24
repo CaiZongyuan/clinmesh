@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { apiGet, getOutpatientClinicalScores } from '../../shell/api-client.ts'
+import { apiGetBinary } from '../../shell/api-transport.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
@@ -46,6 +47,8 @@ const REC_CLASS_TOKEN_RE = /^(?:I{1,3}|II\s*[ab]|I\s+I\s*[ab]?|Ⅰ|Ⅱ\s*[ab]|�
 const EVIDENCE_LEVEL_TOKEN_RE = /^[A-D]$/u
 const INLINE_GRADE_PAIR_RE = /^(I{1,3}|II\s*[ab]|I\s+I\s*[ab]?|Ⅰ|Ⅱ\s*[ab]|Ⅲ)\s+([A-D])$/u
 const SHORT_CATEGORY_LABEL_RE = /^[\u4e00-\u9fff]{2,7}$/u
+const TABLE_FOOTNOTE_RE = /^注\s*[：:]/u
+const WIDE_PDF_DEFAULT_THRESHOLD = 680
 
 export interface GuidelineTableRow {
   readonly category?: string | undefined
@@ -221,11 +224,18 @@ export function parseGuidelinePassageBlocks(raw: string): readonly GuidelineRend
         scan += 1
       }
       if (classes.length > 0 && classes.length === levels.length) {
-        // Pull preceding ungraded rows (or paragraphs if table header wasn't present)
+        // Pull preceding ungraded rows (or short paragraphs if table header wasn't present)
         if (tableRows.length < classes.length) {
           const needed = classes.length - tableRows.length
           const pulled: Array<{ text: string; recClass?: string; evidenceLevel?: string }> = []
-          while (pulled.length < needed && blocks.length > 0 && blocks[blocks.length - 1]!.kind === 'paragraph') {
+          const canPullParagraphs = !blocks.some(block => block.kind === 'table')
+          while (
+            canPullParagraphs
+            && pulled.length < needed
+            && blocks.length > 0
+            && blocks[blocks.length - 1]!.kind === 'paragraph'
+            && (blocks[blocks.length - 1] as { kind: 'paragraph'; text: string }).text.length <= 140
+          ) {
             const p = blocks.pop() as { kind: 'paragraph'; text: string }
             pulled.unshift({ text: p.text })
           }
@@ -251,11 +261,33 @@ export function parseGuidelinePassageBlocks(raw: string): readonly GuidelineRend
     }
 
     if (inTable) {
-      if (SECTION_HEADING_RE.test(line) && line.length <= 40) {
+      const hasGradedRows = tableRows.some(row => row.recClass !== undefined || row.evidenceLevel !== undefined)
+      let nextNonEmpty = ''
+      for (let lookahead = idx + 1; lookahead < lines.length; lookahead += 1) {
+        if (lines[lookahead]!.length > 0) {
+          nextNonEmpty = lines[lookahead]!
+          break
+        }
+      }
+      const isPostTableNarrative =
+        hasGradedRows
+        && line.length > 90
+        && (line.match(/[。！？]/gu)?.length ?? 0) >= 2
+        && !isGradeTokenLine(nextNonEmpty)
+
+      if (TABLE_FOOTNOTE_RE.test(line)) {
+        flushTable()
+        inTable = false
+        blocks.push({ kind: 'paragraph', text: line })
+      } else if (SECTION_HEADING_RE.test(line) && line.length <= 40) {
         flushTable()
         inTable = false
         blocks.push({ kind: 'heading', text: line })
-      } else if (SHORT_CATEGORY_LABEL_RE.test(line) && pendingCategory === undefined) {
+      } else if (isPostTableNarrative) {
+        flushTable()
+        inTable = false
+        blocks.push({ kind: 'paragraph', text: line })
+      } else if (SHORT_CATEGORY_LABEL_RE.test(line) && !TABLE_HEADER_ONLY_RE.test(line) && pendingCategory === undefined) {
         pendingCategory = line
       } else {
         // Strip leading glued table column headers (e.g., "分类证据级别根据患者病史..." -> "根据患者病史...")
@@ -500,19 +532,132 @@ function GuidelineStructuredPassage({
   )
 }
 
-function GuidelineTopicReadBody({
-  read,
+type GuidelinePassageViewMode = 'pdf' | 'reading' | 'raw'
+
+function GuidelinePdfFrame({
+  caseId,
+  evidenceId,
+  onFallbackToText,
+  pageNumber,
+  sourceId,
+  title,
   zh,
 }: {
-  readonly read: GuidelineTopicRead
+  readonly caseId: string
+  readonly evidenceId: string
+  readonly onFallbackToText: () => void
+  readonly pageNumber?: number | undefined
+  readonly sourceId: string
+  readonly title: string
   readonly zh: boolean
 }): React.JSX.Element {
-  const [showRawText, setShowRawText] = useState(false)
+  const [blobUrl, setBlobUrl] = useState<string | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setBlobUrl(undefined)
+    setFailed(false)
+    const controller = new AbortController()
+    let objectUrl: string | undefined
+    const pdfApiPath = `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/guideline-sources/${encodeURIComponent(sourceId)}/pdf`
+    void apiGetBinary(pdfApiPath, controller.signal)
+      .then((bytes) => {
+        if (controller.signal.aborted) return
+        if (bytes.byteLength < 5) throw new Error('Empty PDF response')
+        objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: 'application/pdf' }))
+        setBlobUrl(pageNumber ? `${objectUrl}#page=${pageNumber}` : objectUrl)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true)
+      })
+    return () => {
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [caseId, pageNumber, sourceId])
+
+  if (failed) {
+    return (
+      <Alert data-testid={`guideline-pdf-error-${evidenceId}`} variant="destructive">
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {zh
+              ? '指南原件 PDF 暂时不可用或未通过权限／完整性核验，已保护不展示空白页。'
+              : 'Original guideline PDF is unavailable or failed verification.'}
+          </span>
+          <Button
+            data-testid={`guideline-pdf-fallback-${evidenceId}`}
+            onClick={onFallbackToText}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {zh ? '切换文本摘录' : 'Switch to text'}
+          </Button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  if (!blobUrl) {
+    return (
+      <p className="m-0 py-4 text-xs text-muted-foreground" data-testid={`guideline-pdf-loading-${evidenceId}`} role="status">
+        {zh ? '正在安全拉取并核验指南原件 PDF…' : 'Loading verified guideline PDF…'}
+      </p>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5" data-testid={`guideline-pdf-viewer-${evidenceId}`}>
+      <p className="m-0 text-[11px] text-muted-foreground">
+        {zh
+          ? `只读原件 PDF 直渲${pageNumber ? ` · 定位物理第 ${pageNumber} 页` : ''}（跟随抽屉拖拽宽度自适应缩放）`
+          : `Read-only original PDF${pageNumber ? ` · Physical page ${pageNumber}` : ''} (scales with drawer width)`}
+      </p>
+      <iframe
+        className="h-[68vh] min-h-[420px] w-full rounded-md border border-border bg-muted/15"
+        data-agent-hidden=""
+        data-testid={`guideline-pdf-iframe-${evidenceId}`}
+        referrerPolicy="no-referrer"
+        src={blobUrl}
+        title={zh
+          ? `${title}（原件 PDF${pageNumber ? ` · 第 ${pageNumber} 页` : ''}）`
+          : `${title} (Original PDF${pageNumber ? ` · Page ${pageNumber}` : ''})`}
+      />
+    </div>
+  )
+}
+
+function GuidelineTopicReadBody({
+  caseId,
+  preferPdfByDefault,
+  read,
+  sheetOpen,
+  zh,
+}: {
+  readonly caseId: string
+  readonly preferPdfByDefault: boolean
+  readonly read: GuidelineTopicRead
+  readonly sheetOpen: boolean
+  readonly zh: boolean
+}): React.JSX.Element {
+  const [defaultTextMode, setDefaultTextMode] = useState<'reading' | 'raw'>('reading')
+  const [passageModes, setPassageModes] = useState<Record<string, GuidelinePassageViewMode>>({})
   const [openPassages, setOpenPassages] = useState<Record<string, boolean>>({})
 
   const isPassageOpen = (id: string, index: number) =>
     openPassages[id] !== undefined ? openPassages[id] : index === 0
   const allOpen = read.guidelines.length > 0 && read.guidelines.every((g, i) => isPassageOpen(g.id, i))
+
+  const resolvePassageMode = (source: GuidelineTopicRead['guidelines'][number]): GuidelinePassageViewMode => {
+    const canShowPdf = source.pdfAvailable === true && Boolean(source.sourceId)
+    const explicit = passageModes[source.id]
+    if (explicit !== undefined) {
+      return explicit === 'pdf' && !canShowPdf ? defaultTextMode : explicit
+    }
+    if (canShowPdf && preferPdfByDefault) return 'pdf'
+    return defaultTextMode
+  }
 
   const toggleAllPassages = () => {
     const next = !allOpen
@@ -588,15 +733,27 @@ function GuidelineTopicReadBody({
             </h4>
             <div className="flex items-center gap-1.5">
               <Button
-                aria-pressed={showRawText}
+                aria-pressed={defaultTextMode === 'raw'}
                 className="h-6.5 px-2 text-xs"
                 data-testid="guideline-raw-toggle"
-                onClick={() => setShowRawText(prev => !prev)}
+                onClick={() => {
+                  const nextMode: 'reading' | 'raw' = defaultTextMode === 'raw' ? 'reading' : 'raw'
+                  setDefaultTextMode(nextMode)
+                  setPassageModes((prev) => {
+                    const updated: Record<string, GuidelinePassageViewMode> = { ...prev }
+                    for (const source of read.guidelines) {
+                      if (resolvePassageMode(source) !== 'pdf') {
+                        updated[source.id] = nextMode
+                      }
+                    }
+                    return updated
+                  })
+                }}
                 size="xs"
                 type="button"
                 variant="outline"
               >
-                {showRawText
+                {defaultTextMode === 'raw'
                   ? (zh ? '切换阅读排版' : 'Reading view')
                   : (zh ? '查看原始提取文本' : 'View raw extract')}
               </Button>
@@ -616,14 +773,19 @@ function GuidelineTopicReadBody({
           </div>
 
           <p className="m-0 text-[11px] text-muted-foreground">
-            {showRawText
+            {defaultTextMode === 'raw'
               ? (zh ? '当前为离线 PDF 原始提取文本（保留原始换行与页码），用于逐字溯源核对。' : 'Showing unmodified offline PDF extract for verbatim audit.')
               : (zh ? '阅读排版仅自动重组双栏 PDF 断行与推荐分级表，未增删原文；可随时切换「原始提取文本」逐字核对。' : 'Reading view reflows PDF line breaks and recommendation grades without altering wording; toggle raw extract anytime.')}
           </p>
 
           {read.guidelines.map((source, index) => {
             const open = isPassageOpen(source.id, index)
+            const canShowPdf = source.pdfAvailable === true && Boolean(source.sourceId)
+            const effectiveMode = resolvePassageMode(source)
             const previewLine = formatGuidelinePassageForReading(source.text).replace(/\s+/gu, ' ').slice(0, 96)
+            const pdfLabel = source.pageNumber
+              ? (zh ? `原件版面（第 ${source.pageNumber} 页）` : `Original PDF (p.${source.pageNumber})`)
+              : (zh ? '原件版面' : 'Original PDF')
             return (
               <article
                 className="overflow-hidden rounded-lg border border-border bg-card"
@@ -658,8 +820,61 @@ function GuidelineTopicReadBody({
                   </Button>
                 </div>
                 {open ? (
-                  <div className="border-t border-border/70 px-4 py-3">
-                    {showRawText ? (
+                  <div className="flex flex-col gap-3 border-t border-border/70 px-4 py-3">
+                    {canShowPdf ? (
+                      <div
+                        aria-label={zh ? '指南原文视图切换' : 'Guideline passage view mode'}
+                        className="flex flex-wrap items-center gap-1.5"
+                        data-testid={`guideline-view-modes-${source.id}`}
+                        role="group"
+                      >
+                        <Button
+                          aria-pressed={effectiveMode === 'pdf'}
+                          className="h-6.5 px-2 text-xs"
+                          data-testid={`guideline-view-pdf-${source.id}`}
+                          onClick={() => setPassageModes(prev => ({ ...prev, [source.id]: 'pdf' }))}
+                          size="xs"
+                          type="button"
+                          variant={effectiveMode === 'pdf' ? 'secondary' : 'outline'}
+                        >
+                          {pdfLabel}
+                        </Button>
+                        <Button
+                          aria-pressed={effectiveMode === 'reading'}
+                          className="h-6.5 px-2 text-xs"
+                          data-testid={`guideline-view-reading-${source.id}`}
+                          onClick={() => setPassageModes(prev => ({ ...prev, [source.id]: 'reading' }))}
+                          size="xs"
+                          type="button"
+                          variant={effectiveMode === 'reading' ? 'secondary' : 'outline'}
+                        >
+                          {zh ? '文本摘录' : 'Text excerpt'}
+                        </Button>
+                        <Button
+                          aria-pressed={effectiveMode === 'raw'}
+                          className="h-6.5 px-2 text-xs"
+                          data-testid={`guideline-view-raw-${source.id}`}
+                          onClick={() => setPassageModes(prev => ({ ...prev, [source.id]: 'raw' }))}
+                          size="xs"
+                          type="button"
+                          variant={effectiveMode === 'raw' ? 'secondary' : 'outline'}
+                        >
+                          {zh ? '原始提取文本' : 'Raw extract'}
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    {sheetOpen && effectiveMode === 'pdf' && canShowPdf && source.sourceId ? (
+                      <GuidelinePdfFrame
+                        caseId={caseId}
+                        evidenceId={source.id}
+                        onFallbackToText={() => setPassageModes(prev => ({ ...prev, [source.id]: 'reading' }))}
+                        pageNumber={source.pageNumber}
+                        sourceId={source.sourceId}
+                        title={source.title}
+                        zh={zh}
+                      />
+                    ) : effectiveMode === 'raw' ? (
                       <blockquote
                         className="m-0 border-l-2 border-info/45 pl-3.5 text-xs leading-6 whitespace-pre-wrap break-words text-muted-foreground"
                         data-testid={`guideline-passage-body-${source.id}`}
@@ -891,7 +1106,14 @@ export function OutpatientGuidelineSheet({
               <AlertDescription>{getWorkspaceErrorMessage(topicQuery.error, messages)}</AlertDescription>
             </Alert>
           ) : activeRead ? (
-            <GuidelineTopicReadBody read={activeRead} zh={zh} />
+            <GuidelineTopicReadBody
+              caseId={caseId}
+              key={activeRead.topic.id}
+              preferPdfByDefault={effectiveWidth >= WIDE_PDF_DEFAULT_THRESHOLD}
+              read={activeRead}
+              sheetOpen={open}
+              zh={zh}
+            />
           ) : (
             <p className="m-0 text-xs text-muted-foreground">
               {zh ? '当前病例暂无关联的离线循证指南专题。' : 'No guideline topics linked to this case.'}

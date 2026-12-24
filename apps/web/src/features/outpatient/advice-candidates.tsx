@@ -12,7 +12,10 @@ import { formatFen } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { adviceCitation } from './advice-citation.ts'
-import { isInvestigationOptionAdded } from './outpatient-advice-overview-model.ts'
+import {
+  isInvestigationOptionAdded,
+  type AdviceOverviewCandidateAnnotation,
+} from './outpatient-advice-overview-model.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { useExaminationServices, useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { SourceLink } from './source-window.tsx'
@@ -122,7 +125,7 @@ function candidateState(item: OutpatientAdviceCandidate, detail: DoctorCaseDetai
   return { item, added, ordered, draft, group, eligible }
 }
 
-function Candidate({ item, group, draft, eligible, added, ordered, controller, zh, pending, citation, catalog, choose }:
+function Candidate({ item, group, draft, eligible, added, ordered, controller, zh, pending, citation, catalog, choose, annotation }:
   ReturnType<typeof candidateState> & {
     controller: Controller | undefined
     catalog: InvestigationCatalog
@@ -130,6 +133,7 @@ function Candidate({ item, group, draft, eligible, added, ordered, controller, z
     zh: boolean
     pending: boolean
     choose: (value: Choice) => void
+    annotation?: AdviceOverviewCandidateAnnotation | undefined
   }) {
   if (group && item.draftId && !draft && !added) return null
   const action = draft?.value === 'refuted' ? (zh ? '标为已排除' : 'Rule out') : (zh ? '加入' : 'Add')
@@ -177,6 +181,18 @@ function Candidate({ item, group, draft, eligible, added, ordered, controller, z
       {controller && item.options && !item.draftId && !added ? (
         <CompleteInvestigation catalog={catalog} choose={choose} item={item} zh={zh} disabled={Boolean(pending)} />
       ) : null}
+      {annotation?.rationale ? (
+        <p className="mt-1 mb-0 text-xs break-words text-muted-foreground" data-testid="candidate-rationale">
+          <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+          {annotation.rationale}
+        </p>
+      ) : null}
+      {annotation?.missingEvidence ? (
+        <p className="mt-0.5 mb-0 text-xs break-words text-warning" data-testid="candidate-missing-evidence">
+          <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+          {annotation.missingEvidence}
+        </p>
+      ) : null}
       <div className="mt-1 flex items-baseline gap-1 text-xs text-muted-foreground">
         <BookOpenIcon aria-hidden="true" className="size-3 shrink-0" />
         <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={citation}>
@@ -195,6 +211,7 @@ export function AdviceCandidatesList({
   zh,
   disabled,
   detail,
+  annotations,
 }: {
   readonly caseId: string
   readonly pack: { readonly titleZh: string; readonly titleEn: string; readonly version: string }
@@ -202,6 +219,7 @@ export function AdviceCandidatesList({
   readonly zh: boolean
   readonly disabled: boolean
   readonly detail: DoctorCaseDetail | undefined
+  readonly annotations?: Readonly<Record<string, AdviceOverviewCandidateAnnotation>> | undefined
 }): React.JSX.Element {
   const labIds = items.flatMap(item => item.draftId ? [] : item.options?.flatMap(option =>
     option.kind === 'laboratory' ? [option.catalogItemId] : []) ?? [])
@@ -267,6 +285,7 @@ export function AdviceCandidatesList({
         <Candidate
           key={key}
           {...state}
+          annotation={annotations?.[state.item.id]}
           controller={controller}
           choose={value => setChoices(previous => ({ ...previous, [key]: value }))}
           zh={zh}

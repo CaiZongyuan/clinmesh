@@ -42,6 +42,7 @@ import {
   CDS_PORT,
   type CdsClinicalDataPort,
   type CdsDiagnosticsPeerPort,
+  type CdsGuidelinePdfStorePort,
   type CdsInpatientDataPort,
   type CdsInpatientPeerPort,
   type CdsMedicationCatalogPort,
@@ -57,6 +58,7 @@ export interface CreateCdsInjectedModuleOptions {
 }
 
 export interface CreateCdsSelfAssembleModuleOptions {
+  readonly guidelinePdfStore?: CdsGuidelinePdfStorePort | undefined
   readonly guidelines?: GuidelineCorpus | undefined
   readonly guidelineAnchorFingerprints?: GuidelineAnchorFingerprintIndex | undefined
 }
@@ -260,6 +262,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           commands,
           factLedger: clinicalEvidence.factLedger,
           fhir,
+          ...(options.guidelinePdfStore === undefined ? {} : { guidelinePdfStore: options.guidelinePdfStore }),
           ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
           medicationCatalog,
           outpatientData,

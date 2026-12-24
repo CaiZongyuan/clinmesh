@@ -41,9 +41,22 @@ import type {
   CdsClinicalDataPort,
   CdsDiseasePackRegistryPort,
   CdsGuidelineCorpusPort,
+  CdsGuidelinePdfStorePort,
   CdsInpatientDataPort,
   GuidelineTopicSourceReadResult,
 } from '../ports.ts'
+
+export function extractGuidelinePageNumber(locator: string, fallbackPage?: number): number | undefined {
+  const match = /^PDF 物理第 0*(\d+) 页/.exec(locator.trim())
+  if (match !== null) {
+    const parsed = Number(match[1])
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  if (fallbackPage !== undefined && Number.isSafeInteger(fallbackPage) && fallbackPage > 0) {
+    return fallbackPage
+  }
+  return undefined
+}
 
 export type { GuidelineTopicSourceReadResult, RegisteredGuidelineTopicEntry }
 export { UnknownGuidelineTopicError }
@@ -196,7 +209,24 @@ export function readGuidelineTopicSource(
     }
   }
 
-  if (read.guidelines.length + 1 > 8 || Buffer.byteLength(JSON.stringify({ topic, guidelines: read.guidelines })) > 48 * 1024) {
+  const enrichedGuidelines = read.guidelines.map((item) => {
+    const locatorPage = extractGuidelinePageNumber(item.locator)
+    const matchedReference = definition.references.find(ref =>
+      ref.sha256 === item.sourceHash
+      && ref.version === item.version
+      && (locatorPage === undefined || ref.page === locatorPage))
+      ?? definition.references.find(ref => ref.sha256 === item.sourceHash && ref.version === item.version)
+    const sourceId = matchedReference?.sourceId
+    const pageNumber = extractGuidelinePageNumber(item.locator, matchedReference?.page)
+    return {
+      ...item,
+      ...(sourceId === undefined ? {} : { sourceId }),
+      ...(pageNumber === undefined ? {} : { pageNumber }),
+      pdfAvailable: false,
+    }
+  })
+
+  if (enrichedGuidelines.length + 1 > 8 || Buffer.byteLength(JSON.stringify({ topic, guidelines: enrichedGuidelines })) > 48 * 1024) {
     const msg = '指南专题与完整原文超出证据预算，不能截断限定语后提供意见。'
     return empty(msg, [msg], 'unavailable')
   }
@@ -204,11 +234,29 @@ export function readGuidelineTopicSource(
   return {
     degradedReason: null,
     definition,
-    guidelines: read.guidelines,
+    guidelines: enrichedGuidelines,
     missing: [],
     sourceStatus: 'available',
     topic,
   }
+}
+
+export async function attachGuidelinePdfAvailability(
+  bundle: GuidelineTopicBundle,
+  pdfStore?: CdsGuidelinePdfStorePort,
+): Promise<GuidelineTopicBundle> {
+  if (pdfStore === undefined) return bundle
+  const items = await Promise.all(bundle.items.map(async (item) => {
+    if (item.guidelines.length === 0) return item
+    const guidelines = await Promise.all(item.guidelines.map(async (evidence) => ({
+      ...evidence,
+      pdfAvailable: evidence.sourceId !== undefined
+        ? await pdfStore.hasPdf(evidence.sourceId, evidence.sourceHash)
+        : false,
+    })))
+    return { ...item, guidelines }
+  }))
+  return guidelineTopicBundleSchema.parse({ ...bundle, items })
 }
 
 export function buildGuidelineTopicRead(options: {

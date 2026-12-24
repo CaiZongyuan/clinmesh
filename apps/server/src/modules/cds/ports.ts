@@ -42,6 +42,7 @@ import type {
   DiseasePackRuntimeEntry,
   EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
+import type { GuidelineEvidence } from '@clinmesh/contracts/doctor-recommendations'
 import type {
   GuidelineTopicBundle,
   GuidelineTopicEvidence,
@@ -214,12 +215,21 @@ export type QualityMedicationCandidate = QualityMedication & { code?: string | u
 export type InpatientFullClinicalData = z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>
 export type OutpatientRiskAssessmentData = z.infer<typeof outpatientRiskAssessmentResponseSchema.shape.data>
 
+export interface CdsGuidelinePdfStorePort {
+  hasPdf(sourceId: string, expectedSha256: string): Promise<boolean>
+  readPdf(sourceId: string, expectedSha256: string): Promise<Uint8Array | undefined>
+}
+
 export interface CdsGuidelineCorpusPort {
+  findUsablePdfSource?(
+    sourceId: string,
+    options?: { population?: GuidelinePatientPopulation },
+  ): { id: string; sha256: string; title: string; version: string } | undefined
   readReferences(
     references: readonly { sourceId: string; version: string; sha256: string; page: number }[],
     options?: { population?: GuidelinePatientPopulation },
   ): {
-    guidelines: GuidelineTopicEvidence[]
+    guidelines: GuidelineEvidence[]
     missing: Array<{ sourceId: string; page: number; status?: 'withheld'; reason: string }>
     revision: string
   }
@@ -632,7 +642,12 @@ export interface CdsPort {
   readonly guidelineTopics: CdsGuidelineTopicPort
   setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void
   readOutpatientClinicalScores(context: ActorContext, caseId: string): ClinicalScoreBundle
-  readOutpatientGuidelineTopics(context: ActorContext, caseId: string, topicId?: GuidelineTopicId): GuidelineTopicBundle
+  readOutpatientGuidelineTopics(context: ActorContext, caseId: string, topicId?: GuidelineTopicId): Promise<GuidelineTopicBundle>
+  readOutpatientGuidelineSourcePdf(
+    context: ActorContext,
+    caseId: string,
+    sourceId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly sourceId: string; readonly title: string }>
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState
   recordOutpatientBedsideQuestionnaire(
     context: ActorContext,

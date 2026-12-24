@@ -7,7 +7,13 @@ export { packSourceSummarySchema, type PackSourceSummary }
 export const guidelineTopicIdSchema = z.string().regex(/^[a-z0-9-]{1,64}$/)
 export type GuidelineTopicId = z.infer<typeof guidelineTopicIdSchema>
 
+export const guidelineSourceIdSchema = z.string().regex(/^[a-zA-Z0-9._-]{1,256}$/)
+export type GuidelineSourceId = z.infer<typeof guidelineSourceIdSchema>
+
 export const guidelineTopicEvidenceSchema = guidelineEvidenceSchema.extend({
+  pageNumber: z.number().int().positive().optional(),
+  pdfAvailable: z.boolean().default(false),
+  sourceId: guidelineSourceIdSchema.optional(),
   text: z.string().min(1).max(12000),
 })
 export type GuidelineTopicEvidence = z.infer<typeof guidelineTopicEvidenceSchema>
