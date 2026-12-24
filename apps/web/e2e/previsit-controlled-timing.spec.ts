@@ -91,21 +91,17 @@ test('受控合成流计时采集（N=5）：发送反馈、流式状态、普�
             stopReason: 'toolUse',
             toolCalls: [{
               id: `w-${idx}-${randomUUID()}`,
-              name: 'select_question_widget',
+              name: 'ask_single_choice',
               arguments: {
                 topic: `symptom.tinnitus.mode-${idx}`,
                 chiefComplaint: '左耳耳鸣三天',
                 summary: '自述左耳耳鸣三天。',
-                widget: {
-                  kind: 'single_choice',
-                  id: `mode-${idx}`,
-                  title: `请选择耳鸣特点-${idx}`,
-                  options: [
-                    { id: 'sudden', label: `突然出现-${idx}` },
-                    { id: 'gradual', label: `慢慢加重-${idx}` },
-                    { id: 'unsure', label: '记不清了', role: 'unknown' },
-                  ],
-                },
+                title: `请选择耳鸣特点-${idx}`,
+                options: [
+                  { id: 'sudden', label: `突然出现-${idx}` },
+                  { id: 'gradual', label: `慢慢加重-${idx}` },
+                  { id: 'unsure', label: '记不清了', role: 'unknown' },
+                ],
               },
             }],
           }
@@ -123,7 +119,7 @@ test('受控合成流计时采集（N=5）：发送反馈、流式状态、普�
         return {
           text: '',
           stopReason: 'toolUse',
-          toolCalls: [{ id: `sel-${idx}-${randomUUID()}`, name: 'select_question_widget', arguments: { topic: `ordinary-${idx}` } }],
+          toolCalls: [{ id: `sel-${idx}-${randomUUID()}`, name: 'ask_free_text', arguments: { topic: `ordinary-${idx}` } }],
         }
       }
       const firstSentence = `普通首句-${idx}。`

@@ -249,7 +249,7 @@ it('默认全部收起为单行参考条，透出关键状态徽标，互斥切�
   fireEvent.click(previsitTrigger)
   expect(reportTrigger.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByRole('region', { name: '复诊摘要' })).toBeNull()
-  const handoffDrawer = screen.getByRole('region', { name: '诊前交接' })
+  const handoffDrawer = await screen.findByRole('region', { name: '诊前交接' })
   expect(handoffDrawer.textContent).toContain('活动后胸闷两周')
 
   // 互斥切换到本院既往：此时才发起 /history 懒加载

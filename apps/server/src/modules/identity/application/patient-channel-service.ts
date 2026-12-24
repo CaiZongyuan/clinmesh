@@ -128,7 +128,7 @@ export class PatientChannelService implements PatientChannelPort {
       throw new RangeError(`Invalid trialMaxSlots (${String(maxSlots)}): must be an integer between 1 and 256`)
     }
     this.#trialMaxSlots = maxSlots
-    this.#now = options.now ?? (() => new Date())
+    this.#now = options.now ?? (() => new Date(Date.now()))
     this.#repository = new PatientChannelRepository(unit.database)
   }
 

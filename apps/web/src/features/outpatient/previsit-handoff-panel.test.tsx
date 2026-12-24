@@ -271,7 +271,7 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
   expect(screen.queryByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeNull()
 
   fireEvent.click(expandButton)
-  expect(screen.getByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeTruthy()
+  expect(await screen.findByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeTruthy()
 })
 
 it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四态事实与旧会话摘要', async () => {

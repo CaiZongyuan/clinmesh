@@ -92,7 +92,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
     ...VOICE_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
-      const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      const patientChannel = context.ports.tryResolve?.(PATIENT_CHANNEL_PORT)
       const rawVoice = options.voice ?? new VoiceService({
         config: options.config,
         limits: options.limits,

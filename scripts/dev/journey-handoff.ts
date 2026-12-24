@@ -201,6 +201,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
           return
         }
         ensure(binding && result.request().headers()['x-patient-page'] === binding)
+        if ((result.headers()['content-type'] ?? '').includes('text/event-stream')) return
         const view = previsitTaskViewSchema.parse(await result.json())
         if (view.receipt?.method !== 'patient' || submitted) return
         submitted = true

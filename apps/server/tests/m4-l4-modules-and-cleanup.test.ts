@@ -467,6 +467,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       kernel: { outbox: customVoiceHost.outbox },
       ports: {
         resolve: () => ({} as IdentityPort),
+        tryResolve: () => undefined,
         register: () => undefined,
       } as never,
       outbox: customVoiceHost.outbox,

@@ -67,21 +67,17 @@ test('A01 左耳耳鸣三天跨科问诊不重复提问，改口五天后两端�
             stopReason: 'toolUse',
             toolCalls: [{
               id: 't1-select',
-              name: 'select_question_widget',
+              name: 'ask_single_choice',
               arguments: {
                 topic: 'symptom.tinnitus.onset-mode',
                 chiefComplaint: '左耳耳鸣三天',
                 summary: '自述左耳耳鸣三天。',
-                widget: {
-                  kind: 'single_choice',
-                  id: 'onset-mode',
-                  title: '是突然出现的还是慢慢出现的？',
-                  options: [
-                    { id: 'sudden', label: '突然出现' },
-                    { id: 'gradual', label: '慢慢加重' },
-                    { id: 'unsure', label: '记不清了', role: 'unknown' },
-                  ],
-                },
+                title: '是突然出现的还是慢慢出现的？',
+                options: [
+                  { id: 'sudden', label: '突然出现' },
+                  { id: 'gradual', label: '慢慢加重' },
+                  { id: 'unsure', label: '记不清了', role: 'unknown' },
+                ],
               },
             }],
           }
@@ -225,7 +221,7 @@ test('A06 暂停预览无候选泄漏、断流丢失完成事件自动对账、�
                   quote: '预览测试左耳耳鸣',
                 },
               },
-              { id: 'p-sel', name: 'select_question_widget', arguments: { topic: 'duration' } },
+              { id: 'p-sel', name: 'ask_free_text', arguments: { topic: 'duration' } },
             ],
           }
         }
@@ -238,7 +234,7 @@ test('A06 暂停预览无候选泄漏、断流丢失完成事件自动对账、�
         return {
           text: '',
           stopReason: 'toolUse',
-          toolCalls: [{ id: `sel-${randomUUID()}`, name: 'select_question_widget', arguments: { topic: 'more' } }],
+          toolCalls: [{ id: `sel-${randomUUID()}`, name: 'ask_free_text', arguments: { topic: 'more' } }],
         }
       }
       const reply = `已收到：${text}`
@@ -356,7 +352,7 @@ test('A07 流式期间医生提前接诊锁定唯一未核对回执，晚到流�
           return {
             text: '',
             stopReason: 'toolUse',
-            toolCalls: [{ id: 'late-sel', name: 'select_question_widget', arguments: { topic: 'late' } }],
+            toolCalls: [{ id: 'late-sel', name: 'ask_free_text', arguments: { topic: 'late' } }],
           }
         }
         input.onTextDelta?.('流式预览中')
@@ -368,7 +364,7 @@ test('A07 流式期间医生提前接诊锁定唯一未核对回执，晚到流�
         return {
           text: '',
           stopReason: 'toolUse',
-          toolCalls: [{ id: `ok-${randomUUID()}`, name: 'select_question_widget', arguments: { topic: 'ok' } }],
+          toolCalls: [{ id: `ok-${randomUUID()}`, name: 'ask_free_text', arguments: { topic: 'ok' } }],
         }
       }
       const reply = '正常完成回复。'
