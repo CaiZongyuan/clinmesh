@@ -21,7 +21,11 @@ import {
   type OutpatientRiskAssessmentInput,
 } from '@clinmesh/contracts/clinical-scores'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
-import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
+import {
+  guidelineSourceIdSchema,
+  type GuidelineTopicBundle,
+  type GuidelineTopicId,
+} from '@clinmesh/contracts/guideline-topics'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
@@ -71,6 +75,7 @@ import {
   normalizeCutoffIso,
   parseResourceTimestampMs,
   resolveMedicationBoundsDurationMs,
+  resolvePatientGuidelinePopulation,
 } from '../domain/clinical-score-helpers.ts'
 import type { CdsRepository } from '../infra/cds-repository.ts'
 import {
@@ -84,7 +89,10 @@ import {
   type CdsMedicationCatalogPort,
   type CdsOutpatientDataPort,
 } from '../ports.ts'
-import { buildSynchronousTopicBundle } from './guideline-topic-service.ts'
+import {
+  attachGuidelinePdfAvailability,
+  buildSynchronousTopicBundle,
+} from './guideline-topic-service.ts'
 
 export { buildVitalObservationComponents }
 
@@ -660,11 +668,11 @@ export class ClinicalScoreService {
     return bundle
   }
 
-  readOutpatientGuidelineTopics(
+  async readOutpatientGuidelineTopics(
     context: ActorContext,
     caseId: string,
     topicId?: GuidelineTopicId,
-  ): GuidelineTopicBundle {
+  ): Promise<GuidelineTopicBundle> {
     const auditInput = topicId === undefined ? { caseId } : { caseId, topicId }
     let bundle: GuidelineTopicBundle
     try {
@@ -691,7 +699,7 @@ export class ClinicalScoreService {
         { id: caseId, kind: 'outpatient', patientId: caseFacts.patientId },
         referenceCutoffIso,
       )
-      bundle = buildSynchronousTopicBundle({
+      const syncBundle = buildSynchronousTopicBundle({
         activeRuntime,
         caseId,
         clinicalData: this.#clinicalData,
@@ -703,13 +711,13 @@ export class ClinicalScoreService {
         isArchivedCutoff: encCompleted,
         patientBirthDate: typeof patient.birthDate === 'string' ? patient.birthDate : undefined,
         patientId: caseFacts.patientId,
-        pdfStore: this.#guidelinePdfStore,
         populationReferenceIso: encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now),
         referenceCutoffIso,
         registry: activeRuntime?.registry,
         scores,
         topicId,
       })
+      bundle = await attachGuidelinePdfAvailability(syncBundle, this.#guidelinePdfStore)
     } catch (error) {
       try { this.#commands.auditRead(context, 'doctor.case.guideline-topics.read', auditInput, 'failed') } catch { /* preserve original error */ }
       throw error
@@ -735,10 +743,26 @@ export class ClinicalScoreService {
       }
       this.#outpatientData.requireDoctorCase(context, caseId)
       this.#outpatientData.assertCaseResponsibility(context, caseId)
-      if (!/^[a-zA-Z0-9._-]{1,256}$/.test(sourceId)) {
+      if (!guidelineSourceIdSchema.safeParse(sourceId).success) {
         throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
       }
-      const source = this.#guidelines?.findUsablePdfSource?.(sourceId)
+      const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
+      if (caseFacts === undefined) {
+        throw this.#outpatientConflict('The outpatient case was not found')
+      }
+      const patient = this.#fhir.read(context, 'Patient', caseFacts.patientId)
+      const rawEncounter = this.#fhir.read(context, 'Encounter', caseFacts.encounterId)
+      const now = this.#outpatientData.virtualTime(context)
+      const encCompleted = rawEncounter.status === 'completed'
+      const referenceCutoffIso = encCompleted
+        ? (extractEncounterEndIso(rawEncounter) ?? (caseFacts.visitDate ? `${caseFacts.visitDate}T23:59:59.999+08:00` : now))
+        : now
+      const populationReferenceIso = encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now)
+      const population = resolvePatientGuidelinePopulation(
+        typeof patient.birthDate === 'string' ? patient.birthDate : undefined,
+        populationReferenceIso,
+      )
+      const source = this.#guidelines?.findUsablePdfSource?.(sourceId, { population })
       if (source === undefined || this.#guidelinePdfStore === undefined) {
         throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
       }

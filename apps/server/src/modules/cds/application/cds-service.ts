@@ -169,7 +169,7 @@ export class CdsService implements CdsPort {
     context: ActorContext,
     caseId: string,
     topicId?: GuidelineTopicId,
-  ): GuidelineTopicBundle {
+  ): Promise<GuidelineTopicBundle> {
     return this.#clinicalScores.readOutpatientGuidelineTopics(context, caseId, topicId)
   }
 

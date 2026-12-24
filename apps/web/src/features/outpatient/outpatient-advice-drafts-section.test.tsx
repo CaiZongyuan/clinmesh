@@ -514,8 +514,13 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
     expect(blocks[3]?.kind).toBe('paragraph')
   })
 
-  it('当 pdfAvailable=true 时渲染受控原件 PDF iframe（含 #page、no-referrer、data-agent-hidden），切回文本与关闭抽屉彻底卸载 iframe', async () => {
+  it('当 pdfAvailable=true 时经 apiGetBinary + Blob URL 渲染受控原件 PDF iframe（含 #page、no-referrer、data-agent-hidden），切回文本与关闭抽屉彻底卸载并释放 Blob URL', async () => {
     const hash64 = 'b'.repeat(64)
+    let blobSeq = 0
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mock-guideline-pdf-${++blobSeq}`)
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    let failPdfRequest = false
+    const requestedPdfUrls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname.endsWith('/guideline-topics')) {
@@ -561,60 +566,85 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
           ],
         })
       }
+      if (url.pathname.endsWith('/guideline-sources/csc-ccs-2024/pdf')) {
+        requestedPdfUrls.push(url.pathname)
+        if (failPdfRequest) {
+          return Response.json({ error: { code: 'GUIDELINE_PDF_NOT_FOUND', message: '原件不可用' } }, { status: 404 })
+        }
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]), {
+          status: 200,
+          headers: { 'content-type': 'application/pdf' },
+        })
+      }
       return new Response(null, { status: 404 })
     }))
 
-    const user = userEvent.setup()
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const { rerender } = render(
-      <QueryClientProvider client={client}>
-        <OutpatientGuidelineSheet
-          activePackTitle="冠心病管理包"
-          caseId="case-pdf-1"
-          locale="zh-CN"
-          onOpenChange={vi.fn()}
-          open
-          scope="scope-pdf-1"
-        />
-      </QueryClientProvider>,
-    )
+    try {
+      const user = userEvent.setup()
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <OutpatientGuidelineSheet
+            activePackTitle="冠心病管理包"
+            caseId="case-pdf-1"
+            locale="zh-CN"
+            onOpenChange={vi.fn()}
+            open
+            scope="scope-pdf-1"
+          />
+        </QueryClientProvider>,
+      )
 
-    // 宽屏默认直接进入原件 PDF 物理页直渲
-    const iframe = await screen.findByTestId('guideline-pdf-iframe-g-pdf-1')
-    expect(iframe.tagName).toBe('IFRAME')
-    expect(iframe.getAttribute('src')).toBe('/api/his/v1/doctor/cases/case-pdf-1/guideline-sources/csc-ccs-2024/pdf#page=12')
-    expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer')
-    expect(iframe.hasAttribute('data-agent-hidden')).toBe(true)
-    expect(iframe.getAttribute('title')).toContain('第 12 页')
-    expect(screen.getByTestId('guideline-view-pdf-g-pdf-1').textContent).toContain('原件版面（第 12 页）')
+      // 宽屏默认经 apiGetBinary 拉取原件并以 Blob URL + #page=12 直渲
+      const iframe = await screen.findByTestId('guideline-pdf-iframe-g-pdf-1')
+      expect(requestedPdfUrls).toEqual(['/api/his/v1/doctor/cases/case-pdf-1/guideline-sources/csc-ccs-2024/pdf'])
+      expect(iframe.tagName).toBe('IFRAME')
+      expect(iframe.getAttribute('src')).toBe('blob:mock-guideline-pdf-1#page=12')
+      expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(iframe.hasAttribute('data-agent-hidden')).toBe(true)
+      expect(iframe.getAttribute('title')).toContain('第 12 页')
+      expect(screen.getByTestId('guideline-view-pdf-g-pdf-1').textContent).toContain('原件版面（第 12 页）')
 
-    // 切回文本摘录 -> iframe 立即彻底卸载
-    await user.click(screen.getByTestId('guideline-view-reading-g-pdf-1'))
-    expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
-    expect(screen.getByTestId('guideline-passage-body-g-pdf-1').textContent).toContain('阿司匹林抗血小板治疗')
+      // 切回文本摘录 -> iframe 彻底卸载并释放首个 Blob URL
+      await user.click(screen.getByTestId('guideline-view-reading-g-pdf-1'))
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-guideline-pdf-1')
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').textContent).toContain('阿司匹林抗血小板治疗')
 
-    // 切换至原始提取文本 -> 仍无 iframe
-    await user.click(screen.getByTestId('guideline-view-raw-g-pdf-1'))
-    expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
-    expect(screen.getByTestId('guideline-passage-body-g-pdf-1').tagName).toBe('BLOCKQUOTE')
+      // 切换至原始提取文本 -> 仍无 iframe
+      await user.click(screen.getByTestId('guideline-view-raw-g-pdf-1'))
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').tagName).toBe('BLOCKQUOTE')
 
-    // 重新切回原件版面 -> iframe 重新挂载
-    await user.click(screen.getByTestId('guideline-view-pdf-g-pdf-1'))
-    expect(screen.getByTestId('guideline-pdf-iframe-g-pdf-1')).toBeTruthy()
+      // 模拟原件拉取失败 -> 不渲染空白/错误 iframe，展示明确提示并支持一键回退文本
+      failPdfRequest = true
+      await user.click(screen.getByTestId('guideline-view-pdf-g-pdf-1'))
+      expect(await screen.findByTestId('guideline-pdf-error-g-pdf-1')).toBeTruthy()
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      await user.click(screen.getByTestId('guideline-pdf-fallback-g-pdf-1'))
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').textContent).toContain('阿司匹林抗血小板治疗')
 
-    // 关闭抽屉 -> iframe 彻底卸载无残留
-    rerender(
-      <QueryClientProvider client={client}>
-        <OutpatientGuidelineSheet
-          activePackTitle="冠心病管理包"
-          caseId="case-pdf-1"
-          locale="zh-CN"
-          onOpenChange={vi.fn()}
-          open={false}
-          scope="scope-pdf-1"
-        />
-      </QueryClientProvider>,
-    )
-    expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      // 恢复成功后重新切回原件版面 -> 重新挂载新 Blob URL，关闭抽屉彻底卸载并释放
+      failPdfRequest = false
+      await user.click(screen.getByTestId('guideline-view-pdf-g-pdf-1'))
+      expect(await screen.findByTestId('guideline-pdf-iframe-g-pdf-1')).toBeTruthy()
+      rerender(
+        <QueryClientProvider client={client}>
+          <OutpatientGuidelineSheet
+            activePackTitle="冠心病管理包"
+            caseId="case-pdf-1"
+            locale="zh-CN"
+            onOpenChange={vi.fn()}
+            open={false}
+            scope="scope-pdf-1"
+          />
+        </QueryClientProvider>,
+      )
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-guideline-pdf-2')
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
   })
 })

@@ -843,7 +843,11 @@ export class GuidelineCorpus {
     })()
   }
 
-  findUsablePdfSource(sourceId: string): { id: string; sha256: string; title: string; version: string } | undefined {
+  findUsablePdfSource(
+    sourceId: string,
+    options?: { population?: GuidelinePatientPopulation },
+  ): { id: string; sha256: string; title: string; version: string } | undefined {
+    const population = options?.population === undefined ? undefined : patientPopulationSchema.parse(options.population)
     return this.#database.transaction(() => {
       this.#syncCacheVersion()
       const catalog = this.#loadSourceCatalog()
@@ -860,6 +864,9 @@ export class GuidelineCorpus {
         allowLocalEvaluation: this.#allowLocalEvaluation,
         knownSources: catalog.sources,
       })) {
+        return undefined
+      }
+      if (!matchesGuidelineLineagePopulation(source, catalog.sources, population)) {
         return undefined
       }
       return {

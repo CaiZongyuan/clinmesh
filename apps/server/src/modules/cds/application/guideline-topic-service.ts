@@ -143,7 +143,6 @@ export function readGuidelineTopicSource(
   topicId: GuidelineTopicId,
   corpus?: CdsGuidelineCorpusPort,
   options?: {
-    readonly pdfStore?: CdsGuidelinePdfStorePort | undefined
     readonly population?: GuidelinePatientPopulation | undefined
     readonly registry?: CdsDiseasePackRegistryPort | undefined
   },
@@ -219,12 +218,11 @@ export function readGuidelineTopicSource(
       ?? definition.references.find(ref => ref.sha256 === item.sourceHash && ref.version === item.version)
     const sourceId = matchedReference?.sourceId
     const pageNumber = extractGuidelinePageNumber(item.locator, matchedReference?.page)
-    const pdfAvailable = Boolean(sourceId && options?.pdfStore?.hasPdf(sourceId, item.sourceHash))
     return {
       ...item,
       ...(sourceId === undefined ? {} : { sourceId }),
       ...(pageNumber === undefined ? {} : { pageNumber }),
-      pdfAvailable,
+      pdfAvailable: false,
     }
   })
 
@@ -243,9 +241,26 @@ export function readGuidelineTopicSource(
   }
 }
 
+export async function attachGuidelinePdfAvailability(
+  bundle: GuidelineTopicBundle,
+  pdfStore?: CdsGuidelinePdfStorePort,
+): Promise<GuidelineTopicBundle> {
+  if (pdfStore === undefined) return bundle
+  const items = await Promise.all(bundle.items.map(async (item) => {
+    if (item.guidelines.length === 0) return item
+    const guidelines = await Promise.all(item.guidelines.map(async (evidence) => ({
+      ...evidence,
+      pdfAvailable: evidence.sourceId !== undefined
+        ? await pdfStore.hasPdf(evidence.sourceId, evidence.sourceHash)
+        : false,
+    })))
+    return { ...item, guidelines }
+  }))
+  return guidelineTopicBundleSchema.parse({ ...bundle, items })
+}
+
 export function buildGuidelineTopicRead(options: {
   corpus?: CdsGuidelineCorpusPort | undefined
-  pdfStore?: CdsGuidelinePdfStorePort | undefined
   population: GuidelinePatientPopulation
   registry?: CdsDiseasePackRegistryPort | undefined
   scores: ClinicalScoreBundle
@@ -254,7 +269,6 @@ export function buildGuidelineTopicRead(options: {
 }): GuidelineTopicRead {
   const entry = getGuidelineTopicEntry(options.topicId, options.registry)
   const sourceRead = readGuidelineTopicSource(options.topicId, options.corpus, {
-    pdfStore: options.pdfStore,
     population: options.population,
     registry: options.registry,
   })
@@ -940,7 +954,6 @@ export function buildSynchronousTopicBundle(options: {
   isArchivedCutoff?: boolean | undefined
   patientBirthDate: string | undefined
   patientId?: string | undefined
-  pdfStore?: CdsGuidelinePdfStorePort | undefined
   populationReferenceIso: string
   referenceCutoffIso?: string | undefined
   registry?: CdsDiseasePackRegistryPort | undefined
@@ -972,7 +985,6 @@ export function buildSynchronousTopicBundle(options: {
         .map(entry => entry.definition.id)
   const items = targetTopicIds.map(topicId => buildGuidelineTopicRead({
     corpus: options.corpus,
-    pdfStore: options.pdfStore,
     population,
     registry: options.registry,
     scores: options.scores,

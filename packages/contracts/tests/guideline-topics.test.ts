@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { guidelineTopicEvidenceSchema } from '@clinmesh/contracts/guideline-topics'
+import { guidelineSourceIdSchema, guidelineTopicEvidenceSchema } from '@clinmesh/contracts/guideline-topics'
 import { excludedHisRoutes, listHisOperations } from '@clinmesh/contracts/his-operations'
 
 const baseEvidence = {
@@ -38,6 +38,11 @@ describe('guideline topic evidence & PDF route contract', () => {
         pageNumber: invalidPage,
       }).success).toBe(false)
     }
+
+    for (const invalidSourceId of ['', '../secret', 'a/b', 'a\\b', 'has space']) {
+      expect(guidelineSourceIdSchema.safeParse(invalidSourceId).success).toBe(false)
+    }
+    expect(guidelineSourceIdSchema.parse('csc-ccs_2024.v1')).toBe('csc-ccs_2024.v1')
   })
 
   it('registers the guideline PDF endpoint in excludedHisRoutes and never exposes it to CLI or Agent operations', () => {

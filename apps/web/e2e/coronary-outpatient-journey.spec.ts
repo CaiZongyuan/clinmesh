@@ -3,8 +3,11 @@ import { syntheticGuidelinePdf } from '../../server/tests/fixtures/synthetic-gui
 import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { GuidelineCorpus } from '../../server/src/infrastructure/sqlite/guideline-corpus.ts'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
 import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
@@ -1357,15 +1360,55 @@ test('右栏补齐跨检验检查的两行后一次加入，仍分开签批', as
   }
 })
 
-test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切换及关闭卸载', async ({ page: doctor, webRoot }) => {
-  const app = await clinicServer(webRoot)
+test('指南原文抽屉经真实后端原件 PDF 端点直渲物理页并校验安全响应头与关闭卸载', async ({ page: doctor, webRoot }) => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'clinmesh-e2e-pdf-'))
+  const pdfBytes = Buffer.from(syntheticGuidelinePdf([
+    ['Cover page'],
+    ['Intro page'],
+    ['Page 3 ACS guideline recommendation'],
+  ]))
+  const pdfHash = createHash('sha256').update(pdfBytes).digest('hex')
+  const guidelineDbPath = join(tempDir, 'clinmesh-guidelines.sqlite')
+  const pdfRoot = join(tempDir, 'guidelines')
+  mkdirSync(join(pdfRoot, 'cache'), { recursive: true })
+  writeFileSync(join(pdfRoot, 'cache', `${pdfHash}.pdf`), pdfBytes)
+  const corpus = new GuidelineCorpus({ databasePath: guidelineDbPath })
   try {
-    const hash64 = 'c'.repeat(64)
-    const pdfBytes = Buffer.from(syntheticGuidelinePdf([
-      ['Cover page'],
-      ['Intro page'],
-      ['Page 3 ACS guideline recommendation'],
-    ]))
+    corpus.importDocuments([{
+      source: {
+        id: 'synthetic-acs-pdf',
+        title: '中国急性冠脉综合征临床指南',
+        publisher: '中华医学会心血管病学分会',
+        documentType: 'guideline',
+        version: '2026',
+        url: 'https://example.org/guidelines/acs-2026.pdf',
+        scope: '成人急性冠脉综合征',
+        format: 'pdf',
+        sha256: pdfHash,
+        status: 'active',
+        population: 'adult',
+        specialty: 'cardiology',
+        license: { id: 'CC0-1.0', url: 'https://example.org/license', usage: 'open' },
+        topics: [{ terms: ['急性冠脉综合征', 'ACS'], diagnosisQueries: ['急性冠脉综合征'] }],
+      },
+      passages: [{
+        locator: 'PDF 物理第 3 页；提取文本第 1–4 行',
+        text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗。',
+      }],
+    }])
+  } finally {
+    corpus.close()
+  }
+
+  const app = await startBrowserServer(webRoot, {
+    autoDispatchIntervalMs: 250,
+    guidelineDatabasePath: guidelineDbPath,
+    guidelinePdfRoots: [pdfRoot],
+    isDevelopmentMode: true,
+    trustedOrigins: ['http://localhost'],
+  })
+  try {
+    // 仅重写专题列表指向合成 PDF 来源；PDF 二进制读取直连真实后端端点以验证 Cookie、岗位头与安全响应头。
     await doctor.route('**/api/his/v1/doctor/cases/*/guideline-topics*', async (route) => {
       await route.fulfill({
         status: 200,
@@ -1376,7 +1419,7 @@ test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切�
           items: [{
             topic: {
               id: 'acs-chest-pain',
-              fingerprint: hash64,
+              fingerprint: pdfHash,
               specialty: 'cardiology',
               version: '2026.1',
               titleZh: '急性冠脉综合征 / 胸痛评估',
@@ -1401,24 +1444,12 @@ test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切�
               locator: 'PDF 物理第 3 页；提取文本第 1–4 行',
               scope: '成人急性冠脉综合征',
               publisher: '中华医学会心血管病学分会',
-              sourceHash: hash64,
+              sourceHash: pdfHash,
               text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗。',
             }],
             limitations: ['仅作临床参考，最终由接诊医生结合临床判断。'],
           }],
         }),
-      })
-    })
-    await doctor.route('**/api/his/v1/doctor/cases/*/guideline-sources/synthetic-acs-pdf/pdf', async (route) => {
-      await route.fulfill({
-        status: 200,
-        headers: {
-          'cache-control': 'private, no-store',
-          'content-disposition': 'inline',
-          'content-type': 'application/pdf',
-          'x-content-type-options': 'nosniff',
-        },
-        body: pdfBytes,
       })
     })
 
@@ -1428,13 +1459,22 @@ test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切�
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(doctor)
 
+    const pdfResponsePromise = doctor.waitForResponse(response =>
+      response.url().includes('/guideline-sources/synthetic-acs-pdf/pdf') && response.request().method() === 'GET')
     await doctor.getByRole('button', { name: '指南原文', exact: true }).click()
+    const pdfResponse = await pdfResponsePromise
+    expect(pdfResponse.status()).toBe(200)
+    expect(pdfResponse.headers()['content-type']).toBe('application/pdf')
+    expect(pdfResponse.headers()['content-disposition']).toBe('inline')
+    expect(pdfResponse.headers()['cache-control']).toBe('private, no-store')
+    expect(pdfResponse.headers()['x-content-type-options']).toBe('nosniff')
+
     const sheet = doctor.getByTestId('outpatient-guideline-sheet')
     await expect(sheet).toBeVisible()
 
     const iframe = sheet.getByTestId('guideline-pdf-iframe-g-e2e-pdf-1')
     await expect(iframe).toBeVisible()
-    await expect(iframe).toHaveAttribute('src', /\/guideline-sources\/synthetic-acs-pdf\/pdf#page=3$/)
+    await expect(iframe).toHaveAttribute('src', /^blob:.*#page=3$/)
     await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
     await expect(iframe).toHaveAttribute('data-agent-hidden', '')
 
@@ -1443,7 +1483,7 @@ test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切�
     await expect(iframe).toHaveCount(0)
     await expect(sheet.getByTestId('guideline-passage-body-g-e2e-pdf-1')).toContainText('阿司匹林抗血小板治疗')
 
-    // 切回原件版面 -> 重新挂载 iframe
+    // 切回原件版面 -> 重新拉取并挂载 iframe
     await sheet.getByTestId('guideline-view-pdf-g-e2e-pdf-1').click()
     await expect(iframe).toBeVisible()
 
@@ -1454,5 +1494,8 @@ test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切�
   } finally {
     await doctor.close()
     await app.close()
+    try {
+      rmSync(tempDir, { recursive: true, force: true })
+    } catch { /* ignore transient Windows handle release */ }
   }
 })

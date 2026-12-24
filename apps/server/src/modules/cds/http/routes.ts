@@ -301,7 +301,7 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
   router.get('/api/his/v1/doctor/cases/:caseId/guideline-topics', async (context) => {
     try {
       const query = guidelineTopicQuerySchema.parse(context.req.query())
-      return context.json(cds.readOutpatientGuidelineTopics(
+      return context.json(await cds.readOutpatientGuidelineTopics(
         await actor(context),
         context.req.param('caseId'),
         query.topicId,
@@ -323,11 +323,8 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
         context.req.param('sourceId'),
       )
       return context.body(Uint8Array.from(result.bytes), 200, {
-        'Cache-Control': 'private, no-store',
         'Content-Disposition': 'inline',
         'Content-Type': 'application/pdf',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-        'X-Content-Type-Options': 'nosniff',
       })
     } catch (error) {
       if (error instanceof IdentityError && error.code === 'OPERATION_NOT_ALLOWED') {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
@@ -8,6 +8,7 @@ import { GuidelinePdfStore } from '../src/infrastructure/guidelines/guideline-pd
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
 import {
+  attachGuidelinePdfAvailability,
   extractGuidelinePageNumber,
   readGuidelineTopicSource,
 } from '../src/modules/cds/application/guideline-topic-service.ts'
@@ -58,12 +59,17 @@ async function bootWithGuidelinePdf(options?: {
     ['Page 3 ACS recommendation: early aspirin therapy Class I Level A'],
   ])
   const pdfHash = sha256(pdfBytes)
+  const pediatricPdfBytes = syntheticGuidelinePdf([
+    ['Page 1 synthetic pediatric guideline only'],
+  ])
+  const pediatricPdfHash = sha256(pediatricPdfBytes)
   const textContent = 'Plain text guideline source without PDF binary'
   const textHash = sha256(textContent)
 
   const guidelineDbPath = join(dir, 'clinmesh-guidelines.sqlite')
   const pdfRoot = join(dir, 'guidelines')
   mkdirSync(join(pdfRoot, 'cache'), { recursive: true })
+  writeFileSync(join(pdfRoot, 'cache', `${pediatricPdfHash}.pdf`), Buffer.from(pediatricPdfBytes))
 
   if (!options?.omitPdf) {
     if (options?.useReleaseManifest) {
@@ -113,6 +119,28 @@ async function bootWithGuidelinePdf(options?: {
         passages: [{
           locator: 'PDF 物理第 3 页；提取文本第 1–2 行',
           text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗（I 类推荐，A 级证据）。',
+        }],
+      },
+      {
+        source: {
+          id: 'synthetic-pediatric-pdf',
+          title: '合成儿科专属指南',
+          publisher: '合成儿科学会',
+          documentType: 'guideline',
+          version: '2026',
+          url: 'https://example.org/guidelines/synthetic-pediatric-2026.pdf',
+          scope: '儿童专属指南',
+          format: 'pdf',
+          sha256: pediatricPdfHash,
+          status: 'active',
+          population: 'pediatric',
+          specialty: 'pediatrics',
+          license: { id: 'CC0-1.0', url: 'https://example.org/license', usage: 'open' },
+          topics: [{ terms: ['儿科'], diagnosisQueries: ['儿科'] }],
+        },
+        passages: [{
+          locator: 'PDF 物理第 1 页；提取文本第 1–1 行',
+          text: '仅适用于 18 岁以下儿童患者。',
         }],
       },
       {
@@ -288,7 +316,21 @@ describe('GET /api/his/v1/doctor/cases/:caseId/guideline-sources/:sourceId/pdf',
     }
   })
 
-  it('rejects symlinked PDFs in GuidelinePdfStore and accurately populates pdfAvailable and pageNumber', async () => {
+  it('enforces patient population isolation by rejecting pediatric-only PDFs for adult outpatient cases with 404', async () => {
+    const { dir, runtime } = await bootWithGuidelinePdf()
+    const { caseId, doctorCookie } = await createStartedDoctorCase(runtime)
+
+    // Adult outpatient case cannot download a pediatric-only guideline PDF
+    const pediatricRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${caseId}/guideline-sources/synthetic-pediatric-pdf/pdf`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(pediatricRes.status).toBe(404)
+    const bodyText = await pediatricRes.text()
+    expect(bodyText).not.toContain(dir)
+  })
+
+  it('rejects symlinked and hard-linked PDFs, avoids candidate shadowing, and accurately populates pdfAvailable and pageNumber', async () => {
     const { dir, guidelineDbPath, pdfBytes, pdfHash, pdfRoot } = await bootWithGuidelinePdf({ omitPdf: true })
     const outsidePath = join(dir, 'outside.pdf')
     writeFileSync(outsidePath, pdfBytes)
@@ -304,10 +346,34 @@ describe('GET /api/his/v1/doctor/cases/:caseId/guideline-sources/:sourceId/pdf',
 
     const store = new GuidelinePdfStore({ roots: [pdfRoot] })
     if (symlinkCreated) {
-      expect(store.hasPdf('synthetic-acs-pdf', pdfHash)).toBe(false)
+      expect(await store.hasPdf('synthetic-acs-pdf', pdfHash)).toBe(false)
       expect(await store.readPdf('synthetic-acs-pdf', pdfHash)).toBeUndefined()
       rmSync(symlinkTarget, { force: true })
     }
+
+    // Hard-linked file (nlink > 1) must be rejected
+    let hardlinkCreated = false
+    try {
+      linkSync(outsidePath, symlinkTarget)
+      hardlinkCreated = true
+    } catch {
+      // Cross-device or restricted FS
+    }
+    if (hardlinkCreated) {
+      expect(await store.hasPdf('synthetic-acs-pdf', pdfHash)).toBe(false)
+      expect(await store.readPdf('synthetic-acs-pdf', pdfHash)).toBeUndefined()
+      rmSync(symlinkTarget, { force: true })
+    }
+
+    // Corrupted earlier candidate (<root>/<sha256>.pdf) must NOT shadow a valid later candidate (<root>/cache/<sha256>.pdf)
+    writeFileSync(join(pdfRoot, `${pdfHash}.pdf`), Buffer.from('%PDF-1.7\ncorrupted'))
+    writeFileSync(symlinkTarget, pdfBytes)
+    expect(await store.hasPdf('synthetic-acs-pdf', pdfHash)).toBe(true)
+    const recovered = await store.readPdf('synthetic-acs-pdf', pdfHash)
+    expect(recovered).toBeDefined()
+    expect(Buffer.compare(Buffer.from(recovered!), Buffer.from(pdfBytes))).toBe(0)
+    rmSync(join(pdfRoot, `${pdfHash}.pdf`), { force: true })
+    rmSync(symlinkTarget, { force: true })
 
     // Missing PDF -> pdfAvailable=false, pageNumber=3 extracted from locator
     const corpus = new GuidelineCorpus({ databasePath: guidelineDbPath, readOnly: true })
@@ -340,26 +406,48 @@ describe('GET /api/his/v1/doctor/cases/:caseId/guideline-sources/:sourceId/pdf',
         } as unknown as ReturnType<CdsDiseasePackRegistryPort['listEffective']>[number]],
       }
 
-      const withoutPdf = readGuidelineTopicSource('synthetic-acs-topic', corpus, {
-        pdfStore: store,
+      const sourceRead = readGuidelineTopicSource('synthetic-acs-topic', corpus, {
         population: 'adult',
         registry: mockRegistry,
       })
-      expect(withoutPdf.sourceStatus).toBe('available')
-      expect(withoutPdf.guidelines).toHaveLength(1)
-      expect(withoutPdf.guidelines[0]?.pdfAvailable).toBe(false)
-      expect(withoutPdf.guidelines[0]?.pageNumber).toBe(3)
-      expect(withoutPdf.guidelines[0]?.sourceId).toBe('synthetic-acs-pdf')
+      expect(sourceRead.sourceStatus).toBe('available')
+      expect(sourceRead.guidelines).toHaveLength(1)
+      expect(sourceRead.guidelines[0]?.pdfAvailable).toBe(false)
+      expect(sourceRead.guidelines[0]?.pageNumber).toBe(3)
+      expect(sourceRead.guidelines[0]?.sourceId).toBe('synthetic-acs-pdf')
+
+      const baseBundle = {
+        encounterId: 'enc-1',
+        evaluatedAt: '2026-12-24T08:00:00+08:00',
+        items: [{
+          degradedReason: null,
+          guidelines: sourceRead.guidelines,
+          limitations: ['仅作测试用途'],
+          missingPatientInputs: [],
+          missingSources: [],
+          navigation: '合成导航',
+          patientIndicators: [],
+          population: 'adult' as const,
+          status: 'available' as const,
+          topic: {
+            fingerprint: 'a'.repeat(64),
+            id: 'synthetic-acs-topic',
+            specialty: 'cardiology',
+            titleEn: 'Synthetic ACS Topic',
+            titleZh: '合成 ACS 专题',
+            version: '2026',
+          },
+        }],
+      }
+
+      const withoutPdf = await attachGuidelinePdfAvailability(baseBundle, store)
+      expect(withoutPdf.items[0]?.guidelines[0]?.pdfAvailable).toBe(false)
 
       // Write valid PDF -> pdfAvailable=true
       writeFileSync(symlinkTarget, pdfBytes)
-      const withPdf = readGuidelineTopicSource('synthetic-acs-topic', corpus, {
-        pdfStore: store,
-        population: 'adult',
-        registry: mockRegistry,
-      })
-      expect(withPdf.guidelines[0]?.pdfAvailable).toBe(true)
-      expect(withPdf.guidelines[0]?.pageNumber).toBe(3)
+      const withPdf = await attachGuidelinePdfAvailability(baseBundle, store)
+      expect(withPdf.items[0]?.guidelines[0]?.pdfAvailable).toBe(true)
+      expect(withPdf.items[0]?.guidelines[0]?.pageNumber).toBe(3)
       expect(extractGuidelinePageNumber('PDF 物理第 012 页；提取文本')).toBe(12)
       expect(extractGuidelinePageNumber('无页码定位', 7)).toBe(7)
     } finally {

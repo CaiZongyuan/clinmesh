@@ -286,7 +286,6 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           clinicalData,
           commands,
           fhir,
-          ...(options.guidelinePdfStore === undefined ? {} : { guidelinePdfStore: options.guidelinePdfStore }),
           ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
           inpatientData,
           repository: cdsRepo,
