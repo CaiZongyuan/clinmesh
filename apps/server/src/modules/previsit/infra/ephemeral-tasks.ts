@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   documentReceiptSchema,
+  documentRecognitionResponseSchema,
   patientDocumentsSchema,
+  recognitionSchema,
+  type DocumentRecognition,
+  type PrevisitRecord,
   type PrevisitRegistrationContext,
   type PrevisitTrialProfile,
 } from '@clinmesh/contracts/patient-channel'
@@ -36,6 +40,7 @@ import {
 import {
   InvalidVisitFactSource,
   type DiseasePackDeclarationReadPort,
+  type DocumentRecognizer,
 } from '../../clinical-evidence/ports.ts'
 import {
   IdentityError,
@@ -86,6 +91,7 @@ interface EphemeralAttachmentRecord {
   bytes: Uint8Array
   readonly uploadedAt: string
   readonly clueId?: string | undefined
+  recognition?: DocumentRecognition | undefined
 }
 
 interface IdempotencyReceiptEntry {
@@ -177,6 +183,7 @@ export interface PrevisitTrialMonitorPort {
   getMonitorSnapshot(sessionId: string): PrevisitTrialMonitorSnapshot | undefined
   listAttachments(sessionId: string): readonly EphemeralTrialAttachmentSummary[]
   hasSession(sessionId: string): boolean
+  attachDocumentRecognizer?(recognizer: DocumentRecognizer | undefined): void
 }
 
 export const PREVISIT_TRIAL_MONITOR_PORT = createPortToken<PrevisitTrialMonitorPort>(
@@ -322,12 +329,48 @@ async function readLimitedBytes(request: Request, limit: number): Promise<Uint8A
 
 export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
   readonly #tasks = new Map<string, EphemeralTaskRecord>()
+  #recognizer?: DocumentRecognizer | undefined
 
   constructor(
     private readonly declarations: DiseasePackDeclarationReadPort,
     private readonly runtime: () => KernelModelExecutionPort | undefined,
     private readonly channel: PatientChannelPort,
   ) {}
+
+  attachDocumentRecognizer(recognizer: DocumentRecognizer | undefined): void {
+    this.#recognizer = recognizer
+  }
+
+  #findEarlierDuplicateId(record: EphemeralTaskRecord, bytesHash: string, beforeDocumentId: string): string | undefined {
+    for (const item of record.attachments.values()) {
+      if (item.documentId === beforeDocumentId) break
+      if (item.status === 'pending' && item.version === 1 && item.bytesHash === bytesHash) {
+        return item.documentId
+      }
+    }
+    return undefined
+  }
+
+  #recognizedRecords(record: EphemeralTaskRecord): PrevisitRecord[] {
+    const out: PrevisitRecord[] = []
+    for (const item of record.attachments.values()) {
+      if (item.status !== 'pending' || item.version !== 1 || !item.recognition) continue
+      const stored = item.recognition
+      if (stored.relevant === false || stored.category === 'irrelevant' || stored.category === 'unrecognized') continue
+      out.push({
+        type: 'document',
+        id: item.documentId,
+        origin: 'external',
+        name: stored.name,
+        date: stored.date,
+        source: stored.source,
+        ...(stored.category ? { category: stored.category } : {}),
+        ...(stored.summary ? { summary: stored.summary } : {}),
+        recognitionJson: JSON.stringify(stored),
+      })
+    }
+    return out
+  }
 
   #requireTrial(session: PatientChannelSession) {
     if (session.trial === undefined) {
@@ -605,6 +648,7 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       && runtime.executePrevisitMultiStepTurn
       && (runtime.previsitMultiStepProvider.isAvailable?.(session.workspaceId) ?? true),
     )
+    const recognizedRecords = this.#recognizedRecords(record)
     const result = (multiStepReady
       ? (text
           ? suggestMultiStep(runtime!, this.declarations, session, view, text, respondent, {
@@ -614,7 +658,7 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
               revisit: false,
               layers,
               visitDate: record.visitDate,
-              records: [],
+              records: recognizedRecords,
               forbiddenTerms: terms,
               previousTracking: record.tracking,
               onProgress: emitProgress,
@@ -641,7 +685,7 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
           visit: 'first',
           layers,
           visitDate: record.visitDate,
-          records: [],
+          records: recognizedRecords,
           forbiddenTerms: terms,
         })
     ).then(suggestion => {
@@ -995,13 +1039,21 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
     const record = this.#ensureRecord(session)
 
     if (method === 'GET' && pathname === '/api/patient-channel/documents') {
-      const documents = Array.from(record.attachments.values()).map(item => ({
-        documentId: item.documentId,
-        version: item.version,
-        uploadedAt: item.uploadedAt,
-        status: item.status,
-        supplements: null,
-      }))
+      const documents = Array.from(record.attachments.values()).map(item => {
+        const isActive = item.status === 'pending' && item.version === 1
+        const duplicateOf = isActive
+          ? item.recognition?.duplicateOf ?? this.#findEarlierDuplicateId(record, item.bytesHash, item.documentId)
+          : undefined
+        return {
+          documentId: item.documentId,
+          version: item.version,
+          uploadedAt: item.uploadedAt,
+          status: item.status,
+          supplements: null,
+          ...(isActive && item.recognition ? { recognition: item.recognition } : {}),
+          ...(duplicateOf ? { duplicateOf } : {}),
+        }
+      })
       return jsonNoStore(patientDocumentsSchema.parse({
         verified: false,
         canVerify: false,
@@ -1014,6 +1066,130 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       return trialErrorJson('PATIENT_CHANNEL_SCOPE_DENIED', '试诊模式不包含院内随身资料', 403)
     }
 
+    const recognizeMatch = pathname.match(/^\/api\/patient-channel\/documents\/([^/]+)\/recognize$/)
+    if (method === 'POST' && recognizeMatch) {
+      const idParsed = z.uuid().safeParse(recognizeMatch[1])
+      if (!idParsed.success) return trialErrorJson('INVALID_INPUT', '上传参数无效', 400)
+      const documentId = idParsed.data
+      let force = false
+      try {
+        const rawText = await request.text()
+        const body = z.strictObject({ force: z.boolean().optional() }).parse(rawText ? JSON.parse(rawText) : {})
+        force = Boolean(body.force)
+      } catch {
+        return trialErrorJson('INVALID_INPUT', '上传参数无效', 400)
+      }
+      const existing = record.attachments.get(documentId)
+      if (!existing) return trialErrorJson('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项', 403)
+      if (existing.status !== 'pending' || existing.version !== 1) {
+        return jsonNoStore(documentRecognitionResponseSchema.parse({
+          documentId,
+          version: existing.version,
+          status: 'withdrawn',
+        }), 409)
+      }
+      const duplicateOf = existing.recognition?.duplicateOf
+        ?? this.#findEarlierDuplicateId(record, existing.bytesHash, documentId)
+      if (!force && existing.recognition) {
+        return jsonNoStore(documentRecognitionResponseSchema.parse({
+          documentId,
+          version: 1,
+          status: existing.recognition.category === 'unrecognized' ? 'unrecognized' : 'recognized',
+          recognition: existing.recognition,
+          ...(duplicateOf ? { duplicateOf } : {}),
+        }))
+      }
+      const cookieHeader = request.headers.get('cookie') ?? ''
+      const recognizableMediaType = existing.mediaType === 'image/jpeg'
+        || existing.mediaType === 'application/pdf'
+        || existing.mediaType === 'application/json'
+        ? existing.mediaType
+        : undefined
+      let raw: DocumentRecognition | undefined
+      try {
+        raw = this.#recognizer && recognizableMediaType
+          ? await this.#recognizer({
+              documentId,
+              digest: existing.bytesHash,
+              mediaType: recognizableMediaType,
+              size: existing.sizeBytes,
+              uploadedAt: existing.uploadedAt,
+              force,
+              workspaceId: session.workspaceId,
+              epoch: session.epoch,
+              sessionId: session.sessionId,
+              bytes: Buffer.from(existing.bytes),
+              assertCurrent: () => {
+                if (!this.channel.isTrialSession(session.sessionId)) {
+                  throw new IdentityError('PATIENT_CHANNEL_ENTRY_INVALID', '患者入口无效或已过期')
+                }
+                this.channel.authenticateCookieHeader(cookieHeader, session.sessionId)
+                const latest = record.attachments.get(documentId)
+                if (!latest || latest.status !== 'pending' || latest.version !== 1) {
+                  throw new CommandConflictError('Document withdrawn')
+                }
+              },
+              signal: request.signal,
+            })
+          : undefined
+      } catch (error) {
+        if (error instanceof IdentityError) {
+          return trialErrorJson(error.code, error.message, error.status)
+        }
+        if (error instanceof CommandConflictError) {
+          const latest = record.attachments.get(documentId)
+          if (!latest || latest.status !== 'pending') {
+            return jsonNoStore(documentRecognitionResponseSchema.parse({
+              documentId,
+              version: latest?.version ?? 2,
+              status: 'withdrawn',
+            }), 409)
+          }
+          return trialErrorJson('DOCUMENT_CONFLICT', '请重新核对资料版本', 409)
+        }
+        throw error
+      }
+      if (!this.channel.isTrialSession(session.sessionId)) {
+        return trialErrorJson('PATIENT_CHANNEL_ENTRY_INVALID', '患者入口无效或已过期', 401)
+      }
+      const after = record.attachments.get(documentId)
+      if (!after || after.status !== 'pending' || after.version !== 1) {
+        return jsonNoStore(documentRecognitionResponseSchema.parse({
+          documentId,
+          version: after?.version ?? 2,
+          status: 'withdrawn',
+        }), 409)
+      }
+      if (request.signal.aborted) {
+        return trialErrorJson('DOCUMENT_CONFLICT', '请重新核对资料版本', 409)
+      }
+      const latestDuplicate = this.#findEarlierDuplicateId(record, after.bytesHash, documentId)
+      if (raw === undefined) {
+        if (force) after.recognition = undefined
+        return jsonNoStore(documentRecognitionResponseSchema.parse({
+          documentId,
+          version: 1,
+          status: 'unrecognized',
+          ...(latestDuplicate ? { duplicateOf: latestDuplicate } : {}),
+        }))
+      }
+      const recognizedAt = raw.recognizedAt ?? new Date().toISOString()
+      const normalized = recognitionSchema.parse({
+        ...raw,
+        recognizedAt,
+        ...(latestDuplicate && !raw.duplicateOf ? { duplicateOf: latestDuplicate } : {}),
+      })
+      after.recognition = normalized
+      record.updatedAt = recognizedAt
+      return jsonNoStore(documentRecognitionResponseSchema.parse({
+        documentId,
+        version: 1,
+        status: normalized.category === 'unrecognized' ? 'unrecognized' : 'recognized',
+        recognition: normalized,
+        ...(latestDuplicate ? { duplicateOf: latestDuplicate } : {}),
+      }))
+    }
+
     const withdrawMatch = pathname.match(/^\/api\/patient-channel\/documents\/([^/]+)\/withdraw$/)
     if (method === 'POST' && withdrawMatch) {
       const idParsed = z.uuid().safeParse(withdrawMatch[1])
@@ -1024,6 +1200,7 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       }
       existing.bytes.fill(0)
       existing.bytes = new Uint8Array(0)
+      existing.recognition = undefined
       existing.status = 'archived'
       existing.version = 2
       record.updatedAt = new Date().toISOString()
@@ -1084,7 +1261,12 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       })
       record.attachmentByKey.set(keyParsed.data, { bytesHash, documentId })
       record.updatedAt = uploadedAt
-      return jsonNoStore(documentReceiptSchema.parse({ documentId, version: 1 }))
+      const duplicateOf = this.#findEarlierDuplicateId(record, bytesHash, documentId)
+      return jsonNoStore(documentReceiptSchema.parse({
+        documentId,
+        version: 1,
+        ...(duplicateOf ? { duplicateOf } : {}),
+      }))
     }
 
     return trialErrorJson('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项', 403)
@@ -1100,6 +1282,7 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
     for (const attachment of record.attachments.values()) {
       attachment.bytes.fill(0)
       attachment.bytes = new Uint8Array(0)
+      attachment.recognition = undefined
     }
     record.attachments.clear()
     record.attachmentByKey.clear()

@@ -686,4 +686,119 @@ describe('预问诊四项核心运行态接线', () => {
     })
     expect(await isolatedPatient.json()).toMatchObject({ available: true, sttAvailable: true, ttsAvailable: false })
   })
+
+  it('体验模式（独立试诊）支持上传照片后调用 /recognize 识别、PDF 保持未识别、重复提示与撤回 409', async context => {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-previsit-trial-vision-'))
+    context.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const runtime = await createTestClinMeshRuntime({
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      migrationMode: 'apply',
+      demoPassword: PASSWORD,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      authBaseUrl: ORIGIN,
+      trustedOrigins: [ORIGIN],
+      authSecret: 'synthetic-wiring-auth-secret-at-least-32-chars',
+      cursorSecret: 'synthetic-wiring-cursor-secret-at-least-32-chars',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      skipStartupExamVerification: true,
+      trialEntryEnabled: true,
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const updateVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({
+        services: { vision: { mode: 'custom', provider: 'mock', modelId: 'mock-vision-v1' } },
+      }),
+    })
+    expect(updateVision.status).toBe(200)
+
+    const trialRes = await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'ent' }),
+    })
+    expect(trialRes.status).toBe(200)
+    const cookie = trialRes.headers.get('set-cookie')!.split(';')[0]!.trim()
+    const pageId = trialRes.headers.get('x-patient-page')!
+
+    const jpegBytes = makeSyntheticJpeg(7)
+    const uploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'x-patient-page': pageId,
+        'content-type': 'image/jpeg',
+        'idempotency-key': randomUUID(),
+      },
+      body: new Uint8Array(jpegBytes),
+    })
+    expect(uploadRes.status).toBe(200)
+    const doc1 = (await uploadRes.json()) as { documentId: string }
+
+    const recRes = await runtime.app.request(`/api/patient-channel/documents/${doc1.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(recRes.status, await recRes.clone().text()).toBe(200)
+    const recJson = await recRes.json() as { status: string; recognition?: { category?: string; name?: string } }
+    expect(recJson.status).toBe('recognized')
+    expect(recJson.recognition?.category).toBe('report')
+    expect(recJson.recognition?.name).toBe('模拟化验单摘录')
+
+    // 重复上传同一张图片带 duplicateOf 提示
+    const dupUploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'x-patient-page': pageId,
+        'content-type': 'image/jpeg',
+        'idempotency-key': randomUUID(),
+      },
+      body: new Uint8Array(jpegBytes),
+    })
+    expect(dupUploadRes.status).toBe(200)
+    expect(await dupUploadRes.json()).toMatchObject({ duplicateOf: doc1.documentId })
+
+    // PDF 保持 unrecognized
+    const pdfUploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'x-patient-page': pageId,
+        'content-type': 'application/pdf',
+        'idempotency-key': randomUUID(),
+      },
+      body: Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'),
+    })
+    expect(pdfUploadRes.status).toBe(200)
+    const pdfDoc = (await pdfUploadRes.json()) as { documentId: string }
+    const pdfRecRes = await runtime.app.request(`/api/patient-channel/documents/${pdfDoc.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(pdfRecRes.status).toBe(200)
+    expect(await pdfRecRes.json()).toMatchObject({ status: 'unrecognized' })
+
+    // 撤回后再识别返回 409 withdrawn
+    const withdrawRes = await runtime.app.request(`/api/patient-channel/documents/${doc1.documentId}/withdraw`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId },
+    })
+    expect(withdrawRes.status).toBe(200)
+    const afterWithdrawRec = await runtime.app.request(`/api/patient-channel/documents/${doc1.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(afterWithdrawRec.status).toBe(409)
+    expect(await afterWithdrawRec.json()).toMatchObject({ status: 'withdrawn' })
+  })
 })

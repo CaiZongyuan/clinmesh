@@ -1,4 +1,4 @@
-import { previsitModule } from './modules/previsit/index.ts'
+import { PREVISIT_TRIAL_MONITOR_PORT, previsitModule } from './modules/previsit/index.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1763,16 +1763,18 @@ async function bootClinMeshRuntime(
     const laboratoryServicePublisher = moduleHost.ports.tryResolve(LABORATORY_SERVICE_PUBLISHER_PORT)
     const modelExec = moduleHost.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
     const bootClinicalEvidence = moduleHost.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+    const bootTrialMonitor = moduleHost.ports.tryResolve(PREVISIT_TRIAL_MONITOR_PORT)
     const bootPrevisitModelResolver = moduleHost.ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
     if (
-      bootClinicalEvidence?.attachDocumentRecognizer !== undefined
-      && bootPrevisitModelResolver !== undefined
+      bootPrevisitModelResolver !== undefined
       && agentRuntime?.modelUsageMeter !== undefined
     ) {
-      bootClinicalEvidence.attachDocumentRecognizer(createPrevisitVisionRecognizer({
+      const visionRecognizer = createPrevisitVisionRecognizer({
         resolveTarget: workspaceId => bootPrevisitModelResolver.resolveRuntimeLlm(workspaceId, 'vision'),
         usage: agentRuntime.modelUsageMeter,
-      }))
+      })
+      bootClinicalEvidence?.attachDocumentRecognizer?.(visionRecognizer)
+      bootTrialMonitor?.attachDocumentRecognizer?.(visionRecognizer)
     }
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
