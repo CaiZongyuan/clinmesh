@@ -21,6 +21,7 @@ import type { PrevisitMultiStepProvider } from '../src/kernel/index.ts'
 import { setPrevisitTraceWriteFailureForTest } from '../src/modules/agent-runtime/application/previsit-agent.ts'
 import {
   PREVISIT_MONITOR_SERVICE_PORT,
+  alignTracesToTurns,
   type PrevisitServiceModelValidatorInput,
 } from '../src/modules/previsit/infra/monitoring.ts'
 import {
@@ -734,5 +735,133 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     const reverted = previsitServiceModelsResponseSchema.parse(await revertRes.json())
     expect(reverted.services.intake.mode).toBe('inherit')
     expect(reverted.effective.intake.effectiveSource).toBe('inherited-mock')
+  })
+
+  it('前轮无 trace 或重试产生多余 trace 时，监控严格按轮次内容对齐而不张冠李戴', async context => {
+    const baseTrace = {
+      stepsUsed: 2,
+      toolCallsUsed: 1,
+      skills: ['previsit-general'],
+      toolsUsed: ['ask_single_choice'],
+      model: 'synthetic-monitor-model',
+      provider: 'synthetic-provider',
+      inputTokens: 100,
+      outputTokens: 30,
+      totalTokens: 130,
+      reason: null,
+      at: '2026-12-24T01:00:00.000Z',
+      durationMs: 1200,
+    }
+
+    // 1) 首轮旧路径降级无 trace，次轮有 trace -> 绝不把次轮 trace 贴到首轮
+    const skippedFirst = alignTracesToTurns(
+      [{ text: '我现在胸闷' }, { text: '你好' }],
+      [
+        { mode: 'raw', reply: '还有什么想补充给医生的？' },
+        { mode: 'model', reply: '您好！请问胸闷具体在哪个部位？' },
+      ],
+      [
+        {
+          ...baseTrace,
+          requestId: 'req-turn-2',
+          status: 'completed',
+          patientText: '你好',
+          assistantReply: '您好！请问胸闷具体在哪个部位？',
+        },
+      ],
+    )
+    expect(skippedFirst[0]).toBeUndefined()
+    expect(skippedFirst[1]?.requestId).toBe('req-turn-2')
+
+    // 2) 首轮先 aborted 后重试 completed，次轮正常 -> 首轮取 completed、次轮仍对齐
+    const retriedFirst = alignTracesToTurns(
+      [{ text: '走路时胸闷' }, { text: '大概三分钟' }],
+      [
+        { mode: 'model', reply: '每次持续多久？' },
+        { mode: 'model', reply: '休息后能缓解吗？' },
+      ],
+      [
+        { ...baseTrace, requestId: 'req-1-abort', status: 'aborted', reason: 'aborted', patientText: '走路时胸闷', assistantReply: null },
+        { ...baseTrace, requestId: 'req-1-ok', status: 'completed', patientText: '走路时胸闷', assistantReply: '每次持续多久？' },
+        { ...baseTrace, requestId: 'req-2-ok', status: 'completed', patientText: '大概三分钟', assistantReply: '休息后能缓解吗？' },
+      ],
+    )
+    expect(retriedFirst.map(item => item?.requestId)).toEqual(['req-1-ok', 'req-2-ok'])
+
+    // 3) 首轮多步预算耗尽降级（保留失败 trace）+ 次轮正常 -> 两轮各自精确归位
+    const degradedThenOk = alignTracesToTurns(
+      [{ text: '头晕两天' }, { text: '没有耳鸣' }],
+      [
+        { mode: 'raw', reply: '还有什么想补充给医生的？' },
+        { mode: 'model', reply: '记下了，平时有吃药吗？' },
+      ],
+      [
+        { ...baseTrace, requestId: 'req-1-budget', status: 'budget_exhausted', reason: 'step_budget_exceeded', patientText: '头晕两天', assistantReply: null },
+        { ...baseTrace, requestId: 'req-2-ok', status: 'completed', patientText: '没有耳鸣', assistantReply: '记下了，平时有吃药吗？' },
+      ],
+    )
+    expect(degradedThenOk.map(item => item?.requestId)).toEqual(['req-1-budget', 'req-2-ok'])
+
+    // 4) 端到端 HTTP 验证：第 1 轮模型不可用无 trace（raw），第 2 轮恢复后写 1 条 trace，监控详情精确落到第 2 轮
+    let modelEnabled = false
+    const innerProvider = createControlledProvider({ reply: '您刚才提到胸闷，大概是从什么时候开始的？' })
+    const toggleProvider: PrevisitMultiStepProvider = {
+      supportsUsageAccounting: true,
+      isAvailable: () => modelEnabled,
+      runStep: input => innerProvider.runStep(input),
+    }
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-monitor-align-'),
+      previsitMultiStepProvider: toggleProvider,
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const visit = await createTriagedCase(runtime, password)
+    const registrationId = visit.registration.registrationId
+    const entry = await openFormalPage(runtime, visit.registrarCookie, registrationId)
+
+    const turn1Res = await entry.post({ action: 'message', revision: 0, text: '我现在胸闷' })
+    expect(turn1Res.status).toBe(200)
+    const turn1View = previsitTaskViewSchema.parse(await turn1Res.json())
+
+    modelEnabled = true
+    const turn2Res = await entry.post({ action: 'message', revision: turn1View.revision, text: '你好' })
+    expect(turn2Res.status).toBe(200)
+
+    const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${registrationId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(detailRes.status).toBe(200)
+    const detail = previsitMonitorSessionDetailSchema.parse(await detailRes.json())
+    expect(detail.turns).toHaveLength(2)
+
+    expect(detail.turns[0]).toMatchObject({
+      turnIndex: 1,
+      patientText: '我现在胸闷',
+      mode: 'raw',
+      callId: null,
+      provider: null,
+      model: null,
+    })
+    expect(detail.turns[0]!.usage.captured).toBe(false)
+
+    expect(detail.turns[1]).toMatchObject({
+      turnIndex: 2,
+      patientText: '你好',
+      mode: 'model',
+      provider: 'synthetic-provider',
+      model: 'synthetic-monitor-model',
+    })
+    expect(detail.turns[1]!.callId).toBeTruthy()
+    expect(detail.turns[1]!.usage.captured).toBe(true)
+
+    const ctxRes = await runtime.app.request(
+      `/api/his/v1/previsit/monitor/sessions/${registrationId}/context?callId=${encodeURIComponent(detail.turns[1]!.callId!)}`,
+      { headers: { cookie: adminCookie } },
+    )
+    expect(ctxRes.status).toBe(200)
+    const ctx = previsitMonitorContextResponseSchema.parse(await ctxRes.json())
+    expect(ctx.selectedCallDetail?.included.some(item => item.kind === 'USER_MESSAGE' && item.content.includes('你好'))).toBe(true)
   })
 })

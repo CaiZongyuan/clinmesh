@@ -300,6 +300,111 @@ function computeTaskKey(workspaceId: string, epoch: string, scopeId: string, pat
   return createHash('sha256').update(JSON.stringify([workspaceId, epoch, scopeId, patientId])).digest('hex')
 }
 
+function normalizeForTraceMatch(raw: string, maxLen: number): string {
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
+    .replace(/data:(?:image|application)\/[^;\s]+;base64,[A-Za-z0-9+/=]+/giu, '[media-redacted]')
+    .replace(/(?:Bearer\s+[\w.\-+/=]+|sk-[A-Za-z0-9_-]{8,})/gi, '[key-redacted]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)1[3-9]\d{9}(?!\d)/gi, '[pii-redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
+}
+
+function scoreTraceForTurn(
+  msgText: string,
+  turnReply: { readonly mode: 'model' | 'raw'; readonly reply: string } | undefined,
+  trace: AgentRuntimeTraceEntry,
+  traceIndex: number,
+): number {
+  const mode = turnReply?.mode ?? 'raw'
+  const expectedPatient = normalizeForTraceMatch(msgText, 400)
+  const tracePatient = trace.patientText ? normalizeForTraceMatch(trace.patientText, 400) : null
+  const patientMatch = tracePatient !== null && tracePatient === expectedPatient
+  if (tracePatient !== null && !patientMatch) {
+    return Number.NEGATIVE_INFINITY
+  }
+
+  const expectedReply = turnReply?.reply ? normalizeForTraceMatch(turnReply.reply, 500) : ''
+  const traceReply = trace.assistantReply ? normalizeForTraceMatch(trace.assistantReply, 500) : null
+  const replyMatch = Boolean(expectedReply && traceReply && traceReply === expectedReply)
+
+  if (trace.status === 'completed' && mode === 'raw' && !replyMatch) {
+    return Number.NEGATIVE_INFINITY
+  }
+
+  let score = 0
+  if (patientMatch && replyMatch) {
+    score = 100
+  } else if (patientMatch && trace.status === 'completed' && mode === 'model') {
+    score = 60
+  } else if (patientMatch && trace.status !== 'completed' && mode === 'raw') {
+    score = 50
+  } else if (patientMatch) {
+    score = 30
+  } else if (tracePatient === null) {
+    const modeMatches = (trace.status === 'completed') === (mode === 'model')
+    if (!modeMatches) return Number.NEGATIVE_INFINITY
+    score = 10
+  }
+  return score + traceIndex * 0.001
+}
+
+export function alignTracesToTurns(
+  messages: ReadonlyArray<{ readonly text: string }>,
+  turns: ReadonlyArray<{ readonly mode: 'model' | 'raw'; readonly reply: string } | undefined>,
+  traces: readonly AgentRuntimeTraceEntry[],
+): Array<AgentRuntimeTraceEntry | undefined> {
+  const n = messages.length
+  const m = traces.length
+  const aligned: Array<AgentRuntimeTraceEntry | undefined> = Array.from({ length: n }, () => undefined)
+  if (n === 0 || m === 0) return aligned
+
+  const dp: number[][] = Array.from({ length: n + 1 }, () => Array.from({ length: m + 1 }, () => 0))
+  const choice: Array<Array<'skip-turn' | 'skip-trace' | 'match'>> = Array.from(
+    { length: n + 1 },
+    () => Array.from({ length: m + 1 }, () => 'skip-turn'),
+  )
+
+  for (let i = 1; i <= n; i += 1) {
+    for (let j = 1; j <= m; j += 1) {
+      let best = dp[i - 1]![j]!
+      let action: 'skip-turn' | 'skip-trace' | 'match' = 'skip-turn'
+      if (dp[i]![j - 1]! > best) {
+        best = dp[i]![j - 1]!
+        action = 'skip-trace'
+      }
+      const matchScore = scoreTraceForTurn(messages[i - 1]!.text, turns[i - 1], traces[j - 1]!, j - 1)
+      if (Number.isFinite(matchScore)) {
+        const candidate = dp[i - 1]![j - 1]! + matchScore
+        if (candidate > best) {
+          best = candidate
+          action = 'match'
+        }
+      }
+      dp[i]![j] = best
+      choice[i]![j] = action
+    }
+  }
+
+  let i = n
+  let j = m
+  while (i > 0 && j > 0) {
+    const action = choice[i]![j]!
+    if (action === 'match') {
+      aligned[i - 1] = traces[j - 1]
+      i -= 1
+      j -= 1
+    } else if (action === 'skip-turn') {
+      i -= 1
+    } else {
+      j -= 1
+    }
+  }
+  return aligned
+}
+
 function estimateTokens(text: string): number {
   const trimmed = text.trim()
   if (!trimmed) return 0
@@ -840,11 +945,13 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const calls: ModelCallSummary[] = []
     const callDetails = new Map<string, ModelCallDetail>()
 
+    const alignedTraces = alignTracesToTurns(parsedContent.messages, parsedContent.turns, traces)
+
     for (let idx = 0; idx < parsedContent.messages.length; idx += 1) {
       const msg = parsedContent.messages[idx]!
       const turnReply = parsedContent.turns[idx]
       const turnNumber = idx + 1
-      const trace = traces[idx]
+      const trace = alignedTraces[idx]
       const obs = observations.find(item => item.turnIndex === turnNumber)
       const safePatientText = sanitizeMonitorText(msg.text, knownSecrets)
       const safeReply = sanitizeMonitorText(turnReply?.reply ?? '', knownSecrets)
@@ -1051,11 +1158,13 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const calls: ModelCallSummary[] = []
     const callDetails = new Map<string, ModelCallDetail>()
 
+    const alignedTraces = alignTracesToTurns(snap.view.messages, snap.view.turns, traces)
+
     for (let idx = 0; idx < snap.view.messages.length; idx += 1) {
       const msg = snap.view.messages[idx]!
       const turnReply = snap.view.turns[idx]
       const turnNumber = idx + 1
-      const trace = traces[idx]
+      const trace = alignedTraces[idx]
       const obs = observations.find(item => item.turnIndex === turnNumber)
       const safePatientText = sanitizeMonitorText(msg.text, knownSecrets)
       const safeReply = sanitizeMonitorText(turnReply?.reply ?? '', knownSecrets)
