@@ -8,6 +8,9 @@ export const guidelineTopicIdSchema = z.string().regex(/^[a-z0-9-]{1,64}$/)
 export type GuidelineTopicId = z.infer<typeof guidelineTopicIdSchema>
 
 export const guidelineTopicEvidenceSchema = guidelineEvidenceSchema.extend({
+  pageNumber: z.number().int().positive().optional(),
+  pdfAvailable: z.boolean().default(false),
+  sourceId: z.string().trim().min(1).max(256).optional(),
   text: z.string().min(1).max(12000),
 })
 export type GuidelineTopicEvidence = z.infer<typeof guidelineTopicEvidenceSchema>

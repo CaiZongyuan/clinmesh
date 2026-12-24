@@ -41,9 +41,22 @@ import type {
   CdsClinicalDataPort,
   CdsDiseasePackRegistryPort,
   CdsGuidelineCorpusPort,
+  CdsGuidelinePdfStorePort,
   CdsInpatientDataPort,
   GuidelineTopicSourceReadResult,
 } from '../ports.ts'
+
+export function extractGuidelinePageNumber(locator: string, fallbackPage?: number): number | undefined {
+  const match = /^PDF 物理第 0*(\d+) 页/.exec(locator.trim())
+  if (match !== null) {
+    const parsed = Number(match[1])
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  if (fallbackPage !== undefined && Number.isSafeInteger(fallbackPage) && fallbackPage > 0) {
+    return fallbackPage
+  }
+  return undefined
+}
 
 export type { GuidelineTopicSourceReadResult, RegisteredGuidelineTopicEntry }
 export { UnknownGuidelineTopicError }
@@ -130,6 +143,7 @@ export function readGuidelineTopicSource(
   topicId: GuidelineTopicId,
   corpus?: CdsGuidelineCorpusPort,
   options?: {
+    readonly pdfStore?: CdsGuidelinePdfStorePort | undefined
     readonly population?: GuidelinePatientPopulation | undefined
     readonly registry?: CdsDiseasePackRegistryPort | undefined
   },
@@ -196,7 +210,25 @@ export function readGuidelineTopicSource(
     }
   }
 
-  if (read.guidelines.length + 1 > 8 || Buffer.byteLength(JSON.stringify({ topic, guidelines: read.guidelines })) > 48 * 1024) {
+  const enrichedGuidelines = read.guidelines.map((item) => {
+    const locatorPage = extractGuidelinePageNumber(item.locator)
+    const matchedReference = definition.references.find(ref =>
+      ref.sha256 === item.sourceHash
+      && ref.version === item.version
+      && (locatorPage === undefined || ref.page === locatorPage))
+      ?? definition.references.find(ref => ref.sha256 === item.sourceHash && ref.version === item.version)
+    const sourceId = matchedReference?.sourceId
+    const pageNumber = extractGuidelinePageNumber(item.locator, matchedReference?.page)
+    const pdfAvailable = Boolean(sourceId && options?.pdfStore?.hasPdf(sourceId, item.sourceHash))
+    return {
+      ...item,
+      ...(sourceId === undefined ? {} : { sourceId }),
+      ...(pageNumber === undefined ? {} : { pageNumber }),
+      pdfAvailable,
+    }
+  })
+
+  if (enrichedGuidelines.length + 1 > 8 || Buffer.byteLength(JSON.stringify({ topic, guidelines: enrichedGuidelines })) > 48 * 1024) {
     const msg = '指南专题与完整原文超出证据预算，不能截断限定语后提供意见。'
     return empty(msg, [msg], 'unavailable')
   }
@@ -204,7 +236,7 @@ export function readGuidelineTopicSource(
   return {
     degradedReason: null,
     definition,
-    guidelines: read.guidelines,
+    guidelines: enrichedGuidelines,
     missing: [],
     sourceStatus: 'available',
     topic,
@@ -213,6 +245,7 @@ export function readGuidelineTopicSource(
 
 export function buildGuidelineTopicRead(options: {
   corpus?: CdsGuidelineCorpusPort | undefined
+  pdfStore?: CdsGuidelinePdfStorePort | undefined
   population: GuidelinePatientPopulation
   registry?: CdsDiseasePackRegistryPort | undefined
   scores: ClinicalScoreBundle
@@ -221,6 +254,7 @@ export function buildGuidelineTopicRead(options: {
 }): GuidelineTopicRead {
   const entry = getGuidelineTopicEntry(options.topicId, options.registry)
   const sourceRead = readGuidelineTopicSource(options.topicId, options.corpus, {
+    pdfStore: options.pdfStore,
     population: options.population,
     registry: options.registry,
   })
@@ -906,6 +940,7 @@ export function buildSynchronousTopicBundle(options: {
   isArchivedCutoff?: boolean | undefined
   patientBirthDate: string | undefined
   patientId?: string | undefined
+  pdfStore?: CdsGuidelinePdfStorePort | undefined
   populationReferenceIso: string
   referenceCutoffIso?: string | undefined
   registry?: CdsDiseasePackRegistryPort | undefined
@@ -937,6 +972,7 @@ export function buildSynchronousTopicBundle(options: {
         .map(entry => entry.definition.id)
   const items = targetTopicIds.map(topicId => buildGuidelineTopicRead({
     corpus: options.corpus,
+    pdfStore: options.pdfStore,
     population,
     registry: options.registry,
     scores: options.scores,

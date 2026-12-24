@@ -4902,6 +4902,12 @@ export const excludedHisRoutes = [
     reason: 'Binary slide tile transport for the human viewer; Agent tools and the CLI do not read pixels in this phase',
   },
   {
+    method: 'GET',
+    ownerModule: 'cds',
+    path: '/api/his/v1/doctor/cases/:caseId/guideline-sources/:sourceId/pdf',
+    reason: 'Binary guideline PDF transport for the human outpatient clinician drawer; Agent tools and the CLI never read PDF bytes or pixels',
+  },
+  {
     method: 'POST',
     ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/knowledge-claims/draft-pipeline',

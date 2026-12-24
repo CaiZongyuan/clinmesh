@@ -843,6 +843,34 @@ export class GuidelineCorpus {
     })()
   }
 
+  findUsablePdfSource(sourceId: string): { id: string; sha256: string; title: string; version: string } | undefined {
+    return this.#database.transaction(() => {
+      this.#syncCacheVersion()
+      const catalog = this.#loadSourceCatalog()
+      const row = catalog.byId.get(sourceId)
+      const source = row?.source
+      if (source === undefined || source.format !== 'pdf') return undefined
+      const lineage = guidelineSourceLineage(source, catalog.sources)
+      if (lineage === null || !lineage.complete) return undefined
+      if (!lineage.sources.every(item => this.#cachedDocumentIntegrity(item.id, catalog)?.valid === true)) {
+        return undefined
+      }
+      if (!isGuidelineSourceUsable(source, this.#allowNonCommercial, {
+        deploymentPolicy: this.#deploymentPolicy,
+        allowLocalEvaluation: this.#allowLocalEvaluation,
+        knownSources: catalog.sources,
+      })) {
+        return undefined
+      }
+      return {
+        id: source.id,
+        sha256: source.sha256,
+        title: source.title,
+        version: source.version,
+      }
+    })()
+  }
+
   sources(): GuidelineSourceStatus[] {
     return this.#sourceRows().map(row => ({
       source: guidelineSourceDefinitionSchema.parse(JSON.parse(row.metadata)), passageCount: row.passageCount,

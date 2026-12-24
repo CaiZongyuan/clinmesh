@@ -1,4 +1,5 @@
 import { recordResponder } from '../../server/tests/fixtures/record-proposal.ts'
+import { syntheticGuidelinePdf } from '../../server/tests/fixtures/synthetic-guideline-pdf.ts'
 import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
@@ -1350,6 +1351,106 @@ test('右栏补齐跨检验检查的两行后一次加入，仍分开签批', as
     await expect(exam.getByText('已加入', { exact: true })).toBeVisible()
     await expect(lab.getByText('已加入', { exact: true })).toBeVisible()
     await expect(all).toHaveCount(0)
+  } finally {
+    await doctor.close()
+    await app.close()
+  }
+})
+
+test('指南原文抽屉支持原 PDF 物理页直渲与文本/原始提取切换及关闭卸载', async ({ page: doctor, webRoot }) => {
+  const app = await clinicServer(webRoot)
+  try {
+    const hash64 = 'c'.repeat(64)
+    const pdfBytes = Buffer.from(syntheticGuidelinePdf([
+      ['Cover page'],
+      ['Intro page'],
+      ['Page 3 ACS guideline recommendation'],
+    ]))
+    await doctor.route('**/api/his/v1/doctor/cases/*/guideline-topics*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          encounterId: 'enc-e2e-pdf',
+          evaluatedAt: '2026-12-24T09:00:00+08:00',
+          items: [{
+            topic: {
+              id: 'acs-chest-pain',
+              fingerprint: hash64,
+              specialty: 'cardiology',
+              version: '2026.1',
+              titleZh: '急性冠脉综合征 / 胸痛评估',
+              titleEn: 'ACS / Chest Pain',
+            },
+            status: 'available',
+            degradedReason: null,
+            navigation: '胸痛首诊评估路径',
+            population: 'adult',
+            missingSources: [],
+            patientIndicators: [],
+            missingPatientInputs: [],
+            guidelines: [{
+              id: 'g-e2e-pdf-1',
+              sourceId: 'synthetic-acs-pdf',
+              pageNumber: 3,
+              pdfAvailable: true,
+              title: '中国急性冠脉综合征临床指南',
+              version: '2026',
+              documentType: 'guideline',
+              url: 'https://example.org/guidelines/acs-2026.pdf',
+              locator: 'PDF 物理第 3 页；提取文本第 1–4 行',
+              scope: '成人急性冠脉综合征',
+              publisher: '中华医学会心血管病学分会',
+              sourceHash: hash64,
+              text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗。',
+            }],
+            limitations: ['仅作临床参考，最终由接诊医生结合临床判断。'],
+          }],
+        }),
+      })
+    })
+    await doctor.route('**/api/his/v1/doctor/cases/*/guideline-sources/synthetic-acs-pdf/pdf', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'cache-control': 'private, no-store',
+          'content-disposition': 'inline',
+          'content-type': 'application/pdf',
+          'x-content-type-options': 'nosniff',
+        },
+        body: pdfBytes,
+      })
+    })
+
+    const entry = await openDoctorExercise(doctor, app)
+    await entry.getByRole('button', { name: 'AI 自动完成预问诊', exact: true }).click()
+    await entry.getByRole('button', { name: '开始体验' }).click()
+    await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(doctor)
+
+    await doctor.getByRole('button', { name: '指南原文', exact: true }).click()
+    const sheet = doctor.getByTestId('outpatient-guideline-sheet')
+    await expect(sheet).toBeVisible()
+
+    const iframe = sheet.getByTestId('guideline-pdf-iframe-g-e2e-pdf-1')
+    await expect(iframe).toBeVisible()
+    await expect(iframe).toHaveAttribute('src', /\/guideline-sources\/synthetic-acs-pdf\/pdf#page=3$/)
+    await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
+    await expect(iframe).toHaveAttribute('data-agent-hidden', '')
+
+    // 切回文本摘录 -> 彻底卸载 iframe
+    await sheet.getByTestId('guideline-view-reading-g-e2e-pdf-1').click()
+    await expect(iframe).toHaveCount(0)
+    await expect(sheet.getByTestId('guideline-passage-body-g-e2e-pdf-1')).toContainText('阿司匹林抗血小板治疗')
+
+    // 切回原件版面 -> 重新挂载 iframe
+    await sheet.getByTestId('guideline-view-pdf-g-e2e-pdf-1').click()
+    await expect(iframe).toBeVisible()
+
+    // 关闭抽屉 -> 彻底卸载 iframe
+    await doctor.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await expect(doctor.locator('iframe[data-testid="guideline-pdf-iframe-g-e2e-pdf-1"]')).toHaveCount(0)
   } finally {
     await doctor.close()
     await app.close()

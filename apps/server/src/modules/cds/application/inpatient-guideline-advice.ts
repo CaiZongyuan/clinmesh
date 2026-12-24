@@ -6,6 +6,7 @@ import type {
   CdsClinicalDataPort,
   CdsDiseasePackRuntimePort,
   CdsGuidelineCorpusPort,
+  CdsGuidelinePdfStorePort,
   CdsInpatientDataPort,
 } from '../ports.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
@@ -16,6 +17,7 @@ export interface InpatientGuidelineAdviceOptions {
   readonly commands: CommandExecutor
   readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly fhir: FhirRepository
+  readonly guidelinePdfStore?: CdsGuidelinePdfStorePort | undefined
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
   readonly inpatientData: CdsInpatientDataPort
   readonly repository?: CdsRepository | undefined
@@ -28,6 +30,7 @@ export class InpatientGuidelineAdvice {
   readonly #commands: CommandExecutor
   #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #fhir: FhirRepository
+  readonly #guidelinePdfStore: CdsGuidelinePdfStorePort | undefined
   readonly #guidelines: CdsGuidelineCorpusPort | undefined
   readonly #inpatientData: CdsInpatientDataPort
   readonly #repository: CdsRepository | undefined
@@ -38,6 +41,7 @@ export class InpatientGuidelineAdvice {
     this.#commands = options.commands
     this.#diseasePacks = options.diseasePacks
     this.#fhir = options.fhir
+    this.#guidelinePdfStore = options.guidelinePdfStore
     this.#guidelines = options.guidelines
     this.#inpatientData = options.inpatientData
     this.#repository = options.repository
@@ -95,6 +99,7 @@ export class InpatientGuidelineAdvice {
         isArchivedCutoff,
         patientBirthDate,
         patientId: binding.patientId,
+        pdfStore: this.#guidelinePdfStore,
         populationReferenceIso: referenceIso,
         referenceCutoffIso: referenceIso,
         registry: activeRuntime?.registry,

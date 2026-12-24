@@ -79,6 +79,7 @@ import {
   type CdsDiseasePackRuntimePort,
   type CdsFactLedgerPort,
   type CdsGuidelineCorpusPort,
+  type CdsGuidelinePdfStorePort,
   type CdsInpatientDataPort,
   type CdsMedicationCatalogPort,
   type CdsOutpatientDataPort,
@@ -220,6 +221,7 @@ export interface ClinicalScoreServiceOptions {
   readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly factLedger?: CdsFactLedgerPort | undefined
   readonly fhir: FhirRepository
+  readonly guidelinePdfStore?: CdsGuidelinePdfStorePort | undefined
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
   readonly inpatientData?: CdsInpatientDataPort | undefined
   readonly medicationCatalog: CdsMedicationCatalogPort
@@ -233,6 +235,7 @@ export class ClinicalScoreService {
   #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #factLedger: CdsFactLedgerPort | undefined
   readonly #fhir: FhirRepository
+  readonly #guidelinePdfStore: CdsGuidelinePdfStorePort | undefined
   readonly #guidelines: CdsGuidelineCorpusPort | undefined
   #inpatientData: CdsInpatientDataPort | undefined
   readonly #medicationCatalog: CdsMedicationCatalogPort
@@ -245,6 +248,7 @@ export class ClinicalScoreService {
     this.#diseasePacks = options.diseasePacks
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
+    this.#guidelinePdfStore = options.guidelinePdfStore
     this.#guidelines = options.guidelines
     this.#inpatientData = options.inpatientData
     this.#medicationCatalog = options.medicationCatalog
@@ -699,6 +703,7 @@ export class ClinicalScoreService {
         isArchivedCutoff: encCompleted,
         patientBirthDate: typeof patient.birthDate === 'string' ? patient.birthDate : undefined,
         patientId: caseFacts.patientId,
+        pdfStore: this.#guidelinePdfStore,
         populationReferenceIso: encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now),
         referenceCutoffIso,
         registry: activeRuntime?.registry,
@@ -711,6 +716,44 @@ export class ClinicalScoreService {
     }
     this.#commands.auditRead(context, 'doctor.case.guideline-topics.read', auditInput, 'success')
     return bundle
+  }
+
+  async readOutpatientGuidelineSourcePdf(
+    context: ActorContext,
+    caseId: string,
+    sourceId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly sourceId: string; readonly title: string }> {
+    const auditInput = { caseId, sourceId }
+    try {
+      if (
+        (context.actorKind !== undefined && context.actorKind !== 'human')
+        || context.agentGrantId !== undefined
+        || (context.delegatedSessionId !== undefined && context.delegatedSessionId !== null)
+        || context.systemScope !== undefined
+      ) {
+        throw new CdsDomainError('ROLE_NOT_ALLOWED', '仅限人类临床责任医生只读查阅指南原件 PDF', 403)
+      }
+      this.#outpatientData.requireDoctorCase(context, caseId)
+      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (!/^[a-zA-Z0-9._-]{1,256}$/.test(sourceId)) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      const source = this.#guidelines?.findUsablePdfSource?.(sourceId)
+      if (source === undefined || this.#guidelinePdfStore === undefined) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      const bytes = await this.#guidelinePdfStore.readPdf(source.id, source.sha256)
+      if (bytes === undefined) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      this.#commands.auditRead(context, 'doctor.case.guideline-source.pdf.read', auditInput, 'success')
+      return { bytes, sourceId: source.id, title: source.title }
+    } catch (error) {
+      try {
+        this.#commands.auditRead(context, 'doctor.case.guideline-source.pdf.read', auditInput, 'failed')
+      } catch { /* preserve original error */ }
+      throw error
+    }
   }
 
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {

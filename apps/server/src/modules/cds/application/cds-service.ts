@@ -173,6 +173,14 @@ export class CdsService implements CdsPort {
     return this.#clinicalScores.readOutpatientGuidelineTopics(context, caseId, topicId)
   }
 
+  readOutpatientGuidelineSourcePdf(
+    context: ActorContext,
+    caseId: string,
+    sourceId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly sourceId: string; readonly title: string }> {
+    return this.#clinicalScores.readOutpatientGuidelineSourcePdf(context, caseId, sourceId)
+  }
+
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {
     return this.#clinicalScores.readOutpatientBedsideQuestionnaire(context, caseId)
   }
