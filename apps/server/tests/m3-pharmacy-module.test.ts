@@ -114,6 +114,7 @@ function createStubCdsPort(): CdsPort {
     setDiseasePacks: () => undefined,
     readOutpatientClinicalScores: unsupported,
     readOutpatientGuidelineTopics: unsupported,
+    readOutpatientGuidelineSourcePdf: unsupported,
     readOutpatientBedsideQuestionnaire: unsupported,
     recordOutpatientBedsideQuestionnaire: unsupported,
     recordOutpatientRiskAssessment: unsupported,

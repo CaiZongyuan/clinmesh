@@ -478,5 +478,173 @@ describe('S2 专病评分与离线指南原文只读抽屉', () => {
     await user.click(screen.getByTestId('guideline-sheet-wide-toggle'))
     expect(sheet.getAttribute('data-wide')).toBe('true')
     expect(screen.getByText('动态肌钙蛋白复查')).toBeTruthy()
+    // pdfAvailable=false 时不渲染原件 PDF 按钮或 iframe，优雅降级为文本摘录 + 原始提取文本
+    expect(screen.queryByTestId('guideline-view-pdf-g-1')).toBeNull()
+    expect(screen.queryByTestId('guideline-pdf-iframe-g-1')).toBeNull()
+  })
+
+  it('收紧后的表格启发式解析在表注与表后正文出现时退出表格，避免正文误吸入表格', () => {
+    const raw = [
+      '表 3 降脂治疗推荐',
+      '推荐意见',
+      '分类',
+      '证据级别',
+      '建议超高危 ASCVD 患者将 LDL-C 降至 1.4 mmol/L 以下。',
+      'I A',
+      '注：LDL-C 为低密度脂蛋白胆固醇；ASCVD 为动脉粥样硬化性心血管疾病。',
+      '对于合并慢性肾脏病或肝功能异常的患者，应结合基线肝肾功能动态监测肌酶与转氨酶变化。若出现明显肌痛或肌酸激酶显著升高，应及时评估减量或换药方案。',
+    ].join('\n')
+
+    const blocks = parseGuidelinePassageBlocks(raw)
+    expect(blocks[0]).toEqual({ kind: 'table-title', text: '表 3 降脂治疗推荐' })
+    expect(blocks[1]).toEqual({
+      kind: 'table',
+      rows: [
+        {
+          text: '建议超高危 ASCVD 患者将 LDL-C 降至 1.4 mmol/L 以下。',
+          recClass: 'I',
+          evidenceLevel: 'A',
+        },
+      ],
+    })
+    expect(blocks[2]).toEqual({
+      kind: 'paragraph',
+      text: '注：LDL-C 为低密度脂蛋白胆固醇；ASCVD 为动脉粥样硬化性心血管疾病。',
+    })
+    expect(blocks[3]?.kind).toBe('paragraph')
+  })
+
+  it('当 pdfAvailable=true 时经 apiGetBinary + Blob URL 渲染受控原件 PDF iframe（含 #page、no-referrer、data-agent-hidden），切回文本与关闭抽屉彻底卸载并释放 Blob URL', async () => {
+    const hash64 = 'b'.repeat(64)
+    let blobSeq = 0
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mock-guideline-pdf-${++blobSeq}`)
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    let failPdfRequest = false
+    const requestedPdfUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/guideline-topics')) {
+        return Response.json({
+          encounterId: 'enc-pdf-1',
+          evaluatedAt: '2026-12-23T14:20:00+08:00',
+          items: [
+            {
+              topic: {
+                id: 'acs-chest-pain',
+                fingerprint: hash64,
+                specialty: 'cardiology',
+                version: '2026.1',
+                titleZh: '急性冠脉综合征 / 胸痛评估',
+                titleEn: 'ACS / Chest Pain',
+              },
+              status: 'available',
+              degradedReason: null,
+              navigation: '胸痛首诊评估路径',
+              population: 'adult',
+              missingSources: [],
+              patientIndicators: [],
+              missingPatientInputs: [],
+              guidelines: [
+                {
+                  id: 'g-pdf-1',
+                  sourceId: 'csc-ccs-2024',
+                  pageNumber: 12,
+                  pdfAvailable: true,
+                  title: '慢性冠脉综合征诊断与治疗指南',
+                  version: '2024',
+                  documentType: 'guideline',
+                  url: 'https://example.org/guidelines/ccs-2024.pdf',
+                  locator: 'PDF 物理第 12 页；提取文本第 1–8 行',
+                  scope: '成人冠心病',
+                  publisher: '中华医学会心血管病学分会',
+                  sourceHash: hash64,
+                  text: '建议所有无禁忌证患者尽早接受阿司匹林抗血小板治疗。',
+                },
+              ],
+              limitations: ['仅作临床参考。'],
+            },
+          ],
+        })
+      }
+      if (url.pathname.endsWith('/guideline-sources/csc-ccs-2024/pdf')) {
+        requestedPdfUrls.push(url.pathname)
+        if (failPdfRequest) {
+          return Response.json({ error: { code: 'GUIDELINE_PDF_NOT_FOUND', message: '原件不可用' } }, { status: 404 })
+        }
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]), {
+          status: 200,
+          headers: { 'content-type': 'application/pdf' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    }))
+
+    try {
+      const user = userEvent.setup()
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <OutpatientGuidelineSheet
+            activePackTitle="冠心病管理包"
+            caseId="case-pdf-1"
+            locale="zh-CN"
+            onOpenChange={vi.fn()}
+            open
+            scope="scope-pdf-1"
+          />
+        </QueryClientProvider>,
+      )
+
+      // 宽屏默认经 apiGetBinary 拉取原件并以 Blob URL + #page=12 直渲
+      const iframe = await screen.findByTestId('guideline-pdf-iframe-g-pdf-1')
+      expect(requestedPdfUrls).toEqual(['/api/his/v1/doctor/cases/case-pdf-1/guideline-sources/csc-ccs-2024/pdf'])
+      expect(iframe.tagName).toBe('IFRAME')
+      expect(iframe.getAttribute('src')).toBe('blob:mock-guideline-pdf-1#page=12')
+      expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(iframe.hasAttribute('data-agent-hidden')).toBe(true)
+      expect(iframe.getAttribute('title')).toContain('第 12 页')
+      expect(screen.getByTestId('guideline-view-pdf-g-pdf-1').textContent).toContain('原件版面（第 12 页）')
+
+      // 切回文本摘录 -> iframe 彻底卸载并释放首个 Blob URL
+      await user.click(screen.getByTestId('guideline-view-reading-g-pdf-1'))
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-guideline-pdf-1')
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').textContent).toContain('阿司匹林抗血小板治疗')
+
+      // 切换至原始提取文本 -> 仍无 iframe
+      await user.click(screen.getByTestId('guideline-view-raw-g-pdf-1'))
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').tagName).toBe('BLOCKQUOTE')
+
+      // 模拟原件拉取失败 -> 不渲染空白/错误 iframe，展示明确提示并支持一键回退文本
+      failPdfRequest = true
+      await user.click(screen.getByTestId('guideline-view-pdf-g-pdf-1'))
+      expect(await screen.findByTestId('guideline-pdf-error-g-pdf-1')).toBeTruthy()
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      await user.click(screen.getByTestId('guideline-pdf-fallback-g-pdf-1'))
+      expect(screen.getByTestId('guideline-passage-body-g-pdf-1').textContent).toContain('阿司匹林抗血小板治疗')
+
+      // 恢复成功后重新切回原件版面 -> 重新挂载新 Blob URL，关闭抽屉彻底卸载并释放
+      failPdfRequest = false
+      await user.click(screen.getByTestId('guideline-view-pdf-g-pdf-1'))
+      expect(await screen.findByTestId('guideline-pdf-iframe-g-pdf-1')).toBeTruthy()
+      rerender(
+        <QueryClientProvider client={client}>
+          <OutpatientGuidelineSheet
+            activePackTitle="冠心病管理包"
+            caseId="case-pdf-1"
+            locale="zh-CN"
+            onOpenChange={vi.fn()}
+            open={false}
+            scope="scope-pdf-1"
+          />
+        </QueryClientProvider>,
+      )
+      expect(screen.queryByTestId('guideline-pdf-iframe-g-pdf-1')).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-guideline-pdf-2')
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
   })
 })

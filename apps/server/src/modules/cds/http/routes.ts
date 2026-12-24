@@ -301,12 +301,35 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
   router.get('/api/his/v1/doctor/cases/:caseId/guideline-topics', async (context) => {
     try {
       const query = guidelineTopicQuerySchema.parse(context.req.query())
-      return context.json(cds.readOutpatientGuidelineTopics(
+      return context.json(await cds.readOutpatientGuidelineTopics(
         await actor(context),
         context.req.param('caseId'),
         query.topicId,
       ))
     } catch (error) {
+      return cdsErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/doctor/cases/:caseId/guideline-sources/:sourceId/pdf', async (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    context.header('X-Content-Type-Options', 'nosniff')
+    context.header('Cross-Origin-Resource-Policy', 'same-origin')
+    try {
+      const resolvedActor = await actor(context)
+      const result = await cds.readOutpatientGuidelineSourcePdf(
+        resolvedActor,
+        context.req.param('caseId'),
+        context.req.param('sourceId'),
+      )
+      return context.body(Uint8Array.from(result.bytes), 200, {
+        'Content-Disposition': 'inline',
+        'Content-Type': 'application/pdf',
+      })
+    } catch (error) {
+      if (error instanceof IdentityError && error.code === 'OPERATION_NOT_ALLOWED') {
+        return context.json(apiErrorBody(context, 'ROLE_NOT_ALLOWED', '仅限人类临床责任医生只读查阅指南原件 PDF'), 403)
+      }
       return cdsErrorResponse(context, error)
     }
   })
