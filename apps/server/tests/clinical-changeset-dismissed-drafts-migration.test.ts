@@ -248,6 +248,80 @@ describe('0201_clinical-changeset-dismissed-drafts migration', () => {
     expect(() => database.driver.prepare(
       `UPDATE clinical_changeset_group SET status = 'failed' WHERE group_id = 'g-committed'`,
     ).run()).toThrow(/IMMUTABLE_CHANGESET_GROUP/)
+
+    // 触发器验证 4：已签批的 discarded 组（approved_by_actor_id IS NOT NULL）同样禁止修改 dismissed_agent_draft_json
+    database.driver.prepare(`
+      INSERT INTO clinical_changeset_group (
+        workspace_id, epoch, changeset_id, group_id, group_kind, step_no, created_seq,
+        payload_json, locked_field_paths_json, agent_draft_json, dismissed_agent_draft_json, status,
+        run_id, saga_definition_version, execution_binding, catalog_operation_id,
+        command_operation, execution_idempotency_key, frozen_payload_sha256,
+        approved_by_actor_id, approved_by_practitioner_role_id, approved_at,
+        created_at, updated_at
+      ) VALUES (
+        'w', 'e', 'cs-1', 'g-signed-discarded', 'diagnosis-set', 1, 5,
+        '{}', '[]', '[]', ?, 'discarded',
+        'run-signed-discard', 'v1', 'internal-command', 'encounter.diagnosis.confirm',
+        'encounter.confirm-diagnosis', 'idem-signed-discard-1', ?,
+        'doctor', 'doctor-role', ?, ?, ?
+      )
+    `).run(JSON.stringify(discardedDismissed), SHA64_A, NOW, NOW, NOW)
+    expect(() => database.driver.prepare(
+      `UPDATE clinical_changeset_group SET dismissed_agent_draft_json = '[]' WHERE group_id = 'g-signed-discarded'`,
+    ).run()).toThrow(/IMMUTABLE_CHANGESET_GROUP/)
+  })
+
+  it('历史行 $._dismissedDrafts 为非数组损坏值时安全回退默认空数组并清除旧键', async () => {
+    const { database } = await createLegacyDatabase()
+
+    database.driver.prepare(`
+      INSERT INTO clinical_changeset_group (
+        workspace_id, epoch, changeset_id, group_id, group_kind, step_no, created_seq,
+        payload_json, locked_field_paths_json, agent_draft_json, status, created_at, updated_at
+      ) VALUES (
+        'w', 'e', 'cs-1', 'g-corrupt-null', 'clinical-note', 0, 1,
+        ?, '[]', '[]', 'draft', ?, ?
+      )
+    `).run(JSON.stringify({ chiefComplaint: '咳嗽', _dismissedDrafts: null }), NOW, NOW)
+
+    database.driver.prepare(`
+      INSERT INTO clinical_changeset_group (
+        workspace_id, epoch, changeset_id, group_id, group_kind, step_no, created_seq,
+        payload_json, locked_field_paths_json, agent_draft_json, status, created_at, updated_at
+      ) VALUES (
+        'w', 'e', 'cs-1', 'g-corrupt-obj', 'diagnosis-set', 1, 2,
+        ?, '[]', '[]', 'discarded', ?, ?
+      )
+    `).run(JSON.stringify({ diagnoses: [], _dismissedDrafts: { unexpected: true } }), NOW, NOW)
+
+    expect(applyMigrations(database)).toEqual({
+      applied: [MIGRATION_FILE],
+      schemaVersion: expectedSchemaVersion(),
+    })
+
+    const rows = database.driver.prepare(`
+      SELECT group_id, payload_json, dismissed_agent_draft_json
+      FROM clinical_changeset_group
+      WHERE workspace_id = 'w' AND epoch = 'e' AND changeset_id = 'cs-1'
+      ORDER BY created_seq ASC
+    `).all() as Array<{
+      group_id: string
+      payload_json: string
+      dismissed_agent_draft_json: string
+    }>
+
+    expect(rows).toEqual([
+      {
+        group_id: 'g-corrupt-null',
+        payload_json: JSON.stringify({ chiefComplaint: '咳嗽' }),
+        dismissed_agent_draft_json: '[]',
+      },
+      {
+        group_id: 'g-corrupt-obj',
+        payload_json: JSON.stringify({ diagnoses: [] }),
+        dismissed_agent_draft_json: '[]',
+      },
+    ])
   })
 
   it('空库直接执行全量迁移幂等且列默认值为空数组', async () => {

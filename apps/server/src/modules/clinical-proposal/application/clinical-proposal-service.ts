@@ -49,13 +49,15 @@ ExecutingChangesetStartupRecoverySummary,
 PersonalItemSource,
 ReadDraftSourceVersion,
 } from '../ports.ts'
+import { ChangesetDirectiveAckService } from './changeset-directive-ack.ts'
 import { ChangesetDraftAuthoring } from './changeset-draft-authoring.ts'
 import { ChangesetDraftDisposition } from './changeset-draft-disposition.ts'
 import { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
 import { ChangesetLifecycleHooks } from './changeset-lifecycle-hooks.ts'
-import { ChangesetPreviewSignOrchestrator } from './changeset-preview-sign.ts'
+import { ChangesetPreviewOrchestrator } from './changeset-preview.ts'
 import { ChangesetProjectionService } from './changeset-projection.ts'
 import { ChangesetRecoveryOrchestrator } from './changeset-recovery.ts'
+import { ChangesetSignOrchestrator } from './changeset-sign.ts'
 import {
 ClinicalProposalContext,
 type ClinicalProposalServiceOptions,
@@ -71,8 +73,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #engine: ChangesetExecutionEngine
   readonly #authoring: ChangesetDraftAuthoring
   readonly #disposition: ChangesetDraftDisposition
-  readonly #previewSign: ChangesetPreviewSignOrchestrator
+  readonly #preview: ChangesetPreviewOrchestrator
+  readonly #sign: ChangesetSignOrchestrator
   readonly #recovery: ChangesetRecoveryOrchestrator
+  readonly #directiveAck: ChangesetDirectiveAckService
 
   constructor(options: ClinicalProposalServiceOptions) {
     this.#ctx = new ClinicalProposalContext(options)
@@ -81,8 +85,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#engine = new ChangesetExecutionEngine(this.#ctx)
     this.#authoring = new ChangesetDraftAuthoring(this.#ctx, this.#projection)
     this.#disposition = new ChangesetDraftDisposition(this.#ctx, this.#projection)
-    this.#previewSign = new ChangesetPreviewSignOrchestrator(this.#ctx, this.#projection, this.#engine)
+    this.#preview = new ChangesetPreviewOrchestrator(this.#ctx, this.#engine)
+    this.#sign = new ChangesetSignOrchestrator(this.#ctx, this.#projection, this.#engine, this.#preview)
     this.#recovery = new ChangesetRecoveryOrchestrator(this.#ctx, this.#projection, this.#engine)
+    this.#directiveAck = new ChangesetDirectiveAckService(this.#ctx, this.#projection)
   }
 
   get closureProposals(): { actions: ClosureActionPort; groups: ReturnType<typeof closureChangesets> } | undefined {
@@ -325,7 +331,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly context: ActorContext
     readonly body: PreviewClinicalChangesetSignInput
   }): Promise<PreviewClinicalChangesetSignResponse> {
-    return this.#previewSign.previewSign(input)
+    return this.#preview.previewSign(input)
   }
 
   sign(input: {
@@ -333,7 +339,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly body: SignClinicalChangesetInput
     readonly idempotencyKey: string
   }): Promise<SignClinicalChangesetResponse> {
-    return this.#previewSign.sign(input)
+    return this.#sign.sign(input)
   }
 
   recover(input: {
@@ -349,6 +355,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly body: AcknowledgeClinicalDirectiveInput
     readonly idempotencyKey: string
   }): AcknowledgeClinicalDirectiveResponse {
-    return this.#recovery.acknowledgeDirective(input)
+    return this.#directiveAck.acknowledgeDirective(input)
   }
 }

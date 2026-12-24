@@ -78,10 +78,11 @@ type ClinicalDirectiveReceiptRow,
 import type { closureChangesets } from '../infra/closure-changesets.ts'
 import { planChangesets } from '../infra/plan-changesets.ts'
 import type {
-AmbientSourcePort,
-ClinicalProposalTestHooks
+  AmbientSourcePort,
+  ClinicalProposalTestHooks,
+  PersonalItemSource,
+  ReadDraftSourceVersion,
 } from '../ports.ts'
-import { type PersonalItemSource } from '../ports.ts'
 
 
 export interface ClinicalProposalServiceOptions {
@@ -306,7 +307,7 @@ export class ClinicalProposalContext {
   readonly telemetry: ClinMeshTelemetry | undefined
   readonly optional: OptionalDependencies = {}
   testHooks: ClinicalProposalTestHooks | undefined
-  draftSourceVersion: import('../ports.ts').ReadDraftSourceVersion | undefined
+  draftSourceVersion: ReadDraftSourceVersion | undefined
   ambientSource: AmbientSourcePort | undefined
   readonly itemSources = new Set<PersonalItemSource>()
   closureProposals?: { actions: ClosureActionPort; groups: ReturnType<typeof closureChangesets> } | undefined
@@ -326,7 +327,7 @@ export class ClinicalProposalContext {
     this.telemetry = options.telemetry
   }
 
-  attachDraftSourceReader(reader: import('../ports.ts').ReadDraftSourceVersion | undefined) {
+  attachDraftSourceReader(reader: ReadDraftSourceVersion | undefined) {
     this.draftSourceVersion = reader
   }
 
