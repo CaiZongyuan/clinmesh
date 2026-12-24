@@ -92,7 +92,7 @@ describe('@clinmesh/openui renderers', () => {
     fireEvent.click(described.getByRole('button', { name: /压榨感/ }))
     described.unmount()
 
-    // ChoiceCards 多选无框胶囊与互斥（含带 description 的选项）
+    // ChoiceCards 多选无框胶囊与互斥（未选时不显示确认，点选后末尾出现「确认」胶囊）
     const multi = render(
       <PatientOpenUiRenderer
         onIntakeAction={onAction}
@@ -101,11 +101,13 @@ describe('@clinmesh/openui renderers', () => {
     )
     expect(multi.container.querySelector('[data-cm-openui-node="ChoiceCards"]')?.className).toContain('cm-openui-quick-replies-slot')
     expect(multi.container.querySelector('.cm-openui-card')).toBeNull()
+    expect(multi.queryByRole('button', { name: '确认' })).toBeNull()
+    expect(multi.container.textContent).not.toContain('可多选')
     fireEvent.click(multi.getByRole('button', { name: '气短' }))
-    expect(multi.container.textContent).toContain('已选 1 项')
+    expect(multi.getByRole('button', { name: '确认' })).toBeTruthy()
     fireEvent.click(multi.getByRole('button', { name: '以上都没有' }))
     expect(multi.getByRole('button', { name: '气短' }).getAttribute('aria-pressed')).toBe('false')
-    fireEvent.click(multi.getByRole('button', { name: '确认发送' }))
+    fireEvent.click(multi.getByRole('button', { name: '确认' }))
     multi.unmount()
 
     // TimelinePills 无框胶囊，按需展开日期选择

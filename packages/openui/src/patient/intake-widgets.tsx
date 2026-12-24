@@ -206,20 +206,16 @@ export function PatientChoiceCards({
             </button>
           )
         })}
-      </div>
-      <div className="cm-openui-quick-multi-foot">
-        <span className="cm-openui-quick-multi-hint">
-          {selected.length > 0 ? `已选 ${selected.length} 项` : '可多选'}
-        </span>
-        <button
-          type="button"
-          className="cm-openui-quick-submit"
-          disabled={effectiveDisabled || !selected.length}
-          onClick={() => onMessage?.(selected.join('、'))}
-        >
-          <span>{submitLabel ?? '确认发送'}</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </button>
+        {selected.length > 0 ? (
+          <button
+            type="button"
+            className="cm-openui-quick-submit"
+            disabled={effectiveDisabled}
+            onClick={() => onMessage?.(selected.join('、'))}
+          >
+            {submitLabel ?? '确认'}
+          </button>
+        ) : null}
       </div>
     </div>
   )

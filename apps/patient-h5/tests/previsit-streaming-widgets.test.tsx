@@ -123,11 +123,12 @@ describe('PrevisitWidgetCard 11 类受控控件', () => {
         ],
       },
       interact: (root, spies) => {
+        expect(within(root).queryByRole('button', { name: '确认' })).toBeNull()
         fireEvent.click(within(root).getByRole('button', { name: '听力下降' }))
         fireEvent.click(within(root).getByRole('button', { name: '眩晕' }))
         fireEvent.click(within(root).getByRole('button', { name: '以上都没有' }))
         expect(within(root).getByRole('button', { name: '听力下降' }).getAttribute('aria-pressed')).toBe('false')
-        fireEvent.click(within(root).getByRole('button', { name: '确认发送' }))
+        fireEvent.click(within(root).getByRole('button', { name: '确认' }))
         expect(spies.answer).toHaveBeenCalledWith('以上都没有')
       },
     },
