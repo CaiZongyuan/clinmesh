@@ -60,6 +60,7 @@ import {
 } from '../../../kernel/index.ts'
 import type {
   ClinicalEvidenceOutpatientContext,
+  ClinicalEvidencePort,
   OutpatientSubjectResolverPort,
   VisitFactsPort,
 } from '../../clinical-evidence/ports.ts'
@@ -207,6 +208,7 @@ export type PrevisitServiceModelValidator = (
 
 const CAPABILITIES: readonly PrevisitServiceCapability[] = ['intake', 'vision', 'stt', 'tts']
 const LLM_PROVIDERS = new Set<PrevisitServiceProvider>(['openai-compatible', 'anthropic', 'gemini'])
+const SUPPORTED_RUNTIME_VOICE_PROVIDERS = new Set<PrevisitServiceProvider>(['bailian', 'mock'])
 const CAPABILITY_ALLOWED_PROVIDERS: Readonly<Record<PrevisitServiceCapability, ReadonlySet<PrevisitServiceProvider>>> = {
   intake: new Set(['openai-compatible', 'anthropic', 'gemini', 'mock']),
   vision: new Set(['openai-compatible', 'anthropic', 'gemini', 'mock']),
@@ -513,6 +515,7 @@ export interface PrevisitMonitorServiceDeps {
   readonly channel: PatientChannelPort
   readonly ephemeral: EphemeralPrevisitTaskStore
   readonly visitFacts: VisitFactsPort
+  readonly evidence?: Pick<ClinicalEvidencePort, 'listVisitAttachments' | 'submittedMaterials'> | undefined
   readonly runtime: () => KernelModelExecutionPort | undefined
   readonly outpatientResolver: () => OutpatientSubjectResolverPort | undefined
   readonly outpatientContext: () => Pick<ClinicalEvidenceOutpatientContext, 'isActiveResponsibleCase'> | undefined
@@ -1067,16 +1070,43 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const durations = turns.map(item => item.durationMs).filter((value): value is number => value !== null)
     const totalDurationMs = durations.length > 0 ? durations.reduce((sum, value) => sum + value, 0) : null
     const reg = parsedContent.registration
-    const recordLabels = extractAuthorizedRecordLabels(parsedContent.records)
+    const submittedMaterialLabels = extractAuthorizedRecordLabels(
+      this.deps.evidence?.submittedMaterials?.({
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+        scopeKind: 'previsit',
+        scopeId: row.visitId,
+        patientId: row.patientId,
+      }),
+    )
+    const recordLabels = Array.from(new Set([
+      ...extractAuthorizedRecordLabels(parsedContent.records),
+      ...submittedMaterialLabels,
+    ]))
+    const formalAttachments = (this.deps.evidence?.listVisitAttachments?.(actor, {
+      patientId: row.patientId,
+      visitId: row.visitId,
+    }) ?? []).map(item => previsitMonitorAttachmentSummarySchema.parse({
+      documentId: item.documentId,
+      mediaType: item.mediaType ?? 'application/octet-stream',
+      status: item.status,
+      sizeBytes: item.sizeBytes ?? 0,
+    }))
+    const hasRecordsField = parsedContent.records !== undefined || submittedMaterialLabels.length > 0
     const authorizedContext: PrevisitMonitorAuthorizedContext = previsitMonitorAuthorizedContextSchema.parse({
-      captured: Boolean(reg || parsedContent.records !== undefined || traces.some(item => item.authorizedContextSummary)),
+      captured: Boolean(
+        reg
+        || hasRecordsField
+        || formalAttachments.length > 0
+        || traces.some(item => item.authorizedContextSummary),
+      ),
       registrationSummary: reg
         ? sanitizeMonitorText([reg.hospital, reg.department, reg.visitDate, reg.slotLabel].filter(Boolean).join(' · '), knownSecrets)
         : null,
-      authorizedRecordCount: parsedContent.records !== undefined ? recordLabels.length : null,
+      authorizedRecordCount: hasRecordsField ? recordLabels.length : null,
       authorizedRecordLabels: recordLabels,
-      attachmentSummaries: [],
-      note: parsedContent.records === undefined ? '未采集完整授权上下文记录' : null,
+      attachmentSummaries: formalAttachments,
+      note: !hasRecordsField ? '未采集完整授权上下文记录' : null,
     })
 
     const facts: PrevisitMonitorFactChange[] = snapshot.facts.map(fact => previsitMonitorFactChangeSchema.parse({
@@ -1158,6 +1188,12 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const calls: ModelCallSummary[] = []
     const callDetails = new Map<string, ModelCallDetail>()
 
+    const fallbackMap = new Map(
+      (snap.fallbacks ?? []).map(item => [item.turn, item.reason] as const),
+    )
+    const processingMap = new Map(
+      (snap.processing ?? []).map(item => [item.turn, item.stats] as const),
+    )
     const alignedTraces = alignTracesToTurns(snap.view.messages, snap.view.turns, traces)
 
     for (let idx = 0; idx < snap.view.messages.length; idx += 1) {
@@ -1243,8 +1279,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         model,
         durationMs,
         usage,
-        fallbackReason: trace?.reason ? sanitizeMonitorText(trace.reason, knownSecrets) : null,
-        rejectionReasons: [],
+        fallbackReason: fallbackReasonLabel(fallbackMap.get(turnNumber))
+          ?? (trace?.reason ? sanitizeMonitorText(trace.reason, knownSecrets) : null),
+        rejectionReasons: [...(processingMap.get(turnNumber)?.rejected ?? [])],
         stepsUsed: trace?.stepsUsed ?? null,
         toolCallsUsed: trace?.toolCallsUsed ?? null,
       }))
@@ -1279,11 +1316,14 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       status: item.status,
       sizeBytes: item.sizeBytes,
     }))
+    const trialRecordLabels = (snap.recognizedRecordLabels ?? [])
+      .map(label => sanitizeMonitorText(label, knownSecrets).slice(0, 240))
+      .filter(Boolean)
     const authorizedContext: PrevisitMonitorAuthorizedContext = previsitMonitorAuthorizedContextSchema.parse({
       captured: true,
       registrationSummary: sanitizeMonitorText(`独立试诊槽位 #${snap.slotNumber} · ${snap.departmentNameZh} · ${snap.visitDate}`, knownSecrets),
-      authorizedRecordCount: 0,
-      authorizedRecordLabels: [],
+      authorizedRecordCount: trialRecordLabels.length,
+      authorizedRecordLabels: trialRecordLabels,
       attachmentSummaries: attachments,
       note: '试诊模式仅保留内存态摘要与附件元数据，不包含院内档案或原始附件字节',
     })
@@ -1738,6 +1778,13 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       && entry.modelId
     ) {
       this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+      if (!SUPPORTED_RUNTIME_VOICE_PROVIDERS.has(entry.provider)) {
+        return {
+          mode: 'custom',
+          provider: entry.provider as 'bailian' | 'funasr' | 'cosyvoice' | 'openai-compatible',
+          modelId: entry.modelId,
+        }
+      }
       const apiKey = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
       return {
         mode: 'custom',
@@ -1759,6 +1806,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const entry = overrideEntry ?? this.#readStoredModels(workspaceId).services[capability]
     if (entry.mode === 'custom') {
       const hasSecret = entry.hasApiKey || entry.provider === 'mock'
+      const supportedByRuntime = (capability === 'stt' || capability === 'tts')
+        ? Boolean(entry.provider && SUPPORTED_RUNTIME_VOICE_PROVIDERS.has(entry.provider))
+        : Boolean(entry.provider)
       return previsitResolvedServiceModelSchema.parse({
         capability,
         mode: 'custom',
@@ -1767,7 +1817,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         effectiveModelId: entry.modelId,
         effectiveBaseUrlHost: safeBaseUrlHost(entry.baseUrl),
         credentialConfigured: hasSecret,
-        available: Boolean(entry.provider && entry.modelId && hasSecret),
+        available: Boolean(supportedByRuntime && entry.modelId && hasSecret),
       })
     }
 
@@ -1995,7 +2045,32 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           errorCode: ok ? null : 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
         })
       }
-      const ok = resolved.available
+      if (!entry.provider || !SUPPORTED_RUNTIME_VOICE_PROVIDERS.has(entry.provider)) {
+        return validatePrevisitServiceModelResponseSchema.parse({
+          ok: false,
+          capability: input.capability,
+          mode: resolved.mode,
+          effectiveSource: resolved.effectiveSource,
+          effectiveProvider: resolved.effectiveProvider,
+          effectiveModelId: resolved.effectiveModelId,
+          effectiveBaseUrlHost: resolved.effectiveBaseUrlHost,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          verifiedBy: 'unconfigured',
+          message: '当前院内语音网关仅支持阿里云百炼（bailian）与受控模拟（mock），该服务商协议暂未接入',
+          errorCode: 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+        })
+      }
+      const voiceOverrides = storedSecret
+        ? {
+            apiKey: storedSecret,
+            ...(entry.baseUrl && !/^wss?:\/\//i.test(entry.baseUrl) ? { workspace: entry.baseUrl } : {}),
+          }
+        : undefined
+      const voiceConfig = this.deps.voice()?.getConfig(voiceOverrides)
+      const voiceReady = voiceConfig
+        ? (input.capability === 'stt' ? voiceConfig.sttAvailable : voiceConfig.ttsAvailable)
+        : false
+      const ok = Boolean(resolved.available && storedSecret && voiceReady)
       return validatePrevisitServiceModelResponseSchema.parse({
         ok,
         capability: input.capability,
@@ -2007,8 +2082,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         latencyMs: Math.max(0, Date.now() - startedAt),
         verifiedBy: ok ? 'voice-service' : 'unconfigured',
         message: ok
-          ? `独立语音服务配置已校验（${resolved.effectiveProvider}/${resolved.effectiveModelId}）`
-          : '独立语音服务缺少凭证或模型标识',
+          ? `独立百炼语音服务配置已校验（${resolved.effectiveProvider}/${resolved.effectiveModelId}）`
+          : '独立百炼语音服务缺少可用 API Key 或当前策略禁止云端语音',
         errorCode: ok ? null : 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
       })
     }
@@ -2030,6 +2105,45 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     }
 
     const providers = this.deps.agentRuntime()?.agentSessions?.providers
+    if (providers && resolved.mode === 'inherit') {
+      const serverDefault = providers.getServerDefaultConfig?.()
+      if (serverDefault && serverDefault.apiKey.trim().length > 0) {
+        this.deps.deploymentPolicy?.assertServerLlmEndpointAllowed(serverDefault.baseUrl, serverDefault.baseUrl)
+        const modelId = serverDefault.consultationModel ?? serverDefault.defaultModel
+        const headers = new Headers({
+          'x-clinmesh-llm-api-key': serverDefault.apiKey,
+        })
+        const rawResult = await providers.testConnection(
+          {
+            mode: 'live',
+            provider: serverDefault.provider,
+            baseUrl: serverDefault.baseUrl,
+            modelId,
+          },
+          headers,
+          signal ?? AbortSignal.timeout(10_000),
+          { usageActor: actor },
+        )
+        const parsed = testConnectionResultSchema.safeParse(rawResult).data
+        const ok = Boolean(parsed?.ok)
+        return validatePrevisitServiceModelResponseSchema.parse({
+          ok,
+          capability: input.capability,
+          mode: resolved.mode,
+          effectiveSource: resolved.effectiveSource,
+          effectiveProvider: resolved.effectiveProvider ?? serverDefault.provider,
+          effectiveModelId: resolved.effectiveModelId ?? modelId,
+          effectiveBaseUrlHost: resolved.effectiveBaseUrlHost ?? safeBaseUrlHost(serverDefault.baseUrl),
+          latencyMs: parsed?.latencyMs ?? Math.max(0, Date.now() - startedAt),
+          verifiedBy: 'controlled-provider',
+          message: sanitizeMonitorText(
+            parsed?.message ?? (ok ? '继承系统默认模型连接验证成功' : '继承系统默认模型连接验证失败'),
+            [serverDefault.apiKey],
+          ),
+          errorCode: ok ? null : (parsed?.errorCode ?? 'PREVISIT_SERVICE_MODEL_UNAVAILABLE'),
+        })
+      }
+    }
     if (
       providers
       && entry.mode === 'custom'

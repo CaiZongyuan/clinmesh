@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import jpeg from 'jpeg-js'
 import { describe, expect, it, type TestContext } from 'vitest'
 import {
   DEFAULT_PREVISIT_TRIAL_MAX_SLOTS,
@@ -262,6 +263,22 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     })
     expect(msgRes.status, await msgRes.clone().text()).toBe(200)
 
+    // 正式会话上传图片附件（验证监控详情暴露附件元数据但不泄露原始字节）
+    const formalJpeg = Buffer.from(jpeg.encode({ data: Buffer.alloc(16, 180), width: 2, height: 2 }, 90).data)
+    const formalUploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie: page.headers.cookie,
+        'x-patient-page': page.sessionId,
+        'content-type': 'image/jpeg',
+        'idempotency-key': randomUUID(),
+      },
+      body: new Uint8Array(formalJpeg),
+    })
+    expect(formalUploadRes.status, await formalUploadRes.clone().text()).toBe(200)
+    const formalDoc = documentReceiptSchema.parse(await formalUploadRes.json())
+
     // 试诊会话并上传 PDF 字节（验证只暴露元数据，绝不回传原始字节）
     const trial = await issueTrialSession(runtime, 'ent')
     const trialMsg = await trial.post({
@@ -318,6 +335,13 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     expect(rawDetail).not.toContain('内部推理步骤')
     const detail = previsitMonitorSessionDetailSchema.parse(JSON.parse(rawDetail))
     expect(detail.readOnly).toBe(true)
+    expect(detail.authorizedContext.attachmentSummaries).toEqual([
+      expect.objectContaining({
+        documentId: formalDoc.documentId,
+        mediaType: 'image/jpeg',
+        sizeBytes: formalJpeg.byteLength,
+      }),
+    ])
     expect(detail.turns).toHaveLength(1)
     expect(detail.turns[0]!.usage.captured).toBe(true)
     expect(detail.turns[0]!.usage.inputTokens).toBe(260)

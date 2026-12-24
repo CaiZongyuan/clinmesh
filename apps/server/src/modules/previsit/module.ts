@@ -56,18 +56,22 @@ export const previsitModule: ModuleDefinition = {
     const declarations = context.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
     const visitFacts = context.ports.resolve(VISIT_FACTS_PORT)
     const runtimeAccessor = () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
-    const tasks = new PrevisitTasks(unit, context.ports.resolve(CLINICAL_EVIDENCE_PORT),
+    const evidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+    const tasks = new PrevisitTasks(unit, evidence,
       declarations, visitFacts, runtimeAccessor)
     context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
-    const ephemeral = new EphemeralPrevisitTaskStore(declarations, runtimeAccessor, channel)
+    const ephemeral = new EphemeralPrevisitTaskStore(declarations, runtimeAccessor, channel, {
+      voiceAllowed: () => context.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? false,
+    })
     context.ports.register(PREVISIT_TRIAL_MONITOR_PORT, ephemeral, { providerModuleId: 'previsit' })
     const monitor = new PrevisitMonitorService({
       unit,
       channel,
       ephemeral,
       visitFacts,
+      evidence,
       runtime: runtimeAccessor,
       outpatientResolver: () => context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT),
       outpatientContext: () => context.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT),

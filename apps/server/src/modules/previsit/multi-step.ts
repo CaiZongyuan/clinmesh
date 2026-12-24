@@ -513,13 +513,13 @@ const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
   }),
   defineTool({
     name: 'ask_single_choice',
-    description: '弹出单选卡片追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）；遇到抽象或易混淆概念建议为选项补写 6～24 字大白话 description',
+    description: '提供快捷单选按钮追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）；选项标签保持简短直观，生活化解释写在回复正文里即可',
     wireSchema: askSingleChoiceWireSchema,
     terminal: true,
   }),
   defineTool({
     name: 'ask_multi_choice',
-    description: '弹出多选卡片一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）；遇到抽象或易混淆症状建议为选项补写 6～24 字大白话 description',
+    description: '提供快捷多选按钮一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）；选项标签保持简短直观，生活化解释写在回复正文里即可',
     wireSchema: askMultiChoiceWireSchema,
     terminal: true,
   }),

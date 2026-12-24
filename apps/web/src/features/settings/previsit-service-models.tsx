@@ -82,8 +82,6 @@ const CAPABILITY_LIST: readonly CapabilityMeta[] = [
     descEn: 'Used for patient-channel voice dictation.',
     providers: [
       { value: 'bailian', labelZh: '阿里云百炼语音', labelEn: 'Bailian STT' },
-      { value: 'funasr', labelZh: 'FunASR（院内/私有端点）', labelEn: 'FunASR' },
-      { value: 'openai-compatible', labelZh: 'OpenAI 兼容接口', labelEn: 'OpenAI-compatible' },
       { value: 'mock', labelZh: '受控模拟 (Mock)', labelEn: 'Mock provider' },
     ],
   },
@@ -95,8 +93,6 @@ const CAPABILITY_LIST: readonly CapabilityMeta[] = [
     descEn: 'Used for patient-channel speech playback.',
     providers: [
       { value: 'bailian', labelZh: '阿里云百炼语音', labelEn: 'Bailian TTS' },
-      { value: 'cosyvoice', labelZh: 'CosyVoice（院内/私有端点）', labelEn: 'CosyVoice' },
-      { value: 'openai-compatible', labelZh: 'OpenAI 兼容接口', labelEn: 'OpenAI-compatible' },
       { value: 'mock', labelZh: '受控模拟 (Mock)', labelEn: 'Mock provider' },
     ],
   },
@@ -119,9 +115,7 @@ function createInitialDraft(data?: PrevisitServiceModelsResponse): DraftMap {
     const entry = data?.services[cap.id]
     return {
       mode: entry?.mode ?? 'inherit',
-      provider: (entry?.provider && cap.providers.some(p => p.value === entry.provider))
-        ? entry.provider
-        : cap.providers[0]!.value,
+      provider: entry?.provider ?? cap.providers[0]!.value,
       modelId: entry?.modelId ?? '',
       baseUrl: entry?.baseUrl ?? '',
       apiKeyDraft: '',
@@ -383,10 +377,18 @@ export function PrevisitServiceModelsCard({
                           </FieldLabel>
                           <WorkspaceSelect
                             id={`previsit-provider-${cap.id}`}
-                            items={cap.providers.map(p => ({
-                              value: p.value,
-                              label: zh ? p.labelZh : p.labelEn,
-                            }))}
+                            items={[
+                              ...cap.providers.map(p => ({
+                                value: p.value,
+                                label: zh ? p.labelZh : p.labelEn,
+                              })),
+                              ...(!cap.providers.some(p => p.value === draft.provider)
+                                ? [{
+                                    value: draft.provider,
+                                    label: zh ? `${draft.provider}（暂未接入语音网关）` : `${draft.provider} (unsupported)`,
+                                  }]
+                                : []),
+                            ]}
                             onValueChange={value => {
                               if (value) updateDraft(cap.id, { provider: value as PrevisitServiceProvider })
                             }}
@@ -404,7 +406,11 @@ export function PrevisitServiceModelsCard({
                             autoCorrect="off"
                             id={`previsit-model-${cap.id}`}
                             onChange={event => updateDraft(cap.id, { modelId: event.currentTarget.value })}
-                            placeholder={zh ? '如 gpt-5-mini / qwen-vl-max / funasr-v1' : 'Model identifier'}
+                            placeholder={cap.id === 'stt'
+                              ? (zh ? '如 paraformer-realtime-v2' : 'e.g. paraformer-realtime-v2')
+                              : cap.id === 'tts'
+                                ? (zh ? '如 cosyvoice-v2' : 'e.g. cosyvoice-v2')
+                                : (zh ? '如 gpt-5-mini / qwen-vl-max' : 'Model identifier')}
                             spellCheck={false}
                             value={draft.modelId}
                           />
@@ -412,7 +418,9 @@ export function PrevisitServiceModelsCard({
 
                         <Field>
                           <FieldLabel htmlFor={`previsit-baseurl-${cap.id}`}>
-                            {zh ? '服务端点（可选，受 SSRF 防护）' : 'Endpoint URL (optional)'}
+                            {cap.id === 'stt' || cap.id === 'tts'
+                              ? (zh ? '百炼业务空间 ID 或 wss:// 地址（可选）' : 'Bailian workspace ID or wss:// URL (optional)')
+                              : (zh ? '服务端点（可选，受 SSRF 防护）' : 'Endpoint URL (optional)')}
                           </FieldLabel>
                           <Input
                             autoCapitalize="none"
@@ -420,9 +428,11 @@ export function PrevisitServiceModelsCard({
                             autoCorrect="off"
                             id={`previsit-baseurl-${cap.id}`}
                             onChange={event => updateDraft(cap.id, { baseUrl: event.currentTarget.value })}
-                            placeholder="https://api.example.com/v1"
+                            placeholder={cap.id === 'stt' || cap.id === 'tts'
+                              ? (zh ? '默认主空间可留空' : 'Optional workspace ID or wss:// endpoint')
+                              : 'https://api.example.com/v1'}
                             spellCheck={false}
-                            type="url"
+                            type={cap.id === 'stt' || cap.id === 'tts' ? 'text' : 'url'}
                             value={draft.baseUrl}
                           />
                         </Field>

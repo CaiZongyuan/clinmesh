@@ -1,9 +1,10 @@
 import { File as SyntheticFile } from 'node:buffer'
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentRecognition } from '@clinmesh/contracts/patient-channel'
 import { useAttachments } from '../src/attachments.tsx'
 import { GeneralMaterialCard, MedicationBoxMaterialCard, ReportMaterialCard } from '../src/material-cards.tsx'
+import { taskSchema } from '../src/task.ts'
 
 function AttachmentsHarness({ page = 'test-page' }: { page?: string }) {
   const { upload, overlay, thread, documents, count } = useAttachments(page, () => {}, 0, 'waiting', [])
@@ -363,5 +364,108 @@ describe('Wave 4 #1090 患者端资料识别与核对', () => {
     expect(onDelete).toHaveBeenCalledTimes(1)
     expect(screen.getByText(/处方记录不代表当前正在服用/)).toBeTruthy()
     expect(screen.getByRole('link', { name: '下载 PDF 原件' }).getAttribute('href')).toBe('blob:rx-pdf')
+  })
+
+  it('刷新后自动回填已上传资料卡，确认药盒用法发回对话，且末轮降级时抽屉仍保留已整理事实', async () => {
+    const docId = '11111111-1111-4111-8111-111111111111'
+    const sessionId = '44444444-4444-4444-8444-444444444444'
+    const pageId = '33333333-3333-4333-8333-333333333333'
+    sessionStorage.setItem(`patient-previsit-docs:${pageId}`, '1')
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/patient-channel/documents') {
+        return Response.json({
+          verified: false,
+          canVerify: false,
+          fileBytes: 5_000_000,
+          documents: [{
+            documentId: docId,
+            version: 1,
+            uploadedAt: '2026-12-24T08:00:00.000Z',
+            status: 'pending',
+            supplements: null,
+            recognition: {
+              name: '降压药盒',
+              source: '患者上传药盒',
+              date: '2026-12-24',
+              category: 'medication-box',
+              medications: [{ name: '苯磺酸氨氯地平片', specification: '5mg' }],
+            },
+          }],
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }))
+
+    const sent: Array<Record<string, unknown>> = []
+    const view = taskSchema.parse({
+      opened: true,
+      organized: false,
+      opening: { reply: '您好', guides: [], card: null },
+      messages: [{ sessionId, turn: 1, text: '头晕两天', at: '2026-12-24T08:01:00.000Z' }],
+      turns: [{
+        mode: 'raw',
+        reply: '您的情况已先原样记下，还有什么想补充给医生的吗？',
+        gap: null,
+        guides: [],
+        intents: [],
+        questions: [],
+        needsOnsite: false,
+        closure: null,
+        changes: [],
+      }],
+      visitFacts: {
+        version: 1,
+        facts: [{
+          factId: '22222222-2222-4222-8222-222222222222',
+          concept: 'symptom.dizziness',
+          conceptName: '头晕',
+          subject: 'self',
+          status: 'present',
+          q: {},
+          time: '两天',
+          version: 1,
+          revisions: [],
+          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '头晕两天' }],
+        }],
+        clues: [],
+      },
+      revision: 1,
+    })
+
+    const { Previsit } = await import('../src/previsit.tsx')
+    const screen = render(
+      <Previsit
+        view={view}
+        page={pageId}
+        send={async (payload) => {
+          sent.push(payload as Record<string, unknown>)
+          return true
+        }}
+      />,
+    )
+
+    // 1) 首屏回填已上传药盒卡且底部摘要栏保留“1 份资料”与“已整理 1 项”
+    await waitFor(() => expect(screen.getByText(/药盒包装信息 · 降压药盒/)).toBeTruthy())
+    expect(screen.getByText(/已整理/)).toBeTruthy()
+    expect(screen.getByText(/份资料/)).toBeTruthy()
+
+    // 2) 核实药盒用法直接通过对话发送给预问诊
+    fireEvent.click(screen.getByRole('button', { name: '目前在用' }))
+    fireEvent.change(screen.getByLabelText('服用频率'), { target: { value: '每日一次' } })
+    fireEvent.change(screen.getByLabelText('每次剂量'), { target: { value: '1 片' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认用药核实' }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({
+      action: 'message',
+      text: '核实上传的药盒（苯磺酸氨氯地平片）：我目前正在服用，频率：每日一次，每次剂量：1 片。',
+    })
+
+    // 3) 点开“查看”抽屉，即使 organized=false，有已整理事实时仍显示“整理的情况”与已整理内容
+    fireEvent.click(screen.getByRole('button', { name: /已整理/ }))
+    const dialog = screen.container.querySelector('dialog')!
+    expect(within(dialog).getByText('整理的情况')).toBeTruthy()
+    expect(within(dialog).getByText('主要情况')).toBeTruthy()
+    expect(within(dialog).getByText(/头晕/)).toBeTruthy()
   })
 })

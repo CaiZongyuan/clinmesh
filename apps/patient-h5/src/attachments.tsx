@@ -42,13 +42,44 @@ export type AttachmentOptions = {
     documentId: string,
     action: {
       type: 'confirm' | 'correct' | 'verify-medication'
+      title?: string | undefined
+      medNames?: readonly string[] | undefined
       correction?: MaterialCorrection | undefined
       medicationVerification?: MedicationBoxVerification | undefined
     },
   ) => void) | undefined
 }
 
+type HydratedDoc = {
+  documentId: string
+  version: number
+  uploadedAt: string
+  recognition?: DocumentRecognition | undefined
+  duplicateOf?: string | undefined
+  recognizing?: boolean | undefined
+  recognitionError?: boolean | undefined
+  cardState?: MaterialCardState | undefined
+}
+
 const endpoint = '/api/patient-channel/documents'
+const hydratedDocFlagKey = (page: string) => `patient-previsit-docs:${page}`
+function markHasUploadedDocs(page: string, hasDocs: boolean) {
+  if (!page) return
+  try {
+    if (hasDocs) sessionStorage.setItem(hydratedDocFlagKey(page), '1')
+    else sessionStorage.removeItem(hydratedDocFlagKey(page))
+  } catch {
+    // 隐私模式或测试环境禁用 sessionStorage 时忽略。
+  }
+}
+function hadUploadedDocs(page: string): boolean {
+  if (!page) return false
+  try {
+    return sessionStorage.getItem(hydratedDocFlagKey(page)) === '1'
+  } catch {
+    return false
+  }
+}
 const choices = [
   ['拍照', Camera],
   ['相册', ImageIcon],
@@ -93,6 +124,7 @@ export function useAttachments(
   const sequence = useRef(0)
   const [submitted, setSubmitted] = useState<Position & { title: string; id: string }>()
   const [photos, setPhotos] = useState<Photo[]>([])
+  const [hydratedDocs, setHydratedDocs] = useState<HydratedDoc[]>([])
   const [index, show] = useState<number>()
   const [error, setError] = useState(false)
   const urls = useRef(new Set<string>())
@@ -121,6 +153,50 @@ export function useAttachments(
     }
   }, [])
 
+  function syncHydratedFromList(next: PatientDocuments) {
+    const superseded = new Set(next.documents.map(item => item.supplements).filter(Boolean))
+      const activeRows = next.documents.filter(item => (
+      item.status === 'pending'
+      && item.version === 1
+      && !superseded.has(item.documentId)
+      && !withdrawnIds.current.has(item.documentId)
+    ))
+    markHasUploadedDocs(page, activeRows.length > 0)
+    setHydratedDocs(prev => {
+      const prevById = new Map(prev.map(item => [item.documentId, item]))
+      return activeRows.map(item => {
+        const existing = prevById.get(item.documentId)
+        return {
+          documentId: item.documentId,
+          version: item.version,
+          uploadedAt: item.uploadedAt,
+          recognition: item.recognition ?? existing?.recognition,
+          duplicateOf: item.duplicateOf ?? existing?.duplicateOf,
+          recognizing: existing?.recognizing,
+          recognitionError: existing?.recognitionError,
+          cardState: existing?.cardState,
+        }
+      })
+    })
+  }
+
+  useEffect(() => {
+    if (!page || !hadUploadedDocs(page)) return
+    const controller = new AbortController()
+    void Promise.resolve(
+      fetch(endpoint, { headers: { 'X-Patient-Page': page }, cache: 'no-store', signal: controller.signal }),
+    )
+      .then(async response => {
+        if (!response || !response.ok || controller.signal.aborted) return
+        const parsed = patientDocumentsSchema.safeParse(await response.json().catch(() => null))
+        if (parsed.success && !controller.signal.aborted) {
+          syncHydratedFromList(parsed.data)
+        }
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [page])
+
   useEffect(() => {
     if (open) void refresh()
   }, [open, phase])
@@ -146,7 +222,10 @@ export function useAttachments(
     try {
       const response = await fetch(endpoint, { headers, cache: 'no-store', signal: controller.signal })
       const next = patientDocumentsSchema.parse(await response.json())
-      if (!controller.signal.aborted) setData(next)
+      if (!controller.signal.aborted) {
+        setData(next)
+        syncHydratedFromList(next)
+      }
     } catch {
       if (!controller.signal.aborted) {
         setData(undefined)
@@ -257,6 +336,7 @@ export function useAttachments(
           return
         }
         if (xhr.status !== 200 || !result.success) return fail()
+        markHasUploadedDocs(page, true)
         patch(row.id, {
           progress: 100,
           documentId: result.data.documentId,
@@ -286,9 +366,89 @@ export function useAttachments(
     setPhotos((rows) => rows.filter((item) => item.id !== row.id))
   }
 
+  function patchHydrated(documentId: string, change: Partial<HydratedDoc>) {
+    if (withdrawnIds.current.has(documentId)) return
+    setHydratedDocs(rows => rows.map(row => (row.documentId === documentId ? { ...row, ...change } : row)))
+  }
+
+  async function recognizeHydrated(documentId: string, force = false) {
+    if (withdrawnIds.current.has(documentId)) return
+    recControllers.current.get(documentId)?.abort()
+    const controller = new AbortController()
+    recControllers.current.set(documentId, controller)
+    const token = ++tokenSeq.current
+    recTokens.current.set(documentId, token)
+    const isStale = () => (
+      controller.signal.aborted
+      || recTokens.current.get(documentId) !== token
+      || withdrawnIds.current.has(documentId)
+    )
+    patchHydrated(documentId, { recognizing: true, recognitionError: false })
+    try {
+      const response = await fetch(`${endpoint}/${documentId}/recognize`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(force ? { force: true } : {}),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (isStale()) return
+      const payload = await response.json().catch(() => null)
+      if (isStale()) return
+      const parsed = documentRecognitionResponseSchema.safeParse(payload)
+      if (response.status === 409) {
+        if (parsed.success && parsed.data.status === 'withdrawn') {
+          withdrawnIds.current.add(documentId)
+          setHydratedDocs(rows => rows.filter(item => item.documentId !== documentId))
+          return
+        }
+        patchHydrated(documentId, { recognizing: false, recognitionError: true })
+        return
+      }
+      if (!response.ok || !parsed.success) {
+        patchHydrated(documentId, { recognizing: false, recognitionError: true })
+        return
+      }
+      if (parsed.data.status === 'withdrawn') {
+        withdrawnIds.current.add(documentId)
+        setHydratedDocs(rows => rows.filter(item => item.documentId !== documentId))
+        return
+      }
+      patchHydrated(documentId, {
+        recognizing: false,
+        recognitionError: false,
+        ...(parsed.data.recognition ? { recognition: parsed.data.recognition } : {}),
+        ...(parsed.data.duplicateOf ? { duplicateOf: parsed.data.duplicateOf } : {}),
+      })
+    } catch {
+      if (!isStale()) patchHydrated(documentId, { recognizing: false, recognitionError: true })
+    } finally {
+      if (recControllers.current.get(documentId) === controller) recControllers.current.delete(documentId)
+    }
+  }
+
+  async function removeHydrated(documentId: string) {
+    withdrawnIds.current.add(documentId)
+    recTokens.current.set(documentId, ++tokenSeq.current)
+    recControllers.current.get(documentId)?.abort()
+    recControllers.current.delete(documentId)
+    try {
+      const response = await fetch(`${endpoint}/${documentId}/withdraw`, { method: 'POST', headers })
+      if (!response.ok) throw new Error()
+      documentReceiptSchema.parse(await response.json())
+      setHydratedDocs(rows => rows.filter(item => item.documentId !== documentId))
+      return true
+    } catch {
+      withdrawnIds.current.delete(documentId)
+      setError(true)
+      return false
+    }
+  }
+
   function replaced(id: string) {
     const original = photos.find(photo => photo.documentId === id)
     if (original) forget(original)
+    setHydratedDocs(rows => rows.filter(item => item.documentId !== id))
     if (submitted?.id === id) setSubmitted(undefined)
   }
 
@@ -372,7 +532,13 @@ export function useAttachments(
 
   const groups = groupPages(photos, true)
   const ready = unfinished.size ? groupPages(photos.filter(photo => photo.documentId), false) : groups
-  const count = ready.length + Number(!!submitted)
+  const localDocumentIds = new Set(photos.map(item => item.documentId).filter((id): id is string => Boolean(id)))
+  const remainingHydrated = hydratedDocs.filter(doc => (
+    !localDocumentIds.has(doc.documentId)
+    && doc.documentId !== submitted?.id
+    && !withdrawnIds.current.has(doc.documentId)
+  ))
+  const count = ready.length + remainingHydrated.length + Number(!!submitted)
 
   const preview = (photo: Photo) =>
     photo.file.type.startsWith('image/') ? (
@@ -413,16 +579,31 @@ export function useAttachments(
               if (docId) void recognizePhoto(first.id, docId, true)
             }}
             onConfirm={docId ? () => {
-              updateCardState(rows, prev => ({ ...prev, confirmed: !prev?.confirmed }))
-              options?.onMaterialAction?.(docId, { type: 'confirm' })
+              const nextConfirmed = !first.cardState?.confirmed
+              updateCardState(rows, prev => ({ ...prev, confirmed: nextConfirmed }))
+              if (nextConfirmed) {
+                options?.onMaterialAction?.(docId, {
+                  type: 'confirm',
+                  title: info?.name ?? first.file.name,
+                })
+              }
             } : undefined}
             onCorrect={docId ? (correction) => {
               updateCardState(rows, prev => ({ ...prev, correction }))
-              options?.onMaterialAction?.(docId, { type: 'correct', correction })
+              options?.onMaterialAction?.(docId, {
+                type: 'correct',
+                title: info?.name ?? first.file.name,
+                correction,
+              })
             } : undefined}
             onVerifyMedication={docId ? (medicationVerification) => {
               updateCardState(rows, prev => ({ ...prev, medicationVerification }))
-              options?.onMaterialAction?.(docId, { type: 'verify-medication', medicationVerification })
+              options?.onMaterialAction?.(docId, {
+                type: 'verify-medication',
+                title: info?.name ?? first.file.name,
+                medNames: info?.medications?.map(item => item.name),
+                medicationVerification,
+              })
             } : undefined}
             onDelete={async () => {
               if (await remove(first)) show(undefined)
@@ -448,8 +629,61 @@ export function useAttachments(
     )
   }
 
+  function renderHydratedDoc(doc: HydratedDoc, reply: boolean) {
+    const label = doc.recognition?.name ?? `已上传资料 ${doc.documentId.slice(0, 8)}`
+    return (
+      <div key={doc.documentId} className={reply ? 'msg a cm-mat-wrap' : 'cm-mat-wrap'}>
+        <MaterialCard
+          recognition={doc.recognition}
+          fileName={label}
+          pages={1}
+          isPdf={false}
+          duplicateOf={doc.duplicateOf}
+          recognizing={doc.recognizing}
+          recognitionError={doc.recognitionError}
+          cardState={doc.cardState}
+          onPreview={upload}
+          onReRecognize={() => {
+            void recognizeHydrated(doc.documentId, true)
+          }}
+          onConfirm={() => {
+            const nextConfirmed = !doc.cardState?.confirmed
+            patchHydrated(doc.documentId, { cardState: { ...doc.cardState, confirmed: nextConfirmed } })
+            if (nextConfirmed) {
+              options?.onMaterialAction?.(doc.documentId, {
+                type: 'confirm',
+                title: doc.recognition?.name ?? label,
+              })
+            }
+          }}
+          onCorrect={(correction) => {
+            patchHydrated(doc.documentId, { cardState: { ...doc.cardState, correction } })
+            options?.onMaterialAction?.(doc.documentId, {
+              type: 'correct',
+              title: doc.recognition?.name ?? label,
+              correction,
+            })
+          }}
+          onVerifyMedication={(medicationVerification) => {
+            patchHydrated(doc.documentId, { cardState: { ...doc.cardState, medicationVerification } })
+            options?.onMaterialAction?.(doc.documentId, {
+              type: 'verify-medication',
+              title: doc.recognition?.name ?? label,
+              medNames: doc.recognition?.medications?.map(item => item.name),
+              medicationVerification,
+            })
+          }}
+          onDelete={async () => {
+            await removeHydrated(doc.documentId)
+          }}
+        />
+      </div>
+    )
+  }
+
   const documents = count ? (
     <>
+      {remainingHydrated.map(doc => renderHydratedDoc(doc, false))}
       {ready.map(rows => report(rows, false))}
       {submitted && (
         <div className="doc">
@@ -513,6 +747,10 @@ export function useAttachments(
   ) })
 
   const thread = new Map<number, React.ReactNode[]>()
+  for (const doc of remainingHydrated) {
+    if (!thread.has(0)) thread.set(0, [])
+    thread.get(0)!.push(renderHydratedDoc(doc, true))
+  }
   for (const entry of entries.sort((a, b) => a.order - b.order)) {
     if (!thread.has(entry.after)) thread.set(entry.after, [])
     thread.get(entry.after)!.push(entry.node)

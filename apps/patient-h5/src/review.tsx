@@ -169,7 +169,8 @@ export function Review({
 }) {
   const [row, select] = useState<Row>()
   const [warn, setWarn] = useState(false)
-  const { raw, main, questions, clues, more } = summary(view)
+  const { raw, main, questions, clues, more, count } = summary(view)
+  const showRawOnly = raw && count === 0
   const section = (title: string, rows: Row[]) =>
     rows.length > 0 && (
       <div className="sec">
@@ -230,19 +231,27 @@ export function Review({
     </>
   )
   return (
-    <Sheet title={raw ? '您提供的内容' : '整理的情况'} close={close} full footer={footer}>
-      {raw ? (
-        <div className="sec">
-          <h3>您说的话</h3>
-          <div className="list">
-            {view.messages.map((m) => (
-              <div key={m.sessionId + m.turn} className="item quote">
-                <span className="tm">{time(m.at)}</span>
-                <span className="txt">{m.text}</span>
-              </div>
-            ))}
+    <Sheet title={showRawOnly ? '您提供的内容' : '整理的情况'} close={close} full footer={footer}>
+      {showRawOnly ? (
+        <>
+          <div className="sec">
+            <h3>您说的话</h3>
+            <div className="list">
+              {view.messages.map((m) => (
+                <div key={m.sessionId + m.turn} className="item quote">
+                  <span className="tm">{time(m.at)}</span>
+                  <span className="txt">{m.text}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+          {documents && (
+            <div className="sec">
+              <h3>资料</h3>
+              {documents}
+            </div>
+          )}
+        </>
       ) : (
         <>
           {section(

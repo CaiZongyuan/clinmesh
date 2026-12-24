@@ -93,6 +93,10 @@ function voiceErrorResponse(
   throw error
 }
 
+function isUnsupportedCustomVoiceTarget(target: PrevisitRuntimeVoiceTarget): boolean {
+  return target.mode === 'custom' && target.provider !== undefined && target.provider !== 'bailian'
+}
+
 function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceCredentialOverrides | undefined {
   if (target.mode === 'inherit') {
     if (!target.apiKey && !target.workspace) return undefined
@@ -101,7 +105,7 @@ function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceC
       ...(target.workspace ? { workspace: target.workspace } : {}),
     }
   }
-  if (target.mode !== 'custom') return undefined
+  if (target.mode !== 'custom' || isUnsupportedCustomVoiceTarget(target)) return undefined
   const baseUrl = target.baseUrl
   const isWsUrl = typeof baseUrl === 'string' && /^wss?:\/\//i.test(baseUrl)
   return {
@@ -200,14 +204,18 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
         const ttsOverrides = buildPrevisitVoiceOverrides(ttsTarget)
         const sttAvailable = sttTarget.mode === 'mock'
           ? true
-          : sttOverrides
-            ? voice.getConfig(sttOverrides).sttAvailable
-            : baseConfig.sttAvailable
+          : isUnsupportedCustomVoiceTarget(sttTarget)
+            ? false
+            : sttOverrides
+              ? voice.getConfig(sttOverrides).sttAvailable
+              : baseConfig.sttAvailable
         const ttsAvailable = ttsTarget.mode === 'mock'
           ? true
-          : ttsOverrides
-            ? voice.getConfig(ttsOverrides).ttsAvailable
-            : baseConfig.ttsAvailable
+          : isUnsupportedCustomVoiceTarget(ttsTarget)
+            ? false
+            : ttsOverrides
+              ? voice.getConfig(ttsOverrides).ttsAvailable
+              : baseConfig.ttsAvailable
         return context.json({
           available: sttAvailable || ttsAvailable,
           sttAvailable,
@@ -242,6 +250,9 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
         }
         try {
           const ttsTarget = resolvePrevisitVoice?.(patient.workspaceId, 'tts') ?? { mode: 'inherit' }
+          if (isUnsupportedCustomVoiceTarget(ttsTarget)) {
+            throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', '当前语音网关仅支持阿里云百炼与受控模拟')
+          }
           if (ttsTarget.mode === 'mock') {
             return new Response(buildPrevisitMockWav(), {
               status: 200,
@@ -956,6 +967,12 @@ export function attachVoiceSttWebSocket(
           }
           const session = requirePrevisitSession(channel, headers, page, true)
           const sttTarget = options.resolvePrevisitVoice?.(session.workspaceId, 'stt') ?? { mode: 'inherit' }
+          if (isUnsupportedCustomVoiceTarget(sttTarget)) {
+            rejectUpgrade(socket, 503, 'Speech recognition provider is not supported by the current voice gateway', {
+              code: 'VOICE_PROVIDER_UNCONFIGURED',
+            })
+            return
+          }
           if (sttTarget.mode === 'mock') {
             previsitMockStt = true
           } else {

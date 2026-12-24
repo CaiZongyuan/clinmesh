@@ -800,5 +800,59 @@ describe('预问诊四项核心运行态接线', () => {
     })
     expect(afterWithdrawRec.status).toBe(409)
     expect(await afterWithdrawRec.json()).toMatchObject({ status: 'withdrawn' })
+
+    // 体验模式 task 视图开放 voiceAllowed，支持患者在试诊页体验语音听写与朗读
+    const trialTaskRes = await runtime.app.request('/api/patient-channel/previsit/task', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(trialTaskRes.status).toBe(200)
+    const trialTask = await trialTaskRes.json() as { waiting?: { phase: string; voiceAllowed: boolean } }
+    expect(trialTask.waiting).toEqual({ phase: 'waiting', voiceAllowed: true })
+
+    // 设置页为 stt 选择暂未接入网关的 openai-compatible 时，校验显式失败且患者端语音不可用（不误转发给百炼）
+    const validateUnsupported = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        capability: 'stt',
+        override: {
+          mode: 'custom',
+          provider: 'openai-compatible',
+          modelId: 'whisper-1',
+          baseUrl: 'https://voice.example.com/v1',
+          apiKey: 'sk-unsupported-voice-1234',
+        },
+      }),
+    })
+    expect(validateUnsupported.status).toBe(200)
+    expect(await validateUnsupported.json()).toMatchObject({
+      ok: false,
+      errorCode: 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+    })
+
+    const saveUnsupported = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        services: {
+          stt: {
+            mode: 'custom',
+            provider: 'openai-compatible',
+            modelId: 'whisper-1',
+            baseUrl: 'https://voice.example.com/v1',
+            apiKey: 'sk-unsupported-voice-1234',
+          },
+        },
+      }),
+    })
+    expect(saveUnsupported.status).toBe(200)
+    const savedUnsupported = await saveUnsupported.json() as { effective: { stt: { available: boolean } } }
+    expect(savedUnsupported.effective.stt.available).toBe(false)
+
+    const voiceStatusRes = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(voiceStatusRes.status).toBe(200)
+    expect(await voiceStatusRes.json()).toMatchObject({ sttAvailable: false })
   })
 })

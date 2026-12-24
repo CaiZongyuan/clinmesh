@@ -173,6 +173,9 @@ export interface PrevisitTrialMonitorSnapshot {
   readonly chiefComplaint?: string | undefined
   readonly summary?: string | undefined
   readonly suspectedRisks: readonly PrevisitSuspectedRisk[]
+  readonly fallbacks?: readonly { readonly turn: number; readonly reason: FallbackReason }[] | undefined
+  readonly processing?: readonly { readonly turn: number; readonly stats: TurnProcessing }[] | undefined
+  readonly recognizedRecordLabels?: readonly string[] | undefined
   readonly createdAt: string
   readonly updatedAt: string
   readonly view: PrevisitTaskView
@@ -329,13 +332,17 @@ async function readLimitedBytes(request: Request, limit: number): Promise<Uint8A
 
 export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
   readonly #tasks = new Map<string, EphemeralTaskRecord>()
+  readonly #voiceAllowed: () => boolean
   #recognizer?: DocumentRecognizer | undefined
 
   constructor(
     private readonly declarations: DiseasePackDeclarationReadPort,
     private readonly runtime: () => KernelModelExecutionPort | undefined,
     private readonly channel: PatientChannelPort,
-  ) {}
+    options?: { readonly voiceAllowed?: (() => boolean) | undefined },
+  ) {
+    this.#voiceAllowed = options?.voiceAllowed ?? (() => true)
+  }
 
   attachDocumentRecognizer(recognizer: DocumentRecognizer | undefined): void {
     this.#recognizer = recognizer
@@ -478,6 +485,10 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       ...(record.unorganizedUtterances.length > 0 ? { unorganizedMessages: structuredClone(record.unorganizedUtterances) } : {}),
       ...(record.supplements.length > 0 ? { supplements: structuredClone(record.supplements) } : {}),
       ...(record.content.registration ? { registration: structuredClone(record.content.registration) } : {}),
+      waiting: {
+        phase: record.receipt ? 'received' : 'waiting',
+        voiceAllowed: this.#voiceAllowed(),
+      },
       ...(receipt ? { receipt } : {}),
     })
   }
@@ -527,6 +538,17 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
         ? { summary: record.content.organization.summary }
         : {}),
       suspectedRisks: structuredClone(record.content.suspectedRisks ?? []),
+      ...(record.content.fallbacks && record.content.fallbacks.length > 0
+        ? { fallbacks: structuredClone(record.content.fallbacks) }
+        : {}),
+      ...(record.content.processing && record.content.processing.length > 0
+        ? { processing: structuredClone(record.content.processing) }
+        : {}),
+      recognizedRecordLabels: this.#recognizedRecords(record).map(item => (
+        item.type === 'document'
+          ? [item.name, item.source, item.date].filter(Boolean).join(' · ')
+          : item.name
+      )),
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       view,

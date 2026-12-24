@@ -965,7 +965,11 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachDocumentRecognizer?(recognizer: DocumentRecognizer | undefined): void
   attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
   listVisitAttachments?(actor: ActorContext, scope: { patientId: string; visitId: string }): readonly {
-    documentId: string; version: number; status: 'pending-verification' | 'verified' | 'expired' | 'archived'
+    documentId: string
+    version: number
+    status: 'pending-verification' | 'verified' | 'expired' | 'archived'
+    mediaType?: string | undefined
+    sizeBytes?: number | undefined
   }[]
   submittedMaterials?(session: Pick<import('../identity/ports.ts').PatientChannelSession, 'workspaceId' | 'epoch' | 'scopeKind' | 'scopeId' | 'patientId'>): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
