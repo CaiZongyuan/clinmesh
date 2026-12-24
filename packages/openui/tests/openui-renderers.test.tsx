@@ -80,7 +80,7 @@ describe('@clinmesh/openui renderers', () => {
     fireEvent.click(single.getByRole('button', { name: '突然出现' }))
     single.unmount()
 
-    // ChoiceCards 单选带副说明也走无框轻描边选项
+    // ChoiceCards 单选即使带 description 也统一走无框快捷胶囊，不展开多行长条卡片
     const described = render(
       <PatientOpenUiRenderer
         onIntakeAction={onAction}
@@ -89,7 +89,9 @@ describe('@clinmesh/openui renderers', () => {
     )
     expect(described.container.querySelector('[data-cm-openui-node="ChoiceCards"]')?.className).toContain('cm-openui-quick-replies-slot')
     expect(described.container.querySelector('.cm-openui-card')).toBeNull()
-    fireEvent.click(described.getByRole('button', { name: /压榨感/ }))
+    expect(described.container.querySelector('.cm-openui-quick-tile')).toBeNull()
+    expect(described.container.textContent).not.toContain('像被东西压住')
+    fireEvent.click(described.getByRole('button', { name: '压榨感' }))
     described.unmount()
 
     // ChoiceCards 多选无框胶囊与互斥（未选时不显示确认，点选后末尾出现「确认」胶囊）

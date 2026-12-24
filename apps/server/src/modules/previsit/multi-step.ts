@@ -39,7 +39,7 @@ const TURN_WORKFLOW_INSTRUCTION = [
   '- 工具回执后，用 2～3 句温暖、自然、有引导性的口语回复（约 60～180 字，严守 500 字上限且每轮只问 1 个核心问题、不叠加第二个问题）：',
   '  1) 先用“您刚才提到……”自然承接确认新信息，让患者知道重点已记下；',
   '  2) 遇到抽象维度给 1 句生活化例子或标尺降低回忆门槛（严禁下诊断、给治疗建议或举例具体用药剂量如“一片/5mg”）；',
-  '  3) 自然提出本轮唯一问题并轻引下方卡片（不机械复述控件标题或逐条念出全部选项）。',
+  '  3) 自然提出本轮唯一问题并轻引下方选项或控件（不要称作“卡片”，不机械复述控件标题或逐条念出全部选项）。',
 ].join('\n')
 
 const MATERIAL_CONTEXT_INSTRUCTION = [
@@ -242,13 +242,13 @@ const simpleOptionWireSchema = z.object({
 
 const choiceOptionWireSchema = z.object({
   label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
-  description: z.string().trim().min(1).max(120).optional().describe('可选 6～24 字大白话补充说明；遇到抽象或易混淆体感概念（如压榨感与针刺痛、天旋地转与头昏沉、突发与渐进）建议填写'),
+  description: z.string().trim().min(1).max(120).optional().describe('通常省略；生活化解释放在回复正文中，不要在选项里重复写说明'),
   role: optionRoleSchema.optional().describe('选项语义角色'),
 })
 
 const multiChoiceOptionWireSchema = z.object({
   label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
-  description: z.string().trim().min(1).max(120).optional().describe('可选 6～24 字大白话补充说明；遇到抽象或易混淆体感概念（如压榨感与针刺痛、天旋地转与头昏沉、突发与渐进）建议填写'),
+  description: z.string().trim().min(1).max(120).optional().describe('通常省略；生活化解释放在回复正文中，不要在选项里重复写说明'),
   role: optionRoleSchema.optional().describe('选项语义角色'),
   exclusive: z.boolean().optional().describe('是否为互斥项（如“以上都没有”）'),
 })

@@ -98,10 +98,9 @@ export function PatientChoiceCards({
   onMessage,
 }: PatientChoiceCardsProps) {
   const [selected, setSelected] = useState<string[]>([])
-  const hasDescriptions = options.some(opt => Boolean(opt.description))
   const effectiveDisabled = disabled || !onMessage
 
-  if (!multi && !hasDescriptions) {
+  if (!multi) {
     return (
       <div
         role="group"
@@ -114,37 +113,12 @@ export function PatientChoiceCards({
             <button
               key={opt.id}
               type="button"
+              title={opt.description}
               className={isMutedRole(opt.role) ? 'cm-openui-quick-btn is-deny' : 'cm-openui-quick-btn'}
               disabled={effectiveDisabled}
               onClick={() => onMessage?.(opt.label)}
             >
               {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (!multi) {
-    return (
-      <div
-        role="group"
-        aria-label={title}
-        data-cm-openui-node="ChoiceCards"
-        className="cm-openui-quick-replies-slot"
-      >
-        <div className="cm-openui-quick-tiles">
-          {options.map(opt => (
-            <button
-              key={opt.id}
-              type="button"
-              className={isMutedRole(opt.role) ? 'cm-openui-quick-tile is-muted' : 'cm-openui-quick-tile'}
-              disabled={effectiveDisabled}
-              onClick={() => onMessage?.(opt.label)}
-            >
-              <span className="cm-openui-quick-tile-title">{opt.label}</span>
-              {opt.description ? <span className="cm-openui-quick-tile-desc">{opt.description}</span> : null}
             </button>
           ))}
         </div>
