@@ -141,8 +141,8 @@ test('T04 真实入口双配置回归：首期演示配置与完整医院配置�
         await expect(banner.getByRole('button', { name: '检查结果闭环' })).toBeVisible()
       }
 
-      // 切换到检验检查页签，核对病理会诊页签显隐
-      await page.getByRole('tab', { name: /检验检查/ }).click()
+      // 切换到检验页签，核对病理会诊页签显隐
+      await page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '检验', exact: true }).click()
       const invTabs = page.getByRole('tablist', { name: '检查分类' })
       await expect(invTabs).toBeVisible()
       await expect(invTabs.getByRole('tab', { name: /^检验/ })).toBeVisible()

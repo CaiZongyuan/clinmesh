@@ -82,7 +82,7 @@ async function acknowledgeReports(page: Page, inpatient = false) {
 
 /** 原申请由真实医生工作区开立；收费仅调用公开收费员HTTP边界。 */
 export async function runOutpatientExamination(page: Page, app: App, reopen?: () => Promise<void>) {
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: /^功能检查/ }).click()
   const pending = page.getByRole('region', { name: '待签批功能检查', exact: true })
   for (const [index, name] of names.entries()) {

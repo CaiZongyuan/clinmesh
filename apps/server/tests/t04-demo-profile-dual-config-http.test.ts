@@ -402,12 +402,14 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
     expect(packsRes.status, await packsRes.clone().text()).toBe(200)
     const packsBundle = diseasePackRuntimeBundleSchema.parse(await packsRes.json())
     const activeEntries = packsBundle.packs.filter(pack => pack.status === 'active')
-    const firstPack = activeEntries.find(pack => pack.activationStatus !== 'active') ?? activeEntries[0]
+    const fullEntries = activeEntries.filter(pack => pack.packType === 'full')
+    const firstPack = fullEntries.find(pack => pack.activationStatus !== 'active') ?? fullEntries[0]
     expect(firstPack).toBeDefined()
 
     // 普通号仅有其他包命中规则，未建立采用绑定。
     expect(packsBundle.packs.some(pack => pack.bindingStatus === 'adopted')).toBe(false)
-    const other = activeEntries.find(pack => pack.packId !== firstPack!.packId)!
+    const other = fullEntries.find(pack => pack.packId !== firstPack!.packId)!
+    expect(other).toBeDefined()
     const evaluate = diseasePack.evaluatePackActivation
     const rule = vi.spyOn(diseasePack, 'evaluatePackActivation').mockImplementation((pack, ledger, options) => {
       const result = evaluate(pack, ledger, options)
@@ -437,12 +439,14 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
       headers: { cookie: visit.doctorCookie },
     })
     const afterFirst = diseasePackRuntimeBundleSchema.parse(await afterFirstRes.json())
-    const activePack = afterFirst.packs.find(pack => pack.bindingStatus === 'adopted' && pack.activationStatus === 'active')
-    const secondPack = afterFirst.packs.find(pack => pack.status === 'active' && pack.packId !== activePack?.packId)
+    const activePack = afterFirst.packs.find(pack => pack.bindingStatus === 'adopted' && pack.activationStatus === 'active' && pack.packType === 'full')
+    const secondPack = afterFirst.packs.find(pack => pack.status === 'active' && pack.packType === 'full' && pack.packId !== activePack?.packId)
+    const recognitionPack = afterFirst.packs.find(pack => pack.status === 'active' && pack.packType === 'recognition')
     expect(activePack).toBeDefined()
     expect(secondPack).toBeDefined()
+    expect(recognitionPack).toBeDefined()
 
-    // 在已有激活专病包时尝试同时启用第二个包被拒
+    // 在已有激活完整管理包时尝试同时启用第二个完整管理包被拒
     await expectDemoProfileBlocked(
       await postJson(
         runtime,
@@ -458,8 +462,39 @@ describe('T04 首期演示配置双配置 HTTP 边界回归（m1-outpatient vs f
     const readPacks = async () => diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, { headers: { cookie: visit.doctorCookie } },
     )).json()).packs
-    expect(activePack!.outpatientSelection).toMatchObject({ state: 'adopted', actions: ['disable'] })
+    expect(activePack!.outpatientSelection).toMatchObject({ state: 'adopted', actions: ['disable'], forAdvice: true })
     expect(secondPack!.outpatientSelection?.actions).toContain('replace')
+    expect(recognitionPack!.outpatientSelection?.actions).not.toContain('replace')
+
+    // 识别型专病包（packType: recognition）不受单管理包名额拦截：停用 -> 恢复自动立即回到 active，且可与主包共存采用且不抢占 forAdvice
+    const recRule = vi.spyOn(diseasePack, 'evaluatePackActivation').mockImplementation((pack, ledger, options) => {
+      const result = evaluate(pack, ledger, options)
+      if (pack.pack.manifest.id !== recognitionPack!.packId || options?.manualOverride === 'disabled') return result
+      return { ...result, active: true, activationStatus: 'active', activationReason: 'trigger-matched' }
+    })
+    try {
+      const recDisabled = await toggle(recognitionPack!.packId, { expectedVersion: recognitionPack!.manualOverrideVersion, overrideMode: 'disabled' })
+      expect(recDisabled.status, await recDisabled.clone().text()).toBe(200)
+      expect((await recDisabled.json()).data).toMatchObject({ activationStatus: 'inactive', bindingStatus: 'disabled', manualOverrideVersion: 1 })
+
+      const recRestored = await toggle(recognitionPack!.packId, { expectedVersion: 1, overrideMode: 'auto' })
+      expect(recRestored.status, await recRestored.clone().text()).toBe(200)
+      expect((await recRestored.json()).data).toMatchObject({ activationStatus: 'active', bindingStatus: 'suggested', manualOverrideVersion: 2 })
+
+      const recAdopted = await toggle(recognitionPack!.packId, { expectedVersion: 2, overrideMode: 'enabled' })
+      expect(recAdopted.status, await recAdopted.clone().text()).toBe(200)
+      expect((await recAdopted.json()).data).toMatchObject({ activationStatus: 'active', bindingStatus: 'adopted', manualOverrideVersion: 3 })
+
+      const alongside = await readPacks()
+      expect(alongside.find(row => row.packId === activePack!.packId)?.outpatientSelection).toMatchObject({ state: 'adopted', forAdvice: true })
+      expect(alongside.find(row => row.packId === recognitionPack!.packId)?.outpatientSelection).toMatchObject({ state: 'adopted', forAdvice: false })
+
+      // 恢复识别包为停用，继续验证两个完整管理包之间的原子更换
+      const recCleaned = await toggle(recognitionPack!.packId, { expectedVersion: 3, overrideMode: 'disabled' })
+      expect(recCleaned.status, await recCleaned.clone().text()).toBe(200)
+    } finally {
+      recRule.mockRestore()
+    }
     const repeat = await toggle(activePack!.packId, { expectedVersion: 0, overrideMode: 'enabled' })
     expect(repeat.status).toBe(200)
     expect(await repeat.json()).toMatchObject({ effects: [], data: { manualOverrideVersion: activePack!.manualOverrideVersion } })

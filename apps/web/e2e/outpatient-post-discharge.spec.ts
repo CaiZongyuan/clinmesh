@@ -121,8 +121,10 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   expect(historyRequests).toEqual([])
 
   const historyTitle = '本院既往诊疗（门诊与已出院住院）'
-  const history = page.locator('details').filter({ has: page.getByText(historyTitle, { exact: true }) })
-  await history.locator('summary').click()
+  const historyTrigger = page.getByRole('button', { name: /^本院既往/ })
+  await expect(historyTrigger).toHaveAttribute('aria-expanded', 'false')
+  await historyTrigger.click()
+  const history = page.getByRole('region', { name: historyTitle, exact: true })
   const historyItem = history.getByRole('button', { name: /本院住院诊疗摘要/ })
   await expect(historyItem).toContainText('2026年8月24日')
   await historyItem.click()

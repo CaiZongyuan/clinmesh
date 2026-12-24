@@ -19,7 +19,7 @@ import {
   stubOutpatientQualityChatPayload,
 } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationCategoryTab, investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
   browserApp: async ({ webRoot }, use) => {
@@ -150,20 +150,20 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
     return encounterCompletionPreviewSchema.parse(await response.json())
   }
 
-  // 1. 验证门诊医生工作台 4 主页签顺序：病历记录 -> 诊断 -> 检验检查 -> 处方（问诊记录移至非模态 C1/C2 悬浮窗）
+  // 1. 验证门诊医生工作台 4 主页签顺序：病历 -> 诊断 -> 检验 -> 处方（问诊记录移至非模态 C1/C2 悬浮窗）
   const tabLabels = await page
     .locator('[data-doctor-region="detail"] [role="tablist"]')
     .first()
     .getByRole('tab', { includeHidden: true })
     .evaluateAll(elements =>
-      elements.map(element => ['病历记录', '诊断', '检验检查', '处方'].find(label => element.textContent?.includes(label))),
+      elements.map(element => ['病历', '诊断', '检验', '处方'].find(label => element.textContent?.includes(label))),
     )
-  expect(tabLabels).toEqual(['病历记录', '诊断', '检验检查', '处方'])
+  expect(tabLabels).toEqual(['病历', '诊断', '检验', '处方'])
   await expect(page.locator('[data-consultation-pill]')).toBeVisible()
 
   // 2. 首版病历未签署前：允许加入检验/功能检查/处方待签批变更，展示「去签署首版病历」引导；单独签批医嘱组时触发前置拦截
-  await openWorkspaceTab(page, '检验检查')
-  const laboratory = page.getByRole('tabpanel', { name: /^检验(?:\s+\d+)?$/ })
+  await openWorkspaceTab(page, '检验')
+  const laboratory = investigationLaboratoryPanel(page)
   await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
   const labComposer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
   await labComposer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
@@ -201,7 +201,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   const jumpToRecord = pendingPrescription.getByRole('button', { name: '去签署首版病历', exact: true })
   await expect(jumpToRecord).toBeVisible()
   await jumpToRecord.click()
-  await expect(page.getByRole('tab', { name: /^病历记录/, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: /^病历/, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
 
   // 3. 正式电子签署首版结构化病历后：转为「去确认诊断」门禁并支持一键跳转
   await signInitialOutpatientRecordInWorkspace(page, {
@@ -225,14 +225,15 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
-  await diagnosisDialog.getByText('已确认', { exact: true }).click()
+  await diagnosisDialog.getByRole('combobox', { name: '诊断状态', exact: true }).click()
+  await page.getByRole('option', { name: '确诊', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await signChangesetInWorkspace(page, { onlyGroupLabels: ['诊断'] })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 
-  await openWorkspaceTab(page, '检验检查')
-  await page.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
+  await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(pendingLab.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)
   // 清空本次手动检验草稿，测试后续直接完诊门禁
   await pendingLab.getByRole('button', { name: '清空待签批', exact: true }).click()
@@ -246,7 +247,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
 
   // 5. 开方后点击「补充病历评估/处置/随访」自动写入待签批变更并展开编辑，阻断完诊，支持放弃或签批修订后完诊
   await page.getByRole('button', { name: '补充病历评估/处置/随访', exact: true }).click()
-  await expect(page.getByRole('tab', { name: /^病历记录/, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: /^病历/, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByLabel('处置', { exact: true })).toContainText('已开具门诊处方')
   await expect.poll(async () => (await readCompletion()).canComplete).toBe(false)
 

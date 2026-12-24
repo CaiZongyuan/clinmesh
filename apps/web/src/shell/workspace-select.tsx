@@ -16,6 +16,7 @@ export interface WorkspaceSelectItem<Value extends string = string> {
 }
 
 export function WorkspaceSelect<Value extends string>({
+  alignItemWithTrigger,
   ariaLabel,
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
@@ -27,6 +28,7 @@ export function WorkspaceSelect<Value extends string>({
   value,
   wrapLabels = false,
 }: Pick<AriaAttributes, 'aria-invalid' | 'aria-describedby'> & {
+  alignItemWithTrigger?: boolean
   ariaLabel?: string
   disabled?: boolean
   id: string
@@ -36,12 +38,13 @@ export function WorkspaceSelect<Value extends string>({
   value: Value | null
   wrapLabels?: boolean
 }): React.JSX.Element {
+  const alignTrigger = alignItemWithTrigger ?? !wrapLabels
   return (
     <Select disabled={disabled} items={items} onValueChange={onValueChange} value={value}>
       <SelectTrigger aria-label={ariaLabel} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy} className={cn('w-full', wrapLabels && 'min-h-8 min-w-0 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none')} id={id}>
         <SelectValue className={cn(wrapLabels && 'min-w-0 wrap-anywhere')} {...(placeholder === undefined ? {} : { placeholder })} />
       </SelectTrigger>
-      <SelectContent align={wrapLabels ? 'start' : 'center'} alignItemWithTrigger={!wrapLabels}>
+      <SelectContent align={alignTrigger ? 'center' : 'start'} alignItemWithTrigger={alignTrigger}>
         <SelectGroup>
           {items.map(item => (
             <SelectItem disabled={item.disabled} className={cn(wrapLabels && 'min-w-0 [&>:first-child]:min-w-0 [&>:first-child]:shrink [&>:first-child]:wrap-anywhere [&>:first-child]:whitespace-normal')} key={item.value} value={item.value}>{item.label}</SelectItem>

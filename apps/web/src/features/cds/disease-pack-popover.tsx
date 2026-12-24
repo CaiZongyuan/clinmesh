@@ -23,8 +23,9 @@ function packPhase(entry: DiseasePackRuntimeEntry): Phase {
   if (entry.exited === true || entry.activationReason === 'pack-exited') return 'exited'
   if (entry.manualOverride === 'disabled') return 'disabled'
   if (entry.activationStatus === 'inapplicable') return 'inapplicable'
+  if (entry.activationStatus === 'active' && entry.packType === 'recognition') return 'recognition'
   if (entry.bindingStatus === 'suggested' && (entry.bindingSource === 'trigger-suggestion' || entry.matchedTriggerIds.length > 0)) return 'suggested'
-  if (entry.activationStatus === 'active') return entry.packType === 'recognition' ? 'recognition' : 'active'
+  if (entry.activationStatus === 'active') return 'active'
   return 'inactive'
 }
 
@@ -258,13 +259,30 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
   if (entries === undefined) return null
   const phases = entries.map(entry => [entry, packPhase(entry)] as const)
   const activeCount = phases.filter(([, phase]) => phase === 'active' || phase === 'recognition').length
+  const adoptedFullPack = entries.find(entry => entry.bindingStatus === 'adopted' && entry.packType !== 'recognition')
   const outOfScope = phases.some(([, phase]) => phase === 'inapplicable')
   const shown = phases.filter(([, phase]) => phase !== 'inactive')
   const candidates = canWrite ? phases.filter(([entry, phase]) => phase === 'inactive' && entry.status === 'active') : []
   const pending = toggle.isPending
-  const send = (packId: string, version: number, overrideMode: 'auto' | 'disabled' | 'enabled', note: string, done: () => void) => {
+  const send = (
+    packId: string,
+    version: number,
+    overrideMode: 'auto' | 'disabled' | 'enabled',
+    note: string,
+    done: () => void,
+    replace?: { readonly packId: string; readonly expectedVersion: number },
+  ) => {
     const trimmed = note.trim()
-    toggle.mutate({ expectedVersion: version, overrideMode, packId, ...(trimmed === '' ? {} : { note: trimmed }) }, { onSuccess: done })
+    toggle.mutate(
+      {
+        expectedVersion: version,
+        overrideMode,
+        packId,
+        ...(trimmed === '' ? {} : { note: trimmed }),
+        ...(replace === undefined ? {} : { replace }),
+      },
+      { onSuccess: done },
+    )
   }
   const versionLabel = asOf === undefined ? t('当前', 'Current') : relook ? t('最新', 'Latest') : t('就诊当时', 'At the visit')
   const versionOf = (packId: string): string | undefined => {
@@ -297,6 +315,13 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
         const packDiffs = diffs.filter(diff => diff.packId === entry.packId)
         const live = phase === 'active' || phase === 'recognition' || phase === 'inapplicable'
         const overrideNote = entry.manualOverrideNote?.trim() || undefined
+        const replaceTarget = longitudinalEnrollmentDisabled
+          && target.kind === 'outpatient'
+          && entry.packType !== 'recognition'
+          && adoptedFullPack !== undefined
+          && adoptedFullPack.packId !== entry.packId
+          ? { packId: adoptedFullPack.packId, expectedVersion: adoptedFullPack.manualOverrideVersion }
+          : undefined
         return <section aria-label={entry.titleZh} className="flex min-w-0 flex-col gap-1 border-b pb-2 last:border-b-0 last:pb-0" key={entry.packId}>
           <div className="flex items-center justify-between gap-2">
             <strong className="text-sm">{entry.titleZh}</strong>
@@ -343,12 +368,12 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
           </div> : phase === 'disabled' ? <div className="flex justify-end">
             <Button data-agent-confirm={t(`恢复专病包自动评估：${entry.titleZh}`, `Restore auto evaluation: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'auto', '', () => undefined)} size="sm" type="button">{t('恢复自动', 'Restore auto')}</Button>
           </div> : phase === 'exited' ? <div className="flex justify-end">
-            <Button data-agent-confirm={t(`重新启用专病包：${entry.titleZh}`, `Re-enable disease pack: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('重新启用', 'Re-enable')}</Button>
+            <Button data-agent-confirm={replaceTarget ? t(`更换为专病包：${entry.titleZh}`, `Switch to disease pack: ${entry.titleZh}`) : t(`重新启用专病包：${entry.titleZh}`, `Re-enable disease pack: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined, replaceTarget)} size="sm" type="button">{replaceTarget ? t('更换为此包', 'Switch to this pack') : t('重新启用', 'Re-enable')}</Button>
           </div> : entry.manualOverride === 'enabled' ? <div className="flex items-center justify-end gap-1.5">
             <Button data-agent-confirm={t(`恢复专病包自动评估：${entry.titleZh}`, `Restore auto evaluation: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'auto', '', () => undefined)} size="sm" type="button" variant="outline">{t('恢复自动', 'Restore auto')}</Button>
             <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div> : <div className="flex items-center justify-between gap-2">
-            {phase === 'suggested' ? <Button data-agent-confirm={t(`本次采用：${entry.titleZh}`, `Adopt: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('本次采用', 'Adopt for visit')}</Button>
+            {phase === 'suggested' ? <Button data-agent-confirm={replaceTarget ? t(`更换为专病包：${entry.titleZh}`, `Switch to disease pack: ${entry.titleZh}`) : t(`本次采用：${entry.titleZh}`, `Adopt: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined, replaceTarget)} size="sm" type="button">{replaceTarget ? t('更换为此包', 'Switch to this pack') : t('本次采用', 'Adopt for visit')}</Button>
               : <span className="text-muted-foreground">{entry.version}</span>}
             <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div>}
@@ -358,7 +383,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
       {asOf === undefined ? null : <div className="flex items-center justify-end">
         <Button onClick={() => setRelook(!relook)} size="sm" type="button" variant="ghost">{relook ? t('回到当时', 'Back to the visit') : t('用最新知识重看', 'Re-read with latest knowledge')}</Button>
       </div>}
-      {!canWrite || candidates.length === 0 || (longitudinalEnrollmentDisabled && activeCount > 0) ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
+      {!canWrite || candidates.length === 0 || (longitudinalEnrollmentDisabled && adoptedFullPack !== undefined) ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
         <legend className="text-muted-foreground">{t('手动启用（条件没命中、但你判断需要时）', 'Enable manually')}</legend>
         <PackChoices entries={candidates.map(([entry]) => entry)} onChange={setAddPick} value={addPick ?? ''} />
         <Textarea aria-label={t('启用说明（选填）', 'Enable note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setAddNote(event.currentTarget.value)}

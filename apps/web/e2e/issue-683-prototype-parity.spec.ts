@@ -168,7 +168,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       const widthWithoutRail = (await detailRegion.boundingBox())!.width
       expect(widthWithoutRail).toBeGreaterThan(widthWithRail + 200)
 
-      const expandRailBtn = adminPage.getByTestId('expand-assistant-rail-btn')
+      const expandRailBtn = adminPage.locator('[data-cm="header-assistant-trigger"]')
       await expect(expandRailBtn).toBeVisible()
       await expandRailBtn.click()
       await expect(assistantRail).toBeVisible()
@@ -227,12 +227,13 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       }))
       expect(restored).toEqual({ isFocused: true, start: 2, end: 6 })
 
-      // 4) 精简悬浮问诊窗 + 面对面连续双说话人（无冗余副栏与音频上传 UI）
+      // 4) 悬浮问诊窗（单行顶栏 + 纯图标副栏）+ 面对面连续双说话人（无音频上传 UI）
       await adminPage.getByRole('button', { name: '展开问诊记录' }).click()
       const pip = adminPage.getByRole('complementary', { name: '诊室问诊悬浮窗' })
       await expect(pip).toBeVisible()
-      await expect(pip.getByRole('button', { name: '右下' })).toHaveCount(0)
-      await expect(pip.getByRole('button', { name: '轻透' })).toHaveCount(0)
+      await expect(pip.locator('[data-consultation-pip-subbar]')).toBeVisible()
+      await expect(pip.getByRole('button', { name: '右下' })).toBeVisible()
+      await expect(pip.getByRole('button', { name: '轻透' })).toBeVisible()
       await pip.getByRole('button', { name: '真人面对面' }).click()
       await pip.getByRole('button', { name: '确认切换' }).click()
       await expect(pip.getByTestId('face-to-face-scribe-panel')).toBeVisible()

@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 /*
  * 专病包建议行界面：排雷清单逐项进「待签批检验项目」、外院待核实链接、识别包只提示行。
@@ -41,10 +41,10 @@ test('排雷清单：逐项进待签批检验项目并标来源与目的，已�
   const renalItem = renal.ruleOutItems[0]!
   const renalTitle = before.packs.packs.find(pack => pack.packId === renal.packId)!.titleZh
 
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   // 病例已有待阅报告，首屏先列报告，开单区需展开。
   await page.getByRole('button', { name: /^继续开单/ }).click()
-  await page.getByRole('tab', { name: '检验', exact: true }).click()
+  await investigationCategoryTab(page, '检验', { exact: true }).click()
   const panel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const troponin = panel.getByRole('group', { name: byId('serial-hs-ctni').labelZh })
   const dDimer = panel.getByRole('group', { name: byId('d-dimer').labelZh })
@@ -124,7 +124,7 @@ test('识别包：待签批诊断清单出“待排”只提示行（无操作�
   // 后端给的建议确诊检查进「待签批检验项目」，只提示；有可开立引用的提供「加入待签批」按钮，其余显示不可开立原因。
   const workup = card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order')
   expect(workup.length).toBeGreaterThan(0)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const unavailable = workup.filter(item => !item.catalogItemId && item.catalogItemKind !== 'examination')
   expect(unavailable.length).toBeGreaterThan(0)

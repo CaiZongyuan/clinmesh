@@ -1,4 +1,4 @@
-import { diagnosisRoleLabel } from './diagnosis-role.ts'
+import { diagnosisRoleLabel, diagnosisStatusLabel } from './diagnosis-role.ts'
 import {
   clinicalNoteGroupPayloadSchema,
   diagnosisSetGroupPayloadSchema,
@@ -31,8 +31,16 @@ export const noteFields = [
   ['disposition', '处置', 'Disposition'], ['followUp', '随访', 'Follow-up'],
 ] as const
 
-export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
-  const named = (rowId: string, id: string, prefix = '', suffix = '') => {
+export interface SignFactItem {
+  readonly rowId: string
+  readonly unresolved: boolean
+  readonly text: string
+  readonly label?: string | undefined
+  readonly value?: string | undefined
+}
+
+export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName): SignFactItem[] {
+  const named = (rowId: string, id: string, prefix = '', suffix = ''): SignFactItem => {
     const value = getItemName ? getItemName(group, id) : null
     const name = value?.trim()
     const fallback = value === undefined
@@ -72,12 +80,10 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
           ? named(item.rowId, item.serviceId, '', ' · ' + ('purpose' in item ? item.purpose : item.indication))
           : named(item.rowId, item.catalogItemId))
     case 'diagnosis-set': {
-      const statuses = zh
-        ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
-        : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }
+      const locale = zh ? 'zh-CN' : 'en-US'
       return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item => {
         const role = diagnosisRoleLabel(item, zh)
-        const details = [statuses[item.verificationStatus ?? 'provisional'], item.note].filter(Boolean)
+        const details = [diagnosisStatusLabel(locale, item.verificationStatus ?? 'provisional'), item.note].filter(Boolean)
         return named(item.rowId, item.catalogItemId, role + ' · ', details.length ? ' · ' + details.join(' · ') : '')
       })
     }
@@ -87,10 +93,14 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
       return [
         ...noteFields.flatMap(([rowId, cn, en]) => {
           const value = note[rowId]?.trim()
-          return value ? [{ rowId, unresolved: false, text: (zh ? cn : en) + ' · ' + value }] : []
+          const label = zh ? cn : en
+          return value ? [{ rowId, unresolved: false, label, value, text: `${label} · ${value}` }] : []
         }),
         ...(note.physicalExamMeasurements ?? []).map(item => ({
-          rowId: 'measurement.' + item.rowId, unresolved: false, text: `${item.label ?? item.code} ${item.value} ${item.unit}`,
+          rowId: 'measurement.' + item.rowId,
+          unresolved: false,
+          value: `${item.label ?? item.code} ${item.value} ${item.unit}`,
+          text: `${item.label ?? item.code} ${item.value} ${item.unit}`,
         })),
       ]
     }

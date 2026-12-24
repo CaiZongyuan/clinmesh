@@ -1,7 +1,8 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 
 export async function openWorkspaceTab(page: Page, name: string) {
-  const tab = page.getByRole('tab', { name, exact: true, includeHidden: true })
+  const tablist = page.getByRole('tablist', { name: /^(工作分区|Work sections)$/ })
+  const tab = tablist.getByRole('tab', { name, exact: true, includeHidden: true })
   await expect(tab).toHaveCount(1)
   // 待办数加载后页签变宽，可见的页签可能随后才收进「更多」，包括刚确认可见之后；连同点击一起重试。
   await expect(async () => {
@@ -13,6 +14,14 @@ export async function openWorkspaceTab(page: Page, name: string) {
     }
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 1000 })
   }).toPass()
+}
+
+export function investigationCategoryTab(page: Page, name: string | RegExp = /^检验(?:\s+\d+)?$/, options?: { exact?: boolean }): Locator {
+  return page.getByRole('tablist', { name: '检查分类' }).getByRole('tab', { name, ...options })
+}
+
+export function investigationLaboratoryPanel(page: Page): Locator {
+  return page.getByRole('tabpanel', { name: '检验', exact: true }).first().getByRole('tabpanel', { name: /^检验(?:\s+\d+)?$/ })
 }
 
 export async function openFloatingConsultation(page: Page): Promise<Locator> {

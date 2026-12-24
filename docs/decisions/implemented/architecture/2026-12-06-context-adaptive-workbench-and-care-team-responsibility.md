@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-[工作台提案](../../proposed/architecture/2026-12-06-followup-workbench-patient-h5-and-visual-boundaries.md)中的门诊与住院医生工作面共用[待签批变更](2026-12-06-unified-clinical-changeset-and-surface-projection.md)。[门诊](2026-12-10-outpatient-shared-single-track-editing.md)围绕本次接诊组织病历与开单，[住院](2026-12-11-inpatient-single-track-and-investigation-actions.md)围绕同次住院跨日保留逐条医嘱；右栏提示起草位置，不另设临床审批入口。
+随访运营台与患者端的交互设计另见[随访工作台提案](../../proposed/architecture/2026-12-06-followup-workbench-patient-h5-and-visual-boundaries.md)。门诊与住院医生工作面共用[待签批变更](2026-12-06-unified-clinical-changeset-and-surface-projection.md)。[门诊](2026-12-10-outpatient-shared-single-track-editing.md)围绕本次接诊组织病历与开单，[住院](2026-12-11-inpatient-single-track-and-investigation-actions.md)围绕同次住院跨日保留逐条医嘱；右栏提示起草位置，不另设临床审批入口。
 
 页面逐请求声明执业岗位，助手锁定对话创建时的委托岗位。岗位决定能做什么，[照护团队裁决](2026-12-09-care-team-access-judgment-and-fhir-scope.md)限定可处理的患者与事项。转交改变当前责任，接手人以本人身份处理，不能继承原作者签名或扩大处方权。
 

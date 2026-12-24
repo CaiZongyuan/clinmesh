@@ -327,6 +327,18 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
 
     await openAndStartConsultation(page, app.origin, app.password, '林婉清')
 
+    // 诊前交接默认收起为顶部参考条胶囊，收起态保留计数与待核验徽标
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toBeVisible()
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('存在 4')
+    await expect(previsitTrigger).toContainText('否认 3')
+    await expect(previsitTrigger).toContainText('不详 1')
+    await expect(previsitTrigger).toContainText('未问及 2')
+    await expect(previsitTrigger).toContainText('资料待核验')
+    await expect(page.getByRole('region', { name: '诊前交接', exact: true })).toHaveCount(0)
+
+    await previsitTrigger.click()
     const handoffRegion = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(handoffRegion).toBeVisible()
     await expect(handoffRegion).toContainText('患者提交')
@@ -377,17 +389,16 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
     await docDialog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(docDialog).toBeHidden()
 
-    // 接诊后收起为一行摘要并可再展开
+    // 接诊后收起为单行参考条胶囊并可再展开
     await handoffRegion.getByRole('button', { name: '收起', exact: true }).click()
-    const collapsedBar = handoffRegion.getByRole('button', { name: /诊前交接/ })
-    await expect(collapsedBar).toContainText('存在 4')
-    await expect(collapsedBar).toContainText('否认 3')
-    await expect(collapsedBar).toContainText('不详 1')
-    await expect(collapsedBar).toContainText('未问及 2')
-    await expect(collapsedBar).toContainText('展开')
-    await expect(handoffRegion).not.toContainText('想问医生：')
+    await expect(handoffRegion).toHaveCount(0)
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('存在 4')
+    await expect(previsitTrigger).toContainText('否认 3')
+    await expect(previsitTrigger).toContainText('不详 1')
+    await expect(previsitTrigger).toContainText('未问及 2')
 
-    await collapsedBar.click()
+    await previsitTrigger.click()
     await expect(handoffRegion).toContainText('想问医生：')
   } finally {
     await app.close()
@@ -411,6 +422,11 @@ test('PF-12 医生端诊前交接区：患者未提交即接诊，自动交出�
     })
 
     await openAndStartConsultation(page, app.origin, app.password, '林婉清', true)
+
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('患者未核对')
+    await previsitTrigger.click()
 
     const handoffRegion = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(handoffRegion).toBeVisible()
@@ -444,6 +460,11 @@ test('PF-14 医生端诊前交接区：患者诉持续严重不适时顶部一�
     })
 
     await openAndStartConsultation(page, app.origin, app.password, '林婉清')
+
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('优先')
+    await previsitTrigger.click()
 
     const handoffRegion = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(handoffRegion).toBeVisible()
@@ -487,6 +508,11 @@ test('PF-10 医生端诊前交接区：未经智能整理时顶部提示并只�
     })
 
     await openAndStartConsultation(page, app.origin, app.password, '林婉清')
+
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('未经整理')
+    await previsitTrigger.click()
 
     const handoffRegion = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(handoffRegion).toBeVisible()
@@ -557,6 +583,7 @@ test('患者为母亲代填并更正亲属病史，核对和接诊回查同版�
     await patient.close()
 
     await openAndStartConsultation(page, app.origin, app.password, '周明')
+    await page.getByRole('button', { name: /诊前交接/ }).click()
     const region = page.getByRole('region', { name: '诊前交接' })
     await expect(region).toContainText('患者提交')
     await expect(region).toContainText('为母亲代填')
@@ -587,6 +614,7 @@ for (const mixed of [false, true]) {
         messages, outputs, submitByPatient: true, ...(mixed && { rawFrom: 5 }),
       })
       await openAndStartConsultation(page, app.origin, app.password, '林婉清')
+      await page.getByRole('button', { name: /诊前交接/ }).click()
       const region = page.getByRole('region', { name: '诊前交接' })
       if (mixed) {
         await expect(region).toContainText('本次预问诊未经智能整理，以下为患者原话')

@@ -53,8 +53,15 @@ export async function runCompletedCaseScrollFixture(appRoot: Root, root: HTMLEle
     if (scrim !== null) flushSync(() => scrim.click())
     await new Promise(resolve => setTimeout(resolve, 50))
     const region = root.querySelector<HTMLElement>('[aria-labelledby="completed-case-detail-heading"]')!
-    const lastEntry = region.querySelector('ol li:last-child')!
-    const viewport = findScrollViewport(region)
+    const lineageTab = Array.from(region.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find(tab => tab.textContent?.includes('数据血缘与审计'))
+    if (lineageTab !== undefined) flushSync(() => lineageTab.click())
+    const auditRadio = Array.from(region.querySelectorAll<HTMLElement>('[role="radio"]'))
+      .find(radio => radio.textContent?.includes('全链路审计轴'))
+    if (auditRadio !== undefined) flushSync(() => auditRadio.click())
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const lastEntry = region.querySelector('[data-timeline-reference="Encounter/completed-29"]')!
+    const viewport = findScrollViewport(lastEntry)
     viewport.scrollTop = 0
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     const clippedBefore = lastEntry.getBoundingClientRect().top > host.getBoundingClientRect().bottom

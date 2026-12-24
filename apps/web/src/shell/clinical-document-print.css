@@ -1,5 +1,10 @@
+@page clinmesh-emr-a4 {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
 @media print {
-  /* 保留文书祖先链，解除工作台和滚动视口的高度、定位约束。 */
+  /* 保留目标病历祖先链，解除工作台壳层、侧栏、多版列表与滚动视口的高度、定位约束。 */
   :has([data-print-record]) > :not([data-print-record], :has([data-print-record])) {
     display: none !important;
   }
@@ -7,24 +12,180 @@
   :is(html, body, body *):has([data-print-record]) {
     display: block !important;
     position: static !important;
+    inset: auto !important;
     overflow: visible !important;
     width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
     height: auto !important;
     min-height: 0 !important;
     max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
     border: 0 !important;
-    background: transparent !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
     box-shadow: none !important;
     transform: none !important;
     contain: none !important;
+    container-type: normal !important;
   }
 
   [data-print-record] {
-    border: 0;
-    padding: 0;
-    box-shadow: none;
+    --background: #ffffff;
+    --card: #ffffff;
+    --foreground: #111827;
+    --muted-foreground: #4b5563;
+    --border: #374151;
+    --border-strong: #374151;
+    page: clinmesh-emr-a4;
+    position: static !important;
+    container-type: normal !important;
+    contain: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
     zoom: 1 !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  [data-print-record] .cm-emr-header,
+  [data-print-record] .cm-emr-footer-note {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-print-record] .cm-emr-meta-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-print-record] .cm-emr-meta-cell:last-child {
+    grid-column: auto !important;
+  }
+
+  [data-print-record] .cm-emr-meta-val {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    overflow-wrap: anywhere;
+  }
+
+  [data-print-record] .cm-emr-row-layout {
+    flex-direction: row !important;
+    align-items: flex-start !important;
+    gap: 6px !important;
+  }
+
+  [data-print-record] .cm-emr-repro-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  [data-print-record] .cm-emr-sign-grid {
+    grid-template-columns: 1fr 1fr !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-print-record] .cm-emr-sign-blank {
+    display: flex !important;
+  }
+
+  /* 隐藏裁切标线、编辑辅件、必填星号、以及未采纳建议行控件与差异条 */
+  [data-print-record] :is(
+    .cm-emr-crop,
+    .cm-emr-edit-only,
+    .cm-emr-island-bracket,
+    .cm-emr-print-hide,
+    .cm-emr-page-num,
+    .clinmesh-agent-draft-label,
+    [data-required-indicator],
+    [data-record-suggestion-strip],
+    [data-record-suggestion-actions],
+    [data-physical-exam-measurement-drafts],
+    [data-changeset-issue],
+    [data-changeset-stale]
+  ) {
+    display: none !important;
+  }
+
+  [data-print-record] [data-record-decision] {
+    border: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    display: block !important;
+  }
+
+  /* 取消编辑态为显示差异条而隐藏真实输入的覆盖，确保打印只输出已确认/当前正文 */
+  [data-print-record] [data-record-decision] > :not(:first-child) {
+    display: none !important;
+  }
+
+  [data-print-record] [data-record-decision] > :first-child > :first-child {
+    position: static !important;
+    opacity: 1 !important;
+  }
+
+  [data-print-record] .cm-emr-island[data-print-value] > * {
+    display: none !important;
+  }
+
+  [data-print-record] .cm-emr-island[data-print-value]::after {
+    content: attr(data-print-value);
+    display: block;
+    width: 100%;
+    min-height: 1.5em;
+    padding: 1px 0;
+    font-family: "Songti SC", "SimSun", "NSimSun", "Noto Serif CJK SC", var(--font-ui);
+    font-size: calc(0.90625rem * var(--emr-effective-scale));
+    line-height: 1.65;
+    color: #111827;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  [data-print-record] .cm-emr-label-col {
+    padding-top: 1px !important;
+  }
+
+  [data-print-record] .cm-emr-row,
+  [data-print-record] .cm-emr-row--revised {
+    background: transparent !important;
+    box-shadow: none !important;
+    padding-inline: 0 !important;
+    margin-inline: 0 !important;
+  }
+
+  [data-print-record] .cm-emr-diff-ins {
+    background: transparent !important;
+    color: #111827 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+  }
+
+  [data-print-record] [data-agent-draft-source] {
+    padding-inline-end: 0 !important;
+  }
+
+  [data-print-record] .cm-emr-island,
+  [data-print-record] .cm-emr-diag-item,
+  [data-print-record] .cm-emr-vital-val {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    padding-inline: 0 !important;
+  }
+
+  [data-print-record] .cm-emr-island-control::placeholder {
+    color: transparent !important;
   }
 }

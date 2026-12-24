@@ -62,7 +62,7 @@ export async function openOutpatientReportReaderWorkspace(page: Page, subject: {
   if (await queue.isVisible()) await queue.click()
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: `选择病例 ${subject.before.patient.name}`, exact: true }).click()
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
 }
 
 type ReaderSubject = Awaited<ReturnType<typeof prepareOutpatientReportReader>>

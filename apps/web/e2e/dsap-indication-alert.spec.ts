@@ -82,7 +82,7 @@ test('检查页缺项待补、签批预演警示与填放行理由签批', async
 
   await openDsapScenario(page, dsapApp, chestWallPainLowRisk)
   await selectDsapPatient(page, chestWallPainLowRisk)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
   await page.getByLabel('检查指征', { exact: true }).fill('左侧胸壁压痛，排除心源性胸痛')
   await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
@@ -177,7 +177,7 @@ test('放射检查待签批行：行下显示缺项待补', async ({ page, dsapA
   })
   expect(staged.status(), await staged.text()).toBe(200)
   await selectDsapPatient(page, chestWallPainLowRisk)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: '放射检查 1', exact: true }).click()
   const row = page.getByRole('region', { name: '待签批放射检查', exact: true }).locator('[data-changeset-row-mode="adopted"]').filter({ hasText: '胸部 CT 平扫' })
   await expect(row).toHaveCount(1)

@@ -45,7 +45,7 @@ test('DR-13 labs-2 自动回报只提示一次，刷新后时间线保留一条�
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(page)
     await closeQueue(page)
-    await openWorkspaceTab(page, '检验检查')
+    await openWorkspaceTab(page, '检验')
     const gate = await satisfyOutpatientOrderPrerequisites(runtime, cookie, visit.caseId,
       { origin, diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease' })
     const path = '/api/his/v1/encounters/' + visit.encounterId + '/examination-request'

@@ -33,7 +33,7 @@ async function openFaceToFaceScribe(page: Page, server?: Awaited<ReturnType<type
     await page.getByRole('tab', { name: '待诊', exact: true }).click()
     await page.getByText('张琴', { exact: true }).first().click()
     await button('开始首诊').click()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
   }
   const panel = page.getByTestId('face-to-face-scribe-panel')
   if (!await panel.isVisible()) {
@@ -75,7 +75,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await panelButton('拒绝录音').click()
     await expect(panelButton('撤回拒绝')).toBeEnabled()
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
     await openFaceToFaceScribe(page)
     await expect(panelButton('撤回拒绝')).toBeEnabled()
     await expect(panelButton('患者同意开启录音')).toHaveCount(0)
@@ -90,7 +90,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await panelButton('记录').click()
     expect((await recorded).status()).toBe(200)
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
     await openFaceToFaceScribe(page)
     await expect(panelButton('撤回拒绝')).toBeEnabled()
     await expect(panel.getByText('听诊双肺呼吸音清。', { exact: true })).toBeVisible()

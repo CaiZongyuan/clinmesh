@@ -141,4 +141,30 @@ describe('WorkspaceShell 医生站统一右栏响应式默认态', () => {
       expect(rail?.getAttribute('data-clinmesh-right-rail')).toBe('closed')
     })
   })
+
+  it('桌面壳层遵循 1030 布局：左上 Logo 集成展开/收起、用户菜单位于左下角、顶栏右侧呈现单段「临床助手」胶囊', async () => {
+    vi.stubGlobal('scrollTo', vi.fn())
+    createViewportMediaController(false)
+    const user = userEvent.setup()
+    await renderDoctorShell()
+
+    const navRail = screen.getByRole('navigation', { name: '应用顶层空间导航' })
+    const header = document.querySelector<HTMLElement>('header[data-cm="header"]')
+    expect(header).not.toBeNull()
+
+    // 左侧栏：Logo 集成展开/收起，移除重复设置与明暗按钮，用户菜单位于左下角
+    expect(navRail.getAttribute('data-rail-mode')).toBe('rail')
+    expect(navRail.querySelector('[data-cm="rail-user-menu"]')).not.toBeNull()
+    expect(navRail.querySelector('[data-space="settings"]')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '展开左侧主导航栏' }))
+    expect(navRail.getAttribute('data-rail-mode')).toBe('expanded')
+    await user.click(screen.getByRole('button', { name: '收起左侧主导航栏' }))
+    expect(navRail.getAttribute('data-rail-mode')).toBe('rail')
+
+    // 顶栏右侧：显示单段「临床助手」胶囊，不再重复放用户菜单
+    const headerTrigger = header!.querySelector<HTMLButtonElement>('[data-cm="header-assistant-trigger"]')
+    expect(headerTrigger).not.toBeNull()
+    expect(headerTrigger?.textContent).toContain('临床助手')
+    expect(header!.querySelector('[data-cm="header-user-menu"]')).toBeNull()
+  })
 })

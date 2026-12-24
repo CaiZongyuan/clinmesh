@@ -338,13 +338,13 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.pathologyPreparation.offering(context, visit)
   }
 
-  generationCapabilityForCase(
+  orderingCapabilityForCase(
     workspaceId: string,
     epoch: string,
     outpatientCaseId: string,
     concept: z.infer<typeof referenceConceptSnapshotSchema>,
   ) {
-    return this.investigation.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept)
+    return this.investigation.orderingCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept)
   }
 
   resolveLaboratoryRequest(

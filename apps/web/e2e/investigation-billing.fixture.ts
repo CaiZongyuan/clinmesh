@@ -1,4 +1,4 @@
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -167,11 +167,11 @@ export async function startDoctorFirstVisit(page: Page, password: string) {
   await expect(page.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
   if (await queueRail.isVisible()) await queueRail.click()
   await satisfyActiveInProgressOutpatientOrderPrerequisitesAndRefresh(page, new URL(page.url()).origin)
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
 }
 
 export async function issueDoctorLaboratoryRequest(page: Page, item: { query: string; name: string; code: string; priceYuan?: string }) {
-  const laboratory = page.getByRole('tabpanel', { name: /^检验/ })
+  const laboratory = investigationLaboratoryPanel(page)
   await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
   await composer.getByLabel('搜索检验目录', { exact: true }).fill(item.query)
@@ -199,7 +199,7 @@ export async function readDoctorBillingCase(page: Page, server: { origin: string
 
 export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'imaging' | 'pathology') {
   const imaging = kind === 'imaging'
-  await openWorkspaceTab(page, '检验检查')
+  await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: imaging ? /^放射检查/ : /^病理会诊/ }).click()
   await page.getByRole('button', { name: imaging ? '添加放射检查' : '添加病理会诊', exact: true }).click()
   const composer = page.getByRole('dialog', { name: imaging ? '选择放射检查' : '选择病理会诊', exact: true })

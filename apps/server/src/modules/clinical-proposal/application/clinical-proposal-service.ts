@@ -2163,7 +2163,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
         const bulkNote = groupKind === 'clinical-note' && !isSingleTargetScope
-        const signed = bulkNote ? signedNoteFields(this.#readOutpatientBaselineIfNeeded(input.context, subject)) : {}
+        const outpatientBaseline = (bulkNote || (groupKind === 'diagnosis-set' && subject.subjectKind === 'outpatient'))
+          ? this.#readOutpatientBaselineIfNeeded(input.context, subject)
+          : undefined
+        const signed = bulkNote ? signedNoteFields(outpatientBaseline) : {}
 
         for (const idx of matchedIndices) {
           const entry = drafts[idx]!
@@ -2200,6 +2203,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           const applied = applyAgentDraftEntryToPayload(payload, groupKind, entry, {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
+            ...(groupKind === 'diagnosis-set' && subject.subjectKind === 'outpatient'
+              ? { hasConfirmedPrimaryDiagnosis: outpatientBaseline?.hasConfirmedPrimaryDiagnosis === true }
+              : {}),
           })
           payload = applied.payload
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)

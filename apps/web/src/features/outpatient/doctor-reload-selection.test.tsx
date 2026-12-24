@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
@@ -163,7 +163,9 @@ describe('DoctorWorkspace reload selection restoration', () => {
     expect(screen.getByRole('tab', { name: /完诊/ }).getAttribute('aria-selected')).toBe('true')
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '查看病例 已完诊乙' }).getAttribute('aria-pressed')).toBe('true')
-      expect(screen.getByText('已完诊乙', { selector: 'dd' })).toBeTruthy()
+      const detailRegion = screen.getByRole('region', { name: '已完诊病例详情' })
+      expect(within(detailRegion).getByText('已完诊乙')).toBeTruthy()
+      expect(within(detailRegion).getByText('Encounter/enc-done-2 · v2')).toBeTruthy()
     }, { timeout: 5000 })
     expect(sessionStorage.getItem(RELOAD_SELECTION_KEY)).toBeNull()
   })

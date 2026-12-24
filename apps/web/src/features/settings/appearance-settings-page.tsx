@@ -683,7 +683,7 @@ export function AppearanceSettingsPage({
 
         <SettingsSection
           description={zh ? '自定义门诊诊室悬浮问诊窗的默认贴边位置与「轻透」失焦穿看不透明度（本机持久化，仍可在悬浮窗工具栏内随时临时切换）。' : 'Customize default edge docking and translucent peek opacity for the outpatient floating consultation window.'}
-          title={zh ? '诊室悬浮问诊窗' : 'Floating Consultation Window'}
+          title={<h3 className="text-sm font-semibold">{zh ? '诊室悬浮问诊窗' : 'Floating Consultation Window'}</h3>}
         >
           <SettingsCard>
             <SettingsRow
@@ -758,7 +758,7 @@ export function AppearanceSettingsPage({
 
         <SettingsSection
           description={zh ? '微调临床助手与全屏聊天的流式阅读质感、思考过程展示、后台运行态指示与纯前端提示音；减弱动效档位下自动收敛为静态展示。' : 'Fine-tune streaming reveal, reasoning display, background status animation, and optional local Web Audio chimes.'}
-          title={zh ? '助手交互与动效' : 'Assistant UX & Motion'}
+          title={<h3 className="text-sm font-semibold">{zh ? '助手交互与动效' : 'Assistant UX & Motion'}</h3>}
         >
           <SettingsCard>
             <SettingsRow

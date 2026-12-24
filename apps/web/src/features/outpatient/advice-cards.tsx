@@ -243,10 +243,10 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
     if (current?.candidates?.some(item => item.draftId)) void refresh?.().catch(() => {})
   }, [current?.revision, current?.candidates, refresh])
   const active = entries.find(entry => entry.outpatientSelection?.forAdvice)
-    ?? entries.find(entry => entry.outpatientSelection?.state === 'adopted')
+    ?? entries.find(entry => entry.packType !== 'recognition' && entry.outpatientSelection?.state === 'adopted')
   const matching = active?.outpatientSelection?.forAdvice && current && active.packId === current.packId && active.version === current.packVersion
   const [change, setChange] = useState(false)
-  const eligible = entries.filter(entry => entry.outpatientSelection?.actions.some(action => action === 'enable' || action === 'replace'))
+  const eligible = entries.filter(entry => entry.packType !== 'recognition' && entry.outpatientSelection?.actions.some(action => action === 'enable' || action === 'replace'))
   const suggestions = eligible.filter(entry => entry.outpatientSelection?.state === 'candidate')
   const recommendation = current?.suggestedPack
   const primary = recommendation

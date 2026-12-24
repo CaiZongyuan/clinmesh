@@ -9,7 +9,6 @@ import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { CarePlanActions } from './care-plan-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -46,6 +45,7 @@ import { outpatientCaseFlowState } from '../../shell/workspace-flow.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
+import { buildClinicalSignPaperMeta, buildOutpatientPaperMeta, useResolvedPaperDiagnoses } from './clinical-document-paper.tsx'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
@@ -62,6 +62,7 @@ import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
   CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  findOpenDraftGroup,
   listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
@@ -606,6 +607,20 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     />
   )
   const dockConsultationPill = consulting && !completionAction.success
+  const outpatientPaperMeta = detail.data === undefined
+    ? undefined
+    : buildOutpatientPaperMeta({ detail: detail.data, locale, session })
+  const openDiagnosisGroup = findOpenDraftGroup(changesetController.changeset, 'diagnosis-set')
+  const signPaperDiagnoses = useResolvedPaperDiagnoses(detail.data, catalog.data?.diagnoses, locale, openDiagnosisGroup)
+  const signPaperMeta = detail.data === undefined
+    ? undefined
+    : buildClinicalSignPaperMeta({
+        detail: detail.data,
+        diagnoses: signPaperDiagnoses,
+        locale,
+        messages,
+        paperMeta: outpatientPaperMeta,
+      })
   return (
     <OutpatientChangesetProvider value={{
       adviceCitations,
@@ -665,27 +680,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
-            paperMeta={detail.data === undefined ? undefined : (() => {
-              const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
-              const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
-              const ageText = Number.isFinite(birthYear) && birthYear >= 1900
-                ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))
-                : undefined
-              return {
-                departmentName: detail.data.department?.name?.trim()
-                  || activeRole?.locationName?.trim()
-                  || (locale === 'zh-CN' ? '心血管内科门诊' : 'Cardiology Outpatient'),
-                practitionerName: (activeRole?.practitionerName ?? session.user.name)?.trim()
-                  || (locale === 'zh-CN' ? '接诊医生' : 'Attending Physician'),
-                patientName: detail.data.patient.name,
-                patientGender: messages[`gender_${detail.data.patient.gender}` as 'gender_male'],
-                patientAge: ageText,
-                registrationNumber: detail.data.registrationNumber ?? undefined,
-                visitKind: detail.data.clinicalHistory?.visitKind === 'follow-up'
-                  ? messages.clinicalVisitFollowUp
-                  : messages.clinicalVisitInitial,
-              }
-            })()}
+            paperMeta={signPaperMeta}
             pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
@@ -779,7 +774,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
               previsitProgress={<PrevisitProgressBadge progress={model.previsitProgress} messages={messages} />}
-              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} completed={detail.data.encounter.status === 'completed'} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
+              previsit={showPrevisitHandoff ? {
+                completed: detail.data.encounter.status === 'completed',
+                consultationTurns: consulting ? detail.data.consultation?.turns : undefined,
+                session,
+                canWrite,
+              } : undefined}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
                 reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,
@@ -1188,6 +1188,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                 : null}
               startRevisitPending={beginRevisit.isPending
                 && beginRevisit.variables?.caseId === detail.data.caseId}
+              paperMeta={outpatientPaperMeta}
               workingClinicalDocument={workingClinicalDocuments[detail.data.caseId]
                 ?? createWorkingClinicalDocument(detail.data)}
             />

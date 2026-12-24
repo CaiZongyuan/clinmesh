@@ -93,8 +93,8 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
     if (!await diagnosis.isVisible()) { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.getByRole('menuitem').filter({ has: page.getByText('诊断', { exact: true }) }).click() }
     await diagnosis.click()
     await expect(diagnosis).toHaveAttribute('aria-selected', 'true')
-    const record = page.getByRole('tab', { name: '病历记录', exact: true })
-    if (!await record.isVisible()) { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.getByRole('menuitem').filter({ has: page.getByText('病历记录', { exact: true }) }).click() }
+    const record = page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '病历', exact: true })
+    if (!await record.isVisible()) { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.getByRole('menuitem').filter({ has: page.getByText('病历', { exact: true }) }).click() }
     await record.click()
     await expect(record).toHaveAttribute('aria-selected', 'true')
     await expect(banner.getByRole('button', { name: /完诊清单/ })).toHaveCount(0)
@@ -121,8 +121,8 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
   await page.goto(`${browserApp.origin}/consultation`)
   await page.setViewportSize({ width: 400, height: 700 })
   await expect(banner.getByRole('heading', { name: '布局测试甲' })).toBeVisible()
-  await page.getByRole('tab', { name: '病历记录', exact: true }).click()
-  const pageHeader = page.locator('.clinmesh-web-root header')
+  await page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '病历', exact: true }).click()
+  const pageHeader = page.locator('.clinmesh-web-root header[data-cm="header"]')
   const headerTop = await pageHeader.evaluate(element => element.getBoundingClientRect().top)
   const followUpField = page.getByLabel('随访', { exact: true })
   await followUpField.scrollIntoViewIfNeeded()

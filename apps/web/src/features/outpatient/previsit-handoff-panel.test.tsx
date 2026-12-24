@@ -191,6 +191,19 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
     </QueryClientProvider>,
   )
 
+  const collapsedRegion = await screen.findByRole('region', { name: '诊前交接' })
+  const collapsedTrigger = collapsedRegion.querySelector('button')!
+  expect(collapsedTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(collapsedTrigger.textContent).toContain('存在 2')
+  expect(collapsedTrigger.textContent).toContain('否认 1')
+  expect(collapsedTrigger.textContent).toContain('不详 1')
+  expect(collapsedTrigger.textContent).toContain('未问及 1')
+  expect(collapsedTrigger.textContent).toContain('优先')
+  expect(collapsedTrigger.textContent).toContain('患者未核对')
+  expect(collapsedTrigger.textContent).toContain('资料待核验')
+  expect(screen.queryByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeNull()
+
+  fireEvent.click(collapsedTrigger)
   const region = await screen.findByRole('region', { name: '诊前交接' })
   expect(region.textContent).toContain('待补线索')
   expect(region.textContent).not.toContain('已补线索')
@@ -247,14 +260,14 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
   fireEvent.click(screen.getByRole('button', { name: '关闭' }))
   expect(screen.queryByRole('dialog', { name: '预问诊原话' })).toBeNull()
 
-  // 收起为一行摘要并支持展开
+  // 收起为单行胶囊并支持再次展开
   fireEvent.click(screen.getByRole('button', { name: '收起' }))
   const expandButton = screen.getByRole('button', { name: /诊前交接/ })
+  expect(expandButton.getAttribute('aria-expanded')).toBe('false')
   expect(expandButton.textContent).toContain('存在 2')
   expect(expandButton.textContent).toContain('否认 1')
   expect(expandButton.textContent).toContain('不详 1')
   expect(expandButton.textContent).toContain('未问及 1')
-  expect(expandButton.textContent).toContain('展开')
   expect(screen.queryByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeNull()
 
   fireEvent.click(expandButton)
@@ -302,6 +315,9 @@ it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四�
     </QueryClientProvider>,
   )
 
+  const collapsedTrigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(collapsedTrigger.textContent).toContain('未经整理')
+  fireEvent.click(collapsedTrigger)
   const region = await screen.findByRole('region', { name: '诊前交接' })
   expect(region.textContent).toContain('本次预问诊未经智能整理，以下为患者原话')
   expect(region.textContent).toContain('最近两个星期爬楼胸口发闷，休息几分钟就好了。')
@@ -333,6 +349,9 @@ it('PF-12 接诊时自动交出的交接包在医生端显示“接诊时交出�
     </QueryClientProvider>,
   )
 
+  const collapsedTrigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(collapsedTrigger.textContent).toContain('患者未核对')
+  fireEvent.click(collapsedTrigger)
   const region = await screen.findByRole('region', { name: '诊前交接' })
   expect(region.textContent).toContain('接诊时交出')
   expect(region.textContent).toContain('患者未核对')
@@ -357,6 +376,9 @@ it('PF-14 含优先风险的交接包顶部出现“优先”行含时间与原�
     </QueryClientProvider>,
   )
 
+  const collapsedTrigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(collapsedTrigger.textContent).toContain('优先')
+  fireEvent.click(collapsedTrigger)
   const region = await screen.findByRole('region', { name: '诊前交接' })
   expect(region.textContent).toContain('优先')
   expect(region.textContent).toContain('现在胸口压得特别厉害，一身冷汗')
@@ -416,10 +438,17 @@ it('DR-02 无预问诊时仍显示诊中事实，可按患者回答轮次核对�
         consultationTurns={[{ speaker: 'patient', source: 'patient-in-person', kind: 'text', sequence: 4, messageText: quote }]} />
     </QueryClientProvider>,
   )
+  const trigger = await screen.findByRole('button', { name: /诊中事实/ })
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(trigger.textContent).toContain('存在 1')
+  fireEvent.click(trigger)
   const chip = await screen.findByRole('button', { name: /诊中/ })
   fireEvent.click(chip)
   const dialog = await screen.findByRole('dialog', { name: /诊中原话/ })
   expect(dialog.textContent).toContain('第 4 轮')
   expect(dialog.textContent).toContain(quote)
   expect(screen.queryByText('患者未核对')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+  fireEvent.click(screen.getByRole('button', { name: '收起' }))
+  expect(screen.getByRole('button', { name: /诊中事实/ }).getAttribute('aria-expanded')).toBe('false')
 })

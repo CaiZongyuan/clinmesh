@@ -101,6 +101,9 @@ export function getWorkspaceErrorTitle(
 ): string {
   if (!(error instanceof ApiClientError)) return fallback
   if (error.status === 401) return messages.authenticationRequired
+  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN') ? '当前演示配置未开放此能力' : 'Disabled in demo profile'
+  }
   if (error.status === 403) return messages.permissionDenied
   if (error.status === 409) return messages.operationConflict
   if (error.status === 503 && error.code === 'MODULE_DISABLED') {
@@ -190,13 +193,29 @@ export function getWorkspaceErrorMessage(
   if (error.code === 'OPERATION_IDENTITY_NOT_ALLOWED') {
     return messages.operationIdentityNotAllowedDescription
   }
-  if (error.status === 403 || ['CSRF_FAILED', 'ROLE_NOT_ALLOWED'].includes(error.code)) {
-    return messages.permissionDeniedDescription
+  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
+    const capability = typeof error.details?.capability === 'string' ? error.details.capability : undefined
+    if (capability === 'longitudinal-enrollment-and-multi-pack') {
+      return messages === getWorkspaceMessages('zh-CN')
+        ? '首期演示每次就诊仅支持启用一个完整专病管理包；请先停用当前专病包、点击“更换”，或切换至完整医院配置。'
+        : 'The M1 outpatient demo profile supports one active management disease pack per visit. Disable or replace the active pack, or switch to the full-hospital profile.'
+    }
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
+      : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
+  }
+  if (error.code === 'PATIENT_CHANNEL_SCOPE_DENIED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前账号无权签发或访问该患者通道入口，请核对权限与工作项状态后重试。'
+      : 'Not authorized to issue or access this patient channel entry. Check permissions and item status.'
   }
   if (error.code === 'PRACTITIONER_ROLE_REQUIRED') {
     return messages === getWorkspaceMessages('zh-CN')
       ? '当前请求缺少有效岗位上下文，请刷新页面或重新选择岗位后重试。'
       : 'This request is missing an active Practitioner Role. Refresh the page or select a role and try again.'
+  }
+  if (error.status === 403 || ['CSRF_FAILED', 'ROLE_NOT_ALLOWED'].includes(error.code)) {
+    return messages.permissionDeniedDescription
   }
   if (error.code === 'ACTIVATION_CODE_INVALID') return messages.activationCodeInvalidDescription
   if (error.code === 'ACTIVATION_CODE_EXPIRED') return messages.activationCodeExpiredDescription
@@ -339,20 +358,10 @@ export function getWorkspaceErrorMessage(
       ? '未找到该随访工作项，请刷新随访队列后重试。'
       : 'Follow-up work item was not found. Refresh the queue and try again.'
   }
-  if (error.code === 'PATIENT_CHANNEL_SCOPE_DENIED') {
-    return messages === getWorkspaceMessages('zh-CN')
-      ? '当前账号无权签发或访问该患者通道入口，请核对权限与工作项状态后重试。'
-      : 'Not authorized to issue or access this patient channel entry. Check permissions and item status.'
-  }
   if (error.code === 'PATIENT_CHANNEL_RATE_LIMITED') {
     return messages === getWorkspaceMessages('zh-CN')
       ? '患者入口签发或核对过于频繁，请稍后重试。'
       : 'Too many patient channel requests. Wait a moment and try again.'
-  }
-  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
-    return messages === getWorkspaceMessages('zh-CN')
-      ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
-      : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
   }
   if (error.code === 'CHANGESET_REV_CONFLICT') {
     const { currentRev, expectedRev } = error.details ?? {}

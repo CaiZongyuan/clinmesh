@@ -200,10 +200,33 @@ export function OutpatientReportReader({ initialId, onClose: close, context, det
       <DialogContent showCloseButton={false} className="max-h-[88svh] overflow-hidden sm:h-[min(66svh,38rem)] sm:max-w-3xl sm:flex sm:flex-col">
         <DialogHeader className="flex-row items-center gap-2">
           <DialogTitle>{zh ? '本次报告' : 'Current visit reports'}</DialogTitle>
-          <span className="text-xs text-muted-foreground">{records.length}{zh ? ' 份' : ' reports'}</span>
-          <DialogClose render={<Button className="ml-auto" size="icon-sm" variant="ghost" aria-label={zh ? '关闭阅读窗口' : 'Close reading window'} />}><XIcon /></DialogClose>
+          <span className="text-xs text-muted-foreground tabular-nums">{records.length}{zh ? ' 份' : ' reports'}</span>
+          {summary && summary.status !== 'stale' && onReview && !readOnly ? (
+            <Button
+              className="ml-auto"
+              size="sm"
+              type="button"
+              variant="outline"
+              onClick={() => { close(); onReview() }}
+            >
+              {zh ? '核对病历' : 'Review record'}
+            </Button>
+          ) : null}
         </DialogHeader>
-        {summary && summary.status !== "stale" && onReview && !readOnly && <Button size="sm" variant="outline" onClick={() => { close(); onReview() }}>{zh ? "核对病历" : "Review record"}</Button>}
+        <DialogClose
+          render={
+            <Button
+              aria-label={zh ? '关闭阅读窗口' : 'Close reading window'}
+              className="absolute top-3 right-3"
+              size="icon-sm"
+              title={zh ? '关闭阅读窗口' : 'Close reading window'}
+              type="button"
+              variant="ghost"
+            />
+          }
+        >
+          <XIcon />
+        </DialogClose>
         {pendingIntent !== null ? (
           <div className="px-4 pt-2">
             <Alert>

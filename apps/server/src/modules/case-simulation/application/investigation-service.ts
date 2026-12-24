@@ -51,6 +51,7 @@ import {
 import type { InvestigationResultRepository } from '../infra/preparation-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
+import type { InvestigationOrderingCapability } from '../ports.ts'
 import type { CaseSimulationAiPort } from '../ports.ts'
 import { CaseSourceResolutionService } from './case-source-resolution.ts'
 
@@ -617,50 +618,33 @@ export class InvestigationService {
     return this.#provider ?? this.#ai?.chatCompletions
   }
 
-  generationCapabilityForCase(
+  /**
+   * Truth-blind pre-order capability check for clinician-facing draft and issue validation.
+   * Never reads `synthetic_case_truth.hiddenResources` and enforces static concept metadata
+   * uniformly across `clinmesh-authored` and `synthea` cases so callers cannot probe hidden
+   * Case Truth before formal ordering and execution.
+   */
+  orderingCapabilityForCase(
     workspaceId: string,
     epoch: string,
     outpatientCaseId: string,
     concept: RequestedConcept,
-  ): InvestigationGenerationCapability {
+  ): InvestigationOrderingCapability {
     const source = this.#caseSources.resolveForCase(workspaceId, epoch, outpatientCaseId)
     if (source === undefined || source.syntheticCaseId === null) {
       return { reason: 'no-case-source', supported: false }
     }
-    const truth = this.#cases.getTruthForSimulator(workspaceId, source.syntheticCaseId)
-    if (truth === undefined) return { reason: 'no-case-source', supported: false }
-    const stagePriority = buildTruthStagePriority({
-      isInpatient: source.admissionId !== null,
-      isRepeat: false,
-      isRevisit: source.isRevisit,
-    })
-    const exact = exactObservation(
-      truth.hiddenResources.map(item => investigationResourceSchema.parse(item.resource)),
-      concept,
-      stagePriority,
-    )
     const syntheticCase = this.#cases.get(workspaceId, source.syntheticCaseId)
     const profile = syntheticCase === undefined
       ? undefined
       : this.#profiles.getRevision(workspaceId, syntheticCase.profileId, syntheticCase.profileRevision)
-    if (exact !== undefined) {
-      try {
-        this.#contentFromExactObservation(concept, exact.observation)
-        return {
-          source: profile?.source.providerId === 'clinmesh-authored' ? 'case-truth-exact' : 'synthea-exact',
-          supported: true,
-        }
-      } catch (error) {
-        if (error instanceof InvestigationGenerationError) {
-          return { reason: 'exact-incompatible', supported: false }
-        }
-        throw error
-      }
-    }
-    if (profile?.source.providerId === 'clinmesh-authored') {
+    if (syntheticCase === undefined || profile === undefined) {
       return { reason: 'no-case-source', supported: false }
     }
-    return this.#agentGenerationPlan(concept).capability
+    if (agentLaboratoryMetadata(concept) === undefined) {
+      return { reason: 'metadata-incomplete', supported: false }
+    }
+    return { supported: true }
   }
 
   #assertRequestCurrent(workspaceId: string, epoch: string, requestId: string): void {

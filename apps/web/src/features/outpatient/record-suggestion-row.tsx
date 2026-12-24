@@ -64,7 +64,7 @@ function Actions({ decision: d, zh, disabled, path }: {
       click: edit === undefined ? d.dismiss : () => setEdit(undefined) },
   ]
   return <>
-    <div className="flex items-center gap-1 self-start" data-testid={path && 'draft-field-actions-' + path}>
+    <div className="flex items-center gap-1 self-start" data-record-suggestion-actions="" data-testid={path && 'draft-field-actions-' + path}>
       <SourceLink title={zh ? '来源' : 'Source'} zh={zh} label={<span className="inline-flex items-center gap-1 whitespace-nowrap">
         <d.icon aria-hidden="true" className="size-3" />{d.chip}
         {d.changed && <CircleAlertIcon aria-label={zh ? '来源已变化' : 'Source changed'} className="size-3 text-warning" />}
@@ -91,7 +91,7 @@ export function RecordSuggestionRow({ decision, zh, disabled, children, path, id
       decision && (decision.state === 'suggestion' ? 'border-info' : 'border-warning'))}>
     <div className="relative min-w-0">
       <div className={decision && 'peer absolute inset-0 opacity-0 focus-within:static focus-within:opacity-100'}>{children}</div>
-      {decision && <div data-testid={path && 'draft-suggestion-strip-' + path}
+      {decision && <div data-record-suggestion-strip="" data-testid={path && 'draft-suggestion-strip-' + path}
         className="text-sm leading-6 whitespace-pre-wrap wrap-anywhere">
         <Difference original={decision.original} proposed={decision.proposed} />
       </div>}

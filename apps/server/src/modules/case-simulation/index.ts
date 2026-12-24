@@ -18,6 +18,7 @@ export {
   SyntheticCaseVisitError,
   type CaseSimulationAiPort,
   type CaseSimulationPort,
+  type InvestigationOrderingCapability,
   type ImagingPreparationErrorCode,
   type ImagingResultUnavailableReason,
   type InvestigationGenerationErrorCode,
@@ -217,6 +218,7 @@ export {
 } from './application/scenario-service.ts'
 export { PciCaseSource } from './application/pci-case-source-service.ts'
 export { AuthoredCasePackService } from './application/authored-case-pack-service.ts'
+export { coronaryPack } from './application/coronary-journey.ts'
 export {
   CasePackMaterializerService,
   materializeCasePackRequestSchema,

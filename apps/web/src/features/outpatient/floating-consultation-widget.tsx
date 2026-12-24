@@ -7,18 +7,21 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ChevronDownIcon,
   ChevronUpIcon,
+  EyeIcon,
   GripHorizontalIcon,
   Maximize2Icon,
   MessagesSquareIcon,
   MicIcon,
+  MicOffIcon,
   Minimize2Icon,
   SquareIcon,
+  Volume2Icon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { interruptClinicalCapture, useUnifiedVoiceButton } from '../voice/index.ts'
+import { interruptClinicalCapture, useUnifiedVoiceButton, type UseSpeechPlaybackResult } from '../voice/index.ts'
 import type { ConsultationPageAction } from './consultation-page.tsx'
 import { FaceToFaceScribePanel, type ScribeDisplay } from './face-to-face-scribe-panel.tsx'
 import {
@@ -27,6 +30,7 @@ import {
   FLOATING_CONSULTATION_DEFAULTS,
   resolveFloatingConsultationSize,
   useFloatingConsultationStore,
+  type FloatingConsultationSnap,
   type ViewportSize,
 } from './floating-consultation-store.ts'
 import { ConsultationGrantSwitch } from './consultation-grant-switch.tsx'
@@ -63,6 +67,40 @@ function readViewport(): ViewportSize {
   }
 }
 
+function SnapPositionIcon({
+  snap,
+}: {
+  snap: Exclude<FloatingConsultationSnap, 'custom'>
+}): React.JSX.Element {
+  const x = snap === 'left-bottom' ? 4.5 : snap === 'mid-bottom' ? 8.75 : 13
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-3.5"
+      fill="none"
+      viewBox="0 0 24 24"
+    >
+      <rect
+        height="16"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        width="20"
+        x="2"
+        y="4"
+      />
+      <rect
+        fill="currentColor"
+        height="5.5"
+        rx="1"
+        width="6.5"
+        x={x}
+        y="12"
+      />
+    </svg>
+  )
+}
+
 function ConsultationCollapsedPill({
   action,
   input,
@@ -75,6 +113,7 @@ function ConsultationCollapsedPill({
   onOpenRecord,
   patientName,
   readOnly,
+  speech,
 }: {
   action: ConsultationPageAction
   input: ReturnType<typeof useConsultationInput>
@@ -87,6 +126,7 @@ function ConsultationCollapsedPill({
   onOpenRecord: () => void
   patientName: string
   readOnly: boolean
+  speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const capture = scribe?.capture ?? input.capture
@@ -97,6 +137,7 @@ function ConsultationCollapsedPill({
 
   const { handlers, slideCancelling } = useUnifiedVoiceButton(input.capture, isFaceToFace || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable', zh)
   const voiceActive = capture.isListening
+  const holdingActive = !isFaceToFace && capture.activeMode === 'hold' && (capture.status === 'holding' || capture.status === 'connecting')
   const clampedLevel = Math.min(1, Math.max(0, capture.level))
   const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
     ? { '--voice-level': clampedLevel.toFixed(3) }
@@ -104,17 +145,32 @@ function ConsultationCollapsedPill({
 
   let previewText: string
   let previewTone = 'text-muted-foreground'
-  if (voiceActive || capture.interimText.length > 0) {
+  if (!isFaceToFace && capture.isPaused) {
+    previewText = zh ? '已暂停收音 · 麦克风已关闭（点击右侧恢复）' : 'Microphone paused — click to resume'
+    previewTone = 'text-warning'
+  } else if (slideCancelling) {
+    previewText = zh ? '松开即可取消本次语音发送' : 'Release to cancel this voice message'
+    previewTone = 'font-medium text-destructive'
+  } else if (voiceActive || capture.interimText.length > 0) {
     previewText = capture.interimText.length > 0
       ? capture.interimText
-      : isFaceToFace ? (zh ? '面诊记录中' : 'Recording')
-        : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
+      : isFaceToFace
+        ? (zh ? '面诊记录中' : 'Recording')
+        : holdingActive
+          ? (zh ? '请说话，松开发送（上滑取消）…' : 'Speak now, release to send (slide up to cancel)…')
+          : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
     previewTone = 'font-medium text-info'
   } else if (capture.error !== null) {
     previewText = capture.error
     previewTone = 'text-destructive'
+  } else if (capture.notice !== null) {
+    previewText = capture.notice
+    previewTone = 'text-muted-foreground'
   } else if (isFaceToFace) {
     previewText = zh ? '真人面对面模式 · 点击展开进行面诊录音或原话记录' : 'Face-to-face mode — expand to record'
+  } else if (!voiceModuleDisabled && speech.isSpeaking) {
+    previewText = zh ? '正在朗读患者回复…' : 'Reading patient reply aloud…'
+    previewTone = 'text-info'
   } else if (action.pending || replyExecuting) {
     previewText = zh ? '患者正在输入回复…' : 'Patient is typing a reply…'
     previewTone = 'text-info'
@@ -130,17 +186,17 @@ function ConsultationCollapsedPill({
   } else {
     previewText = voiceModuleDisabled || voicePolicyDisabled
       ? (zh ? '点击展开悬浮问诊窗' : 'Expand the floating consultation window')
-      : (zh ? '可点击语音直接提问，或展开悬浮问诊窗' : 'Use voice or expand the floating consultation window')
+      : (zh ? '点击开启持续录音，长按可临时说话' : 'Click to toggle recording or hold to talk')
   }
 
   const pillContent = (
     <div
       aria-label={zh ? '诊室问诊收起胶囊条' : 'Collapsed consultation pill'}
       className={cn(
-        'flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-full border transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
+        'flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-full border transition-[border-color,background-color,box-shadow] duration-200 motion-reduce:transition-none',
         inline
-          ? 'min-h-9 bg-muted/35 px-2 py-0.5 pl-2.5 shadow-xs'
-          : 'pointer-events-auto min-h-10.5 max-w-[660px] bg-card/95 px-2.5 py-1 pl-3 shadow-lg backdrop-blur-sm',
+          ? 'min-h-9 bg-muted/35 px-2 py-0.5 pl-2.5 shadow-xs hover:border-info/60 hover:bg-muted/45'
+          : 'pointer-events-auto min-h-10.5 max-w-[660px] bg-card/95 px-2.5 py-1 pl-3 shadow-lg backdrop-blur-sm hover:border-info/60',
         voiceActive
           ? 'clinmesh-consultation-pill-recording border-info/80'
           : 'border-info/40',
@@ -169,7 +225,7 @@ function ConsultationCollapsedPill({
           ) : (
             <MessagesSquareIcon aria-hidden="true" className="size-3" />
           )}
-          <span className="truncate">
+          <span>
             {isFaceToFace
               ? (zh ? '面对面面诊' : 'Face-to-face')
               : inline
@@ -196,31 +252,76 @@ function ConsultationCollapsedPill({
           </Button>
         ) : null}
 
+        {!voiceModuleDisabled && speech.isSpeaking ? (
+          <Button
+            aria-label={zh ? '停止当前患者朗读' : 'Stop patient speech'}
+            className="rounded-full gap-1"
+            data-consultation-pill-stop-speech=""
+            onClick={speech.interrupt}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <Volume2Icon aria-hidden="true" className="size-3 text-info" />
+            <span>{zh ? '打断' : 'Mute'}</span>
+          </Button>
+        ) : null}
+
         {scribe && voiceActive && capture.activeMode === 'continuous' ? (
-          <Button agentResponsibility size="xs" type="button" variant="outline" onClick={scribe.pause}>
+          <Button agentResponsibility className="rounded-full" size="xs" type="button" variant="outline" onClick={scribe.pause}>
             {zh ? '隐私暂停' : 'Privacy pause'}
           </Button>
         ) : null}
         {readOnly || voiceModuleDisabled || isFaceToFace ? null : (
           <Button
-            aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
             {...handlers}
+            aria-label={capture.isPaused
+              ? (zh ? '恢复诊室语音收音' : 'Resume consultation microphone')
+              : holdingActive
+                ? (zh ? '松开发送诊室语音' : 'Release to send consultation voice')
+                : voiceActive
+                  ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation')
+                  : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
             className={cn(
               'rounded-full gap-1 touch-none select-none',
-              voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
+              voiceActive && !slideCancelling && !holdingActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
+            data-voice-mode={capture.activeMode ?? 'idle'}
+            data-voice-paused={capture.isPaused ? 'true' : 'false'}
             size="xs"
+            title={capture.isPaused
+              ? (zh ? '点击恢复诊室语音收音' : 'Click to resume microphone')
+              : (zh ? '点击开启/关闭持续录音；长按临时说话，松开发送（上滑取消）' : 'Click to toggle recording; hold to talk (slide up to cancel)')}
             type="button"
-            variant="outline"
+            variant={slideCancelling
+              ? 'destructive'
+              : holdingActive
+                ? 'default'
+                : capture.isPaused
+                  ? 'secondary'
+                  : 'outline'}
           >
-            {voiceActive
-              ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-              : <MicIcon aria-hidden="true" className="size-3.5" />}
-            <span>{slideCancelling ? (zh ? '松开取消' : 'Cancel')
-              : capture.activeMode === 'hold' ? (zh ? '松开发送' : 'Release')
-                : capture.isPaused ? (zh ? '恢复' : 'Resume')
-                  : voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
+            {capture.isPaused
+              ? <MicOffIcon aria-hidden="true" className="size-3.5" />
+              : holdingActive || slideCancelling
+                ? <MicIcon aria-hidden="true" className="size-3.5" />
+                : voiceActive
+                  ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                  : <MicIcon aria-hidden="true" className="size-3.5" />}
+            <span>
+              {capture.isPaused
+                ? (zh ? '已暂停' : 'Paused')
+                : slideCancelling
+                  ? (zh ? '松开取消' : 'Cancel')
+                  : holdingActive
+                    ? (zh ? '松开发送' : 'Release')
+                    : capture.status === 'committing'
+                      ? (zh ? '整理中…' : 'Saving…')
+                      : voiceActive
+                        ? (zh ? '停止' : 'Stop')
+                        : (zh ? '语音' : 'Voice')}
+            </span>
           </Button>
         )}
 
@@ -271,7 +372,6 @@ export function FloatingConsultationWidget({
   const portalContainer = usePortalContainer()
   const anchorRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
-  const [maximized, setMaximized] = useState(false)
   const [pendingMode, setPendingMode] = useState<ParticipationMode | undefined>(undefined)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [modeError, setModeError] = useState(false)
@@ -287,6 +387,7 @@ export function FloatingConsultationWidget({
 
   const expanded = useFloatingConsultationStore(state => state.expanded)
   const compact = useFloatingConsultationStore(state => state.compact)
+  const peek = useFloatingConsultationStore(state => state.peek)
   const defaultSnap = useFloatingConsultationStore(state => state.defaultSnap)
   const peekOpacityPct = useFloatingConsultationStore(state => state.peekOpacityPct)
   const snap = useFloatingConsultationStore(state => state.snap)
@@ -294,6 +395,9 @@ export function FloatingConsultationWidget({
   const input = useConsultationInput({ action, caseId, consultation, locale, readOnly }, speech.interrupt)
   const setExpanded = useFloatingConsultationStore(state => state.setExpanded)
   const setCompact = useFloatingConsultationStore(state => state.setCompact)
+  const toggleCompact = useFloatingConsultationStore(state => state.toggleCompact)
+  const togglePeek = useFloatingConsultationStore(state => state.togglePeek)
+  const setSnap = useFloatingConsultationStore(state => state.setSnap)
   const setRect = useFloatingConsultationStore(state => state.setRect)
 
   useEffect(() => {
@@ -310,23 +414,14 @@ export function FloatingConsultationWidget({
 
   const isNarrow = viewport.width < FLOATING_CONSULTATION_DEFAULTS.narrowBreakpoint
   const resolvedSize = resolveFloatingConsultationSize(rect, compact, viewport)
-  const baseRect = isNarrow
+  const effectiveRect = isNarrow
     ? computeFloatingConsultationSnapRect('mid-bottom', resolvedSize, viewport)
     : snap !== 'custom' || rect.x === null || rect.y === null
       ? computeFloatingConsultationSnapRect(snap === 'custom' ? defaultSnap : snap, resolvedSize, viewport)
       : clampFloatingConsultationRect({ x: rect.x, y: rect.y, w: resolvedSize.w, h: resolvedSize.h }, viewport)
 
-  const effectiveRect = maximized
-    ? {
-      w: Math.min(720, Math.max(320, viewport.width - 32)),
-      h: Math.min(640, Math.max(360, viewport.height - 96)),
-      x: Math.max(16, Math.round((viewport.width - Math.min(720, Math.max(320, viewport.width - 32))) / 2)),
-      y: Math.max(52, Math.round((viewport.height - Math.min(640, Math.max(360, viewport.height - 96))) / 2)),
-    }
-    : baseRect
-
   const handleDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || maximized || event.button !== 0) return
+    if (isNarrow || event.button !== 0) return
     if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="button"]')) return
     event.preventDefault()
     const startX = event.clientX
@@ -352,7 +447,7 @@ export function FloatingConsultationWidget({
   }
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isNarrow || maximized || event.button !== 0) return
+    if (isNarrow || event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
     const startX = event.clientX
@@ -377,8 +472,19 @@ export function FloatingConsultationWidget({
     window.addEventListener('pointercancel', onUp)
   }
 
+  const handleSnap = (targetSnap: Exclude<FloatingConsultationSnap, 'custom'>) => {
+    const currentViewport = readViewport()
+    const next = computeFloatingConsultationSnapRect(
+      targetSnap,
+      resolveFloatingConsultationSize(rect, compact, currentViewport),
+      currentViewport,
+    )
+    setSnap(targetSnap, { x: next.x, y: next.y })
+  }
+
   const currentMode: ParticipationMode = consultation.mode ?? 'simulated-agent'
   const isFaceToFace = currentMode === 'face-to-face'
+  const showModeBar = !readOnly && (Boolean(action.participate) || (currentMode === 'simulated-agent' && grantTarget !== undefined))
 
   const confirmModeSwitch = async (nextMode: ParticipationMode) => {
     if (!action.participate) return
@@ -401,6 +507,12 @@ export function FloatingConsultationWidget({
     ?? anchorRef.current?.ownerDocument.body
     ?? (typeof document === 'undefined' ? undefined : document.body)
 
+  const snapButtons: ReadonlyArray<{ value: Exclude<FloatingConsultationSnap, 'custom'>; label: string }> = [
+    { value: 'left-bottom', label: zh ? '左下' : 'Left' },
+    { value: 'mid-bottom', label: zh ? '中下' : 'Center' },
+    { value: 'right-bottom', label: zh ? '右下' : 'Right' },
+  ]
+
   const modeLabels: Record<ParticipationMode, string> = {
     'simulated-agent': zh ? 'AI 患者' : 'AI Patient',
     'face-to-face': zh ? '真人面对面' : 'Face-to-face',
@@ -420,6 +532,7 @@ export function FloatingConsultationWidget({
       onOpenRecord={onOpenRecord}
       patientName={patientName}
       readOnly={readOnly}
+      speech={speech}
     />
   )
 
@@ -434,11 +547,16 @@ export function FloatingConsultationWidget({
       ) : portalTarget === undefined ? null : createPortal(
         <aside
           aria-label={zh ? '诊室问诊悬浮窗' : 'Floating consultation window'}
-          className="@container/pip fixed z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl"
+          className={cn(
+            '@container/pip fixed z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground transition-[opacity,box-shadow] duration-150 motion-reduce:transition-none',
+            peek
+              ? 'clinmesh-consultation-pip-peek shadow-md hover:shadow-2xl focus-within:shadow-2xl'
+              : 'shadow-2xl',
+          )}
           data-consultation-pip=""
           data-consultation-pip-compact={compact ? 'true' : 'false'}
-          data-consultation-pip-maximized={maximized ? 'true' : 'false'}
           data-consultation-pip-mode={currentMode}
+          data-consultation-pip-peek={peek ? 'true' : 'false'}
           data-consultation-pip-peek-opacity={String(peekOpacityPct)}
           data-consultation-pip-snap={snap}
           style={{
@@ -449,18 +567,18 @@ export function FloatingConsultationWidget({
             '--consultation-peek-opacity': (peekOpacityPct / 100).toFixed(2),
           } as CSSProperties & { '--consultation-peek-opacity'?: string }}
         >
-          {/* Single crisp drag header with mode switcher, maximize/restore, collapse */}
+          {/* Single-row drag header with collapse permanently anchored top-right */}
           <div
             className={cn(
-              'flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-muted/40 px-2.5 py-1 select-none',
-              !isNarrow && !maximized && 'cursor-move',
+              'flex h-10 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-2.5 select-none',
+              !isNarrow && 'cursor-move',
             )}
             data-consultation-pip-drag=""
             onPointerDown={handleDragPointerDown}
-            title={isNarrow || maximized ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
+            title={isNarrow ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
           >
-            <div className="flex min-w-0 items-center gap-1.5">
-              {isNarrow || maximized ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {isNarrow ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="truncate text-xs font-semibold">
                 {zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`}
               </span>
@@ -480,23 +598,117 @@ export function FloatingConsultationWidget({
                 >
                   {zh ? `+${documentUpdateCount} 病历同步` : `+${documentUpdateCount} EMR`}
                 </Button>
-              ) : null}
+              ) : (
+                <Badge className="shrink-0" variant="success">{zh ? '病历联动' : 'Synced'}</Badge>
+              )}
             </div>
 
-            {!readOnly && currentMode === 'simulated-agent' && grantTarget && (
-              <ConsultationGrantSwitch key={grantTarget.scope} {...grantTarget} zh={zh} />
+            <Button
+              aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
+              className="shrink-0 gap-1"
+              data-consultation-pip-collapse=""
+              onClick={() => setExpanded(false)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Minimize'}</span>
+            </Button>
+          </div>
+
+          {/* Snap & view controls sub-bar */}
+          <div
+            className="flex shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-border bg-card px-2 py-1 text-xs text-muted-foreground"
+            data-consultation-pip-subbar=""
+          >
+            {isNarrow ? (
+              <span className="truncate text-[11px]">{zh ? '悬浮问诊' : 'Floating view'}</span>
+            ) : (
+              <div aria-label={zh ? '快捷贴边吸附' : 'Snap position'} className="inline-flex shrink-0 items-center gap-0.5" role="group">
+                {snapButtons.map(item => (
+                  <Button
+                    aria-label={item.label}
+                    aria-pressed={snap === item.value}
+                    className="size-6 shrink-0 p-0"
+                    data-consultation-pip-snap-btn={item.value}
+                    key={item.value}
+                    onClick={() => handleSnap(item.value)}
+                    size="icon-xs"
+                    title={zh ? `贴边吸附：${item.label}` : `Dock: ${item.label}`}
+                    type="button"
+                    variant={snap === item.value ? 'secondary' : 'ghost'}
+                  >
+                    <SnapPositionIcon snap={item.value} />
+                  </Button>
+                ))}
+              </div>
             )}
-            <div className="flex shrink-0 items-center gap-1">
-              {!readOnly && action.participate ? (
-                <div className="inline-flex items-center gap-0.5 rounded-md border border-border/80 bg-background/80 p-0.5" role="group" aria-label={zh ? '问诊模式切换' : 'Consultation mode'}>
+
+            <div className="inline-flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-label={zh ? '轻透' : 'Peek'}
+                aria-pressed={peek}
+                className="size-6 shrink-0 p-0"
+                data-consultation-pip-peek-btn=""
+                onClick={event => {
+                  togglePeek()
+                  if (!peek && event.detail > 0) event.currentTarget.blur()
+                }}
+                size="icon-xs"
+                title={zh
+                  ? `轻透：移开鼠标且失焦时以 ${peekOpacityPct}% 不透明度穿看背后病历，悬停或聚焦恢复清晰（可在「设置 → 外观」调节）`
+                  : `Peek: translucent at ${peekOpacityPct}% opacity when unfocused and unhovered (adjustable in Settings → Appearance)`}
+                type="button"
+                variant={peek ? 'secondary' : 'ghost'}
+              >
+                <EyeIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+              <Button
+                aria-label={compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}
+                aria-pressed={compact}
+                className="size-6 shrink-0 p-0"
+                data-consultation-pip-compact-btn=""
+                onClick={toggleCompact}
+                size="icon-xs"
+                title={compact
+                  ? (zh ? '展开完整尺寸' : 'Expand to full size')
+                  : (zh ? '精简尺寸（仍可滚动查看全部问诊记录）' : 'Compact size (keeps all messages scrollable)')}
+                type="button"
+                variant={compact ? 'secondary' : 'ghost'}
+              >
+                {compact
+                  ? <Maximize2Icon aria-hidden="true" className="size-3.5" />
+                  : <Minimize2Icon aria-hidden="true" className="size-3.5" />}
+              </Button>
+            </div>
+          </div>
+
+          {/* On-demand single-row consultation mode & direct-ask authorization strip */}
+          {showModeBar ? (
+            <div
+              className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-border/70 bg-muted/20 px-2.5 py-1 text-xs empty:hidden"
+              data-consultation-pip-mode-bar=""
+            >
+              {action.participate ? (
+                <div
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5"
+                  role="group"
+                  aria-label={zh ? '问诊模式切换' : 'Consultation mode'}
+                >
                   {(['simulated-agent', 'face-to-face'] as const).map(mode => (
                     <Button
                       key={mode}
                       type="button"
                       size="xs"
                       aria-pressed={currentMode === mode}
-                      className="h-5 px-1.5 text-[11px]"
-                      variant={currentMode === mode ? 'secondary' : 'ghost'}
+                      className={cn(
+                        'h-5 rounded-sm px-2 text-[11px]',
+                        currentMode === mode
+                          ? cn('bg-card text-foreground shadow-2xs hover:bg-card', !switchingMode && 'disabled:opacity-100')
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                      variant="ghost"
                       disabled={switchingMode || currentMode === mode}
                       onClick={() => setPendingMode(mode)}
                     >
@@ -504,39 +716,16 @@ export function FloatingConsultationWidget({
                     </Button>
                   ))}
                   {currentMode === 'human-roleplay' ? (
-                    <Badge variant="outline" className="px-1.5 py-0 text-[10px]">{modeLabels['human-roleplay']}</Badge>
+                    <Badge variant="outline" className="ml-0.5 h-5 px-1.5 py-0 text-[10px]">{modeLabels['human-roleplay']}</Badge>
                   ) : null}
                 </div>
               ) : null}
 
-              <Button
-                aria-label={maximized ? (zh ? '还原问诊悬浮窗' : 'Restore consultation window') : (zh ? '放大问诊悬浮窗' : 'Maximize consultation window')}
-                className="size-6 p-0"
-                data-consultation-pip-maximize=""
-                onClick={() => setMaximized(current => !current)}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                {maximized
-                  ? <Minimize2Icon aria-hidden="true" className="size-3.5" />
-                  : <Maximize2Icon aria-hidden="true" className="size-3.5" />}
-              </Button>
-
-              <Button
-                aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
-                className="shrink-0 gap-1"
-                data-consultation-pip-collapse=""
-                onClick={() => setExpanded(false)}
-                size="xs"
-                type="button"
-                variant="ghost"
-              >
-                <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '收起' : 'Minimize'}</span>
-              </Button>
+              {currentMode === 'simulated-agent' && grantTarget ? (
+                <ConsultationGrantSwitch key={grantTarget.scope} {...grantTarget} zh={zh} />
+              ) : null}
             </div>
-          </div>
+          ) : null}
 
           {pendingMode ? (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-info/5 px-3 py-1.5 text-xs" data-agent-hidden="">
@@ -580,7 +769,7 @@ export function FloatingConsultationWidget({
           </div>
 
           {/* Bottom-right corner resize handle */}
-          {isNarrow || maximized ? null : (
+          {isNarrow ? null : (
             <div
               aria-hidden="true"
               className="absolute right-0 bottom-0 z-10 flex size-4 cursor-nwse-resize items-end justify-end p-0.5 select-none"
