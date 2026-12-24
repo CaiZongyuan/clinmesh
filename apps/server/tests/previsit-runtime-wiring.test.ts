@@ -20,7 +20,10 @@ import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { voiceSttServerMessageSchema, type VoiceSttServerMessage } from '@clinmesh/contracts/voice'
 import { readServerConfig } from '../src/config.ts'
 import { createPrevisitMultiStepRuntimeProvider } from '../src/infrastructure/ai/previsit-multistep-model.ts'
-import { createPrevisitVisionRecognizer } from '../src/infrastructure/ai/previsit-vision-recognizer.ts'
+import {
+  createPrevisitVisionRecognizer,
+  parseAndMapVisionReply,
+} from '../src/infrastructure/ai/previsit-vision-recognizer.ts'
 import { startServer } from '../src/server.ts'
 import { commandHeaders, createRegisteredCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { syntheticGuidelinePdf } from './fixtures/synthetic-guideline-pdf.ts'
@@ -164,7 +167,7 @@ describe('预问诊四项核心运行态接线', () => {
     const taskView = previsitTaskViewSchema.parse(await msgRes.json())
     expect(taskView.turns.at(-1)?.mode).toBe('model')
     expect(taskView.turns.at(-1)?.widget?.kind).toBe('single_choice')
-    expect(taskView.turns.at(-1)?.reply).toContain('持续多久')
+    expect(taskView.turns.at(-1)?.reply).toContain('持续多长时间')
 
     const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${encodeURIComponent(sessionId)}`, {
       headers: commandHeaders(adminCookie),
@@ -508,5 +511,76 @@ describe('预问诊四项核心运行态接线', () => {
     expect(recognized?.reportKind).toBe('lab')
     expect(recognized?.reportItems?.[0]).toMatchObject({ name: '血红蛋白', value: '109', status: 'low' })
     expect(attempts).toHaveLength(3)
+  })
+
+  it('识图容错清洗：兼容 null/空串、数字值、非标准日期、常见异常标记、超 32 项截断与仅摘要检查单', () => {
+    // 1) 生化大单：null/空串、数字值、中文日期、非常规 flag、40 项超上限、超 64 字值
+    const manyItems = Array.from({ length: 40 }, (_, i) => ({
+      name: `项目${i + 1}`,
+      value: i === 0 ? 6.8 : i === 1 ? '这是一段非常长的检查指标描述文字用来验证超过六十四字符时不会整张作废而是温和截断并保留有效内容信息' : `${i + 10}`,
+      unit: i === 0 ? null : i === 1 ? '' : 'mmol/L',
+      reference: i === 0 ? '' : null,
+      flag: i === 0 ? '↑H' : i === 1 ? '阳性' : i === 2 ? '阴性' : i === 3 ? 'LL' : i === 4 ? '未知自定义标记' : null,
+    }))
+    const lab = parseAndMapVisionReply(
+      `<think>推理</think>\`\`\`json\n${JSON.stringify({
+        kind: 'LAB',
+        name: '生化全套',
+        source: null,
+        date: '2026年12月5日 14:30',
+        summary: '',
+        items: manyItems,
+      })}\n\`\`\``,
+      '2026-12-24',
+    )
+    expect(lab).toBeDefined()
+    expect(lab?.date).toBe('2026-12-05')
+    expect(lab?.source).toBe('外院报告')
+    expect(lab?.reportItems).toHaveLength(32)
+    expect(lab?.reportItems?.[0]).toMatchObject({ name: '项目1', value: '6.8', flag: '偏高', status: 'high' })
+    expect(lab?.reportItems?.[0]?.unit).toBeUndefined()
+    expect(lab?.reportItems?.[1]?.value.length).toBeLessThanOrEqual(64)
+    expect(lab?.reportItems?.[1]).toMatchObject({ flag: '异常', status: 'marked' })
+    expect(lab?.reportItems?.[2]).toMatchObject({ flag: '正常', status: 'within' })
+    expect(lab?.reportItems?.[3]).toMatchObject({ flag: '偏低', status: 'low' })
+    expect(lab?.reportItems?.[4]?.flag).toBeUndefined()
+    expect(lab?.summary).toContain('展示前 32 项')
+
+    // 2) 文字型检查单：items 为空但有 summary，且日期格式无效时兜底到上传日期
+    const exam = parseAndMapVisionReply(
+      JSON.stringify({
+        kind: 'exam',
+        name: '心电图报告',
+        source: '外院',
+        date: '不详',
+        summary: '窦性心律，ST-T 轻度改变，建议结合临床。',
+        items: [],
+      }),
+      '2026-12-24',
+    )
+    expect(exam).toBeDefined()
+    expect(exam?.date).toBe('2026-12-24')
+    expect(exam?.reportKind).toBe('exam')
+    expect(exam?.reportItems).toHaveLength(1)
+    expect(exam?.reportItems?.[0]?.name).toBe('检查摘录')
+
+    // 3) 药盒别名 + null 字段
+    const med = parseAndMapVisionReply(
+      JSON.stringify({
+        kind: 'medication_box',
+        name: null,
+        source: '',
+        date: '2026/12/1',
+        medications: [{ name: '苯磺酸氨氯地平片', specification: '5mg*14片', manufacturer: null }],
+      }),
+      '2026-12-24',
+    )
+    expect(med?.category).toBe('medication-box')
+    expect(med?.date).toBe('2026-12-01')
+    expect(med?.medications?.[0]).toMatchObject({ name: '苯磺酸氨氯地平片', specification: '5mg*14片' })
+
+    // 4) 无关/模糊或空内容仍拒绝
+    expect(parseAndMapVisionReply('{"kind":"unknown","items":[]}', '2026-12-24')).toBeUndefined()
+    expect(parseAndMapVisionReply('{"kind":"lab","items":[]}', '2026-12-24')).toBeUndefined()
   })
 })

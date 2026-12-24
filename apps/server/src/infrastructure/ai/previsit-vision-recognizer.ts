@@ -40,47 +40,108 @@ const VISION_USER_PROMPT = [
   '- 若为处方、影像胶片、患处照片、证件、无关资料或模糊不清：{"kind":"unknown","items":[]}',
 ].join('\n')
 
-const visionFlagSchema = z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常'])
-const rawVisionPayloadSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.enum(['lab', 'exam']),
-    name: z.string().trim().min(1).max(120).optional(),
-    source: z.string().trim().min(1).max(120).optional(),
-    date: z.iso.date().optional(),
-    summary: z.string().trim().min(1).max(400).optional(),
-    items: z.array(z.object({
-      name: z.string().trim().min(1).max(64),
-      value: z.string().trim().min(1).max(64),
-      unit: z.string().trim().min(1).max(64).optional(),
-      reference: z.string().trim().min(1).max(64).optional(),
-      flag: visionFlagSchema.optional(),
-    })).max(32),
-  }),
-  z.object({
-    kind: z.literal('medication-box'),
-    name: z.string().trim().min(1).max(120).optional(),
-    source: z.string().trim().min(1).max(120).optional(),
-    date: z.iso.date().optional(),
-    summary: z.string().trim().min(1).max(400).optional(),
-    medications: z.array(z.object({
-      name: z.string().trim().min(1).max(120),
-      genericName: z.string().trim().min(1).max(120).optional(),
-      specification: z.string().trim().min(1).max(64).optional(),
-      manufacturer: z.string().trim().min(1).max(120).optional(),
-      packageDirections: z.string().trim().min(1).max(240).optional(),
-    })).max(16),
-  }),
-  z.object({
-    kind: z.literal('unknown'),
-    items: z.array(z.unknown()).optional(),
-  }),
-])
+const VISION_FLAG_VALUES = ['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常'] as const
+type VisionFlag = (typeof VISION_FLAG_VALUES)[number]
+const VISION_FLAG_SET: ReadonlySet<string> = new Set(VISION_FLAG_VALUES)
+const isoDateSchema = z.iso.date()
 
-function stripControlLineBreaks(raw: string): string {
-  return raw.replace(/[\r\n]+/g, ' ').trim()
+function cleanText(raw: unknown, maxLength: number): string | undefined {
+  if (raw === null || raw === undefined) return undefined
+  let text: string
+  if (typeof raw === 'string') {
+    text = raw
+  } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+    text = String(raw)
+  } else if (typeof raw === 'boolean') {
+    text = raw ? '是' : '否'
+  } else {
+    return undefined
+  }
+  const normalized = text.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (normalized.length === 0) return undefined
+  if (normalized.length <= maxLength) return normalized
+  return `${normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
-function flagToStatus(flag: z.infer<typeof visionFlagSchema> | undefined): 'high' | 'low' | 'marked' | 'within' | undefined {
+function normalizeVisionKind(raw: unknown): 'lab' | 'exam' | 'medication-box' | 'unknown' {
+  if (typeof raw !== 'string') return 'unknown'
+  const key = raw.trim().toLowerCase().replace(/[\s_]+/g, '-')
+  if (key === 'lab' || key === 'laboratory' || key === 'report') return 'lab'
+  if (key === 'exam' || key === 'examination' || key === 'imaging' || key === 'check') return 'exam'
+  if (key === 'medication-box' || key === 'medication' || key === 'medicine' || key === 'drug-box' || key === 'drug') {
+    return 'medication-box'
+  }
+  return 'unknown'
+}
+
+function normalizeVisionDate(raw: unknown, fallbackDate: string): string {
+  const text = cleanText(raw, 64)
+  if (!text) return fallbackDate
+  const match = text.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/u)
+  if (!match) return fallbackDate
+  const candidate = `${match[1]}-${match[2]!.padStart(2, '0')}-${match[3]!.padStart(2, '0')}`
+  return isoDateSchema.safeParse(candidate).success ? candidate : fallbackDate
+}
+
+function normalizeVisionFlag(raw: unknown): VisionFlag | undefined {
+  const text = cleanText(raw, 32)
+  if (!text) return undefined
+  if (VISION_FLAG_SET.has(text)) return text as VisionFlag
+  const compact = text.replace(/\s+/g, '').toUpperCase()
+  if (
+    compact === 'HH'
+    || compact === 'HIGH'
+    || compact === '↑↑'
+    || compact === '↑H'
+    || compact === 'H↑'
+    || compact === '高'
+    || compact === '增高'
+    || compact === '升高'
+  ) {
+    return '偏高'
+  }
+  if (
+    compact === 'LL'
+    || compact === 'LOW'
+    || compact === '↓↓'
+    || compact === '↓L'
+    || compact === 'L↓'
+    || compact === '低'
+    || compact === '减低'
+    || compact === '降低'
+  ) {
+    return '偏低'
+  }
+  if (
+    compact === '阳性'
+    || compact === '弱阳性'
+    || compact === '+'
+    || compact === '++'
+    || compact === '+++'
+    || compact === '(+)'
+    || compact === '±'
+    || compact === '危急'
+    || compact === '危急值'
+    || compact === 'ABNORMAL'
+    || compact === 'POSITIVE'
+    || compact === 'POS'
+  ) {
+    return '异常'
+  }
+  if (
+    compact === '阴性'
+    || compact === '-'
+    || compact === '(-)'
+    || compact === 'NORMAL'
+    || compact === 'NEGATIVE'
+    || compact === 'NEG'
+  ) {
+    return '正常'
+  }
+  return undefined
+}
+
+function flagToStatus(flag: VisionFlag | undefined): 'high' | 'low' | 'marked' | 'within' | undefined {
   if (!flag) return undefined
   if (flag === 'H' || flag === '↑' || flag === '偏高') return 'high'
   if (flag === 'L' || flag === '↓' || flag === '偏低') return 'low'
@@ -112,59 +173,110 @@ function parseJsonFromReply(rawText: string): unknown {
   }
 }
 
-function mapVisionPayloadToRecognition(
+export function mapVisionPayloadToRecognition(
   payload: unknown,
   fallbackDate: string,
 ): DocumentRecognition | undefined {
-  const parsed = rawVisionPayloadSchema.safeParse(payload)
-  if (!parsed.success || parsed.data.kind === 'unknown') return undefined
+  if (!isObjectRecord(payload)) return undefined
+  const kind = normalizeVisionKind(payload.kind)
+  if (kind === 'unknown') return undefined
 
-  if (parsed.data.kind === 'medication-box') {
-    if (parsed.data.medications.length === 0) return undefined
-    const firstMed = stripControlLineBreaks(parsed.data.medications[0]!.name)
+  const date = normalizeVisionDate(payload.date, fallbackDate)
+  const rawSummary = cleanText(payload.summary, 400)
+
+  if (kind === 'medication-box') {
+    const rawList = Array.isArray(payload.medications)
+      ? payload.medications
+      : Array.isArray(payload.items)
+        ? payload.items
+        : []
+    const medications = rawList
+      .filter(isObjectRecord)
+      .map(med => {
+        const name = cleanText(med.name, 120)
+        if (!name) return undefined
+        const genericName = cleanText(med.genericName, 120)
+        const specification = cleanText(med.specification, 64)
+        const manufacturer = cleanText(med.manufacturer, 120)
+        const packageDirections = cleanText(med.packageDirections, 240)
+        return {
+          name,
+          ...(genericName ? { genericName } : {}),
+          ...(specification ? { specification } : {}),
+          ...(manufacturer ? { manufacturer } : {}),
+          ...(packageDirections ? { packageDirections } : {}),
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== undefined)
+      .slice(0, 16)
+    if (medications.length === 0) return undefined
+    const firstMed = medications[0]!.name
     const candidate = {
-      name: stripControlLineBreaks(parsed.data.name ?? `${firstMed}药盒`),
-      source: stripControlLineBreaks(parsed.data.source ?? '患者上传药盒'),
-      date: parsed.data.date ?? fallbackDate,
+      name: cleanText(payload.name, 120) ?? cleanText(`${firstMed}药盒`, 120) ?? '药盒包装',
+      source: cleanText(payload.source, 120) ?? '患者上传药盒',
+      date,
       category: 'medication-box' as const,
-      summary: stripControlLineBreaks(
-        parsed.data.summary ?? `识别到 ${parsed.data.medications.length} 项药盒包装信息，待患者核实实际用法`,
-      ),
-      medications: parsed.data.medications.map(med => ({
-        name: stripControlLineBreaks(med.name),
-        ...(med.genericName ? { genericName: stripControlLineBreaks(med.genericName) } : {}),
-        ...(med.specification ? { specification: stripControlLineBreaks(med.specification) } : {}),
-        ...(med.manufacturer ? { manufacturer: stripControlLineBreaks(med.manufacturer) } : {}),
-        ...(med.packageDirections ? { packageDirections: stripControlLineBreaks(med.packageDirections) } : {}),
-      })),
+      summary: rawSummary ?? `识别到 ${medications.length} 项药盒包装信息，待患者核实实际用法`,
+      medications,
       relevant: true,
     }
     return recognitionSchema.safeParse(candidate).data
   }
 
-  if (parsed.data.items.length === 0) return undefined
-  const label = parsed.data.kind === 'exam' ? '外院检查报告' : '外院检验报告'
-  const candidate = {
-    name: stripControlLineBreaks(parsed.data.name ?? label),
-    source: stripControlLineBreaks(parsed.data.source ?? '外院报告'),
-    date: parsed.data.date ?? fallbackDate,
-    category: 'report' as const,
-    reportKind: parsed.data.kind,
-    summary: stripControlLineBreaks(parsed.data.summary ?? `识别到 ${parsed.data.items.length} 项客观报告条目，待医生核对原件`),
-    reportItems: parsed.data.items.map(item => {
-      const status = flagToStatus(item.flag)
+  const rawItems = Array.isArray(payload.items) ? payload.items : []
+  const allItems = rawItems
+    .filter(isObjectRecord)
+    .map(item => {
+      const name = cleanText(item.name, 64)
+      const value = cleanText(item.value, 64)
+      if (!name || !value) return undefined
+      const unit = cleanText(item.unit, 64)
+      const reference = cleanText(item.reference, 64)
+      const flag = normalizeVisionFlag(item.flag)
+      const status = flagToStatus(flag)
       return {
-        name: stripControlLineBreaks(item.name),
-        value: stripControlLineBreaks(item.value),
-        ...(item.unit ? { unit: stripControlLineBreaks(item.unit) } : {}),
-        ...(item.reference ? { reference: stripControlLineBreaks(item.reference) } : {}),
-        ...(item.flag ? { flag: item.flag } : {}),
+        name,
+        value,
+        ...(unit ? { unit } : {}),
+        ...(reference ? { reference } : {}),
+        ...(flag ? { flag } : {}),
         ...(status ? { status } : {}),
       }
-    }),
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
+
+  const truncatedCount = Math.max(0, allItems.length - 32)
+  const reportItems = allItems.slice(0, 32)
+  if (reportItems.length === 0 && rawSummary) {
+    const excerpt = cleanText(rawSummary, 64)
+    if (excerpt) {
+      reportItems.push({ name: kind === 'exam' ? '检查摘录' : '报告摘录', value: excerpt })
+    }
+  }
+  if (reportItems.length === 0) return undefined
+
+  const label = kind === 'exam' ? '外院检查报告' : '外院检验报告'
+  const defaultSummary = truncatedCount > 0
+    ? `识别到 ${allItems.length} 项客观报告条目（展示前 32 项），待医生核对原件`
+    : `识别到 ${reportItems.length} 项客观报告条目，待医生核对原件`
+  const candidate = {
+    name: cleanText(payload.name, 120) ?? label,
+    source: cleanText(payload.source, 120) ?? '外院报告',
+    date,
+    category: 'report' as const,
+    reportKind: kind,
+    summary: rawSummary ?? defaultSummary,
+    reportItems,
     relevant: true,
   }
   return recognitionSchema.safeParse(candidate).data
+}
+
+export function parseAndMapVisionReply(
+  rawText: string,
+  fallbackDate: string,
+): DocumentRecognition | undefined {
+  return mapVisionPayloadToRecognition(parseJsonFromReply(rawText), fallbackDate)
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -177,8 +289,8 @@ const MAX_ENCODED_IMAGE_BYTES = 4 * 1024 * 1024
 function reencodeSanitizedJpeg(input: Buffer): { readonly type: 'image'; readonly data: string; readonly mimeType: 'image/jpeg' } | undefined {
   const decoded = jpeg.decode(input, {
     tolerantDecoding: false,
-    maxResolutionInMP: 8,
-    maxMemoryUsageInMB: 128,
+    maxResolutionInMP: 24,
+    maxMemoryUsageInMB: 192,
   })
   if (decoded.width <= 0 || decoded.height <= 0) return undefined
   let width = decoded.width
