@@ -327,4 +327,141 @@ describe('deriveOutpatientAdviceOverview', () => {
     expect(model.treatment.attentionNote).toContain('15 分钟')
     expect(model.treatment.admissionAssessmentHint).toContain('急诊转运或开具住院证')
   })
+
+  it('S4 clinicalOverview 优先渲染四卡结构化内容，局部缺失字段无缝回退 S1 确定性模板，普通号严格零越界', () => {
+    const richOverview = {
+      keyInfo: {
+        summary: '模型精炼摘要：58岁男性，劳力性胸闷3周，休息缓解，血压偏高。',
+        infoGaps: ['模型补充缺口：需确认近 48 小时发作频次'],
+      },
+      diagnosis: {
+        intro: '模型鉴别引导：优先核实劳力性心绞痛，同时排查主动脉夹层与肺栓塞。',
+        items: [
+          {
+            code: 'I20.800',
+            label: '劳力性心绞痛',
+            rationale: '典型劳力诱发胸闷、休息数分钟缓解，合并血压偏高。',
+            missingEvidence: '尚缺 12 导联心电图与肌钙蛋白。',
+          },
+          {
+            candidateId: 'cand-pe',
+            code: 'I26.9',
+            label: '急性肺栓塞',
+            rationale: '突发胸闷需排查肺血管事件。',
+            missingEvidence: '尚缺 D-二聚体与下肢深静脉超声。',
+          },
+        ],
+      },
+      workup: {
+        goal: '模型检查目标：尽快排除急性心肌损伤并评估冠脉缺血。',
+        strategy: '模型排查策略：优先 12 导联心电图及高敏肌钙蛋白，其次空腹血脂。',
+      },
+      treatment: {
+        goal: '模型治疗目标：明确诊断后缓解症状并启动二级预防。',
+        strategy: '模型安全策略：核实阿司匹林耐受性与既往出血史后再拟定抗血小板方案。',
+        medicationNotes: ['未除外急性冠脉综合征前避免剧烈活动', '启动他汀前核对基线肝酶'],
+        dispositionAlert: '模型危重提醒：若出现静息持续胸痛伴低血压，请立即评估急诊转运或开具住院证收治。',
+      },
+    }
+
+    // 1. 专病启用态：优先消费 clinicalOverview，单条诊断精准匹配支持依据与缺乏证据，未匹配项进入 assessmentItems
+    const specialtyModel = deriveOutpatientAdviceOverview({
+      detail: baseDetail({
+        clinicalDocument: {
+          signed: [{ revisionNumber: 1, content: { chiefComplaint: '劳力性胸闷 3 周' } }],
+        } as DoctorCaseDetail['clinicalDocument'],
+        diagnosis: {
+          confirmation: {
+            entries: [{ catalogItemId: 'dx-1', code: 'I20.800', display: '劳力性心绞痛', role: 'primary', verificationStatus: 'provisional' }],
+          },
+        } as DoctorCaseDetail['diagnosis'],
+      }),
+      differentialCandidates: [{ id: 'cand-pe', kind: 'differential', label: '急性肺栓塞（I26.9）', source: 'cad@1#cand-pe' }],
+      hasActiveSpecialtyPack: true,
+      investigationCandidates: [],
+      locale: 'zh-CN',
+      managementCandidates: [],
+      prescriptionDraftCount: 0,
+      revision: generalRevision({ clinicalOverview: richOverview }),
+    })
+
+    expect(specialtyModel.keyInfo.judgment).toBe(richOverview.keyInfo.summary)
+    expect(specialtyModel.keyInfo.missing).toEqual(richOverview.keyInfo.infoGaps)
+    expect(specialtyModel.diagnosis.intro).toBe(richOverview.diagnosis.intro)
+    expect(specialtyModel.diagnosis.confirmedEntries[0]).toMatchObject({
+      code: 'I20.800',
+      rationale: '典型劳力诱发胸闷、休息数分钟缓解，合并血压偏高。',
+      missingEvidence: '尚缺 12 导联心电图与肌钙蛋白。',
+    })
+    expect(specialtyModel.diagnosis.assessmentItems).toEqual([
+      expect.objectContaining({
+        candidateId: 'cand-pe',
+        code: 'I26.9',
+        label: '急性肺栓塞',
+        rationale: '突发胸闷需排查肺血管事件。',
+        missingEvidence: '尚缺 D-二聚体与下肢深静脉超声。',
+      }),
+    ])
+    expect(specialtyModel.workup.goal).toBe(richOverview.workup.goal)
+    expect(specialtyModel.workup.strategy).toBe(richOverview.workup.strategy)
+    expect(specialtyModel.treatment.goal).toBe(richOverview.treatment.goal)
+    expect(specialtyModel.treatment.strategy).toBe(richOverview.treatment.strategy)
+    expect(specialtyModel.treatment.medicationNotes).toEqual(richOverview.treatment.medicationNotes)
+    expect(specialtyModel.treatment.admissionAssessmentHint).toBe(richOverview.treatment.dispositionAlert)
+
+    // 2. 部分字段缺失时逐项无缝回退 S1 确定性模板
+    const partialModel = deriveOutpatientAdviceOverview({
+      detail: baseDetail({
+        clinicalDocument: {
+          signed: [{ revisionNumber: 1, content: { chiefComplaint: '劳力性胸闷 3 周' } }],
+        } as DoctorCaseDetail['clinicalDocument'],
+      }),
+      differentialCandidates: [],
+      hasActiveSpecialtyPack: true,
+      investigationCandidates: [],
+      locale: 'zh-CN',
+      managementCandidates: [],
+      prescriptionDraftCount: 0,
+      revision: generalRevision({
+        clinicalOverview: {
+          workup: { goal: '仅覆盖检查目标，策略回退 S1' },
+        },
+      }),
+    })
+    expect(partialModel.keyInfo.judgment).toBe('劳力性胸闷 3 周，血压偏高。')
+    expect(partialModel.keyInfo.missing).toEqual(['尚缺本次体格检查'])
+    expect(partialModel.diagnosis.intro).toContain('首版病历已签')
+    expect(partialModel.workup.goal).toBe('仅覆盖检查目标，策略回退 S1')
+    expect(partialModel.workup.strategy).toContain('策略：')
+    expect(partialModel.treatment.goal).toContain('目标：')
+    expect(partialModel.treatment.medicationNotes).toEqual([])
+
+    // 3. 普通号兜底隔离：即使 revision 意外携带诊断/检查/治疗字段，前端也严禁透出
+    const generalIsolated = deriveOutpatientAdviceOverview({
+      detail: baseDetail(),
+      differentialCandidates: [],
+      hasActiveSpecialtyPack: false,
+      investigationCandidates: [],
+      locale: 'zh-CN',
+      managementCandidates: [],
+      prescriptionDraftCount: 0,
+      revision: generalRevision({ clinicalOverview: richOverview }),
+    })
+    expect(generalIsolated.keyInfo.judgment).toBe(richOverview.keyInfo.summary)
+    expect(generalIsolated.keyInfo.missing).toEqual(richOverview.keyInfo.infoGaps)
+    expect(generalIsolated.diagnosis.intro).toBeUndefined()
+    expect(generalIsolated.diagnosis.assessmentItems).toEqual([])
+    expect(generalIsolated.workup.goal).toBeUndefined()
+    expect(generalIsolated.workup.strategy).toBeUndefined()
+    expect(generalIsolated.treatment.goal).toBeUndefined()
+    expect(generalIsolated.treatment.strategy).toBeUndefined()
+    expect(generalIsolated.treatment.medicationNotes).toEqual([])
+    expect(generalIsolated.treatment.admissionAssessmentHint).toBeUndefined()
+    expect(generalIsolated.defaultOpen).toEqual({
+      keyInfo: true,
+      diagnosis: false,
+      workup: false,
+      treatment: false,
+    })
+  })
 })

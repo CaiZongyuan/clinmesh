@@ -1,6 +1,7 @@
 import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { waitForAdvice } from './wait-for-advice.ts'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
@@ -646,3 +647,171 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
     log.mockRestore()
   }
 })
+
+it('clinicalOverview 端到端持久化：专病态落库四卡、普通号硬剥离诊断与处置、超限局部降级与违禁模式拦截', async context => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  context.onTestFinished(() => { warn.mockRestore() })
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-advice-overview-'))
+  let mode: 'full' | 'oversized' | 'forbidden' = 'full'
+  const runtime = await createTestClinMeshRuntime({
+    consultationModel: 'controlled-advice-model',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
+        if (input.schemaName !== 'doctor_recommendations') throw new Error(input.schemaName)
+        if (mode === 'forbidden') {
+          const bad = {
+            judgment: '劳力性胸闷 3 周。',
+            questions: ['静息时是否发作？'],
+            missing: ['心肺听诊'],
+            candidateIds: [],
+            keyEvidenceIds: [],
+            citedGuidelineIds: [],
+            clinicalOverview: {
+              keyInfo: { summary: '包含 caseTruth 违禁内容' },
+            },
+          }
+          if (input.validate && !input.validate(bad)) {
+            throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'forbidden', {
+              validationIssues: [{ code: 'invalid_schema', path: '$' }],
+            })
+          }
+          return { model: input.model, content: JSON.stringify(bad) }
+        }
+        if (mode === 'oversized') {
+          return {
+            model: input.model,
+            content: JSON.stringify({
+              judgment: '超限降级测试：核心通用判断仍完整落库。',
+              questions: ['近一周发作是否加密？'],
+              missing: ['本次心肺听诊'],
+              candidateIds: [],
+              keyEvidenceIds: [],
+              citedGuidelineIds: [],
+              clinicalOverview: {
+                keyInfo: { summary: '超'.repeat(400), infoGaps: ['保留合法缺口'] },
+                workup: { goal: '保留合法检查目标', strategy: '超'.repeat(300) },
+              },
+            }),
+          }
+        }
+        return {
+          model: input.model,
+          content: JSON.stringify({
+            judgment: '活动后胸闷 3 周，需进一步客观评估。',
+            questions: ['静息时是否发作？'],
+            missing: ['本次体格检查'],
+            candidateIds: [],
+            keyEvidenceIds: [],
+            citedGuidelineIds: [],
+            clinicalOverview: {
+              keyInfo: {
+                summary: '劳力性胸闷 3 周，停下休息数分钟缓解。',
+                infoGaps: ['尚未记录心肺听诊'],
+              },
+              diagnosis: {
+                intro: '优先评估劳力性心肌缺血，同时排查非心源性胸痛。',
+                items: [{
+                  code: 'I20.800',
+                  label: '劳力性心绞痛',
+                  rationale: '典型劳力诱发胸闷、休息缓解。',
+                  missingEvidence: '尚缺心电图与肌钙蛋白。',
+                }],
+              },
+              workup: {
+                goal: '排除急性心肌损伤并评估冠脉缺血。',
+                strategy: '优先 12 导联心电图及高敏肌钙蛋白。',
+              },
+              treatment: {
+                goal: '明确诊断后控制缺血症状并启动二级预防。',
+                strategy: '核实阿司匹林耐受性与出血风险后再拟定方案。',
+                medicationNotes: ['开具他汀前核对基线肝酶'],
+                dispositionAlert: '若静息持续胸痛超过 15 分钟请立即评估急诊转运或住院收治。',
+              },
+            },
+          }),
+        }
+      },
+    },
+    authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const { doctor, caseId, get, post } = await setupConsultedCoronaryCase(
+    runtime,
+    'chest-a',
+    '最近三个星期上坡或者走快了就胸口发紧，停下来三分钟就缓解了。',
+    false,
+  )
+  const promptPath = `/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`
+
+  // 1. 专病启用态：四卡 clinicalOverview 完整落库
+  const r1 = await waitForAdvice(() => get(promptPath, doctor))
+  expect(r1.adviceRun?.status).toBe('completed')
+  expect(r1.adviceHistory?.[0]?.clinicalOverview).toMatchObject({
+    keyInfo: { summary: expect.stringContaining('劳力性胸闷'), infoGaps: ['尚未记录心肺听诊'] },
+    diagnosis: { intro: expect.stringContaining('劳力性心肌缺血'), items: [expect.objectContaining({ code: 'I20.800' })] },
+    workup: { goal: expect.stringContaining('排除急性心肌损伤') },
+    treatment: { dispositionAlert: expect.stringContaining('急诊转运或住院收治') },
+  })
+
+  // 2. 停用专病包进入普通号：即使模型仍输出四卡，服务端强制剥离 diagnosis/workup/treatment
+  const packsPath = `/api/his/v1/outpatient/cases/${caseId}/disease-packs`
+  const packs = diseasePackRuntimeBundleSchema.parse(await get(packsPath, doctor)).packs
+  const cadPack = packs.find(pack => pack.packId === 'coronary-cad')!
+  const disableRes = await post(`${packsPath}/coronary-cad/toggle`, doctor, {
+    expectedVersion: cadPack.manualOverrideVersion,
+    overrideMode: 'disabled',
+  })
+  expect(disableRes.status, await disableRes.clone().text()).toBe(200)
+
+  const r2 = await waitForAdvice(() => get(promptPath, doctor))
+  expect(r2.adviceRun?.status).toBe('completed')
+  expect(r2.adviceHistory?.[0]?.packId).toBeUndefined()
+  expect(r2.adviceHistory?.[0]?.clinicalOverview).toEqual({
+    keyInfo: {
+      summary: '劳力性胸闷 3 周，停下休息数分钟缓解。',
+      infoGaps: ['尚未记录心肺听诊'],
+    },
+  })
+
+  // 3. 重新启用专病包并模拟局部超限：容错降级剥离超限字段，核心 general 与合法子字段仍正常落库
+  const packs2 = diseasePackRuntimeBundleSchema.parse(await get(packsPath, doctor)).packs
+  const cadPack2 = packs2.find(pack => pack.packId === 'coronary-cad')!
+  mode = 'oversized'
+  const enableRes = await post(`${packsPath}/coronary-cad/toggle`, doctor, {
+    expectedVersion: cadPack2.manualOverrideVersion,
+    overrideMode: 'enabled',
+  })
+  expect(enableRes.status, await enableRes.clone().text()).toBe(200)
+
+  const r3 = await waitForAdvice(() => get(promptPath, doctor))
+  expect(r3.adviceRun?.status).toBe('completed')
+  expect(r3.adviceHistory?.[0]?.general?.judgment).toBe('超限降级测试：核心通用判断仍完整落库。')
+  expect(r3.adviceHistory?.[0]?.clinicalOverview).toEqual({
+    keyInfo: { infoGaps: ['保留合法缺口'] },
+    workup: { goal: '保留合法检查目标' },
+  })
+
+  // 4. 违禁模式（caseTruth）出现在 clinicalOverview 中时整轮被拦截，不覆盖已有修订
+  mode = 'forbidden'
+  const editRes = await post('/api/his/v1/clinical-changesets/actions/edit', doctor, {
+    input: {
+      subjectKind: 'outpatient', subjectId: caseId, expectedRev: 0,
+      edits: [{ groupKind: 'clinical-note', operations: [
+        { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: '活动后胸闷三周复核' },
+      ] }],
+    },
+  })
+  expect(editRes.status, await editRes.clone().text()).toBe(200)
+  const r4 = await waitForAdvice(() => get(promptPath, doctor))
+  expect(r4.adviceRun?.status).toBe('failed')
+  expect(r4.adviceRun?.failureReason).toContain('forbidden')
+  expect(r4.adviceHistory?.[0]?.revision).toBe(r3.adviceHistory?.[0]?.revision)
+}, 60_000)

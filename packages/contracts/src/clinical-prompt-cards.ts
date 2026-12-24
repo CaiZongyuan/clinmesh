@@ -390,10 +390,42 @@ export const generalAdviceSchema = z.strictObject({
   missing: z.array(nonEmptyText).max(8),
 })
 
+export const outpatientAdviceClinicalOverviewDiagnosisItemSchema = z.strictObject({
+  candidateId: boundedId.optional(),
+  code: boundedCode.optional(),
+  label: z.string().trim().min(1).max(120),
+  rationale: z.string().trim().min(1).max(240).optional(),
+  missingEvidence: z.string().trim().min(1).max(200).optional(),
+})
+export type OutpatientAdviceClinicalOverviewDiagnosisItem = z.infer<typeof outpatientAdviceClinicalOverviewDiagnosisItemSchema>
+
+export const outpatientAdviceClinicalOverviewSchema = z.strictObject({
+  keyInfo: z.strictObject({
+    summary: z.string().trim().min(1).max(320).optional(),
+    infoGaps: z.array(z.string().trim().min(1).max(160)).max(6).optional(),
+  }).optional(),
+  diagnosis: z.strictObject({
+    intro: z.string().trim().min(1).max(240).optional(),
+    items: z.array(outpatientAdviceClinicalOverviewDiagnosisItemSchema).max(6).optional(),
+  }).optional(),
+  workup: z.strictObject({
+    goal: z.string().trim().min(1).max(200).optional(),
+    strategy: z.string().trim().min(1).max(240).optional(),
+  }).optional(),
+  treatment: z.strictObject({
+    goal: z.string().trim().min(1).max(200).optional(),
+    strategy: z.string().trim().min(1).max(240).optional(),
+    medicationNotes: z.array(z.string().trim().min(1).max(180)).max(4).optional(),
+    dispositionAlert: z.string().trim().min(1).max(240).optional(),
+  }).optional(),
+})
+export type OutpatientAdviceClinicalOverview = z.infer<typeof outpatientAdviceClinicalOverviewSchema>
+
 export const outpatientAdviceSchema = chestPainAssessmentSchema.partial({
   sessionId: true, respondent: true, complaint: true, packId: true, packVersion: true,
 }).extend({
   general: generalAdviceSchema.optional(),
+  clinicalOverview: outpatientAdviceClinicalOverviewSchema.optional(),
   candidates: z.array(outpatientAdviceCandidateSchema).optional(),
   suggestedPack: z.strictObject({
     packId: nonEmptyId, packVersion: nonEmptyId, quote: z.string().min(1).optional(), factVersion: z.int().nonnegative(),

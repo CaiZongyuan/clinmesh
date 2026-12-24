@@ -818,6 +818,7 @@ export function AdviceCards({
 
             {overview.diagnosis.confirmedEntries.length === 0
               && overview.diagnosis.draftEntries.length === 0
+              && overview.diagnosis.assessmentItems.length === 0
               && differentialItems.length === 0 ? (
                 <p className="m-0 text-xs text-muted-foreground">
                   {active
@@ -829,7 +830,7 @@ export function AdviceCards({
             {overview.diagnosis.confirmedEntries.map(entry => (
               <div className="flex flex-col gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0" key={entry.id}>
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-semibold text-foreground">
+                  <span className="min-w-0 font-semibold break-words text-foreground">
                     {entry.display}
                     {entry.code ? (
                       <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">({entry.code})</span>
@@ -839,7 +840,19 @@ export function AdviceCards({
                     {entry.roleLabel} · {entry.statusLabel}
                   </Badge>
                 </div>
-                {entry.note ? <p className="m-0 text-xs text-muted-foreground">{entry.note}</p> : null}
+                {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
+                {entry.rationale ? (
+                  <p className="m-0 text-xs break-words text-muted-foreground" data-testid="diagnosis-entry-rationale">
+                    <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+                    {entry.rationale}
+                  </p>
+                ) : null}
+                {entry.missingEvidence ? (
+                  <p className="m-0 text-xs break-words text-warning" data-testid="diagnosis-entry-missing">
+                    <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+                    {entry.missingEvidence}
+                  </p>
+                ) : null}
               </div>
             ))}
 
@@ -849,7 +862,7 @@ export function AdviceCards({
                 key={entry.id}
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-medium text-foreground">
+                  <span className="min-w-0 font-medium break-words text-foreground">
                     {entry.display}
                     {entry.code ? (
                       <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">({entry.code})</span>
@@ -859,9 +872,56 @@ export function AdviceCards({
                     {entry.roleLabel} · {entry.statusLabel}
                   </Badge>
                 </div>
-                {entry.note ? <p className="m-0 text-xs text-muted-foreground">{entry.note}</p> : null}
+                {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
+                {entry.rationale ? (
+                  <p className="m-0 text-xs break-words text-muted-foreground" data-testid="diagnosis-entry-rationale">
+                    <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+                    {entry.rationale}
+                  </p>
+                ) : null}
+                {entry.missingEvidence ? (
+                  <p className="m-0 text-xs break-words text-warning" data-testid="diagnosis-entry-missing">
+                    <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+                    {entry.missingEvidence}
+                  </p>
+                ) : null}
               </div>
             ))}
+
+            {active && overview.diagnosis.assessmentItems.length > 0 ? (
+              <div className="flex flex-col gap-1.5" data-testid="diagnosis-assessment-items">
+                {overview.diagnosis.assessmentItems.map(item => (
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/25 px-2.5 py-1.5 text-xs"
+                    key={item.id}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="min-w-0 font-medium break-words text-foreground">
+                        {item.label}
+                        {item.code ? (
+                          <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">({item.code})</span>
+                        ) : null}
+                      </span>
+                      <Badge className="shrink-0 px-1.5 py-0 text-[10px]" variant="outline">
+                        {zh ? '待排鉴别' : 'Differential'}
+                      </Badge>
+                    </div>
+                    {item.rationale ? (
+                      <p className="m-0 break-words text-muted-foreground">
+                        <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+                        {item.rationale}
+                      </p>
+                    ) : null}
+                    {item.missingEvidence ? (
+                      <p className="m-0 break-words text-warning">
+                        <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+                        {item.missingEvidence}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
 
             {overview.diagnosis.keyEvidence.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5" data-testid="diagnosis-key-evidence">
@@ -1038,6 +1098,20 @@ export function AdviceCards({
               </div>
             ) : null}
 
+            {active && overview.treatment.medicationNotes.length > 0 ? (
+              <div
+                className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground"
+                data-testid="treatment-medication-notes"
+              >
+                <span className="font-semibold text-foreground">{zh ? '用药要点' : 'Medication notes'}</span>
+                <ul className="m-0 list-disc space-y-0.5 pl-4 break-words">
+                  {overview.treatment.medicationNotes.map(note => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
             {overview.treatment.attentionNote ? (
               <p className="m-0 rounded-md border border-info/30 bg-info/5 px-2.5 py-1.5 text-xs text-foreground/90">
                 <strong className="text-info">{zh ? '随访与警示：' : 'Caution: '}</strong>
@@ -1116,6 +1190,8 @@ export function AdviceCards({
               && overview.treatment.draftMedications.length === 0
               && !overview.treatment.hasNoMedication
               && managementItems.length === 0
+              && overview.treatment.medicationNotes.length === 0
+              && !overview.treatment.admissionAssessmentHint
               && overview.treatment.allergyLabels.length === 0 ? (
                 <p className="m-0 text-xs text-muted-foreground">
                   {zh ? '待确证主诊断并核实安全红线后于中栏处方页拟定治疗方案。' : 'Formulate treatment plan in the Prescription tab once primary diagnosis is confirmed.'}
