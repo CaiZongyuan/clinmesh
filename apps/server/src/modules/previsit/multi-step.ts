@@ -36,7 +36,10 @@ const TURN_WORKFLOW_INSTRUCTION = [
   '- 仅当患者明确提出希望转达给医生解答的具体疑问时调用 stage_patient_question；打招呼（如“你好”）、简单应答或症状陈述不要调用。',
   '- 结束工具阶段前必须且只能调用一个终结工具：优先选用结构化提问工具（ask_body_location / ask_timeline / ask_single_choice / ask_multi_choice / ask_scale / ask_number / ask_medication / ask_document / ask_conflict），仅在确实无法预设选项时才用 ask_free_text；中途答疑用 keep_question；收尾用 finish_intake。',
   '- 控件 title 仅写 2～16 字短标签（如“不适部位”“持续时间”），不要写完整问句。',
-  '- 工具回执后，只用 1 句简短自然的口语承接患者刚才的话并提出这 1 个问题：不要叠加第二个问题，不要复述控件标题或逐条念出选项。',
+  '- 工具回执后，用 2～3 句温暖、自然、有引导性的口语回复（约 60～180 字，严守 500 字上限且每轮只问 1 个核心问题、不叠加第二个问题）：',
+  '  1) 先用“您刚才提到……”自然承接确认新信息，让患者知道重点已记下；',
+  '  2) 遇到抽象维度给 1 句生活化例子或标尺降低回忆门槛（严禁下诊断、给治疗建议或举例具体用药剂量如“一片/5mg”）；',
+  '  3) 自然提出本轮唯一问题并轻引下方卡片（不机械复述控件标题或逐条念出全部选项）。',
 ].join('\n')
 
 const MATERIAL_CONTEXT_INSTRUCTION = [
@@ -239,13 +242,13 @@ const simpleOptionWireSchema = z.object({
 
 const choiceOptionWireSchema = z.object({
   label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
-  description: z.string().trim().min(1).max(120).optional().describe('可选补充说明'),
+  description: z.string().trim().min(1).max(120).optional().describe('可选 6～24 字大白话补充说明；遇到抽象或易混淆体感概念（如压榨感与针刺痛、天旋地转与头昏沉、突发与渐进）建议填写'),
   role: optionRoleSchema.optional().describe('选项语义角色'),
 })
 
 const multiChoiceOptionWireSchema = z.object({
   label: z.string().trim().min(1).max(60).describe('简短自然中文选项文字'),
-  description: z.string().trim().min(1).max(120).optional().describe('可选补充说明'),
+  description: z.string().trim().min(1).max(120).optional().describe('可选 6～24 字大白话补充说明；遇到抽象或易混淆体感概念（如压榨感与针刺痛、天旋地转与头昏沉、突发与渐进）建议填写'),
   role: optionRoleSchema.optional().describe('选项语义角色'),
   exclusive: z.boolean().optional().describe('是否为互斥项（如“以上都没有”）'),
 })
@@ -378,6 +381,7 @@ const askConflictArgsSchema = z.strictObject({
 
 const askFreeTextArgsSchema = z.strictObject({
   ...baseTurnMetaShape,
+  placeholder: z.string().trim().min(1).max(60).optional().describe('可选底部输入框引导示例（不含诊断、具体药名或剂量数字，如“例如：写下药盒上的名称，记不清全名也可以写大概”）'),
 })
 
 const keepQuestionArgsSchema = z.strictObject({
@@ -493,13 +497,13 @@ const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
   }),
   defineTool({
     name: 'ask_single_choice',
-    description: '弹出单选卡片追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）',
+    description: '弹出单选卡片追问本轮唯一问题（如单次持续时长、诱因、缓解方式、起病方式、过敏或慢病史）；遇到抽象或易混淆概念建议为选项补写 6～24 字大白话 description',
     wireSchema: askSingleChoiceWireSchema,
     terminal: true,
   }),
   defineTool({
     name: 'ask_multi_choice',
-    description: '弹出多选卡片一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）',
+    description: '弹出多选卡片一次核对同类伴随症状或诱因（可附带 exclusive=true 的“以上都没有”）；遇到抽象或易混淆症状建议为选项补写 6～24 字大白话 description',
     wireSchema: askMultiChoiceWireSchema,
     terminal: true,
   }),
@@ -566,6 +570,35 @@ const TOOL_DEFS: readonly PrevisitMultiStepToolDef[] = [
 ]
 
 export const PREVISIT_MULTI_STEP_TOOL_DEFS = TOOL_DEFS
+
+function buildWidgetReplyInstruction(widget: PrevisitWidget): string {
+  const basePrefix = '控件已在下方展示。接下来请用 2～3 句温暖、自然、有引导性的口语回复（先用“您刚才提到……”承接新信息，再提出这 1 个问题）：不要叠加第二个问题，不要复述控件标题。'
+  switch (widget.kind) {
+    case 'body_atlas':
+      return `${basePrefix}轻引患者在下方示意图中点选最不舒服的区域（可多选，位置说不准也可以选不确定）。`
+    case 'scale':
+      return widget.scaleType === 'temperature'
+        ? `${basePrefix}请患者填写或拖动选择实测体温数值，没测过也可以直接说明。`
+        : `${basePrefix}用一句话给出量表刻度对应的生活体感（0 分无不适、5 分明显影响日常活动、10 分难以忍受），引导患者拖动滑块选择大概程度。`
+    case 'timeline':
+      return `${basePrefix}结合生活参照帮患者回忆起病时间，提示可直接点下方时间选项或选择具体日期，记不清也可选说不清。`
+    case 'single_choice':
+      return `${basePrefix}用大白话举 1～2 个生活参照帮患者对照，轻引点选最接近的一项，拿不准可选不确定或说不清；不要逐条念出选项。`
+    case 'multi_choice':
+      return `${basePrefix}用大白话举 1～2 个生活参照帮患者对照，提示可同时勾选多项符合的情况，没有或拿不准也可点对应项；不要逐条念出选项。`
+    case 'number':
+      return `${basePrefix}温和说明填写这个数值的作用，提醒按平时记录或测量结果填写单位「${widget.unit}」即可，记不清可直接说明。`
+    case 'medication':
+      return `${basePrefix}温和说明核对目的，提示按实际情况勾选记录中的药物是否仍在服用，也提醒可补充平时常吃的慢病药或中成药。`
+    case 'document':
+      return `${basePrefix}温和说明补充资料会交给医生参考，引导点击下方上传相关照片或报告，暂时没有也可以先跳过。`
+    case 'conflict':
+      return `${basePrefix}温和说明前后记录有点不太一致、需要帮医生核实准确，轻引患者点选更符合现在情况的一项；不要带责备语气。`
+    case 'free_text':
+    case 'final_review':
+      return `${basePrefix}用自然口语引导患者完成本轮回复。`
+  }
+}
 
 function hashKey(data: unknown) {
   return createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -823,7 +856,7 @@ export async function suggestMultiStep(
           widgetKind: checked.widget.kind,
           widgetTitle: checked.widget.title,
           ...('options' in checked.widget ? { options: checked.widget.options.map(option => option.label) } : {}),
-          instruction: '控件已在下方展示。接下来请只用1句简短自然的口语承接患者刚才的话并提出这1个问题：不要叠加第二个问题，不要复述控件标题或逐条念出选项。',
+          instruction: buildWidgetReplyInstruction(checked.widget),
         },
       }
     }
@@ -978,16 +1011,42 @@ export async function suggestMultiStep(
     if (name === 'ask_free_text') {
       const parsed = askFreeTextArgsSchema.safeParse(args)
       if (!parsed.success) return { error: true, result: { error: 'ask_free_text 参数无效（需提供 topic）' } }
+      if (parsed.data.placeholder !== undefined) {
+        const snap = workspace.snapshot()
+        const previewIds = new Set([...visibleFactIds, ...snap.previewFacts.map(item => item.factId)])
+        const checked = validateAndBuildWidget(
+          {
+            kind: 'free_text',
+            id: toWidgetId(parsed.data.topic, name),
+            title: '补充说明',
+            placeholder: parsed.data.placeholder,
+          },
+          {
+            forbiddenTerms,
+            authorizedRecords,
+            visibleFactIds: previewIds,
+          },
+        )
+        if (!checked.ok) {
+          rejected.push('widget')
+          return { error: true, result: { error: '输入框引导示例未通过安全或格式校验，请勿包含诊断、药名或剂量数字' } }
+        }
+        selectedWidget = checked.widget
+      } else {
+        selectedWidget = null
+      }
       selectedTerminal = name
-      selectedWidget = null
       applyTurnMeta(parsed.data)
       return {
         terminal: true,
         result: {
           selected: name,
           topic: selectedGap,
-          widgetKind: null,
-          instruction: '本轮不展示卡片，患者将直接在输入框文字回复。请只用1句简短自然的口语提出这1个问题，不要一口气连问多个问题。',
+          widgetKind: selectedWidget?.kind ?? null,
+          ...(selectedWidget?.kind === 'free_text' && selectedWidget.placeholder !== undefined
+            ? { placeholder: selectedWidget.placeholder }
+            : {}),
+          instruction: '本轮不展示选择卡片，患者将直接在输入框文字回复。请用 2～3 句温暖、自然的口语回复：先用“您刚才提到……”承接新信息，再给一个贴近日常、好模仿的回答示范（严禁包含具体剂量数字或诊疗建议），最后只提出这 1 个问题，绝不连问多个问题。',
         },
       }
     }
@@ -1009,7 +1068,7 @@ export async function suggestMultiStep(
         result: {
           selected: name,
           keptWidgetKind: selectedWidget?.kind ?? null,
-          instruction: '请用日常口语简短回应患者疑问，不提供诊断、用药或治疗建议，自然引导回到原问题。',
+          instruction: '请用 2～3 句日常口语温和回应患者疑问（不提供诊断、用药或治疗建议），简短说明问这项信息的目的，再自然引导回到原问题。',
         },
       }
     }
@@ -1033,7 +1092,7 @@ export async function suggestMultiStep(
         result: {
           selected: name,
           closure,
-          instruction: '核对卡片已在下方展示。请用1句简短自然的话请患者核对后提交，或告知仍可继续补充。',
+          instruction: '核对卡片已在下方展示。请用 2～3 句自然口语简短回顾已为医生整理好的核心要点（不含诊断或治疗建议），请患者核对下方清单后交给医生，并温和提醒如有外院报告、药盒照片或想当面问医生的问题也可继续补充。',
         },
       }
     }

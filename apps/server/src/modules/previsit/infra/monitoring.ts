@@ -313,8 +313,9 @@ function sanitizeMonitorText(raw: string, extraSecrets: Iterable<string> = []): 
     .replace(/data:(?:image|application)\/[^;\s]+;base64,[A-Za-z0-9+/=]+/giu, '[已脱敏媒体载荷]')
     .replace(/(?:chain[-_\s]?of[-_\s]?thought)\s*[:=][^\n]*/giu, '[已脱敏推理内容]')
     .replace(/\b(?:x-api-key|api[_-]?key)\s*[:=]\s*[^\s"',}]+/giu, '[已脱敏密钥]')
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/giu, 'Bearer [已脱敏]')
+    .replace(/\bBearer\s+[\w.\-+/=]+/giu, 'Bearer [已脱敏]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[已脱敏密钥]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)1[3-9]\d{9}(?!\d)/gi, '[已脱敏隐私信息]')
   return redactLlmSecrets(withoutHidden, extraSecrets).trim()
 }
 

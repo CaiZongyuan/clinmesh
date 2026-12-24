@@ -8,6 +8,15 @@ export interface WidgetValidationContext {
   readonly visibleFactIds: ReadonlySet<string>
 }
 
+const UNCERTAIN_OPTION_RE = /^(?:不确定|不清楚|不太清楚|说不清|记不清|不知道)$/u
+
+function normalizeChoiceKey(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\s，,。！？!?.、·/／()（）【】[\]「」“”"'-]+/gu, '')
+    .toLowerCase()
+}
+
 export function validateAndBuildWidget(
   rawWidget: unknown,
   context: WidgetValidationContext,
@@ -21,13 +30,37 @@ export function validateAndBuildWidget(
   if ('prompt' in widget && widget.prompt) texts.push(widget.prompt)
   if ('placeholder' in widget && widget.placeholder) texts.push(widget.placeholder)
   if ('options' in widget) {
+    const seenKeys = new Set<string>()
     for (const option of widget.options) {
       texts.push(option.label)
       if ('description' in option && option.description) texts.push(option.description)
+      const key = normalizeChoiceKey(option.label)
+      if (key.length > 0 && seenKeys.has(key)) {
+        return { ok: false, reason: 'widget_duplicate_options' }
+      }
+      seenKeys.add(key)
     }
   }
   if (texts.some(text => unsafe(text, context.forbiddenTerms))) {
     return { ok: false, reason: 'widget_guard_rejected' }
+  }
+
+  if (widget.kind === 'single_choice') {
+    const normalizedOptions = widget.options.map(option => (
+      option.role === 'deny' && UNCERTAIN_OPTION_RE.test(option.label.trim())
+        ? { ...option, role: 'unknown' as const }
+        : option
+    ))
+    return { ok: true, widget: { ...widget, options: normalizedOptions } }
+  }
+
+  if (widget.kind === 'multi_choice') {
+    const normalizedOptions = widget.options.map(option => (
+      option.role === 'deny' && UNCERTAIN_OPTION_RE.test(option.label.trim())
+        ? { ...option, role: 'unknown' as const }
+        : option
+    ))
+    return { ok: true, widget: { ...widget, options: normalizedOptions } }
   }
 
   if (widget.kind === 'conflict' && !context.visibleFactIds.has(widget.factId)) {

@@ -18,7 +18,9 @@ import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort, type PrevisitMult
 import type { PatientChannelSession } from '../identity/ports.ts'
 
 export function openingReply(respondent: 'self' | 'family' = 'self') {
-  return respondent === 'family' ? '您好，我是预问诊助手。患者今天想请医生看什么？' : '您好，我是预问诊助手。今天想请医生看什么？'
+  return respondent === 'family'
+    ? '您好，我是预问诊助手。候诊时我先帮您把患者的情况理清楚，进诊室医生能更快抓住重点。您可以直接说说患者最不舒服的地方和大概持续多久，手头有外院报告或药盒也可以拍照发给我，说不清医学名词没关系。'
+    : '您好，我是预问诊助手。候诊时我先帮您把情况理清楚，进诊室医生能更快抓住重点。您可以直接说说今天最不舒服的地方和大概持续多久，手头有外院报告或药盒也可以拍照发给我，说不清医学名词没关系。'
 }
 
 export function rawTurn(): PrevisitTurn {

@@ -10,6 +10,11 @@ import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import type { PrevisitMultiStepProvider, PrevisitMultiStepStepInput, PrevisitMultiStepStepResult } from '../src/kernel/index.ts'
 import { VISIT_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { PREVISIT_MULTI_STEP_TOOL_DEFS } from '../src/modules/previsit/multi-step.ts'
+import { unsafe } from '../src/modules/previsit/output-guard.ts'
+import { openingReply } from '../src/modules/previsit/turn.ts'
+import { validateAndBuildWidget } from '../src/modules/previsit/widgets.ts'
+import { previsitMonitorSessionDetailSchema } from '@clinmesh/contracts/previsit-monitor'
+import { signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -453,7 +458,8 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(v1.latestTurn?.widget).toBeNull()
     expect(v1.latestTurn?.questions ?? []).toEqual([])
     expect(receipts.freeText).toMatchObject({ widgetKind: null })
-    expect(String(receipts.freeText?.instruction)).toContain('只用1句')
+    expect(String(receipts.freeText?.instruction)).toContain('2～3 句')
+    expect(String(receipts.freeText?.instruction)).toContain('绝不连问多个问题')
 
     const v2 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v1.revision, text: '我现在胸闷' })).json())
     expect(longTitleError).toContain('≤32字')
@@ -564,5 +570,113 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
       time: null,
       q: { trigger: 'exertion', relief: 'rest', episodeDuration: '3～5分钟', character: 'tightness' },
     })
+  })
+
+  it('引导增强与输出卫生校验：openingReply 通过守卫、ask_free_text 支持安全 placeholder 并拦截剂量指令、选项归一化去重与不确定纠偏、trace PII/Bearer 脱敏', async context => {
+    expect(unsafe(openingReply('self'), [])).toBe(false)
+    expect(unsafe(openingReply('family'), [])).toBe(false)
+
+    const dupResult = validateAndBuildWidget(
+      {
+        kind: 'single_choice',
+        id: 'dup-check',
+        title: '伴随症状',
+        options: [
+          { id: 'o1', label: '胸闷' },
+          { id: 'o2', label: '胸闷！' },
+        ],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set() },
+    )
+    expect(dupResult).toEqual({ ok: false, reason: 'widget_duplicate_options' })
+
+    const roleResult = validateAndBuildWidget(
+      {
+        kind: 'single_choice',
+        id: 'role-check',
+        title: '是否发生',
+        options: [
+          { id: 'o1', label: '有', role: 'normal' },
+          { id: 'o2', label: '不确定', role: 'deny' },
+        ],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set() },
+    )
+    expect(roleResult.ok).toBe(true)
+    if (roleResult.ok && roleResult.widget.kind === 'single_choice') {
+      expect(roleResult.widget.options[1]?.role).toBe('unknown')
+    }
+
+    const multiRoleResult = validateAndBuildWidget(
+      {
+        kind: 'multi_choice',
+        id: 'multi-role-check',
+        title: '伴随情况',
+        options: [
+          { id: 'm1', label: '出汗', role: 'normal' },
+          { id: 'm2', label: '说不清', role: 'deny' },
+        ],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set() },
+    )
+    expect(multiRoleResult.ok).toBe(true)
+    if (multiRoleResult.ok && multiRoleResult.widget.kind === 'multi_choice') {
+      expect(multiRoleResult.widget.options[1]?.role).toBe('unknown')
+    }
+
+    let unsafePlaceholderError = ''
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [{
+            id: 'ft-bad', name: 'ask_free_text',
+            arguments: { topic: 'med.current', placeholder: '每天吃2片阿司匹林' },
+          }],
+        }
+      }
+      if (input.stepIndex === 2) {
+        const err = input.messages.find(m => m.role === 'toolResult' && m.toolName === 'ask_free_text')
+        if (err?.role === 'toolResult') unsafePlaceholderError = err.content
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [{
+            id: 'ft-ok', name: 'ask_free_text',
+            arguments: { topic: 'med.current', placeholder: '例如：写下药盒上的名称，记不清全名也可以写大概' },
+          }],
+        }
+      }
+      return {
+        text: '您刚才提到平时有服用慢病药。为了方便医生核对，您可以照着药盒写下名称，记不清全名也可以写大概。请问您目前每天主要在用哪些药？',
+        stopReason: 'stop',
+        toolCalls: [],
+      }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const sensitivePatientText = '我的电话是13812345678，身份证11010119900101123X，邮箱test@example.com，token Bearer abc.def-123'
+    const v1 = previsitTaskViewSchema.parse(await (await p.send({
+      action: 'message', revision: 0, text: sensitivePatientText,
+    })).json())
+    expect(unsafePlaceholderError).toContain('安全或格式校验')
+    expect(v1.latestTurn?.widget).toMatchObject({
+      kind: 'free_text',
+      placeholder: '例如：写下药盒上的名称，记不清全名也可以写大概',
+    })
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const detailRes = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${visit.registration.registrationId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(detailRes.status).toBe(200)
+    const detail = previsitMonitorSessionDetailSchema.parse(await detailRes.json())
+    const traceSerialized = JSON.stringify(detail)
+    expect(traceSerialized).toContain('[已脱敏隐私信息]')
+    expect(traceSerialized).toContain('Bearer [已脱敏]')
+    expect(traceSerialized).not.toContain('13812345678')
+    expect(traceSerialized).not.toContain('11010119900101123X')
+    expect(traceSerialized).not.toContain('test@example.com')
+    expect(traceSerialized).not.toContain('abc.def-123')
   })
 })

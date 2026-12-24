@@ -62,7 +62,8 @@ function sanitizeTraceSummary(raw: string, maxLen = 240): string {
     .replace(/<think>[\s\S]*?<\/think>/giu, '')
     .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
     .replace(/data:(?:image|application)\/[^;\s]+;base64,[A-Za-z0-9+/=]+/giu, '[media-redacted]')
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[key-redacted]')
+    .replace(/(?:Bearer\s+[\w.\-+/=]+|sk-[A-Za-z0-9_-]{8,})/gi, '[key-redacted]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)1[3-9]\d{9}(?!\d)/gi, '[pii-redacted]')
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned

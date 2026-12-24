@@ -57,7 +57,7 @@ const ZERO_USAGE: Usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 }
 
-const MOCK_FOLLOWUP_REPLY = '已收到您的情况，请问这种不适持续多久了，有没有其他伴随症状？'
+const MOCK_FOLLOWUP_REPLY = '您刚才提到的情况我已经记下来。为了方便医生判断病程，想先确认一下——这种不舒服大概持续多长时间了？您可以直接点下面最接近的一项，记不清也没关系。'
 
 export function inferPrevisitOpenAiCompat(
   baseUrl: string,

@@ -16,7 +16,7 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { expect, it, type TestContext } from 'vitest'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
 import { AuditQuery, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
-import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
+import { PREVISIT_TASK_PORT, openingReply } from '../src/modules/previsit/ports.ts'
 import { pharmacyQueueSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
 import { commandHeaders, createPaidMedicationCase, createRegisteredCase, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -81,7 +81,7 @@ it('PF-08 不装配门诊与助手也可创建任务、填写和交出，挂号�
     tasks.create(actor, { ...scope, visitDate, registration: card })
     const { request, sessionId } = await openPage(app, registrar, scope.visitId)
     const initial = await (await request()).json()
-    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
+    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: openingReply(), guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
     const text = '想问一下上次的结果'
     const sent = await request({ action: 'message', revision: 0, text })
     expect(sent.status, await sent.clone().text()).toBe(200)
