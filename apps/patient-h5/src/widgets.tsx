@@ -1,6 +1,19 @@
-import { Suspense, useState } from 'react'
-import { LazyPatientOpenUiRenderer, PatientBodyAtlas } from '@clinmesh/openui/patient'
-import { Check, FileUp, Pill } from 'lucide-react'
+import { Suspense, type ReactNode } from 'react'
+import {
+  LazyPatientOpenUiRenderer,
+  PatientBodyAtlas,
+  PatientChoiceCards,
+  PatientConfirmCard,
+  PatientConflictResolveCard,
+  PatientDocumentUploadCard,
+  PatientMedicationCheckCard,
+  PatientNumberInputCard,
+  PatientScaleSlider,
+  PatientTimelinePills,
+  type PatientChoiceCardsProps,
+  type PatientMedicationCheckCardProps,
+  type PrevisitIntakeAction,
+} from '@clinmesh/openui/patient'
 import type { PrevisitWidget } from './task.ts'
 
 const REGION_PARTS = {
@@ -8,19 +21,101 @@ const REGION_PARTS = {
   head: ['前额', '左侧头部', '右侧头部', '头顶', '后枕部', '不确定位置'],
 } as const
 
-function toggleValue(list: readonly string[], item: string): string[] {
-  return list.includes(item) ? list.filter(value => value !== item) : [...list, item]
+function buildRegionOptions(region: 'ear' | 'head'): PatientChoiceCardsProps['options'] {
+  return REGION_PARTS[region].map((label, index) => ({
+    id: `${region}-${index + 1}`,
+    label,
+    ...(label === '不确定位置' ? { exclusive: true, role: 'unknown' as const } : {}),
+  }))
 }
 
-function defaultScaleValue(min: number, max: number, step: number): number {
-  const raw = (min + max) / 2
-  const snapped = min + Math.round((raw - min) / step) * step
-  return Number(Math.min(max, Math.max(min, snapped)).toFixed(4))
+function mapMedicationRecords(
+  records: Extract<PrevisitWidget, { kind: 'medication' }>['records'],
+): PatientMedicationCheckCardProps['records'] {
+  if (!records || records.length === 0) return undefined
+  return records.map((record) => {
+    if (record.type === 'prescription') {
+      return {
+        id: record.id,
+        title: record.name,
+        subtitle: `${record.alias} · ${record.dose}`,
+        meta: `${record.date} · ${record.dept}`,
+      }
+    }
+    if (record.type === 'metric') {
+      return {
+        id: record.id,
+        title: `${record.name}：${record.value} ${record.unit}`,
+        meta: `${record.source} · ${record.date}`,
+      }
+    }
+    return {
+      id: record.id,
+      title: record.name,
+      meta: `${record.source} · ${record.date}`,
+    }
+  })
 }
 
-function formatNumberText(value: number, step: number): string {
-  const decimals = String(step).includes('.') ? String(step).split('.')[1]!.length : 0
-  return decimals > 0 ? value.toFixed(decimals) : String(Math.round(value))
+export function buildPrevisitWidgetOpenUiProgram(widget: PrevisitWidget): string | null {
+  switch (widget.kind) {
+    case 'free_text':
+      return null
+    case 'single_choice':
+      return `root = Col([node])\nnode = ChoiceCards(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.options)}, false)`
+    case 'multi_choice':
+      return `root = Col([node])\nnode = ChoiceCards(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.options)}, true)`
+    case 'timeline':
+      return `root = Col([node])\nnode = TimelinePills(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.options)}, ${JSON.stringify(Boolean(widget.allowExactDate))})`
+    case 'number': {
+      const options = {
+        ...(widget.min !== undefined ? { min: widget.min } : {}),
+        ...(widget.max !== undefined ? { max: widget.max } : {}),
+        ...(widget.step !== undefined ? { step: widget.step } : {}),
+        ...(widget.placeholder !== undefined ? { placeholder: widget.placeholder } : {}),
+      }
+      return `root = Col([node])\nnode = NumberInputCard(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.unit)}, ${JSON.stringify(options)})`
+    }
+    case 'scale': {
+      const options = {
+        step: widget.step,
+        unit: widget.unit,
+        scaleType: widget.scaleType,
+        ...(widget.ticks && widget.ticks.length > 0 ? { ticks: widget.ticks } : {}),
+      }
+      return `root = Col([node])\nnode = ScaleSlider(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.min)}, ${JSON.stringify(widget.max)}, ${JSON.stringify(options)})`
+    }
+    case 'body_atlas': {
+      if (widget.region === 'front' || widget.region === 'back' || widget.region === 'abdomen') {
+        return `root = Col([node])\nnode = BodyAtlas(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.region)})`
+      }
+      const options = buildRegionOptions(widget.region)
+      return `root = Col([node])\nnode = ChoiceCards(${JSON.stringify(widget.title)}, ${JSON.stringify(options)}, true, "发送")`
+    }
+    case 'medication': {
+      const records = mapMedicationRecords(widget.records)
+      const args: string[] = [JSON.stringify(widget.title)]
+      if (widget.prompt !== undefined) {
+        args.push(JSON.stringify(widget.prompt))
+        if (records) args.push(JSON.stringify(records))
+      } else if (records) {
+        args.push(JSON.stringify('请核实目前是否仍在服用以下记录中的药物'))
+        args.push(JSON.stringify(records))
+      }
+      return `root = Col([node])\nnode = MedicationCheckCard(${args.join(', ')})`
+    }
+    case 'document': {
+      const args: string[] = [JSON.stringify(widget.title)]
+      if (widget.prompt !== undefined) args.push(JSON.stringify(widget.prompt))
+      return `root = Col([node])\nnode = DocumentUploadCard(${args.join(', ')})`
+    }
+    case 'conflict':
+      return `root = Col([node])\nnode = ConflictResolveCard(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.previousValue)}, ${JSON.stringify(widget.currentQuote)}, ${JSON.stringify(widget.options)})`
+    case 'final_review': {
+      const summary = widget.prompt ?? '请核对已整理的诊前记录，确认后交给接诊医生，也可以继续补充。'
+      return `root = Col([node])\nnode = ConfirmCard(${JSON.stringify(widget.title)}, ${JSON.stringify(summary)}, "核对并交给医生", "我还有补充")`
+    }
+  }
 }
 
 export function PrevisitWidgetCard({
@@ -38,401 +133,173 @@ export function PrevisitWidgetCard({
   onOpenReview?: () => void
   onFocusComposer?: () => void
 }) {
-  const [selected, setSelected] = useState<string[]>([])
-  const [exactDate, setExactDate] = useState('')
-  const [numericValue, setNumericValue] = useState('')
-  const [numericError, setNumericError] = useState('')
-  const [scaleValue, setScaleValue] = useState<number>(() =>
-    widget.kind === 'scale' ? defaultScaleValue(widget.min, widget.max, widget.step) : 0,
-  )
-  const [regionPicked, setRegionPicked] = useState<string[]>([])
+  const program = buildPrevisitWidgetOpenUiProgram(widget)
+  if (program === null) return null
 
-  switch (widget.kind) {
-    case 'free_text':
-      return null
-
-    case 'single_choice':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-chip-list">
-            {widget.options.map((opt) => {
-              const muted = opt.role === 'deny' || opt.role === 'unknown' || opt.role === 'decline'
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={muted ? 'pv-chip muted' : 'pv-chip'}
-                  disabled={disabled}
-                  onClick={() => answer(opt.label)}
-                >
-                  <span className="pv-chip-label">{opt.label}</span>
-                  {opt.description && <span className="pv-chip-desc">{opt.description}</span>}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )
-
-    case 'multi_choice':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-chip-list">
-            {widget.options.map((opt) => {
-              const active = selected.includes(opt.label)
-              const muted = opt.role === 'deny' || opt.role === 'unknown' || opt.role === 'decline'
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  className={`pv-chip${muted ? ' muted' : ''}${active ? ' selected' : ''}`}
-                  disabled={disabled}
-                  onClick={() => {
-                    setSelected((prev) => {
-                      if (opt.exclusive) return prev.includes(opt.label) ? [] : [opt.label]
-                      const withoutExclusive = prev.filter(label =>
-                        !widget.options.some(item => item.exclusive && item.label === label),
-                      )
-                      return toggleValue(withoutExclusive, opt.label)
-                    })
-                  }}
-                >
-                  <span className="pv-chip-row">
-                    {active && <Check size={14} />}
-                    <span className="pv-chip-label">{opt.label}</span>
-                  </span>
-                  {opt.description && <span className="pv-chip-desc">{opt.description}</span>}
-                </button>
-              )
-            })}
-          </div>
-          <div className="pv-widget-actions">
-            <button
-              type="button"
-              className="btn accent"
-              disabled={disabled || !selected.length}
-              onClick={() => answer(selected.join('、'))}
-            >
-              确认发送
-            </button>
-          </div>
-        </div>
-      )
-
-    case 'timeline':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-chip-list">
-            {widget.options.map(opt => (
-              <button
-                key={opt.id}
-                type="button"
-                className="pv-chip"
-                disabled={disabled}
-                onClick={() => answer(opt.label)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          {widget.allowExactDate && (
-            <div className="pv-inline-row">
-              <input
-                type="date"
-                aria-label="具体日期"
-                className="pv-input"
-                disabled={disabled}
-                value={exactDate}
-                onChange={event => setExactDate(event.currentTarget.value)}
-              />
-              <button
-                type="button"
-                className="btn ghost"
-                disabled={disabled || !exactDate}
-                onClick={() => answer(exactDate)}
-              >
-                发送日期
-              </button>
-            </div>
-          )}
-        </div>
-      )
-
-    case 'number':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-inline-row">
-            <input
-              type="number"
-              aria-label={widget.title}
-              className="pv-input"
-              disabled={disabled}
-              min={widget.min}
-              max={widget.max}
-              step={widget.step}
-              placeholder={widget.placeholder ?? `请输入（${widget.unit}）`}
-              value={numericValue}
-              onChange={(event) => {
-                setNumericError('')
-                setNumericValue(event.currentTarget.value)
-              }}
-            />
-            <span className="pv-unit">{widget.unit}</span>
-          </div>
-          {numericError && <p role="alert" className="pv-inline-error">{numericError}</p>}
-          <div className="pv-widget-actions">
-            <button
-              type="button"
-              className="btn accent"
-              disabled={disabled || !numericValue.trim()}
-              onClick={() => {
-                const parsed = Number(numericValue)
-                if (!Number.isFinite(parsed)) {
-                  setNumericError('请输入有效数字')
-                  return
-                }
-                if (widget.min !== undefined && parsed < widget.min) {
-                  setNumericError(`不能小于 ${widget.min} ${widget.unit}`)
-                  return
-                }
-                if (widget.max !== undefined && parsed > widget.max) {
-                  setNumericError(`不能大于 ${widget.max} ${widget.unit}`)
-                  return
-                }
-                answer(`${numericValue.trim()} ${widget.unit}`)
-              }}
-            >
-              确认发送
-            </button>
-          </div>
-        </div>
-      )
-
-    case 'scale':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-scale-readout">
-            <b>{formatNumberText(scaleValue, widget.step)}</b>
-            <span>{widget.unit}</span>
-          </div>
-          <input
-            type="range"
-            aria-label={widget.title}
-            className="pv-scale-range"
-            disabled={disabled}
-            min={widget.min}
-            max={widget.max}
-            step={widget.step}
-            value={scaleValue}
-            onChange={event => setScaleValue(Number(event.currentTarget.value))}
-          />
-          {widget.ticks && widget.ticks.length > 0 && (
-            <div className="pv-scale-ticks" aria-hidden="true">
-              {widget.ticks.map(tick => (
-                <span key={`${tick.value}-${tick.label}`}>{tick.label}</span>
-              ))}
-            </div>
-          )}
-          <div className="pv-widget-actions">
-            <button
-              type="button"
-              className="btn accent"
-              disabled={disabled}
-              onClick={() => answer(`${formatNumberText(scaleValue, widget.step)}${widget.unit}`)}
-            >
-              确认发送
-            </button>
-          </div>
-        </div>
-      )
-
-    case 'body_atlas': {
-      if (widget.region === 'front' || widget.region === 'back' || widget.region === 'abdomen') {
-        const openUiProgram = `root = Col([atlas])\natlas = BodyAtlas(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.region)})`
-        return (
-          <div role="group" aria-label={widget.title} className="pv-widget">
-            <div className="pv-widget-title">{widget.title}</div>
-            <Suspense fallback={<PatientBodyAtlas defaultView={widget.region} disabled={disabled} onSend={answer} />}>
-              <LazyPatientOpenUiRenderer
-                program={openUiProgram}
-                hidePrompt
-                fallbackText={widget.title}
-                onIntakeAction={disabled ? undefined : (action => {
-                  if (action.kind === 'message') answer(action.text)
-                })}
-              />
-            </Suspense>
-          </div>
-        )
-      }
-      const parts = REGION_PARTS[widget.region]
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-chip-list">
-            {parts.map((part) => {
-              const active = regionPicked.includes(part)
-              const unsure = part === '不确定位置'
-              return (
-                <button
-                  key={part}
-                  type="button"
-                  aria-pressed={active}
-                  className={`pv-chip${unsure ? ' muted' : ''}${active ? ' selected' : ''}`}
-                  disabled={disabled}
-                  onClick={() => {
-                    setRegionPicked((prev) => {
-                      if (unsure) return prev.includes(part) ? [] : [part]
-                      return toggleValue(prev.filter(item => item !== '不确定位置'), part)
-                    })
-                  }}
-                >
-                  {active && <Check size={14} />}
-                  <span>{part}</span>
-                </button>
-              )
-            })}
-          </div>
-          <div className="pv-widget-actions">
-            <button
-              type="button"
-              className="btn accent"
-              disabled={disabled || !regionPicked.length}
-              onClick={() => answer(regionPicked.join('、'))}
-            >
-              发送
-            </button>
-          </div>
-        </div>
-      )
+  const handleAction = (action: PrevisitIntakeAction) => {
+    switch (action.kind) {
+      case 'message':
+        answer(action.text)
+        break
+      case 'upload':
+        onUpload?.()
+        break
+      case 'confirm':
+        onOpenReview?.()
+        break
+      case 'edit':
+        onFocusComposer?.()
+        break
     }
-
-    case 'medication':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">
-            <Pill size={15} />
-            <span>{widget.title}</span>
-          </div>
-          <p className="pv-widget-hint">
-            {widget.prompt ?? '请核实目前是否仍在服用以下记录中的药物'}
-          </p>
-          {widget.records && widget.records.length > 0 && (
-            <div className="pv-record-list">
-              {widget.records.map((record) => {
-                if (record.type === 'prescription') {
-                  return (
-                    <div key={record.id} className="pv-record-item">
-                      <strong>{record.name}</strong>
-                      <span className="pv-record-meta">{record.alias} · {record.dose}</span>
-                      <span className="pv-record-meta">{record.date} · {record.dept}</span>
-                    </div>
-                  )
-                }
-                if (record.type === 'metric') {
-                  return (
-                    <div key={record.id} className="pv-record-item">
-                      <strong>{record.name}：{record.value} {record.unit}</strong>
-                      <span className="pv-record-meta">{record.source} · {record.date}</span>
-                    </div>
-                  )
-                }
-                return (
-                  <div key={record.id} className="pv-record-item">
-                    <strong>{record.name}</strong>
-                    <span className="pv-record-meta">{record.source} · {record.date}</span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-          <div className="pv-chip-list">
-            {['仍在按原方案服用', '已调整或停药', '目前未在服用'].map(choice => (
-              <button
-                key={choice}
-                type="button"
-                className="pv-chip"
-                disabled={disabled}
-                onClick={() => answer(choice)}
-              >
-                {choice}
-              </button>
-            ))}
-          </div>
-        </div>
-      )
-
-    case 'document':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget">
-          <div className="pv-widget-title">
-            <FileUp size={15} />
-            <span>{widget.title}</span>
-          </div>
-          {widget.prompt && <p className="pv-widget-hint">{widget.prompt}</p>}
-          <div className="pv-widget-actions">
-            <button type="button" className="btn accent" disabled={disabled} onClick={() => onUpload?.()}>
-              上传资料
-            </button>
-            <button type="button" className="btn ghost" disabled={disabled} onClick={() => answer('暂时没有相关资料')}>
-              暂时没有相关资料
-            </button>
-          </div>
-        </div>
-      )
-
-    case 'conflict':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget pv-conflict">
-          <div className="pv-widget-title">{widget.title}</div>
-          <div className="pv-conflict-box">
-            <div>
-              <span className="pv-conflict-label">之前记录</span>
-              <p>{widget.previousValue}</p>
-            </div>
-            <div>
-              <span className="pv-conflict-label">刚才提到</span>
-              <p>{widget.currentQuote}</p>
-            </div>
-          </div>
-          <div className="pv-chip-list">
-            {widget.options.map(opt => (
-              <button
-                key={opt.id}
-                type="button"
-                className="pv-chip"
-                disabled={disabled}
-                onClick={() => answer(opt.label)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )
-
-    case 'final_review':
-      return (
-        <div role="group" aria-label={widget.title} className="pv-widget pv-final-review">
-          <div className="pv-widget-title">{widget.title}</div>
-          <p className="pv-widget-hint">
-            {widget.prompt ?? '请核对已整理的诊前记录，确认后交给接诊医生，也可以继续补充。'}
-          </p>
-          <div className="pv-widget-actions">
-            <button type="button" className="btn primary" disabled={disabled} onClick={() => onOpenReview?.()}>
-              核对并交给医生
-            </button>
-            <button type="button" className="btn ghost" disabled={disabled} onClick={() => onFocusComposer?.()}>
-              我还有补充
-            </button>
-          </div>
-        </div>
-      )
   }
+
+  let fallback: ReactNode
+  switch (widget.kind) {
+    case 'single_choice':
+      fallback = (
+        <PatientChoiceCards
+          title={widget.title}
+          options={widget.options}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'multi_choice':
+      fallback = (
+        <PatientChoiceCards
+          title={widget.title}
+          options={widget.options}
+          multi
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'timeline':
+      fallback = (
+        <PatientTimelinePills
+          title={widget.title}
+          options={widget.options}
+          allowExactDate={widget.allowExactDate}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'number':
+      fallback = (
+        <PatientNumberInputCard
+          title={widget.title}
+          unit={widget.unit}
+          options={{
+            min: widget.min,
+            max: widget.max,
+            step: widget.step,
+            placeholder: widget.placeholder,
+          }}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'scale':
+      fallback = (
+        <PatientScaleSlider
+          title={widget.title}
+          min={widget.min}
+          max={widget.max}
+          options={{
+            step: widget.step,
+            unit: widget.unit,
+            scaleType: widget.scaleType,
+            ticks: widget.ticks,
+          }}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'body_atlas':
+      fallback = widget.region === 'front' || widget.region === 'back' || widget.region === 'abdomen'
+        ? (
+            <div role="group" aria-label={widget.title} className="cm-openui-card cm-openui-card-atlas">
+              <div className="cm-openui-sec-head">
+                <span className="cm-openui-sec-title">{widget.title}</span>
+              </div>
+              <PatientBodyAtlas defaultView={widget.region} disabled={disabled} onSend={answer} />
+            </div>
+          )
+        : (
+            <PatientChoiceCards
+              title={widget.title}
+              options={buildRegionOptions(widget.region)}
+              multi
+              submitLabel="发送"
+              disabled={disabled}
+              onMessage={answer}
+            />
+          )
+      break
+    case 'medication':
+      fallback = (
+        <PatientMedicationCheckCard
+          title={widget.title}
+          prompt={widget.prompt}
+          records={mapMedicationRecords(widget.records)}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'document':
+      fallback = (
+        <PatientDocumentUploadCard
+          title={widget.title}
+          prompt={widget.prompt}
+          disabled={disabled}
+          onUpload={onUpload}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'conflict':
+      fallback = (
+        <PatientConflictResolveCard
+          title={widget.title}
+          previousValue={widget.previousValue}
+          currentQuote={widget.currentQuote}
+          options={widget.options}
+          disabled={disabled}
+          onMessage={answer}
+        />
+      )
+      break
+    case 'final_review':
+      fallback = (
+        <PatientConfirmCard
+          title={widget.title}
+          summary={widget.prompt ?? '请核对已整理的诊前记录，确认后交给接诊医生，也可以继续补充。'}
+          confirmLabel="核对并交给医生"
+          editLabel="我还有补充"
+          disabled={disabled}
+          onConfirm={onOpenReview}
+          onEdit={onFocusComposer}
+        />
+      )
+      break
+  }
+
+  return (
+    <div className="cm-openui-widget-slot">
+      <Suspense fallback={fallback}>
+        <LazyPatientOpenUiRenderer
+          program={program}
+          hidePrompt
+          fallbackText={widget.title}
+          onIntakeAction={disabled ? undefined : handleAction}
+        />
+      </Suspense>
+    </div>
+  )
 }

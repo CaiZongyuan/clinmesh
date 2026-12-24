@@ -59,6 +59,9 @@ export function Previsit({
     setSupplementBusy(false)
   }
   const [manual, change] = useState<boolean>()
+  useEffect(() => {
+    change(undefined)
+  }, [page])
   const family = manual ?? (!!view.speakingFor && view.speakingFor !== 'self')
   const [text, update] = useState('')
   const [pending, setPending] = useState('')
@@ -164,7 +167,6 @@ export function Previsit({
         view={view}
         compact={!!view.messages.length || !!pending}
         family={family}
-        change={change}
         headerActions={composedSlots.headerActions}
       />
       <Conversation
@@ -178,6 +180,8 @@ export function Previsit({
         onUpload={upload}
         onOpenReview={() => setReview(true)}
         onFocusComposer={focusComposer}
+        respondentChoice={manual}
+        onSelectRespondent={change}
         slots={composedSlots}
       >
         {view.receipt && (

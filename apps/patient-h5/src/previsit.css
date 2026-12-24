@@ -235,7 +235,9 @@ body:has(main.patient) {
     display: none;
   }
   .thread.readonly .widget,
-  .thread.readonly .actions {
+  .thread.readonly .actions,
+  .thread.readonly [data-cm-openui-patient-state],
+  .thread.readonly .cm-openui-widget-slot {
     pointer-events: none;
     opacity: 0.55;
   }

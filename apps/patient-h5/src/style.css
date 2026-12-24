@@ -64,7 +64,7 @@
   .history-item:first-of-type { border-top: none; padding-top: 0; margin-top: .5rem; }
 }
 
-.previsit-card button:not([data-cm-openui-node="BodyAtlas"] button) {
+.previsit-card button:not([data-cm-openui-node] button) {
   margin: 0;
   width: 100%;
   min-height: 44px;
@@ -73,16 +73,16 @@
   color: var(--info-foreground);
   font-weight: 600;
 }
-.previsit-card button[data-variant="outline"]:not([data-cm-openui-node="BodyAtlas"] button) {
+.previsit-card button[data-variant="outline"]:not([data-cm-openui-node] button) {
   color: var(--foreground);
   background: var(--card);
   border: 1px solid var(--border-strong);
 }
-.previsit-card svg:not([data-cm-openui-node="BodyAtlas"] svg) {
+.previsit-card svg:not([data-cm-openui-node] svg) {
   fill: var(--muted);
   stroke: var(--border-strong);
 }
-.previsit-card svg:not([data-cm-openui-node="BodyAtlas"] svg) g[aria-pressed="true"] {
+.previsit-card svg:not([data-cm-openui-node] svg) g[aria-pressed="true"] {
   fill: color-mix(in oklab, var(--info) 55%, var(--card));
   stroke: var(--info);
 }
@@ -495,4 +495,517 @@
   background: var(--info);
   color: var(--info-foreground, var(--card));
   font-weight: 600;
+}
+
+/* ── OpenUI Controlled Patient Intake Cards (yuh7741 light-card aesthetic, semantic tokens, strict CSP) ── */
+.cm-openui-widget-slot {
+  margin-top: 8px;
+  white-space: normal;
+}
+
+[data-cm-openui-node="ChoiceCards"].cm-openui-quick-replies-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--info) 28%, var(--border));
+  background: var(--info-soft, color-mix(in oklab, var(--info) 9%, var(--card)));
+  color: var(--info-ink, var(--foreground));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, transform 80ms ease;
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn:hover:not(:disabled) {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn.is-deny {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+[data-cm-openui-node="ChoiceCards"] .cm-openui-quick-btn.is-deny:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.cm-openui-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  white-space: normal;
+  box-shadow: 0 2px 8px color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.cm-openui-card-atlas {
+  padding: 10px;
+}
+
+.cm-openui-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cm-openui-sec-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+
+.cm-openui-title-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-openui-sec-sub {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.cm-openui-hint {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted-foreground);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.cm-openui-capsules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cm-openui-deny-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+[data-cm-openui-node] .cm-openui-cap {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-cap:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--background);
+}
+
+[data-cm-openui-node] .cm-openui-cap.is-muted {
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-color: var(--border);
+}
+
+[data-cm-openui-node] .cm-openui-cap.is-selected {
+  border-color: var(--info);
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  font-weight: 600;
+}
+
+.cm-openui-tile-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+[data-cm-openui-node] .cm-openui-tile {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-tile:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--card);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-muted {
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-selected {
+  border-color: var(--info);
+  background: var(--info-soft, color-mix(in oklab, var(--info) 11%, var(--card)));
+}
+
+.cm-openui-tile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cm-openui-tile-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-selected .cm-openui-tile-title {
+  color: var(--info-ink, var(--info));
+}
+
+.cm-openui-tile-desc {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+.cm-openui-tile-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cm-openui-sev-box {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cm-openui-sev-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cm-openui-sev-face {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cm-openui-sev-svg {
+  width: 28px;
+  height: 28px;
+}
+
+.cm-openui-temp-badge {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-sev-face[data-tier="none"],
+.cm-openui-sev-face[data-tier="mild"] {
+  background: var(--success-soft, color-mix(in oklab, var(--success) 12%, var(--card)));
+  color: var(--success);
+}
+
+.cm-openui-sev-face[data-tier="moderate"] {
+  background: var(--warning-soft, color-mix(in oklab, var(--warning) 14%, var(--card)));
+  color: var(--warning);
+}
+
+.cm-openui-sev-face[data-tier="severe"],
+.cm-openui-sev-face[data-tier="extreme"] {
+  background: color-mix(in oklab, var(--destructive) 12%, var(--card));
+  color: var(--destructive);
+}
+
+.cm-openui-sev-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cm-openui-sev-score {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-sev-score[data-tier="none"],
+.cm-openui-sev-score[data-tier="mild"] {
+  color: var(--success);
+}
+
+.cm-openui-sev-score[data-tier="moderate"] {
+  color: var(--warning);
+}
+
+.cm-openui-sev-score[data-tier="severe"],
+.cm-openui-sev-score[data-tier="extreme"] {
+  color: var(--destructive);
+}
+
+.cm-openui-sev-desc {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range {
+  display: block;
+  width: 100%;
+  height: 6px;
+  min-height: 6px;
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--success) 0%, var(--warning) 52%, var(--destructive) 100%);
+  outline: none;
+  cursor: pointer;
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--foreground);
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--foreground);
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.cm-openui-sev-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-cm-openui-node] input.cm-openui-input {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 15px;
+}
+
+[data-cm-openui-node] input.cm-openui-input:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+.cm-openui-unit {
+  font-size: 14px;
+  color: var(--muted-foreground);
+  flex: none;
+}
+
+.cm-openui-inline-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--destructive);
+}
+
+.cm-openui-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.cm-openui-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-cm-openui-node] .cm-openui-btn-primary,
+[data-cm-openui-node] .cm-openui-btn-ghost {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 112px;
+  width: auto;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  padding: 0 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-cm-openui-node] .cm-openui-btn-primary {
+  border: 1px solid transparent;
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+}
+
+[data-cm-openui-node] .cm-openui-btn-ghost {
+  border: 1px solid var(--border-strong);
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+[data-cm-openui-node] button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.cm-openui-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cm-openui-record-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 13.5px;
+}
+
+.cm-openui-record-meta {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.cm-openui-conflict-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cm-openui-conflict-box > div {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+.cm-openui-conflict-box p {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  color: var(--foreground);
+}
+
+.cm-openui-conflict-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
 }

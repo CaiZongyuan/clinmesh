@@ -32,8 +32,8 @@ const baseView: Task = {
 }
 const props = { page: 'test', send: async () => true }
 describe('患者任务', () => {
-  it('挂号卡展示真实科室号别和候诊人数，身份菜单不阻塞开口，角色卡不进入患者对话', () => {
-    const { container, getByRole, getByLabelText } = render(
+  it('挂号卡展示真实科室号别和候诊人数，聊天开场确认填写人不阻塞开口，顶部无本人下拉菜单', () => {
+    const { container, getByRole, getByLabelText, queryByRole } = render(
       <Previsit {...props} view={{ ...baseView, messages: [], turns: [] }} />,
     )
     for (const text of ['心血管内科', '冠心病专病门诊', '门诊楼 3 层 02 诊室', '等待叫号', '前面 2 人'])
@@ -43,7 +43,15 @@ describe('患者任务', () => {
     expect(queue.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(queue)
     expect(queue.getAttribute('aria-expanded')).toBe('false')
+    expect(queryByRole('button', { name: '本人' })).toBeNull()
+    expect(queryByRole('menu')).toBeNull()
+    expect(container.textContent).toContain('请问这次是本人填写，还是帮家人填写？')
+    expect(getByRole('button', { name: '本人填写' })).toBeTruthy()
+    expect(getByRole('button', { name: '帮家人填写' })).toBeTruthy()
     expect(getByLabelText('回复')).toBeTruthy()
+    fireEvent.click(getByRole('button', { name: '帮家人填写' }))
+    expect(container.textContent).toContain('好的，帮家人填写。')
+    expect(container.querySelector('.who.proxy')?.textContent).toContain('帮家人填写')
     expect(container.textContent).not.toContain('本次角色卡')
     expect(container.textContent).not.toContain('规律口服阿托伐他汀')
   })

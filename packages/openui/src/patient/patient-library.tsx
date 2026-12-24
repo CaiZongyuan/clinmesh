@@ -12,7 +12,6 @@ import {
 } from '@clinmesh/contracts/openui'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Progress } from '@clinmesh/ui/components/progress'
 import { Separator } from '@clinmesh/ui/components/separator'
@@ -27,6 +26,16 @@ import {
 import { AlertTriangleIcon, CheckCircle2Icon, CircleAlertIcon, InfoIcon } from 'lucide-react'
 import { z } from 'zod'
 import { PatientBodyAtlas } from './body-atlas.tsx'
+import {
+  PatientChoiceCards,
+  PatientConfirmCard,
+  PatientConflictResolveCard,
+  PatientDocumentUploadCard,
+  PatientMedicationCheckCard,
+  PatientNumberInputCard,
+  PatientScaleSlider,
+  PatientTimelinePills,
+} from './intake-widgets.tsx'
 import { usePrevisitHidePrompt, usePrevisitIntakeAction } from './intake-context.ts'
 
 // Ensure strict CSP compatibility when patient-h5 lazy-loads OpenUI without 'unsafe-eval'.
@@ -304,6 +313,135 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     },
   })
 
+  const ChoiceCardsComp = defineComponent({
+    name: 'ChoiceCards',
+    props: patientLeafSchemas.ChoiceCards,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ChoiceCards,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientChoiceCards
+          title={props.title}
+          options={props.options}
+          multi={props.multi}
+          submitLabel={props.submitLabel}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const TimelinePillsComp = defineComponent({
+    name: 'TimelinePills',
+    props: patientLeafSchemas.TimelinePills,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.TimelinePills,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientTimelinePills
+          title={props.title}
+          options={props.options}
+          allowExactDate={props.allowExactDate}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const ScaleSliderComp = defineComponent({
+    name: 'ScaleSlider',
+    props: patientLeafSchemas.ScaleSlider,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ScaleSlider,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientScaleSlider
+          title={props.title}
+          min={props.min}
+          max={props.max}
+          options={props.options}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const NumberInputCardComp = defineComponent({
+    name: 'NumberInputCard',
+    props: patientLeafSchemas.NumberInputCard,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.NumberInputCard,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientNumberInputCard
+          title={props.title}
+          unit={props.unit}
+          options={props.options}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const MedicationCheckCardComp = defineComponent({
+    name: 'MedicationCheckCard',
+    props: patientLeafSchemas.MedicationCheckCard,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.MedicationCheckCard,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientMedicationCheckCard
+          title={props.title}
+          prompt={props.prompt}
+          records={props.records}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const DocumentUploadCardComp = defineComponent({
+    name: 'DocumentUploadCard',
+    props: patientLeafSchemas.DocumentUploadCard,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.DocumentUploadCard,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientDocumentUploadCard
+          title={props.title}
+          prompt={props.prompt}
+          disabled={!onAction}
+          onUpload={onAction && (() => onAction({ kind: 'upload' }))}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
+  const ConflictResolveCardComp = defineComponent({
+    name: 'ConflictResolveCard',
+    props: patientLeafSchemas.ConflictResolveCard,
+    description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ConflictResolveCard,
+    component: ({ props }) => {
+      const onAction = usePrevisitIntakeAction()
+      return (
+        <PatientConflictResolveCard
+          title={props.title}
+          previousValue={props.previousValue}
+          currentQuote={props.currentQuote}
+          options={props.options}
+          disabled={!onAction}
+          onMessage={onAction && (text => onAction({ kind: 'message', text }))}
+        />
+      )
+    },
+  })
+
   const ConfirmCardComp = defineComponent({
     name: 'ConfirmCard',
     props: patientLeafSchemas.ConfirmCard,
@@ -311,22 +449,15 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
       return (
-        <Card className="min-w-0 border-primary/30 bg-card" data-cm-openui-node="ConfirmCard" size="sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-semibold">{props.title}</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground">{props.summary}</p>
-            <div className="flex items-center justify-end gap-2">
-              <Button disabled={!onAction} onClick={() => onAction?.({ kind: 'edit' })} size="sm" type="button" variant="outline">
-                {props.editLabel ?? '修改补充'}
-              </Button>
-              <Button disabled={!onAction} onClick={() => onAction?.({ kind: 'confirm' })} size="sm" type="button">
-                {props.confirmLabel ?? '确认交给医生'}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+        <PatientConfirmCard
+          title={props.title}
+          summary={props.summary}
+          confirmLabel={props.confirmLabel}
+          editLabel={props.editLabel}
+          disabled={!onAction}
+          onConfirm={onAction && (() => onAction({ kind: 'confirm' }))}
+          onEdit={onAction && (() => onAction({ kind: 'edit' }))}
+        />
       )
     },
   })
@@ -349,6 +480,13 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
       KeyValueComp,
       ListComp,
       BodyAtlasComp,
+      ChoiceCardsComp,
+      TimelinePillsComp,
+      ScaleSliderComp,
+      NumberInputCardComp,
+      MedicationCheckCardComp,
+      DocumentUploadCardComp,
+      ConflictResolveCardComp,
       ConfirmCardComp,
     ],
   })

@@ -65,24 +65,118 @@ describe('@clinmesh/openui renderers', () => {
     expect(backReceived).toEqual([{ kind: 'message', text: '右下腹' }])
   })
 
-  it('仅保留核对组件的修改与确认动作', () => {
+  it('全部受控患者交互控件经 PatientOpenUiRenderer 正常渲染与分发动作', () => {
     const received: PrevisitIntakeAction[] = []
-    const program = [
-      'root = Col([confirm])',
-      'confirm = ConfirmCard("核对预问诊", "近三周活动时胸闷，休息缓解。")',
-    ].join('\n')
+    const onAction = (action: PrevisitIntakeAction) => received.push(action)
 
-    const { getByRole } = render(
+    // ChoiceCards 单选无框快捷胶囊
+    const single = render(
       <PatientOpenUiRenderer
-        onIntakeAction={action => received.push(action)}
-        program={program}
+        onIntakeAction={onAction}
+        program={'root = Col([c])\nc = ChoiceCards("起病方式", [{"id":"a","label":"突然出现"},{"id":"b","label":"说不清","role":"unknown"}], false)'}
       />,
     )
+    expect(single.container.querySelector('[data-cm-openui-node="ChoiceCards"]')?.className).toContain('cm-openui-quick-replies-slot')
+    fireEvent.click(single.getByRole('button', { name: '突然出现' }))
+    single.unmount()
 
-    fireEvent.click(getByRole('button', { name: '修改补充' }))
-    fireEvent.click(getByRole('button', { name: '确认交给医生' }))
+    // ChoiceCards 多选与互斥
+    const multi = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([c])\nc = ChoiceCards("伴随症状", [{"id":"a","label":"气短"},{"id":"b","label":"冷汗"},{"id":"n","label":"以上都没有","exclusive":true,"role":"deny"}], true)'}
+      />,
+    )
+    fireEvent.click(multi.getByRole('button', { name: '气短' }))
+    fireEvent.click(multi.getByRole('button', { name: '以上都没有' }))
+    expect(multi.getByRole('button', { name: '气短' }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(multi.getByRole('button', { name: '确认发送' }))
+    multi.unmount()
+
+    // TimelinePills
+    const tl = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([t])\nt = TimelinePills("起病时间", [{"id":"d1","label":"今天"},{"id":"d3","label":"三天前"}], true)'}
+      />,
+    )
+    fireEvent.change(tl.getByLabelText('具体日期'), { target: { value: '2026-12-20' } })
+    fireEvent.click(tl.getByRole('button', { name: '发送日期' }))
+    tl.unmount()
+
+    // ScaleSlider
+    const sc = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([s])\ns = ScaleSlider("疼痛评分", 0, 10, {"step":1,"unit":"分","scaleType":"pain","ticks":[{"value":0,"label":"无痛"},{"value":10,"label":"剧痛"}]})'}
+      />,
+    )
+    fireEvent.change(sc.getByRole('slider', { name: '疼痛评分' }), { target: { value: '8' } })
+    fireEvent.click(sc.getByRole('button', { name: '确认发送' }))
+    sc.unmount()
+
+    // NumberInputCard
+    const num = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([n])\nn = NumberInputCard("实测体温", "℃", {"min":35,"max":42,"step":0.1})'}
+      />,
+    )
+    fireEvent.change(num.getByRole('spinbutton', { name: '实测体温' }), { target: { value: '38.2' } })
+    fireEvent.click(num.getByRole('button', { name: '确认发送' }))
+    num.unmount()
+
+    // MedicationCheckCard
+    const med = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([m])\nm = MedicationCheckCard("用药核对", "请核实", [{"id":"rx-1","title":"氨氯地平"}])'}
+      />,
+    )
+    expect(med.container.textContent).toContain('氨氯地平')
+    fireEvent.click(med.getByRole('button', { name: '仍在按原方案服用' }))
+    med.unmount()
+
+    // DocumentUploadCard
+    const doc = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([d])\nd = DocumentUploadCard("资料上传", "请上传报告")'}
+      />,
+    )
+    fireEvent.click(doc.getByRole('button', { name: '上传资料' }))
+    doc.unmount()
+
+    // ConflictResolveCard
+    const cf = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([c])\nc = ConflictResolveCard("核对差异", "三天", "五天", [{"id":"k","label":"按三天"},{"id":"u","label":"改为五天"}])'}
+      />,
+    )
+    fireEvent.click(cf.getByRole('button', { name: '改为五天' }))
+    cf.unmount()
+
+    // ConfirmCard
+    const confirm = render(
+      <PatientOpenUiRenderer
+        onIntakeAction={onAction}
+        program={'root = Col([confirm])\nconfirm = ConfirmCard("核对预问诊", "近三周活动时胸闷，休息缓解。")'}
+      />,
+    )
+    fireEvent.click(confirm.getByRole('button', { name: '修改补充' }))
+    fireEvent.click(confirm.getByRole('button', { name: '确认交给医生' }))
+    confirm.unmount()
 
     expect(received).toEqual([
+      { kind: 'message', text: '突然出现' },
+      { kind: 'message', text: '以上都没有' },
+      { kind: 'message', text: '2026-12-20' },
+      { kind: 'message', text: '8分' },
+      { kind: 'message', text: '38.2 ℃' },
+      { kind: 'message', text: '仍在按原方案服用' },
+      { kind: 'upload' },
+      { kind: 'message', text: '改为五天' },
       { kind: 'edit' },
       { kind: 'confirm' },
     ])

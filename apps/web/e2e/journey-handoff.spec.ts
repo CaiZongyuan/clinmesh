@@ -56,7 +56,7 @@ for (const ambiguous of [false, true]) test(ambiguous
     await triageMode.click()
     await expect(triageMode).toHaveAttribute('aria-pressed', 'true')
     const patient = await phone
-    await expect(patient.getByText('本人', { exact: true })).toBeVisible()
+    await expect(patient.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
     await patient.getByLabel('回复').fill('这次有些不舒服')
     await patient.getByRole('button',{name:'发送'}).click()
     await patient.getByText('查看', {exact:true}).click()

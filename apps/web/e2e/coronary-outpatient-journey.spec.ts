@@ -66,7 +66,7 @@ async function consult(page: Page, name: string) {
 }
 
 async function submitPrevisit(phone: Page, correctTime = false) {
-  await expect(phone.getByText('本人', { exact:true })).toBeVisible()
+  await expect(phone.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
   await phone.getByLabel('回复').fill(complaint)
   await phone.getByRole('button', { name: '添加资料' }).click()
   await phone.getByLabel('拍照').setInputFiles({

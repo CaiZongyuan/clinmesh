@@ -130,6 +130,8 @@ export function Conversation({
   onUpload,
   onOpenReview,
   onFocusComposer,
+  respondentChoice,
+  onSelectRespondent,
   slots,
   thread: attachments,
   children,
@@ -143,6 +145,8 @@ export function Conversation({
   onUpload?: () => void
   onOpenReview?: () => void
   onFocusComposer?: () => void
+  respondentChoice?: boolean | undefined
+  onSelectRespondent?: ((family: boolean) => void) | undefined
   slots?: PrevisitExtensionSlots | undefined
   thread: Map<number, React.ReactNode[]>
   children?: React.ReactNode
@@ -174,6 +178,40 @@ export function Conversation({
           {slots?.renderReadAloud?.('opening', view.opening.reply)}
           {view.opening.card && <AssistantCard card={view.opening.card} />}
         </div>
+      )}
+      {view.opened && !view.receipt && view.messages.length === 0 && !pending && !view.speakingFor && onSelectRespondent && (
+        <>
+          <div className="msg a" data-slot="respondent-prompt">
+            <p>请问这次是本人填写，还是帮家人填写？</p>
+            {respondentChoice === undefined && (
+              <PrevisitWidgetCard
+                widget={{
+                  kind: 'single_choice',
+                  id: 'respondent-choice',
+                  title: '确认填写人',
+                  options: [
+                    { id: 'self', label: '本人填写' },
+                    { id: 'family', label: '帮家人填写' },
+                  ],
+                }}
+                disabled={draft}
+                answer={choice => onSelectRespondent(choice === '帮家人填写')}
+              />
+            )}
+          </div>
+          {respondentChoice !== undefined && (
+            <>
+              <div className="msg p">
+                <div className="bubble mine">{respondentChoice ? '帮家人填写' : '本人填写'}</div>
+              </div>
+              <div className="msg a">
+                {respondentChoice
+                  ? '好的，帮家人填写。请说明您和患者的关系，以及患者这次哪里不舒服。'
+                  : '好的，直接告诉我您今天哪里不舒服就行。'}
+              </div>
+            </>
+          )}
+        </>
       )}
       {attachments.get(0)}
       {view.messages.map((message, i) => {

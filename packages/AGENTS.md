@@ -24,7 +24,7 @@ ui (independent UI primitives & tokens) <- openui (/clinical, /patient)
 - `openui`：声明式 OpenUI（`cm-openui-v2`）共享运行时，严格按三子路径物理隔离：
   - `@clinmesh/openui/validator`：纯 Node/运行时校验器与 AST 安全守卫，仅依赖 `contracts`、`@openuidev/lang-core` 与 `zod`，零 React/DOM/`chart.js`，可供服务端 L2 `outpatient` 与 L4 `agent-runtime` 共同导入；
   - `@clinmesh/openui/clinical`：医生临床助手懒加载渲染器与 `chart.js` 图表组件，不依赖患者子路径或业务模块；
-  - `@clinmesh/openui/patient`：患者预问诊懒加载渲染器、纯 JSX `<svg>` `BodyAtlas` 与受控 `PrevisitIntakeActionContext`，永久零 `chart.js`、零职工导航与临床写控件。
+  - `@clinmesh/openui/patient`：患者预问诊懒加载渲染器、9 类受控交互控件（含纯 JSX `<svg>` 三视图 `BodyAtlas`、无框快捷胶囊／多选 `ChoiceCards`、`TimelinePills`、带分级表情滑轨 `ScaleSlider`、`NumberInputCard`、`MedicationCheckCard`、`DocumentUploadCard`、`ConflictResolveCard`、`ConfirmCard`）与受控 `PrevisitIntakeActionContext`，永久零 `chart.js`、零职工导航与临床写控件。
 
 ## Package rules
 

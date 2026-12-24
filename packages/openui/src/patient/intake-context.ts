@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react'
 
 export type PrevisitIntakeAction =
   | { readonly kind: 'message'; readonly text: string }
+  | { readonly kind: 'upload' }
   | { readonly kind: 'confirm' }
   | { readonly kind: 'edit' }
 

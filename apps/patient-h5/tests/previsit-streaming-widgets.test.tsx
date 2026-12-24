@@ -386,4 +386,79 @@ describe('核对清单、接诊自动交出与交接后补充', () => {
     fireEvent.click(abd.getByRole('button', { name: '发送' }))
     expect(abdAnswer).toHaveBeenCalledWith('右上腹')
   })
+
+  it('ChoiceCards、ScaleSlider 与 TimelinePills 经真实 OpenUI 懒加载渲染器挂载', async () => {
+    const choiceAnswer = vi.fn()
+    const choice = render(
+      <PrevisitWidgetCard
+        widget={{
+          kind: 'single_choice',
+          id: 'openui_choice',
+          title: '起病方式',
+          options: [
+            { id: 'sudden', label: '突然出现' },
+            { id: 'unsure', label: '说不清', role: 'unknown' },
+          ],
+        }}
+        disabled={false}
+        answer={choiceAnswer}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(choice.container.querySelector('[data-cm-openui-patient-state="ready"]')).not.toBeNull()
+    })
+    expect(choice.container.querySelector('[data-cm-openui-node="ChoiceCards"]')).not.toBeNull()
+    fireEvent.click(choice.getByRole('button', { name: '突然出现' }))
+    expect(choiceAnswer).toHaveBeenCalledWith('突然出现')
+    choice.unmount()
+
+    const scaleAnswer = vi.fn()
+    const scale = render(
+      <PrevisitWidgetCard
+        widget={{
+          kind: 'scale',
+          id: 'openui_scale',
+          title: '疼痛程度',
+          scaleType: 'pain',
+          min: 0,
+          max: 10,
+          step: 1,
+          unit: '分',
+          ticks: [{ value: 0, label: '无痛' }, { value: 10, label: '剧痛' }],
+        }}
+        disabled={false}
+        answer={scaleAnswer}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(scale.container.querySelector('[data-cm-openui-patient-state="ready"]')).not.toBeNull()
+    })
+    expect(scale.container.querySelector('[data-cm-openui-node="ScaleSlider"]')).not.toBeNull()
+    fireEvent.change(scale.getByRole('slider', { name: '疼痛程度' }), { target: { value: '6' } })
+    fireEvent.click(scale.getByRole('button', { name: '确认发送' }))
+    expect(scaleAnswer).toHaveBeenCalledWith('6分')
+    scale.unmount()
+
+    const tlAnswer = vi.fn()
+    const tl = render(
+      <PrevisitWidgetCard
+        widget={{
+          kind: 'timeline',
+          id: 'openui_tl',
+          title: '起病时间',
+          options: [{ id: 'today', label: '今天' }, { id: 'd3', label: '三天前' }],
+          allowExactDate: true,
+        }}
+        disabled={false}
+        answer={tlAnswer}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(tl.container.querySelector('[data-cm-openui-patient-state="ready"]')).not.toBeNull()
+    })
+    expect(tl.container.querySelector('[data-cm-openui-node="TimelinePills"]')).not.toBeNull()
+    fireEvent.click(tl.getByRole('button', { name: '三天前' }))
+    expect(tlAnswer).toHaveBeenCalledWith('三天前')
+    tl.unmount()
+  })
 })
