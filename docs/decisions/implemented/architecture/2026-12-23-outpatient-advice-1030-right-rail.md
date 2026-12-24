@@ -34,3 +34,4 @@ Status: implemented
 
 - 右栏首屏密度、跨页签专病上下文、指南阅读体验、冲突／拦截闭环、撤销复原与阶段起草能力全面对齐 `1030` 体验，同时保持单轨 `ClinicalChangeset` 权威性、零高危审批卡越界以及 `/consultation` 冷启动包体低于 2 MB 预算红线。
 - 所有写操作控件（采纳、忽略、冲突追加／覆盖、撤销、恢复建议）继续强制声明 `agentResponsibility`／`data-agent-confirm`；新增 `clinical-changeset.restore` 已同步 Operation Catalog、CLI Skills、沙箱运行时与集成测试。
+- 后续 [待签批变更已忽略草稿独立建列与服务职责拆分](./2026-12-24-clinical-proposal-dismissed-column-and-service-split.md) 已将已忽略草稿存储从 `payload_json` 的 `$._dismissedDrafts` 迁出为独立列 `dismissed_agent_draft_json` 并收紧触发器，其余同诊次恢复状态机与右栏交互决策仍以本记录为准。
