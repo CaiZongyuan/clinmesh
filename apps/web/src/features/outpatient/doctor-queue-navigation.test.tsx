@@ -402,11 +402,11 @@ it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份
   render(<QueryClientProvider client={client}><DoctorWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
   const user = userEvent.setup()
   await screen.findByRole('tablist', { name: '工作分区' })
-  const tab = screen.queryByRole('tab', { name: /^检验检查/ })
+  const tab = screen.queryByRole('tab', { name: /^检验/ })
   if (tab) await user.click(tab)
   else {
     await user.click(screen.getByRole('button', { name: '更多' }))
-    await user.click(await screen.findByRole('menuitem', { name: /^检验检查/ }))
+    await user.click(await screen.findByRole('menuitem', { name: /^检验/ }))
   }
   if (count) {
     await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })

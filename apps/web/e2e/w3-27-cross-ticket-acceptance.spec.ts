@@ -275,7 +275,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await page.getByRole('tab', { name: '待诊', exact: true }).click()
     await page.getByRole('button', { name: /^选择病例 / }).click()
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     const doctorSession = sessionContextSchema.parse(await (await page.request.get(`${server.origin}/api/auth/context`)).json())
     const roleId = doctorSession.actor.practitionerRoleId!
@@ -370,7 +370,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
 
     // 刷新加载三源共存状态，在真实界面仅采纳普通既往史（Agent A）与普通听写现病史（Agent C）
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
 
     // 既往史已有基线，普通建议以补充建议方式展示 -> 直接比对并点击「替换」采纳 Agent A
     await expect(page.locator('[data-changeset-field="clinicalNote.pastHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'suggestion')
@@ -387,7 +387,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
 
     // 签批前第一次刷新：手写 + 已采纳锁定 + 未采纳普通家族史 + 未采纳口述查体建议全部恢复
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
     await expect(page.getByLabel('主诉', { exact: true })).toHaveValue('医生手写主诉：胸闷 3 天。')
     await expect(page.getByLabel('既往史', { exact: true })).toHaveValue('普通建议既往史：高血压 5 年。')
     await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(hpiQuote)
@@ -405,7 +405,7 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
 
     // 签批后第二次刷新：已签病历不含未采纳内容，剩余普通与口述查体草稿完整恢复
     await page.reload()
-    await openWorkspaceTab(page, '病历记录')
+    await openWorkspaceTab(page, '病历')
     await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
     await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.physicalExamination')).toBeVisible()
 

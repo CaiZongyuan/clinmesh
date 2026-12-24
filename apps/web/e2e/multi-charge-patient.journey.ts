@@ -5,7 +5,7 @@ import { readBill } from './billing-payments.fixture.ts'
 import { issueDoctorLaboratoryRequest, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { multiChargeDialog, previewSelectedCharges } from './multi-charge-payment.journey.ts'
 import { satisfyOutpatientOrderPrerequisitesAndRefresh } from './outpatient-order-gate.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 type BillingServer = Awaited<ReturnType<typeof startInvestigationBillingServer>>
 export const multiChargePaginationLaboratoryItems = ['777-3', '789-8', '787-2', '785-6', '786-4', '788-0', '4544-3', '751-8', '731-0']
@@ -44,9 +44,9 @@ export async function runMultiChargePatientJourney(cashier: Page, doctor: Page, 
   await expect(doctor.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
   if (await rail.isVisible()) await rail.click()
   await satisfyOutpatientOrderPrerequisitesAndRefresh(doctor, server.origin, second.outpatientCaseId)
-  await openWorkspaceTab(doctor, '检验检查')
+  await openWorkspaceTab(doctor, '检验')
   const firstRequest = await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: laboratoryName, code: '0100101A' })
-  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
+  await investigationCategoryTab(doctor).click()
   await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   const secondTarget = { origin: server.origin, caseId: second.outpatientCaseId }
   const secondClinical = await readDoctorBillingCase(doctor, secondTarget)

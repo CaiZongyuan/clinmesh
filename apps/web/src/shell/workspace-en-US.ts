@@ -568,6 +568,8 @@ const enUS = {
   clinicalDocuments: 'Clinical documents',
   medicalRecord: 'Medical record',
   laboratoryAndExamination: 'Investigations',
+  outpatientTabRecord: 'Record',
+  outpatientTabLaboratory: 'Investigations',
   healthRecord: 'Health record',
   consultationDialogue: 'Consultation',
   openRightSidebar: 'Open right sidebar',

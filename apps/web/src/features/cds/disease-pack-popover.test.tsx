@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conditionText, DiseasePackPopover } from './disease-pack-popover.tsx'
+import { sessionQueryKey } from '../../shell/module-availability.ts'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 const at = '2026-11-28T10:00:00+08:00'
@@ -73,9 +74,25 @@ function setup(options: {
       if (options.failPost) {
         return Response.json({ error: { code: 'PACK_BINDING_REV_CONFLICT', message: '版本冲突' } }, { status: 409 })
       }
-      const { input: body } = JSON.parse(String(init?.body)) as { input: { overrideMode: 'auto' | 'disabled' | 'enabled'; note?: string } }
+      const { input: body } = JSON.parse(String(init?.body)) as {
+        input: {
+          overrideMode: 'auto' | 'disabled' | 'enabled'
+          note?: string
+          replace?: { packId: string; expectedVersion: number }
+        }
+      }
       const id = decodeURIComponent(url.split('/disease-packs/')[1]!.split('/')[0]!)
       packs = packs.map(item => {
+        if (body.replace && item.packId === body.replace.packId) {
+          return {
+            ...item,
+            activationReason: 'manual-disabled' as const,
+            activationStatus: 'inactive' as const,
+            bindingStatus: 'disabled' as const,
+            manualOverride: 'disabled' as const,
+            manualOverrideVersion: item.manualOverrideVersion + 1,
+          }
+        }
         if (item.packId !== id) return item
         if (body.overrideMode === 'auto') {
           const autoActive = item.matchedTriggers.length > 0
@@ -83,7 +100,7 @@ function setup(options: {
           return {
             ...rest,
             activationReason: autoActive ? 'trigger-matched' as const : 'not-triggered' as const,
-            activationStatus: 'inactive' as const,
+            activationStatus: autoActive && item.packType === 'recognition' ? 'active' as const : 'inactive' as const,
             bindingStatus: 'suggested' as const,
             manualOverride: null,
             manualOverrideVersion: item.manualOverrideVersion + 1,
@@ -622,5 +639,82 @@ describe('DiseasePackPopover', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(button)
+  })
+
+  it('m1-outpatient 单包模式下：已启用完整主包时对其他 suggested 完整包提供更换为此包（带 replace），对 recognition 识别包保持本次采用且恢复自动回到只提示', async () => {
+    const calls = setup({
+      packs: [
+        entry('pack-a', '冠心病包', { bindingStatus: 'adopted', manualOverrideVersion: 2 }),
+        entry('pack-b', '糖肾包', { activationStatus: 'inactive', bindingSource: 'trigger-suggestion', bindingStatus: 'suggested', manualOverrideVersion: 1 }),
+        entry('pack-fh', 'FH 识别包', { activationStatus: 'inactive', bindingSource: 'trigger-suggestion', bindingStatus: 'suggested', manualOverrideVersion: 1, packType: 'recognition' }),
+      ],
+    })
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    client.setQueryData(sessionQueryKey, { demoProfile: 'm1-outpatient' })
+    render(<QueryClientProvider client={client}><DiseasePackPopover canWrite locale="zh-CN" scope={scope} target={outpatient} /></QueryClientProvider>)
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
+
+    // 识别包仍展示「本次采用」且不携带 replace，可与冠心病主包共存
+    const fhSection = screen.getByRole('region', { name: 'FH 识别包' })
+    await user.click(within(fhSection).getByRole('button', { name: '本次采用' }))
+    await waitFor(() => expect(within(fhSection).getByText('只提示')).toBeTruthy())
+    expect(calls.filter(call => call.method === 'POST')[0]!.body).toEqual({
+      input: { expectedVersion: 1, overrideMode: 'enabled' },
+    })
+
+    // 识别包停用 -> 恢复自动后直接回到「只提示」（不卡在「建议采用」）
+    await user.click(within(fhSection).getByRole('button', { name: '恢复自动' }))
+    await waitFor(() => expect(within(fhSection).getByText('只提示')).toBeTruthy())
+    expect(within(fhSection).queryByText('建议采用')).toBeNull()
+
+    // 第二个完整管理包展示「更换为此包」并原子携带 replace 替换冠心病包
+    const packBSection = screen.getByRole('region', { name: '糖肾包' })
+    const switchBtn = within(packBSection).getByRole('button', { name: '更换为此包' })
+    await user.click(switchBtn)
+    await waitFor(() => expect(within(packBSection).getByText('已启用')).toBeTruthy())
+    expect(calls.filter(call => call.method === 'POST').at(-1)!.body).toEqual({
+      input: { expectedVersion: 1, overrideMode: 'enabled', replace: { expectedVersion: 2, packId: 'pack-a' } },
+    })
+  })
+
+  it('m1-outpatient 下仅有 recognition 只提示包激活（无 adopted 完整管理包）时，仍允许手动启用其他专病包', async () => {
+    setup({
+      packs: [
+        entry('pack-fh', 'FH 识别包', { activationStatus: 'active', packType: 'recognition' }),
+        entry('pack-a', '冠心病包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggerIds: [], matchedTriggers: [] }),
+      ],
+    })
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    client.setQueryData(sessionQueryKey, { demoProfile: 'm1-outpatient' })
+    render(<QueryClientProvider client={client}><DiseasePackPopover canWrite locale="zh-CN" scope={scope} target={outpatient} /></QueryClientProvider>)
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
+    expect(screen.getByRole('button', { name: /手动启用其他专病包/ })).toBeTruthy()
+  })
+
+  it('m1-outpatient 下对 exited 完整包同样展示「更换为此包」与更换确认语并原子携带 replace', async () => {
+    const calls = setup({
+      packs: [
+        entry('pack-a', '冠心病包', { bindingStatus: 'adopted', manualOverrideVersion: 3 }),
+        entry('pack-b', '糖肾包', { activationReason: 'pack-exited', activationStatus: 'inactive', exitReasonZh: '已完成', exited: true, manualOverrideVersion: 2 }),
+      ],
+    })
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    client.setQueryData(sessionQueryKey, { demoProfile: 'm1-outpatient' })
+    render(<QueryClientProvider client={client}><DiseasePackPopover canWrite locale="zh-CN" scope={scope} target={outpatient} /></QueryClientProvider>)
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
+    const packBSection = screen.getByRole('region', { name: '糖肾包' })
+    const switchBtn = within(packBSection).getByRole('button', { name: '更换为此包' })
+    expect(switchBtn.getAttribute('data-agent-confirm')).toBe('更换为专病包：糖肾包')
+    await user.click(switchBtn)
+    await waitFor(() => expect(within(packBSection).getByText('已启用')).toBeTruthy())
+    expect(calls.filter(call => call.method === 'POST').at(-1)!.body).toEqual({
+      input: { expectedVersion: 2, overrideMode: 'enabled', replace: { expectedVersion: 3, packId: 'pack-a' } },
+    })
   })
 })

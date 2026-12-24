@@ -649,8 +649,8 @@ export function createCaseSimulationModule(
         readScenarioHiddenFact: (scope, factCode) => scenarioRepo.findHiddenFactValueJson(scope, factCode),
         readSyntheticCaseTruthForSimulator: (workspaceId, sourceCaseId) =>
           syntheticCases.getTruthForSimulator(workspaceId, sourceCaseId),
-        generationCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) =>
-          investigation.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept),
+        orderingCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) =>
+          investigation.orderingCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept),
         ...createDiagnosticReportResolvers(caseSimulation, () => attachableAi.port),
       }
       context.ports.register(DIAGNOSTIC_SIMULATION_RESOLVER_PORT, diagnosticResolver, {

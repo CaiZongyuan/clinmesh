@@ -311,10 +311,19 @@ export async function signChangesetInWorkspace(
   }
 
   const trigger = bar.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ )/ })
-  await expect(trigger).toBeEnabled()
-  await trigger.click()
-
   const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  const stalePreviewAlert = bar.getByRole('alert').filter({ hasText: '预演快照已变化' })
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await expect(trigger).toBeEnabled()
+    const previewResponsePromise = page.waitForResponse(
+      response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/preview-sign',
+    )
+    await trigger.click()
+    await previewResponsePromise
+    await expect(summaryDialog.or(stalePreviewAlert)).toBeVisible()
+    if (await summaryDialog.isVisible()) break
+  }
   await expect(summaryDialog).toBeVisible()
   if (options.expectedGroups !== undefined) {
     await expect(summaryDialog.locator('[data-preview-group-id]')).toHaveCount(options.expectedGroups)
@@ -375,7 +384,7 @@ export async function signInitialOutpatientRecordInWorkspace(
   page: Page,
   overrides: Partial<ClinicalDocumentContent> = {},
 ): Promise<void> {
-  await openWorkspaceTab(page, '病历记录')
+  await openWorkspaceTab(page, '病历')
   const requiredFields: ReadonlyArray<readonly [string, keyof ClinicalDocumentContent]> = [
     ['主诉', 'chiefComplaint'],
     ['现病史', 'historyOfPresentIllness'],

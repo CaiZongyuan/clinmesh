@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
@@ -83,8 +82,12 @@ import { investigationStage } from '../../shell/outpatient-report-records.ts'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
-import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
+import { DocumentEntry } from './doctor-history-panel.tsx'
+import { OutpatientRecordReferenceStrip } from './outpatient-record-reference-strip.tsx'
+import type { PrevisitReferenceConfig } from './previsit-handoff-panel.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
+import { useExaminationServices, useImagingServices, usePathologyServices } from './outpatient-reference-queries.ts'
+import { buildOutpatientTabPendingTooltip } from './outpatient-tab-pending.ts'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
@@ -173,7 +176,7 @@ export function CaseDetail({
 }: {
   demoPresetNoiseReduction?: boolean | undefined
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
-  previsit?: ReactNode
+  previsit?: PrevisitReferenceConfig | undefined
   previsitProgress?: ReactNode
   patientActions: ReactNode
   clinicalDocumentUpdates: ClinicalDocumentUpdates
@@ -638,9 +641,15 @@ export function CaseDetail({
     previousReports.current = reportVersion
     if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
   }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
+  const activeCaseChangeset = !clinicalReadOnly
+    && changeset?.status !== 'closed'
+    && changeset?.subjectId === detail.caseId
+    && changeset.patientId === detail.patient.id
+    ? changeset
+    : null
   const suggestionCounts = { diagnosis: 0, laboratory: 0, prescription: 0 }
-  if (!clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id) {
-    for (const group of changeset.groups) {
+  if (activeCaseChangeset !== null) {
+    for (const group of activeCaseChangeset.groups) {
       if (group.status !== 'draft') continue
       const count = countSafeUnadoptedDraftsInGroup(group)
       if (group.groupKind === 'diagnosis-set') suggestionCounts.diagnosis += count
@@ -652,8 +661,20 @@ export function CaseDetail({
       }
     }
   }
-  const openNoteGroup = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
-    ? findOpenDraftGroup(changeset, 'clinical-note')
+  const hasDraftInvestigationKind = (kind: 'examination' | 'imaging' | 'pathology') =>
+    activeCaseChangeset?.groups.some(
+      group => group.status === 'draft' && group.groupKind === 'investigation-batch' && group.investigationKind === kind,
+    ) ?? false
+  const examServicesForTooltip = useExaminationServices(detail.caseId, hasDraftInvestigationKind('examination'))
+  const imagingServicesForTooltip = useImagingServices(detail.caseId, hasDraftInvestigationKind('imaging'))
+  const pathologyServicesForTooltip = usePathologyServices(detail.caseId, !pathologyDisabled && hasDraftInvestigationKind('pathology'))
+  const investigationServiceNames = new Map<string, string>([
+    ...(examServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
+    ...(imagingServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
+    ...(pathologyServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
+  ])
+  const openNoteGroup = activeCaseChangeset !== null
+    ? findOpenDraftGroup(activeCaseChangeset, 'clinical-note')
     : undefined
   const [editorChiefComplaint, setEditorChiefComplaint] = useState<(VisibleChiefComplaintState & { readonly caseId: string }) | undefined>(undefined)
   const handleVisibleChiefComplaintChange = useCallback((next: VisibleChiefComplaintState) => {
@@ -690,7 +711,9 @@ export function CaseDetail({
     ? showReportReview : undefined
   const attentionGroups = listAttentionGroups(changeset)
   const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
-  const sectionBadgeCounts = computeOutpatientSectionBadgeCounts(changeset)
+  const sectionBadgeCounts = computeOutpatientSectionBadgeCounts(activeCaseChangeset, {
+    excludePathology: pathologyDisabled,
+  })
 
   const handleRecoverGroup = useCallback(async (request: ChangesetRecoverRequest) => {
     if (changesetController === undefined) return
@@ -871,17 +894,34 @@ export function CaseDetail({
             const section = doctorCaseSectionSchema.safeParse(value)
             if (section.success && section.data !== 'consultation') setActiveSection(section.data)
           }}
-          items={[
-            { value: 'record', label: messages.medicalRecord },
+          items={([
+            { value: 'record', label: messages.outpatientTabRecord },
             { value: 'diagnosis', label: messages.diagnosis, assistant: suggestionCounts.diagnosis },
-            { value: 'laboratory', label: messages.laboratoryAndExamination, assistant: suggestionCounts.laboratory },
+            { value: 'laboratory', label: messages.outpatientTabLaboratory, assistant: suggestionCounts.laboratory },
             { value: 'prescription', label: messages.prescription, assistant: suggestionCounts.prescription },
-          ].map(item => {
-            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] - (item.assistant ?? 0)
+          ] as const).map(item => {
+            const assistantCount = 'assistant' in item ? item.assistant : 0
+            const tabCount = Math.max(0, sectionBadgeCounts[item.value] - assistantCount)
+            const hasNumericBadge = !clinicalReadOnly && (tabCount > 0 || assistantCount > 0)
+            const pendingTooltip = hasNumericBadge
+              ? buildOutpatientTabPendingTooltip({
+                  catalog: catalog.data,
+                  changeset: activeCaseChangeset,
+                  detail,
+                  isActive: item.value === activeSection,
+                  laboratoryCatalog,
+                  locale,
+                  pathologyDisabled,
+                  section: item.value,
+                  sectionLabel: item.label,
+                  serviceNames: investigationServiceNames,
+                })
+              : undefined
             return {
               ...item,
               ...(item.value === activeSection && { status: 'current' as const }),
               ...(!clinicalReadOnly && tabCount > 0 ? { count: tabCount } : {}),
+              ...(pendingTooltip === undefined ? {} : { pendingTooltip }),
             }
           })}>
 
@@ -889,27 +929,26 @@ export function CaseDetail({
             {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? '' : messages.clinicalDocumentHasUpdates}
           </span>
           {activeSection === 'record' || Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
-            {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
+            {messages.outpatientTabRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
-              {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
-                if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
-                onSelectInvestigation(kind, requestId, reportId)
-                setActiveSection('laboratory')
-              }} />}
-              {previsit}
-              {clinicalReadOnly ? null : (
-                <SectionErrorBoundary
-                  locale={locale}
-                  resetKey={detail.caseId}
-                  sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
-                  variant="inline"
-                >
-                  <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
-                </SectionErrorBoundary>
-              )}
+              <OutpatientRecordReferenceStrip
+                key={`${recommendationScope}:${detail.caseId}`}
+                activeSection={activeSection}
+                clinicalReadOnly={clinicalReadOnly}
+                detail={detail}
+                locale={locale}
+                onOpenReport={(kind, requestId, reportId) => {
+                  if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
+                  onSelectInvestigation(kind, requestId, reportId)
+                  setActiveSection('laboratory')
+                }}
+                previsit={previsit}
+                revision={recommendationRevision}
+                scope={recommendationScope}
+              />
               <div className="min-w-0">
                 {visitNotStarted ? (
                   <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 text-sm">

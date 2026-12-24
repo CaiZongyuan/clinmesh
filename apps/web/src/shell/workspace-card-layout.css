@@ -68,6 +68,25 @@
 .clinmesh-workspace-tabs[data-has-panels] [role='tabpanel'] { overflow: auto; padding: 0.875rem 1rem 1rem; }
 [data-consultation-pill-active] .clinmesh-workspace-tabs[data-has-panels] [role='tabpanel'] { padding-bottom: 4.5rem; }
 .clinmesh-card-action { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 0.625rem; min-height: 3rem; border-top: 1px solid var(--border); padding: 0.5rem 0.75rem 0.5rem 1rem; background: var(--card); }
+/* 门诊主卡底部挂载单轨签批栏时消除重复外框与双顶边，使收起胶囊在签批态与完诊态保持一致的居中空间与单线分隔。 */
+.clinmesh-card-main > [data-changeset-sign-bar='true'] {
+  gap: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.clinmesh-card-main > [data-changeset-sign-bar='true'] > :not(.clinmesh-card-action) {
+  margin: 0.5rem 0.75rem 0;
+}
+.clinmesh-card-main > [data-changeset-sign-bar='true'] > .clinmesh-card-action {
+  border-top: 0;
+}
+.clinmesh-card-main > [data-changeset-sign-bar='true'] > :not(.clinmesh-card-action) + .clinmesh-card-action {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
 /* 说明先占可读宽度，再由操作栏换行；空说明继续只填余量。 */
 .clinmesh-card-action-reason { flex: 1 1 12rem; min-width: 0; }
 .clinmesh-card-action-reason:empty { flex-basis: 0; }
@@ -243,7 +262,9 @@
   color: var(--info);
 }
 [data-doctor-region] .clinmesh-workspace-tabs-list [data-slot='tabs-indicator'] {
-  --cm-tab-indicator-width: min(1.5rem, var(--active-tab-width, 0px));
+  --cm-tab-label-left: var(--cm-active-label-left, var(--active-tab-left, 0px));
+  --cm-tab-label-width: var(--cm-active-label-width, var(--active-tab-width, 0px));
+  --cm-tab-indicator-width: min(1.5rem, var(--cm-tab-label-width));
   left: 0;
   top: auto;
   bottom: -1px;
@@ -252,7 +273,7 @@
   border-radius: 9999px;
   background: var(--info);
   transform: translate3d(
-    calc(var(--active-tab-left, 0px) + (var(--active-tab-width, 0px) - var(--cm-tab-indicator-width)) / 2),
+    calc(var(--cm-tab-label-left) + (var(--cm-tab-label-width) - var(--cm-tab-indicator-width)) / 2),
     0,
     0
   );
@@ -318,7 +339,7 @@
 [data-doctor-region] [data-clinical-document-field='auxiliaryExamination'] { scroll-margin-top: 0.75rem; }
 [data-doctor-region] :is([data-clinical-document-field='menstrualHistory'], [data-clinical-document-field='obstetricHistory']) { min-height: 4rem; }
 @container clinmesh-card-main (min-width: 35rem) and (max-width: 48rem) {
-  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center > * { max-width: 21rem; }
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center > * { max-width: clamp(21rem, 62cqi, 26rem); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .cm-evidence-arrival {

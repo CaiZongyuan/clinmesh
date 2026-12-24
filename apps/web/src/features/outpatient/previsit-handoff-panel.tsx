@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
-import { z } from 'zod'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
@@ -8,6 +7,7 @@ import {
   FilePlus2Icon,
   FileTextIcon,
   MessageSquarePlusIcon,
+  MessageSquareTextIcon,
   QuoteIcon,
   ShieldAlertIcon,
   Undo2Icon,
@@ -64,55 +64,11 @@ import {
 
 const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
 
-// Remember collapsed preference per case across tab switches & reloads without auto-collapsing on edits.
-const COLLAPSED_STORAGE_KEY = 'clinmesh.previsit-handoff-collapsed:v1'
-const collapsedStateByCase = new Map<string, boolean>()
-let collapsedStorageDisabled = false
-
-const collapsedStateMapSchema = z.record(z.string(), z.boolean())
-
-function readCollapsedState(key: string): boolean {
-  const cached = collapsedStateByCase.get(key)
-  if (cached !== undefined) return cached
-  if (collapsedStorageDisabled || typeof window === 'undefined') return false
-  try {
-    const raw = window.sessionStorage.getItem(COLLAPSED_STORAGE_KEY)
-    if (!raw) return false
-    const parsed = collapsedStateMapSchema.safeParse(JSON.parse(raw))
-    if (parsed.success && typeof parsed.data[key] === 'boolean') {
-      collapsedStateByCase.set(key, parsed.data[key])
-      return parsed.data[key]
-    }
-  } catch {
-    collapsedStorageDisabled = true
-  }
-  return false
-}
-
-function writeCollapsedState(key: string, collapsed: boolean): void {
-  collapsedStateByCase.set(key, collapsed)
-  if (collapsedStorageDisabled || typeof window === 'undefined') return
-  try {
-    const raw = window.sessionStorage.getItem(COLLAPSED_STORAGE_KEY)
-    const parsed = raw ? collapsedStateMapSchema.safeParse(JSON.parse(raw)) : undefined
-    const next = parsed?.success ? { ...parsed.data } : {}
-    next[key] = collapsed
-    window.sessionStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    collapsedStorageDisabled = true
-  }
-}
+// Remember standalone expanded preference per case across tab switches (default collapsed).
+const expandedStateByCase = new Map<string, boolean>()
 
 registerSignOutCleanup(() => {
-  collapsedStateByCase.clear()
-  collapsedStorageDisabled = false
-  if (typeof window !== 'undefined') {
-    try {
-      window.sessionStorage.removeItem(COLLAPSED_STORAGE_KEY)
-    } catch {
-      // Storage errors must not block sign-out cleanup.
-    }
-  }
+  expandedStateByCase.clear()
 })
 
 function formatTimeRange(messages: PrevisitHandoff['messages'], zh: boolean, now: string | undefined): string | undefined {
@@ -152,11 +108,53 @@ function HighlightedText({ text, quotes }: { text: string; quotes: readonly stri
   )
 }
 
-type Answer = Pick<NonNullable<DoctorCaseDetail['consultation']>['turns'][number],
-  'sequence' | 'messageText' | 'speaker' | 'kind' | 'source'>
+export type PrevisitConsultationAnswer = Pick<
+  NonNullable<DoctorCaseDetail['consultation']>['turns'][number],
+  'sequence' | 'messageText' | 'speaker' | 'kind' | 'source'
+>
+
+export interface PrevisitReferenceConfig {
+  readonly completed?: boolean | undefined
+  readonly session: SessionContext
+  readonly consultationTurns?: readonly PrevisitConsultationAnswer[] | undefined
+  readonly canWrite: boolean
+}
+
+export interface PrevisitReferenceBadge {
+  readonly text: string
+  readonly variant: 'warning' | 'info' | 'secondary'
+}
+
+export interface PrevisitReferenceTriggerMeta {
+  readonly key: 'previsit-handoff' | 'consultation-facts'
+  readonly label: string
+  readonly summary?: string | undefined
+  readonly badges: readonly PrevisitReferenceBadge[]
+  readonly tone: 'default' | 'warning'
+}
+
+export interface PrevisitReferenceState {
+  readonly kind: 'handoff' | 'consultation-facts' | 'error' | null
+  readonly triggerMeta: PrevisitReferenceTriggerMeta | null
+  readonly renderDrawer: (onCollapse: () => void) => ReactNode
+  readonly modals: ReactNode
+}
 
 function consultationSources(fact: VisitFact, caseId: string) {
   return fact.sources.filter(source => source.kind === 'patient' && source.sessionId === caseId)
+}
+
+function formatFactCountsSummary(
+  grouped: ReturnType<typeof groupFactsByStatus>,
+  zh: boolean,
+): string | undefined {
+  const parts = [
+    grouped.present.length > 0 ? (zh ? `存在 ${grouped.present.length}` : `Present ${grouped.present.length}`) : undefined,
+    grouped.absent.length > 0 ? (zh ? `否认 ${grouped.absent.length}` : `Denied ${grouped.absent.length}`) : undefined,
+    grouped.unknown.length > 0 ? (zh ? `不详 ${grouped.unknown.length}` : `Unknown ${grouped.unknown.length}`) : undefined,
+    grouped.notAsked.length > 0 ? (zh ? `未问及 ${grouped.notAsked.length}` : `Not asked ${grouped.notAsked.length}`) : undefined,
+  ].filter((part): part is string => part !== undefined)
+  return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
 function PrevisitRawDialog({
@@ -175,7 +173,7 @@ function PrevisitRawDialog({
 }: {
   caseId: string
   handoff: PrevisitHandoff | undefined
-  answers: readonly Answer[]
+  answers: readonly PrevisitConsultationAnswer[]
   practitionerRoleId?: string | undefined
   recordSigned: boolean
   selectedFact?: VisitFact | undefined
@@ -421,30 +419,33 @@ function PrevisitRawDialog({
   )
 }
 
-export function PrevisitHandoffPanel({
-  completed = false,
-  session,
-  consultationTurns = [],
+export function usePrevisitReferenceState({
+  config,
   caseId,
-  zh,
-  scope,
   patientId,
-  canWrite,
+  scope,
+  zh,
 }: {
-  completed?: boolean
-  session: SessionContext
-  consultationTurns?: readonly Answer[] | undefined
+  config?: PrevisitReferenceConfig | undefined
   caseId: string
-  zh: boolean
-  scope: string
   patientId: string
-  canWrite: boolean
-}) {
-  const { workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId } = session.actor
+  scope: string
+  zh: boolean
+}): PrevisitReferenceState {
+  const enabled = config !== undefined
+  const completed = config?.completed ?? false
+  const canWrite = config?.canWrite ?? false
+  const consultationTurns = config?.consultationTurns ?? []
+  const actor = config?.session.actor
+  const workspaceId = actor?.workspaceId ?? ''
+  const epoch = actor?.epoch ?? ''
+  const actorId = actor?.actorId ?? ''
+  const practitionerRoleId = actor?.practitionerRoleId
+  const scenarioRunId = actor?.scenarioRunId
+
   const now = useClinicalNow()
   const locale = zh ? 'zh-CN' : 'en-US'
   const fieldLabels = zh ? PREVISIT_FIELD_LABELS_ZH : PREVISIT_FIELD_LABELS_EN
-  const memoryKey = `${scope}:${caseId}`
   const autoPromptKey = `${workspaceId}:${epoch}:${scenarioRunId ?? ''}:${actorId}:${caseId}`
   const changesetContext = useOutpatientChangeset()
 
@@ -455,7 +456,6 @@ export function PrevisitHandoffPanel({
   const markAutoPrompted = usePrevisitImportStore(state => state.markAutoPrompted)
   const activeBatch = getLatestActiveImportBatch(batchesForCase)
 
-  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsedState(memoryKey))
   const [rawView, setRawView] = useState<{
     open: boolean
     fact?: VisitFact | undefined
@@ -468,6 +468,7 @@ export function PrevisitHandoffPanel({
   const [importError, setImportError] = useState<string | null>(null)
 
   const previsitQuery = useQuery({
+    enabled,
     queryKey: ['previsit', workspaceId, epoch, scenarioRunId, actorId, practitionerRoleId, caseId],
     queryFn: ({ signal }) => apiGet(
       `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/previsit`,
@@ -476,22 +477,25 @@ export function PrevisitHandoffPanel({
       { practitionerRoleId },
     ),
     retry: false,
-    refetchInterval: query => (!completed && Boolean(query.state.data?.handoff) ? 5000 : false),
+    refetchInterval: query => (enabled && !completed && Boolean(query.state.data?.handoff) ? 5000 : false),
   })
 
   const answers = consultationTurns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
   const currentFacts = useQuery({
     queryKey: ['visit-facts', scope, caseId, answers.at(-1)?.sequence],
-    enabled: canWrite && answers.length > 0,
+    enabled: enabled && canWrite && answers.length > 0,
     retry: false,
     refetchInterval: 5000,
     queryFn: ({ signal }) => apiGet(
-      `/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/visit-facts`, visitFactsSchema, signal, { practitionerRoleId },
+      `/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/visit-facts`,
+      visitFactsSchema,
+      signal,
+      { practitionerRoleId },
     ),
   })
 
   const documentsQuery = useQuery({
-    enabled: !completed,
+    enabled: enabled && !completed,
     queryKey: ['external-documents', scope, caseId],
     gcTime: 0,
     retry: false,
@@ -523,7 +527,8 @@ export function PrevisitHandoffPanel({
     && !changesetContext.controller.changesetQuery.isPending
     && changesetContext.controller.changeset?.status !== 'closed'
 
-  const canManuallyImport = canWrite
+  const canManuallyImport = enabled
+    && canWrite
     && !completed
     && !recordSigned
     && importableDrafts.length > 0
@@ -544,7 +549,7 @@ export function PrevisitHandoffPanel({
     : ''
 
   useEffect(() => {
-    if (!previsitQuery.isSuccess || !handoff) return
+    if (!enabled || !previsitQuery.isSuccess || !handoff) return
     if (importableDrafts.length === 0) return
     if (!canWrite || completed) return
     if (!changesetWritable) return
@@ -561,20 +566,13 @@ export function PrevisitHandoffPanel({
     changesetWritable,
     completed,
     editorBridge,
+    enabled,
     handoff,
     hasAutoPrompted,
     importableDrafts.length,
     markAutoPrompted,
     previsitQuery.isSuccess,
   ])
-
-  const toggleCollapsed = () => {
-    setCollapsed(prev => {
-      const next = !prev
-      writeCollapsedState(memoryKey, next)
-      return next
-    })
-  }
 
   const openRaw = (fact?: VisitFact, risk?: PrevisitSuspectedRisk) => {
     setRawView({ open: true, fact, risk })
@@ -612,92 +610,6 @@ export function PrevisitHandoffPanel({
       setImportPending(false)
     }
   }
-
-  if (previsitQuery.isError) {
-    return (
-      <section
-        aria-label={zh ? '诊前交接' : 'Previsit handoff'}
-        className="mb-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-warning"
-      >
-        <p role="status">{zh ? '诊前交接暂不可用，请当面核对。' : 'Previsit handoff unavailable. Verify in person.'}</p>
-      </section>
-    )
-  }
-
-  const consultationFacts = live?.filter(fact => consultationSources(fact, caseId).length > 0) ?? []
-  const displayFacts = handoff && !isHandoffDegraded(handoff)
-    ? (live ?? handoff.visitFacts.facts)
-    : consultationFacts
-  const grouped = groupFactsByStatus(displayFacts)
-  const allFactRows: ReadonlyArray<{
-    readonly key: 'present' | 'absent' | 'unknown' | 'not-asked'
-    readonly label: string
-    readonly items: readonly VisitFact[]
-    readonly variant: 'present' | 'muted' | 'dashed'
-  }> = [
-    { key: 'present', label: zh ? '存在' : 'Present', items: grouped.present, variant: 'present' },
-    { key: 'absent', label: zh ? '否认' : 'Denied', items: grouped.absent, variant: 'muted' },
-    { key: 'unknown', label: zh ? '不详' : 'Unknown', items: grouped.unknown, variant: 'muted' },
-    { key: 'not-asked', label: zh ? '未问及' : 'Not asked', items: grouped.notAsked, variant: 'dashed' },
-  ]
-  const factRows = allFactRows.filter(row => row.items.length > 0)
-
-  const factsList = factRows.length > 0 ? (
-    <div className="border-t border-border/70 px-3.5 py-2">
-      {factRows.map(row => (
-        <div
-          key={row.key}
-          className="grid grid-cols-[52px_1fr] items-baseline gap-2.5 py-1"
-        >
-          <span className="text-[12.5px] text-muted-foreground">{row.label}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {row.items.map(fact => {
-              const hasNonPatientSource = fact.sources.some(src => src.kind !== 'patient')
-              return (
-                <Button
-                  key={fact.factId}
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className={cn(
-                    'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
-                    row.variant === 'present'
-                      && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
-                    row.variant === 'muted'
-                      && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                    row.variant === 'dashed'
-                      && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                  )}
-                  onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                  onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                  onClick={() => openRaw(fact, undefined)}
-                >
-                  {consultationSources(fact, caseId).length > 0 ? (
-                    <span className="shrink-0 text-[11px] text-info">{zh ? '诊中' : 'Consultation'}</span>
-                  ) : null}
-                  {fact.subject !== 'self' ? (
-                    <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {formatFactSubject(fact.subject, zh)}
-                    </span>
-                  ) : null}
-                  <span>{formatVisitFactLabel(fact, zh)}</span>
-                  {fact.status === 'unknown' && fact.unknownReason === 'declined' ? (
-                    <span className="shrink-0 text-[11px] text-warning">{zh ? '暂不回答' : 'Declined'}</span>
-                  ) : null}
-                  {fact.revisions.length > 0 ? (
-                    <span className="shrink-0 text-[11px] text-muted-foreground">{zh ? '已更正' : 'Revised'}</span>
-                  ) : null}
-                  {hasNonPatientSource ? (
-                    <span className="shrink-0 text-[11px] text-info">{zh ? '含资料来源' : 'With record'}</span>
-                  ) : null}
-                </Button>
-              )
-            })}
-          </div>
-        </div>
-      ))}
-    </div>
-  ) : null
 
   const modals = (
     <>
@@ -754,23 +666,190 @@ export function PrevisitHandoffPanel({
     </>
   )
 
+  if (!enabled) {
+    return {
+      kind: null,
+      triggerMeta: null,
+      renderDrawer: () => null,
+      modals,
+    }
+  }
+
+  if (previsitQuery.isError) {
+    const label = zh ? '诊前交接' : 'Previsit handoff'
+    return {
+      kind: 'error',
+      triggerMeta: {
+        key: 'previsit-handoff',
+        label,
+        summary: zh ? '暂不可用' : 'Unavailable',
+        badges: [],
+        tone: 'warning',
+      },
+      renderDrawer: onCollapse => (
+        <section
+          aria-label={label}
+          className="overflow-hidden rounded-lg border border-border bg-card text-sm"
+        >
+          <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
+            <ClipboardListIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
+            <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={true}
+              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={onCollapse}
+            >
+              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Collapse'}</span>
+            </Button>
+          </header>
+          <p className="px-3 py-2 text-xs text-warning" role="status">
+            {zh ? '诊前交接暂不可用，请当面核对。' : 'Previsit handoff unavailable. Verify in person.'}
+          </p>
+        </section>
+      ),
+      modals,
+    }
+  }
+
+  const consultationFacts = live?.filter(fact => consultationSources(fact, caseId).length > 0) ?? []
+  const displayFacts = handoff && !isHandoffDegraded(handoff)
+    ? (live ?? handoff.visitFacts.facts)
+    : consultationFacts
+  const grouped = groupFactsByStatus(displayFacts)
+  const allFactRows: ReadonlyArray<{
+    readonly key: 'present' | 'absent' | 'unknown' | 'not-asked'
+    readonly label: string
+    readonly items: readonly VisitFact[]
+    readonly variant: 'present' | 'muted' | 'dashed'
+  }> = [
+    { key: 'present', label: zh ? '存在' : 'Present', items: grouped.present, variant: 'present' },
+    { key: 'absent', label: zh ? '否认' : 'Denied', items: grouped.absent, variant: 'muted' },
+    { key: 'unknown', label: zh ? '不详' : 'Unknown', items: grouped.unknown, variant: 'muted' },
+    { key: 'not-asked', label: zh ? '未问及' : 'Not asked', items: grouped.notAsked, variant: 'dashed' },
+  ]
+  const factRows = allFactRows.filter(row => row.items.length > 0)
+  const factCountsSummary = formatFactCountsSummary(grouped, zh)
+
+  const renderFactsList = (withTopBorder: boolean) => (
+    factRows.length > 0 ? (
+      <div className={cn('px-3.5 py-2', withTopBorder && 'border-t border-border/70')}>
+        {factRows.map(row => (
+          <div
+            key={row.key}
+            className="grid grid-cols-[52px_1fr] items-baseline gap-2.5 py-1"
+          >
+            <span className="text-[12.5px] text-muted-foreground">{row.label}</span>
+            <div className="flex flex-wrap gap-1.5">
+              {row.items.map(fact => {
+                const hasNonPatientSource = fact.sources.some(src => src.kind !== 'patient')
+                return (
+                  <Button
+                    key={fact.factId}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className={cn(
+                      'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
+                      row.variant === 'present'
+                        && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
+                      row.variant === 'muted'
+                        && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                      row.variant === 'dashed'
+                        && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                    )}
+                    onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+                    onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+                    onClick={() => openRaw(fact, undefined)}
+                  >
+                    {consultationSources(fact, caseId).length > 0 ? (
+                      <span className="shrink-0 text-[11px] text-info">{zh ? '诊中' : 'Consultation'}</span>
+                    ) : null}
+                    {fact.subject !== 'self' ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {formatFactSubject(fact.subject, zh)}
+                      </span>
+                    ) : null}
+                    <span>{formatVisitFactLabel(fact, zh)}</span>
+                    {fact.status === 'unknown' && fact.unknownReason === 'declined' ? (
+                      <span className="shrink-0 text-[11px] text-warning">{zh ? '暂不回答' : 'Declined'}</span>
+                    ) : null}
+                    {fact.revisions.length > 0 ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{zh ? '已更正' : 'Revised'}</span>
+                    ) : null}
+                    {hasNonPatientSource ? (
+                      <span className="shrink-0 text-[11px] text-info">{zh ? '含资料来源' : 'With record'}</span>
+                    ) : null}
+                  </Button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : null
+  )
+
   const pendingClues = pendingDocumentClues(handoff, previsitQuery.data?.liveLinkedClueIds)
   if (!hasRenderableHandoff(handoff, pendingClues, supplements)) {
-    if (!factsList) return null
-    return (
-      <>
-        <section aria-label={zh ? '诊中事实' : 'Consultation facts'} className="mb-2 overflow-hidden rounded-lg border border-border bg-card">
-          {factsList}
+    if (factRows.length === 0) {
+      return {
+        kind: null,
+        triggerMeta: null,
+        renderDrawer: () => null,
+        modals,
+      }
+    }
+    const label = zh ? '诊中事实' : 'Consultation facts'
+    return {
+      kind: 'consultation-facts',
+      triggerMeta: {
+        key: 'consultation-facts',
+        label,
+        summary: factCountsSummary,
+        badges: [],
+        tone: 'default',
+      },
+      renderDrawer: onCollapse => (
+        <section
+          aria-label={label}
+          className="overflow-hidden rounded-lg border border-border bg-card text-sm"
+        >
+          <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
+            <MessageSquareTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
+            {factCountsSummary ? (
+              <span className="text-xs text-muted-foreground tabular-nums">{factCountsSummary}</span>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={true}
+              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={onCollapse}
+            >
+              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Collapse'}</span>
+            </Button>
+          </header>
+          {renderFactsList(false)}
         </section>
-        {modals}
-      </>
-    )
+      ),
+      modals,
+    }
   }
 
   const degraded = isHandoffDegraded(handoff)
   const handedTime = (zh ? '交接 ' : 'Handoff ') + formatClinicalTime(handoff.handedAt, locale, now)
   const respondent = formatRespondent(handoff, zh)
   const highlights = degraded ? null : summarizeFirstLayerHighlights(displayFacts, handoff, zh)
+  const methodLabel = handoff.method === 'reception'
+    ? (zh ? '接诊时交出' : 'Handed off at consultation')
+    : (zh ? '患者提交' : 'Submitted by patient')
 
   const priority = handoff.priority ? (
     <div className="flex items-baseline gap-2 px-3.5 pt-2.5 pb-0.5 text-[13.5px]">
@@ -930,6 +1009,40 @@ export function PrevisitHandoffPanel({
     </div>
   ) : null
 
+  const triggerBadges: PrevisitReferenceBadge[] = []
+  if (handoff.priority) {
+    triggerBadges.push({ text: zh ? '优先' : 'Priority', variant: 'warning' })
+  }
+  if (suspectedRisks.length > 0) {
+    triggerBadges.push({ text: zh ? `疑似风险 ${suspectedRisks.length}` : `Risks ${suspectedRisks.length}`, variant: 'warning' })
+  }
+  if (degraded) {
+    triggerBadges.push({ text: zh ? '未经整理' : 'Unorganized', variant: 'warning' })
+  }
+  if (unorganizedMessages.length > 0) {
+    triggerBadges.push({ text: zh ? `未整理 ${unorganizedMessages.length}` : `Unorganized ${unorganizedMessages.length}`, variant: 'warning' })
+  }
+  if (supplements.length > 0) {
+    triggerBadges.push({ text: zh ? `追加补充 ${supplements.length}` : `Supplements ${supplements.length}`, variant: 'info' })
+  }
+  if (!handoff.reviewed) {
+    triggerBadges.push({ text: zh ? '患者未核对' : 'Unreviewed', variant: 'warning' })
+  }
+  if (pendingDocuments.length > 0) {
+    triggerBadges.push({
+      text: zh
+        ? (pendingDocuments.length === 1 ? '资料待核验' : `${pendingDocuments.length} 份待核验`)
+        : `${pendingDocuments.length} pending`,
+      variant: 'warning',
+    })
+  }
+
+  const triggerSummary = degraded
+    ? (handoff.messages.length > 0
+      ? (zh ? `原话 ${handoff.messages.length} 条` : `${handoff.messages.length} messages`)
+      : undefined)
+    : factCountsSummary
+
   const attachmentsStrip = (activeDocuments.length > 0 || pendingClues.length > 0) ? (
     <div className="divide-y divide-border/70 border-t border-border/70">
       {activeDocuments.map(doc => {
@@ -1070,121 +1183,173 @@ export function PrevisitHandoffPanel({
     </Badge>
   ) : null
 
-  if (collapsed) {
-    const summaryCounts = degraded
-      ? (zh ? `未经智能整理 · 原话 ${handoff.messages.length} 条` : `Unorganized · ${handoff.messages.length} messages`)
-      : [
-          grouped.present.length > 0 ? (zh ? `存在 ${grouped.present.length}` : `Present ${grouped.present.length}`) : undefined,
-          grouped.absent.length > 0 ? (zh ? `否认 ${grouped.absent.length}` : `Denied ${grouped.absent.length}`) : undefined,
-          grouped.unknown.length > 0 ? (zh ? `不详 ${grouped.unknown.length}` : `Unknown ${grouped.unknown.length}`) : undefined,
-          grouped.notAsked.length > 0 ? (zh ? `未问及 ${grouped.notAsked.length}` : `Not asked ${grouped.notAsked.length}`) : undefined,
-        ].filter(Boolean).join(' · ')
+  const label = zh ? '诊前交接' : 'Previsit handoff'
 
-    return (
-      <>
-        <section aria-label={zh ? '诊前交接' : 'Previsit handoff'} className="mb-2" data-handoff-collapsed="true">
-          <Button
-            type="button"
-            variant="outline"
-            aria-expanded={false}
-            className="flex h-10 w-full items-center justify-start gap-2.5 rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-foreground hover:bg-muted/40"
-            onClick={toggleCollapsed}
+  return {
+    kind: 'handoff',
+    triggerMeta: {
+      key: 'previsit-handoff',
+      label,
+      summary: triggerSummary,
+      badges: triggerBadges,
+      tone: handoff.priority || suspectedRisks.length > 0 || degraded || !handoff.reviewed || unorganizedMessages.length > 0
+        ? 'warning'
+        : 'default',
+    },
+    renderDrawer: onCollapse => {
+      if (degraded) {
+        return (
+          <section
+            aria-label={label}
+            data-handoff-collapsed="false"
+            data-handoff-mode="degraded"
+            className="overflow-hidden rounded-lg border border-border bg-card"
           >
-            <ClipboardListIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="shrink-0 font-semibold text-foreground">{zh ? '诊前交接' : 'Previsit handoff'}</span>
-            <span className="min-w-0 truncate text-muted-foreground tabular-nums">
-              {[handedTime, summaryCounts].filter(Boolean).join(' · ')}
+            <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
+              <ClipboardListIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
+              <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {handedTime} {methodLabel}
+              </span>
+              {!handoff.reviewed ? (
+                <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
+                  {zh ? '患者未核对' : 'Unreviewed'}
+                </Badge>
+              ) : null}
+              {respondent ? (
+                <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
+                  {respondent}
+                </Badge>
+              ) : null}
+              {recordStatusBadge}
+              <div className="ml-auto flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-expanded={true}
+                  className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={onCollapse}
+                >
+                  <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '收起' : 'Collapse'}</span>
+                </Button>
+              </div>
+            </header>
+
+            {priority}
+            {suspectedRisksSection}
+            <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-[13px] text-warning">
+              <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+              <span>{zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.'}</span>
+            </div>
+
+            <div className="divide-y divide-border/70 px-3.5 py-1.5">
+              {handoff.messages.map(message => (
+                <div
+                  key={`${message.sessionId}-${message.turn}`}
+                  className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-1.5 text-[13.5px] leading-relaxed"
+                >
+                  <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
+                    {formatClinicalTime(message.at, locale, now)}
+                  </span>
+                  <span className="min-w-0 wrap-anywhere text-foreground">{message.text}</span>
+                </div>
+              ))}
+            </div>
+
+            {unorganizedSection}
+            {supplementsSection}
+            {renderFactsList(true)}
+            {attachmentsStrip}
+          </section>
+        )
+      }
+
+      return (
+        <section
+          aria-label={label}
+          data-handoff-collapsed="false"
+          data-handoff-mode="structured"
+          className="overflow-hidden rounded-lg border border-border bg-card"
+        >
+          <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
+            <ClipboardListIcon
+              aria-hidden="true"
+              className={cn('size-3.5 shrink-0', handoff.priority || suspectedRisks.length > 0 ? 'text-warning' : 'text-muted-foreground')}
+            />
+            <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {handedTime} {methodLabel}
             </span>
-            {handoff.priority ? (
-              <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
-                {zh ? '优先' : 'Priority'}
+            {handoff.reviewed ? (
+              <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
+                {zh ? '患者已核对' : 'Reviewed'}
               </Badge>
-            ) : null}
-            {suspectedRisks.length > 0 ? (
-              <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
-                {zh ? `疑似风险 ${suspectedRisks.length}` : `Risks ${suspectedRisks.length}`}
-              </Badge>
-            ) : null}
-            {unorganizedMessages.length > 0 ? (
-              <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
-                {zh ? `未整理 ${unorganizedMessages.length}` : `Unorganized ${unorganizedMessages.length}`}
-              </Badge>
-            ) : null}
-            {supplements.length > 0 ? (
-              <Badge variant="info" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
-                {zh ? `追加补充 ${supplements.length}` : `Supplements ${supplements.length}`}
-              </Badge>
-            ) : null}
-            {!handoff.reviewed ? (
-              <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
+            ) : (
+              <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
                 {zh ? '患者未核对' : 'Unreviewed'}
               </Badge>
-            ) : null}
-            {pendingDocuments.length > 0 ? (
-              <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-normal">
-                {zh
-                  ? (pendingDocuments.length === 1 ? '资料待核验' : `${pendingDocuments.length} 份待核验`)
-                  : `${pendingDocuments.length} pending`}
+            )}
+            {respondent ? (
+              <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
+                {respondent}
               </Badge>
             ) : null}
-            <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-info">
-              <span>{zh ? '展开' : 'Expand'}</span>
-              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-            </span>
-          </Button>
-        </section>
-        {modals}
-      </>
-    )
-  }
-
-  const methodLabel = handoff.method === 'reception'
-    ? (zh ? '接诊时交出' : 'Handed off at consultation')
-    : (zh ? '患者提交' : 'Submitted by patient')
-
-  const headerBadges = (
-    <>
-      <span className="text-xs text-muted-foreground tabular-nums">
-        {handedTime} {methodLabel}
-      </span>
-      {handoff.reviewed ? (
-        <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-          {zh ? '患者已核对' : 'Reviewed'}
-        </Badge>
-      ) : (
-        <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
-          {zh ? '患者未核对' : 'Unreviewed'}
-        </Badge>
-      )}
-      {respondent ? (
-        <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-          {respondent}
-        </Badge>
-      ) : null}
-      {recordStatusBadge}
-    </>
-  )
-
-  if (degraded) {
-    return (
-      <>
-        <section
-          aria-label={zh ? '诊前交接' : 'Previsit handoff'}
-          data-handoff-collapsed="false"
-          data-handoff-mode="degraded"
-          className="mb-2 overflow-hidden rounded-lg border border-border bg-card"
-        >
-          <header className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2">
-            <h3 className="text-[13px] font-semibold text-foreground">{zh ? '诊前交接' : 'Previsit handoff'}</h3>
-            {headerBadges}
-            <div className="ml-auto flex items-center gap-1">
+            {recordStatusBadge}
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              {canManuallyImport ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-6 gap-1 px-2 text-xs"
+                  onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+                  onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+                  onClick={() => {
+                    setImportError(null)
+                    setImportDialogOpen(true)
+                  }}
+                >
+                  <FilePlus2Icon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '核对并导入病历' : 'Review & import'}</span>
+                </Button>
+              ) : null}
+              {activeBatch && editorBridge?.canImport && !recordSigned ? (
+                <Button
+                  agentResponsibility
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={importPending}
+                  className="h-6 gap-1 px-2 text-xs"
+                  onClick={() => { void handleRevertImport() }}
+                >
+                  <Undo2Icon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '撤回导入' : 'Undo import'}</span>
+                </Button>
+              ) : null}
+              {handoff.messages.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 gap-1 px-1.5 text-xs text-info hover:bg-info/10 hover:text-info"
+                  onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+                  onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+                  onClick={() => openRaw(undefined, undefined)}
+                >
+                  <QuoteIcon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '原话' : 'Quotes'}</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
                 size="xs"
                 aria-expanded={true}
-                className="h-6.5 gap-1 px-1.5 text-xs text-info hover:bg-info/10 hover:text-info aria-expanded:bg-transparent aria-expanded:text-info"
-                onClick={toggleCollapsed}
+                className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
               >
                 <ChevronUpIcon aria-hidden="true" className="size-3.5" />
                 <span>{zh ? '收起' : 'Collapse'}</span>
@@ -1194,154 +1359,161 @@ export function PrevisitHandoffPanel({
 
           {priority}
           {suspectedRisksSection}
-          <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-[13px] text-warning">
-            <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-            <span>{zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.'}</span>
-          </div>
+          {importFeedbackBanner}
 
-          <div className="divide-y divide-border/70 px-3.5 py-1.5">
-            {handoff.messages.map(message => (
-              <div
-                key={`${message.sessionId}-${message.turn}`}
-                className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-1.5 text-[13.5px] leading-relaxed"
-              >
-                <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
-                  {formatClinicalTime(message.at, locale, now)}
-                </span>
-                <span className="min-w-0 wrap-anywhere text-foreground">{message.text}</span>
-              </div>
-            ))}
-          </div>
+          {handoff.departmentMismatch ? (
+            <div className="flex items-baseline gap-2 px-3.5 pt-1.5 text-[13px] text-warning">
+              <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5" />
+              <span>{handoff.departmentMismatch}</span>
+            </div>
+          ) : null}
 
+          <p className="px-3.5 pt-2.5 pb-1 text-sm leading-relaxed text-foreground wrap-anywhere">
+            {zh ? '主诉：' : 'Chief complaint: '}{handoff.chiefComplaint ?? (zh ? '未整理' : 'Not summarized')}
+          </p>
+          {handoff.summary && handoff.summary !== handoff.chiefComplaint ? (
+            <p className="px-3.5 pb-1 text-[13.5px] wrap-anywhere">{handoff.summary}</p>
+          ) : null}
+
+          {highlights && (highlights.keyHistoryMedAllergy.length > 0 || highlights.pendingVerificationItems.length > 0) ? (
+            <div className="space-y-1 px-3.5 pb-1.5 text-xs text-muted-foreground">
+              {highlights.keyHistoryMedAllergy.length > 0 ? (
+                <p className="wrap-anywhere">
+                  <span className="font-medium text-foreground">{zh ? '重要病史/用药/过敏：' : 'Key history/meds/allergies: '}</span>
+                  {highlights.keyHistoryMedAllergy.join(zh ? '；' : '; ')}
+                </p>
+              ) : null}
+              {highlights.pendingVerificationItems.length > 0 ? (
+                <p className="wrap-anywhere">
+                  <span className="font-medium text-foreground">{zh ? '待核实项：' : 'Pending verification: '}</span>
+                  {highlights.pendingVerificationItems.join(zh ? '；' : '; ')}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {handoff.questions.length > 0 ? (
+            <div className="px-3.5 pb-2.5 text-[13.5px] text-muted-foreground wrap-anywhere">
+              <span>{zh ? '想问医生：' : 'Questions for doctor: '}</span>
+              <span className="font-medium text-foreground">{handoff.questions.join(zh ? '；' : '; ')}</span>
+            </div>
+          ) : null}
+
+          {renderFactsList(true)}
           {unorganizedSection}
           {supplementsSection}
-          {factsList}
           {attachmentsStrip}
         </section>
-        {modals}
+      )
+    },
+    modals,
+  }
+}
+
+export function PrevisitHandoffPanel({
+  completed = false,
+  session,
+  consultationTurns = [],
+  caseId,
+  zh,
+  scope,
+  patientId,
+  canWrite,
+}: {
+  completed?: boolean
+  session: SessionContext
+  consultationTurns?: readonly PrevisitConsultationAnswer[] | undefined
+  caseId: string
+  zh: boolean
+  scope: string
+  patientId: string
+  canWrite: boolean
+}) {
+  const memoryKey = `${scope}:${caseId}`
+  const [expandedState, setExpandedState] = useState<{
+    readonly memoryKey: string
+    readonly expanded: boolean
+  }>(() => ({
+    memoryKey,
+    expanded: expandedStateByCase.get(memoryKey) ?? false,
+  }))
+  const expanded = expandedState.memoryKey === memoryKey
+    ? expandedState.expanded
+    : (expandedStateByCase.get(memoryKey) ?? false)
+
+  const state = usePrevisitReferenceState({
+    config: { completed, session, consultationTurns, canWrite },
+    caseId,
+    patientId,
+    scope,
+    zh,
+  })
+
+  const setExpandedRemembered = (next: boolean) => {
+    if (next) {
+      expandedStateByCase.set(memoryKey, true)
+    } else {
+      expandedStateByCase.delete(memoryKey)
+    }
+    setExpandedState({ memoryKey, expanded: next })
+  }
+
+  if (state.kind === null || state.triggerMeta === null) {
+    return <>{state.modals}</>
+  }
+
+  if (!expanded) {
+    const { triggerMeta } = state
+    const TriggerIcon = triggerMeta.key === 'consultation-facts' ? MessageSquareTextIcon : ClipboardListIcon
+    return (
+      <>
+        <section
+          aria-label={triggerMeta.label}
+          data-handoff-collapsed="true"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded={false}
+            className={cn(
+              'h-7 max-w-full gap-1.5 rounded-md border px-2.5 text-xs font-normal shadow-none',
+              triggerMeta.summary !== undefined && 'min-w-0 shrink',
+              triggerMeta.tone === 'warning'
+                ? 'border-warning/45 bg-warning/5 text-foreground hover:bg-warning/10'
+                : 'border-border/80 bg-card text-foreground hover:bg-muted/50',
+            )}
+            onClick={() => setExpandedRemembered(true)}
+          >
+            <TriggerIcon
+              aria-hidden="true"
+              className={cn('size-3.5 shrink-0', triggerMeta.tone === 'warning' ? 'text-warning' : 'text-muted-foreground')}
+            />
+            <span className="shrink-0 font-medium text-foreground">{triggerMeta.label}</span>
+            {triggerMeta.summary ? (
+              <span className="min-w-0 truncate text-muted-foreground tabular-nums">{triggerMeta.summary}</span>
+            ) : null}
+            {triggerMeta.badges.map((badge, index) => (
+              <Badge
+                key={`${badge.text}-${index}`}
+                variant={badge.variant}
+                className="h-4 shrink-0 px-1.5 py-0 text-[10px] font-normal tabular-nums"
+              >
+                {badge.text}
+              </Badge>
+            ))}
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          </Button>
+        </section>
+        {state.modals}
       </>
     )
   }
 
   return (
     <>
-      <section
-        aria-label={zh ? '诊前交接' : 'Previsit handoff'}
-        data-handoff-collapsed="false"
-        data-handoff-mode="structured"
-        className="mb-2 overflow-hidden rounded-lg border border-border bg-card"
-      >
-        <header className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2">
-          <h3 className="text-[13px] font-semibold text-foreground">{zh ? '诊前交接' : 'Previsit handoff'}</h3>
-          {headerBadges}
-          <div className="ml-auto flex flex-wrap items-center gap-1">
-            {canManuallyImport ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="h-6.5 gap-1 px-2 text-xs"
-                onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                onClick={() => {
-                  setImportError(null)
-                  setImportDialogOpen(true)
-                }}
-              >
-                <FilePlus2Icon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '核对并导入病历' : 'Review & import'}</span>
-              </Button>
-            ) : null}
-            {activeBatch && editorBridge?.canImport && !recordSigned ? (
-              <Button
-                agentResponsibility
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={importPending}
-                className="h-6.5 gap-1 px-2 text-xs"
-                onClick={() => { void handleRevertImport() }}
-              >
-                <Undo2Icon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '撤回导入' : 'Undo import'}</span>
-              </Button>
-            ) : null}
-            {handoff.messages.length > 0 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="h-6.5 gap-1 px-1.5 text-xs text-info hover:bg-info/10 hover:text-info"
-                onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                onClick={() => openRaw(undefined, undefined)}
-              >
-                <QuoteIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '原话' : 'Quotes'}</span>
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="h-6.5 gap-1 px-1.5 text-xs text-info hover:bg-info/10 hover:text-info aria-expanded:bg-transparent aria-expanded:text-info"
-              onClick={toggleCollapsed}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
-          </div>
-        </header>
-
-        {priority}
-        {suspectedRisksSection}
-        {importFeedbackBanner}
-
-        {handoff.departmentMismatch ? (
-          <div className="flex items-baseline gap-2 px-3.5 pt-1.5 text-[13px] text-warning">
-            <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5" />
-            <span>{handoff.departmentMismatch}</span>
-          </div>
-        ) : null}
-
-        <p className="px-3.5 pt-2.5 pb-1 text-sm leading-relaxed text-foreground wrap-anywhere">
-          {zh ? '主诉：' : 'Chief complaint: '}{handoff.chiefComplaint ?? (zh ? '未整理' : 'Not summarized')}
-        </p>
-        {handoff.summary && handoff.summary !== handoff.chiefComplaint ? (
-          <p className="px-3.5 pb-1 text-[13.5px] wrap-anywhere">{handoff.summary}</p>
-        ) : null}
-
-        {highlights && (highlights.keyHistoryMedAllergy.length > 0 || highlights.pendingVerificationItems.length > 0) ? (
-          <div className="space-y-1 px-3.5 pb-1.5 text-xs text-muted-foreground">
-            {highlights.keyHistoryMedAllergy.length > 0 ? (
-              <p className="wrap-anywhere">
-                <span className="font-medium text-foreground">{zh ? '重要病史/用药/过敏：' : 'Key history/meds/allergies: '}</span>
-                {highlights.keyHistoryMedAllergy.join(zh ? '；' : '; ')}
-              </p>
-            ) : null}
-            {highlights.pendingVerificationItems.length > 0 ? (
-              <p className="wrap-anywhere">
-                <span className="font-medium text-foreground">{zh ? '待核实项：' : 'Pending verification: '}</span>
-                {highlights.pendingVerificationItems.join(zh ? '；' : '; ')}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {handoff.questions.length > 0 ? (
-          <div className="px-3.5 pb-2.5 text-[13.5px] text-muted-foreground wrap-anywhere">
-            <span>{zh ? '想问医生：' : 'Questions for doctor: '}</span>
-            <span className="font-medium text-foreground">{handoff.questions.join(zh ? '；' : '; ')}</span>
-          </div>
-        ) : null}
-
-        {factsList}
-        {unorganizedSection}
-        {supplementsSection}
-        {attachmentsStrip}
-      </section>
-      {modals}
+      {state.renderDrawer(() => setExpandedRemembered(false))}
+      {state.modals}
     </>
   )
 }

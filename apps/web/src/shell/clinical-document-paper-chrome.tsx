@@ -22,6 +22,7 @@ export interface PaperImpressionDiagnosis {
   readonly note?: string | undefined
   readonly role: 'primary' | 'secondary'
   readonly verificationStatusLabel: string
+  readonly verificationStatusVariant?: 'warning' | 'info' | 'success' | 'secondary' | undefined
 }
 
 export interface PaperMetaGridData {
@@ -142,11 +143,11 @@ export function PaperImpressionDiagnosisSection({
                     ({entry.code})
                   </span>
                   {entry.role === 'primary' ? (
-                    <Badge className="h-5 border-success/40 bg-success/10 px-1.5 font-sans text-[11px] text-success" variant="outline">
+                    <Badge className="h-5 px-1.5 font-sans text-[11px]" variant="success">
                       {zh ? '主诊断' : 'Primary'}
                     </Badge>
                   ) : null}
-                  <Badge className="h-5 px-1.5 font-sans text-[11px]" variant="secondary">
+                  <Badge className="h-5 px-1.5 font-sans text-[11px]" variant={entry.verificationStatusVariant ?? 'secondary'}>
                     {entry.verificationStatusLabel}
                   </Badge>
                   {entry.note?.trim() ? (

@@ -1,4 +1,4 @@
-import { diagnosisRoleLabel } from './diagnosis-role.ts'
+import { diagnosisRoleLabel, diagnosisStatusLabel } from './diagnosis-role.ts'
 import {
   clinicalNoteGroupPayloadSchema,
   diagnosisSetGroupPayloadSchema,
@@ -80,12 +80,10 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
           ? named(item.rowId, item.serviceId, '', ' · ' + ('purpose' in item ? item.purpose : item.indication))
           : named(item.rowId, item.catalogItemId))
     case 'diagnosis-set': {
-      const statuses = zh
-        ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
-        : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }
+      const locale = zh ? 'zh-CN' : 'en-US'
       return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item => {
         const role = diagnosisRoleLabel(item, zh)
-        const details = [statuses[item.verificationStatus ?? 'provisional'], item.note].filter(Boolean)
+        const details = [diagnosisStatusLabel(locale, item.verificationStatus ?? 'provisional'), item.note].filter(Boolean)
         return named(item.rowId, item.catalogItemId, role + ' · ', details.length ? ' · ' + details.join(' · ') : '')
       })
     }

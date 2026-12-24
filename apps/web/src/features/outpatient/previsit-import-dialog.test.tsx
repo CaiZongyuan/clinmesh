@@ -403,9 +403,13 @@ it('A10 首次自动弹窗仅一次，手动编辑保护，导入/手改/撤回�
     </QueryClientProvider>,
   )
 
+  const collapsedRegion = await screen.findByRole('region', { name: '诊前交接' })
+  expect(collapsedRegion.getAttribute('data-handoff-collapsed')).toBe('true')
+  expect(screen.queryByRole('dialog', { name: '核对并导入诊前自述' })).toBeNull()
+
+  fireEvent.click(within(collapsedRegion).getByRole('button', { name: /诊前交接/ }))
   const region = await screen.findByRole('region', { name: '诊前交接' })
   expect(region.getAttribute('data-handoff-collapsed')).toBe('false')
-  expect(screen.queryByRole('dialog', { name: '核对并导入诊前自述' })).toBeNull()
 
   // 手动打开导入窗口并确认导入（6 项导入，过敏史跳过保护）
   fireEvent.click(within(region).getByRole('button', { name: '核对并导入病历' }))
@@ -469,9 +473,10 @@ it('不满足条件（已签署/只读/无 Changeset/医生已有草稿/空可�
       <IntegratedWorkspace caseDetail={signedDetail} />
     </QueryClientProvider>,
   )
-  await screen.findByRole('region', { name: '诊前交接' })
+  const signedCollapsed = await screen.findByRole('region', { name: '诊前交接' })
   expect(screen.queryByRole('dialog', { name: '核对并导入诊前自述' })).toBeNull()
-  expect(screen.getAllByText('医生已核验并签署').length).toBeGreaterThanOrEqual(1)
+  fireEvent.click(within(signedCollapsed).getByRole('button', { name: /诊前交接/ }))
+  await waitFor(() => expect(screen.getAllByText('医生已核验并签署').length).toBeGreaterThanOrEqual(1))
   expect(screen.queryByText('患者自述导入（待医生核对）')).toBeNull()
   expect(screen.queryByRole('button', { name: '撤回导入' })).toBeNull()
   cleanup()
@@ -514,7 +519,10 @@ it('不满足条件（已签署/只读/无 Changeset/医生已有草稿/空可�
       <IntegratedWorkspace caseDetail={makeDetail({ caseId: 'case-no-drafts' })} />
     </QueryClientProvider>,
   )
-  await screen.findByRole('region', { name: '诊前交接' })
+  const noDraftsCollapsed = await screen.findByRole('region', { name: '诊前交接' })
   expect(screen.queryByRole('dialog', { name: '核对并导入诊前自述' })).toBeNull()
+  fireEvent.click(within(noDraftsCollapsed).getByRole('button', { name: /诊前交接/ }))
+  const noDraftsRegion = await screen.findByRole('region', { name: '诊前交接' })
+  expect(noDraftsRegion.getAttribute('data-handoff-collapsed')).toBe('false')
   expect(screen.queryByRole('button', { name: '核对并导入病历' })).toBeNull()
 })

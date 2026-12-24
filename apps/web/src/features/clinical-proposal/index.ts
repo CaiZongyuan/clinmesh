@@ -1,4 +1,11 @@
-export { diagnosisRoleLabel } from './diagnosis-role.ts'
+export {
+  DIAGNOSIS_VERIFICATION_STATES,
+  diagnosisRoleLabel,
+  diagnosisStatusLabel,
+  diagnosisStatusVariant,
+  diagnosisVerificationOptions,
+  type DiagnosisStatusBadgeVariant,
+} from './diagnosis-role.ts'
 export { ClinicalDownstreamReturns, DownstreamReturnPanel } from './downstream-return-panel.tsx'
 export { applyInpatientOrderSet } from './inpatient-order-set.ts'
 export { InpatientChangesetBoundary, InpatientDownstreamReturns, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
@@ -79,6 +86,7 @@ export {
   type ProposalReceiptTarget,
   type ScalarFieldDraftResolution,
 } from './merge-layer.ts'
+export { noteFields } from './sign-facts.ts'
 export {
   StructuredDirectiveCard,
   StructuredDirectivesList,

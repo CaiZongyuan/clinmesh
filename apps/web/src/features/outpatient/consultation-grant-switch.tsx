@@ -20,11 +20,22 @@ export function ConsultationGrantSwitch({ encounterId, scope, zh }: {
     onSettled: () => client.invalidateQueries({ queryKey }),
   })
   if (!grant.data?.available || grant.isError) return null
+  const labelText = zh ? '允许助手直接提问' : 'Allow direct questions'
   return (
-    <label className="inline-flex shrink-0 items-center gap-1 text-xs font-medium" data-agent-hidden="" onPointerDown={event => event.stopPropagation()}>
-      <Switch data-agent-responsibility="" checked={grant.data.enabled} disabled={change.isPending} onCheckedChange={enabled => change.mutate(enabled)} />
-      {zh ? '允许助手直接提问' : 'Allow direct questions'}
-      {change.isError && <span role="alert" className="text-destructive">{zh ? '操作失败' : 'Failed'}</span>}
+    <label
+      className="inline-flex min-w-0 shrink items-center gap-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer select-none"
+      data-agent-hidden=""
+      onPointerDown={event => event.stopPropagation()}
+      title={labelText}
+    >
+      <Switch
+        data-agent-responsibility=""
+        checked={grant.data.enabled}
+        disabled={change.isPending}
+        onCheckedChange={enabled => change.mutate(enabled)}
+      />
+      <span className="truncate">{labelText}</span>
+      {change.isError && <span role="alert" className="shrink-0 text-destructive">{zh ? '操作失败' : 'Failed'}</span>}
     </label>
   )
 }

@@ -451,7 +451,12 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expectConsultationStarted(doctorPage)
   await closeQueue(doctorPage)
 
-  // 核验诊前交接区只读交接包并展示患者提交的原话
+  // 核验诊前交接区默认收起并带“未经整理”提示，展开后展示只读交接包与患者提交的原话
+  const previsitTrigger = doctorPage.getByRole('button', { name: /诊前交接/ })
+  await expect(previsitTrigger).toBeVisible()
+  await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(previsitTrigger).toContainText('未经整理')
+  await previsitTrigger.click()
   const previsitRegion = doctorPage.getByRole('region', { name: '诊前交接', exact: true })
   await expect(previsitRegion).toBeVisible()
   // 本旅程未配置模型，预问诊走降级路径（#1035 决策 13、PF-10）：只保存原话、不推断事实，
@@ -493,14 +498,15 @@ export async function step2ConsultationSignAndInFlightComplete(
   const diagnosisComposer = doctorPage.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisComposer.getByRole('button', { name: `选择 ${primaryDiagnosis.nameZh} ${primaryDiagnosis.code}`, exact: true }).click()
   await diagnosisComposer.getByLabel('诊断备注', { exact: true }).fill('合成主诊断，结合待回检验结果进一步随访。')
-  await diagnosisComposer.getByText('已确认', { exact: true }).click()
+  await diagnosisComposer.getByRole('combobox', { name: '诊断状态', exact: true }).click()
+  await doctorPage.getByRole('option', { name: '确诊', exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(diagnosisComposer).toHaveCount(0)
   await signChangesetInWorkspace(doctorPage, { onlyGroupLabels: ['门诊诊断'] })
 
   // 3) W3 单轨开立合成检验申请
-  await openWorkspaceTab(doctorPage, '检验检查')
+  await openWorkspaceTab(doctorPage, '检验')
   const laboratoryRequestId = await issueDoctorLaboratoryRequest(doctorPage, {
     query: '白细胞',
     name: '合成白细胞计数',

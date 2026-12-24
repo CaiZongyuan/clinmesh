@@ -3,7 +3,7 @@ import { test as base, expect } from './fixtures.ts'
 import { openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 const test = base.extend<{ imagingServer: Awaited<ReturnType<typeof startInvestigationBillingServer>> }>({
   imagingServer: async ({ webRoot }, use) => {
@@ -48,7 +48,7 @@ for (const outcome of ['success', 'failure'] as const) {
     })
     expect(staged.status(), await staged.text()).toBe(200)
     await page.reload()
-    await openWorkspaceTab(page, '检验检查')
+    await openWorkspaceTab(page, '检验')
     await page.getByRole('tab', { name: /^放射检查 1$/ }).click()
     const pending = page.getByRole('region', { name: '待签批放射检查', exact: true })
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
@@ -100,7 +100,7 @@ test('restores two single-track imaging drafts across reload and signs both with
   await page.route('**/api/his/v1/imaging-studies/**', async route => { pixels.push(route.request().url()); await route.abort() })
   await openDoctorFirstVisit(page, server)
   const enter = async () => {
-    await openWorkspaceTab(page, '检验检查')
+    await openWorkspaceTab(page, '检验')
     await page.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
   }
   await enter()
@@ -114,7 +114,7 @@ test('restores two single-track imaging drafts across reload and signs both with
     await expect(composer).toBeVisible()
   }
   await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await page.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
+  await investigationCategoryTab(page).click()
   await expect(page.getByRole('tab', { name: '放射检查 2', exact: true })).toBeVisible()
   await page.reload()
   await enter()

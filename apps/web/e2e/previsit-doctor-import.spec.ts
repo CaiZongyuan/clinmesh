@@ -447,6 +447,11 @@ test('A03 医生端展示疑似风险原话与时间、拒答与 #1090 已识别
     await expect(importDialog.locator('[data-import-field="allergyHistory"]')).toHaveCount(0)
     await importDialog.getByRole('button', { name: '暂不导入', exact: true }).click()
 
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('疑似风险 1')
+    await previsitTrigger.click()
+
     const region = page.getByRole('region', { name: '诊前交接', exact: true })
     const riskSection = region.locator('[data-handoff-section="suspected-risks"]')
     await expect(riskSection).toBeVisible()
@@ -494,7 +499,7 @@ test('A07 并发抢先接诊保留未整理原话并与第 1 轮结构化事实�
             stopReason: 'toolUse',
             toolCalls: [
               { id: 't1', name: 'stage_visit_fact', arguments: { concept: 'symptom.tinnitus', conceptName: '耳鸣', status: 'present', time: '三天', quote: '左耳耳鸣三天' } },
-              { id: 't2', name: 'select_question_widget', arguments: { topic: 'symptom.tinnitus.onset', chiefComplaint: '左耳耳鸣三天', summary: '患者自述左耳耳鸣三天。' } },
+              { id: 't2', name: 'ask_free_text', arguments: { topic: 'symptom.tinnitus.onset', chiefComplaint: '左耳耳鸣三天', summary: '患者自述左耳耳鸣三天。' } },
             ],
           }
         }
@@ -545,6 +550,11 @@ test('A07 并发抢先接诊保留未整理原话并与第 1 轮结构化事实�
     releaseSecond()
     const lateRes = await inflightTurn2
     expect(lateRes.status).toBe(409)
+
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(previsitTrigger).toContainText('未整理 1')
+    await previsitTrigger.click()
 
     const region = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(region).toContainText('接诊时交出')
@@ -656,8 +666,11 @@ test('A10 七项白名单首次弹窗一次、保护手改、撤回保留手改�
     await dialog.getByRole('button', { name: '暂不导入', exact: true }).click()
     await expect(dialog).toBeHidden()
 
-    // 2. 刷新页面不重复自动弹窗
+    // 2. 刷新页面不重复自动弹窗，顶部参考条默认收起且展开后可见交接内容
     await page.reload()
+    const previsitTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(previsitTrigger).toHaveAttribute('aria-expanded', 'false')
+    await previsitTrigger.click()
     const region = page.getByRole('region', { name: '诊前交接', exact: true })
     await expect(region).toBeVisible()
     await expect(page.getByRole('dialog', { name: '核对并导入诊前自述', exact: true })).toHaveCount(0)
@@ -715,6 +728,10 @@ test('A10 七项白名单首次弹窗一次、保护手改、撤回保留手改�
     await expect(page.getByLabel('过敏史', { exact: true })).toHaveValue('医生记录：磺胺类过敏')
 
     // 6. 重新导入其余 5 项，补齐医生字段并正式签署，核验签署前后状态区分
+    const reloadTrigger = page.getByRole('button', { name: /诊前交接/ })
+    if ((await reloadTrigger.getAttribute('aria-expanded')) === 'false') {
+      await reloadTrigger.click()
+    }
     const regionAfterReload = page.getByRole('region', { name: '诊前交接', exact: true })
     await regionAfterReload.getByRole('button', { name: '核对并导入病历', exact: true }).click()
     const thirdOpen = page.getByRole('dialog', { name: '核对并导入诊前自述', exact: true })
@@ -751,6 +768,11 @@ test('A10 七项白名单首次弹窗一次、保护手改、撤回保留手改�
     // 7. 清空会话记忆后刷新，已签署病历仍不得自动弹窗
     await page.evaluate(() => window.sessionStorage.clear())
     await page.reload()
+    const finalTrigger = page.getByRole('button', { name: /诊前交接/ })
+    await expect(finalTrigger).toBeVisible()
+    if ((await finalTrigger.getAttribute('aria-expanded')) === 'false') {
+      await finalTrigger.click()
+    }
     await expect(page.getByRole('region', { name: '诊前交接', exact: true })).toBeVisible()
     await expect(page.getByRole('dialog', { name: '核对并导入诊前自述', exact: true })).toHaveCount(0)
   } finally {

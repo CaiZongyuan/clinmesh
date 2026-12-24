@@ -81,3 +81,50 @@ it('复诊摘要只显示本次最新报告并定位对应版本', async () => {
   await userEvent.setup().click(summary.getByRole('button', { name: /合成检验1.*待查看/ }))
   expect(open).toHaveBeenCalledWith('laboratory', 'request-1', 'report-1')
 })
+
+it('关闭按钮锚定弹窗右上角（与共享 Dialog 一致），核对病历收进标题栏不拉满整行', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/context') return Response.json(session)
+    const body = JSON.parse(String(init?.body))
+    return Response.json({ data: body.input, effects: [], warnings: [], requestId: 'req', auditId: 'audit' })
+  }))
+  const onClose = vi.fn()
+  const onReview = vi.fn()
+  const context = { session, caseId: 'case-1', patientId: 'patient-1', encounterId: 'encounter-1', patientName: '合成报告患者', onChanged: vi.fn() }
+  const client = new QueryClient()
+  render(
+    <QueryClientProvider client={client}>
+      <OutpatientReportReader
+        context={context}
+        detail={facts(2)}
+        initialId="report-1"
+        locale="zh-CN"
+        onClose={onClose}
+        onReview={onReview}
+        readOnly={false}
+        summary={{
+          status: 'suggested',
+          previous: '',
+          text: '合成检验1：12 mg/L',
+          sources: [{
+            name: '合成检验1',
+            reportId: 'report-1',
+            version: '1',
+            line: '合成检验1：12 mg/L',
+          }],
+        }}
+      />
+    </QueryClientProvider>,
+  )
+  const closeButton = screen.getByRole('button', { name: '关闭阅读窗口' })
+  expect(closeButton.className).toContain('absolute')
+  expect(closeButton.className).toContain('top-3')
+  expect(closeButton.className).toContain('right-3')
+  expect(closeButton.closest('[data-slot="dialog-header"]')).toBeNull()
+
+  const reviewButton = screen.getByRole('button', { name: '核对病历' })
+  expect(reviewButton.closest('[data-slot="dialog-header"]')).not.toBeNull()
+  await userEvent.setup().click(reviewButton)
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onReview).toHaveBeenCalledTimes(1)
+})

@@ -36,7 +36,7 @@ test('shows family and allergy history from signed originals and revisions in th
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('tab', { name: '完诊', exact: true }).click()
   const flow = page.getByRole('list', { name: '办理流程', exact: true })
-  const header = page.locator('.clinmesh-web-root header')
+  const header = page.locator('.clinmesh-web-root header[data-cm="header"]')
   await expect(header.getByText(detail.patient.name, { exact: true })).toHaveCount(0)
   await expect(flow.locator('[aria-current="step"]')).toHaveCount(0)
   await expect(flow.getByText(/已完成/)).toHaveCount(0)
@@ -47,33 +47,44 @@ test('shows family and allergy history from signed originals and revisions in th
   await expect(flow.getByText(/已完成/)).toHaveCount(1)
   await expect(flow.locator('[aria-current="step"]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '诊疗回顾', exact: true })).toHaveCount(1)
-  const original = region.locator('[data-composition-id="history-original"]')
+
+  // 进入「正式病历」页签核验最新版本（v2）及修订前（v1）切换
+  await region.getByRole('tab', { name: /正式病历/ }).click()
   const revised = region.locator('[data-composition-id="history-revised"]')
-  await expect(original.getByText('家族史', { exact: true })).toBeVisible()
-  await expect(original.getByText(originalContent.familyHistory, { exact: true })).toBeVisible()
-  await expect(original.getByText('过敏史', { exact: true })).toBeVisible()
-  await expect(original.getByText(originalContent.allergyHistory, { exact: true })).toBeVisible()
+  await expect(revised).toBeVisible()
   await expect(revised.getByText('家族史', { exact: true })).toBeVisible()
   await expect(revised.getByText('未记录', { exact: true })).toBeVisible()
   await expect(revised.getByText('过敏史', { exact: true })).toBeVisible()
   await expect(revised.getByText('过敏药物待进一步核实。', { exact: true })).toBeVisible()
   await expect(revised.getByText(originalContent.familyHistory, { exact: true })).toHaveCount(0)
   await expect(revised.getByText(originalContent.allergyHistory, { exact: true })).toHaveCount(0)
+
   for (const [width, height] of [[1440, 900], [1024, 768]] as const) {
     await page.setViewportSize({ width, height })
-    await expect(region.getByRole('navigation', { name: '病例目录' })).toBeVisible()
+    await expect(region.getByRole('tablist', { name: '已完诊病例分区' })).toBeVisible()
     expect(await region.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
-    await region.getByRole('navigation', { name: '病例目录' }).getByRole('button', { name: '病历', exact: true }).click()
     await expect(revised).toBeInViewport()
   }
+
+  // 「受控更正」下拉菜单收拢病历更正入口
   await expect(region.getByRole('button', { name: '打印病历', exact: true })).toHaveCount(1)
-  await expect(region.getByRole('button', { name: '更正病历' })).toHaveCount(0)
-  await region.getByText('后续操作', { exact: true }).click()
-  await expect(region.getByRole('button', { name: '更正病历' })).toBeVisible()
-  await region.getByText('后续操作', { exact: true }).click()
-  await original.getByRole('button', { name: '选择此版' }).click()
-  await expect(original.getByRole('button', { name: '打印病历' })).toBeVisible()
-  await revised.getByRole('button', { name: '选择此版' }).click()
+  await expect(region.getByRole('menuitem', { name: '更正病历' })).toHaveCount(0)
+  await region.getByRole('button', { name: '受控更正' }).click()
+  await expect(page.getByRole('menuitem', { name: '更正病历' })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // 切换至第 1 次签署核验原始家族史与过敏史，再切回第 2 次签署核验缩放与打印
+  await region.getByRole('button', { name: '第 1 次签署', exact: true }).click()
+  const original = region.locator('[data-composition-id="history-original"]')
+  await expect(original).toBeVisible()
+  await expect(original.getByText('家族史', { exact: true })).toBeVisible()
+  await expect(original.getByText(originalContent.familyHistory, { exact: true })).toBeVisible()
+  await expect(original.getByText('过敏史', { exact: true })).toBeVisible()
+  await expect(original.getByText(originalContent.allergyHistory, { exact: true })).toBeVisible()
+  await expect(original.getByRole('button', { name: '打印病历', exact: true })).toBeVisible()
+
+  await region.getByRole('button', { name: '第 2 次签署 (当前生效)', exact: true }).click()
+  await expect(revised).toBeVisible()
   const paper = revised.getByRole('article')
   const scale = revised.getByRole('combobox', { name: '病历缩放比例' })
   for (const percent of [70, 80, 90, 100, 110, 125, 150]) {
@@ -89,10 +100,11 @@ test('shows family and allergy history from signed originals and revisions in th
   const printed = await page.evaluate(() => document.documentElement.dataset.printed)
   expect(printed).toContain(originalContent.chiefComplaint)
   expect(printed).toContain('过敏药物待进一步核实。')
-  for (const excluded of [originalContent.allergyHistory, '病例目录', '打印病历', '完诊列表', '150%', '核实病史并清空未确认的家族史。']) {
+  for (const excluded of [originalContent.allergyHistory, '打印病历', '完诊列表', '150%', '核实病史并清空未确认的家族史。']) {
     expect(printed).not.toContain(excluded)
   }
   await page.emulateMedia({ media: 'screen' })
+  await page.getByRole('button', { name: '筛选', exact: true }).click()
   await page.getByRole('button', { name: '检索病例', exact: true }).click()
   await expect(header.getByText(detail.patient.name, { exact: true })).toHaveCount(0)
   await expect(flow.getByText(/已完成/)).toHaveCount(0)

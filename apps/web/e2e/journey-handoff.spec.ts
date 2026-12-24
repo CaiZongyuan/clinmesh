@@ -83,7 +83,7 @@ for (const ambiguous of [false, true]) test(ambiguous
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(doctor.getByRole('tab', { name: '在诊', exact: true })).toHaveAttribute('aria-selected', 'true')
     const detail = await satisfyActiveInProgressOutpatientOrderPrerequisitesAndRefresh(doctor, origin)
-    await openWorkspaceTab(doctor, '检验检查')
+    await openWorkspaceTab(doctor, '检验')
     await issueDoctorLaboratoryRequest(doctor, {
       query: '低密度脂蛋白', code: '2000404A', name: '低密度脂蛋白胆固醇测定', priceYuan: '15.00',
     })

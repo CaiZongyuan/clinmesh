@@ -157,6 +157,12 @@
   margin-inline: -4px;
 }
 
+.cm-emr-row--revised {
+  background: color-mix(in oklab, var(--info) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--info);
+  padding-left: 8px;
+}
+
 .cm-emr-label-col {
   flex-shrink: 0;
   min-width: 84px;
