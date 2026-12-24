@@ -135,17 +135,26 @@ export class PrevisitCandidateWorkspace {
     }
 
     let existing: StagedCandidateEntry | undefined
+    let resolvedFactId = input.factId
     if (input.candidateId !== undefined) {
       existing = this.#candidates.get(input.candidateId)
       if (!existing) {
-        return { ok: false, code: 'CANDIDATE_NOT_FOUND', message: '候选事实不存在' }
-      }
-      if (input.factId !== undefined && existing.write.factId !== input.factId) {
+        // 模型常将已有病历的 factId 错填进 candidateId；若该 ID 属于既有事实且未另传 factId，自动兼容为修订该既有事实。
+        if (resolvedFactId === undefined && this.#baseFactsById.has(input.candidateId)) {
+          resolvedFactId = input.candidateId
+        } else {
+          return {
+            ok: false,
+            code: 'CANDIDATE_NOT_FOUND',
+            message: '候选事实不存在（修订已有 visitFacts.facts 记录请填 factId，仅修改本轮刚暂存的草稿才填 candidateId）',
+          }
+        }
+      } else if (resolvedFactId !== undefined && existing.write.factId !== resolvedFactId) {
         return { ok: false, code: 'CANDIDATE_TARGET_MISMATCH', message: '候选事实与目标事实标识不匹配' }
       }
     }
 
-    const targetFactId = input.factId ?? existing?.write.factId
+    const targetFactId = resolvedFactId ?? existing?.write.factId
     const baseFact = targetFactId !== undefined ? this.#baseFactsById.get(targetFactId) : undefined
     if (targetFactId !== undefined && !baseFact) {
       return { ok: false, code: 'FACT_NOT_FOUND', message: '修订目标事实不存在' }

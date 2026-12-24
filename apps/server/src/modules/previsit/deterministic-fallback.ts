@@ -65,5 +65,9 @@ export function buildDeterministicFallback(input: DeterministicFallbackInput): D
     )
   }
 
-  return safe('您的情况已先原样记下，还有什么想补充给医生的吗？', null, null)
+  return safe(
+    '刚才网络稍有波动，您的情况我已先原样记下。请继续补充刚才的话题，或直接告诉我平时用药、过敏史等其他想让医生了解的情况。',
+    null,
+    null,
+  )
 }

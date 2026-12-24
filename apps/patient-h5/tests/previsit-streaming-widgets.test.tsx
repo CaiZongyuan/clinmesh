@@ -178,7 +178,7 @@ describe('PrevisitWidgetCard 11 类受控控件', () => {
       widget: { kind: 'body_atlas', id: 'w7', title: '耳部位置', region: 'ear' },
       interact: (root, spies) => {
         fireEvent.click(within(root).getByRole('button', { name: '左耳' }))
-        fireEvent.click(within(root).getByRole('button', { name: '发送' }))
+        fireEvent.click(within(root).getByRole('button', { name: '确认' }))
         expect(spies.answer).toHaveBeenCalledWith('左耳')
       },
     },

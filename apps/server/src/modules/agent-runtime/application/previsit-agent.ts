@@ -446,11 +446,16 @@ export async function runMultiStepPrevisitTurn(
       toolCallsUsed += 1
       toolsUsed.push(call.name)
       const offered = offeredTools.some(tool => tool.name === call.name)
+      const isTerminalCall = toolByName.get(call.name)?.terminal === true
       const execResult: PrevisitMultiStepToolExecutionResult = badOrder
         ? { result: { error: '请先执行查询或暂存工具，再在最后选择一个作答工具。' }, error: true }
-        : batchFailed || !offered || call.argumentsError
-          ? { result: { error: '工具不可用或参数无效，请核对后重试。' }, error: true }
-          : input.executeTool(call.name, call.arguments)
+        : !offered
+          ? { result: { error: `当前轮次不可调用工具 ${call.name}，请改用已开放的工具。` }, error: true }
+          : call.argumentsError
+            ? { result: { error: '工具参数 JSON 解析失败，请核对参数格式后重试。' }, error: true }
+            : batchFailed && isTerminalCall
+              ? { result: { error: '同批次前置暂存工具存在报错，已暂停提交该提问工具；请先按上方报错修正暂存参数后再调用提问工具。' }, error: true }
+              : input.executeTool(call.name, call.arguments)
       toolResults.push({
         toolName: call.name,
         ok: !execResult.error,

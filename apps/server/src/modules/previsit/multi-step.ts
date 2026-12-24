@@ -30,11 +30,27 @@ export interface MultiStepSuspectedRiskDraft {
 
 const SCOPE_DISCLAIMER_REPLY = '我只负责帮您整理诊前情况，诊断、用药和治疗方案需要由接诊医生当面为您判断。请问还有其他想补充给医生的情况吗？'
 
+const VOCABULARY_NO_Q_CONCEPTS: string[] = []
+const VOCABULARY_WITH_Q_HINTS: string[] = []
+for (const [concept, schema] of Object.entries(visitFactVocabulary.shape)) {
+  const qKeys = Object.keys((schema as z.ZodObject<z.ZodRawShape>).shape)
+  if (qKeys.length === 0) VOCABULARY_NO_Q_CONCEPTS.push(concept)
+  else VOCABULARY_WITH_Q_HINTS.push(`${concept}(${qKeys.join(',')})`)
+}
+
+function formatZodIssues(error: z.ZodError): string {
+  return error.issues
+    .slice(0, 3)
+    .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
+    .join('；')
+}
+
 const TURN_WORKFLOW_INSTRUCTION = [
   '[turn-workflow] 工具执行顺序与回复要求：',
-  '- 若患者本轮提供新症状、既往史、用药、过敏史、主体或更正信息，先调用 stage_visit_fact 暂存。',
+  '- 若患者本轮提供新症状、既往史、用药、过敏史、主体或更正信息，先调用 stage_visit_fact 暂存。修订 visitFacts.facts 中已有记录必须传 factId（不要填进 candidateId）；仅修改本轮刚暂存草稿才填 candidateId。',
+  `- 内置词表概念请省略 conceptName，词表外自定义概念才填中文 conceptName。以下词表概念严禁填 q：${VOCABULARY_NO_Q_CONCEPTS.join('、')}。允许填 q 的内置词表及字段：${VOCABULARY_WITH_Q_HINTS.join('；')}。`,
   '- 仅当患者明确提出希望转达给医生解答的具体疑问时调用 stage_patient_question；打招呼（如“你好”）、简单应答或症状陈述不要调用。',
-  '- 结束工具阶段前必须且只能调用一个终结工具：优先选用结构化提问工具（ask_body_location / ask_timeline / ask_single_choice / ask_multi_choice / ask_scale / ask_number / ask_medication / ask_document / ask_conflict），仅在确实无法预设选项时才用 ask_free_text；中途答疑用 keep_question；收尾用 finish_intake。',
+  '- 结束工具阶段前必须且只能调用一个终结工具：优先选用结构化提问工具（ask_body_location / ask_timeline / ask_single_choice / ask_multi_choice / ask_scale / ask_number / ask_document / ask_conflict；ask_medication 仅存在授权院内处方记录时可用），仅在确实无法预设选项时才用 ask_free_text；中途答疑用 keep_question；收尾用 finish_intake。',
   '- 控件 title 仅写 2～16 字短标签（如“不适部位”“持续时间”），不要写完整问句。',
   '- 工具回执后，用 2～3 句温暖、自然、有引导性的口语回复（约 60～180 字，严守 500 字上限且每轮只问 1 个核心问题、不叠加第二个问题）：',
   '  1) 先用“您刚才提到……”自然承接确认新信息，让患者知道重点已记下；',
@@ -642,6 +658,8 @@ export async function suggestMultiStep(
   )
   const forbiddenTerms = [...new Set([...(context.forbiddenTerms ?? []), ...knowledgeBase.forbiddenTerms])]
   const { filteredRecords: authorizedRecords, materialExcerpts } = buildAuthorizedMaterialContext(context.records ?? [])
+  const hasAuthorizedPrescriptions = authorizedRecords.some(item => item.type === 'prescription')
+  const activeTools = hasAuthorizedPrescriptions ? TOOL_DEFS : TOOL_DEFS.filter(tool => tool.name !== 'ask_medication')
   const hasMedicationBox = materialExcerpts.some(item => item.sourceKind === 'medication-box-packaging-unverified')
   const fullInstructions = `${instructions}\n${TURN_WORKFLOW_INSTRUCTION}\n${MATERIAL_CONTEXT_INSTRUCTION}`
   const visibleFactIds = new Set(view.visitFacts.facts.map(fact => fact.factId))
@@ -706,7 +724,9 @@ export async function suggestMultiStep(
 
     if (name === 'stage_visit_fact') {
       const parsed = stageFactArgsSchema.safeParse(args)
-      if (!parsed.success) return { error: true, result: { error: 'stage_visit_fact 参数无效' } }
+      if (!parsed.success) {
+        return { error: true, result: { error: `stage_visit_fact 参数无效：${formatZodIssues(parsed.error)}` } }
+      }
       if (
         hasMedicationBox
         && parsed.data.concept.startsWith('med.')
@@ -840,10 +860,12 @@ export async function suggestMultiStep(
         forbiddenTerms,
         authorizedRecords,
         visibleFactIds: previewIds,
+        topic: meta.topic,
       })
       if (!checked.ok) {
         rejected.push('widget')
-        return { error: true, result: { error: `控件校验失败：${checked.reason}` } }
+        const detail = checked.detail ? `（${checked.detail}）` : ''
+        return { error: true, result: { error: `控件校验失败：${checked.reason}${detail}` } }
       }
       selectedTerminal = toolName
       selectedWidget = checked.widget
@@ -957,8 +979,17 @@ export async function suggestMultiStep(
     }
 
     if (name === 'ask_medication') {
+      if (!hasAuthorizedPrescriptions) {
+        rejected.push('widget')
+        return {
+          error: true,
+          result: { error: '当前患者没有授权的院内处方记录，请改用 ask_single_choice、ask_multi_choice 或 ask_free_text 询问平时用药情况' },
+        }
+      }
       const parsed = askMedicationArgsSchema.safeParse(args)
-      if (!parsed.success) return { error: true, result: { error: 'ask_medication 参数无效' } }
+      if (!parsed.success) {
+        return { error: true, result: { error: `ask_medication 参数无效：${formatZodIssues(parsed.error)}` } }
+      }
       let records: PrevisitRecord[] | undefined
       if (parsed.data.recordIds && parsed.data.recordIds.length > 0) {
         const byId = new Map(authorizedRecords.filter(item => item.type === 'prescription').map(item => [item.id, item] as const))
@@ -1131,7 +1162,7 @@ export async function suggestMultiStep(
     sessionId: session.sessionId,
     instructions: fullInstructions,
     userPayload: payload,
-    tools: TOOL_DEFS,
+    tools: activeTools,
     executeTool,
     signal,
     maxSteps: 6,

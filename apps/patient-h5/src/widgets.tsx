@@ -90,7 +90,7 @@ export function buildPrevisitWidgetOpenUiProgram(widget: PrevisitWidget): string
         return `root = Col([node])\nnode = BodyAtlas(${JSON.stringify(widget.title)}, ${JSON.stringify(widget.region)})`
       }
       const options = buildRegionOptions(widget.region)
-      return `root = Col([node])\nnode = ChoiceCards(${JSON.stringify(widget.title)}, ${JSON.stringify(options)}, true, "发送")`
+      return `root = Col([node])\nnode = ChoiceCards(${JSON.stringify(widget.title)}, ${JSON.stringify(options)}, true)`
     }
     case 'medication': {
       const records = mapMedicationRecords(widget.records)
@@ -235,7 +235,6 @@ export function PrevisitWidgetCard({
               title={widget.title}
               options={buildRegionOptions(widget.region)}
               multi
-              submitLabel="发送"
               disabled={disabled}
               onMessage={answer}
             />

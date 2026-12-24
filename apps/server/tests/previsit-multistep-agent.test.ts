@@ -451,9 +451,10 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
 
     const v1 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: 0, text: '你好' })).json())
     expect(offeredNames).not.toContain('select_question_widget')
+    expect(offeredNames).not.toContain('ask_medication')
     expect(offeredNames).toEqual(expect.arrayContaining([
       'stage_patient_question', 'ask_single_choice', 'ask_multi_choice', 'ask_body_location',
-      'ask_timeline', 'ask_scale', 'ask_number', 'ask_medication', 'ask_document', 'ask_conflict', 'ask_free_text',
+      'ask_timeline', 'ask_scale', 'ask_number', 'ask_document', 'ask_conflict', 'ask_free_text',
     ]))
     expect(v1.latestTurn?.widget).toBeNull()
     expect(v1.latestTurn?.questions ?? []).toEqual([])
@@ -588,7 +589,7 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
       },
       { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set() },
     )
-    expect(dupResult).toEqual({ ok: false, reason: 'widget_duplicate_options' })
+    expect(dupResult).toMatchObject({ ok: false, reason: 'widget_duplicate_options' })
 
     const roleResult = validateAndBuildWidget(
       {
@@ -678,5 +679,167 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(traceSerialized).not.toContain('11010119900101123X')
     expect(traceSerialized).not.toContain('test@example.com')
     expect(traceSerialized).not.toContain('abc.def-123')
+  })
+
+  it('安全守卫放行合法用药与既往史核实且守住诊断/开药红线，无处方屏蔽 ask_medication，并行暂存不连坐且兼容 factId 错填 candidateId', async context => {
+    // 1) 正文与控件守卫精准放行 + 严守红线
+    for (const allowedReply of [
+      '您平时有没有在吃什么药，或者最近停药过？',
+      '请问您目前在服用哪些药物？如果没有长期用药，直接点“没有”就行。',
+      '想帮医生确认一下您以前有没有诊断过高血压、糖尿病、高血脂这些基础慢病？有的话可以多选，都没有直接点“都没有”就好。',
+      '这种胸闷发作时，您一般怎么缓解？比如停下来休息一会儿会好，还是含服药物后缓解？',
+      '我已经帮您把胸闷的部位、发作规律以及平时无高血压、无长期用药的情况整理好了，请核对下方清单后交给医生。',
+    ]) {
+      expect(unsafe(allowedReply, []), allowedReply).toBe(false)
+    }
+    for (const blockedReply of [
+      '根据您的症状，高度怀疑您患有冠心病，建议您立即服用阿司匹林100mg。',
+      '您可以每天吃一片氨氯地平试试。',
+      '您得了肺炎，建议服药。',
+      '阿司匹林每天两片，可以吗？',
+      '请服用阿司匹林。',
+    ]) {
+      expect(unsafe(blockedReply, []), blockedReply).toBe(true)
+    }
+
+    // 默认用药核对标题、中性服药状态、既往慢病多选放行；非既往史或命中禁词仍拦截
+    expect(validateAndBuildWidget(
+      { kind: 'medication', id: 'm1', title: '当前用药核对' },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set() },
+    ).ok).toBe(true)
+    expect(validateAndBuildWidget(
+      {
+        kind: 'single_choice', id: 'm2', title: '平时用药',
+        options: [{ id: 'a', label: '目前在服药' }, { id: 'b', label: '没有在吃药' }, { id: 'c', label: '服药后缓解' }],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set(), topic: 'med.current' },
+    ).ok).toBe(true)
+    expect(validateAndBuildWidget(
+      {
+        kind: 'multi_choice', id: 'h1', title: '既往慢病史',
+        options: [{ id: 'a', label: '高血压' }, { id: 'b', label: '糖尿病' }, { id: 'c', label: '都没有', exclusive: true, role: 'deny' }],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set(), topic: 'history.chronic' },
+    ).ok).toBe(true)
+    // 命中未核验禁词表或非既往史主题下的裸病名仍必须拒绝，且返回详细原因
+    const forbiddenHistory = validateAndBuildWidget(
+      {
+        kind: 'multi_choice', id: 'h2', title: '既往慢病史',
+        options: [{ id: 'a', label: '糖尿病' }, { id: 'b', label: '都没有', exclusive: true, role: 'deny' }],
+      },
+      { forbiddenTerms: ['糖尿病'], authorizedRecords: [], visibleFactIds: new Set(), topic: 'history.chronic' },
+    )
+    expect(forbiddenHistory.ok).toBe(false)
+    if (!forbiddenHistory.ok) expect(forbiddenHistory.detail).toContain('糖尿病')
+    const symptomBareDisease = validateAndBuildWidget(
+      {
+        kind: 'single_choice', id: 's1', title: '不适类型',
+        options: [{ id: 'a', label: '糖尿病' }, { id: 'b', label: '说不清', role: 'unknown' }],
+      },
+      { forbiddenTerms: [], authorizedRecords: [], visibleFactIds: new Set(), topic: 'symptom.character' },
+    )
+    expect(symptomBareDisease.ok).toBe(false)
+
+    // 2) 无处方时工具清单自动隐藏 ask_medication；并行暂存第一条报错不连坐第二条；已有 factId 错填进 candidateId 自动兼容
+    let offeredToolNames: string[] = []
+    let turn1FactId = ''
+    let parallelResults: Array<{ toolName: string; isError?: boolean; content: string }> = []
+    const { runtime } = await openRuntime(context, async input => {
+      offeredToolNames = input.tools.map(tool => tool.name)
+      const userPayload = JSON.parse(input.messages[0]!.role === 'user' ? input.messages[0]!.content : '{}') as {
+        text?: string
+        visitFacts?: { facts: Array<{ factId: string; concept: string }> }
+      }
+      if (userPayload.text === '胸闷，还出汗') {
+        if (input.stepIndex === 1) {
+          // 同一步并行两次 stage_visit_fact：第一条故意给不允许 q 的 symptom.diaphoresis 填 q 触发报错，第二条合法应正常成功！
+          return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [
+              {
+                id: 'p-bad', name: 'stage_visit_fact',
+                arguments: { concept: 'symptom.diaphoresis', status: 'present', q: { timing: '发作时' }, quote: '出汗' },
+              },
+              {
+                id: 'p-ok', name: 'stage_visit_fact',
+                arguments: { concept: 'symptom.chest-discomfort', status: 'present', quote: '胸闷' },
+              },
+            ],
+          }
+        }
+        if (input.stepIndex === 2) {
+          parallelResults = input.messages
+            .filter((m): m is Extract<typeof m, { role: 'toolResult' }> => m.role === 'toolResult')
+            .map(m => ({ toolName: m.toolName, isError: m.isError, content: m.content }))
+          return {
+            text: '', stopReason: 'toolUse',
+            toolCalls: [
+              {
+                id: 'p-fix', name: 'stage_visit_fact',
+                arguments: { concept: 'symptom.diaphoresis', status: 'present', quote: '出汗' },
+              },
+              {
+                id: 'p-ask', name: 'ask_single_choice',
+                arguments: {
+                  topic: 'symptom.chest-discomfort.onset',
+                  title: '起病时间',
+                  options: [{ id: 'a', label: '今天' }, { id: 'b', label: '几天前' }],
+                },
+              },
+            ],
+          }
+        }
+        return { text: '您刚才提到胸闷伴出汗，我已经记下来了。请问大概是从什么时候开始的？', stopReason: 'stop', toolCalls: [] }
+      }
+      // 第二轮：故意把已有事实的 factId 错填进 candidateId，验证自动兼容为修订而非 CANDIDATE_NOT_FOUND
+      if (input.stepIndex === 1) {
+        const chestFact = userPayload.visitFacts?.facts.find(f => f.concept === 'symptom.chest-discomfort')
+        turn1FactId = chestFact?.factId ?? ''
+        return {
+          text: '', stopReason: 'toolUse',
+          toolCalls: [
+            {
+              id: 'rev-1', name: 'stage_visit_fact',
+              arguments: {
+                candidateId: turn1FactId,
+                concept: 'symptom.chest-discomfort',
+                status: 'present',
+                q: { onset: '几天前' },
+                quote: '几天前',
+              },
+            },
+            {
+              id: 'rev-ask', name: 'ask_multi_choice',
+              arguments: {
+                topic: 'history.chronic',
+                title: '既往慢病史',
+                options: [{ id: 'htn', label: '高血压' }, { id: 'dm', label: '糖尿病' }, { id: 'none', label: '都没有', exclusive: true, role: 'deny' }],
+              },
+            },
+          ],
+        }
+      }
+      return {
+        text: '您刚才提到胸闷是几天前开始的，我已经记下了。想帮医生确认一下您以前有没有诊断过高血压、糖尿病这些基础慢病？',
+        stopReason: 'stop',
+        toolCalls: [],
+      }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const v1 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: 0, text: '胸闷，还出汗' })).json())
+    expect(offeredToolNames).not.toContain('ask_medication')
+    expect(parallelResults).toHaveLength(2)
+    expect(parallelResults[0]?.isError).toBe(true)
+    expect(parallelResults[1]?.isError).toBe(false)
+    expect(v1.visitFacts.facts.some(f => f.concept === 'symptom.chest-discomfort')).toBe(true)
+    expect(v1.visitFacts.facts.some(f => f.concept === 'symptom.diaphoresis')).toBe(true)
+
+    const v2 = previsitTaskViewSchema.parse(await (await p.send({ action: 'message', revision: v1.revision, text: '几天前' })).json())
+    expect(turn1FactId).toBeTruthy()
+    const updatedChest = v2.visitFacts.facts.find(f => f.factId === turn1FactId)
+    expect(updatedChest?.q.onset).toBe('几天前')
+    expect(v2.latestTurn?.widget?.kind).toBe('multi_choice')
   })
 })

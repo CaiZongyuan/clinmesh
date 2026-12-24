@@ -119,11 +119,12 @@ export function summary(view: Task) {
 export function SummaryBar({ view, open, documents }: { view: Task; open: () => void; documents: number }) {
   const { raw, count } = summary(view)
   const end = !!view.turns.at(-1)?.closure
+  const showRawOnly = raw && count === 0
   return (
     <button className={'sumbar' + (end ? ' cta' : '')} onClick={open}>
       <ClipboardList size={16} />
       <span>
-        {raw ? (
+        {showRawOnly ? (
           <>
             已记下 <b>{view.messages.length}</b> 段话
           </>
