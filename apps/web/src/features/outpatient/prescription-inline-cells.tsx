@@ -91,8 +91,8 @@ export function InlinePrescriptionInstructionsCell({
         aria-invalid={saveError !== null || undefined}
         aria-label={zh ? `${medicationLabel} 给药说明` : `${medicationLabel} instructions`}
         className={cn(
-          'h-6 border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card focus-visible:text-foreground',
-          saveError !== null && 'border-destructive/60 bg-card text-foreground',
+          'h-6 border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card focus-visible:text-foreground dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+          saveError !== null && 'border-destructive/60 bg-card text-foreground dark:bg-card',
         )}
         disabled={disabled || saving}
         maxLength={240}
@@ -106,7 +106,7 @@ export function InlinePrescriptionInstructionsCell({
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault()
-            void commit(draft, false)
+            void commit(draft, saveError !== null)
           }
         }}
         placeholder={zh ? '+ 填写给药说明…' : '+ Add instructions…'}
@@ -139,6 +139,7 @@ export function InlinePrescriptionInstructionsCell({
 }
 
 export function InlinePrescriptionDoseCell({
+  busy = false,
   disabled = false,
   frequencyCode,
   locale,
@@ -147,6 +148,7 @@ export function InlinePrescriptionDoseCell({
   onCommit,
   value,
 }: {
+  readonly busy?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly frequencyCode: string
   readonly locale: WorkspaceLocale
@@ -216,6 +218,7 @@ export function InlinePrescriptionDoseCell({
                   key={dose}
                   agentResponsibility
                   className="h-6.5 font-mono text-xs tabular-nums"
+                  disabled={busy}
                   onClick={() => { void validateAndCommit(dose, close) }}
                   size="xs"
                   type="button"
@@ -233,6 +236,7 @@ export function InlinePrescriptionDoseCell({
                 aria-invalid={error !== null || undefined}
                 aria-label={zh ? `${medicationLabel} 自定义剂量` : `${medicationLabel} custom dose`}
                 className="h-7 flex-1 font-mono text-xs"
+                disabled={busy}
                 maxLength={120}
                 onChange={(event) => {
                   setCustomDraft(event.currentTarget.value)
@@ -249,6 +253,7 @@ export function InlinePrescriptionDoseCell({
               />
               <Button
                 agentResponsibility
+                disabled={busy}
                 onClick={() => { void validateAndCommit(customDraft, close) }}
                 size="xs"
                 type="button"
@@ -273,6 +278,7 @@ export function InlinePrescriptionDoseCell({
 }
 
 export function InlinePrescriptionFrequencyCell({
+  busy = false,
   disabled = false,
   locale,
   medication,
@@ -280,6 +286,7 @@ export function InlinePrescriptionFrequencyCell({
   onCommit,
   value,
 }: {
+  readonly busy?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly locale: WorkspaceLocale
   readonly medication?: OutpatientPrescriptionMedication | undefined
@@ -347,6 +354,7 @@ export function InlinePrescriptionFrequencyCell({
                 key={code}
                 agentResponsibility
                 className="h-auto justify-between px-2 py-1.5 text-left text-xs font-normal"
+                disabled={busy}
                 onClick={() => { void commit(code, close) }}
                 size="xs"
                 type="button"
@@ -363,6 +371,7 @@ export function InlinePrescriptionFrequencyCell({
                 aria-invalid={error !== null || undefined}
                 aria-label={zh ? `${medicationLabel} 自定义频次` : `${medicationLabel} custom frequency`}
                 className="h-7 flex-1 font-mono text-xs"
+                disabled={busy}
                 maxLength={32}
                 onChange={(event) => {
                   setCustomDraft(event.currentTarget.value)
@@ -379,6 +388,7 @@ export function InlinePrescriptionFrequencyCell({
               />
               <Button
                 agentResponsibility
+                disabled={busy}
                 onClick={() => { void commit(customDraft, close) }}
                 size="xs"
                 type="button"
@@ -397,6 +407,7 @@ export function InlinePrescriptionFrequencyCell({
 
 export function InlinePrescriptionRouteCell({
   allowedRouteCodes,
+  busy = false,
   disabled = false,
   locale,
   medicationLabel,
@@ -404,6 +415,7 @@ export function InlinePrescriptionRouteCell({
   value,
 }: {
   readonly allowedRouteCodes: readonly MedicationRoute[]
+  readonly busy?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly locale: WorkspaceLocale
   readonly medicationLabel: string
@@ -439,6 +451,7 @@ export function InlinePrescriptionRouteCell({
                 key={parsed.data}
                 agentResponsibility
                 className="h-auto justify-between px-2 py-1.5 text-left text-xs font-normal"
+                disabled={busy}
                 onClick={() => {
                   close()
                   if (parsed.data !== value) void onCommit(parsed.data)
@@ -459,6 +472,7 @@ export function InlinePrescriptionRouteCell({
 }
 
 export function InlinePrescriptionCourseCell({
+  busy = false,
   disabled = false,
   locale,
   medication,
@@ -466,6 +480,7 @@ export function InlinePrescriptionCourseCell({
   onCommit,
   value,
 }: {
+  readonly busy?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly locale: WorkspaceLocale
   readonly medication?: OutpatientPrescriptionMedication | undefined
@@ -477,9 +492,23 @@ export function InlinePrescriptionCourseCell({
   const [customDays, setCustomDays] = useState(String(value))
   const [error, setError] = useState<string | null>(null)
   const isReference = medication === undefined
-  const presets: readonly number[] = medication !== undefined
-    ? medication.allowedCourseDays
-    : REFERENCE_COURSE_PRESETS
+  const showCustomInput = isReference || (medication !== undefined && medication.allowedCourseDays.length > 6)
+  const presets: readonly number[] = (() => {
+    if (medication === undefined) return REFERENCE_COURSE_PRESETS
+    if (medication.allowedCourseDays.length <= 6) return medication.allowedCourseDays
+    const allowedSet = new Set(medication.allowedCourseDays)
+    const quick: number[] = REFERENCE_COURSE_PRESETS.filter(day => allowedSet.has(day))
+    if (allowedSet.has(value) && !quick.includes(value)) {
+      return [...quick, value].sort((a, b) => a - b)
+    }
+    return quick.length > 0 ? quick : medication.allowedCourseDays.slice(0, 6)
+  })()
+  const minAllowedDay = medication !== undefined && medication.allowedCourseDays.length > 0
+    ? Math.min(...medication.allowedCourseDays)
+    : 1
+  const maxAllowedDay = medication !== undefined && medication.allowedCourseDays.length > 0
+    ? Math.max(...medication.allowedCourseDays)
+    : 30
 
   useEffect(() => {
     setCustomDays(String(value))
@@ -531,6 +560,7 @@ export function InlinePrescriptionCourseCell({
                 key={days}
                 agentResponsibility
                 className="h-6.5 font-mono text-xs tabular-nums"
+                disabled={busy}
                 onClick={() => { void commit(days, close) }}
                 size="xs"
                 type="button"
@@ -540,14 +570,15 @@ export function InlinePrescriptionCourseCell({
               </Button>
             ))}
           </div>
-          {isReference ? (
+          {showCustomInput ? (
             <div className="flex items-center gap-1.5 border-t pt-2">
               <Input
                 aria-invalid={error !== null || undefined}
                 aria-label={zh ? `${medicationLabel} 自定义疗程` : `${medicationLabel} custom course days`}
                 className="h-7 flex-1 font-mono text-xs tabular-nums"
-                max={30}
-                min={1}
+                disabled={busy}
+                max={maxAllowedDay}
+                min={minAllowedDay}
                 onChange={(event) => {
                   setCustomDays(event.currentTarget.value)
                   setError(null)
@@ -564,6 +595,7 @@ export function InlinePrescriptionCourseCell({
               />
               <Button
                 agentResponsibility
+                disabled={busy}
                 onClick={() => { void commit(Number(customDays), close) }}
                 size="xs"
                 type="button"
@@ -660,19 +692,22 @@ export function InlinePrescriptionQuantityCell({
   return (
     <div className="flex flex-col gap-0.5">
       <div className="flex items-center gap-1">
-        <NumberInput
-          className="[&_[data-slot=number-input-group]]:h-7"
-          decrementLabel={zh ? `减少 ${medicationLabel} 数量` : `Decrease ${medicationLabel} quantity`}
-          disabled={disabled}
-          incrementLabel={zh ? `增加 ${medicationLabel} 数量` : `Increase ${medicationLabel} quantity`}
-          inputAriaLabel={`${medicationLabel} ${zh ? '数量' : 'Quantity'}`}
-          max={maxAllowed}
-          min={minAllowed}
-          onValueChange={handleValueChange}
-          step={1}
-          unit={unit}
-          value={value}
-        />
+        <div data-agent-responsibility="">
+          <NumberInput
+            className="[&_[data-slot=number-input-group]]:h-7"
+            decrementLabel={zh ? `减少 ${medicationLabel} 数量` : `Decrease ${medicationLabel} quantity`}
+            disabled={disabled}
+            incrementLabel={zh ? `增加 ${medicationLabel} 数量` : `Increase ${medicationLabel} quantity`}
+            inputAriaLabel={`${medicationLabel} ${zh ? '数量' : 'Quantity'}`}
+            invalid={error !== null}
+            max={maxAllowed}
+            min={minAllowed}
+            onValueChange={handleValueChange}
+            step={1}
+            unit={unit}
+            value={value}
+          />
+        </div>
         {showReset ? (
           <Button
             agentResponsibility
@@ -697,6 +732,7 @@ export function InlinePrescriptionQuantityCell({
 }
 
 export function InlineReferencePackageCell({
+  busy = false,
   disabled = false,
   locale,
   medicationLabel,
@@ -704,6 +740,7 @@ export function InlineReferencePackageCell({
   product,
   variants,
 }: {
+  readonly busy?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly locale: WorkspaceLocale
   readonly medicationLabel: string
@@ -742,6 +779,7 @@ export function InlineReferencePackageCell({
                 key={variant.id}
                 agentResponsibility
                 className="h-auto justify-between px-2 py-1.5 text-left text-xs font-normal whitespace-normal"
+                disabled={busy}
                 onClick={() => {
                   close()
                   if (!selected) void onSelectVariant(variant)

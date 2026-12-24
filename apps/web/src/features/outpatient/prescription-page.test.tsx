@@ -675,7 +675,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     const mounted = renderPage({}, { initialChangeset })
     const user = userEvent.setup()
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
-    expect(pending.getByRole('heading', { name: '处方草稿 1 味' })).toBeTruthy()
+    expect(pending.getByRole('heading', { name: '处方草稿' })).toBeTruthy()
+    expect(pending.getByText('1 / 8')).toBeTruthy()
     expect(screen.getByRole('button', { name: '套用组套' })).toBeTruthy()
     expect(pending.getByRole('button', { name: '删除草稿' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: '删除草稿' })).toHaveLength(1)
@@ -684,7 +685,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.getByText('合成对乙酰氨基酚')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
-    expect(pending.getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy()
+    expect(pending.getByText('0 / 8')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull()
   })
 
@@ -1060,7 +1061,8 @@ describe('处方页签布局、双源目录与安全规则', () => {
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(mode.compareDocumentPosition(pending)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(pending).getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy()
+    expect(within(pending).getByRole('heading', { name: '处方草稿' })).toBeTruthy()
+    expect(within(pending).getByText('0 / 8')).toBeTruthy()
   })
 
   it('行内表格与开具记录行的包装信息降噪并保留工艺悬停全文', async () => {
@@ -1167,7 +1169,8 @@ describe('处方页签布局、双源目录与安全规则', () => {
   it('提供英文界面（待签批态、双源跨源禁选与已开具态）', async () => {
     const user = userEvent.setup()
     const first = renderPage({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
-    expect(screen.getByRole('heading', { name: 'Prescription draft · 0' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Prescription draft' })).toBeTruthy()
+    expect(screen.getByText('0 / 8')).toBeTruthy()
     expect(screen.getByRole('group', { name: 'Medication conclusion' })).toBeTruthy()
     first.unmount()
 
@@ -1593,5 +1596,48 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(issuedTable.getByText('47.5 mg · 7片/盒')).toBeTruthy()
     expect(issuedTable.getByText(/95 mg · 每日一次（QD） · 口服（po） · 14 天 · 餐后整片吞服/)).toBeTruthy()
     expect(issuedTable.getByText('14 片')).toBeTruthy()
+  })
+
+  it('本院宽疗程范围药品展示 3/7/14/28/30 天快选与自定义输入，且数量步进器受 data-agent-responsibility 保护', async () => {
+    const fullRangeMed = {
+      ...medication,
+      id: 'medication-full-range',
+      nameZh: '合成宽疗程药',
+      allowedCourseDays: Array.from({ length: 30 }, (_, idx) => idx + 1),
+      defaultCourseDays: 14,
+      allowedQuantities: Array.from({ length: 60 }, (_, idx) => idx + 1),
+      defaultQuantity: 14,
+    }
+    const initialChangeset = makeChangesetWithGroups([
+      makePrescriptionGroup([{
+        rowId: 'rx-full-range',
+        catalogItemId: fullRangeMed.id,
+        doseText: fullRangeMed.defaultDoseText,
+        frequencyCode: fullRangeMed.defaultFrequencyCode,
+        routeCode: fullRangeMed.defaultRouteCode,
+        courseDays: 14,
+        quantity: 14,
+      }]),
+    ])
+    renderPage({ catalog: [fullRangeMed] }, { initialChangeset })
+    const user = userEvent.setup()
+
+    const decBtn = screen.getByRole('button', { name: '减少 合成宽疗程药 数量' })
+    const incBtn = screen.getByRole('button', { name: '增加 合成宽疗程药 数量' })
+    expect(decBtn.closest('[data-agent-responsibility]')).not.toBeNull()
+    expect(incBtn.closest('[data-agent-responsibility]')).not.toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '合成宽疗程药 疗程' }))
+    const courseDialog = within(await screen.findByRole('dialog', { name: '疗程（天）' }))
+    for (const label of ['3天', '7天', '14天', '28天', '30天']) {
+      expect(courseDialog.getByRole('button', { name: label })).toBeTruthy()
+    }
+    expect(courseDialog.queryByRole('button', { name: '11天' })).toBeNull()
+    const customInput = courseDialog.getByRole('spinbutton', { name: '合成宽疗程药 自定义疗程' })
+    await user.clear(customInput)
+    await user.type(customInput, '10{Enter}')
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '合成宽疗程药 疗程' }).textContent).toContain('10天')
+    })
   })
 })

@@ -6,6 +6,7 @@ import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-
 import { expect, openDsapScenario, selectDsapPatient, test } from './dsap.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineExamination } from './outpatient-inline-order.fixture.ts'
 
 /*
  * 无指征临床警示与“缺项待补”的单轨待签批界面验证：
@@ -84,8 +85,7 @@ test('检查页缺项待补、签批预演警示与填放行理由签批', async
   await selectDsapPatient(page, chestWallPainLowRisk)
   await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
-  await page.getByLabel('检查指征', { exact: true }).fill('左侧胸壁压痛，排除心源性胸痛')
-  await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
+  await addInlineExamination(page, { name: '常规十二导联心电图', indication: '左侧胸壁压痛，排除心源性胸痛' })
 
   const line = page.locator('[data-pending-indication]')
   await expect(line).toContainText(pendingMessage)

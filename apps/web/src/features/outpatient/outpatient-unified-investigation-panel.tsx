@@ -25,6 +25,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { CheckIcon, CircleAlertIcon, MicroscopeIcon, RefreshCwIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ApiClientError } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { getWorkspaceMessages, WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
@@ -269,6 +270,18 @@ export function OutpatientUnifiedInvestigationPanel({
   const imagingEntries = imagingServicesQuery.data?.items ?? []
   const labReferenceItems = referenceSearch.data?.items ?? []
 
+  // Snapshot the unfiltered empty-query lab catalog so typing a search term in the bottom combobox
+  // never wipes or pollutes the high-frequency matrix and quick-add strip.
+  const [baselineLabItems, setBaselineLabItems] = useState<readonly LabRefItem[]>([])
+  useEffect(() => {
+    const items = referenceSearch.data?.items
+    if (items === undefined || items.length === 0) return
+    if (searchInput.trim() === '' && (lastSearchedQuery === '' || lastSearchedQuery === null)) {
+      setBaselineLabItems(items)
+    }
+  }, [lastSearchedQuery, referenceSearch.data?.items, searchInput])
+  const matrixLabItems = baselineLabItems.length > 0 ? baselineLabItems : labReferenceItems
+
   const examById = useMemo(() => new Map(examEntries.map(entry => [entry.service.id, entry.service])), [examEntries])
   const imagingById = useMemo(() => new Map(imagingEntries.map(entry => [entry.service.id, entry.service])), [imagingEntries])
 
@@ -357,15 +370,22 @@ export function OutpatientUnifiedInvestigationPanel({
     kind: 'examination' | 'imaging',
     serviceId: string,
     indication: string,
-  ): Promise<boolean> => {
-    if (controller === undefined || readOnly || mutationPending || indication.trim().length < 2) return false
+    expectedRev?: number,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (controller === undefined || readOnly || mutationPending || indication.trim().length < 2) return { ok: false }
     const existing = kind === 'examination' ? adoptedExamById.get(serviceId) : adoptedImagingById.get(serviceId)
+    if (existing === undefined) {
+      const entry = kind === 'examination'
+        ? examEntries.find(item => item.service.id === serviceId)
+        : imagingEntries.find(item => item.service.id === serviceId)
+      if (entry !== undefined && !entry.available) return { ok: false }
+    }
     const currentCount = kind === 'examination' ? adoptedExam.length : adoptedImaging.length
     if (currentCount >= 8 && existing === undefined) {
       setNotice(zh
         ? `${kind === 'examination' ? '功能检查' : '放射检查'}最多保留 8 项，请先签批或移除项目。`
         : `Keep at most eight ${kind === 'examination' ? 'functional' : 'imaging'} examinations; sign or remove one first.`)
-      return false
+      return { ok: false }
     }
     const rowId = existing?.rowId ?? buildSafeChangesetRowId(kind === 'examination' ? 'exam' : 'img', serviceId)
     setEditError(null)
@@ -381,12 +401,12 @@ export function OutpatientUnifiedInvestigationPanel({
           rowId,
           value: { rowId, serviceId, indication: indication.trim() },
         }],
-      }])
+      }], expectedRev === undefined ? undefined : { expectedRev })
       dismissDraftItem(serviceId)
-      return true
+      return { ok: true }
     } catch (error) {
       setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-      return false
+      return { ok: false, conflict: error instanceof ApiClientError && error.status === 409 }
     }
   }
 
@@ -463,7 +483,7 @@ export function OutpatientUnifiedInvestigationPanel({
     const col2: InvestigationMatrixItem[] = []
     const col3: InvestigationMatrixItem[] = []
 
-    for (const item of labReferenceItems.slice(0, 14)) {
+    for (const item of matrixLabItems.slice(0, 14)) {
       const container = resolveLaboratorySpecimenContainer({
         referenceCode: item.referenceConcept.code,
         specimen: item.specimen,
@@ -522,7 +542,7 @@ export function OutpatientUnifiedInvestigationPanel({
     if (col2.length > 0) groups.push({ id: 'matrix-lab-2', title: zh ? '血清生化与专项检验' : 'Serum & chemistry labs', items: col2 })
     if (col3.length > 0) groups.push({ id: 'matrix-exam-img', title: zh ? '功能检查与放射检查' : 'Functional exam & Radiology', items: col3 })
     return groups
-  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, labReferenceItems, zh])
+  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, matrixLabItems, zh])
 
   const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
     if (readOnly || mutationPending) return
@@ -532,7 +552,7 @@ export function OutpatientUnifiedInvestigationPanel({
         void removeRow('laboratory', existing.rowId)
         return
       }
-      const svc = labReferenceItems.find(item => item.id === tile.id)
+      const svc = matrixLabItems.find(item => item.id === tile.id) ?? labReferenceItems.find(item => item.id === tile.id)
       if (svc === undefined || svc.outpatientBilling === undefined) return
       void upsertLab(svc.id, svc.allowedIndicationCodes[0] ?? 'clinical-evaluation', {
         allowedIndicationCodes: svc.allowedIndicationCodes,
@@ -672,7 +692,7 @@ export function OutpatientUnifiedInvestigationPanel({
 
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => {
     const chips: InlineQuickChipItem[] = []
-    for (const item of labReferenceItems) {
+    for (const item of matrixLabItems) {
       if (chips.length >= 4) break
       if (item.outpatientBilling === undefined || adoptedLabById.has(item.id)) continue
       const container = resolveLaboratorySpecimenContainer({
@@ -706,7 +726,7 @@ export function OutpatientUnifiedInvestigationPanel({
       })
     }
     return chips
-  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, labReferenceItems, zh])
+  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, matrixLabItems, zh])
 
   // Aggregate AI drafts across all 3 investigation-batch groups.
   const collectGroupDrafts = (group: ClinicalChangesetGroupView | undefined) =>
@@ -874,7 +894,6 @@ export function OutpatientUnifiedInvestigationPanel({
             />
           </>
         ),
-        group: labGroup,
         previewGroup: labPreviewGroup,
         removeDraft: removePair?.draft,
         onRemove: () => { void removeRow('laboratory', item.rowId) },
@@ -904,10 +923,11 @@ export function OutpatientUnifiedInvestigationPanel({
           <span className="text-xs text-muted-foreground break-words">{item.indication}</span>
         ) : (
           <InlineIndicationTextCell
+            changesetRev={controller?.changeset?.rev ?? 0}
             disabled={mutationPending}
             itemName={title}
             locale={locale}
-            onCommit={next => upsertService('examination', item.serviceId, next)}
+            onCommit={(next, opts) => upsertService('examination', item.serviceId, next, opts.expectedRev)}
             value={item.indication}
           />
         ),
@@ -922,7 +942,6 @@ export function OutpatientUnifiedInvestigationPanel({
             />
           </>
         ),
-        group: examGroup,
         previewGroup: examPreviewGroup,
         removeDraft: removePair?.draft,
         onRemove: () => { void removeRow('examination', item.rowId) },
@@ -952,10 +971,11 @@ export function OutpatientUnifiedInvestigationPanel({
           <span className="text-xs text-muted-foreground break-words">{item.indication}</span>
         ) : (
           <InlineIndicationTextCell
+            changesetRev={controller?.changeset?.rev ?? 0}
             disabled={mutationPending}
             itemName={title}
             locale={locale}
-            onCommit={next => upsertService('imaging', item.serviceId, next)}
+            onCommit={(next, opts) => upsertService('imaging', item.serviceId, next, opts.expectedRev)}
             value={item.indication}
           />
         ),
@@ -970,7 +990,6 @@ export function OutpatientUnifiedInvestigationPanel({
             />
           </>
         ),
-        group: imagingGroup,
         previewGroup: imagingPreviewGroup,
         removeDraft: removePair?.draft,
         onRemove: () => { void removeRow('imaging', item.rowId) },
@@ -1078,7 +1097,7 @@ export function OutpatientUnifiedInvestigationPanel({
           })
         }
         if (!candidate.available) return false
-        return upsertService(candidate.kind, candidate.service.id, defaultIndication)
+        return (await upsertService(candidate.kind, candidate.service.id, defaultIndication)).ok
       }}
       onValueChange={setSearchInput}
       placeholder={zh ? '输入检验、功能检查或放射名称/拼音/编码，回车跨类直加（按 / 聚焦）…' : 'Search lab, exam, or imaging item, Enter to add (press / to focus)…'}
@@ -1165,7 +1184,7 @@ export function OutpatientUnifiedInvestigationPanel({
         onQuickPick={(chipId) => {
           if (chipId.startsWith('lab:')) {
             const id = chipId.slice(4)
-            const svc = labReferenceItems.find(item => item.id === id)
+            const svc = matrixLabItems.find(item => item.id === id) ?? labReferenceItems.find(item => item.id === id)
             if (svc && svc.outpatientBilling !== undefined) {
               void upsertLab(svc.id, svc.allowedIndicationCodes[0] ?? 'clinical-evaluation', {
                 allowedIndicationCodes: svc.allowedIndicationCodes,

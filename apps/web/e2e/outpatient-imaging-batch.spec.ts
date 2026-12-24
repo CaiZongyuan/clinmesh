@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { test as base, expect } from './fixtures.ts'
 import { openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
+import { addInlineImaging } from './outpatient-inline-order.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -105,23 +106,17 @@ test('restores two single-track imaging drafts across reload and signs both with
   }
   await enter()
   const pending = page.getByRole('region', { name: '待签批放射检查', exact: true })
-  await pending.getByRole('button', { name: '添加放射检查', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择放射检查', exact: true })
   for (const [name, indication] of [['胸部 CT 平扫', '持续咳嗽，合成 CT 指征。'], ['胸片', '胸痛，合成胸片独立指征。']]) {
-    await composer.getByRole('button', { name: new RegExp(`^${name}`) }).click()
-    await composer.getByLabel('检查指征', { exact: true }).fill(indication!)
-    await composer.getByRole('button', { name: '加入放射检查', exact: true }).click()
-    await expect(composer).toBeVisible()
+    await addInlineImaging(page, { name: name!, indication: indication! })
   }
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
   await investigationCategoryTab(page).click()
   await expect(page.getByRole('tab', { name: '放射检查 2', exact: true })).toBeVisible()
   await page.reload()
   await enter()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   await expect(page.getByRole('tab', { name: '放射检查 2', exact: true })).toBeVisible()
-  await expect(pending.getByText('持续咳嗽，合成 CT 指征。', { exact: true })).toBeVisible()
-  await expect(pending.getByText('胸痛，合成胸片独立指征。', { exact: true })).toBeVisible()
+  await expect(pending.getByRole('textbox', { name: '胸部 CT 平扫 检查指征', exact: true })).toHaveValue('持续咳嗽，合成 CT 指征。')
+  await expect(pending.getByRole('textbox', { name: '胸片 检查指征', exact: true })).toHaveValue('胸痛，合成胸片独立指征。')
   expect((await readDoctorBillingCase(page, server)).imagingRequests?.requests).toHaveLength(0)
 
   const changed = server.runtime.database.driver.prepare(`UPDATE hospital_service_catalog SET version=version+1,

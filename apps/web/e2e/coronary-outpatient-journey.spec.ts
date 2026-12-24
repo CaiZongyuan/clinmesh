@@ -23,7 +23,20 @@ import { test, expect } from './fixtures.ts'
 import { closeQueue, openQueue, expectConsultationStarted } from './queue-overlay.fixture.ts'
 import { signInitialOutpatientRecordInWorkspace, signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { issueDoctorLaboratoryRequest, readDoctorBillingCase } from './investigation-billing.fixture.ts'
-import { investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import {
+  addInlineDiagnosis,
+  addInlineExamination,
+  addInlineLaboratory,
+  addInlineMedication,
+  setInlineDiagnosisNote,
+  setInlineDiagnosisStatus,
+  setInlineMedicationCourseDays,
+  setInlineMedicationDose,
+  setInlineMedicationFrequency,
+  setInlineMedicationQuantity,
+  toggleInlineDiagnosisEvidence,
+} from './outpatient-inline-order.fixture.ts'
 import { submitPayment } from './billing-payments.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { buildPatientH5Bundle, loginStaffPage } from './outpatient-longitudinal-journey.journey.ts'
@@ -114,26 +127,29 @@ async function signFirstAssessment(doctor: Page, coronary = false) {
     assessment: '劳力性胸闷病因待查，既往体检提示血脂异常，需复查。', disposition: '复查低密度脂蛋白胆固醇。', followUp: '按计划随访及复诊。',
   })
   await openWorkspaceTab(doctor, '诊断')
-  await doctor.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const diag = doctor.getByRole('dialog', { name: '选择诊断' })
   const diagnosis = coronary ? '冠状动脉粥样硬化性心脏病' : '血脂异常'
-  await diag.getByLabel('搜索疾病目录').fill(diagnosis)
-  await diag.getByLabel('搜索疾病目录').press('Enter')
-  await diag.getByRole('button', { name: coronary ? '选择 冠状动脉粥样硬化性心脏病 I25.1' : '选择 血脂异常 E78.5', exact: true }).click()
-  await expect(diag.getByRole('combobox', { name: '诊断状态', exact: true })).toContainText('初步诊断')
-  await diag.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await diag.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(doctor, {
+    query: diagnosis,
+    name: diagnosis,
+    code: coronary ? 'I25.1' : 'E78.5',
+  })
+  await expect(doctor.getByRole('button', { name: `诊断状态 ${diagnosis}`, exact: true })).toContainText('初步诊断')
   await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
 }
 
 async function reviseDiagnosis(doctor: Page, coronary = false) {
+  const diagnosis = coronary ? '冠状动脉粥样硬化性心脏病' : '血脂异常'
   await openWorkspaceTab(doctor, '诊断')
-  await doctor.getByRole('button', { name: coronary ? '核实主诊断 · 冠状动脉粥样硬化性心脏病' : '核实主诊断 · 血脂异常', exact: true }).click()
-  const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
-  await edit.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-  await doctor.getByRole('option', { name: '确诊', exact: true }).click()
-  await edit.getByLabel('诊断备注').fill(coronary ? '劳力性胸闷休息缓解，核实外院冠脉 CTA 左前降支近中段混合斑块伴重度狭窄，本次 LDL-C 显著升高。' : '既往体检血脂异常，本次 LDL-C 5.2 mmol/L，确认血脂异常。胸闷原因仍待查。')
-  await edit.getByRole('button', { name: '保存修改' }).click()
+  await doctor.getByRole('button', { name: `核实主诊断 · ${diagnosis}`, exact: true }).click()
+  await expect(doctor.getByRole('dialog', { name: '切换诊断状态', exact: true })).toBeVisible()
+  await setInlineDiagnosisStatus(doctor, diagnosis, '确诊')
+  await setInlineDiagnosisNote(
+    doctor,
+    diagnosis,
+    coronary
+      ? '劳力性胸闷休息缓解，核实外院冠脉 CTA 左前降支近中段混合斑块伴重度狭窄，本次 LDL-C 显著升高。'
+      : '既往体检血脂异常，本次 LDL-C 5.2 mmol/L，确认血脂异常。胸闷原因仍待查。',
+  )
 }
 
 async function signReassessment(doctor: Page) {
@@ -151,12 +167,9 @@ async function signReassessment(doctor: Page) {
 
 async function prescribe(doctor: Page) {
   await openWorkspaceTab(doctor, '处方')
-  await doctor.getByRole('region', { name: '填写处方', exact: true }).getByRole('button', { name: '添加药品' }).click()
-  const picker = doctor.getByRole('dialog', { name: '选择药品', exact: true })
-  await expect(picker.getByRole('tab', { name: '本院药房' })).toHaveAttribute('aria-selected', 'true')
-  await picker.getByRole('button', { name: '选择 瑞舒伐他汀钙片', exact: true }).click()
-  await picker.getByRole('button', { name: '加入处方', exact: true }).click()
-  await picker.getByRole('button', { name: '完成选择', exact: true }).click()
+  const pendingPrescription = doctor.getByRole('region', { name: '待签批处方清单', exact: true })
+  await expect(pendingPrescription.getByRole('button', { name: '本院药房', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await addInlineMedication(doctor, { name: '瑞舒伐他汀钙片' })
   await signChangesetInWorkspace(doctor, {
     expectedGroups: 1, expectedMedication: '瑞舒伐他汀钙片 · 10 mg · 频次 QN · 途径 PO · 数量 1 · 疗程 1 天',
   })
@@ -689,14 +702,10 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
 })
 
 async function addLab(doctor: Page, keyword: string, item: string) {
-  const laboratory = investigationLaboratoryPanel(doctor)
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = doctor.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill(keyword)
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: '选择 ' + item, exact: true }).click()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
+  const parts = item.split(' ')
+  const code = parts.length > 1 ? parts.pop() : undefined
+  const name = parts.join(' ')
+  await addInlineLaboratory(doctor, { query: keyword, name, ...(code ? { code } : {}) })
 }
 
 async function orderAndReadReports(doctor: Page, handwritten?: string) {
@@ -704,8 +713,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   await openWorkspaceTab(doctor, '检验')
   await addLab(doctor, '低密度脂蛋白', '低密度脂蛋白胆固醇测定 2000404A')
   await doctor.getByRole('tab', { name: /^功能检查/ }).click()
-  await doctor.getByLabel('检查指征', { exact: true }).fill('胸部不适评估')
-  await doctor.getByRole('button', { name: '添加功能检查', exact: true }).click()
+  await addInlineExamination(doctor, { name: '常规十二导联心电图', indication: '胸部不适评估' })
   await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
   // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
   await expect(advice.getByText('十二导联心电图 · 窦性心律（76 次/分）')).toBeVisible()
@@ -869,37 +877,27 @@ test('医生补选显示项目与依据，手工开单后同步标记，处方�
     await signChangesetInWorkspace(doctor, { expectedGroups: 1 })
     await expect(troponin.getByText('已开立')).toBeVisible()
     await openWorkspaceTab(doctor, '处方')
-    await doctor.getByRole('button', { name: '添加药品' }).click()
-    const picker = doctor.getByRole('dialog', { name: '选择药品' })
-    await picker.getByRole('button', { name: '选择 阿托伐他汀钙片', exact: true }).click()
-    const quantity = picker.getByLabel('数量', { exact: true })
-    await expect(quantity).toHaveValue('2')
-    await picker.getByRole('combobox', { name: '疗程' }).click()
-    await doctor.getByRole('option', { name: '14 天', exact: true }).click()
-    await expect(quantity).toHaveValue('28')
+    await addInlineMedication(doctor, { name: '阿托伐他汀钙片' })
+    const atorvaQty = doctor.getByLabel('阿托伐他汀钙片 数量', { exact: true })
+    await expect(atorvaQty).toHaveValue('2')
+    await setInlineMedicationCourseDays(doctor, '阿托伐他汀钙片', 14)
+    await expect(atorvaQty).toHaveValue('28')
     await doctor.screenshot({ path: test.info().outputPath('W19.png'), animations: 'disabled' })
-    await picker.getByLabel('剂量', { exact: true }).fill('10 mg')
-    await expect(quantity).toHaveValue('14')
-    await picker.getByRole('combobox', { name: '频次' }).click()
-    await doctor.getByRole('option', { name: /BID/ }).click()
-    await expect(quantity).toHaveValue('28')
-    await quantity.fill('30')
-    await picker.getByLabel('剂量', { exact: true }).fill('20 mg')
-    await expect(quantity).toHaveValue('30')
-    await picker.getByRole('button', { name: '选择 硝酸甘油片', exact: true }).click()
-    await expect(quantity).toHaveValue('1')
-    await picker.getByRole('button', { name: '加入处方' }).click()
-    await picker.getByRole('button', { name: '完成选择' }).click()
-    await doctor.getByRole('button', { name: '编辑 硝酸甘油片' }).click()
-    const edit = doctor.getByRole('dialog', { name: '编辑药品' })
-    const save = edit.getByRole('button', { name: '保存修改' })
-    await edit.getByLabel('数量', { exact: true }).fill('10')
-    await expect(save).toBeDisabled()
-    await edit.getByLabel('数量', { exact: true }).fill('8')
-    await expect(save).toBeEnabled()
+    await setInlineMedicationDose(doctor, '阿托伐他汀钙片', '10 mg')
+    await expect(atorvaQty).toHaveValue('14')
+    await setInlineMedicationFrequency(doctor, '阿托伐他汀钙片', /BID/)
+    await expect(atorvaQty).toHaveValue('28')
+    await setInlineMedicationQuantity(doctor, '阿托伐他汀钙片', 30)
+    await setInlineMedicationDose(doctor, '阿托伐他汀钙片', '20 mg')
+    await expect(atorvaQty).toHaveValue('30')
+    await addInlineMedication(doctor, { name: '硝酸甘油片' })
+    const nitroQty = doctor.getByLabel('硝酸甘油片 数量', { exact: true })
+    await expect(nitroQty).toHaveValue('1')
+    // NumberInput 按允许上限（PRN 最多 8 片）自动约束越界输入并禁用递增按钮。
+    await setInlineMedicationQuantity(doctor, '硝酸甘油片', 10)
+    await expect(nitroQty).toHaveValue('8')
+    await expect(doctor.getByRole('button', { name: '增加 硝酸甘油片 数量', exact: true })).toBeDisabled()
     await doctor.screenshot({ path: test.info().outputPath('W19-PRN.png'), animations: 'disabled' })
-    await save.click()
-    await expect(edit).toHaveCount(0)
   } finally {
     await doctor.close()
     await app.close()
@@ -1108,18 +1106,18 @@ test('诊断页在评分懒加载块与专病包提示同帧挂载时不折叠�
     })
 
     await openWorkspaceTab(doctor, '诊断')
-    const addDiagnosis = doctor.getByRole('button', { name: '添加诊断', exact: true })
+    const addDiagnosis = doctor.getByRole('combobox', { name: '添加诊断', exact: true })
     await expect(addDiagnosis).toBeVisible()
     await scoresChunkArrived
 
     // 模拟真实竞态：专病包提示在临床评分懒加载 <details> 挂载同一布局帧更新诊断工作区内部文本。
     await doctor.evaluate(() => {
       const panel = document.querySelector('[data-agent-section="diagnosis"]')
-      const pendingText = panel?.querySelector('[data-doctor-order-workspace] [data-order-pending] p')
-      if (!panel || !pendingText) throw new Error('Missing diagnosis workspace DOM nodes')
+      const pendingNode = panel?.querySelector('[data-doctor-order-workspace] [data-order-pending]')
+      if (!panel || !pendingNode) throw new Error('Missing diagnosis workspace DOM nodes')
       const observer = new MutationObserver(() => {
         if (panel.querySelector('details.clinmesh-inpatient-disclosure')) {
-          pendingText.textContent = '暂无待签批诊断（专病包同步完成）'
+          pendingNode.setAttribute('data-pack-synced', 'true')
           observer.disconnect()
         }
       })
@@ -1199,15 +1197,9 @@ test('dx 与 mid-dx 医生核实主诊断并为排除项关联已采信的依据
     await doctor.screenshot({ path: test.info().outputPath('mid-dx-1440x900.png'), animations: 'disabled' })
     await table.getByRole('button', { name: '采纳', exact: true }).click()
     await table.locator('[data-changeset-row-mode="agent-add"]').filter({ hasText: '结合诊前病史复核' }).getByRole('button', { name: '加入', exact: true }).click()
-    const dialog = doctor.getByRole('dialog', { name: '编辑诊断' })
-    await table.getByRole('button', { name: '编辑 胸痛', exact: true }).click()
-    await dialog.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-    await doctor.getByRole('option', { name: '确诊', exact: true }).click()
-    await dialog.getByRole('button', { name: /现病史 v1/ }).click()
-    await dialog.getByRole('button', { name: '保存修改' }).click()
-    await table.getByRole('button', { name: '编辑 冠状动脉粥样硬化性心脏病' }).click()
-    await dialog.getByRole('button', { name: /CTA.*v1/ }).click()
-    await dialog.getByRole('button', { name: '保存修改' }).click()
+    await setInlineDiagnosisStatus(doctor, '胸痛', '确诊')
+    await toggleInlineDiagnosisEvidence(doctor, '胸痛', /现病史 v1/)
+    await toggleInlineDiagnosisEvidence(doctor, '冠状动脉粥样硬化性心脏病', /CTA.*v1/)
     await expect(table.getByRole('button', { name: /CTA.*v1/ })).toBeVisible()
     await expect(table.getByText('已排除', { exact: true })).toBeVisible()
     await doctor.screenshot({ path: test.info().outputPath('dx-1440x900.png'), animations: 'disabled' })
@@ -1219,6 +1211,7 @@ test('dx 与 mid-dx 医生核实主诊断并为排除项关联已采信的依据
 })
 
 test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为主诊断并排除冠心病后完诊', async ({ page: doctor, webRoot }) => {
+  test.setTimeout(90_000)
   const app = await clinicServer(webRoot)
   try {
     const handoff = await startSecondCase(doctor, app)
@@ -1236,21 +1229,13 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
       assessment: '胸部不适原因待查。', disposition: '完善心电图和肌钙蛋白检查。', followUp: '',
     })
     await openWorkspaceTab(doctor, '诊断')
-    const picker = doctor.getByRole('dialog', { name: '选择诊断' })
-    await doctor.getByRole('button', { name: '添加诊断', exact: true }).click()
-    const search = picker.getByLabel('搜索疾病目录')
-    await search.fill('胸痛')
-    await search.press('Enter')
-    await picker.getByRole('button', { name: '选择 胸痛 R07.4', exact: true }).click()
-    await expect(picker.getByRole('combobox', { name: '诊断状态', exact: true })).toContainText('初步诊断')
-    await picker.getByRole('button', { name: '加入诊断' }).click()
-    await picker.getByRole('button', { name: '完成选择' }).click()
+    await addInlineDiagnosis(doctor, { query: '胸痛', name: '胸痛', code: 'R07.4' })
+    await expect(doctor.getByRole('button', { name: '诊断状态 胸痛', exact: true })).toContainText('初步诊断')
     await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
     await openWorkspaceTab(doctor, '检验')
     await addLab(doctor, '肌钙蛋白', '高敏心肌肌钙蛋白I测定 2100404B')
     await doctor.getByRole('tab', { name: /^功能检查/ }).click()
-    await doctor.getByLabel('检查指征', { exact: true }).fill('胸部不适评估')
-    await doctor.getByRole('button', { name: '添加功能检查', exact: true }).click()
+    await addInlineExamination(doctor, { name: '常规十二导联心电图', indication: '胸部不适评估' })
     await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
     await doctor.getByRole('button', { name: '阅读：常规十二导联心电图' }).click()
     const reader = doctor.getByRole('dialog', { name: '本次报告' })
@@ -1272,20 +1257,15 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await doctor.getByLabel('随访', { exact: true }).blur()
     await openWorkspaceTab(doctor, '诊断')
     await doctor.getByRole('button', { name: '核实主诊断 · 胸痛', exact: true }).click()
-    const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
-    await edit.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-  await doctor.getByRole('option', { name: '确诊', exact: true }).click()
-    await edit.getByRole('button', { name: /现病史 v1/ }).click()
-    await edit.getByRole('button', { name: '保存修改' }).click()
+    await expect(doctor.getByRole('dialog', { name: '切换诊断状态', exact: true })).toBeVisible()
+    await setInlineDiagnosisStatus(doctor, '胸痛', '确诊')
+    await toggleInlineDiagnosisEvidence(doctor, '胸痛', /现病史 v1/)
     const table = doctor.getByRole('region', { name: '待签批诊断清单' })
     const candidate = table.locator('[data-changeset-row-mode="agent-add"]').filter({ hasText: '冠状动脉粥样硬化性心脏病' })
     await candidate.getByRole('button', { name: '加入', exact: true }).click()
-    await table.getByRole('button', { name: '编辑 冠状动脉粥样硬化性心脏病' }).click()
-    await edit.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-    await doctor.getByRole('option', { name: '已排除', exact: true }).click()
-    await edit.getByRole('button', { name: /CTA.*v1/ }).click()
-    await edit.getByRole('button', { name: /心电图 v1/ }).click()
-    await edit.getByRole('button', { name: '保存修改' }).click()
+    await setInlineDiagnosisStatus(doctor, '冠状动脉粥样硬化性心脏病', '已排除')
+    await toggleInlineDiagnosisEvidence(doctor, '冠状动脉粥样硬化性心脏病', /CTA.*v1/)
+    await toggleInlineDiagnosisEvidence(doctor, '冠状动脉粥样硬化性心脏病', /心电图 v1/)
     await expect(table.getByText('已排除', { exact: true })).toBeVisible()
     await signChangesetInWorkspace(doctor, { expectedGroups: 2, expectedReviewCount: 2 })
     await openWorkspaceTab(doctor, '处方')

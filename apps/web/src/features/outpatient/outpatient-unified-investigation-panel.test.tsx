@@ -246,4 +246,83 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
 
     client.clear()
   })
+
+  it('keeps high-frequency lab matrix intact after remote search filters and disables unavailable exam services', async () => {
+    const unavailableExam: ExaminationServiceSnapshot = {
+      ...examEcg,
+      id: 'exam-unavailable',
+      code: 'ECG-UNAVAIL',
+      name: '暂未开展功能检查',
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path.endsWith('/examination-services')) {
+        return Response.json({
+          items: [
+            { available: true, service: examEcg },
+            { available: false, service: unavailableExam },
+          ],
+        })
+      }
+      if (path.endsWith('/imaging-services')) {
+        return Response.json({ items: [{ available: true, service: imagingCt }] })
+      }
+      return Response.json({ items: [], cards: [], packs: [] })
+    }))
+
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const makePanel = (labItems: CaseLaboratoryCatalogSearch['items']) => (
+      <QueryClientProvider client={client}>
+        <OutpatientTestChangesetProvider recorder={recorder} subjectId={baseDetail.caseId}>
+          <OutpatientUnifiedInvestigationPanel
+            active
+            detail={baseDetail}
+            imagingActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            laboratoryActions={{
+              correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
+              deleteDraft: { error: null, onSubmit: vi.fn(), pending: false },
+              issue: { error: null, onSubmit: vi.fn(), pending: false },
+              save: { error: null, onSubmit: vi.fn(), pending: false },
+            }}
+            laboratoryCatalog={[]}
+            locale="zh-CN"
+            messages={getWorkspaceMessages('zh-CN')}
+            onOpenPathology={vi.fn()}
+            pathologyDisabled={false}
+            readOnly={false}
+            referenceSearch={{
+              data: { items: labItems, page: 1, pageSize: 20, total: labItems.length },
+              error: null,
+              isError: false,
+              isFetching: false,
+              isPending: false,
+              onSearch: vi.fn(),
+            }}
+            showCorrection={false}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>
+    )
+
+    const { rerender } = render(makePanel([labCbc, labChem]))
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('button', { name: '暂未开展功能检查（本院当前未开展）' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: '血常规五分类' })).toBeTruthy()
+
+    // Typing a query in bottom combobox and receiving empty remote search results does NOT wipe the high-frequency lab matrix
+    const searchInput = screen.getByRole('combobox', { name: '搜索并添加检验检查项目' })
+    await user.click(searchInput)
+    await user.type(searchInput, 'CT')
+    rerender(makePanel([]))
+    expect(screen.getByRole('button', { name: '血常规五分类' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '肝肾功能生化' })).toBeTruthy()
+
+    client.clear()
+  })
 })

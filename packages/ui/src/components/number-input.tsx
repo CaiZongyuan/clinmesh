@@ -19,6 +19,7 @@ interface NumberInputProps
   > {
   className?: string | undefined
   inputAriaLabel?: string | undefined
+  invalid?: boolean | undefined
   decrementLabel?: string | undefined
   incrementLabel?: string | undefined
   unit?: string | undefined
@@ -27,6 +28,7 @@ interface NumberInputProps
 function NumberInput({
   className,
   inputAriaLabel,
+  invalid,
   decrementLabel = "减少",
   incrementLabel = "增加",
   unit,
@@ -37,7 +39,12 @@ function NumberInput({
       className={cn("inline-flex items-center", className)}
       {...omitUndefined(props)}
     >
-      <NumberInputGroupPrimitive className="inline-flex h-8 items-center overflow-hidden rounded-lg border border-input bg-card focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+      <NumberInputGroupPrimitive
+        className={cn(
+          "inline-flex h-8 items-center overflow-hidden rounded-lg border border-input bg-card focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
+          invalid && "border-destructive focus-within:border-destructive focus-within:ring-destructive/20",
+        )}
+      >
         <NumberInputDecrementPrimitive
           aria-label={decrementLabel}
           className="inline-flex h-full w-7 cursor-pointer items-center justify-center border-r text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -45,6 +52,7 @@ function NumberInput({
           <MinusIcon aria-hidden="true" className="size-3.5" />
         </NumberInputDecrementPrimitive>
         <NumberInputControlPrimitive
+          aria-invalid={invalid || undefined}
           aria-label={inputAriaLabel}
           className="h-full w-16 bg-transparent px-2 text-center font-mono text-xs text-foreground outline-none tabular-nums"
         />

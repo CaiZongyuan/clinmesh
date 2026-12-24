@@ -1,0 +1,42 @@
+# Agent Note: 门诊诊断、检验检查与处方页内方案 A+ 可变表格开单
+
+Status: implemented
+
+## Problem
+
+门诊医生工作台中间区域的「诊断」「检验」「处方」三个高频开单页签原先全部依赖厚重的两栏模态选择弹窗（`DiagnosisComposerDialog`、`LaboratoryComposerDialog`、`ImagingComposerDialog`、`MedicationComposerDialog`）以及功能检查页独立垂直表单完成新增与参数修改。医生在真实接诊中需要频繁在左侧目录与右侧表单、弹窗与页面背景间往返切换：新增一条诊断或一味常用药需多次点击与关闭弹窗，改剂量／频次／疗程或诊断状态需再次弹窗，检验、功能检查与放射检查也需在子页签间反复切屏，严重打断单屏连续临床思考。
+
+同时，低频、重浏览或高风险不可逆交互（连续报告与阅片阅读、病理会诊、药品说明书、诊断证据原件预览、清空草稿／撤回用药结论／统一签批确认）仍需要独立视觉聚焦边界，不能盲目内联化。需求范围见 [Issue #1111](https://github.com/CaiZongyuan/clinmesh/issues/1111)（及拆分子单 #1112–#1116）。
+
+## Decision
+
+在保持后端 HTTP/FHIR R5 合同、数据库模型、`ClinicalChangeset` 单轨待签批协议与住院工作台完全不变的前提下，将门诊诊断、检验／功能检查／放射检查与处方重构为统一的**方案 A+（融合增强可变表格）**页内交互，并明确保留低频／高风险弹窗边界：
+
+1. **共享静默可变表格原语（[`inline-order-grid.tsx`](../../../../apps/web/src/features/outpatient/inline-order-grid.tsx) 与 [`inline-order-search.ts`](../../../../apps/web/src/features/outpatient/inline-order-search.ts)）**：
+   - 提供 `InlineOrderGridFrame`、`InlineOrderGridQuickStrip`（1 秒高频芯片快选）、`InlineCellPillPopover`（语义参数胶囊微弹层）与 `InlineCatalogAddRow`（表尾联想输入，基于 Portal 脱离表格滚动裁切，支持拼音首字母／中文／ICD-10／编码前端瞬时匹配、`↑↓ / Enter / Esc`、全局 `/` 快捷聚焦、可选顶部动作 `topAction` 与只读目录重试）。
+   - 所有变更态写操作控件保持 `agentResponsibility`／`data-agent-responsibility` 标记，读目录重试按钮保持不加责任锁，延续助手可重读目录但不得代签／代改医嘱的责任契约。
+2. **诊断页内可变表格（[`diagnosis-page.tsx`](../../../../apps/web/src/features/outpatient/diagnosis-page.tsx)）**：
+   - 保留双角色（主诊断／次诊断，非排除次诊断一键升主）与四态独立状态（疑似/待查、初步诊断、确诊、已排除；禁止主诊断设为已排除，见 [门诊诊断双角色四态决策](2026-12-22-outpatient-diagnosis-two-role-four-status-ui.md)），改为静默行内编辑：状态胶囊微弹层、行内依据微弹层（预览继续复用 `DiagnosisEvidenceLinks`）、静默行内备注输入框及表尾联想＋高频芯片直加；点击已确认主诊断「核实」或处方门禁「去确认诊断」直接带入草稿并展开行内状态微弹层。
+3. **检验检查跨类「全部高频」与单列可变表格（[`outpatient-unified-investigation-panel.tsx`](../../../../apps/web/src/features/outpatient/outpatient-unified-investigation-panel.tsx)、[`outpatient-inline-investigation-grid.tsx`](../../../../apps/web/src/features/outpatient/outpatient-inline-investigation-grid.tsx)）**：
+   - 门诊「检验」页签默认落位跨类「全部高频」视图（并保留检验／功能检查／放射检查／病理会诊分类页签），顶部可折叠三栏矩阵支持一键勾选／取消勾选本院高频检验、功能检查与放射检查，底栏复用 `@clinmesh/core/laboratory-specimen-container` 聚类展示锁定采血管管帽色点（`.clinmesh-specimen-cap`）与执行科室汇总；适应证与检查指征采用静默行内输入框＋快捷短语微弹层并保留 `>= 2` 字校验与 `PendingIndicationLine` 缺项提示。
+   - 为避免隐藏标签页重复挂载已签发报告 DOM，非病理分类页签不启用 `keepMounted`，病理会诊保留独立 `PathologyComposerDialog` 弹窗。
+4. **处方 `Rp` 单列可变表格与自然语言速记直入（[`prescription-page.tsx`](../../../../apps/web/src/features/outpatient/prescription-page.tsx)、[`prescription-inline-cells.tsx`](../../../../apps/web/src/features/outpatient/prescription-inline-cells.tsx)、[`prescription-shorthand.ts`](../../../../apps/web/src/features/outpatient/prescription-shorthand.ts)）**：
+   - 处方卡抬头提供临床 `Rp` 标识、`N / 8` 计数、本院药房／国家参考目录分段切换及跨源严格分轨锁定（延续 [外延处方分轨决策](2026-11-05-outpatient-external-prescription-split.md)）。
+   - 每行以静默微弹层编辑单次剂量、频次、途径、疗程与参考目录包装规格；数量使用 `@clinmesh/ui` `NumberInput` 步进器（离散允许量自动吸附，安全规则药与参考药支持连续范围），改剂量／频次／疗程时按方案自动联动算量，手动改量后展示 `↺` 一键恢复自动算量；行内给药说明保留起始 `expectedRev` 捕获与 `409` 并发修订冲突核对重试，不覆盖其他标签页并发改量。
+   - 表尾检索支持确定性自然语言速记解析（如 `美托洛尔 47.5mg qd 28天`），命中本院目录且通过剂量／频次／疗程／数量／联用安全校验时于联想首位呈现「速记直入」一键入表。
+5. **显式保留的弹窗／抽屉边界与旧代码清理**：
+   - 本决策部分取代[跨岗位共用卡片工作台与两栏开具器决策](2026-10-30-workspace-card-composition.md)第 3–4 节中门诊高频两栏模态开具与非病理检查分类 `keepMounted` 约定。
+   - 保留 `OutpatientReportReader`、`PathologyComposerDialog`、`MedicationPackageInsertSheet`、`DiagnosisEvidenceLinks`、外院资料／诊疗回顾／完诊清单及各类 `AlertDialog`（清空草稿、撤回处方／无需用药、统一签批核对）。
+   - 移除不再使用的门诊旧双栏弹窗组件（`DiagnosisComposerDialog`、`MedicationComposerDialog`、`DiagnosisCatalogPicker`、`LaboratoryCatalogPicker`、`MedicationCatalogPicker`），将 [`catalog-picker-dialogs.tsx`](../../../../apps/web/src/features/outpatient/catalog-picker-dialogs.tsx) 瘦身为共用类型与说明书目标辅助模块以维持 `@staff-entry-budget` 代码分割与既有模块引用；住院工作台与病理会诊继续使用 [`order-composer-layout.tsx`](../../../../apps/web/src/shell/order-composer-layout.tsx)。
+
+## Alternatives considered
+
+- **方案 C（页内左右双栏常驻目录＋待签清单）**：将原弹窗直接铺平为中栏内嵌左右分栏。但在三栏门诊工作台（左候诊队列＋中患者主卡＋右临床助手）内再拆分两栏会严重挤压表格列宽并割裂视觉动线，且医生明确反馈双栏复杂、不希望引入，故否决。
+- **保留原有模态弹窗仅追加行内快捷按钮（双入口并存）**：会同时维护两套状态编排与目录组件，增加认知负担与测试维护成本，且难以彻底消除弹窗打断感，故改为页内单轨直录并清理旧门诊弹窗。
+- **完全取消所有弹窗（将病理会诊、报告阅读器与说明书全部内联）**：病理会诊涉及既往手术标本关联与低频强校验，连续报告阅读器涉及影像／病理阅片与同诊次查看留痕，说明书内容长，强制内联会挤占高密度开单视口，故保留独立弹窗／抽屉边界。
+
+## Consequences
+
+- 门诊诊断、检验检查与处方日常新增与改参均可在一屏单列可变表格内连续完成，无需反复开关双栏弹窗，同时保留全部 `ClinicalChangeset` 单轨签批、门禁跳转、专病组套风险提示、适应证拦截定位与多标签页并发安全保护。
+- 门诊高频检验检查与单类检验／功能检查／放射检查共用可变表格与管帽聚类引擎，减少跨子页签切屏；病理会诊、连续报告阅读、药品说明书、证据原件与高危确认仍保持明确浮层焦点管理。
+- 依赖旧门诊模态弹窗选择器的前端单元与 Playwright 端到端测试已同步迁移至方案 A+ 页内交互；住院工作台及病理会诊的双栏弹窗路径不受影响。

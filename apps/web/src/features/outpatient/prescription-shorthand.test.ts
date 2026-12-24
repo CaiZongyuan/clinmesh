@@ -103,7 +103,7 @@ describe('computePrescriptionRegimenQuantity', () => {
 })
 
 describe('parsePrescriptionShorthand', () => {
-  it('parses valid Chinese name or pinyin shorthand with auto-calculated quantity and quantityManual=false', () => {
+  it('parses valid Chinese name or pinyin shorthand with auto-calculated quantity', () => {
     const parsed = parsePrescriptionShorthand('美托洛尔 47.5mg qd 28天', baseContext())
     expect(parsed).not.toBeNull()
     expect(parsed?.selection).toEqual({ kind: 'local', medication: metoprolol })
@@ -114,13 +114,11 @@ describe('parsePrescriptionShorthand', () => {
       quantity: 28,
       routeCode: 'PO',
     })
-    expect(parsed?.quantityManual).toBe(false)
 
     // Pinyin initials + space-separated dose also works
     const pinyin = parsePrescriptionShorthand('aspl 100 mg qd 14天', baseContext())
     expect(pinyin?.selection).toEqual({ kind: 'local', medication: aspirin })
     expect(pinyin?.fields.quantity).toBe(14)
-    expect(pinyin?.quantityManual).toBe(false)
   })
 
   it('rejects out-of-range dose, disallowed frequency, disallowed course days, or >30 days', () => {
@@ -168,6 +166,5 @@ describe('parsePrescriptionShorthand', () => {
       quantity: 1,
       routeCode: 'PO',
     })
-    expect(parsed?.quantityManual).toBe(false)
   })
 })

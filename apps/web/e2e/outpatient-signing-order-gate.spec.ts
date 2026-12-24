@@ -20,6 +20,7 @@ import {
 } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { investigationCategoryTab, investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineDiagnosis, addInlineExamination, addInlineLaboratory, addInlineMedication } from './outpatient-inline-order.fixture.ts'
 
 const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
   browserApp: async ({ webRoot }, use) => {
@@ -163,23 +164,14 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
 
   // 2. 首版病历未签署前：允许加入检验/功能检查/处方待签批变更，展示「去签署首版病历」引导；单独签批医嘱组时触发前置拦截
   await openWorkspaceTab(page, '检验')
+  await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
   const laboratory = investigationLaboratoryPanel(page)
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const labComposer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await labComposer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
-  await labComposer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await labComposer.getByRole('button', { name: '选择 合成白细胞计数 0100101A', exact: true }).click()
-  await labComposer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await labComposer.getByRole('button', { name: '关闭', exact: true }).click()
   const pendingLab = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(pendingLab).toContainText('合成白细胞计数')
   await expect(pendingLab.getByRole('button', { name: '去签署首版病历', exact: true })).toBeVisible()
 
   await page.getByRole('tab', { name: /^功能检查/ }).click()
-  await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
-  await page.getByRole('option', { name: '常规十二导联心电图', exact: true }).click()
-  await page.getByLabel('检查指征', { exact: true }).fill('合成发热伴胸闷，排查心律异常。')
-  await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
+  await addInlineExamination(page, { name: '常规十二导联心电图', indication: '合成发热伴胸闷，排查心律异常。' })
   await expect(page.getByRole('button', { name: '去签署首版病历', exact: true })).toBeVisible()
   const pendingExam = page.getByRole('region', { name: '待签批功能检查', exact: true })
   await pendingExam.getByRole('button', { name: '清空待签批', exact: true }).click()
@@ -190,13 +182,8 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   const noMedRegion = page.getByRole('region', { name: '确认无需用药', exact: true })
   await expect(noMedRegion.getByRole('button', { name: '去签署首版病历', exact: true })).toBeVisible()
   await page.locator('[data-agent-section="prescription"] [data-view-switch] button').first().click()
-  const medicationEntry = page.locator('[data-agent-section="prescription"]').getByRole('region', { name: '填写处方', exact: true })
   const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
-  await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
-  const medDialog = page.getByRole('dialog', { name: '选择药品', exact: true })
-  await medDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
-  await medDialog.getByRole('button', { name: '加入处方', exact: true }).click()
-  await medDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineMedication(page, { name: '对乙酰氨基酚片' })
   await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
   const jumpToRecord = pendingPrescription.getByRole('button', { name: '去签署首版病历', exact: true })
   await expect(jumpToRecord).toBeVisible()
@@ -222,13 +209,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await expect(page.getByRole('tab', { name: /^诊断/, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
 
   // 4. 确认主诊断后解锁检验检查与处方正式签批
-  await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
-  const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
-  await diagnosisDialog.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-  await page.getByRole('option', { name: '确诊', exact: true }).click()
-  await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(page, { query: '发热', name: '发热，未特指', code: 'R50.9', status: '确诊' })
   await signChangesetInWorkspace(page, { onlyGroupLabels: ['诊断'] })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 

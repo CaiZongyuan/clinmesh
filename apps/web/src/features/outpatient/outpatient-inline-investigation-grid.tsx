@@ -6,7 +6,6 @@ import {
 import type {
   ChangesetAgentDraftEntry,
   ChangesetSignPreviewGroupResult,
-  ClinicalChangesetGroupView,
 } from '@clinmesh/contracts/clinical-proposal'
 import {
   imagingIndicationSchema,
@@ -27,7 +26,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   ClinicalFieldIssueList,
@@ -288,32 +287,51 @@ export function SpecimenTubeFooterSummary({
   )
 }
 
+export interface InlineIndicationCommitOptions {
+  readonly expectedRev: number
+  readonly confirmRetry: boolean
+}
+
+export interface InlineIndicationCommitResult {
+  readonly ok: boolean
+  readonly conflict?: boolean
+}
+
 export function InlineIndicationTextCell({
+  changesetRev = 0,
   disabled = false,
   itemName,
   locale,
   onCommit,
   value,
 }: {
+  readonly changesetRev?: number | undefined
   readonly disabled?: boolean | undefined
   readonly itemName: string
   readonly locale: WorkspaceLocale
-  readonly onCommit: (nextIndication: string) => Promise<boolean>
+  readonly onCommit: (
+    nextIndication: string,
+    options: InlineIndicationCommitOptions,
+  ) => Promise<boolean | InlineIndicationCommitResult>
   readonly value: string
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [draft, setDraft] = useState(value)
   const [validationError, setValidationError] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<'error' | 'conflict' | null>(null)
   const [saving, setSaving] = useState(false)
+  const dirtyBaseRevRef = useRef<number | null>(null)
 
   useEffect(() => {
-    setDraft(value)
-    setValidationError(null)
-    setSaveError(null)
+    if (dirtyBaseRevRef.current === null) {
+      setDraft(value)
+      setValidationError(null)
+      setSaveError(null)
+    }
   }, [value])
 
-  const commit = async (nextValue: string) => {
+  const commit = async (nextValue: string, confirmRetry: boolean) => {
+    if (!confirmRetry && saveError !== null) return
     const trimmed = nextValue.trim()
     const parsed = imagingIndicationSchema.safeParse(trimmed)
     if (!parsed.success) {
@@ -321,16 +339,22 @@ export function InlineIndicationTextCell({
       return
     }
     setValidationError(null)
-    if (trimmed === value.trim()) {
+    if (!confirmRetry && trimmed === value.trim()) {
+      dirtyBaseRevRef.current = null
       setSaveError(null)
       return
     }
+    const expectedRev = confirmRetry ? changesetRev : (dirtyBaseRevRef.current ?? changesetRev)
     setSaving(true)
     setSaveError(null)
-    const ok = await onCommit(trimmed)
+    const rawResult = await onCommit(trimmed, { expectedRev, confirmRetry })
+    const result: InlineIndicationCommitResult = typeof rawResult === 'boolean' ? { ok: rawResult } : rawResult
     setSaving(false)
-    if (!ok) {
-      setSaveError(zh ? '指征未保存，请重试' : 'Indication not saved; retry')
+    if (result.ok) {
+      dirtyBaseRevRef.current = null
+      setSaveError(null)
+    } else {
+      setSaveError(result.conflict ? 'conflict' : 'error')
     }
   }
 
@@ -343,13 +367,16 @@ export function InlineIndicationTextCell({
           aria-invalid={validationError !== null || saveError !== null || undefined}
           aria-label={zh ? `${itemName} 检查指征` : `${itemName} clinical indication`}
           className={cn(
-            'h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-xs shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card',
-            (validationError !== null || saveError !== null) && 'border-destructive/60 bg-card',
+            'h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-xs shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+            (validationError !== null || saveError !== null) && 'border-destructive/60 bg-card dark:bg-card',
           )}
           disabled={disabled || saving}
           maxLength={500}
-          onBlur={() => { void commit(draft) }}
+          onBlur={() => { void commit(draft, false) }}
           onChange={(event) => {
+            if (dirtyBaseRevRef.current === null) {
+              dirtyBaseRevRef.current = changesetRev
+            }
             const next = event.currentTarget.value
             setDraft(next)
             if (validationError !== null && imagingIndicationSchema.safeParse(next.trim()).success) {
@@ -359,7 +386,7 @@ export function InlineIndicationTextCell({
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault()
-              void commit(draft)
+              void commit(draft, saveError !== null)
             }
           }}
           placeholder={zh ? '填写检查指征（≥2字）…' : 'Clinical indication (2+ chars)…'}
@@ -382,9 +409,12 @@ export function InlineIndicationTextCell({
                     agentResponsibility
                     className="h-auto justify-start whitespace-normal px-2 py-1.5 text-left text-xs font-normal"
                     onClick={() => {
+                      if (dirtyBaseRevRef.current === null) {
+                        dirtyBaseRevRef.current = changesetRev
+                      }
                       setDraft(phrase)
                       close()
-                      void commit(phrase)
+                      void commit(phrase, true)
                     }}
                     size="xs"
                     type="button"
@@ -400,19 +430,25 @@ export function InlineIndicationTextCell({
       </div>
       {validationError ? (
         <span className="text-[11px] text-destructive" role="alert">{validationError}</span>
-      ) : saveError ? (
-        <div className="flex items-center gap-1.5 text-[11px] text-destructive" role="alert">
-          <span>{saveError}</span>
+      ) : saveError !== null ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-destructive" role="alert">
+          <span>
+            {saveError === 'conflict'
+              ? (zh ? '草稿已被其他更新修改，请核对后重试保存' : 'Draft updated elsewhere; review and retry save')
+              : (zh ? '指征未保存，请重试' : 'Indication not saved; retry')}
+          </span>
           <Button
             agentResponsibility
             className="h-5 px-1.5 text-[11px]"
             disabled={disabled || saving}
-            onClick={() => { void commit(draft) }}
+            onClick={() => { void commit(draft, true) }}
             size="xs"
             type="button"
             variant="outline"
           >
-            {zh ? '重试' : 'Retry'}
+            {saveError === 'conflict'
+              ? (zh ? '核对后重试保存' : 'Review & retry save')
+              : (zh ? '重试' : 'Retry')}
           </Button>
         </div>
       ) : null}
@@ -431,7 +467,6 @@ export interface InlineInvestigationAdoptedRow {
   readonly tatOrMethodText?: string | undefined
   readonly priceNode?: ReactNode
   readonly extra?: ReactNode
-  readonly group?: ClinicalChangesetGroupView | undefined
   readonly previewGroup?: ChangesetSignPreviewGroupResult | undefined
   readonly removeDraft?: ChangesetAgentDraftEntry | undefined
   readonly onRemove: () => void
@@ -791,8 +826,7 @@ export function InlineInvestigationTable({
 
             {!readOnly && addRowControl ? (
               <TableRow className="bg-info/5 hover:bg-info/5" data-inline-add-row="">
-                <TableCell className="py-2 font-mono text-xs font-semibold text-info">+</TableCell>
-                <TableCell className="py-2" colSpan={5}>{addRowControl}</TableCell>
+                <TableCell className="px-3 py-2" colSpan={6}>{addRowControl}</TableCell>
               </TableRow>
             ) : null}
           </TableBody>

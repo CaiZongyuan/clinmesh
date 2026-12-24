@@ -125,6 +125,7 @@ test('识别包：待签批诊断清单出“待排”只提示行（无操作�
   const workup = card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order')
   expect(workup.length).toBeGreaterThan(0)
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page, '检验', { exact: true }).click()
   const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const unavailable = workup.filter(item => !item.catalogItemId && item.catalogItemKind !== 'examination')
   expect(unavailable.length).toBeGreaterThan(0)

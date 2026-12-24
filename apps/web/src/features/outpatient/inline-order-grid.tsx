@@ -156,7 +156,7 @@ export function InlineCellPillPopover({
   const close = useCallback(() => setOpen(false), [setOpen])
 
   return (
-    <Popover onOpenChange={setOpen} open={disabled ? false : open}>
+    <Popover onOpenChange={setOpen} open={open}>
       <PopoverTrigger
         render={
           <Button
@@ -315,7 +315,7 @@ export function InlineCatalogAddRow<Item>({
     const rect = anchor.getBoundingClientRect()
     const vw = window.innerWidth || 1024
     const vh = window.innerHeight || 768
-    const width = Math.max(320, Math.min(500, Math.max(rect.width, 360), vw - 24))
+    const width = Math.min(Math.max(rect.width, 320), vw - 24)
     const left = Math.max(12, Math.min(rect.left, vw - width - 12))
     const spaceBelow = vh - rect.bottom - 16
     const spaceAbove = rect.top - 16
@@ -372,6 +372,7 @@ export function InlineCatalogAddRow<Item>({
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
       if (isEditableEventTarget(event.target)) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return
       const el = inputRef.current
       if (el === null || el.offsetParent === null) return
       event.preventDefault()
@@ -549,7 +550,7 @@ export function InlineCatalogAddRow<Item>({
                   </Button>
                 ) : null}
 
-                {items.length === 0 && !loading ? (
+                {items.length === 0 && !loading && topAction === undefined ? (
                   <p className="px-3 py-5 text-center text-xs text-muted-foreground">{emptyText}</p>
                 ) : (
                   items.map((option, itemIdx) => {

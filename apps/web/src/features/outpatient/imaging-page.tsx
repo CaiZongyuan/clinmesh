@@ -395,12 +395,20 @@ export function ImagingPage({
 
   const defaultIndication = zh ? DEFAULT_INLINE_INDICATION_ZH : DEFAULT_INLINE_INDICATION_EN
 
-  const upsertImagingItem = async (serviceId: string, indication: string): Promise<boolean> => {
-    if (controller === undefined || effectiveReadOnly || indication.trim().length < 2) return false
+  const upsertImagingItem = async (
+    serviceId: string,
+    indication: string,
+    expectedRev?: number,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (controller === undefined || effectiveReadOnly || indication.trim().length < 2) return { ok: false }
     const existing = adoptedByServiceId.get(serviceId)
+    if (existing === undefined) {
+      const entry = serviceEntries.find(item => item.service.id === serviceId)
+      if (entry !== undefined && !entry.available) return { ok: false }
+    }
     if (adoptedItems.length >= 8 && existing === undefined) {
       setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
-      return false
+      return { ok: false }
     }
     const rowId = existing?.rowId ?? buildSafeChangesetRowId('img', serviceId)
     setEditError(null)
@@ -424,12 +432,12 @@ export function ImagingPage({
             },
           ],
         },
-      ])
+      ], expectedRev === undefined ? undefined : { expectedRev })
       dismissDraftItem(serviceId)
-      return true
+      return { ok: true }
     } catch (error) {
       setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-      return false
+      return { ok: false, conflict: error instanceof ApiClientError && error.status === 409 }
     }
   }
 
@@ -616,10 +624,11 @@ export function ImagingPage({
         <span className="text-xs text-muted-foreground break-words">{item.indication}</span>
       ) : (
         <InlineIndicationTextCell
+          changesetRev={controller?.changeset?.rev ?? 0}
           disabled={mutationPending}
           itemName={title}
           locale={locale}
-          onCommit={next => upsertImagingItem(item.serviceId, next)}
+          onCommit={(next, opts) => upsertImagingItem(item.serviceId, next, opts.expectedRev)}
           value={item.indication}
         />
       ),
@@ -634,7 +643,6 @@ export function ImagingPage({
           />
         </>
       ),
-      group: imagingGroup,
       previewGroup,
       removeDraft,
       onRemove: () => { void removeImagingRow(item.rowId) },
@@ -682,7 +690,7 @@ export function ImagingPage({
       items={autocompleteOptions}
       loading={services.isPending || services.isFetching}
       onRetry={() => { void services.refetch() }}
-      onSelect={async entry => entry.available ? upsertImagingItem(entry.service.id, defaultIndication) : false}
+      onSelect={async entry => entry.available ? (await upsertImagingItem(entry.service.id, defaultIndication)).ok : false}
       onValueChange={setSearchInput}
       placeholder={zh ? '输入放射检查名称、拼音、部位或方式，回车加入后行内填指征…' : 'Search imaging name, site, or method, Enter to add…'}
       retryLabel={zh ? '重试' : 'Retry'}

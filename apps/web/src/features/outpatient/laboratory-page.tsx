@@ -625,10 +625,22 @@ function LaboratoryRequestEditor({
 
   const referenceItems = referenceSearch.data?.items ?? []
 
+  // Keep a stable snapshot of the unfiltered catalog for the high-frequency matrix and quick-add strip
+  // so typing a filter term in the bottom combobox never wipes or pollutes them.
+  const [baselineLabItems, setBaselineLabItems] = useState<readonly LabReferenceItem[]>([])
+  useEffect(() => {
+    const items = referenceSearch.data?.items
+    if (items === undefined || items.length === 0) return
+    if (searchInput.trim() === '' && (lastSearchedQuery === '' || lastSearchedQuery === null)) {
+      setBaselineLabItems(items)
+    }
+  }, [lastSearchedQuery, referenceSearch.data?.items, searchInput])
+  const matrixLabItems = baselineLabItems.length > 0 ? baselineLabItems : referenceItems
+
   // Build high-frequency matrix groups from loaded hospital lab catalog items.
   const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
     const map = new Map<string, { title: string; items: InvestigationMatrixItem[] }>()
-    for (const item of referenceItems.slice(0, 18)) {
+    for (const item of matrixLabItems.slice(0, 18)) {
       const groupMeta = resolveLabMatrixGroupKey(item, locale)
       const checked = adoptedByCatalogId.has(item.id)
       const unpriced = item.outpatientBilling === undefined
@@ -649,7 +661,7 @@ function LaboratoryRequestEditor({
       else map.set(groupMeta.id, { title: groupMeta.title, items: [entry] })
     }
     return [...map.entries()].map(([id, value]) => ({ id, title: value.title, items: value.items }))
-  }, [adoptedByCatalogId, adoptedItems.length, locale, referenceItems, zh])
+  }, [adoptedByCatalogId, adoptedItems.length, locale, matrixLabItems, zh])
 
   const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
     if (readOnly || mutationPending) return
@@ -658,7 +670,7 @@ function LaboratoryRequestEditor({
       void removeLabRow(existing.rowId)
       return
     }
-    const svc = referenceItems.find(item => item.id === tile.id)
+    const svc = matrixLabItems.find(item => item.id === tile.id) ?? referenceItems.find(item => item.id === tile.id)
     if (svc === undefined || svc.outpatientBilling === undefined) return
     const indication = svc.allowedIndicationCodes[0] ?? 'clinical-evaluation'
     void upsertLaboratoryItem(svc.id, indication, {
@@ -722,7 +734,7 @@ function LaboratoryRequestEditor({
   }, [adoptedByCatalogId, referenceItems, searchInput, zh])
 
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => (
-    referenceItems
+    matrixLabItems
       .filter(item => item.outpatientBilling !== undefined && !adoptedByCatalogId.has(item.id))
       .slice(0, 6)
       .map((item) => {
@@ -739,7 +751,7 @@ function LaboratoryRequestEditor({
           disabled: adoptedItems.length >= 8,
         }
       })
-  ), [adoptedByCatalogId, adoptedItems.length, referenceItems, zh])
+  ), [adoptedByCatalogId, adoptedItems.length, matrixLabItems, zh])
 
   const safeGroupDrafts = labGroup === undefined ? [] : filterSafeAgentDrafts(labGroup.groupKind, labGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
@@ -860,7 +872,6 @@ function LaboratoryRequestEditor({
           />
         </>
       ),
-      group: labGroup,
       previewGroup,
       removeDraft,
       onRemove: () => { void removeLabRow(item.rowId) },
@@ -1019,7 +1030,7 @@ function LaboratoryRequestEditor({
         onDismissExpiredRemoval={draft => { if (labGroup) controller?.dismissDraft(labGroup.groupId, draft.draftId) }}
         onDismissIncomplete={draft => { if (labGroup) controller?.dismissDraft(labGroup.groupId, draft.draftId) }}
         onQuickPick={(id) => {
-          const svc = referenceItems.find(item => item.id === id)
+          const svc = matrixLabItems.find(item => item.id === id) ?? referenceItems.find(item => item.id === id)
           if (svc && svc.outpatientBilling !== undefined) {
             void upsertLaboratoryItem(svc.id, svc.allowedIndicationCodes[0] ?? 'clinical-evaluation', {
               allowedIndicationCodes: svc.allowedIndicationCodes,

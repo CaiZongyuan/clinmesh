@@ -550,6 +550,7 @@ function PrescriptionPageContent({
     selection: MedicationCatalogSelection,
     fields: MedicationComposerFields,
     editRowId?: string,
+    expectedRev?: number,
   ): Promise<boolean> => {
     if (!canEditDraft || mutationPending) return false
     const catalogItemId = selection.kind === 'reference' ? selection.product.id : selection.medication.id
@@ -583,7 +584,7 @@ function PrescriptionPageContent({
     if (addingMedication.current) return false
     addingMedication.current = true
     try {
-      const saved = await runEdits(edits)
+      const saved = await runEdits(edits, expectedRev === undefined ? undefined : { expectedRev })
       if (saved) {
         dismissDraftItem(catalogItemId)
         if (editRowId === undefined) {
@@ -657,6 +658,7 @@ function PrescriptionPageContent({
         routeCode: nextRoute,
       },
       item.rowId,
+      currentChangesetRev,
     )
     if (ok) {
       if (qtyMode === 'manual') {
@@ -1349,14 +1351,13 @@ function PrescriptionPageContent({
                 ? '点参数胶囊行内微调 · 改剂量/频次/疗程自动联动算量 · 末行支持自然语言速记直入'
                 : 'Click pills to adjust inline · Auto-recalculates quantity · Supports shorthand entry'}
             </span>
-            <span className="font-mono font-medium text-foreground tabular-nums">
-              {zh ? `共 ${adoptedItems.length} / 8 味` : `${adoptedItems.length} / 8 items`}
-              {estimatedTotalFen !== undefined
-                ? (zh ? ` · 预估药费 ${formatFen(estimatedTotalFen, locale)}` : ` · Est. ${formatFen(estimatedTotalFen, locale)}`)
-                : lockedSource === 'reference'
-                  ? (zh ? ' · 电子外延处方' : ' · External Rx')
-                  : ''}
-            </span>
+            {estimatedTotalFen !== undefined || lockedSource === 'reference' ? (
+              <span className="font-mono font-medium text-foreground tabular-nums">
+                {estimatedTotalFen !== undefined
+                  ? (zh ? `预估药费 ${formatFen(estimatedTotalFen, locale)}` : `Est. ${formatFen(estimatedTotalFen, locale)}`)
+                  : (zh ? '电子外延处方' : 'External Rx')}
+              </span>
+            ) : null}
           </>
         )}
         header={(
@@ -1366,7 +1367,7 @@ function PrescriptionPageContent({
               <h4 className="text-xs font-semibold text-foreground">
                 {catalogSource === 'reference'
                   ? (zh ? '国家参考目录 · 电子外延处方' : 'National reference · External Rx')
-                  : (zh ? `处方草稿 ${adoptedItems.length} 味` : `Prescription draft · ${adoptedItems.length}`)}
+                  : (zh ? '处方草稿' : 'Prescription draft')}
               </h4>
               <Badge className="font-mono tabular-nums" variant="outline">
                 {adoptedItems.length} / 8
@@ -1505,7 +1506,8 @@ function PrescriptionPageContent({
                 ? []
                 : (referenceVariantsByKey.get(referenceProductGroupKey(refProd)) ?? [refProd])
               const lineAmountFen = catalogEntry?.priceFen === undefined ? undefined : catalogEntry.priceFen * item.quantity
-              const rowDisabled = readOnly || !canEditDraft || mutationPending || removeDraft !== undefined || (catalogEntry === undefined && refProd === undefined)
+              const rowReadOnly = readOnly || !canEditDraft || removeDraft !== undefined || (catalogEntry === undefined && refProd === undefined)
+              const rowDisabled = rowReadOnly || mutationPending
 
               return (
                 <TableRow
@@ -1541,7 +1543,8 @@ function PrescriptionPageContent({
                             <span>{refProd.strength}</span>
                             <span>·</span>
                             <InlineReferencePackageCell
-                              disabled={rowDisabled}
+                              busy={mutationPending}
+                              disabled={rowReadOnly}
                               locale={locale}
                               medicationLabel={label}
                               onSelectVariant={variant => updateRowFields(item, { catalogItemId: variant.id })}
@@ -1579,7 +1582,8 @@ function PrescriptionPageContent({
                   </TableCell>
                   <TableCell className="py-2 align-middle">
                     <InlinePrescriptionDoseCell
-                      disabled={rowDisabled}
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
                       frequencyCode={item.frequencyCode}
                       locale={locale}
                       medication={catalogEntry}
@@ -1590,7 +1594,8 @@ function PrescriptionPageContent({
                   </TableCell>
                   <TableCell className="py-2 align-middle">
                     <InlinePrescriptionFrequencyCell
-                      disabled={rowDisabled}
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
                       locale={locale}
                       medication={catalogEntry}
                       medicationLabel={label}
@@ -1601,7 +1606,8 @@ function PrescriptionPageContent({
                   <TableCell className="py-2 align-middle">
                     <InlinePrescriptionRouteCell
                       allowedRouteCodes={allowedRoutes}
-                      disabled={rowDisabled}
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
                       locale={locale}
                       medicationLabel={label}
                       onCommit={nextRoute => updateRowFields(item, { routeCode: nextRoute })}
@@ -1610,7 +1616,8 @@ function PrescriptionPageContent({
                   </TableCell>
                   <TableCell className="py-2 align-middle">
                     <InlinePrescriptionCourseCell
-                      disabled={rowDisabled}
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
                       locale={locale}
                       medication={catalogEntry}
                       medicationLabel={label}
@@ -1745,8 +1752,7 @@ function PrescriptionPageContent({
 
             {canEditDraft ? (
               <TableRow className="bg-info/5 hover:bg-info/5" data-inline-add-row="">
-                <TableCell className="py-2 font-mono text-xs font-semibold text-info">+</TableCell>
-                <TableCell className="py-2" colSpan={8}>
+                <TableCell className="px-3 py-2" colSpan={9}>
                   <InlineCatalogAddRow
                     agentResponsibility
                     catalogType="medication"

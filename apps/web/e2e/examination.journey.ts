@@ -14,6 +14,7 @@ import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-inv
 import { expect } from './fixtures.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
+import { addInlineExamination } from './outpatient-inline-order.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { openOutpatientReportReaderWorkspace } from './outpatient-report-reader.journey.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -86,14 +87,7 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
   await page.getByRole('tab', { name: /^功能检查/ }).click()
   const pending = page.getByRole('region', { name: '待签批功能检查', exact: true })
   for (const [index, name] of names.entries()) {
-    await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
-    await page.getByRole('option', { name, exact: true }).click()
-    await page.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
-    const saved = page.waitForResponse(
-      (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
-    )
-    await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
-    expect((await saved).status()).toBe(200)
+    await addInlineExamination(page, { name, indication: '合成胸部不适，评估心电与心脏结构功能。' })
     await expect(pending).toContainText(name)
     if (index === 0) {
       const discarded = page.waitForResponse(
@@ -102,14 +96,7 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
       await pending.getByRole('button', { name: '清空待签批', exact: true }).click()
       expect((await discarded).status()).toBe(200)
       await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
-      await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
-      await page.getByRole('option', { name, exact: true }).click()
-      await page.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
-      const savedAgain = page.waitForResponse(
-        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
-      )
-      await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
-      expect((await savedAgain).status()).toBe(200)
+      await addInlineExamination(page, { name, indication: '合成胸部不适，评估心电与心脏结构功能。' })
     }
     await signChangesetInWorkspace(page, { onlyGroupLabels: ['功能检查'] })
     await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()

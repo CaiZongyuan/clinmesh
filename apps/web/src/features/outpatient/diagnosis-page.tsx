@@ -19,6 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@clinmesh/ui/lib/utils'
 import { CheckCircleIcon, CheckIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiClientError } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -114,69 +115,118 @@ function statusPillTone(status: DiagnosisVerificationStatus | undefined): Inline
 }
 
 function InlineDiagnosisNoteCell({
+  changesetRev = 0,
   disabled,
   display,
   initialNote,
   locale,
   onCommit,
 }: {
+  changesetRev?: number | undefined
   disabled: boolean
   display: string
   initialNote: string
   locale: WorkspaceLocale
-  onCommit: (nextNote: string) => Promise<boolean>
+  onCommit: (
+    nextNote: string,
+    options: { readonly expectedRev: number; readonly confirmRetry: boolean },
+  ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean }>
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const [draft, setDraft] = useState(initialNote)
-  const [dirty, setDirty] = useState(false)
-  const previousServerRef = useRef(initialNote)
+  const [saveError, setSaveError] = useState<'error' | 'conflict' | null>(null)
+  const [saving, setSaving] = useState(false)
+  const dirtyBaseRevRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (previousServerRef.current !== initialNote) {
-      previousServerRef.current = initialNote
-      if (!dirty) setDraft(initialNote)
+    if (dirtyBaseRevRef.current === null) {
+      setDraft(initialNote)
+      setSaveError(null)
     }
-  }, [dirty, initialNote])
+  }, [initialNote])
 
-  const commitIfChanged = async () => {
+  const commitIfChanged = async (confirmRetry: boolean) => {
+    if (!confirmRetry && saveError !== null) return
     const trimmed = draft.trim()
-    if (trimmed === initialNote.trim()) {
-      setDirty(false)
+    if (!confirmRetry && trimmed === initialNote.trim()) {
+      dirtyBaseRevRef.current = null
+      setSaveError(null)
       return
     }
-    const ok = await onCommit(trimmed)
-    if (ok) {
-      setDirty(false)
+    const expectedRev = confirmRetry
+      ? changesetRev
+      : (dirtyBaseRevRef.current ?? changesetRev)
+    setSaving(true)
+    setSaveError(null)
+    const result = await onCommit(trimmed, { expectedRev, confirmRetry })
+    setSaving(false)
+    if (result.ok) {
+      dirtyBaseRevRef.current = null
+      setSaveError(null)
+    } else {
+      setSaveError(result.conflict ? 'conflict' : 'error')
     }
   }
 
   return (
-    <Input
-      aria-label={`${zh ? '诊断备注' : 'Diagnosis note'} ${display}`}
-      className={cn(
-        'h-7 min-w-0 border-transparent bg-transparent px-1.5 text-xs shadow-none hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card',
-        dirty && 'border-warning/50 bg-card',
-      )}
-      disabled={disabled}
-      maxLength={500}
-      onBlur={() => { void commitIfChanged() }}
-      onChange={(event) => {
-        setDraft(event.currentTarget.value)
-        setDirty(true)
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          void commitIfChanged()
-        } else if (event.key === 'Escape') {
-          setDraft(initialNote)
-          setDirty(false)
-          event.currentTarget.blur()
-        }
-      }}
-      placeholder={zh ? '填写备注…' : 'Add note…'}
-      value={draft}
-    />
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <Input
+        aria-invalid={saveError !== null || undefined}
+        aria-label={`${zh ? '诊断备注' : 'Diagnosis note'} ${display}`}
+        className={cn(
+          'h-7 w-full min-w-0 border-transparent bg-transparent px-1.5 text-xs shadow-none hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+          dirtyBaseRevRef.current !== null && 'border-warning/50 bg-card dark:bg-card',
+          saveError !== null && 'border-destructive/60 bg-card dark:bg-card',
+        )}
+        disabled={disabled || saving}
+        maxLength={500}
+        onBlur={() => { void commitIfChanged(false) }}
+        onChange={(event) => {
+          if (dirtyBaseRevRef.current === null) {
+            dirtyBaseRevRef.current = changesetRev
+          }
+          setDraft(event.currentTarget.value)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            void commitIfChanged(saveError !== null)
+          } else if (event.key === 'Escape') {
+            setDraft(initialNote)
+            dirtyBaseRevRef.current = null
+            setSaveError(null)
+            event.currentTarget.blur()
+          }
+        }}
+        placeholder={zh ? '填写备注…' : 'Add note…'}
+        value={draft}
+      />
+      {saveError !== null ? (
+        <div
+          className="flex flex-wrap items-center gap-1.5 text-[11px] text-destructive"
+          role={saveError === 'conflict' ? 'alert' : undefined}
+        >
+          <span>
+            {saveError === 'conflict'
+              ? (zh ? '草稿已被其他更新修改，请核对后重试保存' : 'Draft updated elsewhere; review and retry save')
+              : (zh ? '备注未保存' : 'Note not saved')}
+          </span>
+          <Button
+            agentResponsibility
+            className="h-5 px-1.5 text-[11px]"
+            disabled={disabled || saving}
+            onClick={() => { void commitIfChanged(true) }}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {saveError === 'conflict'
+              ? (zh ? '核对后重试保存' : 'Review & retry save')
+              : (zh ? '重试保存' : 'Retry save')}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -331,21 +381,34 @@ export function DiagnosisPage({
     return { code: catalogItemId, display: catalogItemId }
   }
 
-  const runGroupEdit = useCallback(async (operations: readonly ClinicianFieldEditOperation[], discard = false): Promise<boolean> => {
-    if (controller === undefined || readOnly) return false
+  const runGroupEditDetailed = useCallback(async (
+    operations: readonly ClinicianFieldEditOperation[],
+    discard = false,
+    expectedRev?: number,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (controller === undefined || readOnly) return { ok: false }
     setEditError(null)
     try {
       await controller.enqueueEdit([
         discard
           ? { groupKind: 'diagnosis-set', action: 'discard-group' }
           : { groupKind: 'diagnosis-set', action: 'patch', operations: [...operations] },
-      ])
-      return true
+      ], expectedRev === undefined ? undefined : { expectedRev })
+      return { ok: true }
     } catch (error) {
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
-      return false
+      return { ok: false, conflict: error instanceof ApiClientError && error.status === 409 }
     }
   }, [controller, messages.serviceErrorDescription, readOnly])
+
+  const runGroupEdit = useCallback(async (
+    operations: readonly ClinicianFieldEditOperation[],
+    discard = false,
+    expectedRev?: number,
+  ): Promise<boolean> => {
+    const result = await runGroupEditDetailed(operations, discard, expectedRev)
+    return result.ok
+  }, [runGroupEditDetailed])
 
   const usedCatalogItemIds = useMemo(
     () => new Set(adoptedItems.map(item => item.catalogItemId)),
@@ -433,16 +496,17 @@ export function DiagnosisPage({
     return saved
   }
 
-  const updateRow = async (
+  const updateRowDetailed = async (
     rowId: string,
     patch: Partial<Pick<DiagnosisGroupItem, 'role' | 'verificationStatus' | 'note' | 'evidence'>>,
-  ): Promise<boolean> => {
-    if (readOnly || mutationPending) return false
+    expectedRev?: number,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (readOnly || mutationPending) return { ok: false }
     const target = adoptedItems.find(item => item.rowId === rowId)
-    if (target === undefined) return false
+    if (target === undefined) return { ok: false }
     const nextRole = patch.role ?? target.role
     const nextStatus = patch.verificationStatus ?? target.verificationStatus ?? 'provisional'
-    if (nextRole === 'primary' && nextStatus === 'refuted') return false
+    if (nextRole === 'primary' && nextStatus === 'refuted') return { ok: false }
     const operations: ClinicianFieldEditOperation[] = [
       ...(nextRole === 'primary' ? demoteOtherPrimaries(rowId) : []),
       upsertDiagnosisRow(rowId, {
@@ -453,7 +517,15 @@ export function DiagnosisPage({
         evidence: patch.evidence !== undefined ? patch.evidence : target.evidence,
       }),
     ]
-    return runGroupEdit(operations)
+    return runGroupEditDetailed(operations, false, expectedRev)
+  }
+
+  const updateRow = async (
+    rowId: string,
+    patch: Partial<Pick<DiagnosisGroupItem, 'role' | 'verificationStatus' | 'note' | 'evidence'>>,
+  ): Promise<boolean> => {
+    const result = await updateRowDetailed(rowId, patch, controller?.changeset?.rev)
+    return result.ok
   }
 
   const removeEntry = (rowId: string) => {
@@ -630,7 +702,9 @@ export function DiagnosisPage({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold" id="diagnosis-heading">
           {messages.diagnosis}
-          <Badge variant="outline">{zh ? `待签批 ${adoptedItems.length} / 8` : `${adoptedItems.length} / 8 pending`}</Badge>
+          {adoptedItems.length > 0 ? (
+            <Badge variant="outline">{zh ? `待签批 ${adoptedItems.length} / 8` : `${adoptedItems.length} / 8 pending`}</Badge>
+          ) : null}
         </h3>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {adoptedItems.length > 0 ? (
@@ -692,16 +766,11 @@ export function DiagnosisPage({
 
       <InlineOrderGridFrame
         footer={
-          <>
-            <span>
-              {zh
-                ? '点击状态胶囊切换四态 · 点「次诊断」一键升主 · 按 / 跳转末行录入'
-                : 'Click status pill to switch · click Secondary to promote · press / to search'}
-            </span>
-            <span className="font-mono tabular-nums">
-              {zh ? `待签 ${adoptedItems.length} / 8 项` : `${adoptedItems.length} / 8 pending`}
-            </span>
-          </>
+          <span>
+            {zh
+              ? '点击状态胶囊切换四态 · 点「次诊断」一键升主 · 按 / 跳转末行录入'
+              : 'Click status pill to switch · click Secondary to promote · press / to search'}
+          </span>
         }
         quickStrip={
           <InlineOrderGridQuickStrip
@@ -721,8 +790,8 @@ export function DiagnosisPage({
           />
         }
       >
-        <div className="flex min-w-[40rem] flex-col [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
-          <div className="grid grid-cols-[1.75rem_4.75rem_minmax(11rem,1.25fr)_6.75rem_minmax(8rem,1fr)_minmax(8rem,0.9fr)_2.5rem] items-center gap-2 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground">
+        <div className="flex min-w-[42rem] flex-col [&>[data-changeset-row-mode]]:rounded-none [&>[data-changeset-row-mode]]:border-0 [&>[data-changeset-row-mode]+*]:border-t">
+          <div className="grid grid-cols-[1.5rem_4.25rem_minmax(10rem,1.35fr)_6.25rem_minmax(5rem,0.7fr)_minmax(8.5rem,1fr)_1.5rem] items-center gap-2 border-b bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground">
             <span>#</span>
             <span>{messages.diagnosisRole}</span>
             <span>{messages.diagnosis}</span>
@@ -804,7 +873,7 @@ export function DiagnosisPage({
                 stale={removeDraft?.stale ?? false}
               >
                 <div className="group/row flex min-w-0 flex-col gap-1 text-sm">
-                  <div className="grid min-w-0 grid-cols-[1.75rem_4.75rem_minmax(11rem,1.25fr)_6.75rem_minmax(8rem,1fr)_minmax(8rem,0.9fr)] items-center gap-2">
+                  <div className="grid min-w-0 grid-cols-[1.5rem_4.25rem_minmax(10rem,1.35fr)_6.25rem_minmax(5rem,0.7fr)_minmax(8.5rem,1fr)] items-center gap-2">
                     <span className="font-mono text-xs text-muted-foreground tabular-nums">{rowIndex + 1}</span>
                     <DiagnosisRoleControl
                       canPromote={!readOnly && removeDraft === undefined && entry.role === 'secondary' && currentStatus !== 'refuted'}
@@ -958,11 +1027,12 @@ export function DiagnosisPage({
                         <span className="block truncate text-xs text-muted-foreground">{entry.note || '—'}</span>
                       ) : (
                         <InlineDiagnosisNoteCell
+                          changesetRev={controller?.changeset?.rev ?? 0}
                           disabled={mutationPending}
                           display={info.display}
                           initialNote={entry.note ?? ''}
                           locale={locale}
-                          onCommit={nextNote => updateRow(entry.rowId, { note: nextNote })}
+                          onCommit={(nextNote, opts) => updateRowDetailed(entry.rowId, { note: nextNote }, opts.expectedRev)}
                         />
                       )}
                     </div>

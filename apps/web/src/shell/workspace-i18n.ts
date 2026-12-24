@@ -785,7 +785,7 @@ const zhCN = {
   laboratoryOrder: '检验申请',
   laboratoryResults: '检验结果',
   laboratoryItem: '检验项目',
-  laboratoryItemEmptyDescription: '点「添加检验」在弹窗中选择检验项目并确认适应证。',
+  laboratoryItemEmptyDescription: '在常用矩阵勾选或于表尾检索行直接添加检验项目并核对适应证。',
   laboratoryIndication: '检验适应证',
   indication_fever: '发热',
   indication_clinicalEvaluation: '临床评估',

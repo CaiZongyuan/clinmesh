@@ -1,4 +1,5 @@
 import { investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineImaging, addInlineLaboratory } from './outpatient-inline-order.fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -171,17 +172,8 @@ export async function startDoctorFirstVisit(page: Page, password: string) {
 }
 
 export async function issueDoctorLaboratoryRequest(page: Page, item: { query: string; name: string; code: string; priceYuan?: string }) {
+  await addInlineLaboratory(page, { query: item.query, name: item.name, code: item.code })
   const laboratory = investigationLaboratoryPanel(page)
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill(item.query)
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: `选择 ${item.name} ${item.code}`, exact: true }).click()
-  await expect(composer.getByText('门诊价格', { exact: true })).toBeVisible()
-  await expect(composer.getByText(`¥${item.priceYuan ?? '8.00'} / 项目 × 1`, { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(composer).toHaveCount(0)
   const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(pending.getByText(`本院门诊价格：¥${item.priceYuan ?? '8.00'} / 项目 · 数量 1`, { exact: true })).toBeVisible()
   const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: ['检验申请'] })
@@ -201,13 +193,17 @@ export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'im
   const imaging = kind === 'imaging'
   await openWorkspaceTab(page, '检验')
   await page.getByRole('tab', { name: imaging ? /^放射检查/ : /^病理会诊/ }).click()
-  await page.getByRole('button', { name: imaging ? '添加放射检查' : '添加病理会诊', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: imaging ? '选择放射检查' : '选择病理会诊', exact: true })
-  await composer.getByRole('button', { name: imaging ? /^胸片/ : /^乳腺切片病理会诊/ }).click()
-  await composer.getByLabel(imaging ? '检查指征' : '会诊目的', { exact: true }).fill(imaging ? '咳嗽两周，合成收费验证。' : '复核既往手术切片，合成收费验证。')
-  await composer.getByRole('button', { name: imaging ? '加入放射检查' : '加入病理会诊', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(composer).toHaveCount(0)
+  if (imaging) {
+    await addInlineImaging(page, { name: '胸片', indication: '咳嗽两周，合成收费验证。' })
+  } else {
+    await page.getByRole('button', { name: '添加病理会诊', exact: true }).click()
+    const composer = page.getByRole('dialog', { name: '选择病理会诊', exact: true })
+    await composer.getByRole('button', { name: /^乳腺切片病理会诊/ }).click()
+    await composer.getByLabel('会诊目的', { exact: true }).fill('复核既往手术切片，合成收费验证。')
+    await composer.getByRole('button', { name: '加入病理会诊', exact: true }).click()
+    await composer.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(composer).toHaveCount(0)
+  }
   const pending = page.getByRole('region', { name: imaging ? '待签批放射检查' : '待签批病理会诊', exact: true })
   await expect(pending.getByText(imaging ? '本院门诊价格：¥80.00 / 次检查 · 数量 1' : '本院门诊价格：¥200.00 / 次会诊 · 数量 1', { exact: true })).toBeVisible()
   const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: [imaging ? '放射检查' : '病理会诊'] })

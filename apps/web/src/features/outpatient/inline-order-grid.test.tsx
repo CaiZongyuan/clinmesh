@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import {
   InlineCatalogAddRow,
   InlineCellPillPopover,
@@ -163,5 +164,63 @@ describe('InlineOrderGrid primitives (#1112)', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '确诊' })).toBeNull()
     })
+  })
+
+  it('allows agent to retry read-only catalog fetch but rejects clicking order-mutating options', async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    const onSelect = vi.fn()
+    render(
+      <InlineCatalogAddRow
+        agentResponsibility
+        catalogType="diagnosis"
+        emptyText="无匹配诊断"
+        errorMessage="目录加载失败"
+        inputAriaLabel="新增诊断检索"
+        items={sampleOptions}
+        onRetry={onRetry}
+        onSelect={onSelect}
+        onValueChange={vi.fn()}
+        placeholder="输入诊断"
+        retryLabel="重试目录"
+        value=""
+      />,
+    )
+
+    await user.click(screen.getByRole('combobox', { name: '新增诊断检索' }))
+    const retryBtn = await screen.findByRole('button', { name: '重试目录' })
+    expect(retryBtn.hasAttribute('data-agent-responsibility')).toBe(false)
+    const retryResult = await clinmeshUiAgentBridge.act({ steps: [{ ref: '重试目录', action: 'press' }] })
+    expect(retryResult.result.ok).toBe(true)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onSelect).not.toHaveBeenCalled()
+
+    const opt = screen.getByRole('option', { name: '稳定型心绞痛 I20.800' })
+    expect(opt.hasAttribute('data-agent-responsibility')).toBe(true)
+  })
+
+  it('does not steal focus with global / shortcut when a modal dialog is open', async () => {
+    const user = userEvent.setup()
+    render(
+      <div>
+        <div role="dialog" aria-label="模态阅读器">
+          <p>报告正文</p>
+        </div>
+        <InlineCatalogAddRow
+          catalogType="diagnosis"
+          emptyText="无匹配诊断"
+          inputAriaLabel="新增诊断检索"
+          items={sampleOptions}
+          onSelect={vi.fn()}
+          onValueChange={vi.fn()}
+          placeholder="输入诊断"
+          value=""
+        />
+      </div>,
+    )
+
+    const combobox = screen.getByRole('combobox', { name: '新增诊断检索' })
+    await user.keyboard('/')
+    expect(document.activeElement).not.toBe(combobox)
   })
 })

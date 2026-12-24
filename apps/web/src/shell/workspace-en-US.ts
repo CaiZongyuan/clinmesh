@@ -785,7 +785,7 @@ const enUS = {
   laboratoryOrder: 'Laboratory order',
   laboratoryResults: 'Laboratory results',
   laboratoryItem: 'Laboratory item',
-  laboratoryItemEmptyDescription: 'Choose “Add laboratory item” to pick an item and confirm the indication in the dialog.',
+  laboratoryItemEmptyDescription: 'Check high-frequency items or search directly in the bottom table row to add laboratory orders and confirm indications.',
   laboratoryIndication: 'Laboratory indication',
   indication_fever: 'Fever',
   indication_clinicalEvaluation: 'Clinical evaluation',

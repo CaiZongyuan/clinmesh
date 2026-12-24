@@ -37,8 +37,6 @@ export type PrescriptionShorthandSelection =
 export interface ParsedPrescriptionShorthand {
   readonly selection: PrescriptionShorthandSelection
   readonly fields: PrescriptionRegimenFields
-  /** 速记直入后保持自动算量状态，更改剂量/频次/疗程时继续自动联动重算。 */
-  readonly quantityManual: false
   readonly displayName: string
   readonly summary: string
 }
@@ -281,7 +279,6 @@ export function parsePrescriptionShorthand(
         quantity: quantityParsed.data,
         routeCode: routeParsed.data,
       },
-      quantityManual: false,
       displayName,
       summary,
     }
@@ -325,7 +322,6 @@ export function parsePrescriptionShorthand(
       quantity: 1,
       routeCode: routeParsed.data,
     },
-    quantityManual: false,
     displayName: product.genericName,
     summary,
   }

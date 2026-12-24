@@ -1130,27 +1130,27 @@ export function CaseDetail({
                 const zh = locale === 'zh-CN'
                 return (
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
-                    <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="h-auto! max-w-full flex-wrap justify-start rounded-lg bg-muted/60 p-1">
+                    <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="h-auto! max-w-full flex-wrap justify-start gap-1 rounded-lg bg-muted/60 p-1">
                       {detail.consultation !== undefined ? (
-                        <TabsTrigger aria-label={`${zh ? '全部高频' : 'All high-frequency'}${highFreqPending > 0 ? ` ${highFreqPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="all">
+                        <TabsTrigger aria-label={`${zh ? '全部高频' : 'All high-frequency'}${highFreqPending > 0 ? ` ${highFreqPending}` : ''}`} className="h-auto flex-none gap-1.5 whitespace-nowrap" value="all">
                           <span>{zh ? '全部高频' : 'All high-frequency'}</span>
                           {highFreqPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{highFreqPending}</Badge> : null}
                         </TabsTrigger>
                       ) : null}
-                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'}${labPending > 0 ? ` ${labPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="laboratory">
+                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'}${labPending > 0 ? ` ${labPending}` : ''}`} className="h-auto flex-none gap-1.5 whitespace-nowrap" value="laboratory">
                         <span>{zh ? '检验' : 'Laboratory'}</span>
                         {labPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{labPending}</Badge> : null}
                       </TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'}${examPending > 0 ? ` ${examPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="examination">
+                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'}${examPending > 0 ? ` ${examPending}` : ''}`} className="h-auto flex-none gap-1.5 whitespace-nowrap" value="examination">
                         <span>{zh ? '功能检查' : 'Functional examination'}</span>
                         {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
                       </TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'}${imgPending > 0 ? ` ${imgPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="imaging">
+                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'}${imgPending > 0 ? ` ${imgPending}` : ''}`} className="h-auto flex-none gap-1.5 whitespace-nowrap" value="imaging">
                         <span>{zh ? '放射检查' : 'Radiology'}</span>
                         {imgPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{imgPending}</Badge> : null}
                       </TabsTrigger>
                       {pathologyDisabled ? null : (
-                        <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'}${pathPending > 0 ? ` ${pathPending}` : ''}`} className="h-auto max-w-full flex-wrap gap-1.5 whitespace-normal" value="pathology">
+                        <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'}${pathPending > 0 ? ` ${pathPending}` : ''}`} className="h-auto flex-none gap-1.5 whitespace-nowrap" value="pathology">
                           <span>{zh ? '病理会诊' : 'Pathology'}</span>
                           {pathPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{pathPending}</Badge> : null}
                         </TabsTrigger>

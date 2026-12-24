@@ -21,6 +21,7 @@ import {
 } from './outpatient-order-gate.fixture.ts'
 import { expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { investigationCategoryTab, investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineLaboratory } from './outpatient-inline-order.fixture.ts'
 
 const test = base.extend<{ investigationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
   browserApp: async ({ webRoot }, use) => {
@@ -85,25 +86,20 @@ test('keeps single-track laboratory drafts across reload and logout, then signs 
   await expectConsultationStarted(page)
   await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   const laboratory = investigationLaboratoryPanel(page)
   const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
   const readCase = async () => doctorCaseDetailSchema.parse(await (await page.request.get(
     `${browserApp.origin}/api/his/v1/doctor/cases/${investigationCase.outpatientCaseId}`)).json())
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
   for (const item of [{ query: '白细胞', name: '合成白细胞计数', code: '0100101A' }, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' }]) {
-    await composer.getByLabel('搜索检验目录', { exact: true }).fill(item.query)
-    await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-    await composer.getByRole('button', { name: `选择 ${item.name} ${item.code}`, exact: true }).click()
-    await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-    await expect(composer).toBeVisible()
+    await addInlineLaboratory(page, { ...item, ensureLabTab: false })
   }
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   await expect(investigationCategoryTab(page, '检验 2', { exact: true })).toBeVisible()
   expect((await readCase()).laboratoryRequests?.draft).toBeUndefined()
   await page.reload()
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   // 退出并重新登录后服务端待签批变更仍完整保留
   await page.getByRole('button', { name: '用户菜单' }).click()
@@ -115,6 +111,7 @@ test('keeps single-track laboratory drafts across reload and logout, then signs 
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: /^选择病例 / }).click()
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
 
   // 固定合成价目在选择后变化，签批时由服务端读取最新有效价目并计费
@@ -141,6 +138,7 @@ test('keeps single-track laboratory drafts across reload and logout, then signs 
 
   await page.reload()
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
   await expect(investigationCategoryTab(page, '检验', { exact: true })).toBeVisible()
   expect((await readCase()).laboratoryRequests?.requests).toHaveLength(2)
@@ -161,16 +159,10 @@ test('does not duplicate a laboratory request when the sign response is dropped 
   await expectConsultationStarted(page)
   await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
   await openWorkspaceTab(page, '检验')
+  await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
   const pending = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const readCase = async () => doctorCaseDetailSchema.parse(await (await page.request.get(
     `${browserApp.origin}/api/his/v1/doctor/cases/${investigationCase.outpatientCaseId}`)).json())
-  await pending.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: '选择 合成白细胞计数 0100101A', exact: true }).click()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
 
   const signPosts: Array<{ key: string | undefined }> = []
@@ -203,6 +195,7 @@ test('does not duplicate a laboratory request when the sign response is dropped 
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: /^选择病例 / }).click()
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
   await expect(signBar).toHaveCount(0)
   expect((await readCase()).laboratoryRequests?.requests.map(item => ({ id: item.id, chargeItemId: item.billing?.chargeItemId })))
@@ -293,15 +286,9 @@ test('keeps the laboratory group in draft after a stale version echo (409) and s
   await expectConsultationStarted(page)
   await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
   await openWorkspaceTab(page, '检验')
+  await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
   const laboratory = investigationLaboratoryPanel(page)
   const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: '选择 合成白细胞计数 0100101A', exact: true }).click()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
 
   const casePath = `/api/his/v1/doctor/cases/${investigationCase.outpatientCaseId}`
   const readCase = async () => doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}${casePath}`)).json())
@@ -365,6 +352,7 @@ test('keeps the laboratory group in draft after a stale version echo (409) and s
     const updated = browserApp.runtime.fhir.update(scope, encounter, current.encounter.versionId)
     await page.reload()
     await openWorkspaceTab(page, '检验')
+    await investigationCategoryTab(page).click()
     await expect(recoveryPanel).toHaveCount(0)
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
     await expect(pending.getByText('合成白细胞计数', { exact: true })).toBeVisible()
@@ -406,17 +394,10 @@ test('a doctor cancels an incompatible laboratory request after reviewing its fa
   await expectConsultationStarted(page)
   await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
   await openWorkspaceTab(page, '检验')
+  await addInlineLaboratory(page, { query: '不兼容', name: '合成不兼容检验', code: '0101901A' })
   const laboratory = investigationLaboratoryPanel(page)
   const readCase = async () => doctorCaseDetailSchema.parse(await (await page.request.get(
     `${browserApp.origin}/api/his/v1/doctor/cases/${investigationCase.outpatientCaseId}`)).json())
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill('不兼容')
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: '选择 合成不兼容检验 0101901A', exact: true }).click()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(laboratory.getByRole('region', { name: '待签批检验项目', exact: true }).locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
   const signResp = await signChangesetInWorkspace(page, { expectedGroups: 1 })
   const [issuedId] = await extractIssuedInvestigationRequestIds(signResp, 'laboratory')
@@ -452,6 +433,7 @@ test('a doctor cancels an incompatible laboratory request after reviewing its fa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.reload()
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   await expect(laboratory.getByRole('region', { name: '申请列表', exact: true }).getByText('已取消', { exact: true })).toBeVisible()
   await expect(detail.getByRole('button', { name: /取消检验申请|重试结果生成/ })).toHaveCount(0)
 })
@@ -477,15 +459,8 @@ test('keeps the current category when another category finishes signing a change
     await expect(page.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
     await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
     await openWorkspaceTab(page, '检验')
+    await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
     const laboratory = investigationLaboratoryPanel(page)
-    await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-    const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-    await composer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
-    await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-    await composer.getByRole('button', { name: '选择 合成白细胞计数 0100101A', exact: true }).click()
-    await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-    await composer.getByRole('button', { name: '关闭', exact: true }).click()
-    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(laboratory.getByRole('region', { name: '待签批检验项目', exact: true }).locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
 
     // 本例在签发后切换类别；80ms 熔断分支由服务端预演测试单独覆盖。
@@ -514,9 +489,9 @@ test('keeps the current category when another category finishes signing a change
 
     const radiologyTab = page.getByRole('tab', { name: '放射检查', exact: true })
     await radiologyTab.click()
-    await page.getByRole('button', { name: '添加放射检查', exact: true }).click()
-    const imagingComposer = page.getByRole('dialog', { name: '选择放射检查', exact: true })
-    await imagingComposer.getByLabel('搜索放射目录', { exact: true }).fill('保留当前放射检索')
+    const imagingSearch = page.getByRole('combobox', { name: '搜索并添加放射检查', exact: true })
+    await imagingSearch.click()
+    await imagingSearch.fill('保留当前放射检索')
     resumeSign()
     const signedResponse = await signResponse
     expect(signedResponse.status()).toBe(200)
@@ -525,12 +500,10 @@ test('keeps the current category when another category finishes signing a change
     expect(signed.data.groups).toEqual([expect.objectContaining({
       groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'committed', error: null,
     })])
-    // 他类签批完成只刷新病例：当前弹窗保持打开、未保存输入保留、页签不切换（弹窗打开时背景 aria-hidden）。
-    await expect(imagingComposer).toBeVisible()
-    await expect(page.getByRole('tab', { name: '放射检查', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
-    await expect(imagingComposer.getByLabel('搜索放射目录', { exact: true })).toHaveValue('保留当前放射检索')
-    await imagingComposer.getByRole('button', { name: '关闭', exact: true }).click()
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+    // 他类签批完成只刷新病例：当前放射行内检索输入保留、页签不切换。
+    await expect(page.getByRole('tab', { name: '放射检查', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(imagingSearch).toHaveValue('保留当前放射检索')
+    await page.keyboard.press('Escape')
     await expect(page.getByRole('tab', { name: '放射检查', exact: true })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByRole('region', { name: '待签批放射检查', exact: true })).toBeVisible()
     const response = await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${investigationCase.outpatientCaseId}`)
@@ -545,6 +518,7 @@ test('keeps the current category when another category finishes signing a change
 })
 
 for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores laboratory requests through the real server at ${width}px`, async ({ page, browserApp, investigationCase }) => {
+  test.setTimeout(90_000)
   const pageErrors: string[] = []
   page.on('pageerror', error => pageErrors.push(error.message))
   await page.setViewportSize({ width, height: 900 })
@@ -560,6 +534,7 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   await expectConsultationStarted(page)
   await satisfyOutpatientOrderPrerequisitesAndRefresh(page, browserApp.origin, investigationCase.outpatientCaseId)
   await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page).click()
   const laboratory = investigationLaboratoryPanel(page)
   const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
   const readCase = async () => {
@@ -569,27 +544,21 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   }
   expect((await readCase()).laboratoryRequests?.requests ?? []).toEqual([])
   const entry = laboratory.locator('[data-order-entry]')
-  await expect(laboratory.getByRole('button', { name: '添加检验', exact: true })).toBeVisible()
+  const labCombobox = laboratory.getByRole('combobox', { name: '搜索并添加检验项目', exact: true })
+  await expect(labCombobox).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await expect(entry.getByRole('button', { name: '开具检验申请', exact: true })).toHaveCount(0)
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill('不存在项目')
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await expect(composer.getByText('没有匹配记录', { exact: true })).toBeVisible()
-  await composer.getByLabel('搜索检验目录', { exact: true }).fill('白细胞')
-  await composer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await composer.getByRole('button', { name: '选择 合成白细胞计数 0100101A', exact: true }).click()
-  await expect(composer.getByRole('definition').filter({ hasText: /^全血$/ })).toBeVisible()
-  await expect(composer.getByText('1 项指标', { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await labCombobox.click()
+  await labCombobox.fill('不存在项目')
+  const labListbox = page.getByRole('listbox', { name: '搜索并添加检验项目', exact: true })
+  await expect(labListbox.getByText('没有匹配的检验项目', { exact: true })).toBeVisible()
+  await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A', ensureLabTab: false })
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
+  await expect(pending).toContainText('全血')
   await expect(investigationCategoryTab(page, '检验 1', { exact: true })).toBeVisible()
 
   await page.getByRole('tab', { name: '放射检查', exact: true }).click()
-  await expect(page.getByRole('button', { name: '添加放射检查', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '搜索并添加放射检查', exact: true })).toBeVisible()
   await page.getByRole('tab', { name: '病理会诊', exact: true }).click()
   await page.getByRole('button', { name: '添加病理会诊', exact: true }).click()
   const pathologyComposer = page.getByRole('dialog', { name: '选择病理会诊', exact: true })
@@ -608,7 +577,7 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   const detail = laboratory.getByRole('region', { name: '申请详情', exact: true })
   await expect(detail.getByRole('heading', { name: '合成白细胞计数', exact: true })).toBeVisible()
   await expect(detail.getByRole('heading', { name: /检验报告/ })).toHaveCount(0)
-  await expect(laboratory.getByRole('button', { name: '添加检验', exact: true })).toBeVisible()
+  await expect(labCombobox).toBeVisible()
   expect((await readCase()).laboratoryRequests?.requests[0]?.id).toBe(issuedId)
 
   const first = (await readCase()).laboratoryRequests?.requests.find(request => request.id === issuedId)
@@ -643,17 +612,10 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   expect(viewedDetail.sameVisitReportViews?.some(view => view.reportId === firstReportId)).toBe(true)
 
   const addition = laboratory.locator('[data-order-entry]')
-  await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
-  const additionComposer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
-  await additionComposer.getByLabel('搜索检验目录', { exact: true }).fill('血红蛋白')
-  await additionComposer.getByRole('button', { name: '执行检验目录搜索', exact: true }).click()
-  await additionComposer.getByRole('button', { name: '选择 合成血红蛋白 0100501A', exact: true }).click()
-  await additionComposer.getByRole('button', { name: '加入检验', exact: true }).click()
-  await additionComposer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await addInlineLaboratory(page, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A', ensureLabTab: false })
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
   await expect(addition.getByRole('button', { name: '开具检验申请', exact: true })).toHaveCount(0)
-  await expect(addition).toBeVisible()
+  await expect(labCombobox).toBeVisible()
 
   await openWorkspaceTab(page, '病历')
   await expect(page.getByLabel('辅助检查', { exact: true })).toHaveValue('暂无本院辅助检查结果。')
@@ -683,9 +645,9 @@ for (const width of [1280, 390]) test(`a doctor issues, reads, adds and restores
   await expect(page.getByRole('region', { name: '报告 2 份 · 待查看 1', exact: true })).toBeVisible()
   await expect(laboratory.getByRole('region', { name: '申请列表', exact: true })).toBeHidden()
   await page.getByRole('button', { name: /^继续开单/ }).click()
-  await expect(investigationCategoryTab(page, '检验', { exact: true })).toBeVisible()
+  await investigationCategoryTab(page, '检验', { exact: true }).click()
   await expect(laboratory.getByRole('region', { name: '申请列表', exact: true })).toBeVisible()
-  await expect(laboratory.getByRole('button', { name: '添加检验', exact: true })).toBeVisible()
+  await expect(laboratory.getByRole('combobox', { name: '搜索并添加检验项目', exact: true })).toBeVisible()
   const requests = (await readCase()).laboratoryRequests?.requests
   expect(requests).toHaveLength(2)
   expect(requests?.find(request => request.id === issuedId)?.status).toBe('acknowledged')

@@ -13,6 +13,7 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Button } from '@clinmesh/ui/components/button'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useExaminationServices } from './outpatient-reference-queries.ts'
+import { ApiClientError } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
@@ -156,12 +157,20 @@ export function ExaminationPage({
     || controller.dismissMutation.isPending
   )
 
-  const upsertExamination = async (serviceId: string, indication: string): Promise<boolean> => {
-    if (controller === undefined || readOnly || indication.trim().length < 2) return false
+  const upsertExamination = async (
+    serviceId: string,
+    indication: string,
+    expectedRev?: number,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (controller === undefined || readOnly || indication.trim().length < 2) return { ok: false }
     const existing = adoptedByServiceId.get(serviceId)
+    if (existing === undefined) {
+      const entry = catalogEntries.find(item => item.service.id === serviceId)
+      if (entry !== undefined && !entry.available) return { ok: false }
+    }
     if (adoptedItems.length >= 8 && existing === undefined) {
       setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
-      return false
+      return { ok: false }
     }
     setEditError(null)
     setNotice('')
@@ -185,11 +194,11 @@ export function ExaminationPage({
             },
           ],
         },
-      ])
-      return true
+      ], expectedRev === undefined ? undefined : { expectedRev })
+      return { ok: true }
     } catch (error) {
       setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-      return false
+      return { ok: false, conflict: error instanceof ApiClientError && error.status === 409 }
     }
   }
 
@@ -398,10 +407,11 @@ export function ExaminationPage({
         <span className="text-xs text-muted-foreground break-words">{item.indication}</span>
       ) : (
         <InlineIndicationTextCell
+          changesetRev={controller?.changeset?.rev ?? 0}
           disabled={mutationPending}
           itemName={title}
           locale={locale}
-          onCommit={next => upsertExamination(item.serviceId, next)}
+          onCommit={(next, opts) => upsertExamination(item.serviceId, next, opts.expectedRev)}
           value={item.indication}
         />
       ),
@@ -416,7 +426,6 @@ export function ExaminationPage({
           />
         </>
       ),
-      group: examGroup,
       previewGroup,
       removeDraft,
       onRemove: () => { void removeExaminationRow(item.rowId) },
@@ -461,7 +470,7 @@ export function ExaminationPage({
       items={autocompleteOptions}
       loading={catalog.isFetching}
       onRetry={() => { void catalog.refetch() }}
-      onSelect={async entry => entry.available ? upsertExamination(entry.service.id, defaultIndication) : false}
+      onSelect={async entry => entry.available ? (await upsertExamination(entry.service.id, defaultIndication)).ok : false}
       onValueChange={setSearchInput}
       placeholder={zh ? '输入检查名称、拼音或部位，回车加入后行内填指征…' : 'Search examination name or site, Enter to add…'}
       retryLabel={zh ? '重试' : 'Retry'}

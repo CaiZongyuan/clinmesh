@@ -546,13 +546,13 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   await openWorkspaceTab(page, '处方')
   await captureAndVerify(page, 'doctor-tab-prescription-light-1440', report)
 
-  // 开单两栏 Dialog（选择诊断）
+  // 诊断行内检索下拉（方案 A+ 可变表格）
   await openWorkspaceTab(page, '诊断')
-  await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '选择诊断', exact: true })).toBeVisible()
+  await page.locator('[data-agent-section="diagnosis"]').getByRole('combobox', { name: '添加诊断', exact: true }).click()
+  await expect(page.getByRole('listbox', { name: '添加诊断', exact: true })).toBeVisible()
   await captureAndVerify(page, 'doctor-dialog-diagnosis-light-1440', report)
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('listbox', { name: '添加诊断', exact: true })).toHaveCount(0)
 
   // 医生工作台多主题、多字号、多视口矩阵
   await setPreferences(page, { theme: 'dark', fontSize: 'standard' })
