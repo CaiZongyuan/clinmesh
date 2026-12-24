@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   adoptClinicalChangesetResponseSchema,
   dismissClinicalChangesetResponseSchema,
+  restoreClinicalChangesetResponseSchema,
   editClinicalChangesetResponseSchema,
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetResponseSchema,
@@ -2679,5 +2680,130 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
       },
     )
     expect(blockedLegacyPut.status).toBe(409)
+  })
+
+  it('丢弃未采纳智能体草稿后在同诊次留档，支持按组恢复、重新激活已弃用组及并发修订与幂等校验', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started: claimed } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const doctorSession = await fetchSessionContext(runtime, doctorCookie)
+    const doctorRoleId = doctorSession.actor.practitionerRoleId!
+    const agentGrant = await issueDoctorAssistGrant(
+      runtime,
+      adminCookie,
+      doctorRoleId,
+      ['clinical-changeset.read', 'clinical-changeset.propose'],
+    )
+
+    // 智能体起草一条病历建议，无已采纳内容
+    const proposeRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${agentGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: 0,
+          turnId: 'turn-restore-1',
+          proposals: [
+            {
+              groupKind: 'clinical-note',
+              entries: [
+                {
+                  draftId: 'draft-restore-assess',
+                  fieldPath: 'clinicalNote.assessment',
+                  operation: 'set',
+                  value: '建议完善心电图排除心肌缺血',
+                  rationale: '主诉劳力性胸闷',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    })
+    expect(proposeRes.status).toBe(200)
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json()).data
+    const noteGroup = proposed.changeset.groups.find(g => g.groupKind === 'clinical-note')!
+
+    // 丢弃后，该组无医生内容会转为 discarded，但 dismissedAgentDrafts 仍留档
+    const dismissRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/dismiss', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: proposed.changeset.rev,
+          mode: 'entries',
+          groupId: noteGroup.groupId,
+          draftIds: ['draft-restore-assess'],
+        },
+      }),
+    })
+    expect(dismissRes.status).toBe(200)
+    const dismissed = dismissClinicalChangesetResponseSchema.parse(await dismissRes.json()).data
+    const discardedGroup = dismissed.changeset.groups.find(g => g.groupId === noteGroup.groupId)!
+    expect(discardedGroup.status).toBe('discarded')
+    expect(discardedGroup.agentDrafts).toEqual([])
+    expect(discardedGroup.dismissedAgentDrafts).toHaveLength(1)
+    expect(discardedGroup.dismissedAgentDrafts![0]!.draftId).toBe('draft-restore-assess')
+
+    // 过期 expectedRev 恢复返回 409 CHANGESET_REV_CONFLICT
+    const staleRevRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/restore', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: proposed.changeset.rev,
+          groupId: noteGroup.groupId,
+          draftIds: ['draft-restore-assess'],
+        },
+      }),
+    })
+    expect(staleRevRes.status).toBe(409)
+
+    // 携带正确 expectedRev 恢复：原 discarded 组保持终态并清空 dismissedAgentDrafts，同时新建同槽位 draft 组承接恢复草稿；同幂等键重放返回一致结果
+    const restoreKey = randomUUID()
+    const restoreBody = JSON.stringify({
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: claimed.caseId,
+        expectedRev: dismissed.changeset.rev,
+        groupId: noteGroup.groupId,
+        draftIds: ['draft-restore-assess'],
+      },
+    })
+    const restoreRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/restore', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, restoreKey),
+      body: restoreBody,
+    })
+    const restoreText = await restoreRes.text()
+    expect(restoreRes.status, restoreText).toBe(200)
+    const restored = restoreClinicalChangesetResponseSchema.parse(JSON.parse(restoreText)).data
+    expect(restored.restoredDraftIds).toEqual(['draft-restore-assess'])
+    const archivedOriginal = restored.changeset.groups.find(g => g.groupId === noteGroup.groupId)!
+    expect(archivedOriginal.status).toBe('discarded')
+    expect(archivedOriginal.dismissedAgentDrafts).toBeUndefined()
+    const activeNoteGroup = restored.changeset.groups.find(g => g.groupKind === 'clinical-note' && g.status === 'draft')!
+    expect(activeNoteGroup).toBeDefined()
+    expect(activeNoteGroup.groupId).not.toBe(noteGroup.groupId)
+    expect(activeNoteGroup.agentDrafts.map(d => d.draftId)).toEqual(['draft-restore-assess'])
+
+    const replayRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/restore', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, restoreKey),
+      body: restoreBody,
+    })
+    expect(replayRes.status).toBe(200)
+    const replayed = restoreClinicalChangesetResponseSchema.parse(await replayRes.json()).data
+    expect(replayed.restoredDraftIds).toEqual(['draft-restore-assess'])
   })
 })

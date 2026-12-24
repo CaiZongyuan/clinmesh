@@ -50,7 +50,6 @@ import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
-import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
 import { DoctorQueueModule, PrevisitProgressBadge } from './doctor-queue-module.tsx'
@@ -73,6 +72,8 @@ import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
 const GoldenCaseEntry = lazyWorkspace(loadGoldenCaseEntry)
 const loadCompletedCases = () => import('./doctor-completed-cases.tsx').then(mod => ({ default: mod.DoctorCompletedCaseLibrary }))
 const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases, props => props.navigation)
+const loadCompletionActionBar = () => import('./doctor-completion-action.tsx').then(mod => ({ default: mod.DoctorCompletionActionBar }))
+const DoctorCompletionActionBar = lazyWorkspace(loadCompletionActionBar, 'overlay')
 
 function hasUnsafeLaunchCaseIdChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

@@ -156,4 +156,175 @@ describe('deriveOutpatientAdviceOverview', () => {
     expect(model.keyInfo.deterministicSummary).toContain('BP 146/88 mmHg')
     expect(model.workingPhrases.length).toBeGreaterThanOrEqual(2)
   })
+
+  it('S1 深度字段：在专病包/待签草稿/客观检验/急危分诊下投影四卡完整依据、目标策略与待签条目，同时普通号零越界', () => {
+    // 普通号无专病包且无已录/待签诊断时，不泄漏诊断依据或缺失证据
+    const generalOnly = deriveOutpatientAdviceOverview({
+      detail: baseDetail(),
+      differentialCandidates: [],
+      hasActiveSpecialtyPack: false,
+      investigationCandidates: [],
+      locale: 'zh-CN',
+      managementCandidates: [],
+      prescriptionDraftCount: 0,
+      revision: generalRevision({
+        guidance: {
+          title: '通用判断',
+          explanation: '说明',
+          clause: '事实',
+          limitation: '仍缺少进一步检查',
+          rationale: '不应在普通号卡片2泄漏',
+          attention: '不应在普通号卡片4泄漏',
+        },
+      }),
+    })
+    expect(generalOnly.diagnosis.intro).toBeUndefined()
+    expect(generalOnly.diagnosis.rationale).toBeUndefined()
+    expect(generalOnly.diagnosis.missingEvidence).toBeUndefined()
+    expect(generalOnly.treatment.attentionNote).toBeUndefined()
+
+    // 专病激活 + 检验指标 + 待签诊断/处方 + 急危分诊时，四卡深度字段全部投影
+    const model = deriveOutpatientAdviceOverview({
+      catalog: {
+        diagnoses: [{ id: 'dx-2', code: 'I20.000', nameZh: '不稳定型心绞痛', nameEn: 'Unstable angina', system: 'http://hl7.org/fhir/sid/icd-10', version: 1 }],
+        laboratory: [],
+        medications: [{ id: 'med-1', nameZh: '氯吡格雷片', nameEn: 'Clopidogrel', version: 1 }],
+        prescriptionConclusionSupported: true,
+      } as never,
+      changeset: {
+        changesetId: 'cs-1',
+        subjectKind: 'outpatient',
+        subjectId: 'case-1',
+        patientId: 'patient-1',
+        rev: 2,
+        status: 'open',
+        attentionReason: null,
+        closedReason: null,
+        lastPreviewRev: null,
+        lastPreviewAt: null,
+        openedByActorId: 'doc-1',
+        closedAt: null,
+        createdAt: AT,
+        updatedAt: AT,
+        groups: [
+          {
+            groupId: 'g-dx',
+            groupKind: 'diagnosis-set',
+            investigationKind: null,
+            orderAction: null,
+            stepNo: 2,
+            createdSeq: 1,
+            status: 'draft',
+            payload: { items: [{ rowId: 'r-dx', catalogItemId: 'dx-2', role: 'primary', verificationStatus: 'confirmed' }] },
+            lockedFieldPaths: [],
+            agentDrafts: [],
+            executionBinding: null,
+            downstreamStatus: null,
+            downstreamSource: null,
+            downstreamReason: null,
+            returnResolution: null,
+            createdAt: AT,
+            updatedAt: AT,
+          },
+          {
+            groupId: 'g-rx',
+            groupKind: 'prescription-sheet',
+            investigationKind: null,
+            orderAction: null,
+            stepNo: 4,
+            createdSeq: 2,
+            status: 'draft',
+            payload: { items: [{ rowId: 'r-rx', catalogItemId: 'med-1', doseText: '75mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 1, courseDays: 14 }] },
+            lockedFieldPaths: [],
+            agentDrafts: [],
+            executionBinding: null,
+            downstreamStatus: null,
+            downstreamSource: null,
+            downstreamReason: null,
+            returnResolution: null,
+            createdAt: AT,
+            updatedAt: AT,
+          },
+        ],
+      },
+      detail: baseDetail({
+        triage: { acuityCode: '2', chiefComplaint: '静息胸痛' } as DoctorCaseDetail['triage'],
+        clinicalDocument: { signed: [{ revisionNumber: 1, content: { chiefComplaint: '胸痛' } }] } as DoctorCaseDetail['clinicalDocument'],
+        diagnosis: {
+          confirmation: {
+            entries: [{ catalogItemId: 'dx-1', code: 'I20.800', display: '劳力性心绞痛', role: 'primary', verificationStatus: 'provisional' }],
+          },
+        } as DoctorCaseDetail['diagnosis'],
+        examinationRequests: {
+          draftVersion: 1,
+          requests: [{ id: 'ex-1', status: 'issued', indication: '排查心肌缺血', service: { id: 'svc-ecg', name: '十二导联心电图' } }],
+        } as unknown as DoctorCaseDetail['examinationRequests'],
+      }),
+      differentialCandidates: [],
+      hasActiveSpecialtyPack: true,
+      investigationCandidates: [],
+      locale: 'zh-CN',
+      managementCandidates: [],
+      prescriptionDraftCount: 1,
+      revision: generalRevision({
+        guidance: {
+          title: '冠心病路径评估',
+          explanation: '说明',
+          clause: '冠心病指南',
+          limitation: '尚缺复查肌钙蛋白动态变化',
+          rationale: '结合 LDL-C 显著升高及劳力性胸闷支持缺血评估',
+          attention: '若静息胸痛持续超过 15 分钟需立即急诊处理',
+        },
+        evidence: [
+          {
+            factId: 'f-dx-local',
+            recordId: 'Condition/cond-1',
+            version: '1',
+            external: false,
+            label: '冠状动脉粥样硬化性心脏病',
+            value: '冠状动脉粥样硬化性心脏病',
+            sourceLabel: '本院本次诊断',
+          },
+          {
+            factId: 'f-ldl',
+            recordId: 'obs-1',
+            version: '1',
+            external: false,
+            label: 'LDL-C',
+            value: '5.20',
+            unit: 'mmol/L',
+            abnormal: true,
+            comparisonSummary: '较外院升高',
+            sourceLabel: '本院检验',
+          },
+          {
+            factId: 'f-hr',
+            recordId: 'obs-2',
+            version: '1',
+            external: false,
+            label: '心室率',
+            value: '76 /min',
+            unit: '/min',
+            abnormal: false,
+            sourceLabel: '本院本次检查',
+          },
+        ],
+      }),
+    })
+
+    expect(model.diagnosis.supersededNote).toContain('劳力性心绞痛')
+    expect(model.diagnosis.draftEntries[0]).toMatchObject({ display: '不稳定型心绞痛', code: 'I20.000' })
+    expect(model.diagnosis.rationale).toContain('LDL-C')
+    expect(model.diagnosis.missingEvidence).toContain('肌钙蛋白')
+    expect(model.workup.goal).toBeTruthy()
+    expect(model.workup.strategy).toBeTruthy()
+    expect(model.workup.evidenceHighlights).toHaveLength(2)
+    expect(model.workup.evidenceHighlights[0]).toMatchObject({ label: 'LDL-C', value: '5.20', unit: 'mmol/L', abnormal: true, comparisonSummary: '较外院升高' })
+    expect(model.workup.evidenceHighlights[1]).toMatchObject({ label: '心室率', value: '76 /min', abnormal: false })
+    expect(model.workup.evidenceHighlights[1]?.unit).toBeUndefined()
+    expect(model.workup.orderedPending[0]).toMatchObject({ name: '十二导联心电图', purpose: '排查心肌缺血' })
+    expect(model.treatment.draftMedications[0]).toMatchObject({ display: '氯吡格雷片' })
+    expect(model.treatment.attentionNote).toContain('15 分钟')
+    expect(model.treatment.admissionAssessmentHint).toContain('急诊转运或开具住院证')
+  })
 })

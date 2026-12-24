@@ -12,7 +12,8 @@ import { getClinicalPrompts } from '../../shell/api-client.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { diseasePackKeys, useClinicalPrompts } from '../cds/index.ts'
-import { AdviceCards, AdviceReports, type NewAdviceDocument } from './advice-cards.tsx'
+import { AdviceCards } from './advice-cards.tsx'
+import { AdviceReports, type NewAdviceDocument } from './advice-reports.tsx'
 import type { AdviceDraftLocateTarget } from './outpatient-advice-drafts-section.tsx'
 
 const loadAdviceReview = () => import('./advice-review.tsx').then(mod => ({ default: mod.AdviceReview }))

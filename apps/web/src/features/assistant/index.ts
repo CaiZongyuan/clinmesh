@@ -1,5 +1,5 @@
 import './assistant-panel.css'
-export { askAdvice, deferAmbientQuotes, quoteAmbientSegment } from './ambient-quote.ts'
+export { askAdvice, deferAmbientQuotes, quoteAmbientSegment, requestStageDrafts } from './ambient-quote.ts'
 export { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 export { agentQueryKeys, isAgentSessionQueryKey, patchSessionSummaryInDetailCache, patchSessionSummaryInLists, removeSessionFromCaches, writeSessionDetailCache, type AgentActorScope } from './agent-query-keys.ts'
 export { compactAgentSession, createAgentSession, createClinicianMemory, deleteAgentSession, deleteClinicianMemory, exportAgentSession, forkAgentSession, getAgentCapabilities, getAgentExecutionPolicy, getAgentSession, getLlmProviderCatalog, getLlmProviderStatus, listAgentSessions, listClinicalEntities, listClinicianMemories, mergeNewerSessionDetail, recallQueuedAgentInput, renameAgentSession, resetAgentSession, resolveAgentApproval, retryLatestAgentMessage, searchAgentSessions, sendAgentMessage, stopAgentSession, subscribeAgentSessionEvents, testLlmProvider, updateAgentExecutionPolicy, updateAgentSession, updateClinicianMemory } from './agent-sessions-api.ts'

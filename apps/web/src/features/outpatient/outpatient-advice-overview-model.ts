@@ -1,11 +1,14 @@
-import type {
-  ClinicalChangesetView,
+import {
+  diagnosisSetGroupPayloadSchema,
+  prescriptionSheetGroupPayloadSchema,
+  type ClinicalChangesetView,
 } from '@clinmesh/contracts/clinical-proposal'
 import type {
   OutpatientAdviceCandidate,
   OutpatientAdviceRevision,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
+  ClinicalCatalog,
   ClinicalDocumentContent,
   DoctorCaseDetail,
   EncounterCompletionPreview,
@@ -50,6 +53,17 @@ export interface AdviceOverviewOrderedWorkupEntry {
   readonly id: string
   readonly name: string
   readonly category: string
+  readonly purpose?: string | undefined
+}
+
+export interface AdviceOverviewEvidenceEntry {
+  readonly id: string
+  readonly label: string
+  readonly value: string
+  readonly unit?: string | undefined
+  readonly abnormal?: boolean | undefined
+  readonly comparisonSummary?: string | undefined
+  readonly sourceLabel?: string | undefined
 }
 
 export interface AdviceOverviewMedicationEntry {
@@ -74,20 +88,34 @@ export interface OutpatientAdviceOverviewModel {
   }
   readonly diagnosis: {
     readonly collapsedHint: string
+    readonly intro?: string | undefined
+    readonly rationale?: string | undefined
+    readonly missingEvidence?: string | undefined
+    readonly supersededNote?: string | undefined
+    readonly keyEvidence: readonly AdviceOverviewEvidenceEntry[]
     readonly confirmedEntries: readonly AdviceOverviewDiagnosisEntry[]
+    readonly draftEntries: readonly AdviceOverviewDiagnosisEntry[]
     readonly updated: boolean
   }
   readonly workup: {
     readonly collapsedHint: string
+    readonly goal?: string | undefined
+    readonly strategy?: string | undefined
     readonly orderedPending: readonly AdviceOverviewOrderedWorkupEntry[]
+    readonly evidenceHighlights: readonly AdviceOverviewEvidenceEntry[]
     readonly reportCount: number
     readonly unreadReportCount: number
     readonly updated: boolean
   }
   readonly treatment: {
     readonly collapsedHint: string
+    readonly goal?: string | undefined
+    readonly strategy?: string | undefined
+    readonly attentionNote?: string | undefined
+    readonly admissionAssessmentHint?: string | undefined
     readonly allergyLabels: readonly string[]
     readonly issuedMedications: readonly AdviceOverviewMedicationEntry[]
+    readonly draftMedications: readonly AdviceOverviewMedicationEntry[]
     readonly hasNoMedication: boolean
     readonly updated: boolean
   }
@@ -348,6 +376,7 @@ function deriveNextActions(
 
 export interface DeriveOutpatientAdviceOverviewInput {
   readonly detail: DoctorCaseDetail | undefined
+  readonly catalog?: ClinicalCatalog | undefined
   readonly workingDocument?: ClinicalDocumentContent | undefined
   readonly changeset?: ClinicalChangesetView | null | undefined
   readonly completion?: EncounterCompletionPreview | undefined
@@ -371,6 +400,7 @@ export function deriveOutpatientAdviceOverview(
 ): OutpatientAdviceOverviewModel {
   const {
     detail,
+    catalog,
     workingDocument,
     changeset,
     completion,
@@ -402,22 +432,38 @@ export function deriveOutpatientAdviceOverview(
           id: `lab:${req.id}`,
           name: req.laboratoryService?.nameZh ?? req.referenceConcept?.display ?? req.catalogItemId ?? (zh ? '检验项目' : 'Lab'),
           category: zh ? '检验' : 'Lab',
+          ...(req.indicationCode ? { purpose: req.indicationCode } : {}),
         })
       }
     }
     for (const req of detail.examinationRequests?.requests ?? []) {
       if (req.status !== 'cancelled' && !req.report) {
-        orderedPending.push({ id: `exam:${req.id}`, name: req.service.name, category: zh ? '功能检查' : 'Exam' })
+        orderedPending.push({
+          id: `exam:${req.id}`,
+          name: req.service.name,
+          category: zh ? '功能检查' : 'Exam',
+          ...(req.indication ? { purpose: req.indication } : {}),
+        })
       }
     }
     for (const req of detail.imagingRequests?.requests ?? []) {
       if (req.status !== 'cancelled' && !req.report) {
-        orderedPending.push({ id: `img:${req.id}`, name: req.service.name, category: zh ? '放射检查' : 'Imaging' })
+        orderedPending.push({
+          id: `img:${req.id}`,
+          name: req.service.name,
+          category: zh ? '放射检查' : 'Imaging',
+          ...(req.indication ? { purpose: req.indication } : {}),
+        })
       }
     }
     for (const req of detail.pathologyRequests?.requests ?? []) {
       if (req.status !== 'cancelled' && !req.report) {
-        orderedPending.push({ id: `path:${req.id}`, name: req.service.name, category: zh ? '病理会诊' : 'Pathology' })
+        orderedPending.push({
+          id: `path:${req.id}`,
+          name: req.service.name,
+          category: zh ? '病理会诊' : 'Pathology',
+          ...(req.purpose ? { purpose: req.purpose } : {}),
+        })
       }
     }
   }
@@ -466,7 +512,7 @@ export function deriveOutpatientAdviceOverview(
     24,
   )
 
-  // 2. Confirmed Diagnoses
+  // 2. Confirmed & Draft Diagnoses
   const confirmedEntries: AdviceOverviewDiagnosisEntry[] = (detail?.diagnosis?.confirmation?.entries ?? []).map(entry => {
     const roleLabel = diagnosisRoleLabel(entry, zh)
     const statusLabel = diagnosisStatusLabel(locale, entry.verificationStatus)
@@ -487,16 +533,101 @@ export function deriveOutpatientAdviceOverview(
       ...(entry.note?.trim() ? { note: entry.note.trim() } : {}),
     }
   })
-  const dxTotal = confirmedEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length : 0)
+
+  const openDxGroup = changeset?.groups.find(group => group.groupKind === 'diagnosis-set' && group.status === 'draft')
+  const openDxItems = openDxGroup ? (diagnosisSetGroupPayloadSchema.safeParse(openDxGroup.payload).data?.items ?? []) : []
+  const confirmedIds = new Set(confirmedEntries.map(entry => entry.id))
+  const draftEntries: AdviceOverviewDiagnosisEntry[] = openDxItems
+    .filter(item => !confirmedIds.has(`${item.catalogItemId}:${item.role}`))
+    .map(item => {
+      const cat = catalog?.diagnoses.find(d => d.id === item.catalogItemId)
+      const prev = detail?.diagnosis?.confirmation?.entries.find(d => d.catalogItemId === item.catalogItemId)
+      const verif = item.verificationStatus ?? 'provisional'
+      return {
+        id: `draft:${item.rowId}`,
+        code: cat?.code ?? prev?.code ?? '',
+        display: cat ? (zh ? cat.nameZh : (cat.nameEn ?? cat.nameZh)) : (prev?.display ?? item.catalogItemId),
+        roleLabel: diagnosisRoleLabel(item, zh),
+        statusLabel: `${diagnosisStatusLabel(locale, verif)}${zh ? ' · 待签' : ' · Draft'}`,
+        tone: verif === 'confirmed' ? 'success' : verif === 'refuted' ? 'secondary' : 'info',
+        ...(item.note?.trim() ? { note: item.note.trim() } : {}),
+      }
+    })
+
+  const prevProvisionalPrimary = (detail?.diagnosis?.confirmation?.entries ?? []).find(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'provisional',
+  )
+  const draftConfirmedPrimary = openDxItems.find(
+    item => item.role === 'primary' && item.verificationStatus === 'confirmed',
+  )
+  const supersededNote = prevProvisionalPrimary && draftConfirmedPrimary
+    ? (zh
+        ? `待签确诊主诊断将替代原初步诊断「${prevProvisionalPrimary.display}」`
+        : `Pending confirmed primary Dx will supersede preliminary "${prevProvisionalPrimary.display}"`)
+    : undefined
+
+  const canShowDxGuidance = hasActiveSpecialtyPack || confirmedEntries.length > 0 || draftEntries.length > 0
+  const dxIntro = !canShowDxGuidance
+    ? undefined
+    : stage === 'preliminary-diagnosis'
+      ? (zh ? '首版病历已签，可结合主诉与体征形成初步诊断并标记待排鉴别。' : 'v1 EMR signed; record preliminary diagnosis and differentials.')
+      : stage === 'confirm-diagnosis'
+        ? (zh ? '本院客观报告已回报，请结合结果核实主诊断并为排除项关联依据。' : 'Local reports returned; confirm primary Dx and link evidence for ruled-out items.')
+        : stage === 'revise-emr' || stage === 'treatment-plan' || stage === 'complete-encounter'
+          ? (zh ? '主诊断已确证，可复核鉴别诊断闭环状态。' : 'Primary diagnosis confirmed; review remaining differentials.')
+          : (zh ? '结合问诊与外院已核验资料，先明确重点排查方向。' : 'Review interview and verified records to guide diagnosis.')
+  const dxRationale = canShowDxGuidance ? revision?.guidance?.rationale?.trim() || undefined : undefined
+  const dxMissingEvidence = canShowDxGuidance ? revision?.guidance?.limitation?.trim() || undefined : undefined
+
+  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length : 0)
   const dxCollapsedHint = confirmedEntries.length > 0
     ? `${confirmedEntries[0]!.display}${dxTotal > 1 ? (zh ? ` 等 ${dxTotal} 项` : ` +${dxTotal - 1}`) : ''}`
-    : hasActiveSpecialtyPack && differentialCandidates.length > 0
-      ? `${truncateText(differentialCandidates[0]!.label, 16)}${differentialCandidates.length > 1 ? (zh ? ` 等 ${differentialCandidates.length} 项` : ` +${differentialCandidates.length - 1}`) : ''}`
-      : hasActiveSpecialtyPack
-        ? (zh ? '待形成初步诊断' : 'Pending preliminary Dx')
-        : (zh ? '普通号 · 未启专病' : 'General · No active pack')
+    : draftEntries.length > 0
+      ? `${draftEntries[0]!.display}${zh ? '（待签）' : ' (draft)'}`
+      : hasActiveSpecialtyPack && differentialCandidates.length > 0
+        ? `${truncateText(differentialCandidates[0]!.label, 16)}${differentialCandidates.length > 1 ? (zh ? ` 等 ${differentialCandidates.length} 项` : ` +${differentialCandidates.length - 1}`) : ''}`
+        : hasActiveSpecialtyPack
+          ? (zh ? '待形成初步诊断' : 'Pending preliminary Dx')
+          : (zh ? '普通号 · 未启专病' : 'General · No active pack')
 
-  // 3. Workup
+  // 3. Workup (exclude diagnosis facts & deduplicate unit when value already carries it)
+  const evidenceHighlights: AdviceOverviewEvidenceEntry[] = (revision?.evidence ?? [])
+    .filter(item =>
+      !item.sourceLabel?.includes('诊断')
+      && !item.recordId.startsWith('Condition/')
+      && !item.factId.includes(':Condition:'),
+    )
+    .slice(0, 6)
+    .map(item => {
+      const valueTrim = item.value.trim()
+      const unitTrim = item.unit?.trim()
+      const dedupUnit = unitTrim && !valueTrim.toLowerCase().endsWith(unitTrim.toLowerCase())
+        ? unitTrim
+        : undefined
+      return {
+        id: `${item.factId}:${item.version}`,
+        label: item.label,
+        value: valueTrim,
+        ...(dedupUnit ? { unit: dedupUnit } : {}),
+        ...(item.abnormal !== undefined ? { abnormal: item.abnormal } : {}),
+        ...(item.comparisonSummary ? { comparisonSummary: item.comparisonSummary } : {}),
+        ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+      }
+    })
+  const showWorkupGuidance = hasActiveSpecialtyPack || reportCount > 0 || orderedPending.length > 0 || stage === 'order-investigations' || stage === 'awaiting-reports' || stage === 'confirm-diagnosis'
+  const workupGoal = !showWorkupGuidance
+    ? undefined
+    : reportCount > 0
+      ? (zh ? '目标：逐份核对已回报告与异常指标，形成客观诊断依据' : 'Goal: Review returned reports and abnormal findings')
+      : orderedPending.length > 0
+        ? (zh ? '目标：跟进已开检验检查回报进度并及时复核' : 'Goal: Track pending workup results')
+        : (zh ? '目标：完善核心检验检查以支持主诊断确证与高危排除' : 'Goal: Order core investigations to confirm Dx and rule out high-risk causes')
+  const workupStrategy = !showWorkupGuidance
+    ? undefined
+    : reportCount > 0
+      ? (zh ? '策略：先打开待查看报告全文，全部查看后同步核对病历辅助检查与评估' : 'Strategy: Read unread reports, then reconcile EMR findings and assessment')
+      : (zh ? '策略：优先勾选本院可开立的核心检验与功能检查，跨类别自动分单签批' : 'Strategy: Prioritize core lab/exam items; cross-category orders split cleanly on sign')
+
   const workupCollapsedHint = reportCount > 0
     ? (zh ? `${reportCount} 份报告${unreadReportCount > 0 ? ` · ${unreadReportCount} 待查看` : ' · 已查看'}` : `${reportCount} report(s)`)
     : hasActiveSpecialtyPack && investigationCandidates.length > 0
@@ -517,25 +648,63 @@ export function deriveOutpatientAdviceOverview(
           .join(' · '),
       }))
     : []
+  const openRxGroup = changeset?.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')
+  const openRxItems = openRxGroup ? (prescriptionSheetGroupPayloadSchema.safeParse(openRxGroup.payload).data?.items ?? []) : []
+  const draftMedications: AdviceOverviewMedicationEntry[] = openRxItems.map(item => {
+    const med = catalog?.medications.find(m => m.id === item.catalogItemId)
+    return {
+      id: `draft-rx:${item.rowId}`,
+      display: med ? (zh ? med.nameZh : (med.nameEn ?? med.nameZh)) : item.catalogItemId,
+      detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
+        .filter(Boolean)
+        .join(' · '),
+    }
+  })
   const hasNoMedication = Boolean(detail?.medicationConclusion?.noMedication && !detail.medicationConclusion.noMedication.withdrawal)
+  const showTreatmentGuidance = hasActiveSpecialtyPack || issuedMedications.length > 0 || draftMedications.length > 0 || hasNoMedication || stage === 'treatment-plan' || stage === 'complete-encounter'
+  const treatmentGoal = !showTreatmentGuidance
+    ? undefined
+    : issuedMedications.length > 0 || hasNoMedication
+      ? (zh ? '目标：复核用药结论、随访宣教与完诊核对项' : 'Goal: Verify medication conclusion, follow-up, and completion checklist')
+      : (zh ? '目标：在确证主诊断与核实过敏/禁忌后拟定安全用药或无需用药结论' : 'Goal: Formulate safe prescription or no-medication conclusion after confirming Dx')
+  const treatmentStrategy = !showTreatmentGuidance
+    ? undefined
+    : allergyLabels.length > 0
+      ? (zh ? '策略：严格避开已记录过敏药物，开方签批前核对剂量、疗程与不良反应提示' : 'Strategy: Avoid recorded allergens and verify dose/course prior to signing')
+      : (zh ? '策略：遵循循证指南优先选用本院常备目录药品，并明确复诊与急诊警示指征' : 'Strategy: Follow guideline-directed therapy and set clear follow-up red flags')
+  const attentionNote = hasActiveSpecialtyPack ? revision?.guidance?.attention?.trim() || undefined : undefined
+  const acuity = detail?.triage?.acuityCode ?? ''
+  const highAcuityTriage = /^(?:1|2|level-?[12]|I{1,2}级?|一级|二级|危重|急危)/iu.test(acuity.trim())
+  const highRiskRuleOut = hasActiveSpecialtyPack && managementCandidates.some(item =>
+    /急性心肌梗死|肺栓塞|主动脉夹层|危重|住院|收治/u.test(item.label),
+  )
+  const admissionAssessmentHint = (highAcuityTriage || highRiskRuleOut)
+    ? (zh
+        ? '高危/急危线索提示：若胸痛加重、血流动力学不稳或高危指标阳性，请及时评估急诊转运或开具住院证收治。'
+        : 'High-risk alert: Evaluate urgent transfer or inpatient admission if unstable or high-risk markers turn positive.')
+    : undefined
+
   const treatmentCollapsedHint = issuedMedications.length > 0
     ? (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`)
     : hasNoMedication
       ? (zh ? '已确认无需用药' : 'No medication confirmed')
-      : hasActiveSpecialtyPack && managementCandidates.length > 0
-        ? (zh ? `排危核实 ${managementCandidates.length} 项` : `${managementCandidates.length} rule-out check(s)`)
-        : prescriptionDraftCount > 0
-          ? (zh ? `处方草稿 ${prescriptionDraftCount} 项` : `${prescriptionDraftCount} Rx draft(s)`)
-          : allergyLabels.length > 0
-            ? (zh ? `过敏警示 ${allergyLabels.length} 项` : `${allergyLabels.length} allergy alert(s)`)
-            : (zh ? '待确证主诊断后拟定' : 'Pending confirmed Dx')
+      : draftMedications.length > 0
+        ? (zh ? `待签处方 ${draftMedications.length} 种` : `${draftMedications.length} Rx draft(s)`)
+        : hasActiveSpecialtyPack && managementCandidates.length > 0
+          ? (zh ? `排危核实 ${managementCandidates.length} 项` : `${managementCandidates.length} rule-out check(s)`)
+          : prescriptionDraftCount > 0
+            ? (zh ? `处方草稿 ${prescriptionDraftCount} 项` : `${prescriptionDraftCount} Rx draft(s)`)
+            : allergyLabels.length > 0
+              ? (zh ? `过敏警示 ${allergyLabels.length} 项` : `${allergyLabels.length} allergy alert(s)`)
+              : (zh ? '待确证主诊断后拟定' : 'Pending confirmed Dx')
 
   // Stage-aware default open: keep general visit calm & non-leaking while ensuring active candidates & reports are immediately visible
   const defaultOpen: Record<AdviceOverviewCardKey, boolean> = {
     keyInfo: true,
-    diagnosis: confirmedEntries.length > 0 || (hasActiveSpecialtyPack && differentialCandidates.length > 0),
+    diagnosis: confirmedEntries.length > 0 || draftEntries.length > 0 || (hasActiveSpecialtyPack && differentialCandidates.length > 0),
     workup: reportCount > 0 || orderedPending.length > 0 || (hasActiveSpecialtyPack && investigationCandidates.length > 0),
     treatment: issuedMedications.length > 0
+      || draftMedications.length > 0
       || hasNoMedication
       || prescriptionDraftCount > 0
       || (hasActiveSpecialtyPack && managementCandidates.length > 0)
@@ -559,20 +728,36 @@ export function deriveOutpatientAdviceOverview(
     },
     diagnosis: {
       collapsedHint: dxCollapsedHint,
+      ...(dxIntro ? { intro: dxIntro } : {}),
+      ...(dxRationale ? { rationale: dxRationale } : {}),
+      ...(dxMissingEvidence ? { missingEvidence: dxMissingEvidence } : {}),
+      ...(supersededNote ? { supersededNote } : {}),
+      keyEvidence: canShowDxGuidance
+        ? evidenceHighlights.filter(item => item.abnormal === true).slice(0, 3)
+        : [],
       confirmedEntries,
+      draftEntries,
       updated: updatedSet.has('differential'),
     },
     workup: {
       collapsedHint: workupCollapsedHint,
+      ...(workupGoal ? { goal: workupGoal } : {}),
+      ...(workupStrategy ? { strategy: workupStrategy } : {}),
       orderedPending,
+      evidenceHighlights,
       reportCount,
       unreadReportCount,
       updated: updatedSet.has('investigation'),
     },
     treatment: {
       collapsedHint: treatmentCollapsedHint,
+      ...(treatmentGoal ? { goal: treatmentGoal } : {}),
+      ...(treatmentStrategy ? { strategy: treatmentStrategy } : {}),
+      ...(attentionNote ? { attentionNote } : {}),
+      ...(admissionAssessmentHint ? { admissionAssessmentHint } : {}),
       allergyLabels,
       issuedMedications,
+      draftMedications,
       hasNoMedication,
       updated: updatedSet.has('management'),
     },

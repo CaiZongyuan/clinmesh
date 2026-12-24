@@ -2,6 +2,7 @@ import {
   acknowledgeClinicalDirectiveRequestSchema,
   adoptClinicalChangesetRequestSchema,
   dismissClinicalChangesetRequestSchema,
+  restoreClinicalChangesetRequestSchema,
   editClinicalChangesetRequestSchema,
   previewClinicalChangesetSignRequestSchema,
   proposeClinicalChangesetRequestSchema,
@@ -253,6 +254,24 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       }))
     } catch (error) {
       return clinicalProposalErrorResponse(c, error, '丢弃智能体草稿输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/actions/restore', async (c) => {
+    c.header('Cache-Control', 'no-store')
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const idempotencyKey = requestIdempotencyKey(c)
+      const { input } = restoreClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.restore:${input.subjectKind}`)
+      return c.json(deps.clinicalProposal.restore({
+        context: actorContext,
+        body: input,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '恢复智能体草稿输入无效')
     }
   })
 

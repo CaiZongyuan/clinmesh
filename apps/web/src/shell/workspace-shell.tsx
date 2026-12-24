@@ -1,5 +1,5 @@
 import { SparklesIcon as ClinicalSparkles, MicIcon } from 'lucide-react'
-import { AdviceSlot, AssistantRailContext, type AssistantRailControls } from './advice-slot.tsx'
+import { AdviceSlot, AssistantRailContext, SpecialtyDockSlot, type AssistantRailControls } from './advice-slot.tsx'
 import { useMicrophoneStatusStore, voiceDestinationLabel } from '../features/voice/index.ts'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -1086,8 +1086,10 @@ export function WorkspaceShell({
   const isCompactRailViewport = useViewportMediaQuery(COMPACT_RAIL_MEDIA_QUERY)
   const showHeaderUserMenu = isCompactRailViewport || appearance.railMode === 'hidden'
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
+  const [specialtyDockSlot, setSpecialtyDockSlot] = useState<HTMLElement | null>(null)
   const [hasAdviceContent, setHasAdviceContent] = useState(false)
   const [advicePendingCount, setAdvicePendingCount] = useState(0)
+  const [adviceUpdating, setAdviceUpdating] = useState(false)
   const hadAdviceContentRef = useRef(false)
   const [chatSelected, setChatSelected] = useState(false)
   const [wideMode, setWideMode] = useState(false)
@@ -1103,6 +1105,7 @@ export function WorkspaceShell({
   }, [wideMode])
   const doctorStation = activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor'
   const [assistantRunning, setAssistantRunning] = useState(false)
+  const [assistantActivityLabel, setAssistantActivityLabel] = useState<string | null>(null)
   const [commandOpen, setCommandOpen] = useState(false)
 
   useEffect(() => {
@@ -1119,6 +1122,7 @@ export function WorkspaceShell({
       setHasAdviceContent(hasChild)
       if (hadAdviceContentRef.current && !hasChild) {
         setAdvicePendingCount(0)
+        setAdviceUpdating(false)
       }
       hadAdviceContentRef.current = hasChild
     }
@@ -1190,7 +1194,10 @@ export function WorkspaceShell({
     },
     closeRail: () => setAssistantOpen(false),
     setAdvicePendingCount,
-  }), [chatSelected, railVisuallyOpen])
+    setAdviceUpdating,
+    assistantRunning,
+    assistantActivityLabel,
+  }), [assistantActivityLabel, assistantRunning, chatSelected, railVisuallyOpen])
   const effectiveRightRailWidth = wideMode
     ? clampRightRailWidth(Math.min(600, Math.max(520, Math.round(viewportWidth * 0.46))))
     : rightRailWidth.width
@@ -1535,7 +1542,9 @@ export function WorkspaceShell({
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <AssistantRailContext.Provider value={assistantRailControls}>
-                  <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{content}</AdviceSlot.Provider>
+                  <SpecialtyDockSlot.Provider value={doctorStation ? specialtyDockSlot : null}>
+                    <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{content}</AdviceSlot.Provider>
+                  </SpecialtyDockSlot.Provider>
                 </AssistantRailContext.Provider>
               </main>
               {doctorStation && <aside
@@ -1664,6 +1673,11 @@ export function WorkspaceShell({
                     </Button>
                   </div>
                 </div>
+                <div
+                  className="shrink-0 empty:hidden"
+                  data-specialty-dock-slot=""
+                  ref={setSpecialtyDockSlot}
+                />
                 <section
                   aria-label={zh ? '诊疗建议' : 'Clinical advice'}
                   data-advice-pane=""
@@ -1684,6 +1698,10 @@ export function WorkspaceShell({
                     <ClinicianAssistantSidebar
                       embedded
                       locale={locale}
+                      onActivityChange={({ running, label }) => {
+                        setAssistantRunning(running)
+                        setAssistantActivityLabel(label)
+                      }}
                       onAdvice={() => { setChatSelected(false); setAssistantOpen(true) }}
                       onCollapse={() => setAssistantOpen(false)}
                       onExpand={() => { setChatSelected(true); setAssistantOpen(true) }}
@@ -1694,6 +1712,29 @@ export function WorkspaceShell({
                   </SectionErrorBoundary>
                 ) : null}
               </aside>}
+              {doctorStation && agentRuntimeEnabled && !railVisuallyOpen && (assistantRunning || adviceUpdating) ? (
+                <Button
+                  className="fixed right-4 bottom-4 z-30 h-9 max-w-[min(22rem,calc(100vw-2rem))] gap-2 rounded-full border-info/45 bg-card/95 px-3.5 text-xs font-medium text-foreground shadow-md backdrop-blur-xs hover:bg-card"
+                  data-agent-hidden=""
+                  data-testid="assistant-running-floating-pill"
+                  onClick={() => {
+                    if (assistantRunning && !adviceUpdating) setChatSelected(true)
+                    else setChatSelected(false)
+                    setAssistantOpen(true)
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
+                  <span className="truncate">
+                    {assistantActivityLabel
+                      ?? (adviceUpdating
+                        ? (zh ? '正在刷新诊疗建议…' : 'Refreshing clinical advice…')
+                        : (zh ? '临床助手生成中…' : 'Assistant running…'))}
+                  </span>
+                </Button>
+              ) : null}
               {!doctorStation && clinicalMode && agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
                 <SectionErrorBoundary
                   agentHidden

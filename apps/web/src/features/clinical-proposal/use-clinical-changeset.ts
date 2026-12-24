@@ -8,6 +8,7 @@ import {
   type ClinicalChangesetSubjectKind,
   type ClinicalChangesetView,
   type DismissClinicalChangesetInput,
+  type RestoreClinicalChangesetInput,
   type EditGroupInput,
   type PreviewClinicalChangesetSignInput,
   type ReadClinicalChangesetResponse,
@@ -24,6 +25,7 @@ import {
   approveSubjectAgentActionProposals,
   clinicalProposalQueryKeys,
   dismissClinicalChangeset,
+  restoreClinicalChangeset,
   editClinicalChangeset,
   listSubjectAgentActionProposals,
   previewClinicalChangesetSign,
@@ -442,6 +444,43 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     },
   })
 
+  const restoreMutation = useMutation({
+    mutationFn: async (
+      input: Omit<RestoreClinicalChangesetInput, 'subjectKind' | 'subjectId' | 'expectedRev'>,
+    ) => {
+      if (!active) throw new Error('当前病例不可恢复草稿')
+      await flushPendingEdits()
+      const executeOnce = async (expectedRev: number) => {
+        const response = await restoreClinicalChangeset(
+          {
+            ...input,
+            subjectKind,
+            subjectId: safeSubjectId,
+            expectedRev,
+          },
+          newIdempotencyKey(),
+        )
+        syncChangesetCache(response.data.changeset)
+        return response.data
+      }
+      try {
+        return await executeOnce(latestRevRef.current)
+      } catch (error) {
+        if (
+          error instanceof ApiClientError
+          && error.status === 409
+          && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT
+        ) {
+          await refreshChangeset()
+        }
+        throw error
+      }
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['encounter-completion'] })
+    },
+  })
+
   const previewSignMutation = useMutation({
     mutationFn: async (
       input: Pick<PreviewClinicalChangesetSignInput, 'selectedGroupIds' | 'expectedVersions'>,
@@ -603,6 +642,8 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     adoptMutation,
     dismissMutation,
     dismissDraft: (groupId: string, draftId: string) => dismissMutation.mutate({ mode: 'entries', groupId, draftIds: [draftId] }),
+    restoreMutation,
+    restoreDraft: (groupId: string, draftId: string) => restoreMutation.mutate({ groupId, draftIds: [draftId] }),
     previewSignMutation,
     signMutation,
     recoverMutation,

@@ -20,6 +20,7 @@ const at = '2026-11-30T10:00:00+08:00'
 
 beforeAll(async () => {
   await Promise.all([
+    import('./advice-cards.tsx'),
     import('./advice-candidates.tsx'),
     import('./advice-legacy-prompts.tsx'),
     import('./advice-review.tsx'),

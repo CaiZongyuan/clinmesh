@@ -8,6 +8,8 @@ import type {
   AdoptClinicalChangesetResponse,
   DismissClinicalChangesetInput,
   DismissClinicalChangesetResponse,
+  RestoreClinicalChangesetInput,
+  RestoreClinicalChangesetResponse,
   EditClinicalChangesetInput,
   EditClinicalChangesetResponse,
   PreviewClinicalChangesetSignInput,
@@ -152,6 +154,11 @@ export interface ClinicalProposalPort {
     readonly body: DismissClinicalChangesetInput
     readonly idempotencyKey: string
   }): DismissClinicalChangesetResponse
+  restore(input: {
+    readonly context: ActorContext
+    readonly body: RestoreClinicalChangesetInput
+    readonly idempotencyKey: string
+  }): RestoreClinicalChangesetResponse
   previewSign(input: {
     readonly context: ActorContext
     readonly body: PreviewClinicalChangesetSignInput

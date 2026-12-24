@@ -8,6 +8,7 @@ import {
   RefreshCwIcon,
   SparklesIcon,
   TriangleAlertIcon,
+  WandSparklesIcon,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AdviceStageNextAction } from './outpatient-advice-overview-model.ts'
@@ -15,41 +16,90 @@ import type { AdviceStageNextAction } from './outpatient-advice-overview-model.t
 export function OutpatientAdviceActionDock({
   zh,
   updating,
+  assistantRunning = false,
+  liveActivityLabel,
   refreshError,
   workingPhrases,
   canAskWhy,
   askFailed,
   nextActions,
+  stageDraftLabel,
+  onGenerateStageDrafts,
   onRetry,
   onAskWhy,
   onNextAction,
 }: {
   readonly zh: boolean
   readonly updating: boolean
+  readonly assistantRunning?: boolean | undefined
+  readonly liveActivityLabel?: string | null | undefined
   readonly refreshError: boolean
   readonly workingPhrases: readonly string[]
   readonly canAskWhy: boolean
   readonly askFailed: boolean
   readonly nextActions: readonly AdviceStageNextAction[]
+  readonly stageDraftLabel?: string | undefined
+  readonly onGenerateStageDrafts?: (() => void) | undefined
   readonly onRetry?: (() => void) | undefined
   readonly onAskWhy: () => void
   readonly onNextAction?: ((action: AdviceStageNextAction) => void) | undefined
 }): React.JSX.Element {
   const [collapsed, setCollapsed] = useState(false)
   const [phraseIndex, setPhraseIndex] = useState(0)
+  const isWorking = updating || assistantRunning
 
   useEffect(() => {
     setPhraseIndex(0)
-    if (!updating || workingPhrases.length <= 1 || typeof window === 'undefined') return
+    if (!isWorking || workingPhrases.length <= 1 || typeof window === 'undefined') return
     const timer = window.setInterval(() => {
       setPhraseIndex(prev => (prev + 1) % workingPhrases.length)
     }, 2_600)
     return () => window.clearInterval(timer)
-  }, [updating, workingPhrases])
+  }, [isWorking, workingPhrases])
 
-  const workingLabel = workingPhrases[phraseIndex % Math.max(1, workingPhrases.length)]
-    ?? (zh ? '正在核对最新就诊事实与建议…' : 'Checking latest clinical facts…')
+  const workingLabel = liveActivityLabel
+    || workingPhrases[phraseIndex % Math.max(1, workingPhrases.length)]
+    || (zh ? '正在核对最新就诊事实与建议…' : 'Checking latest clinical facts…')
   const primaryAction = nextActions[0]
+
+  const renderStatusCta = (compact: boolean) => {
+    if (isWorking) {
+      return (
+        <Button
+          className={`cm-agent-action-btn relative ${compact ? 'h-8 gap-1.5' : 'h-8.5 gap-2'} min-w-0 flex-1 justify-center overflow-hidden text-xs font-medium`}
+          data-testid="advice-dock-working-btn"
+          data-working="true"
+          disabled
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <span aria-hidden="true" className="cm-agent-working-bars shrink-0">
+            <span className="cm-agent-working-bar" />
+            <span className="cm-agent-working-bar" />
+            <span className="cm-agent-working-bar" />
+          </span>
+          <span className="truncate">{workingLabel}</span>
+        </Button>
+      )
+    }
+    if (refreshError && onRetry) {
+      return (
+        <Button
+          className={`${compact ? 'h-8 px-2.5 text-xs' : 'h-8.5 px-3 text-[13px]'} min-w-0 flex-1 justify-center gap-1.5 border-warning/50 bg-warning/10 font-medium text-warning hover:bg-warning/15 hover:text-warning`}
+          data-testid="advice-dock-retry-btn"
+          onClick={onRetry}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="truncate">{zh ? '更新未完成 · 点击重试' : 'Update failed · Retry'}</span>
+        </Button>
+      )
+    }
+    return null
+  }
 
   return (
     <div
@@ -59,36 +109,7 @@ export function OutpatientAdviceActionDock({
     >
       {collapsed ? (
         <div className="flex items-center gap-1.5">
-          {updating ? (
-            <Button
-              className="cm-agent-action-btn relative h-8 min-w-0 flex-1 justify-center gap-1.5 overflow-hidden text-xs font-medium"
-              data-testid="advice-dock-working-btn"
-              data-working="true"
-              disabled
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <span aria-hidden="true" className="cm-agent-working-bars shrink-0">
-                <span className="cm-agent-working-bar" />
-                <span className="cm-agent-working-bar" />
-                <span className="cm-agent-working-bar" />
-              </span>
-              <span className="truncate">{workingLabel}</span>
-            </Button>
-          ) : refreshError && onRetry ? (
-            <Button
-              className="h-8 min-w-0 flex-1 justify-center gap-1.5 border-warning/50 bg-warning/10 px-2.5 text-xs font-medium text-warning hover:bg-warning/15 hover:text-warning"
-              data-testid="advice-dock-retry-btn"
-              onClick={onRetry}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="truncate">{zh ? '更新未完成 · 点击重试' : 'Update failed · Retry'}</span>
-            </Button>
-          ) : primaryAction && onNextAction ? (
+          {renderStatusCta(true) ?? (primaryAction && onNextAction ? (
             <Button
               className="h-8 min-w-0 flex-1 justify-center gap-1.5 border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info"
               data-testid={`advice-next-action-${primaryAction.id}`}
@@ -115,7 +136,7 @@ export function OutpatientAdviceActionDock({
               </span>
               <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
             </Button>
-          )}
+          ))}
           <Button
             aria-expanded={false}
             className="h-8 shrink-0 gap-1 px-2 text-xs text-muted-foreground"
@@ -132,36 +153,7 @@ export function OutpatientAdviceActionDock({
       ) : (
         <>
           <div className="flex items-center gap-1.5">
-            {updating ? (
-              <Button
-                className="cm-agent-action-btn relative h-8.5 min-w-0 flex-1 justify-center gap-2 overflow-hidden text-xs font-medium"
-                data-testid="advice-dock-working-btn"
-                data-working="true"
-                disabled
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                <span aria-hidden="true" className="cm-agent-working-bars shrink-0">
-                  <span className="cm-agent-working-bar" />
-                  <span className="cm-agent-working-bar" />
-                  <span className="cm-agent-working-bar" />
-                </span>
-                <span className="truncate">{workingLabel}</span>
-              </Button>
-            ) : refreshError && onRetry ? (
-              <Button
-                className="h-8.5 min-w-0 flex-1 justify-center gap-1.5 border-warning/50 bg-warning/10 px-3 text-[13px] font-medium text-warning hover:bg-warning/15 hover:text-warning"
-                data-testid="advice-dock-retry-btn"
-                onClick={onRetry}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">{zh ? '更新未完成 · 点击重试' : 'Update failed · Retry'}</span>
-              </Button>
-            ) : (
+            {renderStatusCta(false) ?? (
               <>
                 <Button
                   className="cm-agent-action-btn h-8.5 min-w-0 flex-1 justify-between px-3 text-[13px] font-medium text-info hover:border-info/40 hover:bg-info/10 hover:text-info"
@@ -208,6 +200,23 @@ export function OutpatientAdviceActionDock({
               <ChevronDownIcon aria-hidden="true" className="size-3.5" />
             </Button>
           </div>
+
+          {!isWorking && onGenerateStageDrafts && stageDraftLabel ? (
+            <Button
+              className="h-7.5 w-full justify-between gap-1.5 border-dashed border-info/40 bg-info/5 px-2.5 text-xs font-medium text-info hover:bg-info/10 hover:text-info"
+              data-testid="advice-dock-generate-stage-btn"
+              onClick={onGenerateStageDrafts}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <WandSparklesIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">{stageDraftLabel}</span>
+              </span>
+              <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            </Button>
+          ) : null}
 
           {nextActions.length > 0 && onNextAction ? (
             <div className="flex flex-col gap-1.5" data-testid="advice-next-actions">

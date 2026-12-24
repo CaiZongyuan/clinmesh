@@ -441,6 +441,7 @@ export interface ClinicianAssistantSidebarProps {
   locale: WorkspaceLocale
   open: boolean
   onAdvice?: (() => void) | undefined
+  onActivityChange?: ((activity: { readonly running: boolean; readonly label: string | null }) => void) | undefined
   onCollapse: () => void
   onExpand: () => void
   onRunningChange?: (running: boolean) => void
@@ -448,7 +449,7 @@ export interface ClinicianAssistantSidebarProps {
 }
 
 export function ClinicianAssistantSidebar({
-  embedded = false, locale, open, onAdvice, onCollapse, onExpand, onRunningChange, session,
+  embedded = false, locale, open, onAdvice, onActivityChange, onCollapse, onExpand, onRunningChange, session,
 }: ClinicianAssistantSidebarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -491,6 +492,28 @@ export function ClinicianAssistantSidebar({
     showSettingsLink, startNewDraftSession, isSessionReadOnly, sessionRecovery, statusNotice, stopMutation,
   } = controller
   useEffect(() => { onRunningChange?.(isRunning) }, [isRunning, onRunningChange])
+  const liveActivityLabel = (() => {
+    if (!isRunning) return null
+    const messages = activeDetail?.messages ?? []
+    let fallbackTool: string | null = null
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]!
+      if (msg.role !== 'assistant') continue
+      for (let j = msg.blocks.length - 1; j >= 0; j -= 1) {
+        const block = msg.blocks[j]!
+        if (block.type !== 'tool-call') continue
+        if (block.status === 'running') {
+          return describeToolPresence(block.name, zh).headline
+        }
+        if (fallbackTool === null) fallbackTool = block.name
+      }
+      break
+    }
+    return fallbackTool !== null ? describeToolPresence(fallbackTool, zh).headline : null
+  })()
+  useEffect(() => {
+    onActivityChange?.({ running: isRunning, label: liveActivityLabel })
+  }, [isRunning, liveActivityLabel, onActivityChange])
   const quoteReady = open && controller.sessionsQuery.isSuccess
     && (selectedSessionId === null ? sessions.length === 0 || controller.composingNewSession : activeDetail != null)
   const loadingQuoteTarget = open && (controller.sessionsQuery.isPending
@@ -585,9 +608,9 @@ export function ClinicianAssistantSidebar({
           selectedSessionId={selectedSessionId} sessions={sessions} workspaceId={session.actor.workspaceId} zh={zh} />
         <DropdownMenu><DropdownMenuTrigger render={<Button aria-label={zh ? '更多助手操作' : 'More assistant actions'} size="icon-sm" variant="ghost" />}><MoreHorizontalIcon aria-hidden="true" /></DropdownMenuTrigger>
           <DropdownMenuContent>
-            <DropdownMenuItem onClick={() => openFullChat()}>{zh ? '在全屏聊天中打开' : 'Open in Chat'}</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => { void navigate({ to: '/settings/models' }) }}>{zh ? '模型设置' : 'Model settings'}</DropdownMenuItem>
-            {import.meta.env.DEV ? <DropdownMenuItem onClick={() => { void navigate({ to: '/settings/developer/reflections' }) }}>{zh ? '开发者工具' : 'Developer tools'}</DropdownMenuItem> : null}
+            <DropdownMenuItem className="whitespace-nowrap" onClick={() => openFullChat()}>{zh ? '在聊天中打开' : 'Open in Chat'}</DropdownMenuItem>
+            <DropdownMenuItem className="whitespace-nowrap" onClick={() => { void navigate({ to: '/settings/models' }) }}>{zh ? '模型设置' : 'Model settings'}</DropdownMenuItem>
+            {import.meta.env.DEV ? <DropdownMenuItem className="whitespace-nowrap" onClick={() => { void navigate({ to: '/settings/developer/reflections' }) }}>{zh ? '开发者工具' : 'Developer tools'}</DropdownMenuItem> : null}
           </DropdownMenuContent>
         </DropdownMenu>
         {!embedded ? <Button aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'} onClick={onCollapse} size="icon-sm" variant="ghost"><PanelRightCloseIcon aria-hidden="true" /></Button> : null}

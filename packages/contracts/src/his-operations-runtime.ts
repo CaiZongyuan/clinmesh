@@ -69,6 +69,8 @@ import {
   adoptClinicalChangesetResponseSchema,
   dismissClinicalChangesetInputSchema,
   dismissClinicalChangesetResponseSchema,
+  restoreClinicalChangesetInputSchema,
+  restoreClinicalChangesetResponseSchema,
   editClinicalChangesetInputSchema,
   editClinicalChangesetResponseSchema,
   previewClinicalChangesetSignInputSchema,
@@ -1996,6 +1998,16 @@ const rawOperationRuntimeDefinitions = [
     id: 'clinical-changeset.dismiss',
     input: dismissClinicalChangesetInputSchema,
     output: dismissClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/restore',
+      encodeBody: raw => ({ input: restoreClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.restore',
+    input: restoreClinicalChangesetInputSchema,
+    output: restoreClinicalChangesetResponseSchema,
   },
   {
     http: {

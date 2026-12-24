@@ -31,7 +31,9 @@ import {
   CHANGESET_GROUP_STEP_NO,
   adoptClinicalChangesetRequestSchema,
   canonicalJsonStringify,
+  changesetGroupSlotKey,
   dismissClinicalChangesetRequestSchema,
+  restoreClinicalChangesetRequestSchema,
   editClinicalChangesetRequestSchema,
   isEnabledChangesetGroupKind,
   parseChangesetFieldPath,
@@ -2924,22 +2926,28 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
             return errorResponse(409, 'CHANGESET_REV_CONFLICT', '草稿编号跨组重号，请指定组号。')
           }
           const targetGroup = matches[0]!
+          const removed = targetGroup.agentDrafts.filter(item => item.draftId === draftId)
           targetGroup.agentDrafts = targetGroup.agentDrafts.filter(item => item.draftId !== draftId)
+          targetGroup.dismissedAgentDrafts = [...(targetGroup.dismissedAgentDrafts ?? []).filter(item => item.draftId !== draftId), ...removed].slice(-32)
           targetGroup.updatedAt = ts
           dismissedDraftIds.push(draftId)
         }
       } else {
         for (const group of next.groups) {
           if (group.status !== 'draft') continue
+          const removed: typeof group.agentDrafts = []
           const kept = group.agentDrafts.filter(item => {
             if (item.turnId === input.turnId) {
               dismissedDraftIds.push(item.draftId)
+              removed.push(item)
               return false
             }
             return true
           })
           if (kept.length !== group.agentDrafts.length) {
             group.agentDrafts = kept
+            const removedIds = new Set(removed.map(item => item.draftId))
+            group.dismissedAgentDrafts = [...(group.dismissedAgentDrafts ?? []).filter(item => !removedIds.has(item.draftId)), ...removed].slice(-32)
             group.updatedAt = ts
           }
         }
@@ -2951,6 +2959,95 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
         data: {
           changeset: cloneValue(next),
           dismissedDraftIds,
+        },
+        effects: [{
+          kind: 'updated',
+          reference: `ClinicalChangeset/${next.changesetId}`,
+          versionId: String(next.rev),
+        }],
+        requestId: nextId('req-sandbox'),
+        warnings: [],
+      })
+    }
+    if (pathname === '/api/his/v1/clinical-changesets/actions/restore' && method === 'POST') {
+      const parsed = restoreClinicalChangesetRequestSchema.safeParse(body)
+      if (!parsed.success) {
+        return errorResponse(400, 'INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('; '))
+      }
+      const { input } = parsed.data
+      const key = changesetKey(input.subjectKind, input.subjectId)
+      const existing = state.changesets.get(key)
+      if (existing === undefined) {
+        return errorResponse(404, 'CHANGESET_NOT_FOUND', '未找到待签批变更。')
+      }
+      if (input.expectedRev !== existing.rev) {
+        return errorResponse(409, 'CHANGESET_REV_CONFLICT', '待签批变更已更新，请重新读取后再恢复。')
+      }
+      const ts = nowIso()
+      const next: ClinicalChangesetView = {
+        ...cloneValue(existing),
+        rev: existing.rev + 1,
+        lastPreview: null,
+        lastPreviewRev: null,
+        lastPreviewAt: null,
+        updatedAt: ts,
+      }
+      const restoredDraftIds: string[] = []
+      const candidates = next.groups.filter(group =>
+        (group.status === 'draft' || group.status === 'discarded')
+        && (input.groupId === undefined || group.groupId === input.groupId),
+      )
+      for (const draftId of input.draftIds) {
+        const matches = candidates.filter(group => (group.dismissedAgentDrafts ?? []).some(item => item.draftId === draftId))
+        if (matches.length === 0) {
+          return errorResponse(404, 'CHANGESET_DRAFT_NOT_FOUND', `未找到待恢复草稿：${draftId}`)
+        }
+        if (matches.length > 1) {
+          return errorResponse(409, 'CHANGESET_REV_CONFLICT', '草稿编号跨组重号，请指定组号。')
+        }
+        const targetGroup = matches[0]!
+        const item = (targetGroup.dismissedAgentDrafts ?? []).find(entry => entry.draftId === draftId)!
+        targetGroup.dismissedAgentDrafts = (targetGroup.dismissedAgentDrafts ?? []).filter(entry => entry.draftId !== draftId)
+        if (targetGroup.dismissedAgentDrafts.length === 0) delete targetGroup.dismissedAgentDrafts
+        targetGroup.updatedAt = ts
+        if (targetGroup.status === 'draft') {
+          if (!targetGroup.agentDrafts.some(entry => entry.draftId === draftId)) {
+            targetGroup.agentDrafts.push(item)
+          }
+        } else {
+          const targetSlot = changesetGroupSlotKey(targetGroup.groupKind, targetGroup.investigationKind)
+          const existingDraft = targetSlot === null
+            ? undefined
+            : next.groups.find(group =>
+                group.status === 'draft' && changesetGroupSlotKey(group.groupKind, group.investigationKind) === targetSlot,
+              )
+          if (existingDraft) {
+            if (!existingDraft.agentDrafts.some(entry => entry.draftId === draftId)) {
+              existingDraft.agentDrafts.push(item)
+            }
+            existingDraft.updatedAt = ts
+          } else {
+            next.groups.push({
+              ...cloneValue(targetGroup),
+              groupId: nextId('grp-sandbox'),
+              createdSeq: Math.max(0, ...next.groups.map(group => group.createdSeq)) + 1,
+              status: 'draft',
+              payload: {},
+              agentDrafts: [item],
+              dismissedAgentDrafts: undefined,
+              createdAt: ts,
+              updatedAt: ts,
+            })
+          }
+        }
+        restoredDraftIds.push(draftId)
+      }
+      state.changesets.set(key, next)
+      return jsonResponse({
+        auditId: nextId('aud-sandbox'),
+        data: {
+          changeset: cloneValue(next),
+          restoredDraftIds,
         },
         effects: [{
           kind: 'updated',

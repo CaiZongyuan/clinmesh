@@ -149,10 +149,10 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(353)
+    expect(operations).toHaveLength(354)
     expect(operations.filter(operation => operation.ownerModule === 'pharmacy')).toHaveLength(27)
-    expect(operations.filter(operation => operation.roles.includes('outpatient-doctor'))).toHaveLength(151)
-    expect(operations.filter(operation => operation.skill === 'clinmesh-doctor')).toHaveLength(133)
+    expect(operations.filter(operation => operation.roles.includes('outpatient-doctor'))).toHaveLength(152)
+    expect(operations.filter(operation => operation.skill === 'clinmesh-doctor')).toHaveLength(134)
     expect(operations.find(operation => operation.id === 'encounter.medication-conclusion.withdraw-none')).toMatchObject({
       ownerModule: 'pharmacy',
       skill: 'clinmesh-doctor',
@@ -228,6 +228,7 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/clinical-changesets/actions/edit',
       'POST /api/his/v1/clinical-changesets/actions/adopt',
       'POST /api/his/v1/clinical-changesets/actions/dismiss',
+      'POST /api/his/v1/clinical-changesets/actions/restore',
       'POST /api/his/v1/clinical-changesets/actions/preview-sign',
       'POST /api/his/v1/clinical-changesets/actions/sign',
       'POST /api/his/v1/clinical-changesets/actions/recover',
