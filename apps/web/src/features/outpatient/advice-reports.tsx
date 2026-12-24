@@ -84,7 +84,7 @@ export function AdviceReports({ detail, locale, onRead, onReview, embedded = fal
   if (embedded) {
     return (
       <div className="space-y-1">
-        <div className="text-xs font-semibold text-muted-foreground">{zh ? '本院报告' : 'Local reports'}</div>
+        <h4 className="m-0 text-xs font-semibold text-muted-foreground">{zh ? '本院报告' : 'Local reports'}</h4>
         {body}
       </div>
     )

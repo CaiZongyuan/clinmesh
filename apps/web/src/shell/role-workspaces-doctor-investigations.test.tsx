@@ -1816,7 +1816,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await screen.findByText('甲型流感抗原')).toBeTruthy()
     expect(screen.getAllByText('阳性')).toHaveLength(2)
     expect(screen.getByText(/6\.8.*×10⁹\/L/)).toBeTruthy()
-    expect(screen.getByText(/磷酸奥司他韦过敏/)).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '当前患者' })).getByText(/磷酸奥司他韦过敏/)).toBeTruthy()
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
     await openRoleWorkspaceTab(user, '病历')
     await user.click(screen.getByRole('button', { name: '开始复诊' }))

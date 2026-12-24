@@ -207,7 +207,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, 临床右栏瘦身�
     await expect(sidebar.getByTestId('assistant-reply-turn').last()).toBeVisible({ timeout: 10_000 })
 
     await expect(sidebar.getByRole('button', { name: '从当前会话创建分支', exact: true })).toHaveCount(0)
-    await expect(sidebar.getByRole('button', { name: '宽屏阅读模式', exact: true })).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: '宽屏阅读模式', exact: true })).toBeVisible()
 
     // Reload browser page and verify pi-durable SQLite session history, Compaction divider & Context Ring restore seamlessly
     await page.reload({ waitUntil: 'domcontentloaded' })
