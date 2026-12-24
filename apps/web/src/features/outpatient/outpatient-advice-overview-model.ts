@@ -60,6 +60,11 @@ export interface AdviceOverviewDiagnosisAssessmentItem {
   readonly missingEvidence?: string | undefined
 }
 
+export interface AdviceOverviewCandidateAnnotation {
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
+}
+
 export interface AdviceOverviewOrderedWorkupEntry {
   readonly id: string
   readonly name: string
@@ -107,6 +112,7 @@ export interface OutpatientAdviceOverviewModel {
     readonly confirmedEntries: readonly AdviceOverviewDiagnosisEntry[]
     readonly draftEntries: readonly AdviceOverviewDiagnosisEntry[]
     readonly assessmentItems: readonly AdviceOverviewDiagnosisAssessmentItem[]
+    readonly candidateAnnotations: Readonly<Record<string, AdviceOverviewCandidateAnnotation>>
     readonly updated: boolean
   }
   readonly workup: {
@@ -609,16 +615,37 @@ export function deriveOutpatientAdviceOverview(
       }
     })
 
+  const candidateAnnotations: Record<string, AdviceOverviewCandidateAnnotation> = {}
+  for (const cand of differentialCandidates) {
+    const candLabelNorm = normalizeDiagnosisText(cand.label)
+    const candLabelLower = cand.label.toLowerCase()
+    for (let i = 0; i < llmDxItems.length; i++) {
+      if (consumedDxItemIndexes.has(i)) continue
+      const item = llmDxItems[i]!
+      const itemCodeLower = item.code?.trim().toLowerCase()
+      const itemLabelNorm = normalizeDiagnosisText(item.label)
+      const matched = (item.candidateId !== undefined && item.candidateId === cand.id)
+        || (itemCodeLower !== undefined && itemCodeLower.length > 0 && candLabelLower.includes(itemCodeLower))
+        || (itemLabelNorm.length > 0 && candLabelNorm.includes(itemLabelNorm))
+      if (matched) {
+        consumedDxItemIndexes.add(i)
+        if (item.rationale || item.missingEvidence) {
+          candidateAnnotations[cand.id] = {
+            ...(item.rationale ? { rationale: item.rationale } : {}),
+            ...(item.missingEvidence ? { missingEvidence: item.missingEvidence } : {}),
+          }
+        }
+        break
+      }
+    }
+  }
+
   const assessmentItems: AdviceOverviewDiagnosisAssessmentItem[] = llmDxItems.flatMap((item, index) => {
     if (consumedDxItemIndexes.has(index)) return []
-    const matchedCandidate = differentialCandidates.find(cand =>
-      (item.candidateId && cand.id === item.candidateId)
-      || (item.code && cand.label.toLowerCase().includes(item.code.toLowerCase()))
-      || normalizeDiagnosisText(cand.label).includes(normalizeDiagnosisText(item.label)),
-    )
+    const keySuffix = item.candidateId ?? item.code ?? normalizeDiagnosisText(item.label)
     return [{
-      id: `llm-dx:${item.candidateId ?? item.code ?? index}`,
-      ...(matchedCandidate?.id ?? item.candidateId ? { candidateId: matchedCandidate?.id ?? item.candidateId } : {}),
+      id: `llm-dx:${index}:${keySuffix}`,
+      ...(item.candidateId ? { candidateId: item.candidateId } : {}),
       ...(item.code ? { code: item.code } : {}),
       label: item.label,
       ...(item.rationale ? { rationale: item.rationale } : {}),
@@ -652,7 +679,7 @@ export function deriveOutpatientAdviceOverview(
   const dxRationale = canShowDxGuidance ? revision?.guidance?.rationale?.trim() || undefined : undefined
   const dxMissingEvidence = canShowDxGuidance ? revision?.guidance?.limitation?.trim() || undefined : undefined
 
-  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? Math.max(differentialCandidates.length, assessmentItems.length) : 0)
+  const dxTotal = confirmedEntries.length + draftEntries.length + (hasActiveSpecialtyPack ? differentialCandidates.length + assessmentItems.length : 0)
   const dxCollapsedHint = confirmedEntries.length > 0
     ? `${confirmedEntries[0]!.display}${dxTotal > 1 ? (zh ? ` 等 ${dxTotal} 项` : ` +${dxTotal - 1}`) : ''}`
     : draftEntries.length > 0
@@ -821,6 +848,7 @@ export function deriveOutpatientAdviceOverview(
       confirmedEntries,
       draftEntries,
       assessmentItems,
+      candidateAnnotations,
       updated: updatedSet.has('differential'),
     },
     workup: {

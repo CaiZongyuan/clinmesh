@@ -350,6 +350,12 @@ describe('deriveOutpatientAdviceOverview', () => {
             rationale: '突发胸闷需排查肺血管事件。',
             missingEvidence: '尚缺 D-二聚体与下肢深静脉超声。',
           },
+          {
+            code: 'I71.0',
+            label: '主动脉夹层',
+            rationale: '高血压伴胸闷需警惕大血管病变。',
+            missingEvidence: '尚缺双上肢血压对比与 CTA。',
+          },
         ],
       },
       workup: {
@@ -364,7 +370,7 @@ describe('deriveOutpatientAdviceOverview', () => {
       },
     }
 
-    // 1. 专病启用态：优先消费 clinicalOverview，单条诊断精准匹配支持依据与缺乏证据，未匹配项进入 assessmentItems
+    // 1. 专病启用态：优先消费 clinicalOverview；已录诊断挂载依据，匹配候选的待排项挂入 candidateAnnotations（不重复进 assessmentItems），未匹配纯鉴别项进 assessmentItems
     const specialtyModel = deriveOutpatientAdviceOverview({
       detail: baseDetail({
         clinicalDocument: {
@@ -393,13 +399,16 @@ describe('deriveOutpatientAdviceOverview', () => {
       rationale: '典型劳力诱发胸闷、休息数分钟缓解，合并血压偏高。',
       missingEvidence: '尚缺 12 导联心电图与肌钙蛋白。',
     })
+    expect(specialtyModel.diagnosis.candidateAnnotations['cand-pe']).toEqual({
+      rationale: '突发胸闷需排查肺血管事件。',
+      missingEvidence: '尚缺 D-二聚体与下肢深静脉超声。',
+    })
     expect(specialtyModel.diagnosis.assessmentItems).toEqual([
       expect.objectContaining({
-        candidateId: 'cand-pe',
-        code: 'I26.9',
-        label: '急性肺栓塞',
-        rationale: '突发胸闷需排查肺血管事件。',
-        missingEvidence: '尚缺 D-二聚体与下肢深静脉超声。',
+        code: 'I71.0',
+        label: '主动脉夹层',
+        rationale: '高血压伴胸闷需警惕大血管病变。',
+        missingEvidence: '尚缺双上肢血压对比与 CTA。',
       }),
     ])
     expect(specialtyModel.workup.goal).toBe(richOverview.workup.goal)

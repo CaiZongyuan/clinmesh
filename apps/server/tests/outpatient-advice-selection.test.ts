@@ -125,7 +125,23 @@ it('clinicalOverview 安全守卫：专病态保留四卡、普通号硬剥离�
     keyInfo: { infoGaps: ['合法缺口'] },
   })
 
-  // 4. adviceOutputContract 容错降级：clinicalOverview 超限或结构非法时剥离降级，不放大整轮校验失败
+  // 4. candidateId 白名单剥离与 diagnosis.items 去重
+  const whitelistSanitized = sanitizeClinicalOverview({
+    diagnosis: {
+      items: [
+        { candidateId: 'dx-valid', code: 'I20.800', label: '劳力性心绞痛', rationale: '第一条保留' },
+        { candidateId: 'dx-valid', code: 'I20.800', label: '劳力性心绞痛（重复）', rationale: '重复应被去重' },
+        { candidateId: 'dx-hallucinated', code: 'I26.9', label: '急性肺栓塞', rationale: '无效 candidateId 被剥离但保留诊断' },
+        { code: 'i26.9', label: '肺栓塞重复码', rationale: '同 code 忽略大小写去重' },
+      ],
+    },
+  }, { hasActivePack: true, allowedCandidateIds: new Set(['dx-valid']) })
+  expect(whitelistSanitized?.diagnosis?.items).toEqual([
+    { candidateId: 'dx-valid', code: 'I20.800', label: '劳力性心绞痛', rationale: '第一条保留' },
+    { code: 'I26.9', label: '急性肺栓塞', rationale: '无效 candidateId 被剥离但保留诊断' },
+  ])
+
+  // 5. adviceOutputContract 容错降级：clinicalOverview 超限或结构非法时剥离降级，不放大整轮校验失败
   const contract = adviceOutputContract([], false, { packs: [], guidelines: [], evidence: [], hasActivePack: true })
   const parsedWithOversizedOverview = contract.parse({
     judgment: '活动后胸闷 3 周。',

@@ -147,6 +147,42 @@ function buildStageDraftRequest(
 
 export { AdviceReports, type NewAdviceDocument } from './advice-reports.tsx'
 
+function DiagnosisEvidenceDetails({
+  rationale,
+  missingEvidence,
+  zh,
+  testIdPrefix,
+}: {
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
+  readonly zh: boolean
+  readonly testIdPrefix?: string | undefined
+}): React.JSX.Element | null {
+  if (!rationale && !missingEvidence) return null
+  return (
+    <>
+      {rationale ? (
+        <p
+          className="m-0 text-xs break-words text-muted-foreground"
+          data-testid={testIdPrefix ? `${testIdPrefix}-rationale` : undefined}
+        >
+          <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+          {rationale}
+        </p>
+      ) : null}
+      {missingEvidence ? (
+        <p
+          className="m-0 text-xs break-words text-warning"
+          data-testid={testIdPrefix ? `${testIdPrefix}-missing` : undefined}
+        >
+          <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+          {missingEvidence}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 function OverviewCollapsibleCard({
   cardKey,
   title,
@@ -841,18 +877,12 @@ export function AdviceCards({
                   </Badge>
                 </div>
                 {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
-                {entry.rationale ? (
-                  <p className="m-0 text-xs break-words text-muted-foreground" data-testid="diagnosis-entry-rationale">
-                    <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
-                    {entry.rationale}
-                  </p>
-                ) : null}
-                {entry.missingEvidence ? (
-                  <p className="m-0 text-xs break-words text-warning" data-testid="diagnosis-entry-missing">
-                    <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
-                    {entry.missingEvidence}
-                  </p>
-                ) : null}
+                <DiagnosisEvidenceDetails
+                  missingEvidence={entry.missingEvidence}
+                  rationale={entry.rationale}
+                  testIdPrefix="diagnosis-entry"
+                  zh={zh}
+                />
               </div>
             ))}
 
@@ -873,18 +903,12 @@ export function AdviceCards({
                   </Badge>
                 </div>
                 {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
-                {entry.rationale ? (
-                  <p className="m-0 text-xs break-words text-muted-foreground" data-testid="diagnosis-entry-rationale">
-                    <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
-                    {entry.rationale}
-                  </p>
-                ) : null}
-                {entry.missingEvidence ? (
-                  <p className="m-0 text-xs break-words text-warning" data-testid="diagnosis-entry-missing">
-                    <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
-                    {entry.missingEvidence}
-                  </p>
-                ) : null}
+                <DiagnosisEvidenceDetails
+                  missingEvidence={entry.missingEvidence}
+                  rationale={entry.rationale}
+                  testIdPrefix="diagnosis-entry"
+                  zh={zh}
+                />
               </div>
             ))}
 
@@ -906,18 +930,11 @@ export function AdviceCards({
                         {zh ? '待排鉴别' : 'Differential'}
                       </Badge>
                     </div>
-                    {item.rationale ? (
-                      <p className="m-0 break-words text-muted-foreground">
-                        <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
-                        {item.rationale}
-                      </p>
-                    ) : null}
-                    {item.missingEvidence ? (
-                      <p className="m-0 break-words text-warning">
-                        <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
-                        {item.missingEvidence}
-                      </p>
-                    ) : null}
+                    <DiagnosisEvidenceDetails
+                      missingEvidence={item.missingEvidence}
+                      rationale={item.rationale}
+                      zh={zh}
+                    />
                   </div>
                 ))}
               </div>
@@ -954,6 +971,7 @@ export function AdviceCards({
               <div className="space-y-1">
                 <h4 className="m-0 text-xs font-semibold text-muted-foreground">{headings.differential}</h4>
                 <AdviceCandidatesList
+                  annotations={overview.diagnosis.candidateAnnotations}
                   caseId={caseId}
                   detail={detail}
                   disabled={candidateDisabled}

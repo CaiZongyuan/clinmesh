@@ -3,6 +3,7 @@ import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  CLINICAL_OVERVIEW_LIMITS,
   outpatientAdviceClinicalOverviewSchema,
   outpatientAdviceSchema,
   generalAdviceSchema,
@@ -71,18 +72,26 @@ const OVERVIEW_TREATMENT_KEYS = new Set(['goal', 'strategy', 'medicationNotes', 
  * 服务端单一真相源安全守卫与容错降级：
  * 1. 普通号（未启用专病包）强制剥离 diagnosis/workup/treatment，仅允许保留 keyInfo；
  * 2. 对全部文本执行违禁模式与“中医/西医”标签拦截；
- * 3. 超长、超数组上限或局部结构异常时安全降级剥离，不阻断核心 general 与 candidates 产出。
+ * 3. 若传入本轮 differential 候选白名单，自动剥离不在白名单中的无效 candidateId 并对 diagnosis.items 去重；
+ * 4. 超长、超数组上限或局部结构异常时安全降级剥离，不阻断核心 general 与 candidates 产出。
  */
 export function sanitizeClinicalOverview(
   raw: unknown,
-  options: { readonly hasActivePack: boolean },
+  options: {
+    readonly hasActivePack: boolean
+    readonly allowedCandidateIds?: ReadonlySet<string> | undefined
+  },
 ): OutpatientAdviceClinicalOverview | undefined {
   if (!isPlainRecord(raw)) return undefined
   const result: Partial<OutpatientAdviceClinicalOverview> = {}
 
   if (isPlainRecord(raw.keyInfo) && !hasUnknownKeys(raw.keyInfo, OVERVIEW_KEY_INFO_KEYS)) {
-    const summary = sanitizeOverviewText(raw.keyInfo.summary, 320)
-    const infoGaps = sanitizeOverviewTextArray(raw.keyInfo.infoGaps, 160, 6)
+    const summary = sanitizeOverviewText(raw.keyInfo.summary, CLINICAL_OVERVIEW_LIMITS.keyInfoSummaryMax)
+    const infoGaps = sanitizeOverviewTextArray(
+      raw.keyInfo.infoGaps,
+      CLINICAL_OVERVIEW_LIMITS.keyInfoGapMax,
+      CLINICAL_OVERVIEW_LIMITS.keyInfoGapCountMax,
+    )
     if (summary || infoGaps) {
       result.keyInfo = {
         ...(summary ? { summary } : {}),
@@ -93,18 +102,29 @@ export function sanitizeClinicalOverview(
 
   if (options.hasActivePack) {
     if (isPlainRecord(raw.diagnosis) && !hasUnknownKeys(raw.diagnosis, OVERVIEW_DIAGNOSIS_KEYS)) {
-      const intro = sanitizeOverviewText(raw.diagnosis.intro, 240)
+      const intro = sanitizeOverviewText(raw.diagnosis.intro, CLINICAL_OVERVIEW_LIMITS.diagnosisIntroMax)
       let items: OutpatientAdviceClinicalOverviewDiagnosisItem[] | undefined
-      if (Array.isArray(raw.diagnosis.items) && raw.diagnosis.items.length <= 6) {
+      if (Array.isArray(raw.diagnosis.items) && raw.diagnosis.items.length <= CLINICAL_OVERVIEW_LIMITS.diagnosisItemCountMax) {
         const cleanedItems: OutpatientAdviceClinicalOverviewDiagnosisItem[] = []
+        const seenKeys = new Set<string>()
         for (const entry of raw.diagnosis.items) {
           if (!isPlainRecord(entry) || hasUnknownKeys(entry, OVERVIEW_DIAGNOSIS_ITEM_KEYS)) continue
-          const label = sanitizeOverviewText(entry.label, 120)
+          const label = sanitizeOverviewText(entry.label, CLINICAL_OVERVIEW_LIMITS.diagnosisLabelMax)
           if (!label) continue
-          const candidateId = sanitizeOverviewText(entry.candidateId, 128)
-          const code = sanitizeOverviewText(entry.code, 128)
-          const rationale = sanitizeOverviewText(entry.rationale, 240)
-          const missingEvidence = sanitizeOverviewText(entry.missingEvidence, 200)
+          const rawCandidateId = sanitizeOverviewText(entry.candidateId, CLINICAL_OVERVIEW_LIMITS.diagnosisCandidateIdMax)
+          const candidateId = rawCandidateId && (!options.allowedCandidateIds || options.allowedCandidateIds.has(rawCandidateId))
+            ? rawCandidateId
+            : undefined
+          const code = sanitizeOverviewText(entry.code, CLINICAL_OVERVIEW_LIMITS.diagnosisCodeMax)
+          const dedupeKey = candidateId
+            ? `id:${candidateId}`
+            : code
+              ? `code:${code.toLowerCase()}`
+              : `label:${label.toLowerCase().replace(/\s+/gu, '')}`
+          if (seenKeys.has(dedupeKey)) continue
+          seenKeys.add(dedupeKey)
+          const rationale = sanitizeOverviewText(entry.rationale, CLINICAL_OVERVIEW_LIMITS.diagnosisRationaleMax)
+          const missingEvidence = sanitizeOverviewText(entry.missingEvidence, CLINICAL_OVERVIEW_LIMITS.diagnosisMissingEvidenceMax)
           cleanedItems.push({
             ...(candidateId ? { candidateId } : {}),
             ...(code ? { code } : {}),
@@ -124,8 +144,8 @@ export function sanitizeClinicalOverview(
     }
 
     if (isPlainRecord(raw.workup) && !hasUnknownKeys(raw.workup, OVERVIEW_WORKUP_KEYS)) {
-      const goal = sanitizeOverviewText(raw.workup.goal, 200)
-      const strategy = sanitizeOverviewText(raw.workup.strategy, 240)
+      const goal = sanitizeOverviewText(raw.workup.goal, CLINICAL_OVERVIEW_LIMITS.workupGoalMax)
+      const strategy = sanitizeOverviewText(raw.workup.strategy, CLINICAL_OVERVIEW_LIMITS.workupStrategyMax)
       if (goal || strategy) {
         result.workup = {
           ...(goal ? { goal } : {}),
@@ -135,10 +155,14 @@ export function sanitizeClinicalOverview(
     }
 
     if (isPlainRecord(raw.treatment) && !hasUnknownKeys(raw.treatment, OVERVIEW_TREATMENT_KEYS)) {
-      const goal = sanitizeOverviewText(raw.treatment.goal, 200)
-      const strategy = sanitizeOverviewText(raw.treatment.strategy, 240)
-      const medicationNotes = sanitizeOverviewTextArray(raw.treatment.medicationNotes, 180, 4)
-      const dispositionAlert = sanitizeOverviewText(raw.treatment.dispositionAlert, 240)
+      const goal = sanitizeOverviewText(raw.treatment.goal, CLINICAL_OVERVIEW_LIMITS.treatmentGoalMax)
+      const strategy = sanitizeOverviewText(raw.treatment.strategy, CLINICAL_OVERVIEW_LIMITS.treatmentStrategyMax)
+      const medicationNotes = sanitizeOverviewTextArray(
+        raw.treatment.medicationNotes,
+        CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteMax,
+        CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteCountMax,
+      )
+      const dispositionAlert = sanitizeOverviewText(raw.treatment.dispositionAlert, CLINICAL_OVERVIEW_LIMITS.treatmentDispositionAlertMax)
       if (goal || strategy || medicationNotes || dispositionAlert) {
         result.treatment = {
           ...(goal ? { goal } : {}),
@@ -208,35 +232,40 @@ export function adviceOutputContract(
   const nullableId = (values: string[]) => values.length ? z.enum(values).nullable() : z.null()
   const nullableText = (maxLen: number) => z.string().trim().min(1).max(maxLen).nullable()
   const nullableTextArray = (maxLen: number, maxItems: number) => z.array(z.string().trim().min(1).max(maxLen)).max(maxItems).nullable()
+  const differentialCandidateIds = [...new Set(candidates.filter(item => item.kind === 'differential').map(item => item.id))]
+  const allowedDifferentialCandidateIdSet = new Set(differentialCandidateIds)
   const clinicalOverviewWire = z.strictObject({
     keyInfo: z.strictObject({
-      summary: nullableText(320),
-      infoGaps: nullableTextArray(160, 6),
+      summary: nullableText(CLINICAL_OVERVIEW_LIMITS.keyInfoSummaryMax),
+      infoGaps: nullableTextArray(CLINICAL_OVERVIEW_LIMITS.keyInfoGapMax, CLINICAL_OVERVIEW_LIMITS.keyInfoGapCountMax),
     }).nullable(),
     diagnosis: hasActivePack
       ? z.strictObject({
-          intro: nullableText(240),
+          intro: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisIntroMax),
           items: z.array(z.strictObject({
-            candidateId: nullableText(128),
-            code: nullableText(128),
-            label: z.string().trim().min(1).max(120),
-            rationale: nullableText(240),
-            missingEvidence: nullableText(200),
-          })).max(6).nullable(),
+            candidateId: nullableId(differentialCandidateIds),
+            code: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisCodeMax),
+            label: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisLabelMax),
+            rationale: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisRationaleMax),
+            missingEvidence: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisMissingEvidenceMax),
+          })).max(CLINICAL_OVERVIEW_LIMITS.diagnosisItemCountMax).nullable(),
         }).nullable()
       : z.null(),
     workup: hasActivePack
       ? z.strictObject({
-          goal: nullableText(200),
-          strategy: nullableText(240),
+          goal: nullableText(CLINICAL_OVERVIEW_LIMITS.workupGoalMax),
+          strategy: nullableText(CLINICAL_OVERVIEW_LIMITS.workupStrategyMax),
         }).nullable()
       : z.null(),
     treatment: hasActivePack
       ? z.strictObject({
-          goal: nullableText(200),
-          strategy: nullableText(240),
-          medicationNotes: nullableTextArray(180, 4),
-          dispositionAlert: nullableText(240),
+          goal: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentGoalMax),
+          strategy: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentStrategyMax),
+          medicationNotes: nullableTextArray(
+            CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteMax,
+            CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteCountMax,
+          ),
+          dispositionAlert: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentDispositionAlertMax),
         }).nullable()
       : z.null(),
   }).nullable()
@@ -265,7 +294,10 @@ export function adviceOutputContract(
       const parsed = schema.safeParse(candidate)
       if (!parsed.success) return schemaFailure(parsed.error, reject, candidate)
       const { checklist: decisions, clinicalOverview: rawOverview, ...output } = parsed.data
-      const clinicalOverview = sanitizeClinicalOverview(rawOverview, { hasActivePack })
+      const clinicalOverview = sanitizeClinicalOverview(rawOverview, {
+        hasActivePack,
+        allowedCandidateIds: allowedDifferentialCandidateIdSet,
+      })
       if (!decisions) return { ...output, ...(clinicalOverview ? { clinicalOverview } : {}) }
       const selected = output.candidateIds.filter(id => !Object.hasOwn(decisions, id))
       for (const [id, status] of Object.entries(decisions)) {
@@ -824,10 +856,9 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
         const ignoredCandidateSources = [...(previous?.ignoredCandidateSources ?? [])]
         const proposals = input.propose(selected, previous?.candidates ?? [], digest, ignoredCandidateSources)
         const guidelineRefs = localGuidelines.filter(ref => output.citedGuidelineIds.includes(ref.sourceId))
-        const clinicalOverview = sanitizeClinicalOverview(output.clinicalOverview, { hasActivePack })
         const snapshot = outpatientAdviceSchema.parse({
           ...assessment, evidence, general, factVersion,
-          ...(clinicalOverview && { clinicalOverview }),
+          ...(output.clinicalOverview && { clinicalOverview: output.clinicalOverview }),
           ...(suggested && { suggestedPack: { packId: suggested.packId, packVersion: suggested.packVersion, factVersion, quote } }),
           ignoredCandidateSources, candidates: proposals, updatedSections: updatedSections(previous, general, proposals),
           guidance: {
