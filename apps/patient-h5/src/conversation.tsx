@@ -179,7 +179,10 @@ export function Conversation({
           {view.opening.card && <AssistantCard card={view.opening.card} />}
         </div>
       )}
-      {view.opened && !view.receipt && view.messages.length === 0 && !pending && !view.speakingFor && onSelectRespondent && (
+      {view.opened && onSelectRespondent && (
+        respondentChoice !== undefined
+        || (!view.receipt && view.messages.length === 0 && !pending && !view.speakingFor)
+      ) && (
         <>
           <div className="msg a" data-slot="respondent-prompt">
             <p>请问这次是本人填写，还是帮家人填写？</p>

@@ -32,8 +32,8 @@ const baseView: Task = {
 }
 const props = { page: 'test', send: async () => true }
 describe('患者任务', () => {
-  it('挂号卡展示真实科室号别和候诊人数，聊天开场确认填写人不阻塞开口，顶部无本人下拉菜单', () => {
-    const { container, getByRole, getByLabelText, queryByRole } = render(
+  it('挂号卡展示真实科室号别和候诊人数，聊天开场确认填写人不阻塞开口，发消息后已选填写人对话保留不消失，顶部无本人下拉菜单', () => {
+    const { container, getByRole, getByLabelText, queryByRole, rerender } = render(
       <Previsit {...props} view={{ ...baseView, messages: [], turns: [] }} />,
     )
     for (const text of ['心血管内科', '冠心病专病门诊', '门诊楼 3 层 02 诊室', '等待叫号', '前面 2 人'])
@@ -54,6 +54,11 @@ describe('患者任务', () => {
     expect(container.querySelector('.who.proxy')?.textContent).toContain('帮家人填写')
     expect(container.textContent).not.toContain('本次角色卡')
     expect(container.textContent).not.toContain('规律口服阿托伐他汀')
+    // 发送首条症状消息后，前面已选的填写人对话必须继续留在聊天记录中
+    rerender(<Previsit {...props} view={baseView} />)
+    expect(container.textContent).toContain('请问这次是本人填写，还是帮家人填写？')
+    expect(container.textContent).toContain('好的，帮家人填写。')
+    expect(container.textContent).toContain('快走时胸口发紧')
   })
   it('自动折叠挂号条，核对后草稿保留，语音降级且人体图只发送原话', () => {
     const sent: unknown[] = []
