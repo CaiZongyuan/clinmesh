@@ -583,4 +583,107 @@ describe('预问诊四项核心运行态接线', () => {
     expect(parseAndMapVisionReply('{"kind":"unknown","items":[]}', '2026-12-24')).toBeUndefined()
     expect(parseAndMapVisionReply('{"kind":"lab","items":[]}', '2026-12-24')).toBeUndefined()
   })
+
+  it('继承系统默认时自动复用 ClinMesh「语音交互」已保存的百炼密钥，且独立配置密钥不串用', async context => {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-previsit-voice-inherit-'))
+    context.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const runtime = await createTestClinMeshRuntime({
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      migrationMode: 'apply',
+      demoPassword: PASSWORD,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      authBaseUrl: ORIGIN,
+      trustedOrigins: [ORIGIN],
+      authSecret: 'synthetic-wiring-auth-secret-at-least-32-chars',
+      cursorSecret: 'synthetic-wiring-cursor-secret-at-least-32-chars',
+      credentialMasterKey: 'synthetic-master-key-for-voice-inherit-32chars',
+      credentialsPath: join(dir, 'credentials.enc.json'),
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      skipStartupExamVerification: true,
+      trialEntryEnabled: true,
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const trialRes = await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'ent' }),
+    })
+    expect(trialRes.status).toBe(200)
+    const patientCookie = trialRes.headers.get('set-cookie')!.split(';')[0]!.trim()
+    const pageId = trialRes.headers.get('x-patient-page')!
+
+    // 1) 未配置任何语音密钥时，继承状态为 unconfigured 且患者端 stt/tts 均为 false
+    const beforeModels = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      headers: { cookie: adminCookie },
+    })
+    expect(beforeModels.status).toBe(200)
+    const beforeModelsJson = await beforeModels.json() as { effective: { stt: { available: boolean }; tts: { available: boolean } } }
+    expect(beforeModelsJson.effective.stt.available).toBe(false)
+    expect(beforeModelsJson.effective.tts.available).toBe(false)
+
+    const beforePatient = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie: patientCookie, 'x-patient-page': pageId },
+    })
+    expect(await beforePatient.json()).toMatchObject({ available: false, sttAvailable: false, ttsAvailable: false })
+
+    // 2) 通过 ClinMesh 自身「语音交互」凭据接口保存百炼 Key（模拟管理员在下方卡片点击保存）
+    const saveCred = await runtime.app.request('/api/settings/v1/credentials/voice', {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'sk-synthetic-shared-bailian-voice-key' }),
+    })
+    expect(saveCred.status, await saveCred.clone().text()).toBe(200)
+
+    // 3) 预问诊四类服务模型与患者端语音能力自动复用该百炼 Key
+    const afterModels = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      headers: { cookie: adminCookie },
+    })
+    expect(afterModels.status).toBe(200)
+    const afterModelsJson = await afterModels.json() as {
+      effective: {
+        stt: { available: boolean; effectiveSource: string; effectiveProvider: string | null }
+        tts: { available: boolean; effectiveSource: string; effectiveProvider: string | null }
+      }
+    }
+    expect(afterModelsJson.effective.stt).toMatchObject({
+      available: true,
+      effectiveSource: 'inherited-voice-default',
+      effectiveProvider: 'server',
+    })
+    expect(afterModelsJson.effective.tts).toMatchObject({
+      available: true,
+      effectiveSource: 'inherited-voice-default',
+      effectiveProvider: 'server',
+    })
+
+    const afterPatient = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie: patientCookie, 'x-patient-page': pageId },
+    })
+    expect(await afterPatient.json()).toMatchObject({ available: true, sttAvailable: true, ttsAvailable: true })
+
+    // 4) 清除共享百炼 Key 后，即使单独给 stt 配了自定义 Key，tts 继承仍保持不可用（绝不串用）
+    const delCred = await runtime.app.request('/api/settings/v1/credentials/voice', {
+      method: 'DELETE',
+      headers: { origin: ORIGIN, cookie: adminCookie },
+    })
+    expect(delCred.status).toBe(200)
+
+    const customStt = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        services: {
+          stt: { mode: 'custom', provider: 'bailian', modelId: 'paraformer-realtime-v2', apiKey: 'sk-custom-stt-only' },
+        },
+      }),
+    })
+    expect(customStt.status).toBe(200)
+
+    const isolatedPatient = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { cookie: patientCookie, 'x-patient-page': pageId },
+    })
+    expect(await isolatedPatient.json()).toMatchObject({ available: true, sttAvailable: true, ttsAvailable: false })
+  })
 })

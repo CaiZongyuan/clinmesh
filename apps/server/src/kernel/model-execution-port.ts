@@ -235,7 +235,11 @@ export type PrevisitRuntimeLlmTarget =
     }
 
 export type PrevisitRuntimeVoiceTarget =
-  | { readonly mode: 'inherit' }
+  | {
+      readonly mode: 'inherit'
+      readonly apiKey?: string | undefined
+      readonly workspace?: string | undefined
+    }
   | { readonly mode: 'mock'; readonly modelId: string }
   | {
       readonly mode: 'custom'

@@ -164,7 +164,7 @@ function sourceBadgeLabel(
     case 'inherited-server-default':
       return zh ? '继承服务端默认' : 'Inherited server default'
     case 'inherited-voice-default':
-      return zh ? '继承语音默认' : 'Inherited voice default'
+      return zh ? '复用系统语音' : 'Inherited ClinMesh voice'
     case 'inherited-mock':
       return zh ? '继承受控模拟' : 'Inherited controlled'
     case 'unconfigured':
@@ -358,6 +358,21 @@ export function PrevisitServiceModelsCard({
                         }}
                         value={draft.mode}
                       />
+                      {draft.mode === 'inherit' ? (
+                        <FieldDescription>
+                          {cap.id === 'stt' || cap.id === 'tts'
+                            ? (zh
+                                ? '自动复用下方 ClinMesh「语音交互」已保存的阿里云百炼或服务端语音配置；未配置云端语音时回退浏览器内置语音。'
+                                : 'Automatically reuses the ClinMesh Voice settings card below (Bailian / server voice); falls back to browser speech if unconfigured.')
+                            : cap.id === 'vision'
+                              ? (zh
+                                  ? '自动复用 ClinMesh 默认模型通道；如默认模型不支持图片输入，请切换为「独立配置」指定多模态视觉模型。'
+                                  : 'Reuses the default ClinMesh model channel; switch to Custom if the default model does not support image input.')
+                              : (zh
+                                  ? '自动复用 ClinMesh 系统默认对话模型通道。'
+                                  : 'Reuses the default ClinMesh chat model channel.')}
+                        </FieldDescription>
+                      ) : null}
                     </Field>
 
                     {draft.mode === 'custom' ? (

@@ -591,7 +591,9 @@ function buildWidgetReplyInstruction(widget: PrevisitWidget): string {
   const basePrefix = '控件已在下方展示。接下来请用 2～3 句温暖、自然、有引导性的口语回复（先用“您刚才提到……”承接新信息，再提出这 1 个问题）：不要叠加第二个问题，不要复述控件标题。'
   switch (widget.kind) {
     case 'body_atlas':
-      return `${basePrefix}轻引患者在下方示意图中点选最不舒服的区域（可多选，位置说不准也可以选不确定）。`
+      return widget.region === 'ear' || widget.region === 'head'
+        ? `${basePrefix}轻引患者直接点选下方最贴近的位置选项，位置说不准也可以选不确定位置（不要说成“人体示意图”）。`
+        : `${basePrefix}轻引患者在下方示意图中点选最不舒服的区域（可多选，位置说不准也可以选不确定）。`
     case 'scale':
       return widget.scaleType === 'temperature'
         ? `${basePrefix}请患者填写或拖动选择实测体温数值，没测过也可以直接说明。`

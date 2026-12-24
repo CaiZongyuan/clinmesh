@@ -95,6 +95,7 @@ export function VoiceSettingsCard({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
         queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+        queryClient.invalidateQueries({ queryKey: ['previsit-service-models'] }),
       ])
     },
     onError: (error) => {
@@ -118,6 +119,7 @@ export function VoiceSettingsCard({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
         queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+        queryClient.invalidateQueries({ queryKey: ['previsit-service-models'] }),
       ])
     },
     onError: (error) => {

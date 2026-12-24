@@ -94,6 +94,13 @@ function voiceErrorResponse(
 }
 
 function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceCredentialOverrides | undefined {
+  if (target.mode === 'inherit') {
+    if (!target.apiKey && !target.workspace) return undefined
+    return {
+      ...(target.apiKey ? { apiKey: target.apiKey } : {}),
+      ...(target.workspace ? { workspace: target.workspace } : {}),
+    }
+  }
   if (target.mode !== 'custom') return undefined
   const baseUrl = target.baseUrl
   const isWsUrl = typeof baseUrl === 'string' && /^wss?:\/\//i.test(baseUrl)
@@ -189,15 +196,17 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
         const sttTarget = resolvePrevisitVoice?.(patient.workspaceId, 'stt') ?? { mode: 'inherit' }
         const ttsTarget = resolvePrevisitVoice?.(patient.workspaceId, 'tts') ?? { mode: 'inherit' }
         const baseConfig = voice.getConfig()
+        const sttOverrides = buildPrevisitVoiceOverrides(sttTarget)
+        const ttsOverrides = buildPrevisitVoiceOverrides(ttsTarget)
         const sttAvailable = sttTarget.mode === 'mock'
           ? true
-          : sttTarget.mode === 'custom'
-            ? voice.getConfig(buildPrevisitVoiceOverrides(sttTarget)).sttAvailable
+          : sttOverrides
+            ? voice.getConfig(sttOverrides).sttAvailable
             : baseConfig.sttAvailable
         const ttsAvailable = ttsTarget.mode === 'mock'
           ? true
-          : ttsTarget.mode === 'custom'
-            ? voice.getConfig(buildPrevisitVoiceOverrides(ttsTarget)).ttsAvailable
+          : ttsOverrides
+            ? voice.getConfig(ttsOverrides).ttsAvailable
             : baseConfig.ttsAvailable
         return context.json({
           available: sttAvailable || ttsAvailable,

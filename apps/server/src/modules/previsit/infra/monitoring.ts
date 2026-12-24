@@ -151,7 +151,7 @@ export interface AgentRuntimeBridgeView {
 }
 
 export interface VoiceBridgeView {
-  getConfig(): {
+  getConfig(overrides?: { readonly apiKey?: string | undefined; readonly workspace?: string | undefined }): {
     readonly sttProvider: string
     readonly ttsProvider: string
     readonly sttAvailable: boolean
@@ -1699,9 +1699,36 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     return undefined
   }
 
+  #resolveInheritedVoiceOverrides(): { readonly apiKey: string; readonly workspace?: string | undefined } | undefined {
+    const voice = this.deps.voice()
+    const baseConfig = voice?.getConfig()
+    if (baseConfig && (baseConfig.sttAvailable || baseConfig.ttsAvailable)) {
+      return undefined
+    }
+    const policy = this.deps.deploymentPolicy
+    if (policy && (!policy.isAllowed('cloud-and-browser-voice') || !policy.isAllowed('byok-model-keys'))) {
+      return undefined
+    }
+    const creds = this.deps.credentials
+    if (!creds?.hasMasterKey() || !creds.exists()) return undefined
+    try {
+      const shared = creds.findSharedVoiceCredential?.()
+      if (!shared || shared.apiKey.trim().length === 0) return undefined
+      return {
+        apiKey: shared.apiKey,
+        ...(shared.workspace ? { workspace: shared.workspace } : {}),
+      }
+    } catch {
+      return undefined
+    }
+  }
+
   resolveRuntimeVoice(workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget {
     const entry = this.#readStoredModels(workspaceId).services[capability]
-    if (entry.mode === 'inherit') return { mode: 'inherit' }
+    if (entry.mode === 'inherit') {
+      const inherited = this.#resolveInheritedVoiceOverrides()
+      return inherited ? { mode: 'inherit', ...inherited } : { mode: 'inherit' }
+    }
     if (entry.provider === 'mock') {
       return { mode: 'mock', modelId: entry.modelId ?? 'mock-voice' }
     }
@@ -1720,7 +1747,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         ...(apiKey ? { apiKey } : {}),
       }
     }
-    return { mode: 'inherit' }
+    const inherited = this.#resolveInheritedVoiceOverrides()
+    return inherited ? { mode: 'inherit', ...inherited } : { mode: 'inherit' }
   }
 
   resolveEffectiveServiceModel(
@@ -1744,7 +1772,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     }
 
     if (capability === 'stt' || capability === 'tts') {
-      const voiceConfig = this.deps.voice()?.getConfig()
+      const inherited = this.#resolveInheritedVoiceOverrides()
+      const voiceConfig = this.deps.voice()?.getConfig(inherited)
       if (voiceConfig) {
         const available = capability === 'stt' ? voiceConfig.sttAvailable : voiceConfig.ttsAvailable
         const provider = capability === 'stt' ? voiceConfig.sttProvider : voiceConfig.ttsProvider
