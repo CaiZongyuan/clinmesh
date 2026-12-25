@@ -113,6 +113,9 @@ export function Previsit({
     receiptActive: !!view.receipt,
     text,
     update: updateDraft,
+    onSendSpoken: (spoken) => {
+      void answer(spoken)
+    },
     dismiss,
     onFocusComposer: focusComposer,
     onStopReadAloud: () => stopReadAloudRef.current(),
@@ -367,6 +370,7 @@ export function Previsit({
             busy={!!pending}
             voiceAllowed={voiceAllowed}
             placeholder={legacyFreeTextPlaceholder}
+            voiceHoldControl={voiceUi.holdControl}
             slots={composedSlots}
           />
         )}

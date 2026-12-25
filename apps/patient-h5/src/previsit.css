@@ -1751,12 +1751,24 @@ body:has(main.patient) {
     -webkit-tap-highlight-color: transparent;
     transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
   }
-  .cm-voice-hold-bar.is-holding {
+  .composer .cm-voice-hold-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    min-height: 40px;
+    border-radius: 18px;
+    border: 0;
+    background: var(--muted);
+    font-size: 15px;
+  }
+  .cm-voice-hold-bar.is-holding,
+  .composer .cm-voice-hold-bar.is-holding {
     border-color: var(--info);
     background: var(--info-soft);
     color: var(--info-ink);
   }
-  .cm-voice-hold-bar.is-cancelling {
+  .cm-voice-hold-bar.is-cancelling,
+  .composer .cm-voice-hold-bar.is-cancelling {
     border-color: var(--destructive);
     background: color-mix(in oklab, var(--destructive) 12%, var(--card));
     color: var(--destructive);

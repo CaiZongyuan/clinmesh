@@ -1,5 +1,5 @@
 import { ArrowUp, Mic, Plus } from 'lucide-react'
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AssistantCard } from './presentation.tsx'
 import type { PrevisitExtensionSlots } from './previsit-slots.ts'
 import { time, type StreamState, type Task } from './task.ts'
@@ -25,6 +25,7 @@ export function Composer({
   dismiss,
   inputRef,
   placeholder,
+  voiceHoldControl,
   slots,
 }: {
   text: string
@@ -36,6 +37,7 @@ export function Composer({
   dismiss: () => void
   inputRef?: RefObject<HTMLTextAreaElement | null>
   placeholder?: string | undefined
+  voiceHoldControl?: ReactNode
   slots?: PrevisitExtensionSlots | undefined
 }) {
   const [notice, setNotice] = useState('')
@@ -89,22 +91,26 @@ export function Composer({
         <button type="button" className="ic" aria-label="添加资料" onClick={upload}>
           <Plus />
         </button>
-        <textarea
-          ref={inputRef}
-          aria-label="回复"
-          className="field"
-          rows={1}
-          maxLength={4096}
-          value={text}
-          disabled={busy || listening}
-          placeholder={placeholder ?? '直接输入您想说的情况…'}
-          data-agent-secret=""
-          onChange={(e) => {
-            setNotice('')
-            update(e.target.value)
-          }}
-        />
-        {text.trim() ? (
+        {voiceHoldControl ? (
+          voiceHoldControl
+        ) : (
+          <textarea
+            ref={inputRef}
+            aria-label="回复"
+            className="field"
+            rows={1}
+            maxLength={4096}
+            value={text}
+            disabled={busy || listening}
+            placeholder={placeholder ?? '直接输入您想说的情况…'}
+            data-agent-secret=""
+            onChange={(e) => {
+              setNotice('')
+              update(e.target.value)
+            }}
+          />
+        )}
+        {!voiceHoldControl && text.trim() ? (
           <button className="ic send" disabled={busy} aria-label="发送">
             <ArrowUp />
           </button>

@@ -44,6 +44,7 @@ export interface UsePrevisitVoiceUiOptions {
   readonly receiptActive: boolean
   readonly text: string
   readonly update: (value: string) => void
+  readonly onSendSpoken: (value: string) => void
   readonly dismiss: () => void
   readonly onFocusComposer: () => void
   readonly onStopReadAloud: () => void
@@ -52,7 +53,8 @@ export interface UsePrevisitVoiceUiOptions {
 /**
  * 预问诊患者端语音听写控制器：
  * - `voiceAllowed === false` 时绝不发起任何语音网络探测或浏览器识别，仅返回既有降级文案。
- * - 松手完成转写后**仅写入可编辑输入框**并提示患者核对后手动发送，绝不自动调用发送。
+ * - 点击语音按键后在底部输入栏原地切换为单排「按住说话」按钮，松手完成转写后直接发送；
+ *   仅在网络中断残缺转写等异常恢复场景下回填输入框供患者核对或重识别。
  */
 export function usePrevisitVoiceUi({
   page,
@@ -61,6 +63,7 @@ export function usePrevisitVoiceUi({
   receiptActive,
   text,
   update,
+  onSendSpoken,
   dismiss,
   onFocusComposer,
   onStopReadAloud,
@@ -78,10 +81,6 @@ export function usePrevisitVoiceUi({
   const [voiceNotice, setVoiceNotice] = useState('')
   const [voiceError, setVoiceError] = useState('')
   const [pendingRetryClip, setPendingRetryClip] = useState<RecordedVoiceClip | null>(null)
-  const [lastSpokenUndo, setLastSpokenUndo] = useState<{
-    readonly previousText: string
-    readonly addedText: string
-  } | null>(null)
 
   const textRef = useRef(text)
   textRef.current = text
@@ -175,35 +174,39 @@ export function usePrevisitVoiceUi({
     }
   }, [resetVoiceUi])
 
-  const appendSpokenText = useCallback((spoken: string) => {
+  const submitSpokenText = useCallback((spoken: string) => {
     const cleaned = spoken.trim()
     if (!cleaned) return
-    const previousText = textRef.current
-    const joined = previousText.trim().length > 0 ? `${previousText.trimEnd()} ${cleaned}` : cleaned
+    const previousText = textRef.current.trim()
+    const payload = previousText.length > 0 ? `${previousText} ${cleaned}` : cleaned
     dismiss()
-    update(joined)
-    setLastSpokenUndo({ previousText, addedText: cleaned })
+    if (previousText.length > 0) update('')
     setVoiceNotice('')
     setVoiceError('')
-    setVoiceMode(false)
-    window.requestAnimationFrame?.(() => {
-      onFocusComposer()
-    })
-  }, [dismiss, onFocusComposer, update])
+    onSendSpoken(payload)
+  }, [dismiss, onSendSpoken, update])
 
   const recoverPartialDictation = useCallback((partial: string, sourceLabel: string, hasRetryClip = false) => {
     const cleaned = partial.trim()
     if (cleaned.length > 0) {
-      appendSpokenText(cleaned)
+      const previousText = textRef.current
+      const joined = previousText.trim().length > 0 ? `${previousText.trimEnd()} ${cleaned}` : cleaned
+      dismiss()
+      update(joined)
+      setVoiceMode(false)
+      setVoiceError('')
       setVoiceNotice(hasRetryClip
         ? `${sourceLabel}语音连接中断，已保留已识别文字，可重新识别完整录音或核对后发送。`
         : `${sourceLabel}语音连接中断，已保留已识别文字，请核对编辑后发送。`)
+      window.requestAnimationFrame?.(() => {
+        onFocusComposer()
+      })
     } else {
       setVoiceError(hasRetryClip
         ? `${sourceLabel}语音连接中断，已保留本次录音，可点击重新识别或直接输入文字。`
         : `${sourceLabel}语音连接中断，请重试或直接输入文字。`)
     }
-  }, [appendSpokenText])
+  }, [dismiss, onFocusComposer, update])
 
   useEffect(() => {
     if (!voiceAllowed || receiptActive || !page) {
@@ -243,8 +246,10 @@ export function usePrevisitVoiceUi({
   useEffect(() => {
     if (disabled || receiptActive) {
       cancelActiveVoice()
-      setVoiceMode(false)
-      if (receiptActive) clearPendingRetryClip()
+      if (receiptActive) {
+        setVoiceMode(false)
+        clearPendingRetryClip()
+      }
     }
   }, [cancelActiveVoice, clearPendingRetryClip, disabled, receiptActive])
 
@@ -341,7 +346,7 @@ export function usePrevisitVoiceUi({
         clearPendingRetryClip()
         resetVoiceUi('idle')
         if (spoken.trim().length > 0) {
-          appendSpokenText(spoken)
+          submitSpokenText(spoken)
         } else {
           setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
         }
@@ -359,6 +364,9 @@ export function usePrevisitVoiceUi({
         if (stale()) return
         dictationRef.current = undefined
         resetVoiceUi('idle')
+        if (reason === 'permission-denied' || reason === 'no-device' || reason === 'not-supported') {
+          setVoiceMode(false)
+        }
         if (retryClip !== undefined) {
           retainPendingRetryClip(retryClip)
         }
@@ -369,7 +377,7 @@ export function usePrevisitVoiceUi({
         }
       },
     }
-  }, [appendSpokenText, clearPendingRetryClip, recoverPartialDictation, resetVoiceUi, retainPendingRetryClip])
+  }, [clearPendingRetryClip, recoverPartialDictation, resetVoiceUi, retainPendingRetryClip, submitSpokenText])
 
   const startWebSpeechFallback = useCallback(() => {
     if (!speechCtor) {
@@ -427,8 +435,10 @@ export function usePrevisitVoiceUi({
         recognitionRef.current = undefined
         resetVoiceUi('idle')
         if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setVoiceMode(false)
           setVoiceError('麦克风或语音识别权限未开启，请在浏览器设置中允许后重试，或直接打字输入。')
         } else if (code === 'audio-capture') {
+          setVoiceMode(false)
           setVoiceError('未检测到可用麦克风设备，请检查后重试，或直接打字输入。')
         } else if (code === 'network') {
           const combined = [...webSpeechFinalsRef.current, webSpeechInterimRef.current].filter(Boolean).join('，')
@@ -456,7 +466,7 @@ export function usePrevisitVoiceUi({
           .trim()
         resetVoiceUi('idle')
         if (combined.length > 0) {
-          appendSpokenText(combined)
+          submitSpokenText(combined)
         } else {
           setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
         }
@@ -469,14 +479,13 @@ export function usePrevisitVoiceUi({
       resetVoiceUi('idle')
       setVoiceError('语音识别启动失败，请检查麦克风后重试，或直接输入文字。')
     }
-  }, [appendSpokenText, recoverPartialDictation, resetVoiceUi, speechCtor])
+  }, [recoverPartialDictation, resetVoiceUi, speechCtor, submitSpokenText])
 
   const startVoiceCapture = useCallback(async () => {
     if (disabled || receiptActive || !voiceAllowed || voiceStatusRef.current !== 'idle' || document.hidden) return
     onStopReadAloud()
     setVoiceError('')
     setVoiceNotice('')
-    setLastSpokenUndo(null)
     clearPendingRetryClip()
 
     let resolved = getCachedPrevisitVoiceCapabilities(page) ?? capabilities
@@ -574,7 +583,7 @@ export function usePrevisitVoiceUi({
           .trim()
         resetVoiceUi('idle')
         if (combined.length > 0) {
-          appendSpokenText(combined)
+          submitSpokenText(combined)
         } else {
           setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
         }
@@ -593,7 +602,7 @@ export function usePrevisitVoiceUi({
     }
 
     resetVoiceUi('idle')
-  }, [appendSpokenText, cancelActiveVoice, clearElapsedTimer, resetVoiceUi])
+  }, [cancelActiveVoice, clearElapsedTimer, resetVoiceUi, submitSpokenText])
 
   const handleVoiceHoldCancel = useCallback((reason?: string, cause?: VoiceButtonCancelCause) => {
     if ((cause === 'pointercancel' || cause === 'blur') && dictationRef.current?.isAwaitingPermission?.()) {
@@ -634,7 +643,6 @@ export function usePrevisitVoiceUi({
   })
 
   const clearOnManualEdit = useCallback(() => {
-    setLastSpokenUndo(null)
     if (voiceNotice) setVoiceNotice('')
     if (voiceError) setVoiceError('')
   }, [voiceError, voiceNotice])
@@ -682,10 +690,8 @@ export function usePrevisitVoiceUi({
   )
 
   const hasTrayContent = !receiptActive && (
-    voiceMode
-    || voiceStatus !== 'idle'
+    voiceStatus !== 'idle'
     || pendingRetryClip !== null
-    || lastSpokenUndo !== null
     || voiceNotice.length > 0
     || voiceError.length > 0
   )
@@ -766,30 +772,6 @@ export function usePrevisitVoiceUi({
             丢弃
           </button>
         </div>
-      ) : voiceStatus === 'idle' && lastSpokenUndo !== null && voiceNotice.length === 0 ? (
-        <div className="cm-voice-live-bar" role="status" aria-live="polite">
-          <span className="cm-voice-live-text">已填入语音文字，请核对编辑后点击发送</span>
-          {voiceAllowed && (
-            <button
-              type="button"
-              className="cm-voice-cancel-btn"
-              disabled={disabled}
-              onClick={toggleVoiceMode}
-            >
-              继续语音
-            </button>
-          )}
-          <button
-            type="button"
-            className="cm-voice-cancel-btn"
-            onClick={() => {
-              update(lastSpokenUndo.previousText)
-              setLastSpokenUndo(null)
-            }}
-          >
-            撤回
-          </button>
-        </div>
       ) : voiceBarText.length > 0 ? (
         <div
           className={`cm-voice-live-bar${voiceButton.slideCancelling ? ' is-cancelling' : voiceStatus !== 'idle' ? ' is-active' : ''}`}
@@ -816,32 +798,35 @@ export function usePrevisitVoiceUi({
           )}
         </div>
       ) : null}
-      {voiceMode && (
-        <button
-          type="button"
-          className={holdBarClassName}
-          aria-label={holdAriaLabel}
-          aria-pressed={isListeningState}
-          title="按住开始说话，松开转文字，上滑取消"
-          disabled={disabled || isCommitting}
-          onBlur={voiceButton.onBlur}
-          onContextMenu={voiceButton.onContextMenu}
-          onKeyDown={voiceButton.onKeyDown}
-          onKeyUp={voiceButton.onKeyUp}
-          onLostPointerCapture={voiceButton.onLostPointerCapture}
-          onPointerCancel={voiceButton.onPointerCancel}
-          onPointerDown={voiceButton.onPointerDown}
-          onPointerMove={voiceButton.onPointerMove}
-          onPointerUp={voiceButton.onPointerUp}
-        >
-          {holdLabel}
-        </button>
-      )}
     </div>
+  ) : null
+
+  const holdControl = !receiptActive && voiceMode ? (
+    <button
+      type="button"
+      className={holdBarClassName}
+      aria-label={holdAriaLabel}
+      aria-pressed={isListeningState}
+      title="按住开始说话，松开直接发送，上滑取消"
+      disabled={disabled || isCommitting}
+      onBlur={voiceButton.onBlur}
+      onContextMenu={voiceButton.onContextMenu}
+      onKeyDown={voiceButton.onKeyDown}
+      onKeyUp={voiceButton.onKeyUp}
+      onLostPointerCapture={voiceButton.onLostPointerCapture}
+      onPointerCancel={voiceButton.onPointerCancel}
+      onPointerDown={voiceButton.onPointerDown}
+      onPointerMove={voiceButton.onPointerMove}
+      onPointerUp={voiceButton.onPointerUp}
+    >
+      {holdLabel}
+    </button>
   ) : null
 
   return {
     active: voiceActive,
+    voiceMode,
+    holdControl,
     clearOnManualEdit,
     renderVoiceControl,
     tray,

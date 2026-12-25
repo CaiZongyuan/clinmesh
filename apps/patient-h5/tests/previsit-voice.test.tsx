@@ -229,7 +229,7 @@ describe('预问诊语音听写与朗读（A04）', () => {
     expect(pcm[0]).toBeGreaterThan(10_000)
   })
 
-  it('按住说话并行准备缓冲、松手仅回填输入框不自动发送，编辑后发送最终文字且支持撤回', async () => {
+  it('点击语音后输入框原地切换为单排按住说话，松手转写完成直接发送且无核对提示条', async () => {
     const audio = installFakeAudioContext()
     const sent: unknown[] = []
     const screen = render(
@@ -244,12 +244,14 @@ describe('预问诊语音听写与朗读（A04）', () => {
     )
     await flushAsync()
 
-    // 页面提交前始终仅 1 个 form
+    // 页面提交前始终仅 1 个 form；点击语音后 textarea 原地替换为单排“按住说话”
     expect(screen.container.querySelectorAll('form')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
     expect(screen.container.querySelectorAll('form')).toHaveLength(1)
+    expect(screen.queryByLabelText('回复')).toBeNull()
 
     const holdBtn = screen.getByRole('button', { name: '按住说话' })
+    expect(holdBtn.closest('form.composer')).toBeTruthy()
     const nowSpy = vi.spyOn(Date, 'now')
     nowSpy.mockReturnValue(1_000)
 
@@ -286,68 +288,20 @@ describe('预问诊语音听写与朗读（A04）', () => {
     })
     expect(ws.sent.some(item => typeof item === 'string' && JSON.parse(item).type === 'commit')).toBe(true)
 
-    // 服务端返回 final -> 仅回填 textarea，绝不自动调用 send，对话气泡数量不变
-    act(() => {
+    // 服务端返回 final -> 直接发送消息，不展示“已填入语音文字”撤回条
+    await act(async () => {
       ws.emitJson({ type: 'final', text: '爬楼梯时会喘' })
     })
 
-    const textarea = screen.getByLabelText('回复') as HTMLTextAreaElement
-    expect(textarea.value).toBe('爬楼梯时会喘')
-    expect(sent).toEqual([])
-    expect(screen.container.querySelectorAll('.bubble.mine')).toHaveLength(1)
-    expect(screen.getByText('已填入语音文字，请核对编辑后点击发送')).toBeTruthy()
-
-    // 患者编辑后点击发送，对话历史仅出现最终文字
-    fireEvent.change(textarea, { target: { value: '爬三层楼梯时会喘' } })
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => {
-      expect(sent).toEqual([{ action: 'message', text: '爬三层楼梯时会喘' }])
+      expect(sent).toEqual([{ action: 'message', text: '爬楼梯时会喘' }])
     })
-    nowSpy.mockRestore()
-  })
+    expect(screen.queryByText(/已填入语音文字/)).toBeNull()
 
-  it('撤回按钮可恢复听写前草稿', async () => {
-    const sent: unknown[] = []
-    const screen = render(
-      <Previsit
-        view={initialView}
-        page={pageId}
-        send={async (input) => {
-          sent.push(input)
-          return true
-        }}
-      />,
-    )
-    await flushAsync()
-
-    const textarea = screen.getByLabelText('回复') as HTMLTextAreaElement
-    fireEvent.change(textarea, { target: { value: '原有草稿' } })
-    // 清空后进入语音模式再测试或保留原有草稿：输入非空时没有语音图标，因此先清空 -> 听写 -> 确认撤回
-    fireEvent.change(textarea, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
-    const holdBtn = screen.getByRole('button', { name: '按住说话' })
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000)
-
-    await act(async () => {
-      fireEvent.pointerDown(holdBtn, { pointerId: 1, button: 0, clientY: 200 })
-    })
-    await flushAsync()
-    const ws = FakeWebSocket.instances[0]!
-    act(() => {
-      ws.emitOpen()
-      ws.emitJson({ type: 'ready', provider: 'server', mode: 'hold', sampleRate: 16_000 })
-    })
-    nowSpy.mockReturnValue(1_800)
-    await act(async () => {
-      fireEvent.pointerUp(holdBtn, { pointerId: 1, button: 0, clientY: 200 })
-    })
-    act(() => {
-      ws.emitJson({ type: 'final', text: '需要撤回的识别文字' })
-    })
-    expect(textarea.value).toBe('需要撤回的识别文字')
-    fireEvent.click(screen.getByRole('button', { name: '撤回' }))
-    expect(textarea.value).toBe('')
-    expect(sent).toEqual([])
+    // 点击键盘图标切回文字输入框
+    fireEvent.click(screen.getByRole('button', { name: '切换回文字输入' }))
+    expect(screen.getByLabelText('回复')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '按住说话' })).toBeNull()
     nowSpy.mockRestore()
   })
 
@@ -379,7 +333,6 @@ describe('预问诊语音听写与朗读（A04）', () => {
       fireEvent.pointerUp(holdBtn, { pointerId: 1, button: 0, clientY: 200 })
     })
     expect(screen.getByText('说话时间过短，已忽略（请按住至少 0.6 秒）。')).toBeTruthy()
-    expect((screen.getByLabelText('回复') as HTMLTextAreaElement).value).toBe('')
     expect(sent).toEqual([])
 
     // 上滑 >= 48px 取消
@@ -395,7 +348,6 @@ describe('预问诊语音听写与朗读（A04）', () => {
       fireEvent.pointerUp(holdBtn, { pointerId: 2, clientY: 150 })
     })
     expect(screen.getByText('上滑已取消本次语音输入。')).toBeTruthy()
-    expect((screen.getByLabelText('回复') as HTMLTextAreaElement).value).toBe('')
     expect(sent).toEqual([])
     nowSpy.mockRestore()
   })
@@ -475,13 +427,12 @@ describe('预问诊语音听写与朗读（A04）', () => {
     expect(retryScreen.getByRole('button', { name: '重新识别' })).toBeTruthy()
     fireEvent.click(retryScreen.getByRole('button', { name: '重新识别' }))
     const replayWs = FakeWebSocket.instances[2]!
-    act(() => {
+    await act(async () => {
       replayWs.emitOpen()
       replayWs.emitJson({ type: 'ready', provider: 'server', mode: 'hold', sampleRate: 16_000 })
       replayWs.emitJson({ type: 'final', text: '重识别后的症状描述' })
     })
-    expect((retryScreen.getByLabelText('回复') as HTMLTextAreaElement).value).toBe('重识别后的症状描述')
-    expect(sent).toEqual([])
+    expect(sent).toEqual([{ action: 'message', text: '重识别后的症状描述' }])
   })
 
   it('朗读开关、停播、重播、语速调节与失败恢复正常，且保留外部 headerActions 槽位与交接后零 form/a 红线', async () => {
