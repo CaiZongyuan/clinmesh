@@ -127,9 +127,9 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 参考诊断支持通过 `reference.diagnoses.search` 的 `conceptId` 精确读取当前目录名称与编码，未知或停用 ID 返回空列表。门诊共享待签批诊断及助手草稿刷新后按持久化 ID 恢复展示与编辑目标，不依赖当前搜索页；目录响应由共享 schema 校验。
 
-门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，医生编辑与采纳的智能体草稿统一保存到临床变更，由底部签批栏预演并提交。原推荐批量确认及其专用回执 HTTP 入口不再提供；已经提交的原命令回执保持不可变，检查取消／重试和已阅继续使用通用回执查询恢复。
+门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。页内可变表格支持连续加入最多 8 项并维护唯一主诊断，医生编辑与采纳的智能体草稿统一保存到临床变更，由底部签批栏预演并提交。原推荐批量确认及其专用回执 HTTP 入口不再提供；已经提交的原命令回执保持不可变，检查取消／重试和已阅继续使用通用回执查询恢复。
 
-诊断的主次角色（`primary` / `secondary`）与四态核实状态（`unconfirmed` 疑似/待查、`provisional` 初步诊断、`confirmed` 确诊、`refuted` 已排除）完全独立选择，界面不将未确诊次诊断另起「鉴别」类别（仅保留右侧 AI 诊疗建议卡片中的鉴别分析分段）；手工新增默认 `provisional`，专病包建议采纳默认 `unconfirmed` 且尚无有效主诊断时首条非排除建议自动落为主诊断，唯一限制为已排除诊断不能作为主诊断。医生可确认症状诊断，无需查明病因。助手不能代为确认。每条诊断的 `evidence` 可引用本次报告版本、外院采信事实及原件版本、已签署病历段落。保存和签署均核对归属与有效性，修订沿用原引用。正式确认要求恰有一个有效主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
+诊断的主次角色（`primary` / `secondary`）与四态核实状态（`unconfirmed` 疑似/待查、`provisional` 初步诊断、`confirmed` 确诊、`refuted` 已排除）完全独立选择，界面不将未确诊次诊断另起「鉴别」类别（仅保留右侧 AI 诊疗建议卡片中的鉴别分析分段）；手工新增默认 `provisional`，专病包建议采纳默认 `unconfirmed` 且尚无有效主诊断时首条非排除建议自动落为主诊断，唯一限制为已排除诊断不能作为主诊断。医生可确认症状诊断，无需查明病因。助手不能代为确认。每条诊断的 `evidence` 可引用本次报告版本、外院采信事实及原件版本、已签署病历段落。保存和签署均核对归属与有效性，修订沿用原引用。正式确认要求恰有一个有效主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；读取诊断修订历史（`diagnosis.history` 与完诊 `diagnosisHistory`，含 `confirmedByDisplay`）时对已被取代的历史修订经 `vread(..., '1')` 还原当时快照，当前最新修订保持 `fhir.read` 乐观锁版本，并同步输出至完诊业务时间线；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
 
 ## 主接诊责任、完诊门禁与已完诊病例时间线
 
