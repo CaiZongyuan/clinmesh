@@ -13,7 +13,7 @@ const BROWSER_SERVER_KEEP_ALIVE_TIMEOUT_MS = 180_000
 const BROWSER_SERVER_DRAIN_TIMEOUT_MS = 5_000
 
 export async function startBrowserServer(webRoot: string, options: Partial<Pick<CreateClinMeshRuntimeOptions,
-  'isDevelopmentMode' | 'patientRoot' | 'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
+  'isDevelopmentMode' | 'patientRoot' | 'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelinePdfRoots' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
   | 'previsitMultiStepProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'

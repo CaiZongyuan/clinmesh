@@ -39,7 +39,7 @@ async function openPatientPage(app: ClinMeshSliceRuntime['app'], registrarCookie
   return { sessionId, page, request }
 }
 
-it('A12 从 0200 升级至 0201 后保留历史冻结交接、旧会话与未提交任务，且备份恢复一致', async (context: TestContext) => {
+it('A12 从 0201 升级至 0202 后保留历史冻结交接、旧会话与未提交任务，且备份恢复一致', async (context: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), 'previsit-0201-migration-'))
   context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const databasePath = join(root, 'hospital.sqlite')
@@ -136,18 +136,18 @@ it('A12 从 0200 升级至 0201 后保留历史冻结交接、旧会话与未提
 
   await seedRuntime.close()
 
-  // 3. 回退到 0200 结构再执行真实 applyMigrations 升级至 0201
+  // 3. 回退到 0201 结构再执行真实 applyMigrations 升级至 0202
   const restoredPath = join(root, 'restored.sqlite')
   const db = openClinMeshDatabase({ databasePath, busyTimeoutMs: 5000 })
   try {
     db.driver.exec(`
       DROP TABLE IF EXISTS previsit_task_supplement;
       DROP TABLE IF EXISTS previsit_task_utterance;
-      DELETE FROM schema_migration WHERE migration_id = '0201_previsit-task-baseline.sql';
+      DELETE FROM schema_migration WHERE migration_id = '0202_previsit-task-baseline.sql';
     `)
     const migration = applyMigrations(db)
     expect(migration).toEqual({
-      applied: ['0201_previsit-task-baseline.sql'],
+      applied: ['0202_previsit-task-baseline.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(db.diagnostics().integrity).toBe('ok')

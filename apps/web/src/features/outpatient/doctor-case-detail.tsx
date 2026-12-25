@@ -65,6 +65,7 @@ import type { ImagingPageActions } from './imaging-page.tsx'
 import {
   ClinicalDownstreamReturns,
   ChangesetRecoveryPanel,
+  NOTE_TO_CLINICAL_DOCUMENT_FIELD,
   StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
   countSafeUnadoptedDraftsInGroup,
@@ -74,6 +75,7 @@ import {
   scrollAndFlashProposalElement,
   useClinicalProposalLocatorStore,
   type ChangesetRecoverRequest,
+  type ClinicalNotePayloadScalarKey,
 } from '../clinical-proposal/index.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import type { LaboratoryPageActions } from './laboratory-page.tsx'
@@ -118,6 +120,7 @@ export function CaseDetail({
   previsitProgress,
   clinicalDocumentUpdates,
   onCompletionNavigateChange,
+  onOpenCompletion,
   agentDraftHydrationRevisions,
   recommendationScope,
   recommendationRevision,
@@ -187,6 +190,7 @@ export function CaseDetail({
   clinicalDocumentActions: ClinicalDocumentPageActions
   completion: UseQueryResult<EncounterCompletionPreview, Error>
   onCompletionNavigateChange?: (navigate: (target: EncounterCompletionTarget) => void) => void
+  onOpenCompletion?: (() => void) | undefined
   consultationAction: ConsultationPageAction
   correctionTarget: CompletedCaseCorrectionTarget | undefined
   detail: DoctorCaseDetail
@@ -608,6 +612,13 @@ export function CaseDetail({
           ? CSS.escape(target.fieldPath)
           : target.fieldPath.replace(/"/g, '\\"')
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escaped}"]`)
+        if (targetEl === null && target.fieldPath.startsWith('clinicalNote.')) {
+          const scalarKey = target.fieldPath.slice('clinicalNote.'.length) as ClinicalNotePayloadScalarKey
+          const docKey = NOTE_TO_CLINICAL_DOCUMENT_FIELD[scalarKey]
+          if (docKey !== undefined) {
+            targetEl = rootEl.querySelector<HTMLElement>(`[data-clinical-document-field="${docKey}"]`)
+          }
+        }
       }
       if (targetEl === null && rootEl !== null && target.investigationKind !== undefined) {
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-investigation="${target.investigationKind}"]`)
@@ -615,7 +626,7 @@ export function CaseDetail({
       if (targetEl === null && rootEl !== null && target.section !== undefined) {
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-section="${target.section}"]`)
       }
-      if (!targetEl && rootEl && (target.section === 'diagnosis' || target.section === 'prescription')) {
+      if (!targetEl && rootEl && (target.section === 'diagnosis' || target.section === 'prescription' || target.section === 'laboratory')) {
         observer.observe(rootEl, { childList: true, subtree: true })
         return
       }
@@ -791,7 +802,10 @@ export function CaseDetail({
         <AdvicePortal>
           <ClinicalAdvice
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
-            activeSection={activeSection}
+            catalog={catalog.data}
+            completion={completion.data}
+            investigationServiceNames={investigationServiceNames}
+            laboratoryCatalog={laboratoryCatalog}
             newDocument={newDocument && {
               title: newDocument.title ?? externalDocsQuery.data?.documents.find(doc => doc.documentId === newDocument.supplements)?.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
               version: newDocument.edition ?? newDocument.version,
@@ -802,12 +816,25 @@ export function CaseDetail({
             detail={detail}
             history={workingClinicalDocument.historyOfPresentIllness}
             locale={locale}
+            onNavigateSection={target => {
+              if (target.section === 'laboratory' && target.investigationKind) {
+                setOrderingOpenFor(detail.caseId)
+              }
+              useClinicalProposalLocatorStore.getState().locate({
+                targetKind: target.fieldPath ? 'field' : 'section',
+                section: target.section,
+                ...(target.investigationKind ? { investigationKind: target.investigationKind } : {}),
+                ...(target.fieldPath ? { fieldPath: target.fieldPath } : {}),
+              })
+            }}
+            onOpenCompletion={onOpenCompletion}
             onReviewAssessment={onReviewAssessment}
             onReadReport={investigationActionContext?.onRead}
             patientId={detail.patient.id}
             revision={recommendationRevision}
             scope={recommendationScope}
             turns={detail.consultation?.turns ?? []}
+            workingDocument={workingClinicalDocument}
           />
         </AdvicePortal>
       ) : null}

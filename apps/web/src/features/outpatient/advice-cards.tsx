@@ -1,224 +1,274 @@
-import { filterSafeAgentDrafts } from '../clinical-proposal/index.ts'
-import { formatFen } from '../../shell/workspace-format.ts'
-import { useExaminationServices, useLaboratoryReferences } from './outpatient-reference-queries.ts'
-import { adviceCategories, adviceCitation } from './advice-citation.ts'
-import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
-import { SourceLink } from './source-window.tsx'
-import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { indicationLabel } from '../../shell/laboratory-indication.ts'
-import { adviceInvestigationRow, type OutpatientAdviceCandidate, type OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
+import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import type {
+  OutpatientAdviceCandidate,
+  OutpatientAdviceRevision,
+} from '@clinmesh/contracts/clinical-prompt-cards'
+import type {
+  ClinicalCatalog,
+  ClinicalDocumentContent,
+  DoctorCaseDetail,
+  EncounterCompletionPreview,
+} from '@clinmesh/contracts/his'
+import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
-import { formatClinicalDateTime, formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
-import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
-import { askAdvice } from '../assistant/index.ts'
+import {
+  ActivityIcon,
+  BookOpenIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ClockIcon,
+  FileTextIcon,
+  MessagesSquareIcon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  StethoscopeIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { SpecialtyDockPortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { askAdvice, requestStageDrafts } from '../assistant/index.ts'
 import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
-import type { CaseLaboratoryCatalogSearch, DoctorCaseDetail } from '@clinmesh/contracts/his'
-import { reportRecords, reportStatus, reportStatusLabel } from '../../shell/outpatient-report-records.ts'
+import { AdviceReports, type NewAdviceDocument } from './advice-reports.tsx'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
+import { OutpatientAdviceActionDock } from './outpatient-advice-action-dock.tsx'
+import type { AdviceDraftLocateTarget } from './outpatient-advice-drafts-section.tsx'
+import {
+  deriveOutpatientAdviceOverview,
+  isInvestigationOptionAdded,
+  type AdviceOverviewCardKey,
+  type AdviceStageNextAction,
+  type OutpatientAdviceStage,
+} from './outpatient-advice-overview-model.ts'
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 
-function AdviceCard({ title, update, children }: { title: string; update?: string | undefined; children: ReactNode }) {
-  return <section className="cm-advice-card has-[>div:empty]:hidden relative shrink-0 overflow-hidden rounded-lg border bg-card px-3 pt-2.5 pb-[11px]"
-    data-updated={update ? '' : undefined}>
-    <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">{title}
-      {update && <span className="inline-flex items-center gap-1 text-info"><span className="size-1.5 rounded-full bg-info" />{update}</span>}
-    </h3>
-    {children}
-  </section>
-}
+const loadDraftsPanel = () => import('./outpatient-advice-drafts-section.tsx').then(mod => ({ default: mod.OutpatientAdviceDraftsPanel }))
+const loadCandidatesList = () => import('./advice-candidates.tsx').then(mod => ({ default: mod.AdviceCandidatesList }))
+const loadSpecialtyScoresBody = () => import('./advice-specialty-drawer.tsx').then(mod => ({ default: mod.OutpatientSpecialtyScoresBody }))
+const loadGuidelineSheet = () => import('./advice-specialty-drawer.tsx').then(mod => ({ default: mod.OutpatientGuidelineSheet }))
+const OutpatientAdviceDraftsPanel = lazyWorkspace(loadDraftsPanel, 'parent')
+const AdviceCandidatesList = lazyWorkspace(loadCandidatesList, 'parent')
+const OutpatientSpecialtyScoresBody = lazyWorkspace(loadSpecialtyScoresBody, 'parent')
+const OutpatientGuidelineSheet = lazyWorkspace(loadGuidelineSheet, 'overlay')
 
-interface InvestigationCatalog {
-  laboratory: CaseLaboratoryCatalogSearch['items'] | undefined
-  examinations: ReturnType<typeof useExaminationServices>['data']
-}
-
-type Choice = Pick<OutpatientAdviceCandidate, 'optionId' | 'indicationCode'>
-type InvestigationRow = NonNullable<ReturnType<typeof adviceInvestigationRow>>
-type Controller = NonNullable<NonNullable<ReturnType<typeof useOutpatientChangeset>>['controller']>
-
-function addInvestigations(controller: Controller, rows: InvestigationRow[]) {
-  const groups = new Map<InvestigationRow['kind'], InvestigationRow[]>()
-  for (const row of rows) groups.set(row.kind, [...(groups.get(row.kind) ?? []), row])
-  return controller.enqueueEdit(Array.from(groups, ([investigationKind, items]) => ({
-    groupKind: 'investigation-batch', investigationKind, action: 'patch',
-    operations: items.map(({ value }) => ({ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: value.rowId, value })),
-  })))
-}
-
-function CompleteInvestigation({ item, zh, disabled, catalog, choose }: {
-  catalog: InvestigationCatalog; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean; choose: (value: Choice) => void
-}) {
-  const controller = useOutpatientChangeset()?.controller
-  const [failed, setFailed] = useState(false)
-  if (!controller || !item.options) return null
-  const { optionId, indicationCode } = item
-  const option = item.options.find(choice => choice.optionId === optionId)
-  const row = adviceInvestigationRow(item)
-  const project = zh ? '选择项目' : 'Select item'
-  const indication = zh ? '选择检验指征' : 'Select indication'
-  return <div className="grid gap-1.5 py-1">
-    <WorkspaceSelect wrapLabels id={item.rowId + '-option'} ariaLabel={project} placeholder={project} disabled={disabled}
-      items={item.options.map(choice => {
-        const lab = choice.kind === 'laboratory' ? catalog.laboratory?.find(entry => entry.id === choice.catalogItemId) : undefined
-        const exam = choice.kind === 'examination' ? catalog.examinations?.items.find(entry => entry.service.id === choice.serviceId)?.service : undefined
-        const name = exam?.name ?? (zh ? lab?.nameZh : lab?.nameEn) ?? item.label
-        const price = (exam ?? lab)?.outpatientBilling?.priceFen
-        const amount = price === undefined ? undefined : formatFen(price, zh ? 'zh-CN' : 'en-US')
-        return { value: choice.optionId, label: [name, amount].filter(Boolean).join(' · ') }
-      })}
-      value={optionId ?? null} onValueChange={value => { choose({ optionId: value ?? undefined, indicationCode: undefined }) }} />
-    {option?.kind === 'laboratory' && <WorkspaceSelect id={item.rowId + '-indication'} ariaLabel={indication} placeholder={indication}
-      disabled={disabled} items={option.allowedIndicationCodes.map(value => ({
-        value, label: indicationLabel(value, getWorkspaceMessages(zh ? 'zh-CN' : 'en-US')),
-      }))} value={indicationCode ?? null} onValueChange={value => choose({ optionId, indicationCode: value ?? undefined })} />}
-    {!row && <span className="text-xs text-warning">{option ? indication : project}</span>}
-    <Button agentResponsibility size="xs" variant="outline" disabled={disabled || !row} onClick={() => {
-      if (!row) return
-      setFailed(false)
-      void addInvestigations(controller, [row]).catch(() => setFailed(true))
-    }}>{zh ? '加入' : 'Add'}</Button>
-    {failed && <p role="alert" className="text-xs text-destructive">{zh ? '加入失败，请核对当前申请' : 'Unable to add. Check current orders.'}</p>}
-  </div>
-}
-
-function candidateState(item: OutpatientAdviceCandidate, detail: DoctorCaseDetail | undefined, controller?: Controller) {
-  const group = controller?.changeset?.groups.find(group => group.groupId === item.groupId)
-  const draft = group?.agentDrafts.find(entry => entry.draftId === item.draftId)
-  const ordered = item.options?.some(option => option.kind === 'laboratory'
-      ? detail?.laboratoryRequests?.requests.some(request => request.status !== 'cancelled' && request.catalogItemId === option.catalogItemId)
-      : detail?.examinationRequests?.requests.some(request => request.status !== 'cancelled' && request.service.id === option.serviceId))
-  const manuallyAdded = item.options?.some(option => controller?.changeset?.groups.some(entry =>
-      entry.groupKind === 'investigation-batch' && entry.status === 'draft' && entry.investigationKind === option.kind
-      && Array.isArray(entry.payload.items) && entry.payload.items.some(row => option.kind === 'laboratory'
-        ? row?.catalogItemId === option.catalogItemId : row?.serviceId === option.serviceId)))
-  const added = ordered || manuallyAdded || item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
-    || (item.rowId && Array.isArray(group?.payload.items) && group.payload.items.some(row => row?.rowId === item.rowId)))
-  const blocked = draft && (draft.stale || draft.committedRow || draft.precheck.status === 'blocked'
-    || !group || !filterSafeAgentDrafts(group.groupKind, [draft]).length)
-  const eligible = !added && group?.status === 'draft' && draft && !blocked
-  return { item, added, ordered, draft, group, eligible }
-}
-
-function Candidates({ items, zh, disabled, catalog, detail, citation }: {
-  items: OutpatientAdviceCandidate[]; zh: boolean; disabled: boolean; catalog: InvestigationCatalog
-  detail: DoctorCaseDetail | undefined; citation: (item: OutpatientAdviceCandidate) => string
-}) {
-  const context = useOutpatientChangeset()
-  const controller = context?.clinicalProposalEnabled ? context.controller : undefined
-  const [choices, setChoices] = useState<Record<string, Choice>>({})
-  const [failed, setFailed] = useState(false)
-  const states = items.map(item => {
-    const key = JSON.stringify(item)
-    return { ...candidateState({ ...item, ...choices[key] }, detail, controller), key }
-  })
-  const pending = disabled || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending || controller?.editMutation.isPending
-  const groups = new Map<string, Set<string>>()
-  const rows: InvestigationRow[] = []
-  for (const { item, group, eligible, draft, added } of states) {
-    if (item.kind !== 'investigation' || added) continue
-    if (eligible && group && draft) {
-      const ids = groups.get(group.groupId) ?? new Set<string>()
-      groups.set(group.groupId, ids.add(draft.draftId))
-    } else if (!item.draftId) {
-      const row = adviceInvestigationRow(item)
-      if (row) rows.push(row)
+function summarizeChangesetDraftCounts(changeset: ClinicalChangesetView | null | undefined): {
+  readonly totalItems: number
+  readonly pendingDrafts: number
+  readonly prescriptionItems: number
+  readonly dismissedCount: number
+} {
+  if (!changeset) return { totalItems: 0, pendingDrafts: 0, prescriptionItems: 0, dismissedCount: 0 }
+  let totalItems = 0
+  let pendingDrafts = 0
+  let prescriptionItems = 0
+  let dismissedCount = 0
+  for (const group of changeset.groups) {
+    if (group.status === 'draft' || group.status === 'discarded') {
+      dismissedCount += group.dismissedAgentDrafts?.length ?? 0
     }
+    if (group.status !== 'draft') continue
+    if (
+      group.groupKind !== 'diagnosis-set'
+      && group.groupKind !== 'investigation-batch'
+      && group.groupKind !== 'prescription-sheet'
+      && group.groupKind !== 'medication-conclusion'
+      && group.groupKind !== 'clinical-note'
+    ) continue
+    const draftCount = group.agentDrafts.length
+    pendingDrafts += draftCount
+    totalItems += draftCount
+    const isRx = group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion'
+    if (isRx) prescriptionItems += draftCount
+    if (group.groupKind === 'clinical-note') {
+      const origins = group.fieldOrigins ?? {}
+      for (const [originPath, origin] of Object.entries(origins)) {
+        const payloadKey = originPath.replace(/^clinicalNote\./u, '')
+        const rawVal = group.payload[payloadKey]
+        if ((origin.adoptionMode === 'ai-adopted' || origin.adoptionMode === 'ai-edited')
+          && typeof rawVal === 'string' && rawVal.trim().length > 0) {
+          totalItems += 1
+        }
+      }
+      continue
+    }
+    const adoptedCount = group.groupKind === 'medication-conclusion'
+      ? (group.payload.decision === 'no-medication' ? 1 : 0)
+      : (Array.isArray(group.payload.items) ? group.payload.items.length : 0)
+    totalItems += adoptedCount
+    if (isRx) prescriptionItems += adoptedCount
   }
-  return <div className="divide-y">
-    {controller && rows.length > 1 && <Button agentResponsibility size="xs" variant="outline" disabled={pending}
-      onClick={() => {
-        setFailed(false)
-        void addInvestigations(controller, rows).catch(() => setFailed(true))
-      }}>{zh ? '全部加入' : 'Add all'} {rows.length}</Button>}
-    {failed && <p role="alert" className="text-xs text-destructive">{zh ? '加入失败，请核对当前申请' : 'Check current orders'}</p>}
-    {controller && Array.from(groups, ([groupId, ids]) => ids.size > 1 &&
-      <Button key={groupId} agentResponsibility size="xs" variant="outline" disabled={pending}
-        onClick={() => controller.adoptMutation.mutate({ scope: 'section', groupId, draftIds: [...ids] })}>
-        {zh ? '全部加入' : 'Add all'} {ids.size}
-      </Button>)}
-    {states.map(({ key, ...state }) => <Candidate key={key} {...state} controller={controller}
-      choose={value => setChoices(previous => ({ ...previous, [key]: value }))}
-      zh={zh} pending={Boolean(pending)} catalog={catalog} citation={citation(state.item)} />)}
-  </div>
+  return { totalItems, pendingDrafts, prescriptionItems, dismissedCount }
 }
 
-function Candidate({ item, group, draft, eligible, added, ordered, controller, zh, pending, citation, catalog, choose }:
-  ReturnType<typeof candidateState> & { controller: Controller | undefined; catalog: InvestigationCatalog
-    citation: string; zh: boolean; pending: boolean; choose: (value: Choice) => void }) {
-  if (group && item.draftId && !draft && !added) return null
-  const action = draft?.value === 'refuted' ? (zh ? '标为已排除' : 'Rule out') : (zh ? '加入' : 'Add')
-  return <article className="group py-[7px] first:pt-0.5">
-    <div className="flex items-baseline gap-2 text-[13.5px] leading-[1.55]">
-      <span>{item.label}</span>
-      {added ? <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><CheckIcon className="size-3" />{ordered ? (zh ? '已开立' : 'Ordered') : (zh ? '已加入' : 'Added')}</span>
-        : controller && group && draft && eligible && <div className="ml-auto flex shrink-0 items-center">
-          <Button agentResponsibility size="xs" variant="ghost" disabled={pending}
-            onClick={() => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId })}>
-            {action}
-          </Button>
-          <Button agentResponsibility size="xs" variant="ghost" className="px-1 text-muted-foreground opacity-0 group-hover:opacity-100 focus:opacity-100"
-            disabled={pending} aria-label={zh ? '本次忽略' : 'Ignore this time'} title={zh ? '本次忽略' : 'Ignore this time'}
-            onClick={() => controller.dismissDraft(group.groupId, draft.draftId)}><XIcon aria-hidden="true" /></Button>
-        </div>}
-    </div>
-    {item.draftId && !added && !eligible && <span className="text-xs text-warning">
-      {draft?.stale ? (zh ? '资料已变化' : 'Outdated') : (zh ? '待核对申请' : 'Review required')}
-    </span>}
-    {controller && item.options && !item.draftId && !added &&
-      <CompleteInvestigation catalog={catalog} choose={choose} item={item} zh={zh} disabled={Boolean(pending)} />}
-    <div className="mt-[3px] flex items-baseline gap-1 text-xs text-muted-foreground">
-      <BookOpenIcon className="size-3 shrink-0" />
-      <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={citation}>
-        <p data-source={item.source}>{citation}</p>
-        {item.quote && <blockquote className="border-l-2 pl-2">{item.quote}</blockquote>}
-      </SourceLink>
-    </div>
-  </article>
+function buildStageDraftRequest(
+  stage: OutpatientAdviceStage,
+  caseId: string,
+  hasActivePack: boolean,
+  zh: boolean,
+): { readonly label: string; readonly prompt: string } | null {
+  switch (stage) {
+    case 'initial-interview':
+    case 'sign-first-emr':
+      return {
+        label: zh ? '按首诊阶段起草病历建议' : 'Draft initial EMR suggestions',
+        prompt: `请基于当前门诊病例 ${caseId} 的可见分诊体征、既往史与问诊记录，通过 clinical_changeset_propose 提出首诊结构化病历草稿（不得覆盖医生已手改字段，不得执行签署）。`,
+      }
+    case 'preliminary-diagnosis':
+      if (!hasActivePack) return null
+      return {
+        label: zh ? '按初诊阶段生成诊断草稿' : 'Draft preliminary diagnosis',
+        prompt: `请基于当前门诊病例 ${caseId} 已签首版病历与启用的专病路径，通过 clinical_changeset_propose 提出初步诊断与待排鉴别草稿（仅起草不标记 confirmed，不得执行签批）。`,
+      }
+    case 'order-investigations':
+      if (!hasActivePack) return null
+      return {
+        label: zh ? '按排查阶段生成检查草稿' : 'Draft workup order suggestions',
+        prompt: `请基于当前门诊病例 ${caseId} 的初步诊断与本院可开立目录，通过 clinical_changeset_propose 提出建议检验检查草稿（不得执行签发）。`,
+      }
+    case 'confirm-diagnosis':
+    case 'revise-emr':
+      return {
+        label: zh ? '按报告回报生成修订草稿' : 'Draft post-report revision',
+        prompt: `请结合当前门诊病例 ${caseId} 已回报的本院检查检验报告，通过 clinical_changeset_propose 提出病历辅助检查与评估修订草稿（保留医生手改内容，不得直接签署）。`,
+      }
+    case 'treatment-plan':
+      if (!hasActivePack) return null
+      return {
+        label: zh ? '按治疗阶段生成处方草稿' : 'Draft treatment suggestions',
+        prompt: `请结合当前门诊病例 ${caseId} 已确证诊断、过敏红线与本院药房目录，通过 clinical_changeset_propose 提出治疗与处方草稿供医生核对（不得直接签发）。`,
+      }
+    default:
+      return null
+  }
 }
 
-export interface NewAdviceDocument { title: string; version: number; verify: () => void }
+export { AdviceReports, type NewAdviceDocument } from './advice-reports.tsx'
 
-export function AdviceReports({ detail, locale, onRead, onReview }: {
-  detail: DoctorCaseDetail
-  locale: WorkspaceLocale
-  onRead?: ((id: string) => void) | undefined
-  onReview?: (() => void) | undefined
-}) {
-  const zh = locale === 'zh-CN'
-  const reports = reportRecords(detail, locale).flatMap(record => {
-    const status = reportStatus(record, detail)
-    return record.request.report && status ? [{ title: record.title, report: record.request.report, status } as const] : []
-  })
-  if (!reports.length) return null
-  const unread = reports.filter(item => item.status === '待查看').length
-  const review = unread === 0 && onReview
-  return <AdviceCard title={zh ? '本院报告' : 'Local reports'}>
-    <p className="text-xs text-muted-foreground">{zh ? `已更新 · ${unread} 份待查看` : `${unread} unread`}</p>
-    <ul className="divide-y">
-      {reports.map(({ title, report, status }) => <li key={report.diagnosticReportId} className="flex items-center gap-2 py-1.5">
-        <div className="min-w-0 flex-1">
-          <p role="status" className={status === '待查看' ? 'text-warning' : status === '已复核' ? 'text-success' : 'text-info'}>
-            {title} · {zh ? `第 ${report.revisionNumber} 版` : `v${report.revisionNumber} · `}{reportStatusLabel(status, locale)}
-          </p>
-          <p className="text-xs text-muted-foreground">{zh ? '签发' : 'Issued'} {formatClinicalDateTime(report.issuedAt, locale)}</p>
-          <p className="line-clamp-2 text-xs">{'impression' in report ? report.impression : 'diagnosis' in report ? report.diagnosis : report.conclusion.trim()}</p>
+function DiagnosisEvidenceDetails({
+  rationale,
+  missingEvidence,
+  zh,
+  testIdPrefix,
+}: {
+  readonly rationale?: string | undefined
+  readonly missingEvidence?: string | undefined
+  readonly zh: boolean
+  readonly testIdPrefix?: string | undefined
+}): React.JSX.Element | null {
+  if (!rationale && !missingEvidence) return null
+  return (
+    <>
+      {rationale ? (
+        <p
+          className="m-0 text-xs break-words text-muted-foreground"
+          data-testid={testIdPrefix ? `${testIdPrefix}-rationale` : undefined}
+        >
+          <strong className="text-foreground">{zh ? '支持依据：' : 'Rationale: '}</strong>
+          {rationale}
+        </p>
+      ) : null}
+      {missingEvidence ? (
+        <p
+          className="m-0 text-xs break-words text-warning"
+          data-testid={testIdPrefix ? `${testIdPrefix}-missing` : undefined}
+        >
+          <strong>{zh ? '缺乏证据：' : 'Missing evidence: '}</strong>
+          {missingEvidence}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+function OverviewCollapsibleCard({
+  cardKey,
+  title,
+  collapsedHint,
+  open,
+  updatedLabel,
+  zh,
+  onToggle,
+  children,
+}: {
+  readonly cardKey: AdviceOverviewCardKey
+  readonly title: string
+  readonly collapsedHint: string
+  readonly open: boolean
+  readonly updatedLabel?: string | undefined
+  readonly zh: boolean
+  readonly onToggle: () => void
+  readonly children: ReactNode
+}): React.JSX.Element {
+  return (
+    <section
+      className="cm-advice-card relative overflow-hidden rounded-lg border border-border bg-card"
+      data-testid={`overview-card-${cardKey}`}
+      data-updated={updatedLabel ? '' : undefined}
+    >
+      <div className="relative flex items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-muted/40">
+        <h3 className="pointer-events-none m-0 inline-flex shrink-0 items-center gap-1.5 text-[13.5px] font-semibold text-foreground">
+          <span>{title}</span>
+          {updatedLabel ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
+              {updatedLabel}
+            </span>
+          ) : null}
+        </h3>
+        {!open ? (
+          <span className="pointer-events-none min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">
+            {collapsedHint}
+          </span>
+        ) : null}
+        <Button
+          aria-expanded={open}
+          aria-label={open ? (zh ? `收起${title}` : `Collapse ${title}`) : (zh ? `展开${title}` : `Expand ${title}`)}
+          className="static size-6 shrink-0 cursor-pointer p-0 text-muted-foreground hover:bg-transparent hover:text-foreground aria-expanded:bg-transparent active:not-aria-[haspopup]:translate-none before:absolute before:inset-0 before:cursor-pointer before:content-['']"
+          data-testid={`overview-toggle-${cardKey}`}
+          onClick={onToggle}
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
+          {open
+            ? <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+            : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
+        </Button>
+      </div>
+      {open ? (
+        <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[13px] leading-relaxed text-foreground/90">
+          {children}
         </div>
-        {onRead && <Button size="xs" variant="link" aria-label={zh ? `阅读本院报告：${title}` : `Read local report: ${title}`}
-          onClick={() => onRead(report.diagnosticReportId)}>{zh ? '阅读' : 'Read'}</Button>}
-      </li>)}
-    </ul>
-    {review && <div className="flex items-center gap-1 text-xs">
-      <span>{zh ? '综合评估' : 'Assessment'}</span>
-      <span className="text-muted-foreground">{zh ? '待医生判断' : 'Pending clinician judgment'}</span>
-      <Button className="ml-auto" size="xs" variant="outline" onClick={review}>{zh ? '查看病历建议' : 'Review note'}</Button>
-    </div>}
-  </AdviceCard>
+      ) : null}
+    </section>
+  )
 }
 
-export function AdviceCards({ detail, reports, newDocument, caseId, scope, revision, locale, revisions, updating, refreshError, onRetry }: {
+export function AdviceCards({
+  detail,
+  newDocument,
+  caseId,
+  scope,
+  revision,
+  locale,
+  revisions,
+  updating,
+  refreshError,
+  onRetry,
+  onReadReport,
+  onReviewAssessment,
+  catalog,
+  laboratoryCatalog,
+  investigationServiceNames,
+  completion,
+  workingDocument,
+  onNavigateSection,
+  onOpenCompletion,
+}: {
   detail: DoctorCaseDetail | undefined
-  reports?: ReactNode
   newDocument?: NewAdviceDocument | undefined
   caseId: string
   scope: string
@@ -228,6 +278,15 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
   updating: boolean
   refreshError: boolean
   onRetry: () => void
+  onReadReport?: ((reportId: string) => void) | undefined
+  onReviewAssessment?: (() => void) | undefined
+  catalog?: ClinicalCatalog | undefined
+  laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  investigationServiceNames?: ReadonlyMap<string, string> | undefined
+  completion?: EncounterCompletionPreview | undefined
+  workingDocument?: ClinicalDocumentContent | undefined
+  onNavigateSection?: ((target: AdviceDraftLocateTarget) => void) | undefined
+  onOpenCompletion?: (() => void) | undefined
 }) {
   const zh = locale === 'zh-CN'
   const target = { kind: 'outpatient', caseId } as const
@@ -236,16 +295,23 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
   const entries = packs.data?.subjectKind === 'outpatient' && packs.data.subjectId === caseId ? packs.data.packs : []
 
   const current = revisions[0]
-  const general = current?.general
   const context = useOutpatientChangeset()
-  const refresh = context?.clinicalProposalEnabled ? context.controller?.refreshChangeset : undefined
+  const controller = context?.clinicalProposalEnabled ? context.controller : undefined
+  const refresh = controller?.refreshChangeset
   useEffect(() => {
     if (current?.candidates?.some(item => item.draftId)) void refresh?.().catch(() => {})
   }, [current?.revision, current?.candidates, refresh])
+
   const active = entries.find(entry => entry.outpatientSelection?.forAdvice)
     ?? entries.find(entry => entry.packType !== 'recognition' && entry.outpatientSelection?.state === 'adopted')
-  const matching = active?.outpatientSelection?.forAdvice && current && active.packId === current.packId && active.version === current.packVersion
+  const recognitionPacks = entries.filter(
+    entry => entry.packType === 'recognition'
+      && (entry.activationStatus === 'active' || entry.bindingStatus === 'adopted'),
+  )
+  const matching = Boolean(active?.outpatientSelection?.forAdvice && current && active.packId === current.packId && active.version === current.packVersion)
   const [change, setChange] = useState(false)
+  const [scoresExpanded, setScoresExpanded] = useState(false)
+  const [guidelineOpen, setGuidelineOpen] = useState(false)
   const eligible = entries.filter(entry => entry.packType !== 'recognition' && entry.outpatientSelection?.actions.some(action => action === 'enable' || action === 'replace'))
   const suggestions = eligible.filter(entry => entry.outpatientSelection?.state === 'candidate')
   const recommendation = current?.suggestedPack
@@ -253,10 +319,13 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
     ? suggestions.find(entry => entry.packId === recommendation.packId && entry.version === recommendation.packVersion)
     : suggestions.find(entry => entry.bindingStatus === 'suggested') ?? (eligible.length === 1 ? suggestions[0] : undefined)
   const choices = change ? eligible : !active && primary ? [primary] : []
+
   const togglePack = async (entry: typeof eligible[number], enable: boolean) => {
     if (toggle.isPending) return
     await toggle.mutateAsync({
-      packId: entry.packId, expectedVersion: entry.manualOverrideVersion, overrideMode: enable ? 'enabled' : 'disabled',
+      packId: entry.packId,
+      expectedVersion: entry.manualOverrideVersion,
+      overrideMode: enable ? 'enabled' : 'disabled',
       ...(active && enable && entry.outpatientSelection?.actions.includes('replace') && {
         replace: { packId: active.packId, expectedVersion: active.manualOverrideVersion },
       }),
@@ -264,108 +333,932 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
     setChange(false)
     await refresh?.()
   }
-  // 处置类条目是专病包的条件式排危提醒，只供医生核实，不作处置草稿。
-  const headings = { ...adviceCategories(zh), management: zh ? '排危提醒（请核实适用条件）' : 'Rule-out reminders (verify conditions)' }
-  const labIds = current?.candidates?.flatMap(item => item.draftId ? [] : item.options?.flatMap(option =>
-    option.kind === 'laboratory' ? [option.catalogItemId] : []) ?? []) ?? []
-  const labs = useLaboratoryReferences(caseId, [...new Set(labIds)].sort(), Boolean(matching))
-  const exams = useExaminationServices(caseId, Boolean(matching && current.candidates?.some(item =>
-    !item.draftId && item.options?.some(option => option.kind === 'examination'))))
+
+  const { differentialItems, investigationItems, managementItems } = useMemo(() => {
+    if (!matching || !current?.candidates?.length) {
+      return {
+        differentialItems: [] as OutpatientAdviceCandidate[],
+        investigationItems: [] as OutpatientAdviceCandidate[],
+        managementItems: [] as OutpatientAdviceCandidate[],
+      }
+    }
+    const ignored = new Set(current.ignoredCandidateSources ?? [])
+    const differential: OutpatientAdviceCandidate[] = []
+    const investigation: OutpatientAdviceCandidate[] = []
+    const management: OutpatientAdviceCandidate[] = []
+    for (const item of current.candidates) {
+      if (ignored.has(item.source)) continue
+      if (item.kind === 'differential') differential.push(item)
+      else if (item.kind === 'investigation') investigation.push(item)
+      else if (item.kind === 'management') management.push(item)
+    }
+    return {
+      differentialItems: differential,
+      investigationItems: investigation,
+      managementItems: management,
+    }
+  }, [current?.candidates, current?.ignoredCandidateSources, matching])
+
+  const draftCounts = useMemo(
+    () => summarizeChangesetDraftCounts(controller?.changeset),
+    [controller?.changeset],
+  )
+  const prescriptionDraftCount = draftCounts.prescriptionItems
+
+  const overview = useMemo(
+    () => deriveOutpatientAdviceOverview({
+      catalog,
+      changeset: controller?.changeset,
+      completion,
+      detail,
+      differentialCandidates: differentialItems,
+      hasActiveSpecialtyPack: Boolean(active),
+      investigationCandidates: investigationItems,
+      locale,
+      managementCandidates: managementItems,
+      prescriptionDraftCount,
+      revision: current,
+      workingDocument,
+    }),
+    [active, catalog, completion, controller?.changeset, current, detail, differentialItems, investigationItems, locale, managementItems, prescriptionDraftCount, workingDocument],
+  )
+
+  const overviewScopeKey = `${caseId}:${overview.stage}:${Boolean(active)}:${differentialItems.length}:${investigationItems.length}:${managementItems.length}`
+  const [manualOverviewOpen, setManualOverviewOpen] = useState<
+    Record<string, Partial<Record<AdviceOverviewCardKey, boolean>>>
+  >({})
+  const overviewOpen = useMemo<Readonly<Record<AdviceOverviewCardKey, boolean>>>(() => {
+    const overrides = manualOverviewOpen[overviewScopeKey] ?? {}
+    return {
+      keyInfo: overrides.keyInfo ?? overview.defaultOpen.keyInfo,
+      diagnosis: overrides.diagnosis ?? overview.defaultOpen.diagnosis,
+      workup: overrides.workup ?? overview.defaultOpen.workup,
+      treatment: overrides.treatment ?? overview.defaultOpen.treatment,
+    }
+  }, [manualOverviewOpen, overview.defaultOpen, overviewScopeKey])
+
+  const allOverviewOpen = overviewOpen.keyInfo
+    && overviewOpen.diagnosis
+    && overviewOpen.workup
+    && overviewOpen.treatment
+
+  const toggleOverviewCard = (key: AdviceOverviewCardKey) => {
+    setManualOverviewOpen(prev => {
+      const currentOpen = prev[overviewScopeKey]?.[key] ?? overview.defaultOpen[key]
+      return {
+        ...prev,
+        [overviewScopeKey]: {
+          ...prev[overviewScopeKey],
+          [key]: !currentOpen,
+        },
+      }
+    })
+  }
+
+  const toggleAllOverviewCards = () => {
+    const next = !allOverviewOpen
+    setManualOverviewOpen(prev => ({
+      ...prev,
+      [overviewScopeKey]: {
+        keyInfo: next,
+        diagnosis: next,
+        workup: next,
+        treatment: next,
+      },
+    }))
+  }
+
   const now = useClinicalNow()
   const time = current && formatClinicalTime(current.recordedAt, locale, now)
   const rail = useAssistantRailControls()
   const [askFailed, setAskFailed] = useState(false)
   const changed = zh ? '有更新' : 'Updated'
-  return <div className="flex h-full min-h-0 flex-col text-sm wrap-anywhere" data-advice-rail-scope={caseId}
-    data-advice-revision={current?.revision} data-advice-updating={updating ? 'true' : undefined}>
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-t bg-muted px-2.5 pt-2.5 pb-3.5">
-      <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="flex shrink-0 items-center gap-1.5 px-0.5 text-xs text-muted-foreground">
-        {updating ? <>
-          <span className="text-info">{zh ? '正在更新' : 'Updating'}</span>
-          <span className="cm-advice-progress relative ml-1 h-0.5 flex-1 overflow-hidden rounded bg-info/15" />
-        </> : refreshError ? <>
-          <TriangleAlertIcon className="size-3 text-destructive" />
-          <span className="text-destructive">{zh ? (time ? `更新未完成，以下为 ${time} 的建议` : '更新未完成') : (time ? `Update failed. Showing advice from ${time}` : 'Update failed')}</span>
-          <Button className="ml-auto" size="xs" variant="ghost" onClick={onRetry}><RefreshCwIcon />{zh ? '重试' : 'Retry'}</Button>
-        </> : current && <time className="inline-flex items-center gap-1 tabular-nums" dateTime={current.recordedAt}
-          title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}>
-          <ClockIcon aria-hidden="true" className="size-3.5" />{zh ? '建议更新' : 'Advice updated'} {time}
-        </time>}
+  const addedLabel = zh ? '新增' : 'New'
+
+  const sectionUpdateLabel = (kind: 'differential' | 'investigation' | 'management'): string | undefined => {
+    if (!current?.updatedSections?.includes(kind)) return undefined
+    return revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : addedLabel
+  }
+
+  // Sync live pending count & updating state to the Right Rail header & collapsed floating pill
+  const setAdvicePendingCount = rail?.setAdvicePendingCount
+  const setAdviceUpdating = rail?.setAdviceUpdating
+  const pendingDraftCount = draftCounts.pendingDrafts
+  const unlinkedCandidateCount = [...differentialItems, ...investigationItems]
+    .filter(item => {
+      if (item.draftId) return false
+      const { ordered, manuallyAdded } = isInvestigationOptionAdded(item, detail, controller?.changeset)
+      return !ordered && !manuallyAdded
+    }).length
+  const headerPendingCount = pendingDraftCount + unlinkedCandidateCount
+  useEffect(() => {
+    setAdvicePendingCount?.(headerPendingCount)
+  }, [headerPendingCount, setAdvicePendingCount])
+  useEffect(() => () => setAdvicePendingCount?.(0), [setAdvicePendingCount])
+  useEffect(() => {
+    setAdviceUpdating?.(updating)
+  }, [updating, setAdviceUpdating])
+  useEffect(() => () => setAdviceUpdating?.(false), [setAdviceUpdating])
+
+  const handleAskQuestion = (question: string) => {
+    const store = useFloatingConsultationStore.getState()
+    store.setDraft(caseId, question)
+    store.setExpanded(true)
+  }
+
+  const handleNextAction = (action: AdviceStageNextAction) => {
+    if (action.target === 'consultation') {
+      useFloatingConsultationStore.getState().setExpanded(true)
+      return
+    }
+    if (action.target === 'completion') {
+      if (onOpenCompletion) {
+        onOpenCompletion()
+        return
+      }
+      onNavigateSection?.({ section: 'record' })
+      return
+    }
+    onNavigateSection?.({ section: action.target })
+  }
+
+  const pendingRuleOutCount = active
+    ? investigationItems.filter(item => {
+        const { ordered, manuallyAdded } = isInvestigationOptionAdded(item, detail, controller?.changeset)
+        return !ordered && !manuallyAdded
+      }).length + managementItems.length
+    : 0
+
+  const stageDraftRequest = detail?.encounter.status === 'in-progress'
+    ? buildStageDraftRequest(overview.stage, caseId, Boolean(active), zh)
+    : null
+
+  const showSpecialtyDock = Boolean(active) || recognitionPacks.length > 0 || choices.length > 0 || eligible.length > 0 || toggle.isError || packs.isError
+  const headings = zh
+    ? { differential: '鉴别', investigation: '检查', management: '排危提醒（请核实适用条件）' }
+    : { differential: 'Differential', investigation: 'Investigations', management: 'Rule-out reminders (verify conditions)' }
+  const candidateDisabled = updating || refreshError || toggle.isPending
+  const draftActionBusy = Boolean(
+    controller?.adoptMutation.isPending
+    || controller?.dismissMutation.isPending
+    || controller?.restoreMutation.isPending
+    || controller?.editMutation.isPending,
+  )
+
+  const specialtyDockNode = showSpecialtyDock ? (
+    <section
+      aria-label={zh ? '专病伴随条' : 'Specialty companion bar'}
+      className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-muted/30 px-3 py-2"
+      data-testid="advice-specialty-dock"
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <StethoscopeIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          {active ? (
+            <Badge
+              className="min-w-0 max-w-full justify-start text-[11px]"
+              title={`${zh ? active.titleZh : active.titleEn} · ${active.bindingSource === 'specialist-visit' ? (zh ? '按号别启用' : 'By registration') : (zh ? '手动启用' : 'Manual')}`}
+              variant="info"
+            >
+              <span className="truncate">
+                {zh ? active.titleZh : active.titleEn}
+                {' · '}
+                {active.bindingSource === 'specialist-visit'
+                  ? (zh ? '按号别启用' : 'By registration')
+                  : (zh ? '手动启用' : 'Manual')}
+              </span>
+            </Badge>
+          ) : (
+            <Badge className="shrink-0 text-[11px]" variant="outline">
+              {zh ? '未启用专病管理包' : 'No active specialty pack'}
+            </Badge>
+          )}
+        </div>
+        {!active && !primary && eligible.length > 0 ? (
+          <Button variant="outline" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>
+            {zh ? '选择专病包' : 'Choose pack'}
+          </Button>
+        ) : null}
       </div>
-      {newDocument && <div className="flex shrink-0 items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12.5px] text-warning">
-        <FileTextIcon className="size-3.5 shrink-0" />
-        <span><b>{zh ? '有新资料' : 'New document'}</b> · {newDocument.title} {zh ? `第 ${newDocument.version} 版待核验` : `v${newDocument.version} pending`}</span>
-        <Button className="ml-auto shrink-0 text-warning" size="xs" variant="link" onClick={newDocument.verify}>{zh ? '去核验' : 'Verify'}</Button>
-      </div>}
-      {general && <>
-        <AdviceCard title={zh ? '当前判断' : 'Current assessment'} update={current.updatedSections?.includes('judgment') ? changed : undefined}>
-          <p className="leading-[1.7]">{general.judgment}</p>
-        </AdviceCard>
-        {(['questions', 'missing'] as const).map(kind => <AdviceCard key={kind}
-          title={kind === 'questions' ? (zh ? '建议补问' : 'Follow-up questions') : (zh ? '缺失信息' : 'Missing information')}
-          update={current.updatedSections?.includes(kind) ? changed : undefined}>
-          <ul className="list-disc pl-3 text-[13.5px] leading-[1.55] marker:text-muted-foreground">
-            {general[kind].map(item => <li className="py-[3px]" key={item}>{item}</li>)}
-          </ul>
-        </AdviceCard>)}
-      </>}
-      {reports}
-      {active && <div className="flex shrink-0 items-center gap-1.5 px-0.5 pt-1.5 text-[12.5px]">
-        <BookOpenIcon className="size-3.5" /><b className="font-semibold">{zh ? active.titleZh : active.titleEn}</b>
-        <span className="text-muted-foreground">· {(active.bindingSource === 'specialist-visit')
-          ? (zh ? '按号别启用' : 'By registration') : (zh ? '手动启用' : 'Manual')}</span>
-        <Button className="ml-auto" variant="ghost" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>{zh ? '更换' : 'Change'}</Button>
-      </div>}
-      {!active && !primary && eligible.length > 0 && <Button variant="outline" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>
-        {zh ? '选择专病包' : 'Choose pack'}
-      </Button>}
-      {active?.outpatientSelection?.actions.includes('disable') && change && <Button variant="outline" size="xs" disabled={toggle.isPending} data-agent-confirm={zh ? '停用' : 'Disable'}
-        onClick={() => { void togglePack(active, false).catch(() => {}) }}>
-        {zh ? '停用' : 'Disable'}
-      </Button>}
-      {choices.map(entry => <div key={entry.packId} className="group flex shrink-0 items-center gap-2 rounded-lg border border-dashed bg-card px-3 py-2 text-[13px] text-muted-foreground">
-        <BookOpenIcon className="size-3.5 shrink-0" />
-        <span title={recommendation?.packId === entry.packId
-          ? [entry.packId + '@' + entry.version, 'v' + recommendation.factVersion, recommendation.quote].filter(Boolean).join(' · ') : entry.version}>
-          {zh ? '可启用：' + entry.titleZh : 'Available: ' + entry.titleEn}
-        </span>
-        <Button className="ml-auto" size="xs" variant="outline" disabled={toggle.isPending}
-          data-agent-confirm={zh ? '启用' : 'Enable'}
-          onClick={() => { void togglePack(entry, true).catch(() => {}) }}>{zh ? '启用' : 'Enable'}</Button>
-        {!change && entry.outpatientSelection?.actions.includes('ignore') && <Button className="px-1 opacity-0 group-hover:opacity-100 focus:opacity-100" size="xs" variant="ghost"
-          data-agent-confirm={zh ? '本次忽略' : 'Ignore this time'} disabled={toggle.isPending}
-          aria-label={zh ? '本次忽略' : 'Ignore this time'} title={zh ? '本次忽略' : 'Ignore this time'}
-          onClick={() => { void togglePack(entry, false).catch(() => {}) }}><XIcon /></Button>}
-      </div>)}
-      {matching && (['differential', 'investigation', 'management'] as const).map(kind => {
-        const items = current.candidates?.filter(item => item.kind === kind && !current.ignoredCandidateSources?.includes(item.source))
-        if (!items?.length) return null
-        const update = current.updatedSections?.includes(kind)
-          ? revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : (zh ? '新增' : 'New')
-          : undefined
-        return <AdviceCard key={kind} title={headings[kind]} update={update}>
-          <Candidates key={caseId} items={items} zh={zh} detail={detail}
-            catalog={{ laboratory: labs.data?.items, examinations: exams.data }} citation={item => adviceCitation(active, item, zh)}
-            disabled={updating || refreshError || toggle.isPending} />
-        </AdviceCard>
-      })}
-      {(toggle.isError || packs.isError) && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-        {toggle.error?.message || packs.error?.message || (zh ? '专病包更新失败' : 'Pack update failed')}
-        <Button size="xs" variant="outline" disabled={packs.isFetching} onClick={() => {
-          toggle.reset()
-          void packs.refetch()
-        }}>{zh ? '刷新专病包' : 'Refresh packs'}</Button>
-      </div>}
-    </div>
-    <div className="shrink-0 border-t px-3 py-2">
-      <Button variant="ghost" size="sm" className="w-full justify-between text-[13px] text-info" disabled={!current}
-        onClick={() => {
+
+      {(active || pendingRuleOutCount > 0 || recognitionPacks.length > 0) ? (
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {pendingRuleOutCount > 0 ? (
+              <Badge className="shrink-0 text-[11px] tabular-nums" data-testid="specialty-dock-ruleout-badge" variant="warning">
+                {zh ? `待排 ${pendingRuleOutCount} 项` : `${pendingRuleOutCount} rule-out`}
+              </Badge>
+            ) : null}
+            {recognitionPacks.map(pack => (
+              <Badge
+                className="min-w-0 max-w-full justify-start text-[11px]"
+                key={pack.packId}
+                title={zh ? `${pack.titleZh} · 只提示` : `${pack.titleEn} · Notice`}
+                variant="warning"
+              >
+                <span className="truncate">{zh ? `${pack.titleZh} · 只提示` : `${pack.titleEn} · Notice`}</span>
+              </Badge>
+            ))}
+          </div>
+          {active ? (
+            <div className="ml-auto flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-expanded={scoresExpanded}
+                className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                data-testid="specialty-dock-scores-toggle"
+                onClick={() => setScoresExpanded(prev => !prev)}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <ActivityIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                <span>{scoresExpanded ? (zh ? '收起专病' : 'Hide scores') : (zh ? '展开专病' : 'Scores')}</span>
+              </Button>
+              <Button
+                className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                data-testid="specialty-dock-guideline-btn"
+                onClick={() => setGuidelineOpen(true)}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <BookOpenIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+                <span>{zh ? '指南原文' : 'Guidelines'}</span>
+              </Button>
+              <Button className="h-6 px-1.5 text-xs" variant="ghost" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>
+                {zh ? '更换' : 'Change'}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {scoresExpanded && active ? (
+        <OutpatientSpecialtyScoresBody
+          caseId={caseId}
+          locale={locale}
+          onNavigateRecord={onNavigateSection ? () => onNavigateSection({ section: 'record' }) : undefined}
+          scope={scope}
+        />
+      ) : null}
+
+      {active?.outpatientSelection?.actions.includes('disable') && change ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {zh ? '切换或停用当前专病包' : 'Switch or disable active pack'}
+          </span>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={toggle.isPending}
+            data-agent-confirm={zh ? '停用' : 'Disable'}
+            onClick={() => { void togglePack(active, false).catch(() => {}) }}
+          >
+            {zh ? '停用' : 'Disable'}
+          </Button>
+        </div>
+      ) : null}
+
+      {choices.map(entry => (
+        <div
+          key={entry.packId}
+          className="group flex shrink-0 items-center gap-2 rounded-lg border border-dashed border-info/35 bg-card px-2.5 py-1.5 text-[12.5px] text-muted-foreground"
+        >
+          <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+          <span
+            className="min-w-0 flex-1 truncate text-foreground"
+            title={recommendation?.packId === entry.packId
+              ? [entry.packId + '@' + entry.version, 'v' + recommendation.factVersion, recommendation.quote].filter(Boolean).join(' · ')
+              : entry.version}
+          >
+            {zh ? '可启用：' + entry.titleZh : 'Available: ' + entry.titleEn}
+          </span>
+          <Button
+            className="shrink-0"
+            size="xs"
+            variant="outline"
+            disabled={toggle.isPending}
+            data-agent-confirm={zh ? '启用' : 'Enable'}
+            onClick={() => { void togglePack(entry, true).catch(() => {}) }}
+          >
+            {active && entry.outpatientSelection?.actions.includes('replace')
+              ? (zh ? '更换为此包' : 'Switch')
+              : (zh ? '启用' : 'Enable')}
+          </Button>
+          {!change && entry.outpatientSelection?.actions.includes('ignore') ? (
+            <Button
+              className="px-1 opacity-70 hover:opacity-100 focus:opacity-100"
+              size="xs"
+              variant="ghost"
+              data-agent-confirm={zh ? '本次忽略' : 'Ignore this time'}
+              disabled={toggle.isPending}
+              aria-label={zh ? '本次忽略' : 'Ignore this time'}
+              title={zh ? '本次忽略' : 'Ignore this time'}
+              onClick={() => { void togglePack(entry, false).catch(() => {}) }}
+            >
+              <XIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      ))}
+
+      {(toggle.isError || packs.isError) ? (
+        <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+          <span className="min-w-0 flex-1">
+            {toggle.error?.message || packs.error?.message || (zh ? '专病包更新失败' : 'Pack update failed')}
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={packs.isFetching}
+            onClick={() => {
+              toggle.reset()
+              void packs.refetch()
+            }}
+          >
+            {zh ? '刷新专病包' : 'Refresh packs'}
+          </Button>
+        </div>
+      ) : null}
+    </section>
+  ) : null
+
+  return (
+    <div
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden text-sm wrap-anywhere"
+      data-advice-rail-scope={caseId}
+      data-advice-revision={current?.revision}
+      data-advice-updating={updating ? 'true' : undefined}
+    >
+      {/* Shared Cross-Tab Specialty Companion Dock (portaled above Advice/Chat tabs when in WorkspaceShell) */}
+      <SpecialtyDockPortal fallback>{specialtyDockNode}</SpecialtyDockPortal>
+
+      {/* Lazy-Loaded Read-Only Guideline Passages Drawer (0 B cold start) */}
+      {guidelineOpen ? (
+        <OutpatientGuidelineSheet
+          activePackTitle={active ? (zh ? active.titleZh : active.titleEn) : undefined}
+          caseId={caseId}
+          locale={locale}
+          onOpenChange={setGuidelineOpen}
+          open={guidelineOpen}
+          scope={scope}
+        />
+      ) : null}
+
+      {/* Scrollable Main Stream: Status → External Doc Alert → ① 4-Card Live Overview → ② Collapsed Drafts */}
+      <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pt-2.5 pb-3.5">
+        <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="flex shrink-0 items-center gap-1.5 px-0.5 text-xs text-muted-foreground">
+          {updating ? (
+            <>
+              <span className="font-medium text-info">{zh ? '正在更新' : 'Updating'}</span>
+              <span className="cm-advice-progress relative ml-1 h-0.5 flex-1 overflow-hidden rounded bg-info/15" />
+            </>
+          ) : refreshError ? (
+            <>
+              <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
+              <span className="text-destructive">
+                {zh
+                  ? (time ? `更新未完成，以下为 ${time} 的建议` : '更新未完成')
+                  : (time ? `Update failed. Showing advice from ${time}` : 'Update failed')}
+              </span>
+              <Button className="ml-auto shrink-0" size="xs" variant="ghost" onClick={onRetry}>
+                <RefreshCwIcon aria-hidden="true" className="size-3" />
+                {zh ? '重试' : 'Retry'}
+              </Button>
+            </>
+          ) : current ? (
+            <time
+              className="inline-flex items-center gap-1 tabular-nums"
+              dateTime={current.recordedAt}
+              title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}
+            >
+              <ClockIcon aria-hidden="true" className="size-3.5" />
+              {zh ? '建议更新' : 'Advice updated'} {time}
+            </time>
+          ) : null}
+        </div>
+
+        {newDocument ? (
+          <div className="flex shrink-0 items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12.5px] text-warning">
+            <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <b>{zh ? '有新资料' : 'New document'}</b> · {newDocument.title} {zh ? `第 ${newDocument.version} 版待核验` : `v${newDocument.version} pending`}
+            </span>
+            <Button className="ml-auto shrink-0 text-warning" size="xs" variant="link" onClick={newDocument.verify}>
+              {zh ? '去核验' : 'Verify'}
+            </Button>
+          </div>
+        ) : null}
+
+        {/* ① 4-Card Live Clinical Overview */}
+        <section
+          aria-label={zh ? '患者总体情况实时总览' : 'Live patient clinical overview'}
+          className="flex shrink-0 flex-col gap-2 rounded-xl border border-border/80 bg-muted/35 p-2.5"
+          data-testid="clinical-overview-section"
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 text-[13.5px] font-semibold text-foreground">
+                {zh ? '患者总体情况' : 'Patient Overview'}
+              </span>
+              <span className="truncate text-xs text-muted-foreground">
+                {overview.stageMeta}
+              </span>
+            </div>
+            <Button
+              className="h-6 shrink-0 px-1.5 text-xs text-info hover:text-info"
+              data-testid="overview-toggle-all"
+              onClick={toggleAllOverviewCards}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              {allOverviewOpen ? (zh ? '全部收起' : 'Collapse all') : (zh ? '全部展开' : 'Expand all')}
+            </Button>
+          </div>
+
+          {/* 1. 关键信息分析 */}
+          <OverviewCollapsibleCard
+            cardKey="keyInfo"
+            collapsedHint={overview.keyInfo.collapsedHint}
+            onToggle={() => toggleOverviewCard('keyInfo')}
+            open={overviewOpen.keyInfo}
+            title={zh ? '关键信息分析' : 'Key Clinical Info'}
+            updatedLabel={overview.keyInfo.updated ? changed : undefined}
+            zh={zh}
+          >
+            <p className="m-0 leading-[1.65]">
+              {overview.keyInfo.judgment ?? overview.keyInfo.deterministicSummary}
+            </p>
+
+            {overview.keyInfo.questions.length > 0 ? (
+              <div className="flex flex-col gap-1.5" data-testid="advice-followup-questions">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {zh ? '建议补问（点击带入诊室问诊）' : 'Follow-up questions (click to fill consultation)'}
+                </span>
+                <div className="flex flex-col gap-1.5">
+                  {overview.keyInfo.questions.map(question => (
+                    <Button
+                      className="h-auto w-full justify-between gap-2 rounded-md border-info/35 bg-info/5 px-2.5 py-1.5 text-left text-[12.5px] font-normal whitespace-normal text-foreground hover:bg-info/15"
+                      key={question}
+                      onClick={() => handleAskQuestion(question)}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      <span className="min-w-0 flex-1 leading-snug">{question}</span>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-info">
+                        <MessagesSquareIcon aria-hidden="true" className="size-3" />
+                        {zh ? '追问' : 'Ask'}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {overview.keyInfo.missing.length > 0 ? (
+              <div
+                className="flex flex-col gap-1 rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
+                data-testid="advice-missing-info"
+              >
+                <span className="font-semibold text-warning">{zh ? '缺失信息' : 'Missing information'}</span>
+                <ul className="m-0 list-disc space-y-0.5 pl-4">
+                  {overview.keyInfo.missing.map(item => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </OverviewCollapsibleCard>
+
+          {/* 2. 临床诊断与评估 */}
+          <OverviewCollapsibleCard
+            cardKey="diagnosis"
+            collapsedHint={overview.diagnosis.collapsedHint}
+            onToggle={() => toggleOverviewCard('diagnosis')}
+            open={overviewOpen.diagnosis}
+            title={zh ? '临床诊断与评估' : 'Diagnosis & Assessment'}
+            updatedLabel={sectionUpdateLabel('differential')}
+            zh={zh}
+          >
+            {overview.diagnosis.intro ? (
+              <p className="m-0 text-xs text-muted-foreground">{overview.diagnosis.intro}</p>
+            ) : null}
+
+            {overview.diagnosis.supersededNote ? (
+              <div className="rounded-md border border-info/35 bg-info/10 px-2.5 py-1.5 text-xs text-info">
+                {overview.diagnosis.supersededNote}
+              </div>
+            ) : null}
+
+            {overview.diagnosis.confirmedEntries.length === 0
+              && overview.diagnosis.draftEntries.length === 0
+              && overview.diagnosis.assessmentItems.length === 0
+              && differentialItems.length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {active
+                    ? (zh ? '当前暂无已确认诊断或鉴别候选，可在中栏诊断页录入初步诊断。' : 'No recorded diagnoses or differentials yet.')
+                    : (zh ? '当前未启用专病包且无已录诊断，通用层不输出疾病诊断或鉴别建议。' : 'No active specialty pack; general advice does not suggest diagnoses.')}
+                </p>
+              ) : null}
+
+            {overview.diagnosis.confirmedEntries.map(entry => (
+              <div className="flex flex-col gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0" key={entry.id}>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="min-w-0 font-semibold break-words text-foreground">
+                    {entry.display}
+                    {entry.code ? (
+                      <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">({entry.code})</span>
+                    ) : null}
+                  </span>
+                  <Badge className="px-2 py-0.5 text-xs" variant={entry.tone}>
+                    {entry.roleLabel} · {entry.statusLabel}
+                  </Badge>
+                </div>
+                {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
+                <DiagnosisEvidenceDetails
+                  missingEvidence={entry.missingEvidence}
+                  rationale={entry.rationale}
+                  testIdPrefix="diagnosis-entry"
+                  zh={zh}
+                />
+              </div>
+            ))}
+
+            {overview.diagnosis.draftEntries.map(entry => (
+              <div
+                className="flex flex-col gap-1 rounded-md border border-dashed border-info/40 bg-info/5 px-2 py-1.5"
+                key={entry.id}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="min-w-0 font-medium break-words text-foreground">
+                    {entry.display}
+                    {entry.code ? (
+                      <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">({entry.code})</span>
+                    ) : null}
+                  </span>
+                  <Badge className="px-2 py-0.5 text-xs" variant={entry.tone}>
+                    {entry.roleLabel} · {entry.statusLabel}
+                  </Badge>
+                </div>
+                {entry.note ? <p className="m-0 text-xs break-words text-muted-foreground">{entry.note}</p> : null}
+                <DiagnosisEvidenceDetails
+                  missingEvidence={entry.missingEvidence}
+                  rationale={entry.rationale}
+                  testIdPrefix="diagnosis-entry"
+                  zh={zh}
+                />
+              </div>
+            ))}
+
+            {active && overview.diagnosis.assessmentItems.length > 0 ? (
+              <div className="flex flex-col gap-1.5" data-testid="diagnosis-assessment-items">
+                {overview.diagnosis.assessmentItems.map(item => (
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/25 px-2.5 py-1.5 text-xs"
+                    key={item.id}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="min-w-0 font-medium break-words text-foreground">
+                        {item.label}
+                        {item.code ? (
+                          <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">({item.code})</span>
+                        ) : null}
+                      </span>
+                      <Badge className="shrink-0 px-1.5 py-0 text-[10px]" variant="outline">
+                        {zh ? '待排鉴别' : 'Differential'}
+                      </Badge>
+                    </div>
+                    <DiagnosisEvidenceDetails
+                      missingEvidence={item.missingEvidence}
+                      rationale={item.rationale}
+                      zh={zh}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {overview.diagnosis.keyEvidence.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="diagnosis-key-evidence">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {zh ? '关键异常依据：' : 'Key abnormal findings:'}
+                </span>
+                {overview.diagnosis.keyEvidence.map(ev => (
+                  <Badge className="px-1.5 py-0 text-[11px] tabular-nums" key={ev.id} variant="destructive">
+                    {ev.label} {ev.value}{ev.unit ? ` ${ev.unit}` : ''}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+
+            {overview.diagnosis.rationale ? (
+              <p className="m-0 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                <strong className="text-foreground">{zh ? '依据分析：' : 'Rationale: '}</strong>
+                {overview.diagnosis.rationale}
+              </p>
+            ) : null}
+
+            {overview.diagnosis.missingEvidence ? (
+              <div className="rounded-md border border-dashed border-warning/45 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                <strong>{zh ? '缺失证据：' : 'Missing evidence: '}</strong>
+                {overview.diagnosis.missingEvidence}
+              </div>
+            ) : null}
+
+            {differentialItems.length > 0 && active ? (
+              <div className="space-y-1">
+                <h4 className="m-0 text-xs font-semibold text-muted-foreground">{headings.differential}</h4>
+                <AdviceCandidatesList
+                  annotations={overview.diagnosis.candidateAnnotations}
+                  caseId={caseId}
+                  detail={detail}
+                  disabled={candidateDisabled}
+                  items={differentialItems}
+                  key={`${caseId}:differential`}
+                  pack={active}
+                  zh={zh}
+                />
+              </div>
+            ) : null}
+          </OverviewCollapsibleCard>
+
+          {/* 3. 检查建议 */}
+          <OverviewCollapsibleCard
+            cardKey="workup"
+            collapsedHint={overview.workup.collapsedHint}
+            onToggle={() => toggleOverviewCard('workup')}
+            open={overviewOpen.workup}
+            title={zh ? '检查建议' : 'Workup Recommendations'}
+            updatedLabel={sectionUpdateLabel('investigation')}
+            zh={zh}
+          >
+            {(overview.workup.goal || overview.workup.strategy) ? (
+              <div className="flex flex-col gap-0.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                {overview.workup.goal ? <p className="m-0 font-medium text-foreground">{overview.workup.goal}</p> : null}
+                {overview.workup.strategy ? <p className="m-0">{overview.workup.strategy}</p> : null}
+              </div>
+            ) : null}
+
+            {overview.workup.evidenceHighlights.length > 0 ? (
+              <div className="flex flex-col gap-1" data-testid="workup-evidence-highlights">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {zh ? '关键检查指标' : 'Key Findings'}
+                </span>
+                {overview.workup.evidenceHighlights.map(item => (
+                  <div className="flex flex-col gap-0.5 rounded-md border border-border/70 bg-muted/25 px-2 py-1 text-xs" key={item.id}>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-medium text-foreground">{item.label}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-foreground tabular-nums">
+                          {item.value}{item.unit ? ` ${item.unit}` : ''}
+                        </span>
+                        {item.abnormal !== undefined ? (
+                          <Badge className="px-1.5 py-0 text-[10px]" variant={item.abnormal ? 'destructive' : 'success'}>
+                            {item.abnormal ? (zh ? '异常' : 'Abnormal') : (zh ? '正常' : 'Normal')}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </div>
+                    {(item.comparisonSummary || item.sourceLabel) ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        {[item.comparisonSummary, item.sourceLabel].filter(Boolean).join(' · ')}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {detail?.caseId === caseId && detail.patient.id ? (
+              <AdviceReports
+                detail={detail}
+                embedded
+                locale={locale}
+                onRead={onReadReport}
+                onReview={onReviewAssessment}
+              />
+            ) : null}
+
+            {overview.workup.orderedPending.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                {overview.workup.orderedPending.map(entry => (
+                  <div className="flex flex-col gap-0.5 text-xs" key={entry.id}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-foreground">{entry.name}</span>
+                      <Badge className="shrink-0 px-1.5 py-0 text-[11px]" variant="warning">
+                        {zh ? `${entry.category} · 待回报` : `${entry.category} · Pending`}
+                      </Badge>
+                    </div>
+                    {entry.purpose ? (
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {zh ? `目的：${entry.purpose}` : `Purpose: ${entry.purpose}`}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {investigationItems.length > 0 && active ? (
+              <div className="space-y-1">
+                <h4 className="m-0 text-xs font-semibold text-muted-foreground">{headings.investigation}</h4>
+                <AdviceCandidatesList
+                  caseId={caseId}
+                  detail={detail}
+                  disabled={candidateDisabled}
+                  items={investigationItems}
+                  key={`${caseId}:investigation`}
+                  pack={active}
+                  zh={zh}
+                />
+              </div>
+            ) : null}
+
+            {overview.workup.reportCount === 0
+              && overview.workup.orderedPending.length === 0
+              && overview.workup.evidenceHighlights.length === 0
+              && investigationItems.length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {active
+                    ? (zh ? '暂无本院报告或待开检查候选。' : 'No local reports or suggested investigations yet.')
+                    : (zh ? '暂无已开检验检查或本院报告；启用专病包后将呈现对应排查建议。' : 'No orders or reports yet.')}
+                </p>
+              ) : null}
+          </OverviewCollapsibleCard>
+
+          {/* 4. 治疗与处方建议 */}
+          <OverviewCollapsibleCard
+            cardKey="treatment"
+            collapsedHint={overview.treatment.collapsedHint}
+            onToggle={() => toggleOverviewCard('treatment')}
+            open={overviewOpen.treatment}
+            title={zh ? '治疗与处方建议' : 'Treatment & Prescription'}
+            updatedLabel={sectionUpdateLabel('management')}
+            zh={zh}
+          >
+            {overview.treatment.allergyLabels.length > 0 ? (
+              <div className="flex items-start gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                <ShieldAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {zh
+                    ? `过敏红线：${overview.treatment.allergyLabels.join('、')}，开方前请核验禁忌。`
+                    : `Allergies: ${overview.treatment.allergyLabels.join(', ')}.`}
+                </span>
+              </div>
+            ) : null}
+
+            {(overview.treatment.goal || overview.treatment.strategy) ? (
+              <div className="flex flex-col gap-0.5 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                {overview.treatment.goal ? <p className="m-0 font-medium text-foreground">{overview.treatment.goal}</p> : null}
+                {overview.treatment.strategy ? <p className="m-0">{overview.treatment.strategy}</p> : null}
+              </div>
+            ) : null}
+
+            {active && overview.treatment.medicationNotes.length > 0 ? (
+              <div
+                className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground"
+                data-testid="treatment-medication-notes"
+              >
+                <span className="font-semibold text-foreground">{zh ? '用药要点' : 'Medication notes'}</span>
+                <ul className="m-0 list-disc space-y-0.5 pl-4 break-words">
+                  {overview.treatment.medicationNotes.map(note => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {overview.treatment.attentionNote ? (
+              <p className="m-0 rounded-md border border-info/30 bg-info/5 px-2.5 py-1.5 text-xs text-foreground/90">
+                <strong className="text-info">{zh ? '随访与警示：' : 'Caution: '}</strong>
+                {overview.treatment.attentionNote}
+              </p>
+            ) : null}
+
+            {overview.treatment.admissionAssessmentHint ? (
+              <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                  <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{overview.treatment.admissionAssessmentHint}</span>
+                </div>
+                {onNavigateSection ? (
+                  <Button
+                    className="h-6 shrink-0 px-2 text-xs text-warning"
+                    onClick={() => onNavigateSection({ section: 'record' })}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    {zh ? '去处置/收治评估' : 'Review disposition'}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {overview.treatment.issuedMedications.map(item => (
+              <div className="flex flex-col gap-0.5 border-b border-border/60 pb-1.5 last:border-b-0 last:pb-0" key={item.id}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">{item.display}</span>
+                  <Badge className="px-1.5 py-0 text-[11px]" variant="success">{zh ? '已签发' : 'Issued'}</Badge>
+                </div>
+                {item.detail ? <span className="text-xs text-muted-foreground tabular-nums">{item.detail}</span> : null}
+              </div>
+            ))}
+
+            {overview.treatment.draftMedications.map(item => (
+              <div
+                className="flex flex-col gap-0.5 rounded-md border border-dashed border-info/40 bg-info/5 px-2 py-1.5"
+                key={item.id}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">{item.display}</span>
+                  <Badge className="px-1.5 py-0 text-[11px]" variant="info">{zh ? '待签处方' : 'Rx draft'}</Badge>
+                </div>
+                {item.detail ? <span className="text-xs text-muted-foreground tabular-nums">{item.detail}</span> : null}
+              </div>
+            ))}
+
+            {overview.treatment.hasNoMedication ? (
+              <p className="m-0 text-xs text-muted-foreground">
+                {zh ? '已确认本次就诊无需用药。' : 'No medication confirmed for this encounter.'}
+              </p>
+            ) : null}
+
+            {managementItems.length > 0 && active ? (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="m-0 text-xs font-semibold text-muted-foreground">{headings.management}</h4>
+                  <Badge className="px-1.5 py-0 text-[11px]" variant="warning">{zh ? '仅核实 · 不入草稿' : 'Verify only'}</Badge>
+                </div>
+                <AdviceCandidatesList
+                  caseId={caseId}
+                  detail={detail}
+                  disabled={candidateDisabled}
+                  items={managementItems}
+                  key={`${caseId}:management`}
+                  pack={active}
+                  zh={zh}
+                />
+              </div>
+            ) : null}
+
+            {overview.treatment.issuedMedications.length === 0
+              && overview.treatment.draftMedications.length === 0
+              && !overview.treatment.hasNoMedication
+              && managementItems.length === 0
+              && overview.treatment.medicationNotes.length === 0
+              && !overview.treatment.admissionAssessmentHint
+              && overview.treatment.allergyLabels.length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {zh ? '待确证主诊断并核实安全红线后于中栏处方页拟定治疗方案。' : 'Formulate treatment plan in the Prescription tab once primary diagnosis is confirmed.'}
+                </p>
+              ) : null}
+          </OverviewCollapsibleCard>
+        </section>
+
+        {/* ② Bottom Collapsible Single-Track Drafts & Dismissed History Section (lazy chunk when drafts/dismissed exist) */}
+        {(draftCounts.totalItems > 0 || draftCounts.dismissedCount > 0) ? (
+          <OutpatientAdviceDraftsPanel
+            adviceCitations={context?.adviceCitations}
+            catalog={catalog}
+            changeset={controller?.changeset}
+            controller={controller}
+            detail={detail}
+            disabled={draftActionBusy || updating || refreshError}
+            laboratoryCatalog={laboratoryCatalog}
+            locale={locale}
+            onLocate={onNavigateSection}
+            serviceNames={investigationServiceNames}
+            workingDocument={workingDocument}
+          />
+        ) : null}
+      </div>
+
+      {/* ③ Sticky Collapsible Bottom Action Dock */}
+      <OutpatientAdviceActionDock
+        askFailed={askFailed}
+        assistantRunning={rail?.assistantRunning}
+        canAskWhy={Boolean(current)}
+        liveActivityLabel={rail?.assistantActivityLabel}
+        nextActions={overview.nextActions}
+        onAskWhy={() => {
           rail?.openRail('chat')
           if (current) setAskFailed(!askAdvice(caseId, current))
-        }}>
-        {zh ? '为什么这样建议' : 'Why this advice?'}<ChevronRightIcon aria-hidden="true" />
-      </Button>
-      {askFailed && <p role="status" className="text-xs text-warning">{zh ? '当前助手会话不可用' : 'Assistant unavailable'}</p>}
+        }}
+        onGenerateStageDrafts={stageDraftRequest ? () => {
+          rail?.openRail('chat')
+          setAskFailed(!requestStageDrafts(caseId, stageDraftRequest.prompt))
+        } : undefined}
+        onNextAction={onNavigateSection ? handleNextAction : undefined}
+        onRetry={onRetry}
+        refreshError={refreshError}
+        stageDraftLabel={stageDraftRequest?.label}
+        updating={updating}
+        workingPhrases={overview.workingPhrases}
+        zh={zh}
+      />
     </div>
-  </div>
+  )
 }

@@ -21,7 +21,11 @@ import {
   type OutpatientRiskAssessmentInput,
 } from '@clinmesh/contracts/clinical-scores'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
-import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts/guideline-topics'
+import {
+  guidelineSourceIdSchema,
+  type GuidelineTopicBundle,
+  type GuidelineTopicId,
+} from '@clinmesh/contracts/guideline-topics'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
@@ -71,6 +75,7 @@ import {
   normalizeCutoffIso,
   parseResourceTimestampMs,
   resolveMedicationBoundsDurationMs,
+  resolvePatientGuidelinePopulation,
 } from '../domain/clinical-score-helpers.ts'
 import type { CdsRepository } from '../infra/cds-repository.ts'
 import {
@@ -79,11 +84,15 @@ import {
   type CdsDiseasePackRuntimePort,
   type CdsFactLedgerPort,
   type CdsGuidelineCorpusPort,
+  type CdsGuidelinePdfStorePort,
   type CdsInpatientDataPort,
   type CdsMedicationCatalogPort,
   type CdsOutpatientDataPort,
 } from '../ports.ts'
-import { buildSynchronousTopicBundle } from './guideline-topic-service.ts'
+import {
+  attachGuidelinePdfAvailability,
+  buildSynchronousTopicBundle,
+} from './guideline-topic-service.ts'
 
 export { buildVitalObservationComponents }
 
@@ -220,6 +229,7 @@ export interface ClinicalScoreServiceOptions {
   readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly factLedger?: CdsFactLedgerPort | undefined
   readonly fhir: FhirRepository
+  readonly guidelinePdfStore?: CdsGuidelinePdfStorePort | undefined
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
   readonly inpatientData?: CdsInpatientDataPort | undefined
   readonly medicationCatalog: CdsMedicationCatalogPort
@@ -233,6 +243,7 @@ export class ClinicalScoreService {
   #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #factLedger: CdsFactLedgerPort | undefined
   readonly #fhir: FhirRepository
+  readonly #guidelinePdfStore: CdsGuidelinePdfStorePort | undefined
   readonly #guidelines: CdsGuidelineCorpusPort | undefined
   #inpatientData: CdsInpatientDataPort | undefined
   readonly #medicationCatalog: CdsMedicationCatalogPort
@@ -245,6 +256,7 @@ export class ClinicalScoreService {
     this.#diseasePacks = options.diseasePacks
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
+    this.#guidelinePdfStore = options.guidelinePdfStore
     this.#guidelines = options.guidelines
     this.#inpatientData = options.inpatientData
     this.#medicationCatalog = options.medicationCatalog
@@ -656,11 +668,11 @@ export class ClinicalScoreService {
     return bundle
   }
 
-  readOutpatientGuidelineTopics(
+  async readOutpatientGuidelineTopics(
     context: ActorContext,
     caseId: string,
     topicId?: GuidelineTopicId,
-  ): GuidelineTopicBundle {
+  ): Promise<GuidelineTopicBundle> {
     const auditInput = topicId === undefined ? { caseId } : { caseId, topicId }
     let bundle: GuidelineTopicBundle
     try {
@@ -687,7 +699,7 @@ export class ClinicalScoreService {
         { id: caseId, kind: 'outpatient', patientId: caseFacts.patientId },
         referenceCutoffIso,
       )
-      bundle = buildSynchronousTopicBundle({
+      const syncBundle = buildSynchronousTopicBundle({
         activeRuntime,
         caseId,
         clinicalData: this.#clinicalData,
@@ -705,12 +717,67 @@ export class ClinicalScoreService {
         scores,
         topicId,
       })
+      bundle = await attachGuidelinePdfAvailability(syncBundle, this.#guidelinePdfStore)
     } catch (error) {
       try { this.#commands.auditRead(context, 'doctor.case.guideline-topics.read', auditInput, 'failed') } catch { /* preserve original error */ }
       throw error
     }
     this.#commands.auditRead(context, 'doctor.case.guideline-topics.read', auditInput, 'success')
     return bundle
+  }
+
+  async readOutpatientGuidelineSourcePdf(
+    context: ActorContext,
+    caseId: string,
+    sourceId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly sourceId: string; readonly title: string }> {
+    const auditInput = { caseId, sourceId }
+    try {
+      if (
+        (context.actorKind !== undefined && context.actorKind !== 'human')
+        || context.agentGrantId !== undefined
+        || (context.delegatedSessionId !== undefined && context.delegatedSessionId !== null)
+        || context.systemScope !== undefined
+      ) {
+        throw new CdsDomainError('ROLE_NOT_ALLOWED', '仅限人类临床责任医生只读查阅指南原件 PDF', 403)
+      }
+      this.#outpatientData.requireDoctorCase(context, caseId)
+      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (!guidelineSourceIdSchema.safeParse(sourceId).success) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
+      if (caseFacts === undefined) {
+        throw this.#outpatientConflict('The outpatient case was not found')
+      }
+      const patient = this.#fhir.read(context, 'Patient', caseFacts.patientId)
+      const rawEncounter = this.#fhir.read(context, 'Encounter', caseFacts.encounterId)
+      const now = this.#outpatientData.virtualTime(context)
+      const encCompleted = rawEncounter.status === 'completed'
+      const referenceCutoffIso = encCompleted
+        ? (extractEncounterEndIso(rawEncounter) ?? (caseFacts.visitDate ? `${caseFacts.visitDate}T23:59:59.999+08:00` : now))
+        : now
+      const populationReferenceIso = encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now)
+      const population = resolvePatientGuidelinePopulation(
+        typeof patient.birthDate === 'string' ? patient.birthDate : undefined,
+        populationReferenceIso,
+      )
+      const source = this.#guidelines?.findUsablePdfSource?.(sourceId, { population })
+      if (source === undefined || this.#guidelinePdfStore === undefined) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      const bytes = await this.#guidelinePdfStore.readPdf(source.id, source.sha256)
+      if (bytes === undefined) {
+        throw new CdsDomainError('GUIDELINE_PDF_NOT_FOUND', '该指南条目的原始 PDF 不可用或未通过完整性校验', 404)
+      }
+      this.#commands.auditRead(context, 'doctor.case.guideline-source.pdf.read', auditInput, 'success')
+      return { bytes, sourceId: source.id, title: source.title }
+    } catch (error) {
+      try {
+        this.#commands.auditRead(context, 'doctor.case.guideline-source.pdf.read', auditInput, 'failed')
+      } catch { /* preserve original error */ }
+      throw error
+    }
   }
 
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {

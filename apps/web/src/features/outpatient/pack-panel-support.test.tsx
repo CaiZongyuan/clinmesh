@@ -10,12 +10,23 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { PackExternalVerify } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 const at = '2026-11-30T10:00:00+08:00'
+
+beforeAll(async () => {
+  await Promise.all([
+    import('./advice-cards.tsx'),
+    import('./advice-candidates.tsx'),
+    import('./advice-legacy-prompts.tsx'),
+    import('./advice-review.tsx'),
+    import('./outpatient-advice-drafts-section.tsx'),
+  ])
+})
 const fullFactId = `fact:history:Observation:urn:uuid:${'long-record-id-'.repeat(12)}:1`
 const card = (extra: object) => ({
   basedOnFactVersions: [], blockingTier: 'none', cardId: 'c1', category: 'rule-out-checklist', deliveryMode: 'display', detail: '详情',
@@ -738,7 +749,7 @@ it('普通号无预问诊，接诊即有三段通用建议，仅提示可启用�
   stubAdvice(generalAdvice, { bindingStatus: 'suggested' })
   wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
   expect(await screen.findByText('耳鸣持续，诱因待核实。')).toBeTruthy()
-  expect(screen.getAllByRole('heading').map(node => node.textContent)).toEqual(['当前判断', '建议补问', '缺失信息'])
+  expect(screen.getAllByRole('heading').map(node => node.textContent)).toEqual(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
   expect(screen.getByText('何时开始？')).toBeTruthy()
   expect(screen.getByText('听力变化')).toBeTruthy()
   expect(await screen.findByText('可启用：某专病包')).toBeTruthy()
@@ -764,7 +775,7 @@ it('更新失败保留上版，外院新版可去核验，重试后仅标出有�
   await user.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByText('新增就诊事实')).toBeTruthy()
   expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter(url => url.includes('retryAdvice=true'))).toHaveLength(1)
-  expect(screen.getByText('有更新').parentElement?.textContent).toBe('当前判断有更新')
+  expect(screen.getByText('有更新').parentElement?.textContent).toBe('关键信息分析有更新')
   expect(screen.queryByText(/更新未完成/)).toBeNull()
 })
 
@@ -911,4 +922,167 @@ it('同一项目同日只显示一行，不同日期分列并保留每条核实�
   expect(screen.getByText('2026-11-29')).toBeTruthy()
   expect(screen.getAllByText('外院血清肌酐待形式核实')).toHaveLength(2)
   expect(screen.getAllByRole('button', { name: /核实外院结果/ })).toHaveLength(3)
+})
+
+it('1030 样式右栏支持四卡总览全部展开收起、点击建议补问带入悬浮问诊、底部操作台折叠与单轨草稿明细筛选定位', async () => {
+  useFloatingConsultationStore.getState().reset()
+  const onNavigateSection = vi.fn()
+  const changeset = withDrafts()
+  changeset.groups.push({
+    ...createMockChangesetGroup({
+      groupId: 'grp-note-1',
+      groupKind: 'clinical-note',
+    }),
+    lockedFieldPaths: ['clinicalNote.auxiliaryExamination'],
+    agentDrafts: [{
+      draftId: 'note-d1',
+      turnId: 'turn-1',
+      fieldPath: 'clinicalNote.auxiliaryExamination',
+      kind: 'suggestion',
+      value: '本院检验 LDL-C 5.20 mmol/L',
+      sourceReferences: [{ reference: 'DiagnosticReport/rep-1', versionId: '1' }],
+      stale: false,
+      staleReason: null,
+      staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: true, checkedAt: at, issues: [] },
+      proposedByActorId: 'actor-clinician-assistant',
+      proposedByPractitionerRoleId: null,
+      proposedAt: at,
+    }],
+  })
+  const recognitionPack = {
+    ...packs.packs[0],
+    packId: 'fh-recog',
+    packType: 'recognition',
+    titleZh: 'FH 早筛',
+    titleEn: 'FH Screening',
+    activationStatus: 'active',
+    outpatientSelection: { state: 'candidate', actions: [], forAdvice: false },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/disease-packs')) {
+      return Response.json({
+        ...packs,
+        packs: [
+          { ...packs.packs[0], bindingStatus: 'adopted', bindingSource: 'specialist-visit', outpatientSelection: { state: 'adopted', actions: ['disable'], forAdvice: true } },
+          recognitionPack,
+        ],
+      })
+    }
+    return Response.json({
+      ...bundle([]),
+      adviceHistory: [{ ...generalAdvice, packId: 'p-1', packVersion: '1', candidates: [dxCandidate, examCandidate] }],
+      adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at },
+    })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <OutpatientTestChangesetProvider initialChangeset={changeset} subjectId="case-1">
+        <ClinicalAdvice
+          caseId="case-1"
+          patientId="patient-1"
+          locale="zh-CN"
+          scope="scope"
+          revision="r1"
+          turns={[]}
+          detail={visit}
+          onNavigateSection={onNavigateSection}
+        />
+      </OutpatientTestChangesetProvider>
+    </QueryClientProvider>,
+  )
+
+  const user = userEvent.setup()
+  // 顶部专病伴随条同时展示主包与只提示识别包
+  expect(await screen.findByText('某专病包 · 按号别启用')).toBeTruthy()
+  expect(screen.getByText('FH 早筛 · 只提示')).toBeTruthy()
+
+  // 点击建议补问芯片带入悬浮问诊并展开
+  await user.click(screen.getByRole('button', { name: /何时开始？/ }))
+  expect(useFloatingConsultationStore.getState().expanded).toBe(true)
+  expect(useFloatingConsultationStore.getState().draftsByCaseId['case-1']).toBe('何时开始？')
+
+  // 单卡折叠按钮可独立开关该栏，四卡总览也支持全部展开与全部收起
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
+  await user.click(screen.getByTestId('overview-toggle-keyInfo'))
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+
+  await user.click(screen.getByTestId('overview-toggle-all'))
+  expect(screen.getByTestId('overview-toggle-treatment').getAttribute('aria-expanded')).toBe('true')
+  await user.click(screen.getByTestId('overview-toggle-all'))
+  expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
+
+  // 底部草稿明细区自动展开存在手改冲突的病历分组，并支持定位中栏
+  expect((await screen.findByTestId('draft-group-record')).getAttribute('data-group-open')).toBe('true')
+  await user.click(screen.getByTestId('advice-drafts-filter-record'))
+  await user.click(screen.getByRole('button', { name: '定位中栏' }))
+  expect(onNavigateSection).toHaveBeenCalledWith(expect.objectContaining({
+    section: 'record',
+    fieldPath: 'clinicalNote.auxiliaryExamination',
+  }))
+
+  // 底部操作台可收起为单行再展开
+  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('false')
+  await user.click(screen.getByTestId('suggestions-dock-toggle'))
+  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('true')
+  await user.click(screen.getByTestId('suggestions-dock-toggle'))
+  expect(screen.getByTestId('suggestions-action-dock').getAttribute('data-dock-collapsed')).toBe('false')
+})
+
+it('已有历史建议时静默后台重拉不闪烁「正在更新」，仅手动刷新或后端运行态才展示更新动效', async () => {
+  let promptCalls = 0
+  let releaseSecondPrompt!: () => void
+  let releaseManualRetry!: () => void
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/disease-packs')) return Response.json(packs)
+    if (url.searchParams.get('timing') !== 'encounter-open') return Response.json(bundle([]))
+    if (url.searchParams.get('retryAdvice') === 'true') {
+      await new Promise<void>(resolve => { releaseManualRetry = resolve })
+      return Response.json({
+        ...bundle([]),
+        adviceHistory: [{ ...generalAdvice, revision: 2 }],
+        adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at },
+      })
+    }
+    promptCalls += 1
+    if (promptCalls === 2) {
+      await new Promise<void>(resolve => { releaseSecondPrompt = resolve })
+    }
+    return Response.json({
+      ...bundle([]),
+      adviceHistory: [generalAdvice],
+      adviceRun: { trigger: 'encounter-open', factVersion: 3, status: 'completed', startedAt: at },
+    })
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText(generalAdvice.general.judgment)).toBeTruthy()
+  expect(screen.queryByText('正在更新')).toBeNull()
+
+  // 触发后台静默重拉（例如切页签或缓存失效）：请求在途时不拉起「正在更新」动效
+  void client.invalidateQueries({ queryKey: ['disease-pack', 'scope', 'outpatient', 'case-1'] })
+  await waitFor(() => expect(promptCalls).toBe(2))
+  expect(screen.queryByText('正在更新')).toBeNull()
+  expect(document.querySelector('[data-advice-updating="true"]')).toBeNull()
+  releaseSecondPrompt()
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+
+  // 医生显式点击刷新按钮：立即进入「正在更新」态，响应返回后恢复
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '刷新建议' }))
+  expect(await screen.findByText('正在更新')).toBeTruthy()
+  releaseManualRetry()
+  await waitFor(() => expect(screen.queryByText('正在更新')).toBeNull())
 })

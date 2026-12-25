@@ -73,3 +73,12 @@ export function askAdvice(caseId: string, entry: OutpatientAdviceRevision, histo
   deferred?.expand()
   return true
 }
+
+export function requestStageDrafts(caseId: string, prompt: string) {
+  const active = useActiveEncounterStore.getState()
+  if (active.caseId !== caseId) return false
+  if (!receiver || !readyForAdvice) return deferred?.accept(caseId, prompt, true) ?? false
+  if (!receiver(caseId, prompt, true)) return false
+  deferred?.expand()
+  return true
+}

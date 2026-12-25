@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AdvicePortal } from './advice-slot.tsx'
+import { AdvicePortal, SpecialtyDockPortal, useAssistantRailControls } from './advice-slot.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { doctorSession } from './role-workspaces.fixture.ts'
 import { WebRuntimeProvider } from './web-runtime.tsx'
@@ -51,7 +52,43 @@ function createViewportMediaController(initialNarrow: boolean) {
   }
 }
 
-async function renderDoctorShell() {
+function AdviceStubWithCount({
+  count,
+  updating = false,
+  withSpecialtyDock = false,
+}: {
+  readonly count: number
+  readonly updating?: boolean | undefined
+  readonly withSpecialtyDock?: boolean | undefined
+}) {
+  const rail = useAssistantRailControls()
+  const setCount = rail?.setAdvicePendingCount
+  const setUpdating = rail?.setAdviceUpdating
+  useEffect(() => {
+    setCount?.(count)
+    return () => setCount?.(0)
+  }, [count, setCount])
+  useEffect(() => {
+    setUpdating?.(updating)
+    return () => setUpdating?.(false)
+  }, [updating, setUpdating])
+  return (
+    <>
+      {withSpecialtyDock ? (
+        <SpecialtyDockPortal fallback>
+          <section data-testid="shared-specialty-dock-stub">冠心病管理包 · 跨页签共享</section>
+        </SpecialtyDockPortal>
+      ) : null}
+      <AdvicePortal>
+        <section aria-label="诊疗建议">
+          <p>合成诊疗建议内容</p>
+        </section>
+      </AdvicePortal>
+    </>
+  )
+}
+
+async function renderDoctorShell(pendingCount = 0, options?: { updating?: boolean; withSpecialtyDock?: boolean }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -76,11 +113,11 @@ async function renderDoctorShell() {
             signOutPending={false}
             theme="light"
           >
-            <AdvicePortal>
-              <section aria-label="诊疗建议">
-                <p>合成诊疗建议内容</p>
-              </section>
-            </AdvicePortal>
+            <AdviceStubWithCount
+              count={pendingCount}
+              updating={options?.updating}
+              withSpecialtyDock={options?.withSpecialtyDock}
+            />
             <div>医生站中栏</div>
           </WorkspaceShell>
         </AppearanceProvider>
@@ -166,5 +203,55 @@ describe('WorkspaceShell 医生站统一右栏响应式默认态', () => {
     expect(headerTrigger).not.toBeNull()
     expect(headerTrigger?.textContent).toContain('临床助手')
     expect(header!.querySelector('[data-cm="header-user-menu"]')).toBeNull()
+  })
+
+  it('医生站右栏使用 1030 单行双页签顶栏：展示待核对徽标、保持精准无障碍名并支持宽屏切换', async () => {
+    vi.stubGlobal('scrollTo', vi.fn())
+    createViewportMediaController(false)
+    const user = userEvent.setup()
+    await renderDoctorShell(3)
+
+    const rail = document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')
+    expect(rail).not.toBeNull()
+    await waitFor(() => {
+      expect(screen.getByTestId('advice-rail-pending-count').textContent).toBe('3')
+    })
+    // 精准按钮无障碍名不受视觉数字徽标影响
+    expect(screen.getByRole('button', { name: '诊疗建议' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '助手对话' })).toBeTruthy()
+
+    // 宽屏阅读模式切换
+    const wideToggle = screen.getByTestId('right-rail-wide-toggle')
+    expect(rail?.getAttribute('data-wide')).toBe('false')
+    await user.click(wideToggle)
+    expect(rail?.getAttribute('data-wide')).toBe('true')
+    await user.click(wideToggle)
+    expect(rail?.getAttribute('data-wide')).toBe('false')
+  })
+
+  it('S2/S3：专病伴随条跨诊疗建议与助手对话双页签常驻，右栏收起且运行中时浮现右下角运行胶囊并可一键展开', async () => {
+    vi.stubGlobal('scrollTo', vi.fn())
+    createViewportMediaController(false)
+    const user = userEvent.setup()
+    await renderDoctorShell(1, { updating: true, withSpecialtyDock: true })
+
+    // 专病伴随条挂载在右栏顶层插槽，不因切换至「助手对话」而消失
+    const dockSlot = document.querySelector<HTMLElement>('[data-specialty-dock-slot]')
+    expect(dockSlot).not.toBeNull()
+    expect(screen.getByTestId('shared-specialty-dock-stub')).toBeTruthy()
+    expect(dockSlot?.contains(screen.getByTestId('shared-specialty-dock-stub'))).toBe(true)
+
+    await user.click(screen.getByTestId('assistant-tab-chat'))
+    expect(screen.getByTestId('shared-specialty-dock-stub')).toBeTruthy()
+
+    // 收起右栏后，因建议更新中应出现右下角悬浮进度胶囊，点击后重新展开右栏
+    const closeButtons = screen.getAllByRole('button', { name: '收起临床助手' })
+    await user.click(closeButtons[closeButtons.length - 1]!)
+    const pill = await screen.findByTestId('assistant-running-floating-pill')
+    expect(pill.textContent).toContain('正在刷新诊疗建议')
+    await user.click(pill)
+    await waitFor(() => {
+      expect(document.querySelector<HTMLElement>('aside[aria-label="诊疗建议侧栏"]')?.getAttribute('data-clinmesh-right-rail')).toBe('open')
+    })
   })
 })

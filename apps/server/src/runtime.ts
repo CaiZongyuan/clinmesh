@@ -32,6 +32,7 @@ import {
 } from './infrastructure/sqlite/database.ts'
 import { defaultSessionDatabasePath, prepareLiveSessionStore } from './infrastructure/sqlite/session-store.ts'
 import { FhirRepository } from './infrastructure/sqlite/fhir-repository.ts'
+import { GuidelinePdfStore } from './infrastructure/guidelines/guideline-pdf-store.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import { SqliteReferenceDataRepository } from './infrastructure/sqlite/reference-data-repository.ts'
@@ -333,6 +334,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
   drgRulesReviewPath?: string
   guidelineDatabasePath?: string
+  guidelinePdfRoots?: readonly string[]
   guidelineAnchorFingerprintManifestPath?: string
   guidelineNonCommercialUse?: boolean
   guidelineDeploymentPolicy?: GuidelineDeploymentPolicy
@@ -1049,6 +1051,7 @@ async function bootClinMeshRuntime(
       businessClock.beginTransactionTickScope()
     }
 
+    let guidelinePdfStore: GuidelinePdfStore | undefined
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {
       guidelineCorpus = new GuidelineCorpus({
         databasePath: options.guidelineDatabasePath,
@@ -1057,6 +1060,9 @@ async function bootClinMeshRuntime(
         deploymentPolicy: options.guidelineDeploymentPolicy ?? 'default',
         allowLocalEvaluation: options.guidelineLocalEvaluation === true,
       })
+      const pdfRoots = options.guidelinePdfRoots
+        ?? [join(dirname(resolve(options.guidelineDatabasePath)), 'guidelines')]
+      guidelinePdfStore = new GuidelinePdfStore({ roots: pdfRoots })
     }
     let referenceDataReader: SqliteReferenceDataRepository | undefined
     let offlineReferenceInventoryReader: SqliteReferenceDataRepository | undefined
@@ -1563,7 +1569,7 @@ async function bootClinMeshRuntime(
           verifyStartupActivePacks: !options.skipStartupExamVerification,
           ...clockOptions,
         }),
-        createCdsModule({ guidelines: guidelineCorpus, guidelineAnchorFingerprints }),
+        createCdsModule({ guidelines: guidelineCorpus, guidelinePdfStore, guidelineAnchorFingerprints }),
         createBillingModule({
           tokenSecret: options.cursorSecret,
           closeOnShutdown: true,

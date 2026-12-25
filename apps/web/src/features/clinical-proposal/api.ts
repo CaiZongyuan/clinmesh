@@ -14,6 +14,7 @@ import {
   acknowledgeClinicalDirectiveResponseSchema,
   adoptClinicalChangesetResponseSchema,
   dismissClinicalChangesetResponseSchema,
+  restoreClinicalChangesetResponseSchema,
   editClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   readClinicalChangesetResponseSchema,
@@ -26,6 +27,8 @@ import {
   type ClinicalChangesetSubjectKind,
   type DismissClinicalChangesetInput,
   type DismissClinicalChangesetResponse,
+  type RestoreClinicalChangesetInput,
+  type RestoreClinicalChangesetResponse,
   type EditClinicalChangesetInput,
   type EditClinicalChangesetResponse,
   type PreviewClinicalChangesetSignInput,
@@ -100,6 +103,21 @@ export function dismissClinicalChangeset(
   return apiMutation(
     '/api/his/v1/clinical-changesets/actions/dismiss',
     dismissClinicalChangesetResponseSchema,
+    { input },
+    {
+      method: 'POST',
+      idempotencyKey,
+    },
+  )
+}
+
+export function restoreClinicalChangeset(
+  input: RestoreClinicalChangesetInput,
+  idempotencyKey: string,
+): Promise<RestoreClinicalChangesetResponse> {
+  return apiMutation(
+    '/api/his/v1/clinical-changesets/actions/restore',
+    restoreClinicalChangesetResponseSchema,
     { input },
     {
       method: 'POST',

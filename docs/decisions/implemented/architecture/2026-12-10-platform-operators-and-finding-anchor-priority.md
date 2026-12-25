@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-专病包算子已有无能力沙箱及可评分输入，但平台公式仍只有声明清单，不能沿同一端口执行；病灶对应结果也没有合并医生已确认的跨期定锚。公式清单与实现分离容易使包引用通过校验却无法执行。规格归 [W5-2a2](https://github.com/CaiZongyuan/clinmesh/issues/814)，沙箱隔离及包算子降级沿用[算子宿主运行时决策](../../proposed/architecture/2026-12-09-disease-pack-operator-sandbox-and-host-runtime.md)。
+专病包算子已有无能力沙箱及可评分输入，但平台公式仍只有声明清单，不能沿同一端口执行；病灶对应结果也没有合并医生已确认的跨期定锚。公式清单与实现分离容易使包引用通过校验却无法执行。规格归 [W5-2a2](https://github.com/CaiZongyuan/clinmesh/issues/814)，沙箱隔离及包算子降级沿用[算子宿主运行时决策](2026-12-09-disease-pack-operator-sandbox-and-host-runtime.md)。
 
 ## Decision
 

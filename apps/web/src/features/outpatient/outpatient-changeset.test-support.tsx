@@ -1,6 +1,7 @@
 import {
   adoptClinicalChangesetRequestSchema,
   dismissClinicalChangesetRequestSchema,
+  restoreClinicalChangesetRequestSchema,
   type ClinicalChangesetSignPreviewResult,
   type ClinicalChangesetView,
   type ClinicianFieldEditOperation,
@@ -64,15 +65,53 @@ export function OutpatientTestChangesetProvider({
         const { subjectKind: _kind, subjectId: _id, expectedRev: _rev, ...selection } = request
         dismissals.push(selection)
         const dismissedDraftIds: string[] = []
-        const groups = current.groups.map(group => ({ ...group, agentDrafts: group.agentDrafts.filter(draft => {
-          const matches = request.mode === 'turn' ? draft.turnId === request.turnId
-            : (request.groupId === undefined || request.groupId === group.groupId) && request.draftIds?.includes(draft.draftId)
-          if (matches) dismissedDraftIds.push(draft.draftId)
-          return !matches
-        }) }))
+        const groups = current.groups.map(group => {
+          const removed: typeof group.agentDrafts = []
+          const kept = group.agentDrafts.filter(draft => {
+            const matches = request.mode === 'turn' ? draft.turnId === request.turnId
+              : (request.groupId === undefined || request.groupId === group.groupId) && request.draftIds?.includes(draft.draftId)
+            if (matches) {
+              dismissedDraftIds.push(draft.draftId)
+              removed.push(draft)
+            }
+            return !matches
+          })
+          if (removed.length === 0) return group
+          const removedIds = new Set(removed.map(d => d.draftId))
+          const dismissedAgentDrafts = [...(group.dismissedAgentDrafts ?? []).filter(d => !removedIds.has(d.draftId)), ...removed]
+          return { ...group, agentDrafts: kept, dismissedAgentDrafts }
+        })
         const next = { ...current, rev: current.rev + 1, groups }
         router.setChangeset(subjectId, next)
         return Response.json(commandResponse({ changeset: next, dismissedDraftIds }))
+      }
+      if (url.pathname.endsWith('/clinical-changesets/actions/restore') && current !== null) {
+        const { input: request } = restoreClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))
+        const restoredDraftIds: string[] = []
+        const groups = current.groups.map(group => {
+          if (request.groupId !== undefined && request.groupId !== group.groupId) return group
+          const dismissed = group.dismissedAgentDrafts ?? []
+          const restored: typeof group.agentDrafts = []
+          const remaining = dismissed.filter(draft => {
+            if (request.draftIds.includes(draft.draftId)) {
+              restored.push(draft)
+              restoredDraftIds.push(draft.draftId)
+              return false
+            }
+            return true
+          })
+          if (restored.length === 0) return group
+          const nextStatus = group.status === 'discarded' ? ('draft' as const) : group.status
+          return {
+            ...group,
+            status: nextStatus,
+            agentDrafts: [...group.agentDrafts, ...restored],
+            ...(remaining.length > 0 ? { dismissedAgentDrafts: remaining } : { dismissedAgentDrafts: undefined }),
+          }
+        })
+        const next = { ...current, rev: current.rev + 1, groups }
+        router.setChangeset(subjectId, next)
+        return Response.json(commandResponse({ changeset: next, restoredDraftIds }))
       }
       if (url.pathname.endsWith('/clinical-changesets/actions/adopt') && current !== null) {
         const { input: request } = adoptClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))

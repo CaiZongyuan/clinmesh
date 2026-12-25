@@ -1,9 +1,13 @@
 import { recordResponder } from '../../server/tests/fixtures/record-proposal.ts'
+import { syntheticGuidelinePdf } from '../../server/tests/fixtures/synthetic-guideline-pdf.ts'
 import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { GuidelineCorpus } from '../../server/src/infrastructure/sqlite/guideline-corpus.ts'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
 import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
@@ -294,13 +298,55 @@ test('普通号接诊只展示通用建议，医生手动启用专病包才显�
     const { doctor } = await startGoldenVisit(browser, app, pages, errors, '普通门诊挂号费')
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(doctor.getByRole('button', { name: /诊前交接/ })).toHaveAttribute('aria-expanded', 'false')
-    await expect(advice.getByRole('heading')).toHaveText(['当前判断', '建议补问', '缺失信息'])
-    await expect(advice.getByText('可启用：', { exact: false })).toBeVisible()
+    await expect(advice.getByRole('heading')).toHaveText(['关键信息分析', '临床诊断与评估', '检查建议', '治疗与处方建议'])
+    const keyInfoToggle = advice.getByTestId('overview-toggle-keyInfo')
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    const headerBox = await advice.getByTestId('overview-card-keyInfo').locator('> div').first().boundingBox()
+    expect(headerBox).not.toBeNull()
+    await doctor.mouse.click(headerBox!.x + headerBox!.width * 0.5, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    await doctor.mouse.click(headerBox!.x + 24, headerBox!.y + headerBox!.height * 0.5)
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'false')
+    await keyInfoToggle.click()
+    await expect(keyInfoToggle).toHaveAttribute('aria-expanded', 'true')
+    const cardContainment = await advice.locator('.cm-advice-card').evaluateAll(nodes =>
+      nodes.map(node => {
+        const style = getComputedStyle(node)
+        return { position: style.position, overflow: style.overflow }
+      }),
+    )
+    expect(cardContainment).toEqual([
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+      { position: 'relative', overflow: 'hidden' },
+    ])
+    const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+    await expect(rail.getByText('可启用：', { exact: false })).toBeVisible()
     await expect(advice.getByRole('button', { name: '为什么这样建议' })).toBeEnabled()
     await captureAdvice(doctor, 'general')
-    await advice.getByRole('button', { name: '启用', exact: true }).click()
+    await rail.getByRole('button', { name: '启用', exact: true }).click()
     await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
-    await expect(advice).not.toContainText('按号别启用')
+    await expect(rail).not.toContainText('按号别启用')
+
+    // S2：专病伴随条跨诊疗建议与助手对话双页签常驻，支持展开专病评分与只读指南原文抽屉
+    await rail.getByTestId('assistant-tab-chat').click()
+    await expect(rail.getByTestId('advice-specialty-dock')).toBeVisible()
+    await rail.getByTestId('assistant-tab-advice').click()
+    await rail.getByTestId('specialty-dock-scores-toggle').click()
+    await expect(rail.getByTestId('specialty-dock-scores-body')).toBeVisible()
+    await rail.getByTestId('specialty-dock-scores-toggle').click()
+    await rail.getByTestId('specialty-dock-guideline-btn').click()
+    const guidelineSheet = doctor.getByTestId('outpatient-guideline-sheet')
+    await expect(guidelineSheet).toBeVisible()
+    const sheetBox = await guidelineSheet.boundingBox()
+    expect(sheetBox).not.toBeNull()
+    expect(sheetBox!.width).toBeGreaterThanOrEqual(700)
+    await doctor.screenshot({ path: info.outputPath('guideline-sheet-1440x900.png'), animations: 'disabled' })
+    await doctor.keyboard.press('Escape')
+    await expect(guidelineSheet).toBeHidden()
     expect(errors).toEqual([])
   } finally {
     await Promise.all(pages.map(page => page.close()))
@@ -425,7 +471,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await rawDialog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(doctor.getByRole('button', { name: '外院资料', exact: true })).toContainText('外院资料 · 2 份')
     await handoff.getByRole('button', { name: '收起', exact: true }).click()
-    await expect(doctor.getByRole('region', { name: '诊疗建议' })).toContainText('按号别启用')
+    await expect(doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })).toContainText('按号别启用')
     await captureAdvice(doctor, 'pack')
     await verifyCta(doctor)
     await reviewCtaHistory(doctor)
@@ -460,9 +506,9 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice.getByRole('textbox')).toHaveCount(0)
     await expect(advice).toBeVisible()
-    await expect(advice.getByRole('heading', { name: '建议补问', exact: true })).toBeVisible()
-    await expect(advice).toContainText('按号别启用')
+    await expect(advice.getByTestId('advice-followup-questions')).toBeVisible()
     const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+    await expect(rail).toContainText('按号别启用')
     await rail.getByRole('button', { name: '收起临床助手', exact: true }).click()
     await expect(rail).toBeHidden()
     await doctor.getByRole('button', { name: '展开问诊记录' }).click()
@@ -673,7 +719,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
   await expect(advice.getByText('十二导联心电图 · 窦性心律（76 次/分）')).toBeVisible()
   await expect(advice.getByText('低密度脂蛋白胆固醇 (LDL-C) · 5.2 mmol/L')).toBeVisible()
-  await expect(advice.getByRole('heading', { name: '当前判断 有更新' })).toBeVisible()
+  await expect(advice.getByRole('heading', { name: '关键信息分析 有更新' })).toBeVisible()
   await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
   await expect(advice.locator('time[title^="第 "]')).toHaveAttribute('title', /^第 (?:[2-9]|\d{2,}) 版$/)
   if (handwritten) {
@@ -1325,5 +1371,145 @@ test('右栏补齐跨检验检查的两行后一次加入，仍分开签批', as
   } finally {
     await doctor.close()
     await app.close()
+  }
+})
+
+test('指南原文抽屉经真实后端原件 PDF 端点直渲物理页并校验安全响应头与关闭卸载', async ({ page: doctor, webRoot }) => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'clinmesh-e2e-pdf-'))
+  const pdfBytes = Buffer.from(syntheticGuidelinePdf([
+    ['Cover page'],
+    ['Intro page'],
+    ['Page 3 ACS guideline recommendation'],
+  ]))
+  const pdfHash = createHash('sha256').update(pdfBytes).digest('hex')
+  const guidelineDbPath = join(tempDir, 'clinmesh-guidelines.sqlite')
+  const pdfRoot = join(tempDir, 'guidelines')
+  mkdirSync(join(pdfRoot, 'cache'), { recursive: true })
+  writeFileSync(join(pdfRoot, 'cache', `${pdfHash}.pdf`), pdfBytes)
+  const corpus = new GuidelineCorpus({ databasePath: guidelineDbPath })
+  try {
+    corpus.importDocuments([{
+      source: {
+        id: 'synthetic-acs-pdf',
+        title: '中国急性冠脉综合征临床指南',
+        publisher: '中华医学会心血管病学分会',
+        documentType: 'guideline',
+        version: '2026',
+        url: 'https://example.org/guidelines/acs-2026.pdf',
+        scope: '成人急性冠脉综合征',
+        format: 'pdf',
+        sha256: pdfHash,
+        status: 'active',
+        population: 'adult',
+        specialty: 'cardiology',
+        license: { id: 'CC0-1.0', url: 'https://example.org/license', usage: 'open' },
+        topics: [{ terms: ['急性冠脉综合征', 'ACS'], diagnosisQueries: ['急性冠脉综合征'] }],
+      },
+      passages: [{
+        locator: 'PDF 物理第 3 页；提取文本第 1–4 行',
+        text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗。',
+      }],
+    }])
+  } finally {
+    corpus.close()
+  }
+
+  const app = await startBrowserServer(webRoot, {
+    autoDispatchIntervalMs: 250,
+    guidelineDatabasePath: guidelineDbPath,
+    guidelinePdfRoots: [pdfRoot],
+    isDevelopmentMode: true,
+    trustedOrigins: ['http://localhost'],
+  })
+  try {
+    // 仅重写专题列表指向合成 PDF 来源；PDF 二进制读取直连真实后端端点以验证 Cookie、岗位头与安全响应头。
+    await doctor.route('**/api/his/v1/doctor/cases/*/guideline-topics*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          encounterId: 'enc-e2e-pdf',
+          evaluatedAt: '2026-12-24T09:00:00+08:00',
+          items: [{
+            topic: {
+              id: 'acs-chest-pain',
+              fingerprint: pdfHash,
+              specialty: 'cardiology',
+              version: '2026.1',
+              titleZh: '急性冠脉综合征 / 胸痛评估',
+              titleEn: 'ACS / Chest Pain',
+            },
+            status: 'available',
+            degradedReason: null,
+            navigation: '胸痛首诊评估路径',
+            population: 'adult',
+            missingSources: [],
+            patientIndicators: [],
+            missingPatientInputs: [],
+            guidelines: [{
+              id: 'g-e2e-pdf-1',
+              sourceId: 'synthetic-acs-pdf',
+              pageNumber: 3,
+              pdfAvailable: true,
+              title: '中国急性冠脉综合征临床指南',
+              version: '2026',
+              documentType: 'guideline',
+              url: 'https://example.org/guidelines/acs-2026.pdf',
+              locator: 'PDF 物理第 3 页；提取文本第 1–4 行',
+              scope: '成人急性冠脉综合征',
+              publisher: '中华医学会心血管病学分会',
+              sourceHash: pdfHash,
+              text: '建议无禁忌证的急性冠脉综合征患者尽早接受阿司匹林抗血小板治疗。',
+            }],
+            limitations: ['仅作临床参考，最终由接诊医生结合临床判断。'],
+          }],
+        }),
+      })
+    })
+
+    const entry = await openDoctorExercise(doctor, app)
+    await entry.getByRole('button', { name: 'AI 自动完成预问诊', exact: true }).click()
+    await entry.getByRole('button', { name: '开始体验' }).click()
+    await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(doctor)
+
+    const pdfResponsePromise = doctor.waitForResponse(response =>
+      response.url().includes('/guideline-sources/synthetic-acs-pdf/pdf') && response.request().method() === 'GET')
+    await doctor.getByRole('button', { name: '指南原文', exact: true }).click()
+    const pdfResponse = await pdfResponsePromise
+    expect(pdfResponse.status()).toBe(200)
+    expect(pdfResponse.headers()['content-type']).toBe('application/pdf')
+    expect(pdfResponse.headers()['content-disposition']).toBe('inline')
+    expect(pdfResponse.headers()['cache-control']).toBe('private, no-store')
+    expect(pdfResponse.headers()['x-content-type-options']).toBe('nosniff')
+
+    const sheet = doctor.getByTestId('outpatient-guideline-sheet')
+    await expect(sheet).toBeVisible()
+
+    const iframe = sheet.getByTestId('guideline-pdf-iframe-g-e2e-pdf-1')
+    await expect(iframe).toBeVisible()
+    await expect(iframe).toHaveAttribute('src', /^blob:.*#page=3$/)
+    await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
+    await expect(iframe).toHaveAttribute('data-agent-hidden', '')
+
+    // 切回文本摘录 -> 彻底卸载 iframe
+    await sheet.getByTestId('guideline-view-reading-g-e2e-pdf-1').click()
+    await expect(iframe).toHaveCount(0)
+    await expect(sheet.getByTestId('guideline-passage-body-g-e2e-pdf-1')).toContainText('阿司匹林抗血小板治疗')
+
+    // 切回原件版面 -> 重新拉取并挂载 iframe
+    await sheet.getByTestId('guideline-view-pdf-g-e2e-pdf-1').click()
+    await expect(iframe).toBeVisible()
+
+    // 关闭抽屉 -> 彻底卸载 iframe
+    await doctor.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await expect(doctor.locator('iframe[data-testid="guideline-pdf-iframe-g-e2e-pdf-1"]')).toHaveCount(0)
+  } finally {
+    await doctor.close()
+    await app.close()
+    try {
+      rmSync(tempDir, { recursive: true, force: true })
+    } catch { /* ignore transient Windows handle release */ }
   }
 })

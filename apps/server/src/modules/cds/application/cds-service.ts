@@ -169,8 +169,16 @@ export class CdsService implements CdsPort {
     context: ActorContext,
     caseId: string,
     topicId?: GuidelineTopicId,
-  ): GuidelineTopicBundle {
+  ): Promise<GuidelineTopicBundle> {
     return this.#clinicalScores.readOutpatientGuidelineTopics(context, caseId, topicId)
+  }
+
+  readOutpatientGuidelineSourcePdf(
+    context: ActorContext,
+    caseId: string,
+    sourceId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly sourceId: string; readonly title: string }> {
+    return this.#clinicalScores.readOutpatientGuidelineSourcePdf(context, caseId, sourceId)
   }
 
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {

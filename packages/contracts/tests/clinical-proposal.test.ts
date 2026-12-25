@@ -34,7 +34,7 @@ describe('clinical-proposal contracts', () => {
     ])
   })
 
-  it('registers all 9 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
+  it('registers all 10 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
     const read = getHisOperation('clinical-changeset.read')
     expect(read.ownerModule).toBe('clinical-proposal')
     expect(read.mode).toBe('query')
@@ -53,7 +53,7 @@ describe('clinical-proposal contracts', () => {
     expect(propose.worlds).toEqual(['sandbox', 'live'])
     expect(propose.requirements.idempotency).toBe('required')
 
-    for (const id of ['clinical-changeset.edit', 'clinical-changeset.adopt', 'clinical-changeset.dismiss'] as const) {
+    for (const id of ['clinical-changeset.edit', 'clinical-changeset.adopt', 'clinical-changeset.dismiss', 'clinical-changeset.restore'] as const) {
       const op = getHisOperation(id)
       expect(op.ownerModule).toBe('clinical-proposal')
       expect(op.mode).toBe('draft')

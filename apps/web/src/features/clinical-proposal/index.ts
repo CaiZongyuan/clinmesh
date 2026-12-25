@@ -15,6 +15,7 @@ export {
   approveSubjectAgentActionProposals,
   clinicalProposalQueryKeys,
   dismissClinicalChangeset,
+  restoreClinicalChangeset,
   editClinicalChangeset,
   listSubjectAgentActionProposals,
   previewClinicalChangesetSign,

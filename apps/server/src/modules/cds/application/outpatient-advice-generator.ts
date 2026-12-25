@@ -3,9 +3,13 @@ import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  CLINICAL_OVERVIEW_LIMITS,
+  outpatientAdviceClinicalOverviewSchema,
   outpatientAdviceSchema,
   generalAdviceSchema,
   type OutpatientAdviceCandidate,
+  type OutpatientAdviceClinicalOverview,
+  type OutpatientAdviceClinicalOverviewDiagnosisItem,
   type OutpatientAdviceRun,
   type OutpatientAdvice,
   type OutpatientAdviceEvidenceComparability,
@@ -25,6 +29,155 @@ import type { ClinicalPromptCardRepository } from '../infra/clinical-prompt-card
 import { runOutpatientAdviceTurn } from '../infra/outpatient-advice-agent.ts'
 
 const FORBIDDEN_ADVICE_OUTPUT_PATTERN = /caseTruth|hiddenDiagnosis|answerPoints|nice\.org\.uk/i
+const FORBIDDEN_OVERVIEW_LABEL_PATTERN = /中医|西医/u
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasUnknownKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(record).some(key => !allowed.has(key))
+}
+
+function sanitizeOverviewText(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > maxLen) return undefined
+  if (FORBIDDEN_ADVICE_OUTPUT_PATTERN.test(trimmed) || FORBIDDEN_OVERVIEW_LABEL_PATTERN.test(trimmed)) {
+    return undefined
+  }
+  return trimmed
+}
+
+function sanitizeOverviewTextArray(value: unknown, maxLen: number, maxItems: number): string[] | undefined {
+  if (!Array.isArray(value) || value.length > maxItems) return undefined
+  const seen = new Set<string>()
+  const cleaned: string[] = []
+  for (const entry of value) {
+    const text = sanitizeOverviewText(entry, maxLen)
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    cleaned.push(text)
+  }
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+const OVERVIEW_KEY_INFO_KEYS = new Set(['summary', 'infoGaps'])
+const OVERVIEW_DIAGNOSIS_KEYS = new Set(['intro', 'items'])
+const OVERVIEW_DIAGNOSIS_ITEM_KEYS = new Set(['candidateId', 'code', 'label', 'rationale', 'missingEvidence'])
+const OVERVIEW_WORKUP_KEYS = new Set(['goal', 'strategy'])
+const OVERVIEW_TREATMENT_KEYS = new Set(['goal', 'strategy', 'medicationNotes', 'dispositionAlert'])
+
+/**
+ * 服务端单一真相源安全守卫与容错降级：
+ * 1. 普通号（未启用专病包）强制剥离 diagnosis/workup/treatment，仅允许保留 keyInfo；
+ * 2. 对全部文本执行违禁模式与“中医/西医”标签拦截；
+ * 3. 若传入本轮 differential 候选白名单，自动剥离不在白名单中的无效 candidateId 并对 diagnosis.items 去重；
+ * 4. 超长、超数组上限或局部结构异常时安全降级剥离，不阻断核心 general 与 candidates 产出。
+ */
+export function sanitizeClinicalOverview(
+  raw: unknown,
+  options: {
+    readonly hasActivePack: boolean
+    readonly allowedCandidateIds?: ReadonlySet<string> | undefined
+  },
+): OutpatientAdviceClinicalOverview | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const result: Partial<OutpatientAdviceClinicalOverview> = {}
+
+  if (isPlainRecord(raw.keyInfo) && !hasUnknownKeys(raw.keyInfo, OVERVIEW_KEY_INFO_KEYS)) {
+    const summary = sanitizeOverviewText(raw.keyInfo.summary, CLINICAL_OVERVIEW_LIMITS.keyInfoSummaryMax)
+    const infoGaps = sanitizeOverviewTextArray(
+      raw.keyInfo.infoGaps,
+      CLINICAL_OVERVIEW_LIMITS.keyInfoGapMax,
+      CLINICAL_OVERVIEW_LIMITS.keyInfoGapCountMax,
+    )
+    if (summary || infoGaps) {
+      result.keyInfo = {
+        ...(summary ? { summary } : {}),
+        ...(infoGaps ? { infoGaps } : {}),
+      }
+    }
+  }
+
+  if (options.hasActivePack) {
+    if (isPlainRecord(raw.diagnosis) && !hasUnknownKeys(raw.diagnosis, OVERVIEW_DIAGNOSIS_KEYS)) {
+      const intro = sanitizeOverviewText(raw.diagnosis.intro, CLINICAL_OVERVIEW_LIMITS.diagnosisIntroMax)
+      let items: OutpatientAdviceClinicalOverviewDiagnosisItem[] | undefined
+      if (Array.isArray(raw.diagnosis.items) && raw.diagnosis.items.length <= CLINICAL_OVERVIEW_LIMITS.diagnosisItemCountMax) {
+        const cleanedItems: OutpatientAdviceClinicalOverviewDiagnosisItem[] = []
+        const seenKeys = new Set<string>()
+        for (const entry of raw.diagnosis.items) {
+          if (!isPlainRecord(entry) || hasUnknownKeys(entry, OVERVIEW_DIAGNOSIS_ITEM_KEYS)) continue
+          const label = sanitizeOverviewText(entry.label, CLINICAL_OVERVIEW_LIMITS.diagnosisLabelMax)
+          if (!label) continue
+          const rawCandidateId = sanitizeOverviewText(entry.candidateId, CLINICAL_OVERVIEW_LIMITS.diagnosisCandidateIdMax)
+          const candidateId = rawCandidateId && (!options.allowedCandidateIds || options.allowedCandidateIds.has(rawCandidateId))
+            ? rawCandidateId
+            : undefined
+          const code = sanitizeOverviewText(entry.code, CLINICAL_OVERVIEW_LIMITS.diagnosisCodeMax)
+          const dedupeKey = candidateId
+            ? `id:${candidateId}`
+            : code
+              ? `code:${code.toLowerCase()}`
+              : `label:${label.toLowerCase().replace(/\s+/gu, '')}`
+          if (seenKeys.has(dedupeKey)) continue
+          seenKeys.add(dedupeKey)
+          const rationale = sanitizeOverviewText(entry.rationale, CLINICAL_OVERVIEW_LIMITS.diagnosisRationaleMax)
+          const missingEvidence = sanitizeOverviewText(entry.missingEvidence, CLINICAL_OVERVIEW_LIMITS.diagnosisMissingEvidenceMax)
+          cleanedItems.push({
+            ...(candidateId ? { candidateId } : {}),
+            ...(code ? { code } : {}),
+            label,
+            ...(rationale ? { rationale } : {}),
+            ...(missingEvidence ? { missingEvidence } : {}),
+          })
+        }
+        if (cleanedItems.length > 0) items = cleanedItems
+      }
+      if (intro || items) {
+        result.diagnosis = {
+          ...(intro ? { intro } : {}),
+          ...(items ? { items } : {}),
+        }
+      }
+    }
+
+    if (isPlainRecord(raw.workup) && !hasUnknownKeys(raw.workup, OVERVIEW_WORKUP_KEYS)) {
+      const goal = sanitizeOverviewText(raw.workup.goal, CLINICAL_OVERVIEW_LIMITS.workupGoalMax)
+      const strategy = sanitizeOverviewText(raw.workup.strategy, CLINICAL_OVERVIEW_LIMITS.workupStrategyMax)
+      if (goal || strategy) {
+        result.workup = {
+          ...(goal ? { goal } : {}),
+          ...(strategy ? { strategy } : {}),
+        }
+      }
+    }
+
+    if (isPlainRecord(raw.treatment) && !hasUnknownKeys(raw.treatment, OVERVIEW_TREATMENT_KEYS)) {
+      const goal = sanitizeOverviewText(raw.treatment.goal, CLINICAL_OVERVIEW_LIMITS.treatmentGoalMax)
+      const strategy = sanitizeOverviewText(raw.treatment.strategy, CLINICAL_OVERVIEW_LIMITS.treatmentStrategyMax)
+      const medicationNotes = sanitizeOverviewTextArray(
+        raw.treatment.medicationNotes,
+        CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteMax,
+        CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteCountMax,
+      )
+      const dispositionAlert = sanitizeOverviewText(raw.treatment.dispositionAlert, CLINICAL_OVERVIEW_LIMITS.treatmentDispositionAlertMax)
+      if (goal || strategy || medicationNotes || dispositionAlert) {
+        result.treatment = {
+          ...(goal ? { goal } : {}),
+          ...(strategy ? { strategy } : {}),
+          ...(medicationNotes ? { medicationNotes } : {}),
+          ...(dispositionAlert ? { dispositionAlert } : {}),
+        }
+      }
+    }
+  }
+
+  if (Object.keys(result).length === 0) return undefined
+  const parsed = outpatientAdviceClinicalOverviewSchema.safeParse(result)
+  return parsed.success ? parsed.data : undefined
+}
 
 type Reject = (category: string, path: string, code: string, id?: string) => undefined
 
@@ -33,7 +186,10 @@ function schemaFailure(error: z.ZodError, reject: Reject, candidate: unknown, ca
   const { path, code } = error.issues[0]!
   const fields = new Set(['judgment', 'questions', 'missing', 'suggestedPackId', 'quote', 'candidateIds',
     'citedGuidelineIds', 'keyEvidenceIds', 'bindings', 'id', 'optionId', 'indicationCode', 'checklist',
-    'guidance', 'candidates', 'suggestedPack', 'factVersion', 'packVersion', 'version', 'evidence'])
+    'guidance', 'candidates', 'suggestedPack', 'factVersion', 'packVersion', 'version', 'evidence',
+    'clinicalOverview', 'keyInfo', 'diagnosis', 'workup', 'treatment', 'summary', 'infoGaps', 'intro',
+    'items', 'candidateId', 'code', 'label', 'rationale', 'missingEvidence', 'goal', 'strategy',
+    'medicationNotes', 'dispositionAlert'])
   const safe = path.map(key => typeof key === 'number' || fields.has(String(key)) ? String(key) : '*')
   const [field, index] = path
   let id: string | undefined
@@ -55,12 +211,14 @@ export const llmAdviceOutputSchema = generalAdviceSchema.extend({
 export function adviceOutputContract(
   candidates: Pick<OutpatientAdviceCandidate, 'id' | 'kind' | 'options'>[],
   hasPatientQuotes: boolean,
-  references?: { packs: string[]; guidelines: string[]; evidence: string[] },
+  references?: { packs: string[]; guidelines: string[]; evidence: string[]; hasActivePack?: boolean },
 ) {
   const checklist = candidates.filter(item => item.kind === 'management')
   const decision = z.enum(['ask', 'applicable', 'excluded', 'completed'])
   const quote = hasPatientQuotes ? llmAdviceOutputSchema.shape.quote : z.null().optional()
+  const hasActivePack = references?.hasActivePack ?? candidates.length > 0
   const schema = llmAdviceOutputSchema.extend({
+    clinicalOverview: z.unknown().optional(),
     bindings: z.array(z.strictObject({
       id: ids.element, quote, optionId: ids.element.nullable(), indicationCode: ids.element.nullable(),
     })).max(16).optional(),
@@ -72,6 +230,45 @@ export function adviceOutputContract(
   // 生成时按本轮清单约束编号。回读仍逐项核验，保留不支持严格输出的提供方的精确错误路径。
   const allowedIds = (values: string[]) => values.length ? z.array(z.enum([...new Set(values)])).max(16) : ids.max(0)
   const nullableId = (values: string[]) => values.length ? z.enum(values).nullable() : z.null()
+  const nullableText = (maxLen: number) => z.string().trim().min(1).max(maxLen).nullable()
+  const nullableTextArray = (maxLen: number, maxItems: number) => z.array(z.string().trim().min(1).max(maxLen)).max(maxItems).nullable()
+  const differentialCandidateIds = [...new Set(candidates.filter(item => item.kind === 'differential').map(item => item.id))]
+  const allowedDifferentialCandidateIdSet = new Set(differentialCandidateIds)
+  const clinicalOverviewWire = z.strictObject({
+    keyInfo: z.strictObject({
+      summary: nullableText(CLINICAL_OVERVIEW_LIMITS.keyInfoSummaryMax),
+      infoGaps: nullableTextArray(CLINICAL_OVERVIEW_LIMITS.keyInfoGapMax, CLINICAL_OVERVIEW_LIMITS.keyInfoGapCountMax),
+    }).nullable(),
+    diagnosis: hasActivePack
+      ? z.strictObject({
+          intro: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisIntroMax),
+          items: z.array(z.strictObject({
+            candidateId: nullableId(differentialCandidateIds),
+            code: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisCodeMax),
+            label: z.string().trim().min(1).max(CLINICAL_OVERVIEW_LIMITS.diagnosisLabelMax),
+            rationale: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisRationaleMax),
+            missingEvidence: nullableText(CLINICAL_OVERVIEW_LIMITS.diagnosisMissingEvidenceMax),
+          })).max(CLINICAL_OVERVIEW_LIMITS.diagnosisItemCountMax).nullable(),
+        }).nullable()
+      : z.null(),
+    workup: hasActivePack
+      ? z.strictObject({
+          goal: nullableText(CLINICAL_OVERVIEW_LIMITS.workupGoalMax),
+          strategy: nullableText(CLINICAL_OVERVIEW_LIMITS.workupStrategyMax),
+        }).nullable()
+      : z.null(),
+    treatment: hasActivePack
+      ? z.strictObject({
+          goal: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentGoalMax),
+          strategy: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentStrategyMax),
+          medicationNotes: nullableTextArray(
+            CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteMax,
+            CLINICAL_OVERVIEW_LIMITS.treatmentMedicationNoteCountMax,
+          ),
+          dispositionAlert: nullableText(CLINICAL_OVERVIEW_LIMITS.treatmentDispositionAlertMax),
+        }).nullable()
+      : z.null(),
+  }).nullable()
   const bindings = candidates.flatMap(({ id, options }) => {
     return [
       z.strictObject({ id: z.enum([id]), quote, optionId: z.null(), indicationCode: z.null() }),
@@ -82,6 +279,7 @@ export function adviceOutputContract(
     ]
   })
   const wire = schema.extend({
+    clinicalOverview: clinicalOverviewWire,
     candidateIds: allowedIds(candidates.filter(item => item.kind !== 'management').map(item => item.id)),
     bindings: bindings.length ? z.array(z.union(bindings)).max(16) : z.array(z.null()).max(0),
     ...(references && {
@@ -95,14 +293,18 @@ export function adviceOutputContract(
     parse(candidate: unknown, reject: Reject = () => undefined) {
       const parsed = schema.safeParse(candidate)
       if (!parsed.success) return schemaFailure(parsed.error, reject, candidate)
-      const { checklist: decisions, ...output } = parsed.data
-      if (!decisions) return output
+      const { checklist: decisions, clinicalOverview: rawOverview, ...output } = parsed.data
+      const clinicalOverview = sanitizeClinicalOverview(rawOverview, {
+        hasActivePack,
+        allowedCandidateIds: allowedDifferentialCandidateIdSet,
+      })
+      if (!decisions) return { ...output, ...(clinicalOverview ? { clinicalOverview } : {}) }
       const selected = output.candidateIds.filter(id => !Object.hasOwn(decisions, id))
       for (const [id, status] of Object.entries(decisions)) {
         if (status === 'ask' || status === 'applicable') selected.push(id)
       }
       if (!ids.safeParse(selected).success) return reject('结构', 'candidateIds', 'too_big')
-      return { ...output, candidateIds: selected }
+      return { ...output, candidateIds: selected, ...(clinicalOverview ? { clinicalOverview } : {}) }
     },
   }
 }
@@ -162,6 +364,7 @@ const OUTPATIENT_ADVICE_SYSTEM_PROMPT = [
   '有 options 时根据就诊事实选择本条目适用的 optionId，检验还要从所选选项的 allowedIndicationCodes 选择 indicationCode。无对应字段、依据不足或有歧义填 null，留给医生补选。不可按排列顺序选择。未选 optionId 时 indicationCode 也必须为 null。',
   '独立的鉴别、检查和处置候选必须有就诊事实支持。不得依据号别推断疾病或开立医嘱。',
   'keyEvidenceIds 只引用 verifiedEvidence 的 id；citedGuidelineIds 只引用 localGuidelines 的 sourceId，无对应资料均返回空数组。',
+  '可选输出 clinicalOverview 为四卡总览提供精炼结构化内容，严格控制字数与条数，严禁编造未检查的体格检查、严禁输出“中医/西医”标签、严禁泄露内部真值：keyInfo 写精炼病例摘要 summary 与关键信息缺口 infoGaps；仅当 activePack 非空时才填写 diagnosis（整体鉴别引导 intro 与单条诊断/待排鉴别的 candidateId/code/label/rationale/missingEvidence）、workup（检查目标 goal 与排查策略 strategy）、treatment（治疗目标 goal、过敏/合并症安全策略 strategy、用药要点 medicationNotes 与危重住院/转诊只读提醒 dispositionAlert）；普通号（activePack 为 null）必须将 diagnosis、workup、treatment 均置为 null。',
 ].join('\n')
 
 function extractNumericValue(fact: ClinicalFact): { value: number; unit: string | undefined } | undefined {
@@ -525,7 +728,7 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
   const provider = modelExecution?.recoverableChatCompletions ?? modelExecution?.provider ?? modelExecution?.rawChatCompletions
   // 诊疗建议使用问诊通道，医技和患者人设模型不能代替医生端模型。
   const model = modelExecution?.consultationModel
-  const digest = canonicalJsonHash({ bindingVersion: 2, clinicalContext: input.clinicalContext, assessment, evidence, localGuidelines, model: model ?? null, visitFacts, chiefComplaint, candidates, availablePacks })
+  const digest = canonicalJsonHash({ bindingVersion: 3, clinicalContext: input.clinicalContext, assessment, evidence, localGuidelines, model: model ?? null, visitFacts, chiefComplaint, candidates, availablePacks })
   const readHistory = () => repository.listAdviceRevisions(context, caseId, assessment.encounterId, assessment.patientId)
   const existing = readHistory()
   const latest = repository.latestAdviceRun(context, caseId)
@@ -588,10 +791,12 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
       }
       const patientQuotes = new Set(visitFacts.facts.flatMap(fact => fact.sources.flatMap(source =>
         source.kind === 'patient' ? [source.quote] : [])))
+      const hasActivePack = Boolean(assessment.packId)
       const contract = adviceOutputContract(candidates, patientQuotes.size > 0, {
         packs: availablePacks.map(item => item.packId),
         guidelines: localGuidelines.map(item => item.sourceId),
         evidence: groups.map(item => item.id),
+        hasActivePack,
       })
       const parse = (candidate: unknown) => {
         const output = contract.parse(candidate, reject)
@@ -653,6 +858,7 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
         const guidelineRefs = localGuidelines.filter(ref => output.citedGuidelineIds.includes(ref.sourceId))
         const snapshot = outpatientAdviceSchema.parse({
           ...assessment, evidence, general, factVersion,
+          ...(output.clinicalOverview && { clinicalOverview: output.clinicalOverview }),
           ...(suggested && { suggestedPack: { packId: suggested.packId, packVersion: suggested.packVersion, factVersion, quote } }),
           ignoredCandidateSources, candidates: proposals, updatedSections: updatedSections(previous, general, proposals),
           guidance: {

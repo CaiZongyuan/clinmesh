@@ -574,7 +574,8 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 ```
 - `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改预填草稿时指定草稿标识以采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁。按区块（section）时须传非空 draftIds 限定已核对项，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
-- `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。
+- `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿，同时在同诊次变更内留档以支持后续恢复。
+- `clinical-changeset.restore`（`draft · write`，仅 `human`，门诊医生与住院医生）：按 `groupId` 与 `draftIds` 将同诊次已丢弃草稿恢复回待核对列表；原组已弃用时按不可变状态机合并入同槽位开放草稿组或新建同槽位草稿组承接。
 - 新提议与同组其他建议撞号时返回 `409 CHANGESET_REV_CONFLICT`，重读后更换 `draftId`，使用最新修订号和新幂等键重试。`rowId` 与字段路径或行内容不一致时返回 `400 CHANGESET_INVALID_FIELD_PATH`，核对后重新提交。
 - 采纳或编辑旧草稿时若行号冲突，医生核对后逐条丢弃，由助手重新提议。
 - 逐条采纳传 `groupId` 和 `draftId`，逐条丢弃传 `groupId` 和 `draftIds`。直接编辑在组内按字段或行传 `adoptedFromDraftId`，未指定 adoptedFromDraftId 时不采纳任何建议。同号冲突 `CHANGESET_REV_CONFLICT` 时重读，按 `groupId` 分组核对，同组重号使用重读返回的新编号。修改请求后使用最新修订号和新幂等键。响应丢失时用原键查回执。找不到条目时按 `CHANGESET_DRAFT_NOT_FOUND` 刷新。
@@ -640,6 +641,7 @@ clinmesh clinical-changeset propose --input @changeset-propose.json --idempotenc
 clinmesh clinical-changeset edit --input @changeset-edit.json --idempotency-key <key>
 clinmesh clinical-changeset adopt --input @changeset-adopt.json --idempotency-key <key>
 clinmesh clinical-changeset dismiss --input @changeset-dismiss.json --idempotency-key <key>
+clinmesh clinical-changeset restore --input @changeset-restore.json --idempotency-key <key>
 clinmesh clinical-changeset sign preview --input @changeset-sign-preview.json
 clinmesh clinical-changeset sign commit --input @changeset-sign.json --idempotency-key <key> --yes
 clinmesh clinical-changeset recover --input @changeset-recover.json --idempotency-key <key> --yes
@@ -648,6 +650,7 @@ clinmesh command receipt get --operation-id clinical-changeset.propose --idempot
 clinmesh command receipt get --operation-id clinical-changeset.edit --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.adopt --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.dismiss --idempotency-key <key>
+clinmesh command receipt get --operation-id clinical-changeset.restore --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.sign --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.recover --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.directive.acknowledge --idempotency-key <key>
@@ -742,6 +745,18 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
   "subjectId": "<outpatient-case-id>",
   "expectedRev": 2,
   "mode": "entries",
+  "groupId": "<clinical-note-group-id>",
+  "draftIds": ["<draft-id>"]
+}
+```
+
+`changeset-restore.json` 合成示例（仅限人类医生调用）：
+
+```json
+{
+  "subjectKind": "outpatient",
+  "subjectId": "<outpatient-case-id>",
+  "expectedRev": 3,
   "groupId": "<clinical-note-group-id>",
   "draftIds": ["<draft-id>"]
 }
