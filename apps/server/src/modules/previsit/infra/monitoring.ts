@@ -631,12 +631,25 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
   }
 
   #knownSecretsForWorkspace(workspaceId: string): string[] {
-    const secrets: string[] = []
+    const secrets = new Set<string>()
+    const stored = this.#readStoredModels(workspaceId)
     for (const capability of CAPABILITIES) {
-      const secret = this.#readStoredSecretValue(workspaceId, capability, null)
-      if (secret) secrets.push(secret)
+      const entry = stored.services[capability]
+      if (entry.provider) {
+        const secret = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+        if (secret) secrets.add(secret)
+      } else if (entry.hasApiKey) {
+        for (const candidate of CAPABILITY_ALLOWED_PROVIDERS[capability]) {
+          const secret = this.#readStoredSecretValue(workspaceId, capability, candidate)
+          if (secret) secrets.add(secret)
+        }
+      }
     }
-    return secrets
+    const serverDefaultKey = this.deps.agentRuntime()?.agentSessions?.providers?.getServerDefaultConfig?.()?.apiKey?.trim()
+    if (serverDefaultKey) secrets.add(serverDefaultKey)
+    const sharedVoiceKey = this.#resolveInheritedVoiceOverrides()?.apiKey?.trim()
+    if (sharedVoiceKey) secrets.add(sharedVoiceKey)
+    return [...secrets]
   }
 
   #assertMonitorActor(actor: ActorContext): 'administrator' | 'outpatient-doctor' {
@@ -1584,7 +1597,14 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     try {
       if (provider && LLM_PROVIDERS.has(provider)) {
         creds.deleteLlmCredential(actorId, provider as 'openai-compatible' | 'anthropic' | 'gemini')
+      } else if (provider) {
+        creds.deleteVoiceCredential(actorId)
       } else {
+        for (const candidate of CAPABILITY_ALLOWED_PROVIDERS[capability]) {
+          if (LLM_PROVIDERS.has(candidate)) {
+            creds.deleteLlmCredential(actorId, candidate as 'openai-compatible' | 'anthropic' | 'gemini')
+          }
+        }
         creds.deleteVoiceCredential(actorId)
       }
     } catch {

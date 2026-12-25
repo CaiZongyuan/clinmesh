@@ -973,5 +973,26 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
       apiKey: 'sk-admin-shared-voice-8888',
       workspace: 'ws-admin-shared',
     })
+
+    // 5) 非标准前缀的自定义 BYOK 密钥在监控回放与上下文快照中必须被精准脱敏
+    const arbitrarySecret = 'custom-token-abc99887766'
+    const saveArbitrary = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: { mode: 'custom', provider: 'openai-compatible', modelId: 'gpt-5-mini', baseUrl: 'https://llm.example.com/v1', apiKey: arbitrarySecret },
+        },
+      }),
+    })
+    expect(saveArbitrary.status).toBe(200)
+    const trial = await issueTrialSession(runtime, 'ent')
+    const msgRes = await trial.post({ action: 'message', revision: 0, text: `测试误带密钥 ${arbitrarySecret} 胸闷` })
+    expect(msgRes.status).toBe(200)
+    const monitorDetail = await runtime.app.request(`/api/his/v1/previsit/monitor/sessions/${trial.data.sessionId}`, {
+      headers: { cookie: adminCookie },
+    })
+    expect(monitorDetail.status).toBe(200)
+    expect(await monitorDetail.text()).not.toContain(arbitrarySecret)
   })
 })
