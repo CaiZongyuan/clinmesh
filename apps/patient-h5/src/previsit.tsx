@@ -68,60 +68,6 @@ export function Previsit({
   const [error, setError] = useState(false)
   const [dismissed, setDismissed] = useState<number>()
   const dismiss = () => setDismissed(view.revision)
-  const { upload, overlay, thread, documents, count, active } = useAttachments(
-    page,
-    dismiss,
-    view.messages.length + Number(!!view.receipt),
-    view.waiting?.phase,
-    view.visitFacts.clues,
-    {
-      onMaterialAction: (_documentId, action) => {
-        const title = action.title?.trim() || '上传资料'
-        let summaryText = ''
-        if (action.type === 'confirm') {
-          summaryText = `我已核对刚上传的「${title}」摘录，内容属实。`
-        } else if (action.type === 'correct' && action.correction) {
-          const parts = [
-            action.correction.source ? `机构应为「${action.correction.source}」` : '',
-            action.correction.date ? `日期应为 ${action.correction.date}` : '',
-            action.correction.note ? `说明：${action.correction.note}` : '',
-          ].filter(Boolean)
-          if (parts.length > 0) {
-            summaryText = `更正刚上传的「${title}」：${parts.join('，')}。`
-          }
-        } else if (action.type === 'verify-medication' && action.medicationVerification) {
-          const medsLabel = action.medNames && action.medNames.length > 0
-            ? action.medNames.join('、')
-            : title
-          const { usage, frequency, dose } = action.medicationVerification
-          if (usage === 'active') {
-            const detail = [
-              frequency ? `频率：${frequency}` : '',
-              dose ? `每次剂量：${dose}` : '',
-            ].filter(Boolean).join('，')
-            summaryText = detail
-              ? `核实上传的药盒（${medsLabel}）：我目前正在服用，${detail}。`
-              : `核实上传的药盒（${medsLabel}）：我目前正在服用。`
-          } else if (usage === 'stopped') {
-            summaryText = `核实上传的药盒（${medsLabel}）：目前已经停用，没有在服用。`
-          } else {
-            summaryText = `核实上传的药盒（${medsLabel}）：目前不确定是否还在服用。`
-          }
-        }
-        if (!summaryText) return
-        if (view.receipt) {
-          void send({
-            action: 'supplement',
-            text: summaryText,
-            author: family ? 'family' : 'patient',
-            source: 'patient-text',
-          })
-          return
-        }
-        void answer(summaryText)
-      },
-    },
-  )
   async function answer(value: string, guide = false) {
     if (pending || view.receipt || !value.trim()) return
     dismiss()
@@ -203,6 +149,61 @@ export function Previsit({
       )
     },
   }
+  const { upload, overlay, thread, documents, count, active } = useAttachments(
+    page,
+    dismiss,
+    view.messages.length + Number(!!view.receipt),
+    view.waiting?.phase,
+    view.visitFacts.clues,
+    {
+      renderReadAloud: composedSlots.renderReadAloud,
+      onMaterialAction: (_documentId, action) => {
+        const title = action.title?.trim() || '上传资料'
+        let summaryText = ''
+        if (action.type === 'confirm') {
+          summaryText = `我已核对刚上传的「${title}」摘录，内容属实。`
+        } else if (action.type === 'correct' && action.correction) {
+          const parts = [
+            action.correction.source ? `机构应为「${action.correction.source}」` : '',
+            action.correction.date ? `日期应为 ${action.correction.date}` : '',
+            action.correction.note ? `说明：${action.correction.note}` : '',
+          ].filter(Boolean)
+          if (parts.length > 0) {
+            summaryText = `更正刚上传的「${title}」：${parts.join('，')}。`
+          }
+        } else if (action.type === 'verify-medication' && action.medicationVerification) {
+          const medsLabel = action.medNames && action.medNames.length > 0
+            ? action.medNames.join('、')
+            : title
+          const { usage, frequency, dose } = action.medicationVerification
+          if (usage === 'active') {
+            const detail = [
+              frequency ? `频率：${frequency}` : '',
+              dose ? `每次剂量：${dose}` : '',
+            ].filter(Boolean).join('，')
+            summaryText = detail
+              ? `核实上传的药盒（${medsLabel}）：我目前正在服用，${detail}。`
+              : `核实上传的药盒（${medsLabel}）：我目前正在服用。`
+          } else if (usage === 'stopped') {
+            summaryText = `核实上传的药盒（${medsLabel}）：目前已经停用，没有在服用。`
+          } else {
+            summaryText = `核实上传的药盒（${medsLabel}）：目前不确定是否还在服用。`
+          }
+        }
+        if (!summaryText) return
+        if (view.receipt) {
+          void send({
+            action: 'supplement',
+            text: summaryText,
+            author: family ? 'family' : 'patient',
+            source: 'patient-text',
+          })
+          return
+        }
+        void answer(summaryText)
+      },
+    },
+  )
   const receptionHandoff = view.receipt?.method === 'reception'
   const lastTurnWidget = view.turns.at(-1)?.widget
   const legacyFreeTextPlaceholder = !view.receipt && lastTurnWidget?.kind === 'free_text'

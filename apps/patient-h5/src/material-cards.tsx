@@ -144,7 +144,7 @@ export function ReportMaterialCard({
       <header className="cm-mat-head">
         <span className="cm-mat-ico" aria-hidden="true"><FileText size={16} /></span>
         <div className="cm-mat-title-wrap">
-          <h3>外院{displayName}</h3>
+          <h3>{displayName.startsWith('外院') ? displayName : `外院${displayName}`}</h3>
           <span className="cm-mat-meta">
             {displaySource}{displayDate ? ` · ${displayDate}` : ''} · {pages} 页
           </span>

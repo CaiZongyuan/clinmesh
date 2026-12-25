@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Camera, ChevronLeft, FileText, ImageIcon, RefreshCw, X } from 'lucide-react'
 import {
   documentReceiptSchema,
@@ -38,6 +38,7 @@ type Photo = Position & {
 
 export type AttachmentOptions = {
   autoRecognize?: boolean | undefined
+  renderReadAloud?: ((messageId: string, reply: string) => ReactNode) | undefined
   onMaterialAction?: ((
     documentId: string,
     action: {
@@ -48,6 +49,52 @@ export type AttachmentOptions = {
       medicationVerification?: MedicationBoxVerification | undefined
     },
   ) => void) | undefined
+}
+
+function buildMaterialReplyText(input: {
+  readonly recognition?: DocumentRecognition | undefined
+  readonly recognizing?: boolean | undefined
+  readonly isPdf: boolean
+  readonly pages: string
+}): string {
+  const { recognition, recognizing, isPdf, pages } = input
+  const originalLabel = isPdf ? '原件' : '原图'
+  if (recognizing) {
+    return '已收到您上传的资料，正在帮您识别主要内容，您可以继续对话，识别完成后会展示在这里并一并交给医生核对。'
+  }
+  if (!recognition || recognition.category === 'unrecognized') {
+    return `资料已收到（共 ${pages}），未能自动识别出结构化内容，${originalLabel}已完整保留，会直接交给接诊医生查看。`
+  }
+  const category = recognition.category
+    ?? (recognition.reportItems?.length ? 'report' : recognition.medications?.length ? 'medication-box' : 'other')
+  if (category === 'irrelevant') {
+    return '这张照片看起来可能与本次就诊无关，不会自动带入诊前整理；如果是误传，可以直接点下方「删除」。'
+  }
+  if (category === 'prescription') {
+    return `收到了外院处方（共 ${pages}），${originalLabel}已为您保存好，会交给接诊医生核对实际用药情况。`
+  }
+  if (category === 'medication-box') {
+    return `收到了您上传的药盒照片（${recognition.name}，共 ${pages}），我已先整理出包装信息，会交给接诊医生参考。药盒规格不代表实际服药情况，请在下方核实目前是否在用、频率和剂量。`
+  }
+  if (category === 'report') {
+    const items = recognition.reportItems ?? []
+    const highlighted = items.filter(item => (
+      item.status ? !['within', 'unknown'].includes(item.status) : Boolean(item.flag && item.flag !== '正常')
+    ))
+    const rawName = recognition.name.trim()
+    const namedDoc = rawName.startsWith('外院') ? rawName : `外院${rawName}`
+    const prefix = recognition.source && recognition.source !== '外院报告' && !rawName.includes(recognition.source)
+      ? `${recognition.source}${recognition.date ? ` ${recognition.date} 的` : '的'}${rawName}`
+      : `${namedDoc}${recognition.date ? `（${recognition.date}）` : ''}`
+    if (highlighted.length > 0) {
+      return `收到了，这是${prefix}，共 ${pages}，识别到 ${items.length} 项，其中 ${highlighted.length} 项原单标注偏高/偏低或异常。我已先整理在下方，稍后会连同${originalLabel}一起交给接诊医生核对；您可以核对一下，无误可点「确认摘录」，有出入可点「纠错」。`
+    }
+    if (items.length > 0) {
+      return `收到了，这是${prefix}，共 ${pages}，识别到的 ${items.length} 项均在参考范围内。我已先整理在下方，稍后会连同${originalLabel}一起交给接诊医生核对；如有出入可点「纠错」。`
+    }
+    return `收到了，这是${prefix}，共 ${pages}，会连同${originalLabel}一起交给接诊医生核对。`
+  }
+  return `收到了您上传的资料（${recognition.name}，共 ${pages}），会连同${originalLabel}一起交给接诊医生核对。`
 }
 
 type HydratedDoc = {
@@ -562,14 +609,20 @@ export function useAttachments(
     const pages = rows.length + ' 页'
     if (hasRichMaterialCard(first)) {
       const docId = first.documentId
+      const isPdf = isPdfFile(first.file)
+      const replyText = reply
+        ? buildMaterialReplyText({ recognition: info, recognizing: first.recognizing, isPdf, pages })
+        : undefined
       return (
         <div key={first.id} className={reply ? 'msg a cm-mat-wrap' : 'cm-mat-wrap'}>
+          {replyText && <p className="cm-mat-reply">{replyText}</p>}
+          {replyText && !first.recognizing && options?.renderReadAloud?.(`mat:${docId ?? first.id}`, replyText)}
           <MaterialCard
             recognition={info}
             fileName={first.file.name}
             pages={rows.length}
-            isPdf={isPdfFile(first.file)}
-            pdfUrl={isPdfFile(first.file) ? first.url : undefined}
+            isPdf={isPdf}
+            pdfUrl={isPdf ? first.url : undefined}
             duplicateOf={first.duplicateOf}
             recognizing={first.recognizing}
             recognitionError={first.recognitionError}
@@ -631,8 +684,13 @@ export function useAttachments(
 
   function renderHydratedDoc(doc: HydratedDoc, reply: boolean) {
     const label = doc.recognition?.name ?? `已上传资料 ${doc.documentId.slice(0, 8)}`
+    const replyText = reply
+      ? buildMaterialReplyText({ recognition: doc.recognition, recognizing: doc.recognizing, isPdf: false, pages: '1 页' })
+      : undefined
     return (
       <div key={doc.documentId} className={reply ? 'msg a cm-mat-wrap' : 'cm-mat-wrap'}>
+        {replyText && <p className="cm-mat-reply">{replyText}</p>}
+        {replyText && !doc.recognizing && options?.renderReadAloud?.(`mat:${doc.documentId}`, replyText)}
         <MaterialCard
           recognition={doc.recognition}
           fileName={label}

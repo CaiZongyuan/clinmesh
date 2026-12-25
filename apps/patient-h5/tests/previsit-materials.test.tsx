@@ -445,8 +445,9 @@ describe('Wave 4 #1090 患者端资料识别与核对', () => {
       />,
     )
 
-    // 1) 首屏回填已上传药盒卡且底部摘要栏保留“1 份资料”与“已整理 1 项”
+    // 1) 首屏回填已上传药盒卡、聊天流内含交给医生参考的助手说明，且底部摘要栏保留“1 份资料”与“已整理 1 项”
     await waitFor(() => expect(screen.getByText(/药盒包装信息 · 降压药盒/)).toBeTruthy())
+    expect(screen.getByText(/会交给接诊医生参考/)).toBeTruthy()
     expect(screen.getByText(/已整理/)).toBeTruthy()
     expect(screen.getByText(/份资料/)).toBeTruthy()
 

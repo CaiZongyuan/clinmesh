@@ -256,9 +256,16 @@ export function mapVisionPayloadToRecognition(
   if (reportItems.length === 0) return undefined
 
   const label = kind === 'exam' ? '外院检查报告' : '外院检验报告'
+  const abnormalItems = allItems.filter(item => (
+    item.status === 'high' || item.status === 'low' || item.status === 'marked'
+  ))
+  const abnormalNames = abnormalItems.slice(0, 3).map(item => item.name).join('、')
+  const abnormalSuffix = abnormalItems.length > 0
+    ? `，其中 ${abnormalItems.length} 项标注异常（${abnormalNames}${abnormalItems.length > 3 ? '等' : ''}）`
+    : ''
   const defaultSummary = truncatedCount > 0
-    ? `识别到 ${allItems.length} 项客观报告条目（展示前 32 项），待医生核对原件`
-    : `识别到 ${reportItems.length} 项客观报告条目，待医生核对原件`
+    ? `共识别 ${allItems.length} 项客观条目（展示前 32 项）${abnormalSuffix}，将连同原件交给医生核对`
+    : `共识别 ${reportItems.length} 项客观条目${abnormalSuffix}，将连同原件交给医生核对`
   const candidate = {
     name: cleanText(payload.name, 120) ?? label,
     source: cleanText(payload.source, 120) ?? '外院报告',

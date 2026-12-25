@@ -1879,6 +1879,9 @@ body:has(main.patient) {
   .cm-mat-wrap {
     white-space: normal;
   }
+  .cm-mat-reply {
+    margin: 0;
+  }
   .cm-mat-card {
     margin-top: 10px;
     padding: 12px 14px;
