@@ -2,10 +2,11 @@
 import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AssistantRailContext, type AssistantRailControls } from '../../shell/advice-slot.tsx'
 
 const mockState = vi.hoisted(() => ({
   packs: [] as Array<Record<string, unknown>>,
@@ -53,7 +54,12 @@ vi.mock('../../shell/clinical-date-time.ts', async importOriginal => {
   }
 })
 
-import { AdviceCards } from './advice-cards.tsx'
+import {
+  ADVICE_OPEN_CARD_FADE_DELAY_MS,
+  ADVICE_OPEN_CARD_FADE_DURATION_MS,
+  AdviceCards,
+  useAdviceUpdateAckStore,
+} from './advice-cards.tsx'
 
 function renderWithQuery(ui: ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -61,8 +67,10 @@ function renderWithQuery(ui: ReactElement) {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   mockState.packs = []
+  useAdviceUpdateAckStore.getState().reset()
 })
 
 const AT = '2026-12-24T10:00:00+08:00'
@@ -348,5 +356,219 @@ describe('AdviceCards 四卡 clinicalOverview 组件渲染', () => {
     expect(screen.getByText('普通号合法缺口：待补问发作持续时间')).toBeTruthy()
     expect(screen.queryByText(/绝不应在普通号渲染|绝不应渲染/u)).toBeNull()
     expect(screen.getByText(/通用层不输出疾病诊断或鉴别建议/u)).toBeTruthy()
+  })
+})
+
+describe('AdviceCards 有更新提示交互消退模式', () => {
+  it('折叠卡片保留更新提示不自动消失，点开查看或点击全部展开即立即消退', async () => {
+    vi.useFakeTimers()
+    mockState.packs = [activeCadPack()]
+    const revision = makeRevision({
+      revision: 2,
+      candidates: [],
+      updatedSections: ['investigation', 'management'],
+    })
+
+    renderWithQuery(
+      <AdviceCards
+        caseId="case-1"
+        detail={baseDetail()}
+        locale="zh-CN"
+        onRetry={vi.fn()}
+        refreshError={false}
+        revision="2"
+        revisions={[revision]}
+        scope="scope-collapse"
+        updating={false}
+      />,
+    )
+
+    const workupCard = screen.getByTestId('overview-card-workup')
+    const treatmentCard = screen.getByTestId('overview-card-treatment')
+    expect(within(workupCard).getByText('新增')).toBeTruthy()
+    expect(within(treatmentCard).getByText('新增')).toBeTruthy()
+    expect(workupCard.hasAttribute('data-updated')).toBe(true)
+
+    // 折叠态停留超过自动消退时长后仍保持提示
+    act(() => {
+      vi.advanceTimersByTime(ADVICE_OPEN_CARD_FADE_DELAY_MS + ADVICE_OPEN_CARD_FADE_DURATION_MS + 5_000)
+    })
+    expect(within(workupCard).getByText('新增')).toBeTruthy()
+    expect(within(treatmentCard).getByText('新增')).toBeTruthy()
+
+    // 点开检查建议卡片后，其更新提示立即消除，不影响未展开的治疗卡片
+    fireEvent.click(screen.getByTestId('overview-toggle-workup'))
+    expect(within(workupCard).queryByText('新增')).toBeNull()
+    expect(workupCard.hasAttribute('data-updated')).toBe(false)
+    expect(within(treatmentCard).getByText('新增')).toBeTruthy()
+
+    // 点击全部展开后，剩余折叠卡片的更新提示随之消除
+    fireEvent.click(screen.getByTestId('overview-toggle-all'))
+    expect(within(treatmentCard).queryByText('新增')).toBeNull()
+    expect(treatmentCard.hasAttribute('data-updated')).toBe(false)
+  })
+
+  it('已展开卡片先高亮展示，随后进入平滑淡出并自动清除；同版重挂不复现，新版本重新触发', () => {
+    vi.useFakeTimers()
+    mockState.packs = [activeCadPack()]
+    const rev2 = makeRevision({
+      revision: 2,
+      updatedSections: ['judgment'],
+    })
+
+    const { unmount } = renderWithQuery(
+      <AdviceCards
+        caseId="case-1"
+        detail={baseDetail()}
+        locale="zh-CN"
+        onRetry={vi.fn()}
+        refreshError={false}
+        revision="2"
+        revisions={[rev2]}
+        scope="scope-fade"
+        updating={false}
+      />,
+    )
+
+    const keyInfoCard = screen.getByTestId('overview-card-keyInfo')
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+    expect(keyInfoCard.querySelector('[data-updated-fading]')).toBeNull()
+
+    // 到达淡出延迟：进入淡出态但尚未卸载
+    act(() => {
+      vi.advanceTimersByTime(ADVICE_OPEN_CARD_FADE_DELAY_MS)
+    })
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+    expect(keyInfoCard.querySelector('[data-updated-fading]')).not.toBeNull()
+
+    // 淡出完成后彻底清除徽章与高亮属性
+    act(() => {
+      vi.advanceTimersByTime(ADVICE_OPEN_CARD_FADE_DURATION_MS)
+    })
+    expect(within(keyInfoCard).queryByText('有更新')).toBeNull()
+    expect(keyInfoCard.hasAttribute('data-updated')).toBe(false)
+
+    // 切换病例返回同一版本（v2）不重复闪烁
+    unmount()
+    const { rerender } = renderWithQuery(
+      <AdviceCards
+        caseId="case-1"
+        detail={baseDetail()}
+        locale="zh-CN"
+        onRetry={vi.fn()}
+        refreshError={false}
+        revision="2"
+        revisions={[rev2]}
+        scope="scope-fade"
+        updating={false}
+      />,
+    )
+    expect(within(screen.getByTestId('overview-card-keyInfo')).queryByText('有更新')).toBeNull()
+
+    // 收到新版本（v3）后重新出现提示
+    const rev3 = makeRevision({
+      revision: 3,
+      updatedSections: ['judgment'],
+    })
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <AdviceCards
+          caseId="case-1"
+          detail={baseDetail()}
+          locale="zh-CN"
+          onRetry={vi.fn()}
+          refreshError={false}
+          revision="3"
+          revisions={[rev3, rev2]}
+          scope="scope-fade"
+          updating={false}
+        />
+      </QueryClientProvider>,
+    )
+    expect(within(screen.getByTestId('overview-card-keyInfo')).getByText('有更新')).toBeTruthy()
+  })
+
+  it('在已展开卡片内部点击交互时立即清除更新提示', async () => {
+    mockState.packs = [activeCadPack()]
+    const user = userEvent.setup()
+    const rev2 = makeRevision({
+      revision: 2,
+      updatedSections: ['questions'],
+    })
+
+    renderWithQuery(
+      <AdviceCards
+        caseId="case-1"
+        detail={baseDetail()}
+        locale="zh-CN"
+        onRetry={vi.fn()}
+        refreshError={false}
+        revision="2"
+        revisions={[rev2]}
+        scope="scope-interact"
+        updating={false}
+      />,
+    )
+
+    const keyInfoCard = screen.getByTestId('overview-card-keyInfo')
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+
+    await user.click(within(keyInfoCard).getByRole('button', { name: /静息时是否发作/ }))
+    expect(within(keyInfoCard).queryByText('有更新')).toBeNull()
+    expect(keyInfoCard.hasAttribute('data-updated')).toBe(false)
+  })
+
+  it('侧栏切到对话页签或收起时暂停自动消退，切回诊疗建议后再启动消退计时', () => {
+    vi.useFakeTimers()
+    mockState.packs = [activeCadPack()]
+    const rev2 = makeRevision({
+      revision: 2,
+      updatedSections: ['judgment'],
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const makeRail = (overrides: Partial<AssistantRailControls>): AssistantRailControls => ({
+      open: true,
+      mode: 'chat',
+      openRail: vi.fn(),
+      closeRail: vi.fn(),
+      ...overrides,
+    })
+
+    const renderWithRail = (rail: AssistantRailControls) => (
+      <QueryClientProvider client={client}>
+        <AssistantRailContext.Provider value={rail}>
+          <AdviceCards
+            caseId="case-1"
+            detail={baseDetail()}
+            locale="zh-CN"
+            onRetry={vi.fn()}
+            refreshError={false}
+            revision="2"
+            revisions={[rev2]}
+            scope="scope-rail"
+            updating={false}
+          />
+        </AssistantRailContext.Provider>
+      </QueryClientProvider>
+    )
+
+    const { rerender } = render(renderWithRail(makeRail({ open: true, mode: 'chat' })))
+    const keyInfoCard = screen.getByTestId('overview-card-keyInfo')
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+
+    // 在对话页签下即使超过 10 秒也不自动消退
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+
+    // 切回诊疗建议页签后才开始 6 秒自动消退计时
+    rerender(renderWithRail(makeRail({ open: true, mode: 'advice' })))
+    expect(within(keyInfoCard).getByText('有更新')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(ADVICE_OPEN_CARD_FADE_DELAY_MS + ADVICE_OPEN_CARD_FADE_DURATION_MS)
+    })
+    expect(within(keyInfoCard).queryByText('有更新')).toBeNull()
   })
 })
