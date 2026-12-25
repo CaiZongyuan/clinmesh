@@ -25,7 +25,7 @@ import {
   parseAndMapVisionReply,
 } from '../src/infrastructure/ai/previsit-vision-recognizer.ts'
 import { startServer } from '../src/server.ts'
-import { commandHeaders, createRegisteredCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { commandHeaders, createRegisteredCase, createTriagedCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { syntheticGuidelinePdf } from './fixtures/synthetic-guideline-pdf.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -854,5 +854,133 @@ describe('预问诊四项核心运行态接线', () => {
     })
     expect(voiceStatusRes.status).toBe(200)
     expect(await voiceStatusRes.json()).toMatchObject({ sttAvailable: false })
+
+    // 患者通道 GET 携带非受信 Origin 时必须拒绝
+    const badTaskOrigin = await runtime.app.request('/api/patient-channel/previsit/task', {
+      headers: { origin: 'https://evil.example', cookie, 'x-patient-page': pageId },
+    })
+    expect(badTaskOrigin.status).toBe(403)
+    const badVoiceOrigin = await runtime.app.request('/api/patient-channel/previsit/voice', {
+      headers: { origin: 'https://evil.example', cookie, 'x-patient-page': pageId },
+    })
+    expect(badVoiceOrigin.status).toBe(403)
+  })
+
+  it('视觉识图支持处方/其他/无关完整分类，且首诊未核验正式患者刷新可通过 replaceable 回填本人已传资料卡', async context => {
+    const rxParsed = parseAndMapVisionReply(JSON.stringify({
+      kind: 'prescription',
+      name: '外院门诊处方',
+      medications: [{ name: '阿莫西林胶囊', specification: '0.5g', packageDirections: '每日三次，每次1粒' }],
+    }), '2026-12-25')
+    expect(rxParsed).toMatchObject({
+      category: 'prescription',
+      relevant: true,
+      medications: [{ name: '阿莫西林胶囊', specification: '0.5g' }],
+    })
+
+    const otherParsed = parseAndMapVisionReply(JSON.stringify({
+      kind: 'other',
+      name: '出院小结摘录',
+      summary: '2025年曾行冠脉支架植入术',
+    }), '2026-12-25')
+    expect(otherParsed).toMatchObject({
+      category: 'other',
+      relevant: true,
+      summary: '2025年曾行冠脉支架植入术',
+    })
+
+    const irrelevantParsed = parseAndMapVisionReply(JSON.stringify({
+      kind: 'irrelevant',
+      name: '风景照',
+      summary: '与本次就诊病史无关',
+    }), '2026-12-25')
+    expect(irrelevantParsed).toMatchObject({
+      category: 'irrelevant',
+      relevant: false,
+    })
+
+    expect(parseAndMapVisionReply(JSON.stringify({ kind: 'unknown', items: [] }), '2026-12-25')).toBeUndefined()
+
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-previsit-unverified-doc-reload-'))
+    context.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const runtime = await createTestClinMeshRuntime({
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      migrationMode: 'apply',
+      demoPassword: PASSWORD,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      authBaseUrl: ORIGIN,
+      trustedOrigins: [ORIGIN],
+      authSecret: 'synthetic-wiring-auth-secret-at-least-32-chars',
+      cursorSecret: 'synthetic-wiring-cursor-secret-at-least-32-chars',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      skipStartupExamVerification: true,
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+    const putVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        services: {
+          vision: { mode: 'custom', provider: 'mock', modelId: 'mock-vision-v1' },
+        },
+      }),
+    })
+    expect(putVision.status).toBe(200)
+
+    const visit = await createTriagedCase(runtime, PASSWORD)
+    const issueRes = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: commandHeaders(visit.registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+    })
+    expect(issueRes.status).toBe(200)
+    const { entryToken, data: { sessionId: pageId } } = issueEntryResponseSchema.parse(await issueRes.json())
+    const exchangeRes = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ entryToken }),
+    })
+    expect(exchangeRes.status).toBe(200)
+    const cookie = exchangeRes.headers.get('set-cookie')!.split(';')[0]!.trim()
+
+    const jpegBytes = jpeg.encode({ data: Buffer.alloc(16, 128), width: 2, height: 2 }, 85).data
+    const uploadRes = await runtime.app.request('/api/patient-channel/documents', {
+      method: 'POST',
+      headers: {
+        origin: ORIGIN,
+        cookie,
+        'x-patient-page': pageId,
+        'content-type': 'image/jpeg',
+        'idempotency-key': randomUUID(),
+      },
+      body: new Uint8Array(jpegBytes),
+    })
+    expect(uploadRes.status).toBe(200)
+    const uploaded = (await uploadRes.json()) as { documentId: string }
+
+    const recRes = await runtime.app.request(`/api/patient-channel/documents/${uploaded.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(recRes.status).toBe(200)
+
+    const listRes = await runtime.app.request('/api/patient-channel/documents', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(listRes.status).toBe(200)
+    const listBody = await listRes.json() as {
+      verified: boolean
+      documents: unknown[]
+      ownDocuments?: Array<{ documentId: string; recognition?: { name: string } }>
+    }
+    expect(listBody.verified).toBe(false)
+    expect(listBody.documents).toEqual([])
+    expect(listBody.ownDocuments?.[0]).toMatchObject({
+      documentId: uploaded.documentId,
+      recognition: { name: '模拟化验单摘录' },
+    })
   })
 })

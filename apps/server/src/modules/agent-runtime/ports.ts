@@ -1,3 +1,4 @@
+import type { FetchFunction } from '@earendil-works/pi-ai'
 import type { AmbientView } from '@clinmesh/contracts/voice'
 import type { ClinicalChangesetSubjectKind } from '@clinmesh/contracts/clinical-proposal'
 import type {
@@ -789,6 +790,7 @@ export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
     readonly localProvidersEnabled: boolean
+    getInferenceFetch?(isServerDefault: boolean): FetchFunction
     getCatalog(options?: { force?: boolean; includeLocalProviders?: boolean }): unknown
     testConnection(
       body: unknown,

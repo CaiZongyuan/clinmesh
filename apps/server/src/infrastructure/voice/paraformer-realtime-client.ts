@@ -20,6 +20,7 @@ export interface ParaformerSessionOptions {
   callbacks: SttSessionCallbacks
   finishTimeoutMs?: number | undefined
   signal?: AbortSignal | undefined
+  model?: string | undefined
 }
 
 export const paraformerServerEventSchema = z.object({
@@ -184,7 +185,7 @@ export async function createParaformerSession(options: ParaformerSessionOptions)
     socket.sendText(JSON.stringify({
       header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
       payload: {
-        task_group: 'audio', task: 'asr', function: 'recognition', model: PARAFORMER_MODEL,
+        task_group: 'audio', task: 'asr', function: 'recognition', model: options.model?.trim() || PARAFORMER_MODEL,
         input: {},
         parameters: {
           format: 'pcm', sample_rate: VOICE_SAMPLE_RATE,

@@ -79,6 +79,7 @@ export interface SynthesizeSambertOptions {
   connectUpstream: ConnectVoiceUpstream
   text: string
   voice: SambertVoiceId
+  model?: string | undefined
   rate?: number | undefined
   pitch?: number | undefined
   volume?: number | undefined
@@ -215,7 +216,7 @@ export async function synthesizeSambertWav(options: SynthesizeSambertOptions): P
         task_group: 'audio',
         task: 'tts',
         function: 'SpeechSynthesizer',
-        model: options.voice,
+        model: options.model?.trim() || options.voice,
         input: {
           text: options.text,
         },

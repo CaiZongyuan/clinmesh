@@ -97,7 +97,10 @@ function isUnsupportedCustomVoiceTarget(target: PrevisitRuntimeVoiceTarget): boo
   return target.mode === 'custom' && target.provider !== undefined && target.provider !== 'bailian'
 }
 
-function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceCredentialOverrides | undefined {
+function buildPrevisitVoiceOverrides(
+  target: PrevisitRuntimeVoiceTarget,
+  capability: 'stt' | 'tts',
+): VoiceCredentialOverrides | undefined {
   if (target.mode === 'inherit') {
     if (!target.apiKey && !target.workspace) return undefined
     return {
@@ -108,12 +111,18 @@ function buildPrevisitVoiceOverrides(target: PrevisitRuntimeVoiceTarget): VoiceC
   if (target.mode !== 'custom' || isUnsupportedCustomVoiceTarget(target)) return undefined
   const baseUrl = target.baseUrl
   const isWsUrl = typeof baseUrl === 'string' && /^wss?:\/\//i.test(baseUrl)
+  const modelId = target.modelId?.trim()
   return {
     ...(target.apiKey ? { apiKey: target.apiKey } : {}),
     ...(baseUrl
       ? isWsUrl
         ? { wsUrl: baseUrl }
         : { workspace: baseUrl }
+      : {}),
+    ...(modelId
+      ? capability === 'stt'
+        ? { sttModel: modelId }
+        : { ttsModel: modelId }
       : {}),
   }
 }
@@ -191,6 +200,8 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     router.get(PREVISIT_VOICE_PATH, (context) => {
       context.header('Cache-Control', 'no-store')
       try {
+        const origin = context.req.header('origin')
+        if (origin) identity.assertTrustedMutation(new Headers({ origin }))
         const patient = requirePrevisitSession(
           patientChannel,
           context.req.raw.headers,
@@ -200,8 +211,8 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
         const sttTarget = resolvePrevisitVoice?.(patient.workspaceId, 'stt') ?? { mode: 'inherit' }
         const ttsTarget = resolvePrevisitVoice?.(patient.workspaceId, 'tts') ?? { mode: 'inherit' }
         const baseConfig = voice.getConfig()
-        const sttOverrides = buildPrevisitVoiceOverrides(sttTarget)
-        const ttsOverrides = buildPrevisitVoiceOverrides(ttsTarget)
+        const sttOverrides = buildPrevisitVoiceOverrides(sttTarget, 'stt')
+        const ttsOverrides = buildPrevisitVoiceOverrides(ttsTarget, 'tts')
         const sttAvailable = sttTarget.mode === 'mock'
           ? true
           : isUnsupportedCustomVoiceTarget(sttTarget)
@@ -264,7 +275,7 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
               },
             })
           }
-          const result = await voice.synthesize(body, buildPrevisitVoiceOverrides(ttsTarget), context.req.raw.signal)
+          const result = await voice.synthesize(body, buildPrevisitVoiceOverrides(ttsTarget, 'tts'), context.req.raw.signal)
           const wavBuffer = new ArrayBuffer(result.wav.byteLength)
           new Uint8Array(wavBuffer).set(result.wav)
           return new Response(wavBuffer, {
@@ -976,7 +987,7 @@ export function attachVoiceSttWebSocket(
           if (sttTarget.mode === 'mock') {
             previsitMockStt = true
           } else {
-            previsitSttOverrides = buildPrevisitVoiceOverrides(sttTarget)
+            previsitSttOverrides = buildPrevisitVoiceOverrides(sttTarget, 'stt')
             const config = options.voice.getConfig(previsitSttOverrides)
             if (!config.sttAvailable) {
               if (config.policyDisabled || !config.browserFallbackAllowed) {

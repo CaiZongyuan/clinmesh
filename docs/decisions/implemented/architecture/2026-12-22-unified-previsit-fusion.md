@@ -12,11 +12,11 @@ Status: implemented
 
 ### 任务基线、候选隔离与多步流式问诊
 
-`previsit_task_utterance` 与 `previsit_task_supplement` 基线明确区分已受理原话、候选事实工作区与交接后补充。[`multi-step.ts`](../../../../apps/server/src/modules/previsit/multi-step.ts) 在 `pi-durable` 会话上运行受限多步工具循环（工具与步数有界、动态加载 Skills 与专科知识），流式输出经 SSE 下发 `progress`、`preview`、`complete` 与 `error`；提交前候选仅驻留隔离工作区，不向医生端泄漏。命令写入以 `Idempotency-Key`、`revision` 与 `expectedFactsVersion` 执行事务级检查，重放、双击提交、完成事件丢失或服务重启均自动对账且不重复写入；预算耗尽、上游异常或格式错误时保存原话并平滑降级。交接与首次接诊在事务内锁定唯一回执，未完成核对时标明状态且拒绝晚到的流式结果改写交接；交接后追加的陈述独立保存为补充记录，保留原交接版本。
+`0202_previsit-task-baseline.sql` 引入的 `previsit_task_utterance` 与 `previsit_task_supplement` 基线明确区分已受理原话、候选事实工作区与交接后补充。[`multi-step.ts`](../../../../apps/server/src/modules/previsit/multi-step.ts) 在 `pi-durable` 会话上运行受限多步工具循环（工具与步数有界、动态加载 Skills 与专科知识，出站推理全程经 `ByokSsrfGuard` 与 `external-llm` 策略放行），流式输出经 SSE 下发 `progress`、`preview`、`complete` 与脱敏 `error`；提交前候选仅驻留隔离工作区，不向医生端泄漏。命令写入以 `Idempotency-Key`、`revision` 与 `expectedFactsVersion` 执行事务级检查，重放、双击提交、完成事件丢失或服务重启均自动对账且不重复写入；预算耗尽、上游异常或格式错误时保存原话并平滑降级。交接与首次接诊在事务内锁定唯一回执，未完成核对时标明状态且拒绝晚到的流式结果改写交接；交接后追加的陈述独立保存为补充记录，保留原交接版本。
 
 ### 患者端 H5、语音交互与资料识别门禁
 
-[`previsit-app.tsx`](../../../../apps/patient-h5/src/previsit-app.tsx) 保持 [React 19 与三子路径 OpenUI 隔离](2026-12-15-patient-h5-react19-and-shared-openui.md)，仅依赖 `zod/mini` 与允许的患者端模块并维持零内联样式严格 CSP。桌面提供响应式手机外框，小屏与窄高窗口退回全屏流式布局以确保输入框与上传入口无遮挡；聊天内支持 11 类受控交互控件。语音能力复用服务端 `voice` 模块并经患者通道限定作用域：按住听写松手后只写入可编辑草稿而不自动发送，支持上滑取消与短按防误触；朗读提供开关、停止、重播与倍速控制。资料识别沿用患者资料上传通道，服务端在同级只读识别存储中保存分类、摘要与重复标识而不改写原始 `DocumentReference` 版本；单张识别失败不阻塞同批其余卡片且同键重试不重复建档，撤回与识别返回存在竞态时由事务双重校验拦截晚到结果，药盒识别结果受守卫约束不能直接生成在用药事实。
+[`previsit-app.tsx`](../../../../apps/patient-h5/src/previsit-app.tsx) 保持 [React 19 与三子路径 OpenUI 隔离](2026-12-15-patient-h5-react19-and-shared-openui.md)，仅依赖 `zod/mini` 与允许的患者端模块并维持零内联样式严格 CSP。桌面提供响应式手机外框，小屏与窄高窗口退回全屏流式布局以确保输入框与上传入口无遮挡；聊天内通过 `@clinmesh/openui/patient` 渲染 10 类受控交互控件（移除冗余自由输入卡片，单选与多选统一为无框胶囊，三视角人体图经 OpenUI 懒加载）。语音能力复用服务端 `voice` 模块并经患者通道限定作用域（仅允许继承服务端配置或管理员配置的共享百炼语音凭据，不跨主体读取普通职工个人密钥）：点击语音按键后输入栏单排原地切换为「按住说话」，松手转写完成后直接发送（仅在权限拒绝或断网残缺时回退至文本草稿），支持上滑取消与短按防误触；朗读提供开关、停止、重播与倍速控制。资料识别沿用患者资料上传通道并支持 `report`、`medication-box`、`prescription`、`other`、`irrelevant` 与 `unrecognized` 分类：仅当管理员显式配置专用 `vision` 服务且经 `ByokSsrfGuard` 与 `external-llm` 放行时，将合成／授权图片去元数据重编码后瞬时发往该专用视觉识别器提取结构化摘录（像素绝不进入对话模型、临床助手、SQLite、日志或 Git），服务端在同级只读识别存储中保存分类、摘要与重复标识而不改写原始 `DocumentReference` 版本；单张识别失败不阻塞同批其余卡片且同键重试不重复建档，同会话已上传资料（含首诊未核验会话）刷新可自动回填卡片，撤回与识别返回存在竞态时由事务双重校验拦截晚到结果，药盒与处方识别结果受守卫约束不能直接生成在用药事实。
 
 ### 独立试诊池与统一模拟入口
 
@@ -24,7 +24,7 @@ Status: implemented
 
 ### 医生交接、七项病历导入与监控配置
 
-医生端在单一交接面板展示疑似风险原话与时间、已整理事实、未整理原话、交接后补充及 [`external-documents.ts`](../../../../packages/contracts/src/external-documents.ts) 透出的已识别资料摘要。[`previsit-import-dialog.tsx`](../../../../apps/web/src/features/outpatient/previsit-import-dialog.tsx) 在首次满足条件时仅自动弹窗一次，按七项白名单字段逐项核对来源并写入病历草稿；医生手工修改导入字段后撤回仍保留其修改，签署前后清晰区分患者自述与医生采信状态。[`monitoring.ts`](../../../../apps/server/src/modules/previsit/infra/monitoring.ts) 与 [`previsit-chat.tsx`](../../../../apps/web/src/shell/spaces/previsit-chat.tsx) 在 `/chat` 新增「预问诊」只读监控分类，复用 Context Inspector 展示调用快照（严格剥离隐藏推理标签、密钥与原图，未采集指标显式标注），并按角色、工作区、世代与责任医生隔离；监控存储写入异常不影响患者提交。[`previsit-service-models.tsx`](../../../../apps/web/src/features/settings/previsit-service-models.tsx) 提供 `intake`、`vision`、`stt`、`tts` 四类服务的独立 `inherit` / `custom` 配置与 SSRF 校验，凭据脱敏保存于服务端加密存储。
+医生端在顶部单行参考条（默认收起、按病例记忆展开态并透出主诉／风险／待核验徽标）的单一交接面板展示疑似风险原话与时间、已整理事实、未整理原话、交接后补充及 [`external-documents.ts`](../../../../packages/contracts/src/external-documents.ts) 透出的已识别资料摘要。[`previsit-import-dialog.tsx`](../../../../apps/web/src/features/outpatient/previsit-import-dialog.tsx) 在首次满足条件时仅自动弹窗一次，按七项白名单字段逐项核对来源并写入病历草稿；医生手工修改导入字段后撤回仍保留其修改，签署前后清晰区分患者自述与医生采信状态。[`monitoring.ts`](../../../../apps/server/src/modules/previsit/infra/monitoring.ts) 与 [`previsit-chat.tsx`](../../../../apps/web/src/shell/spaces/previsit-chat.tsx) 在 `/chat` 新增「预问诊」只读监控分类，复用 Context Inspector 展示调用快照（严格剥离隐藏推理标签、密钥与原图，未采集指标显式标注），并按角色、工作区、世代与责任医生隔离；监控存储写入异常不影响患者提交。[`previsit-service-models.tsx`](../../../../apps/web/src/features/settings/previsit-service-models.tsx) 提供 `intake`、`vision`、`stt`、`tts` 四类服务的独立 `inherit` / `custom` 配置（支持百炼业务空间 ID 或 `wss://` 语音端点与模型透传、整批校验通过后再原子写入加密凭据，缺主密钥 fail-closed 拒绝静默落内存）与 SSRF / `external-llm` 校验，凭据脱敏保存于服务端加密存储。
 
 ## Alternatives considered
 

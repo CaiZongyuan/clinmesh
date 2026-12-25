@@ -18,7 +18,7 @@ import {
   validatePrevisitServiceModelResponseSchema,
 } from '@clinmesh/contracts/previsit-monitor'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
-import type { PrevisitMultiStepProvider } from '../src/kernel/index.ts'
+import { PREVISIT_SERVICE_MODEL_RESOLVER_PORT, type PrevisitMultiStepProvider } from '../src/kernel/index.ts'
 import { setPrevisitTraceWriteFailureForTest } from '../src/modules/agent-runtime/application/previsit-agent.ts'
 import {
   PREVISIT_MONITOR_SERVICE_PORT,
@@ -887,5 +887,91 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     expect(ctxRes.status).toBe(200)
     const ctx = previsitMonitorContextResponseSchema.parse(await ctxRes.json())
     expect(ctx.selectedCallDetail?.included.some(item => item.kind === 'USER_MESSAGE' && item.content.includes('你好'))).toBe(true)
+  })
+
+  it('多服务 PUT 部分校验失败时不改脏已配置凭据，语音支持百炼空间 ID/wss:// 且共享语音凭据不跨主体读取医生个人 Key', async context => {
+    const runtime = await createTestClinMeshRuntime({
+      ...baseOptions(context, 'previsit-atomic-and-voice-'),
+      previsitMultiStepProvider: createControlledProvider({}),
+    })
+    context.onTestFinished(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const resolver = runtime.moduleHost.ports.resolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
+
+    // 1) 先配置合法 intake 凭据与百炼空间 ID / wss:// 语音配置
+    const initKey = 'sk-intake-original-aaaa1111'
+    const initRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: { mode: 'custom', provider: 'openai-compatible', modelId: 'gpt-5-mini', baseUrl: 'https://llm.example.com/v1', apiKey: initKey },
+          stt: { mode: 'custom', provider: 'bailian', modelId: 'paraformer-realtime-v2', baseUrl: 'ws-bailian-prod-01', apiKey: 'sk-stt-bailian-1111' },
+          tts: { mode: 'custom', provider: 'bailian', modelId: 'sambert-zhida-v1', baseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference', apiKey: 'sk-tts-bailian-2222' },
+        },
+      }),
+    })
+    expect(initRes.status, await initRes.clone().text()).toBe(200)
+    const resolvedBefore = resolver.resolveRuntimeLlm('workspace-demo', 'intake')
+    expect(resolvedBefore?.mode === 'live' ? resolvedBefore.apiKey : null).toBe(initKey)
+
+    // 2) 同批 PUT 试图修改 intake 密钥但 vision 命中 SSRF 拦截 -> 整批失败且 intake 原密钥纹丝不动
+    const badBatchRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: { mode: 'custom', provider: 'openai-compatible', modelId: 'gpt-5-mini', baseUrl: 'https://llm.example.com/v1', apiKey: 'sk-intake-mutated-bbbb2222' },
+          vision: { mode: 'custom', provider: 'openai-compatible', modelId: 'qwen-vl-max', baseUrl: 'http://127.0.0.1:9999/v1', apiKey: 'sk-vision-bad-3333' },
+        },
+      }),
+    })
+    expect(badBatchRes.status).toBe(400)
+    const resolvedAfterFail = resolver.resolveRuntimeLlm('workspace-demo', 'intake')
+    expect(resolvedAfterFail?.mode === 'live' ? resolvedAfterFail.apiKey : null).toBe(initKey)
+
+    // 3) 语音 wss:// 回环地址必须被 SSRF 拦截
+    const badWsRes = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          stt: { mode: 'custom', provider: 'bailian', modelId: 'paraformer-realtime-v2', baseUrl: 'wss://127.0.0.1:8443/ws', apiKey: 'sk-bad-ws-4444' },
+        },
+      }),
+    })
+    expect(badWsRes.status).toBe(400)
+    expect(await badWsRes.text()).toContain('LLM_SSRF_BLOCKED')
+
+    // 4) 非管理员职工个人语音凭据不得被共享语音继承抓取，仅管理员凭据可共享
+    // 先把 stt 切回 inherit 以验证共享继承解析
+    const revertStt = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({ services: { stt: { mode: 'inherit', clearApiKey: true } } }),
+    })
+    expect(revertStt.status).toBe(200)
+
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const saveDocVoice = await runtime.app.request('/api/settings/v1/credentials/voice', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: doctorCookie },
+      body: JSON.stringify({ apiKey: 'sk-doctor-private-voice-9999' }),
+    })
+    expect(saveDocVoice.status, await saveDocVoice.clone().text()).toBe(200)
+    expect(resolver.resolveRuntimeVoice('workspace-demo', 'stt')).toEqual({ mode: 'inherit' })
+
+    const saveAdminVoice = await runtime.app.request('/api/settings/v1/credentials/voice', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({ apiKey: 'sk-admin-shared-voice-8888', workspace: 'ws-admin-shared' }),
+    })
+    expect(saveAdminVoice.status, await saveAdminVoice.clone().text()).toBe(200)
+    expect(resolver.resolveRuntimeVoice('workspace-demo', 'stt')).toMatchObject({
+      mode: 'inherit',
+      apiKey: 'sk-admin-shared-voice-8888',
+      workspace: 'ws-admin-shared',
+    })
   })
 })

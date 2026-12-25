@@ -279,6 +279,13 @@ export const documentRecognitionResponseSchema = z.discriminatedUnion('status', 
   }),
 ])
 export type DocumentRecognitionResponse = z.infer<typeof documentRecognitionResponseSchema>
+const patientDocumentListItemSchema = z.extend(documentVersion, {
+  uploadedAt: z.iso.datetime(),
+  status: z.enum(['pending', 'archived', 'expired']),
+  supplements: z.nullable(z.uuid()),
+  recognition: z.optional(recognitionSchema),
+  duplicateOf: z.optional(z.uuid()),
+})
 export const patientDocumentsSchema = z.strictObject({
   materialTitle: z.optional(z.string()),
   replaceable: z.optional(z.array(z.extend(documentVersion, {
@@ -286,12 +293,8 @@ export const patientDocumentsSchema = z.strictObject({
   }))),
   verified: z.boolean(), fileBytes: z.int().check(z.positive()),
   canVerify: z.optional(z.boolean()),
-  documents: z.array(z.extend(documentVersion, {
-    uploadedAt: z.iso.datetime(), status: z.enum(['pending', 'archived', 'expired']),
-    supplements: z.nullable(z.uuid()),
-    recognition: z.optional(recognitionSchema),
-    duplicateOf: z.optional(z.uuid()),
-  })),
+  documents: z.array(patientDocumentListItemSchema),
+  ownDocuments: z.optional(z.array(patientDocumentListItemSchema)),
 })
 export type PatientDocuments = z.infer<typeof patientDocumentsSchema>
 

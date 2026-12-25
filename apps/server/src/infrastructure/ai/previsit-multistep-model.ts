@@ -3,6 +3,7 @@ import type {
   AssistantMessage,
   AssistantMessageEventStream,
   Context,
+  FetchFunction,
   Message,
   Model,
   SimpleStreamOptions,
@@ -45,7 +46,8 @@ export interface PrevisitUsageRecorder {
 export interface CreatePrevisitMultiStepRuntimeProviderDeps {
   readonly resolveTarget: (workspaceId: string) => PrevisitRuntimeLlmTarget | undefined
   readonly usage: PrevisitUsageRecorder
-  readonly fetchImpl?: typeof globalThis.fetch | undefined
+  readonly fetchImpl?: FetchFunction | undefined
+  readonly resolveFetch?: ((target: Extract<PrevisitRuntimeLlmTarget, { mode: 'live' }>) => FetchFunction) | undefined
 }
 
 const ZERO_USAGE: Usage = {
@@ -417,7 +419,8 @@ export function createPrevisitMultiStepRuntimeProvider(
               : {}),
             fetch: async (url, init) => {
               controlledSignal.throwIfAborted()
-              const response = await fetchBase(url, { ...init, redirect: 'error' })
+              const activeFetch = deps.resolveFetch?.(target) ?? fetchBase
+              const response = await activeFetch(url, { ...init, redirect: 'error' })
               outcome.httpStatus = response.status
               return response
             },

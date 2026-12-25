@@ -103,6 +103,8 @@ export const previsitModule: ModuleDefinition = {
       await next()
     })
     router.get(path, async c => {
+      const origin = c.req.header('origin')
+      if (origin) identity.assertTrustedMutation(new Headers({ origin }))
       const cookieHeader = c.req.header('cookie') ?? ''
       const page = c.req.header('x-patient-page') ?? ''
       const session = channel.authenticateCookieHeader(cookieHeader, page)
@@ -149,6 +151,54 @@ export const previsitModule: ModuleDefinition = {
         return { patientId: task.patientId, visitDate: task.visitDate, canIssue: issuer?.roleCode === 'registrar' }
       })
     }
+    const buildPrevisitSseResponse = (
+      run: (send: (event: string, data: unknown) => void) => Promise<void>,
+    ): Response => {
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const send = (event: string, data: unknown) => {
+            try {
+              controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+            } catch {
+              // 客户端断开连接时静默忽略写入失败。
+            }
+          }
+          try {
+            await run(send)
+          } catch (error) {
+            const isIdentity = error instanceof IdentityError
+            const isConflict = error instanceof CommandConflictError
+            const code = isIdentity
+              ? error.code
+              : isConflict
+                ? error.code
+                : 'PREVISIT_ERROR'
+            const message = isIdentity
+              ? error.message
+              : isConflict
+                ? (error.message || '预问诊已更新或交出')
+                : '预问诊暂时处理失败，请稍后重试'
+            send('error', { code, message, recoverable: isConflict })
+          } finally {
+            try {
+              controller.close()
+            } catch {
+              // 流可能已被取消。
+            }
+          }
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive',
+        },
+      })
+    }
+
     router.post(path, async c => {
       identity.assertTrustedMutation(new Headers({ origin: c.req.header('origin') ?? '' }))
       const parsed = previsitTaskInputSchema.safeParse(await c.req.json())
@@ -240,60 +290,26 @@ export const previsitModule: ModuleDefinition = {
           })
         }
         if (wantsSse) {
-          const encoder = new TextEncoder()
-          const stream = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              const send = (event: string, data: unknown) => {
-                try {
-                  controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
-                } catch {
-                  // 客户端断开连接时静默忽略写入失败。
-                }
-              }
-              try {
-                if (acceptedUtterance) {
-                  send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
-                }
-                const respondent = input.action === 'message'
-                  ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
-                  : 'self'
-                const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
-                  ? await ephemeral.suggest(session, '', 'self', {
-                      onProgress: event => send('progress', event),
-                      onPreview: text => send('preview', { text }),
-                    })
-                  : input.action === 'message' && writable
-                    ? await ephemeral.suggest(session, input.text, respondent, {
-                        onProgress: event => send('progress', event),
-                        onPreview: text => send('preview', { text }),
-                      })
-                    : undefined
-                const resultView = replay ?? commitTrialAction(suggestion)
-                send('complete', resultView)
-              } catch (error) {
-                const code = error instanceof IdentityError
-                  ? error.code
-                  : error instanceof CommandConflictError
-                    ? error.code
-                    : 'PREVISIT_ERROR'
-                const message = error instanceof Error ? error.message : '预问诊处理失败'
-                send('error', { code, message, recoverable: error instanceof CommandConflictError })
-              } finally {
-                try {
-                  controller.close()
-                } catch {
-                  // 流可能已被取消。
-                }
-              }
-            },
-          })
-          return new Response(stream, {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/event-stream; charset=utf-8',
-              'Cache-Control': 'no-store',
-              Connection: 'keep-alive',
-            },
+          return buildPrevisitSseResponse(async send => {
+            if (acceptedUtterance) {
+              send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
+            }
+            const respondent = input.action === 'message'
+              ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
+              : 'self'
+            const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
+              ? await ephemeral.suggest(session, '', 'self', {
+                  onProgress: event => send('progress', event),
+                  onPreview: text => send('preview', { text }),
+                })
+              : input.action === 'message' && writable
+                ? await ephemeral.suggest(session, input.text, respondent, {
+                    onProgress: event => send('progress', event),
+                    onPreview: text => send('preview', { text }),
+                  })
+                : undefined
+            const resultView = replay ?? commitTrialAction(suggestion)
+            send('complete', resultView)
           })
         }
         if (replay) return c.json(replay)
@@ -387,60 +403,26 @@ export const previsitModule: ModuleDefinition = {
         })
 
       if (wantsSse) {
-        const encoder = new TextEncoder()
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            const send = (event: string, data: unknown) => {
-              try {
-                controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
-              } catch {
-                // 客户端断开连接时静默忽略写入失败。
-              }
-            }
-            try {
-              if (acceptedUtterance) {
-                send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
-              }
-              const respondent = input.action === 'message'
-                ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
-                : 'self'
-              const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
-                ? await tasks.suggest(session, '', 'self', {
-                    onProgress: event => send('progress', event),
-                    onPreview: text => send('preview', { text }),
-                  })
-                : input.action === 'message' && writable
-                  ? await tasks.suggest(session, input.text, respondent, {
-                      onProgress: event => send('progress', event),
-                      onPreview: text => send('preview', { text }),
-                    })
-                  : undefined
-              const resultView = commitTaskAction(suggestion)
-              send('complete', resultView)
-            } catch (error) {
-              const code = error instanceof IdentityError
-                ? error.code
-                : error instanceof CommandConflictError
-                  ? error.code
-                  : 'PREVISIT_ERROR'
-              const message = error instanceof Error ? error.message : '预问诊处理失败'
-              send('error', { code, message, recoverable: error instanceof CommandConflictError })
-            } finally {
-              try {
-                controller.close()
-              } catch {
-                // 流可能已被取消。
-              }
-            }
-          },
-        })
-        return new Response(stream, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-store',
-            Connection: 'keep-alive',
-          },
+        return buildPrevisitSseResponse(async send => {
+          if (acceptedUtterance) {
+            send('progress', { phase: 'accepted', utteranceId: acceptedUtterance.utteranceId })
+          }
+          const respondent = input.action === 'message'
+            ? input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self')
+            : 'self'
+          const suggestion = input.action === 'open' && writable && !view.messages.length && !view.opened
+            ? await tasks.suggest(session, '', 'self', {
+                onProgress: event => send('progress', event),
+                onPreview: text => send('preview', { text }),
+              })
+            : input.action === 'message' && writable
+              ? await tasks.suggest(session, input.text, respondent, {
+                  onProgress: event => send('progress', event),
+                  onPreview: text => send('preview', { text }),
+                })
+              : undefined
+          const resultView = commitTaskAction(suggestion)
+          send('complete', resultView)
         })
       }
 

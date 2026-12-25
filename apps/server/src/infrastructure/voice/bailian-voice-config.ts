@@ -72,6 +72,8 @@ export interface VoiceCredentialOverrides {
   apiKey?: string | undefined
   workspace?: string | undefined
   wsUrl?: string | undefined
+  sttModel?: string | undefined
+  ttsModel?: string | undefined
 }
 
 export interface ResolvedBailianCredentials {

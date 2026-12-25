@@ -87,7 +87,32 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     ).map(row => ({
       documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, title: titles.get(row.document_id),
     })) : undefined
-    return context.json(patientDocumentsSchema.parse({ materialTitle, replaceable, canVerify: !!session.revisit && !session.verified, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+    const ownRows = session.verified
+      ? []
+      : current.filter(row => store.ownsUpload(session.sessionId, row.document_id))
+    const ownDocuments = ownRows.length > 0 ? ownRows.map(row => {
+      const isActive = row.version === 1 && row.expires_at > Date.now() && !replaced.has(row.document_id)
+      const recognition = isActive ? materials.readRecognitionForRow(session, row) : undefined
+      const duplicateOf = isActive
+        ? recognition?.duplicateOf
+          ?? store.findEarlierDuplicate(session, row.registration_id, row.digest, { beforeDocumentId: row.document_id })?.document_id
+        : undefined
+      return {
+        documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
+        status: row.version > 1 ? 'archived' as const : row.expires_at <= Date.now() ? 'expired' as const : 'pending' as const,
+        ...(recognition ? { recognition } : {}),
+        ...(duplicateOf ? { duplicateOf } : {}),
+      }
+    }) : undefined
+    return context.json(patientDocumentsSchema.parse({
+      materialTitle,
+      replaceable,
+      canVerify: !!session.revisit && !session.verified,
+      verified: session.verified,
+      fileBytes: policy().fileBytes,
+      documents,
+      ...(ownDocuments ? { ownDocuments } : {}),
+    }))
   })
   router.post('/api/patient-channel/documents/:id/recognize', async context => {
     const { cookie, session } = resolve(context)

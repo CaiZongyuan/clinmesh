@@ -585,6 +585,7 @@ export function createAgentRuntimeModule(
                 }
               },
               usage: modelUsage,
+              resolveFetch: target => providerRegistry.getInferenceFetch(target.isServerDefault === true),
             })
           : undefined)
 

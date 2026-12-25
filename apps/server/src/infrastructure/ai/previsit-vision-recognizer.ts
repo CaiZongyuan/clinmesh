@@ -1,4 +1,4 @@
-import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai'
+import type { AssistantMessage, FetchFunction, TranscriptContext } from '@earendil-works/pi-ai'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import jpeg from 'jpeg-js'
 import { z } from 'zod'
@@ -22,7 +22,8 @@ import {
 export interface CreatePrevisitVisionRecognizerDeps {
   readonly resolveTarget: (workspaceId: string) => PrevisitRuntimeLlmTarget | undefined
   readonly usage: PrevisitUsageRecorder
-  readonly fetchImpl?: typeof globalThis.fetch | undefined
+  readonly fetchImpl?: FetchFunction | undefined
+  readonly resolveFetch?: ((target: Extract<PrevisitRuntimeLlmTarget, { mode: 'live' }>) => FetchFunction) | undefined
 }
 
 const VISION_SYSTEM_PROMPT = [
@@ -33,11 +34,14 @@ const VISION_SYSTEM_PROMPT = [
 ].join('')
 
 const VISION_USER_PROMPT = [
-  '先判断这张图是检验报告(lab)、文字检查报告(exam)、药盒包装(medication-box)，还是无法确定/无关/模糊(unknown)。',
+  '先判断这张图属于哪一类：检验报告(lab)、文字检查报告(exam)、药盒包装(medication-box)、外院处方或门诊用药单(prescription)、其他医疗文字文档(other)、与本次就诊无关的图片(irrelevant)，还是模糊无法识别(unknown)。',
   '返回 JSON 格式：',
   '- 若为检验或检查报告：{"kind":"lab"|"exam","name":"报告标题","source":"机构或外院报告","date":"YYYY-MM-DD(可选)","summary":"简短客观摘录(可选)","items":[{"name":"项目名","value":"结果","unit":"单位(可选)","reference":"参考范围(可选)","flag":"H"|"L"|"↑"|"↓"|"偏高"|"偏低"|"异常"|"正常"(可选)}]}',
-  '- 若为药盒包装：{"kind":"medication-box","name":"药盒标题","source":"患者上传药盒","date":"YYYY-MM-DD(可选)","summary":"包装规格摘录(可选)","medications":[{"name":"药品名称","specification":"规格(可选)","manufacturer":"厂商(可选)"}]}',
-  '- 若为处方、影像胶片、患处照片、证件、无关资料或模糊不清：{"kind":"unknown","items":[]}',
+  '- 若为药盒包装：{"kind":"medication-box","name":"药盒标题","source":"患者上传药盒","date":"YYYY-MM-DD(可选)","summary":"包装规格摘录(可选)","medications":[{"name":"药品名称","specification":"规格(可选)","manufacturer":"厂商(可选)","packageDirections":"包装说明(可选)"}]}',
+  '- 若为外院处方或用药清单：{"kind":"prescription","name":"处方标题","source":"外院处方","date":"YYYY-MM-DD(可选)","summary":"简短客观摘录(可选)","medications":[{"name":"药品名称","specification":"规格(可选)","packageDirections":"用法说明(可选)"}]}',
+  '- 若为其他清晰可读的病历或就诊文字资料：{"kind":"other","name":"资料标题","source":"外院资料","date":"YYYY-MM-DD(可选)","summary":"简短客观文字摘录","items":[{"name":"条目(可选)","value":"内容(可选)"}]}',
+  '- 若为明显与就诊无关的图片（如风景、日常物品、空白页、证件封面）：{"kind":"irrelevant","name":"无关图片","summary":"图片与本次就诊病史无关"}',
+  '- 若为模糊不清、反光遮挡无法读取文字：{"kind":"unknown","items":[]}',
 ].join('\n')
 
 const VISION_FLAG_VALUES = ['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常'] as const
@@ -63,7 +67,9 @@ function cleanText(raw: unknown, maxLength: number): string | undefined {
   return `${normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
-function normalizeVisionKind(raw: unknown): 'lab' | 'exam' | 'medication-box' | 'unknown' {
+function normalizeVisionKind(
+  raw: unknown,
+): 'lab' | 'exam' | 'medication-box' | 'prescription' | 'other' | 'irrelevant' | 'unknown' {
   if (typeof raw !== 'string') return 'unknown'
   const key = raw.trim().toLowerCase().replace(/[\s_]+/g, '-')
   if (key === 'lab' || key === 'laboratory' || key === 'report') return 'lab'
@@ -71,6 +77,9 @@ function normalizeVisionKind(raw: unknown): 'lab' | 'exam' | 'medication-box' | 
   if (key === 'medication-box' || key === 'medication' || key === 'medicine' || key === 'drug-box' || key === 'drug') {
     return 'medication-box'
   }
+  if (key === 'prescription' || key === 'rx' || key === 'medication-list') return 'prescription'
+  if (key === 'other' || key === 'document' || key === 'medical-record' || key === 'record') return 'other'
+  if (key === 'irrelevant' || key === 'unrelated' || key === 'non-medical') return 'irrelevant'
   return 'unknown'
 }
 
@@ -184,7 +193,18 @@ export function mapVisionPayloadToRecognition(
   const date = normalizeVisionDate(payload.date, fallbackDate)
   const rawSummary = cleanText(payload.summary, 400)
 
-  if (kind === 'medication-box') {
+  if (kind === 'irrelevant') {
+    return recognitionSchema.safeParse({
+      name: cleanText(payload.name, 120) ?? '无关图片',
+      source: cleanText(payload.source, 120) ?? '患者上传',
+      date,
+      category: 'irrelevant' as const,
+      summary: rawSummary ?? '图片与本次就诊病史无关，暂未纳入预问诊整理',
+      relevant: false,
+    }).data
+  }
+
+  if (kind === 'medication-box' || kind === 'prescription') {
     const rawList = Array.isArray(payload.medications)
       ? payload.medications
       : Array.isArray(payload.items)
@@ -198,7 +218,7 @@ export function mapVisionPayloadToRecognition(
         const genericName = cleanText(med.genericName, 120)
         const specification = cleanText(med.specification, 64)
         const manufacturer = cleanText(med.manufacturer, 120)
-        const packageDirections = cleanText(med.packageDirections, 240)
+        const packageDirections = cleanText(med.packageDirections ?? med.value, 240)
         return {
           name,
           ...(genericName ? { genericName } : {}),
@@ -209,18 +229,54 @@ export function mapVisionPayloadToRecognition(
       })
       .filter((item): item is NonNullable<typeof item> => item !== undefined)
       .slice(0, 16)
-    if (medications.length === 0) return undefined
-    const firstMed = medications[0]!.name
+    if (kind === 'medication-box') {
+      if (medications.length === 0) return undefined
+      const firstMed = medications[0]!.name
+      const candidate = {
+        name: cleanText(payload.name, 120) ?? cleanText(`${firstMed}药盒`, 120) ?? '药盒包装',
+        source: cleanText(payload.source, 120) ?? '患者上传药盒',
+        date,
+        category: 'medication-box' as const,
+        summary: rawSummary ?? `识别到 ${medications.length} 项药盒包装信息，待患者核实实际用法`,
+        medications,
+        relevant: true,
+      }
+      return recognitionSchema.safeParse(candidate).data
+    }
+    if (medications.length === 0 && !rawSummary) return undefined
     const candidate = {
-      name: cleanText(payload.name, 120) ?? cleanText(`${firstMed}药盒`, 120) ?? '药盒包装',
-      source: cleanText(payload.source, 120) ?? '患者上传药盒',
+      name: cleanText(payload.name, 120) ?? '外院处方资料',
+      source: cleanText(payload.source, 120) ?? '外院处方',
       date,
-      category: 'medication-box' as const,
-      summary: rawSummary ?? `识别到 ${medications.length} 项药盒包装信息，待患者核实实际用法`,
-      medications,
+      category: 'prescription' as const,
+      summary: rawSummary ?? `识别到处方中 ${medications.length} 项药品记录，待患者与医生核实实际用药`,
+      ...(medications.length > 0 ? { medications } : {}),
       relevant: true,
     }
     return recognitionSchema.safeParse(candidate).data
+  }
+
+  if (kind === 'other') {
+    const rawItems = Array.isArray(payload.items) ? payload.items : []
+    const reportItems = rawItems
+      .filter(isObjectRecord)
+      .map(item => {
+        const name = cleanText(item.name, 64)
+        const value = cleanText(item.value, 64)
+        return name && value ? { name, value } : undefined
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== undefined)
+      .slice(0, 32)
+    if (!rawSummary && reportItems.length === 0) return undefined
+    return recognitionSchema.safeParse({
+      name: cleanText(payload.name, 120) ?? '外院文字资料',
+      source: cleanText(payload.source, 120) ?? '外院资料',
+      date,
+      category: 'other' as const,
+      summary: rawSummary ?? `已摘录 ${reportItems.length} 项外院资料信息，将连同原件交给医生核对`,
+      ...(reportItems.length > 0 ? { reportItems } : {}),
+      relevant: true,
+    }).data
   }
 
   const rawItems = Array.isArray(payload.items) ? payload.items : []
@@ -437,7 +493,8 @@ export function createPrevisitVisionRecognizer(
             fetch: async (url, init) => {
               controlledSignal.throwIfAborted()
               context.assertCurrent?.()
-              const response = await fetchBase(url, { ...init, redirect: 'error' })
+              const activeFetch = deps.resolveFetch?.(target) ?? fetchBase
+              const response = await activeFetch(url, { ...init, redirect: 'error' })
               outcome.httpStatus = response.status
               return response
             },

@@ -718,15 +718,10 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
     const file = this.#readFile()
     if (file === undefined) return undefined
     const adminKey = this.#voiceEntryKey('actor-administrator')
-    if (Object.prototype.hasOwnProperty.call(file.entries, adminKey)) {
-      return this.getVoiceCredential('actor-administrator')
+    if (!Object.prototype.hasOwnProperty.call(file.entries, adminKey)) {
+      return undefined
     }
-    const candidates = Object.entries(file.entries)
-      .filter(([key]) => key.startsWith('voice:') && !key.startsWith('voice:previsit-service:'))
-      .sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt))
-    const latest = candidates[0]
-    if (!latest) return undefined
-    return this.getVoiceCredential(latest[0].slice('voice:'.length))
+    return this.getVoiceCredential('actor-administrator')
   }
 
   setVoiceCredential(actorId: string, input: VoiceCredentialUpsertRequest): VoiceCredentialStatus {

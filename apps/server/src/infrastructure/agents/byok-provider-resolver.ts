@@ -891,6 +891,10 @@ export class ClinMeshProviderRegistry {
     return hasClientEndpoint ? this.#clientSsrfGuard : this.#serverSsrfGuard
   }
 
+  getInferenceFetch(isServerDefault: boolean): ByokSsrfGuard['fetch'] {
+    return this.#inferenceSsrfGuard(!isServerDefault).fetch
+  }
+
   #assertClientLlmEndpointAllowed(baseUrl: string | undefined): void {
     this.#deploymentPolicy?.assertClientEndpointAllowed(baseUrl)
     if (baseUrl !== undefined) assertSafeClientLlmUrl(baseUrl)

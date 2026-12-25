@@ -201,13 +201,33 @@ export function useAttachments(
   }, [])
 
   function syncHydratedFromList(next: PatientDocuments) {
-    const superseded = new Set(next.documents.map(item => item.supplements).filter(Boolean))
-      const activeRows = next.documents.filter(item => (
-      item.status === 'pending'
-      && item.version === 1
-      && !superseded.has(item.documentId)
-      && !withdrawnIds.current.has(item.documentId)
-    ))
+    const combined = [...next.documents, ...(next.ownDocuments ?? [])]
+    const superseded = new Set(combined.map(item => item.supplements).filter(Boolean))
+    const activeById = new Map<string, {
+      readonly documentId: string
+      readonly version: number
+      readonly uploadedAt: string
+      readonly recognition?: DocumentRecognition | undefined
+      readonly duplicateOf?: string | undefined
+    }>()
+    for (const item of combined) {
+      if (
+        item.status === 'pending'
+        && item.version === 1
+        && !superseded.has(item.documentId)
+        && !withdrawnIds.current.has(item.documentId)
+        && !activeById.has(item.documentId)
+      ) {
+        activeById.set(item.documentId, {
+          documentId: item.documentId,
+          version: item.version,
+          uploadedAt: item.uploadedAt,
+          recognition: item.recognition,
+          duplicateOf: item.duplicateOf,
+        })
+      }
+    }
+    const activeRows = [...activeById.values()]
     markHasUploadedDocs(page, activeRows.length > 0)
     setHydratedDocs(prev => {
       const prevById = new Map(prev.map(item => [item.documentId, item]))

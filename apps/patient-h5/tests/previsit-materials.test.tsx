@@ -469,4 +469,52 @@ describe('Wave 4 #1090 患者端资料识别与核对', () => {
     expect(within(dialog).getByText('主要情况')).toBeTruthy()
     expect(within(dialog).getByText(/头晕/)).toBeTruthy()
   })
+
+  it('首诊未核验正式患者刷新页面后仍可通过 ownDocuments 回填本人已上传的资料卡', async () => {
+    const pageId = '66666666-6666-4666-8666-666666666666'
+    const docId = '77777777-7777-4777-8777-777777777777'
+    sessionStorage.setItem(`patient-previsit-docs:${pageId}`, '1')
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/api/patient-channel/documents')) {
+        return Response.json({
+          verified: false,
+          fileBytes: 5_000_000,
+          documents: [],
+          ownDocuments: [{
+            documentId: docId,
+            version: 1,
+            uploadedAt: '2026-12-25T08:00:00.000Z',
+            status: 'pending',
+            supplements: null,
+            recognition: {
+              name: '血常规检验报告',
+              source: '外院检验科',
+              date: '2026-12-25',
+              category: 'report',
+              reportKind: 'lab',
+              reportItems: [{ name: '白细胞计数', value: '12.3', unit: '10^9/L', flag: '偏高', status: 'high' }],
+            },
+          }],
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }))
+
+    const view = taskSchema.parse({
+      opened: true,
+      organized: false,
+      opening: { reply: '您好', guides: [], card: null },
+      messages: [],
+      turns: [],
+      visitFacts: { version: 0, facts: [], clues: [] },
+      revision: 0,
+    })
+
+    const { Previsit } = await import('../src/previsit.tsx')
+    const screen = render(<Previsit view={view} page={pageId} send={async () => true} />)
+    await waitFor(() => expect(screen.getAllByText(/血常规检验报告/).length).toBeGreaterThan(0))
+    expect(screen.getByText('白细胞计数')).toBeTruthy()
+  })
 })

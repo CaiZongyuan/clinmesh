@@ -1778,6 +1778,11 @@ async function bootClinMeshRuntime(
       const visionRecognizer = createPrevisitVisionRecognizer({
         resolveTarget: workspaceId => bootPrevisitModelResolver.resolveRuntimeLlm(workspaceId, 'vision'),
         usage: agentRuntime.modelUsageMeter,
+        ...(agentRuntime.agentSessions?.providers.getInferenceFetch
+          ? {
+              resolveFetch: target => agentRuntime.agentSessions!.providers.getInferenceFetch!(target.isServerDefault === true),
+            }
+          : {}),
       })
       bootClinicalEvidence?.attachDocumentRecognizer?.(visionRecognizer)
       bootTrialMonitor?.attachDocumentRecognizer?.(visionRecognizer)

@@ -40,6 +40,7 @@ import {
 } from '@clinmesh/contracts/previsit-monitor'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import {
+  ByokSsrfError,
   createByokSsrfGuard,
   type ByokSsrfGuard,
 } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
@@ -1533,6 +1534,17 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     this.deps.unit.workspaces.writeRuntimeMetadata(serviceMetadataKey(workspaceId), JSON.stringify(next))
   }
 
+  #assertCanPersistSecret(provider: PrevisitServiceProvider | null): void {
+    this.deps.deploymentPolicy?.assertAllowed('byok-model-keys')
+    const creds = this.deps.credentials
+    if (creds && !creds.hasMasterKey() && provider && provider !== 'mock') {
+      throw new PrevisitMonitorError(
+        'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+        '服务端未配置凭据加密主密钥，无法持久保存服务密钥',
+      )
+    }
+  }
+
   #storeSecret(
     workspaceId: string,
     capability: PrevisitServiceCapability,
@@ -1540,11 +1552,11 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     baseUrl: string | null,
     apiKey: string,
   ): string {
-    this.deps.deploymentPolicy?.assertAllowed('byok-model-keys')
+    this.#assertCanPersistSecret(provider)
     const actorId = serviceCredentialActorId(workspaceId, capability)
     const preview = maskCredentialPreview(apiKey)
     const creds = this.deps.credentials
-    if (creds && creds.hasMasterKey() && provider && provider !== 'mock') {
+    if (creds && provider && provider !== 'mock') {
       if (LLM_PROVIDERS.has(provider)) {
         creds.setLlmCredential(actorId, {
           provider: provider as 'openai-compatible' | 'anthropic' | 'gemini',
@@ -1554,7 +1566,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       } else {
         creds.setVoiceCredential(actorId, {
           apiKey,
-          ...(baseUrl ? { workspace: baseUrl } : {}),
+          ...(baseUrl && !/^wss?:\/\//i.test(baseUrl) ? { workspace: baseUrl } : {}),
         })
       }
       this.#ephemeralSecrets.delete(actorId)
@@ -1600,24 +1612,66 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     }
   }
 
-  #assertSafeEndpoint(baseUrl: string | null, provider: PrevisitServiceProvider | null): void {
-    if (!baseUrl || provider === 'mock') return
-    this.deps.deploymentPolicy?.assertClientEndpointAllowed(baseUrl)
-    this.#ssrfGuard.assertSafeUrl(baseUrl)
+  #defaultLlmBaseUrl(provider: PrevisitServiceProvider): string {
+    if (provider === 'anthropic') return 'https://api.anthropic.com'
+    if (provider === 'gemini') return 'https://generativelanguage.googleapis.com/v1beta'
+    return 'https://api.openai.com/v1'
   }
 
-  #applyPatchEntry(
-    workspaceId: string,
+  #assertSafeEndpoint(
+    capability: PrevisitServiceCapability,
+    baseUrl: string | null,
+    provider: PrevisitServiceProvider | null,
+  ): void {
+    if (provider === 'mock') return
+    if (capability === 'stt' || capability === 'tts') {
+      if (!baseUrl) return
+      const trimmed = baseUrl.trim()
+      if (!trimmed) return
+      if (provider === 'bailian' && /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(trimmed)) {
+        this.deps.deploymentPolicy?.assertClientEndpointAllowed(trimmed)
+        return
+      }
+      if (/^wss?:\/\//i.test(trimmed)) {
+        const httpEquivalent = trimmed.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+        this.deps.deploymentPolicy?.assertClientEndpointAllowed(trimmed)
+        this.#ssrfGuard.assertSafeUrl(httpEquivalent)
+        return
+      }
+      if (/^https?:\/\//i.test(trimmed)) {
+        this.deps.deploymentPolicy?.assertClientEndpointAllowed(trimmed)
+        this.#ssrfGuard.assertSafeUrl(trimmed)
+        return
+      }
+      throw new ByokSsrfError('语音端点仅支持百炼业务空间 ID 或安全的 wss:// / https:// 地址。')
+    }
+
+    const trimmed = baseUrl?.trim() || null
+    if (trimmed) {
+      this.deps.deploymentPolicy?.assertClientEndpointAllowed(trimmed)
+      this.#ssrfGuard.assertSafeUrl(trimmed)
+    }
+    if (provider && LLM_PROVIDERS.has(provider)) {
+      const effectiveUrl = trimmed ?? this.#defaultLlmBaseUrl(provider)
+      this.deps.deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: effectiveUrl })
+    }
+  }
+
+  #preparePatchEntry(
     capability: PrevisitServiceCapability,
     current: StoredServiceConfigEntry,
     patch: PrevisitServiceModelPatchEntry,
     nowIso: string,
-    persistSecret: boolean,
-  ): { entry: StoredServiceConfigEntry; transientApiKey?: string | undefined } {
+    forPersistence: boolean,
+  ): {
+    readonly entry: StoredServiceConfigEntry
+    readonly stagedSecretOp?: (
+      | { readonly kind: 'delete'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null }
+      | { readonly kind: 'store'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null; readonly baseUrl: string | null; readonly apiKey: string }
+    ) | undefined
+    readonly transientApiKey?: string | undefined
+  } {
     if (patch.mode === 'inherit') {
-      if (persistSecret && patch.clearApiKey) {
-        this.#deleteSecret(workspaceId, capability, current.provider)
-      }
       return {
         entry: {
           mode: 'inherit',
@@ -1628,6 +1682,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           apiKeyPreview: patch.clearApiKey ? null : current.apiKeyPreview,
           updatedAt: nowIso,
         },
+        ...(forPersistence && patch.clearApiKey
+          ? { stagedSecretOp: { kind: 'delete' as const, capability, provider: current.provider } }
+          : {}),
       }
     }
 
@@ -1646,19 +1703,27 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       )
     }
     const baseUrl = patch.baseUrl === undefined ? current.baseUrl : patch.baseUrl
-    this.#assertSafeEndpoint(baseUrl, provider)
+    this.#assertSafeEndpoint(capability, baseUrl, provider)
 
     let hasApiKey = current.hasApiKey
     let apiKeyPreview = current.apiKeyPreview
     let transientApiKey: string | undefined
+    let stagedSecretOp:
+      | { readonly kind: 'delete'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null }
+      | { readonly kind: 'store'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null; readonly baseUrl: string | null; readonly apiKey: string }
+      | undefined
 
     if (patch.clearApiKey) {
-      if (persistSecret) this.#deleteSecret(workspaceId, capability, current.provider)
+      if (forPersistence) {
+        stagedSecretOp = { kind: 'delete', capability, provider: current.provider }
+      }
       hasApiKey = false
       apiKeyPreview = null
     } else if (patch.apiKey && patch.apiKey.length > 0) {
-      if (persistSecret) {
-        apiKeyPreview = this.#storeSecret(workspaceId, capability, provider, baseUrl, patch.apiKey)
+      if (forPersistence) {
+        this.#assertCanPersistSecret(provider)
+        stagedSecretOp = { kind: 'store', capability, provider, baseUrl, apiKey: patch.apiKey }
+        apiKeyPreview = maskCredentialPreview(patch.apiKey)
         hasApiKey = true
       } else {
         this.deps.deploymentPolicy?.assertAllowed('byok-model-keys')
@@ -1666,8 +1731,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         apiKeyPreview = maskCredentialPreview(patch.apiKey)
         hasApiKey = true
       }
-    } else if (current.provider && current.provider !== provider && persistSecret) {
-      this.#deleteSecret(workspaceId, capability, current.provider)
+    } else if (current.provider && current.provider !== provider && forPersistence) {
+      stagedSecretOp = { kind: 'delete', capability, provider: current.provider }
       hasApiKey = false
       apiKeyPreview = null
     }
@@ -1682,7 +1747,8 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         apiKeyPreview,
         updatedAt: nowIso,
       },
-      transientApiKey,
+      ...(stagedSecretOp ? { stagedSecretOp } : {}),
+      ...(transientApiKey ? { transientApiKey } : {}),
     }
   }
 
@@ -1699,7 +1765,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         && entry.modelId
       ) {
         try {
-          this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+          this.#assertSafeEndpoint(capability, entry.baseUrl, entry.provider)
         } catch {
           return undefined
         }
@@ -1777,7 +1843,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       && CAPABILITY_ALLOWED_PROVIDERS[capability].has(entry.provider)
       && entry.modelId
     ) {
-      this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+      this.#assertSafeEndpoint(capability, entry.baseUrl, entry.provider)
       if (!SUPPORTED_RUNTIME_VOICE_PROVIDERS.has(entry.provider)) {
         return {
           mode: 'custom',
@@ -1931,18 +1997,31 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     const nowIso = new Date().toISOString()
     const nextServices = { ...current.services }
 
+    const stagedOps: Array<
+      | { readonly kind: 'delete'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null }
+      | { readonly kind: 'store'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null; readonly baseUrl: string | null; readonly apiKey: string }
+    > = []
+
     for (const capability of CAPABILITIES) {
       const patch = servicesPatch[capability]
       if (!patch) continue
-      const updated = this.#applyPatchEntry(
-        actor.workspaceId,
+      const prepared = this.#preparePatchEntry(
         capability,
         current.services[capability],
         patch,
         nowIso,
         true,
       )
-      nextServices[capability] = updated.entry
+      nextServices[capability] = prepared.entry
+      if (prepared.stagedSecretOp) stagedOps.push(prepared.stagedSecretOp)
+    }
+
+    for (const op of stagedOps) {
+      if (op.kind === 'delete') {
+        this.#deleteSecret(actor.workspaceId, op.capability, op.provider)
+      } else {
+        this.#storeSecret(actor.workspaceId, op.capability, op.provider, op.baseUrl, op.apiKey)
+      }
     }
 
     const next: StoredServiceModels = {
@@ -1965,8 +2044,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     let entry = current
     let transientApiKey: string | undefined
     if (input.override) {
-      const patched = this.#applyPatchEntry(
-        actor.workspaceId,
+      const patched = this.#preparePatchEntry(
         input.capability,
         current,
         input.override,
@@ -1976,7 +2054,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       entry = patched.entry
       transientApiKey = patched.transientApiKey
     } else if (entry.mode === 'custom') {
-      this.#assertSafeEndpoint(entry.baseUrl, entry.provider)
+      this.#assertSafeEndpoint(input.capability, entry.baseUrl, entry.provider)
     }
 
     const resolved = this.resolveEffectiveServiceModel(actor.workspaceId, input.capability, entry)
@@ -2063,7 +2141,11 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       const voiceOverrides = storedSecret
         ? {
             apiKey: storedSecret,
-            ...(entry.baseUrl && !/^wss?:\/\//i.test(entry.baseUrl) ? { workspace: entry.baseUrl } : {}),
+            ...(entry.baseUrl
+              ? /^wss?:\/\//i.test(entry.baseUrl)
+                ? { wsUrl: entry.baseUrl }
+                : { workspace: entry.baseUrl }
+              : {}),
           }
         : undefined
       const voiceConfig = this.deps.voice()?.getConfig(voiceOverrides)

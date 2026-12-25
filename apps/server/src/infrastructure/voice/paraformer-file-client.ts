@@ -42,8 +42,15 @@ async function json(response: Response): Promise<unknown> {
 }
 
 export async function transcribeRecording(
-  wav: ArrayBuffer, credentials: ResolvedBailianCredentials, cancel: AbortSignal, check: () => void,
+  wav: ArrayBuffer,
+  credentials: ResolvedBailianCredentials,
+  cancel: AbortSignal,
+  check: () => void,
+  modelOverride?: string | undefined,
 ) {
+  const activeModel = modelOverride && /^[A-Za-z0-9._-]{1,64}$/.test(modelOverride.trim())
+    ? modelOverride.trim()
+    : model
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(60_000)])
   const headers = {
     Authorization: 'Bearer ' + credentials.token,
@@ -60,7 +67,7 @@ export async function transcribeRecording(
     return response
   }
   try {
-    const { data } = policySchema.parse(await json(await request(api + '/uploads?action=getPolicy&model=' + model, { headers })))
+    const { data } = policySchema.parse(await json(await request(api + '/uploads?action=getPolicy&model=' + encodeURIComponent(activeModel), { headers })))
     const filename = randomUUID() + '.wav'
     const key = data.upload_dir + '/' + filename
     const form = new FormData()
@@ -76,7 +83,7 @@ export async function transcribeRecording(
     const task = submitted.parse(await json(await request(api + '/services/audio/asr/transcription', {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable', 'X-DashScope-OssResourceResolve': 'enable' },
-      body: JSON.stringify({ model, input: { file_urls: ['oss://' + key] }, parameters: { channel_id: [0] } }),
+      body: JSON.stringify({ model: activeModel, input: { file_urls: ['oss://' + key] }, parameters: { channel_id: [0] } }),
     })))
     for (;;) {
       const { output } = progress.parse(await json(await request(api + '/tasks/' + task.output.task_id, { headers })))
