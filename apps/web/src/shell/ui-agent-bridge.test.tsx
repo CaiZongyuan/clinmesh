@@ -182,12 +182,21 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     }
   })
 
-  it('门诊已采纳检查行「移除」与专病组套「套用专病组套」拒绝助手代点并高亮', async () => {
+  it('门诊已采纳检查行「移除」与专病组套「套用专病组套」／表尾组套胶囊拒绝助手代点并高亮', async () => {
     const { OutpatientInvestigationDraftList } = await import('../features/outpatient/outpatient-investigation-draft-list.tsx')
-    const { OrderSetSelectorBar } = await import('../features/pharmacy/order-set-selector.tsx')
+    const { OrderSetQuickChips, OrderSetSelectorBar, useOrderSetApplier } = await import('../features/pharmacy/order-set-selector.tsx')
     const onRemove = vi.fn()
     const onApply = vi.fn().mockResolvedValue({ addedCount: 0, reviewCount: 0 })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    function InlineChipsProbe() {
+      const applier = useOrderSetApplier({
+        itemKinds: ['laboratory', 'examination'],
+        locale: 'zh-CN',
+        onApply,
+        target: { scope: 'outpatient', caseId: 'case-order-set-gate' },
+      })
+      return <OrderSetQuickChips applier={applier} />
+    }
     try {
       render(
         <QueryClientProvider client={queryClient}>
@@ -213,6 +222,7 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
               onApply={onApply}
               target={{ scope: 'outpatient', caseId: 'case-order-set-gate' }}
             />
+            <InlineChipsProbe />
           </main>
         </QueryClientProvider>,
       )
@@ -222,9 +232,8 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
       fireEvent.click(removeBtn)
       expect(onRemove).toHaveBeenCalledExactlyOnceWith('row-cbc')
 
-      const details = document.querySelector('details')
-      if (details !== null) details.open = true
       await expectDoctorOnly('套用专病组套')
+      await expectDoctorOnly('套用组套 胸痛首诊急查')
       expect(onApply).not.toHaveBeenCalled()
     } finally {
       queryClient.clear()

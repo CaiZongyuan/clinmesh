@@ -381,6 +381,7 @@ export function InlineInvestigationTable({
   emptyText,
   errorMessage,
   expiredRemovals = [],
+  feedbackStrip,
   footerEntries,
   headerExtra,
   incompleteDrafts = [],
@@ -393,6 +394,7 @@ export function InlineInvestigationTable({
   onUndoTurn,
   pending = false,
   quickItems = [],
+  quickLeading,
   onQuickPick,
   quickLabel,
   readOnly,
@@ -405,6 +407,7 @@ export function InlineInvestigationTable({
   readonly emptyText: string
   readonly errorMessage?: string | null | undefined
   readonly expiredRemovals?: readonly ChangesetAgentDraftEntry[] | undefined
+  readonly feedbackStrip?: ReactNode
   readonly footerEntries: readonly SpecimenFooterEntry[]
   readonly headerExtra?: ReactNode
   readonly incompleteDrafts?: readonly ChangesetAgentDraftEntry[] | undefined
@@ -417,6 +420,7 @@ export function InlineInvestigationTable({
   readonly onUndoTurn?: ((turnId: string) => void) | undefined
   readonly pending?: boolean | undefined
   readonly quickItems?: readonly InlineQuickChipItem[] | undefined
+  readonly quickLeading?: ReactNode
   readonly onQuickPick?: ((id: string) => void) | undefined
   readonly quickLabel?: string | undefined
   readonly readOnly: boolean
@@ -516,15 +520,17 @@ export function InlineInvestigationTable({
       ))}
 
       <InlineOrderGridFrame
+        feedbackStrip={feedbackStrip}
         footer={<SpecimenTubeFooterSummary entries={footerEntries} locale={locale} />}
         header={header}
-        quickStrip={!readOnly && onQuickPick !== undefined ? (
+        quickStrip={!readOnly && (onQuickPick !== undefined || quickLeading != null) ? (
           <InlineOrderGridQuickStrip
             agentResponsibility
             disabled={pending}
-            items={quickItems}
+            items={onQuickPick !== undefined ? quickItems : []}
             label={quickLabel ?? (zh ? '快捷补加：' : 'Quick add:')}
-            onPick={onQuickPick}
+            leading={quickLeading}
+            onPick={onQuickPick ?? (() => {})}
           />
         ) : undefined}
       >

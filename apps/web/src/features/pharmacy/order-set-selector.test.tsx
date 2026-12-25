@@ -272,8 +272,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     expect(within(examSection).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
 
     const labSection = document.getElementById('laboratory-tab')!
-    await user.click(within(labSection).getByRole('button', { name: '套用组套' }))
-    await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
+    await user.click(within(labSection).getByRole('button', { name: '套用组套 胸痛首诊急查' }))
 
     const pendingLabRegion = await screen.findByRole('region', { name: '待签批检验项目' })
     await waitFor(() => expect(within(pendingLabRegion).getByText(labService.nameZh)).toBeTruthy())
@@ -281,8 +280,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     const pendingExam = within(examSection).getByRole('region', { name: '待签批功能检查' })
     await waitFor(() => expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy())
     expect(within(pendingExam).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
-    await user.click(within(examSection).getByRole('button', { name: '套用组套' }))
-    await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
+    await user.click(within(examSection).getByRole('button', { name: '套用组套 胸痛首诊急查' }))
     await waitFor(() => expect(recorder.current?.edits).toHaveLength(2))
     expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy()
     const groups = recorder.current!.getChangeset()!.groups
@@ -576,8 +574,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       </QueryClientProvider>,
     )
 
-    await user.click(screen.getByRole('button', { name: '套用组套' }))
-    await user.click(screen.getByRole('button', { name: '套用专病组套' }))
+    await user.click(screen.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
     const pendingPanel = await screen.findByRole('region', { name: '待签批处方清单' })
     await waitFor(() => {
       for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByRole('row', { name })).toBeTruthy()
@@ -602,7 +599,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
 
     // 待核实项目退出可签批载荷，核实后由医生手动重新加入。
     activeBundle = deterioratedBundle
-    await user.click(screen.getByRole('button', { name: '套用专病组套' }))
+    await user.click(screen.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
     await waitFor(() => expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
       expect.objectContaining({ catalogItemId: 'medication-pci-aspirin' }),
     ]))

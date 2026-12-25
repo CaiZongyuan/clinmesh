@@ -33,12 +33,14 @@ const PILL_TONE_CLASSES: Record<InlinePillTone, string> = {
 
 export function InlineOrderGridFrame({
   className,
+  feedbackStrip,
   footer,
   header,
   quickStrip,
   children,
 }: {
   className?: string | undefined
+  feedbackStrip?: ReactNode
   header?: ReactNode
   quickStrip?: ReactNode
   footer?: ReactNode
@@ -53,6 +55,7 @@ export function InlineOrderGridFrame({
       ) : null}
       <div className="min-w-0 overflow-x-auto">{children}</div>
       {quickStrip}
+      {feedbackStrip}
       {footer ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-lg border-t bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
           {footer}
@@ -77,6 +80,7 @@ export function InlineOrderGridQuickStrip({
   disabled = false,
   items,
   label,
+  leading,
   onPick,
   trailing,
 }: {
@@ -85,34 +89,43 @@ export function InlineOrderGridQuickStrip({
   disabled?: boolean | undefined
   items: readonly InlineQuickChipItem[]
   label: string
+  leading?: ReactNode
   onPick: (id: string) => void
   trailing?: ReactNode
 }): React.JSX.Element | null {
-  if (items.length === 0 && !trailing) return null
+  if (items.length === 0 && !leading && !trailing) return null
   return (
     <div
       className={cn('flex flex-wrap items-center gap-1.5 border-t border-dashed bg-muted/25 px-3 py-2', className)}
       data-inline-quick-strip=""
     >
-      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
-      {items.map(item => (
-        <Button
-          key={item.id}
-          agentResponsibility={agentResponsibility}
-          aria-label={item.ariaLabel ?? item.label}
-          className="h-6 rounded-full px-2.5 text-xs font-normal"
-          disabled={disabled || item.disabled}
-          onClick={() => onPick(item.id)}
-          size="xs"
-          title={item.title}
-          type="button"
-          variant="outline"
-        >
-          {item.leading}
-          <PlusIcon aria-hidden="true" className="size-3" />
-          <span className="max-w-44 truncate">{item.label}</span>
-        </Button>
-      ))}
+      {leading}
+      {leading && items.length > 0 ? (
+        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border/80" />
+      ) : null}
+      {items.length > 0 ? (
+        <>
+          <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+          {items.map(item => (
+            <Button
+              key={item.id}
+              agentResponsibility={agentResponsibility}
+              aria-label={item.ariaLabel ?? item.label}
+              className="h-6 rounded-full px-2.5 text-xs font-normal"
+              disabled={disabled || item.disabled}
+              onClick={() => onPick(item.id)}
+              size="xs"
+              title={item.title}
+              type="button"
+              variant="outline"
+            >
+              {item.leading}
+              <PlusIcon aria-hidden="true" className="size-3" />
+              <span className="max-w-44 truncate">{item.label}</span>
+            </Button>
+          ))}
+        </>
+      ) : null}
       {trailing}
     </div>
   )

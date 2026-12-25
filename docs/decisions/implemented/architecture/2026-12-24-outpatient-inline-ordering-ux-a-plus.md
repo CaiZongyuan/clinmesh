@@ -13,8 +13,9 @@ Status: implemented
 在保持后端 HTTP/FHIR R5 合同、数据库模型、`ClinicalChangeset` 单轨待签批协议与住院工作台完全不变的前提下，将门诊诊断、检验／功能检查／放射检查与处方重构为统一的**方案 A+（融合增强可变表格）**页内交互，并明确保留低频／高风险弹窗边界：
 
 1. **共享静默可变表格原语（[`inline-order-grid.tsx`](../../../../apps/web/src/features/outpatient/inline-order-grid.tsx) 与 [`inline-order-search.ts`](../../../../apps/web/src/features/outpatient/inline-order-search.ts)）**：
-   - 提供 `InlineOrderGridFrame`、`InlineOrderGridQuickStrip`（1 秒高频芯片快选）、`InlineCellPillPopover`（语义参数胶囊微弹层）与 `InlineCatalogAddRow`（表尾联想输入，基于 Portal 脱离表格滚动裁切，支持拼音首字母／中文／ICD-10／编码前端瞬时匹配、`↑↓ / Enter / Esc`、全局 `/` 快捷聚焦、可选顶部动作 `topAction` 与只读目录重试）。
-   - 所有变更态写操作控件保持 `agentResponsibility`／`data-agent-responsibility` 标记，读目录重试按钮保持不加责任锁，延续助手可重读目录但不得代签／代改医嘱的责任契约。
+   - 提供 `InlineOrderGridFrame`（含 `quickStrip` 与内嵌 `feedbackStrip` 槽位）、`InlineOrderGridQuickStrip`（统一承载「组套模板胶囊 │ 单品高频 1 秒补选」）、`InlineCellPillPopover`（语义参数胶囊微弹层）与 `InlineCatalogAddRow`（表尾联想输入，基于 Portal 脱离表格滚动裁切，支持拼音首字母／中文／ICD-10／编码前端瞬时匹配、`↑↓ / Enter / Esc`、全局 `/` 快捷聚焦、可选顶部动作 `topAction` 与只读目录重试）。
+   - 门诊专病组套取消表外独立「套用组套」展开／收起灰框（[`order-set-selector.tsx`](../../../../apps/web/src/features/pharmacy/order-set-selector.tsx) 抽出共享 `useOrderSetApplier`、`OrderSetQuickChips` 与 `OrderSetFeedbackBanner`），直接作为模板胶囊内嵌于检验检查与处方页表尾快加条首位：≤3 个模板直出一键预筛胶囊，>3 个模板自动保留前 2 个并将余项收进点选即关轻弹层，套用后仅在表底内嵌 1 条可关闭的预筛回执条（展示加入数与禁忌剔除／待核实原因），住院两栏弹窗继续使用 `OrderSetSelectorBar`。
+   - 所有变更态写操作与组套套用控件保持 `agentResponsibility`／`data-agent-responsibility` 标记，读目录重试按钮保持不加责任锁，延续助手可重读目录但不得代签／代改医嘱的责任契约。
 2. **诊断页内可变表格（[`diagnosis-page.tsx`](../../../../apps/web/src/features/outpatient/diagnosis-page.tsx)）**：
    - 保留双角色（主诊断／次诊断，非排除次诊断一键升主）与四态独立状态（疑似/待查、初步诊断、确诊、已排除；禁止主诊断设为已排除，见 [门诊诊断双角色四态决策](2026-12-22-outpatient-diagnosis-two-role-four-status-ui.md)），改为静默行内编辑：状态胶囊微弹层、行内依据微弹层（预览继续复用 `DiagnosisEvidenceLinks`）、静默行内备注输入框及表尾联想＋高频芯片直加；点击已确认主诊断「核实」或处方门禁「去确认诊断」直接带入草稿并展开行内状态微弹层。
 3. **检验检查跨类聚合开单与报告分类查看（[`outpatient-unified-investigation-panel.tsx`](../../../../apps/web/src/features/outpatient/outpatient-unified-investigation-panel.tsx)、[`outpatient-inline-investigation-grid.tsx`](../../../../apps/web/src/features/outpatient/outpatient-inline-investigation-grid.tsx)、[`investigation-overview.tsx`](../../../../apps/web/src/features/outpatient/investigation-overview.tsx)）**：
@@ -34,6 +35,7 @@ Status: implemented
 
 - **方案 C（页内左右双栏常驻目录＋待签清单）**：将原弹窗直接铺平为中栏内嵌左右分栏。但在三栏门诊工作台（左候诊队列＋中患者主卡＋右临床助手）内再拆分两栏会严重挤压表格列宽并割裂视觉动线，且医生明确反馈双栏复杂、不希望引入，故否决。
 - **保留检验页高频勾选板（`HighFrequencyInvestigationMatrix`）与顶部 5 个开单子页签**：实机 `1440×900` 验收表明高频勾选板占用约 250px 首屏高度并把核心待签表格顶出首屏，且与组套、表尾快捷胶囊、末行跨类直搜高度重叠；同时开单已跨类聚合，顶部再留 5 个开单子页签反而造成层级冗余而报告阶段却缺少分类筛选，故改用方案 1 直接移除勾选板与开单子页签、常驻表尾高频胶囊并将分类筛选移至报告／已开具区。
+- **在门诊页外保留可折叠「套用组套」按钮与展开／收起下拉灰框**：组套本质是预筛后的固定开单模板，在门诊每页仅有 1–3 套常见模板的场景下，先点开表外整行大按钮、再选下拉并点套用、最后再手动收起造成明显多步摩擦；改用表尾快加条内嵌一键模板胶囊（>3 套自动进点即关轻弹层）＋表内可关闭预筛回执条，既消除展开／收起负担，又避免处方表头在 1280px 中栏折行拥挤。
 - **保留原有模态弹窗仅追加行内快捷按钮（双入口并存）**：会同时维护两套状态编排与目录组件，增加认知负担与测试维护成本，且难以彻底消除弹窗打断感，故改为页内单轨直录并清理旧门诊弹窗。
 - **完全取消所有弹窗（将病理会诊、报告阅读器与说明书全部内联）**：病理会诊涉及既往手术标本关联与低频强校验，连续报告阅读器涉及影像／病理阅片与同诊次查看留痕，说明书内容长，强制内联会挤占高密度开单视口，故保留独立弹窗／抽屉边界。
 

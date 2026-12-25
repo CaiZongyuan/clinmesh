@@ -84,11 +84,13 @@ import {
 import {
   MedicationInsertTriggerButton,
   MedicationPackageInsertSheet,
+  OrderSetFeedbackBanner,
+  OrderSetQuickChips,
   OrderSetRiskNotes,
-  OrderSetSelectorBar,
   formatMedicationSpec,
   medicationPackageSummary,
   orderSetExcludedIds,
+  useOrderSetApplier,
   useOrderSetRisks,
   type MedicationPackageInsertTarget,
 } from '../pharmacy/index.ts'
@@ -1300,18 +1302,13 @@ function PrescriptionPageContent({
         </div>
       ) : undefined)
 
-  const draftEntrySection = !canEditDraft ? null : (
-    <section aria-label={zh ? '填写处方' : 'Enter prescription'} className="flex min-w-0 flex-col gap-2">
-      <OrderSetSelectorBar
-        collapsible
-        disabled={!canEditDraft || mutationPending}
-        itemKinds={['medication']}
-        locale={locale}
-        onApply={handleApplyOrderSet}
-        target={{ caseId: detail.caseId, scope: 'outpatient' }}
-      />
-    </section>
-  )
+  const orderSet = useOrderSetApplier({
+    disabled: !canEditDraft || mutationPending,
+    itemKinds: ['medication'],
+    locale,
+    onApply: handleApplyOrderSet,
+    target: { caseId: detail.caseId, scope: 'outpatient' },
+  })
 
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined
     || (hasActivePrescription && expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0) ? null : (
@@ -1344,6 +1341,7 @@ function PrescriptionPageContent({
       ))}
 
       <InlineOrderGridFrame
+        feedbackStrip={canEditDraft ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
         footer={(
           <>
             <span>
@@ -1436,12 +1434,13 @@ function PrescriptionPageContent({
             </div>
           </>
         )}
-        quickStrip={canEditDraft && quickStripItems.length > 0 ? (
+        quickStrip={canEditDraft && (quickStripItems.length > 0 || orderSet.hasOptions) ? (
           <InlineOrderGridQuickStrip
             agentResponsibility
             disabled={mutationPending}
             items={quickStripItems}
             label={zh ? '本院常用药 1 秒加入：' : 'Quick add:'}
+            leading={orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
             onPick={(id) => {
               const med = catalogById.get(id)
               if (med) void addLocalMedicationWithDefaults(med)
@@ -1997,9 +1996,9 @@ function PrescriptionPageContent({
 
       <DoctorOrderWorkspace
         details={null}
-        entry={readOnly || noMedicationConclusion !== undefined ? null : (
+        entry={readOnly || noMedicationConclusion !== undefined || mode === 'prescription' ? null : (
           <div className="flex min-w-0 flex-col gap-3 empty:hidden">
-            {mode === 'prescription' ? draftEntrySection : noMedicationPanel}
+            {noMedicationPanel}
           </div>
         )}
         hasRecords={prescription !== undefined}

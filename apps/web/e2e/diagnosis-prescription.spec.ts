@@ -203,8 +203,6 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(dxListbox).toHaveCount(0)
 
   await openWorkspaceTab(page, '处方')
-  const prescriptionSection = page.locator('[data-agent-section="prescription"]')
-  const medicationEntry = prescriptionSection.getByRole('region', { name: '填写处方', exact: true })
   const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
   const medCombobox = pendingPrescription.getByRole('combobox', { name: '搜索并添加药品', exact: true })
   await expect(medCombobox).toBeVisible()
@@ -283,7 +281,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     await expect.poll(async () => (await readChangeset())?.groups.some(g => g.groupKind === 'prescription-sheet' && g.status === 'draft') ?? false).toBe(false)
     await expect(pendingPrescription.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
     await expect(medCombobox).toBeEnabled()
-    await expect(medicationEntry.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)
+    await expect(pendingPrescription.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)
   } finally {
     releaseDeletion()
     await page.unroute(editPath)
@@ -305,7 +303,6 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   const medications = page.getByRole('region', { name: '药品列表', exact: true })
   await expect(medications).toBeVisible()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
-  await expect(medicationEntry).toHaveCount(0)
   await expect(pendingPrescription).toHaveCount(0)
   await expect(page.locator('[data-prescription-status]')).toContainText('开方医生 门诊医生')
   await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()

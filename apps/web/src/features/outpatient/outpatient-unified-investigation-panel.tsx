@@ -51,7 +51,11 @@ import {
   outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
-import { OrderSetSelectorBar } from '../pharmacy/index.ts'
+import {
+  OrderSetFeedbackBanner,
+  OrderSetQuickChips,
+  useOrderSetApplier,
+} from '../pharmacy/index.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import type { InvestigationCategory } from './doctor-case-support.tsx'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
@@ -1217,18 +1221,13 @@ export function OutpatientUnifiedInvestigationPanel({
     }
   }
 
-  const entry = readOnly ? null : (
-    <div className="flex min-w-0 flex-col gap-2.5">
-      <OrderSetSelectorBar
-        collapsible
-        disabled={readOnly || mutationPending}
-        itemKinds={['laboratory', 'examination']}
-        locale={locale}
-        onApply={handleApplyOrderSet}
-        target={{ caseId: detail.caseId, scope: 'outpatient' }}
-      />
-    </div>
-  )
+  const orderSet = useOrderSetApplier({
+    disabled: readOnly || mutationPending,
+    itemKinds: ['laboratory', 'examination'],
+    locale,
+    onApply: handleApplyOrderSet,
+    target: { caseId: detail.caseId, scope: 'outpatient' },
+  })
 
   const handleOpenPathology = () => {
     setPathologyComposerOpen(true)
@@ -1248,6 +1247,7 @@ export function OutpatientUnifiedInvestigationPanel({
         emptyText={zh ? '暂无待签批检验检查项目' : 'No pending investigations'}
         errorMessage={editError}
         expiredRemovals={expiredRemovalPairs.map(pair => pair.draft)}
+        feedbackStrip={!readOnly ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
         footerEntries={footerEntries}
         headerExtra={!readOnly && !pathologyDisabled ? (
           <Button
@@ -1303,6 +1303,7 @@ export function OutpatientUnifiedInvestigationPanel({
         onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
         pending={mutationPending}
         quickItems={quickStripItems}
+        quickLeading={!readOnly && orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
         readOnly={readOnly}
         sectionDraftToolbarProps={{
           adoptAllLabel: eligiblePairs.every(pair => pair.draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all'),
@@ -1451,7 +1452,7 @@ export function OutpatientUnifiedInvestigationPanel({
   return (
     <div className="min-w-0 outline-none" id={elementId} tabIndex={-1}>
       <InvestigationRequestWorkspace
-        entry={entry}
+        entry={null}
         locale={locale}
         onSelectRequest={(key) => {
           setSelectedIssuedKey(key)

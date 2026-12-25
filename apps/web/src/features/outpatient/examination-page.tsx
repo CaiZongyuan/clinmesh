@@ -32,7 +32,11 @@ import {
   outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
-import { OrderSetSelectorBar } from '../pharmacy/index.ts'
+import {
+  OrderSetFeedbackBanner,
+  OrderSetQuickChips,
+  useOrderSetApplier,
+} from '../pharmacy/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
@@ -451,24 +455,19 @@ export function ExaminationPage({
     />
   )
 
+  const orderSet = useOrderSetApplier({
+    disabled: readOnly || mutationPending,
+    excludeKinds: ['medication'],
+    itemKinds: ['examination'],
+    locale,
+    onApply: handleApplyOrderSet,
+    target: { caseId: detail.caseId, scope: 'outpatient' },
+  })
+
   return (
     <section className="min-w-0" data-changeset-section="examination" id={elementId} tabIndex={-1}>
       <InvestigationRequestWorkspace
-        entry={
-          readOnly ? null : (
-            <div className="flex min-w-0 flex-col gap-2.5">
-              <OrderSetSelectorBar
-                collapsible
-                disabled={readOnly || mutationPending}
-                excludeKinds={['medication']}
-                itemKinds={['examination']}
-                locale={locale}
-                onApply={handleApplyOrderSet}
-                target={{ caseId: detail.caseId, scope: 'outpatient' }}
-              />
-            </div>
-          )
-        }
+        entry={null}
         locale={locale}
         onSelectRequest={onSelectRequest}
         pending={
@@ -485,6 +484,7 @@ export function ExaminationPage({
               emptyText={zh ? '暂无待签批功能检查' : 'No pending functional examination'}
               errorMessage={editError ?? adoptionError ?? (catalog.isError ? getWorkspaceErrorMessage(catalog.error, messages) : null)}
               expiredRemovals={expiredRemovals}
+              feedbackStrip={!readOnly ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
               footerEntries={footerEntries}
               incompleteDrafts={incompleteDrafts}
               locale={locale}
@@ -505,6 +505,7 @@ export function ExaminationPage({
               onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
               pending={mutationPending}
               quickItems={quickStripItems}
+              quickLeading={!readOnly && orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
               readOnly={readOnly}
               sectionDraftToolbarProps={{
                 adoptAllLabel: eligibleDrafts.every(draft => draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all'),

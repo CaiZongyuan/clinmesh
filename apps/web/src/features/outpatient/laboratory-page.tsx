@@ -48,7 +48,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { indicationLabel, outpatientInvestigationErrorMessage } from '../diagnostics/index.ts'
 
 export { indicationLabel }
-import { OrderSetSelectorBar } from '../pharmacy/index.ts'
+import {
+  OrderSetFeedbackBanner,
+  OrderSetQuickChips,
+  useOrderSetApplier,
+} from '../pharmacy/index.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatLaboratoryPrice } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -944,24 +948,20 @@ function LaboratoryRequestEditor({
     />
   )
 
-  const entry = readOnly ? null : (
-    <div className="flex min-w-0 flex-col gap-2.5" data-changeset-section="laboratory">
-      <OrderSetSelectorBar
-        collapsible
-        disabled={readOnly || mutationPending}
-        itemKinds={['laboratory', 'examination']}
-        locale={locale}
-        onApply={handleApplyOrderSet}
-        target={{ caseId, scope: 'outpatient' }}
-      />
-    </div>
-  )
+  const orderSet = useOrderSetApplier({
+    disabled: readOnly || mutationPending,
+    itemKinds: ['laboratory', 'examination'],
+    locale,
+    onApply: handleApplyOrderSet,
+    target: { caseId, scope: 'outpatient' },
+  })
 
   const pending = (
     <section
       aria-label={zh ? '待签批检验项目' : 'Pending laboratory orders'}
       className="flex min-w-0 flex-col gap-2.5"
       data-changeset-investigation="laboratory"
+      data-changeset-section="laboratory"
     >
       <InlineInvestigationTable
         addRowControl={addRowControl}
@@ -971,6 +971,7 @@ function LaboratoryRequestEditor({
         emptyText={zh ? '暂无待签批检验项目' : 'No pending laboratory orders'}
         errorMessage={editError ?? adoptionError ?? null}
         expiredRemovals={expiredRemovals}
+        feedbackStrip={!readOnly ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
         footerEntries={footerEntries}
         incompleteDrafts={incompleteDrafts}
         locale={locale}
@@ -1004,6 +1005,7 @@ function LaboratoryRequestEditor({
         onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
         pending={mutationPending}
         quickItems={quickStripItems}
+        quickLeading={!readOnly && orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
         readOnly={readOnly}
         sectionDraftToolbarProps={{
           adoptAllLabel: eligibleDrafts.every(draft => draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all'),
@@ -1049,7 +1051,7 @@ function LaboratoryRequestEditor({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        entry={entry} pending={pending}
+        entry={null} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
           ...investigationProgress(request, actionContext, locale),

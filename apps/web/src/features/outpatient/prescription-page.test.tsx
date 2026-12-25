@@ -677,7 +677,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
     expect(pending.getByRole('heading', { name: '处方草稿' })).toBeTruthy()
     expect(pending.getByText('1 / 8')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '套用组套' })).toBeTruthy()
+    expect(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '套用组套' })).toBeNull()
     expect(pending.getByRole('button', { name: '删除草稿' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: '删除草稿' })).toHaveLength(1)
     await user.click(pending.getByRole('button', { name: '删除草稿' }))
@@ -757,7 +758,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     await user.click(screen.getByRole('button', { name: '无需用药' }))
     const noMedPanel = within(screen.getByRole('region', { name: '确认无需用药' }))
     expect(noMedPanel.queryByText(/已纳入待签批变更/)).toBeNull()
-    expect(screen.queryByRole('region', { name: '填写处方' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '待签批处方清单' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeNull()
     expect(mounted.recorder.current?.getChangeset()?.groups.map(g => g.groupKind)).toEqual(['medication-conclusion'])
 
     const reasonInput = noMedPanel.getByRole('textbox', { name: '无需用药说明（选填）' })
@@ -770,7 +772,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 
     await user.click(screen.getByRole('button', { name: '开具处方' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
-    expect(screen.getByRole('region', { name: '填写处方' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: '待签批处方清单' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
     expect(mounted.props.actions.confirmNoMedication.onSubmit).not.toHaveBeenCalled()
   })
 
@@ -1003,7 +1006,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(list.getByText(/75 mg/)).toBeTruthy()
     expect(list.getByText('要改药先撤回处方。')).toBeTruthy()
     expect(screen.queryByRole('region', { name: '待签批处方清单' })).toBeNull()
-    expect(screen.queryByRole('region', { name: '填写处方' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeNull()
     expect(screen.queryByText(/本次就诊已有有效处方/)).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
 
@@ -1052,17 +1055,16 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 })
 
 describe('处方页签布局、双源目录与安全规则', () => {
-  it('用药结论切换位于处方页签顶部，先于组套区与 Rp 待签批清单呈现', () => {
+  it('用药结论切换位于处方页签顶部，组套胶囊内嵌于 Rp 待签批清单表尾快加条', () => {
     renderPage()
     const mode = screen.getByRole('group', { name: '用药结论' })
     expect(document.querySelector('[data-doctor-order-workspace]')?.contains(mode)).toBe(false)
     const pending = screen.getByRole('region', { name: '待签批处方清单' })
-    expect(mode.compareDocumentPosition(screen.getByRole('region', { name: '填写处方' }))
-      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(mode.compareDocumentPosition(pending)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(pending).getByRole('heading', { name: '处方草稿' })).toBeTruthy()
     expect(within(pending).getByText('0 / 8')).toBeTruthy()
+    expect(within(pending).getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
   })
 
   it('行内表格与开具记录行的包装信息降噪并保留工艺悬停全文', async () => {
