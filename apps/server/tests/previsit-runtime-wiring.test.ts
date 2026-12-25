@@ -750,6 +750,39 @@ describe('预问诊四项核心运行态接线', () => {
     expect(recJson.recognition?.category).toBe('report')
     expect(recJson.recognition?.name).toBe('模拟化验单摘录')
 
+    // 体验模式重新识别时若视觉服务不可用，必须保留此前成功的识别结果而不将其抹除
+    const disableTrialVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({ services: { vision: { mode: 'inherit' } } }),
+    })
+    expect(disableTrialVision.status).toBe(200)
+    const trialRetryRes = await runtime.app.request(`/api/patient-channel/documents/${doc1.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(trialRetryRes.status).toBe(200)
+    expect(await trialRetryRes.json()).toMatchObject({
+      status: 'recognized',
+      recognition: { name: '模拟化验单摘录' },
+    })
+    const trialListAfterRetry = await runtime.app.request('/api/patient-channel/documents', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(trialListAfterRetry.status).toBe(200)
+    expect(await trialListAfterRetry.json()).toMatchObject({
+      documents: expect.arrayContaining([
+        expect.objectContaining({ documentId: doc1.documentId, recognition: expect.objectContaining({ name: '模拟化验单摘录' }) }),
+      ]),
+    })
+    const restoreTrialVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: commandHeaders(adminCookie),
+      body: JSON.stringify({ services: { vision: { mode: 'custom', provider: 'mock', modelId: 'mock-vision-v1' } } }),
+    })
+    expect(restoreTrialVision.status).toBe(200)
+
     // 重复上传同一张图片带 duplicateOf 提示
     const dupUploadRes = await runtime.app.request('/api/patient-channel/documents', {
       method: 'POST',
@@ -981,6 +1014,31 @@ describe('预问诊四项核心运行态接线', () => {
     expect(listBody.ownDocuments?.[0]).toMatchObject({
       documentId: uploaded.documentId,
       recognition: { name: '模拟化验单摘录' },
+    })
+
+    // 正式路径重新识别时若视觉服务不可用，保留既有识别摘录且刷新后仍完整存在
+    const disableFormalVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie: adminCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ services: { vision: { mode: 'inherit' } } }),
+    })
+    expect(disableFormalVision.status).toBe(200)
+    const formalRetryRes = await runtime.app.request(`/api/patient-channel/documents/${uploaded.documentId}/recognize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(formalRetryRes.status).toBe(200)
+    expect(await formalRetryRes.json()).toMatchObject({
+      status: 'recognized',
+      recognition: { name: '模拟化验单摘录' },
+    })
+    const listAfterRetry = await runtime.app.request('/api/patient-channel/documents', {
+      headers: { cookie, 'x-patient-page': pageId },
+    })
+    expect(listAfterRetry.status).toBe(200)
+    expect(await listAfterRetry.json()).toMatchObject({
+      ownDocuments: [expect.objectContaining({ documentId: uploaded.documentId, recognition: expect.objectContaining({ name: '模拟化验单摘录' }) })],
     })
   })
 })

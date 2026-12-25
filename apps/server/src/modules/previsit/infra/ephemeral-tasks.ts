@@ -1187,7 +1187,15 @@ export class EphemeralPrevisitTaskStore implements PrevisitTrialMonitorPort {
       }
       const latestDuplicate = this.#findEarlierDuplicateId(record, after.bytesHash, documentId)
       if (raw === undefined) {
-        if (force) after.recognition = undefined
+        if (force && after.recognition) {
+          return jsonNoStore(documentRecognitionResponseSchema.parse({
+            documentId,
+            version: 1,
+            status: after.recognition.category === 'unrecognized' ? 'unrecognized' : 'recognized',
+            recognition: after.recognition,
+            ...(latestDuplicate ? { duplicateOf: latestDuplicate } : {}),
+          }))
+        }
         return jsonNoStore(documentRecognitionResponseSchema.parse({
           documentId,
           version: 1,

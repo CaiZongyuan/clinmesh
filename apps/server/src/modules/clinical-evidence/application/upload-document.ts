@@ -190,7 +190,16 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
         { beforeDocumentId: documentId },
       )?.document_id
       if (raw === undefined) {
-        if (options?.force) store.removeRecognition(session, documentId)
+        const cached = options?.force ? store.readRecognition(session, after.row) : undefined
+        if (cached) {
+          return {
+            documentId,
+            version: 1,
+            status: cached.category === 'unrecognized' ? 'unrecognized' : 'recognized',
+            recognition: cached,
+            ...(duplicateOf ? { duplicateOf } : {}),
+          }
+        }
         return {
           documentId,
           version: 1,
