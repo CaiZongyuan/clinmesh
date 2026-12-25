@@ -783,6 +783,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               } : undefined}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
+                onSelectRequest: (kind, requestId) => selectInvestigation(kind, requestId),
                 reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}

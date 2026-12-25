@@ -158,3 +158,15 @@ it('服务端资料刷新不抢占正在输入的检查指征焦点', async () =
   const saved = s.readChangeset(); if (!saved) throw new Error('Missing changeset'); await s.updateChangeset({ ...saved, rev: saved.rev + 1 })
   expect(document.activeElement).toBe(field); expect(field).toHaveProperty('value', '正在核对')
 })
+
+it('多项默认适应证含临床评估时自动预填，不含临床评估的受限多项保持待选', async () => {
+  const defaultLab = { ...lab, id: 'lab-default', display: '默认多项检验', indicationCodes: ['clinical-evaluation', 'acute-rule-out', 'follow-up-recheck', 'medication-safety-monitoring', 'infection-screening'] }
+  const restrictedLab = { ...lab, id: 'lab-restricted', display: '受限多项检验', indicationCodes: ['fever', 'postoperative-monitoring'] }
+  const s = mountSingleTrack('investigations', { catalogItems: [defaultLab, restrictedLab] }), user = userEvent.setup(), dialog = await open(user)
+  await pick(user, dialog, '默认多项检验')
+  await pick(user, dialog, '受限多项检验')
+  await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(2))
+  const byId = new Map(s.readChangeset()!.groups.map(group => [group.payload.catalogItemId, group.payload.indicationCode]))
+  expect(byId.get('lab-default')).toBe('clinical-evaluation')
+  expect(byId.get('lab-restricted')).toBeUndefined()
+})

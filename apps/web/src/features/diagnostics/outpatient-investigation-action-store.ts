@@ -16,6 +16,7 @@ export interface OutpatientInvestigationActionContext {
   reading?: string | undefined
   onRead?: (reportId: string) => void
   onClose?: () => void
+  onSelectRequest?: (kind: InvestigationKind, requestId: string) => void
   patientName: string
   onChanged: () => Promise<unknown> | void
 }

@@ -52,7 +52,7 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
     try {
       for (let index = 0; index < selected.length; index += 16) {
         await controller.enqueueEdit(selected.slice(index, index + 16).map(item => inpatientGroupEdit({ groupId: crypto.randomUUID(), groupKind: 'inpatient-order', orderAction: 'investigation-issue' }, {
-          investigationKind: item.kind, catalogVersion: item.version, ...(defaultSurgeryExecutionId && surgeries.some(surgery => surgery.id === defaultSurgeryExecutionId) ? { surgeryExecutionId: defaultSurgeryExecutionId } : {}), ...(item.kind === 'laboratory' ? { catalogItemId: item.id, indicationCode: item.indicationCodes.length === 1 ? item.indicationCodes[0] : undefined } : { serviceId: item.id }),
+          investigationKind: item.kind, catalogVersion: item.version, ...(defaultSurgeryExecutionId && surgeries.some(surgery => surgery.id === defaultSurgeryExecutionId) ? { surgeryExecutionId: defaultSurgeryExecutionId } : {}), ...(item.kind === 'laboratory' ? { catalogItemId: item.id, indicationCode: item.indicationCodes.length === 1 ? item.indicationCodes[0] : item.indicationCodes.includes('clinical-evaluation') ? 'clinical-evaluation' : undefined } : { serviceId: item.id }),
         })))
       }
       setNotice('')
