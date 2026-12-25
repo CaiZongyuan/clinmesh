@@ -237,7 +237,14 @@ function defaultLaboratoryCriticalBounds(definition: LaboratoryCnTestRecord['def
 }
 
 const promptVersion = 'laboratory-service-enrichment-v1'
-const laboratoryCnPublicationPolicyVersion = 'clinmesh-laboratory-defaults-v4'
+const laboratoryCnPublicationPolicyVersion = 'clinmesh-laboratory-defaults-v5'
+const defaultLaboratoryIndicationCodes = [
+  'clinical-evaluation',
+  'acute-rule-out',
+  'follow-up-recheck',
+  'medication-safety-monitoring',
+  'infection-screening',
+] as const
 const laboratoryCnConclusion = '检验结果见明细。'
 const laboratorySpecimenSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/laboratory-specimen-cn'
 const wst886EffectiveOn = '2026-11-01'
@@ -1210,7 +1217,7 @@ export class LaboratoryServicePublisher {
       const rootSpecimen = this.#specimen(resolved.root, this.#laboratoryCnSpecimen(resolved.root, resolved.leaves))!
       drafts.push({
         draft: {
-          allowedIndicationCodes: ['clinical-evaluation'],
+          allowedIndicationCodes: [...defaultLaboratoryIndicationCodes],
           componentServiceIds,
           doctorOrderable: true,
           executingDepartmentId: 'department-laboratory',
@@ -1242,7 +1249,7 @@ export class LaboratoryServicePublisher {
         const leafSpecimen = this.#specimen(leaf)!
         drafts.push({
           draft: {
-            allowedIndicationCodes: ['clinical-evaluation'],
+            allowedIndicationCodes: [...defaultLaboratoryIndicationCodes],
             componentServiceIds: [],
             doctorOrderable: false,
             executingDepartmentId: 'department-laboratory',
@@ -1364,7 +1371,7 @@ export class LaboratoryServicePublisher {
       const rootSpecimen = { code: specimen.partNumber, display: specimen.display }
       drafts.push({
         draft: {
-          allowedIndicationCodes: ['clinical-evaluation'],
+          allowedIndicationCodes: [...defaultLaboratoryIndicationCodes],
           componentServiceIds,
           doctorOrderable: true,
           executingDepartmentId: 'department-laboratory',
@@ -1395,7 +1402,7 @@ export class LaboratoryServicePublisher {
         const leafSpecimenPayload = { code: leafSpecimen.partNumber, display: leafSpecimen.display }
         drafts.push({
           draft: {
-            allowedIndicationCodes: ['clinical-evaluation'],
+            allowedIndicationCodes: [...defaultLaboratoryIndicationCodes],
             componentServiceIds: [],
             doctorOrderable: false,
             executingDepartmentId: 'department-laboratory',

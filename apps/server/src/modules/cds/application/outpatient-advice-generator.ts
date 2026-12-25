@@ -342,10 +342,15 @@ export function bindAdviceCandidates(
   }
   return selected.map(item => {
     const binding = output.bindings?.find(entry => entry.id === item.id)
+    const option = binding?.optionId ? item.options?.find(choice => choice.optionId === binding.optionId) : undefined
+    const resolvedIndicationCode = binding?.indicationCode
+      ?? (option?.kind === 'laboratory' && option.allowedIndicationCodes.includes('clinical-evaluation')
+        ? 'clinical-evaluation'
+        : undefined)
     return {
       ...item, ...(binding?.quote && { quote: binding.quote }),
       ...(binding?.optionId && { optionId: binding.optionId }),
-      ...(binding?.indicationCode && { indicationCode: binding.indicationCode }),
+      ...(resolvedIndicationCode && { indicationCode: resolvedIndicationCode }),
     }
   })
 }
@@ -361,7 +366,7 @@ const OUTPATIENT_ADVICE_SYSTEM_PROMPT = [
   'activePack 表示已启用的专病包。在 checklist 逐项判断 management 排危条目的触发条件。资料不足或尚未询问选 ask，展示原条件提醒并在 questions 补问。明确满足选 applicable，明确不适用选 excluded，已完成选 completed。缺少资料不能视为排除。',
   '对每个选中条目（含 ask 和 applicable）在 bindings 返回一条记录，id 为条目编号。逐项独立引用直接支持该项的患者原话 quote，缺乏依据填 null，不能沿用包提示或其他条目的引文。未选条目不绑定。没有选中项返回空数组。',
   '引文只能是同一条患者来源中连续、逐字存在的片段，不拼接、不改写，不从报告、病历或分诊内容摘取。找不到就填 null。',
-  '有 options 时根据就诊事实选择本条目适用的 optionId，检验还要从所选选项的 allowedIndicationCodes 选择 indicationCode。无对应字段、依据不足或有歧义填 null，留给医生补选。不可按排列顺序选择。未选 optionId 时 indicationCode 也必须为 null。',
+  '有 options 时根据就诊事实选择本条目适用的 optionId，检验还要从所选选项的 allowedIndicationCodes 选择 indicationCode（明确属于急症排查、复查随访、用药安全监测或发热/感染排查时选用对应项；无明确细分指征且允许 clinical-evaluation 时默认选 clinical-evaluation）。无对应字段、optionId 依据不足或有歧义填 null，留给医生补选。不可按排列顺序选择。未选 optionId 时 indicationCode 也必须为 null。',
   '独立的鉴别、检查和处置候选必须有就诊事实支持。不得依据号别推断疾病或开立医嘱。',
   'keyEvidenceIds 只引用 verifiedEvidence 的 id；citedGuidelineIds 只引用 localGuidelines 的 sourceId，无对应资料均返回空数组。',
   '可选输出 clinicalOverview 为四卡总览提供精炼结构化内容，严格控制字数与条数，严禁编造未检查的体格检查、严禁输出“中医/西医”标签、严禁泄露内部真值：keyInfo 写精炼病例摘要 summary 与关键信息缺口 infoGaps；仅当 activePack 非空时才填写 diagnosis（整体鉴别引导 intro 与单条诊断/待排鉴别的 candidateId/code/label/rationale/missingEvidence）、workup（检查目标 goal 与排查策略 strategy）、treatment（治疗目标 goal、过敏/合并症安全策略 strategy、用药要点 medicationNotes 与危重住院/转诊只读提醒 dispositionAlert）；普通号（activePack 为 null）必须将 diagnosis、workup、treatment 均置为 null。',
