@@ -642,4 +642,64 @@ describe('outpatient single-track A+ inline diagnosis grid (#1113)', () => {
     expect(v1Section.getByText('初次记录')).toBeTruthy()
     expect(v1Section.getByText('门诊主治医生')).toBeTruthy()
   })
+
+  it('已签批诊断表将主诊断「核实」按钮置于表尾独立操作列，保持诊断类型列单行整洁', () => {
+    render(<DiagnosisPage {...props({ state: confirmedDiagnosisState() })} />)
+    const list = within(screen.getByRole('region', { name: '诊断列表' }))
+    const headers = list.getAllByRole('columnheader').map(node => node.textContent?.trim())
+    expect(headers).toEqual(['#', '诊断类型', '诊断名称', '诊断编码', '诊断状态', '依据', '诊断备注', '操作'])
+
+    const rows = list.getAllByRole('row')
+    // rows[0] is thead; rows[1] is primary confirmed diagnosis; rows[2] is secondary
+    const primaryCells = within(rows[1]!).getAllByRole('cell')
+    expect(primaryCells[1]!.textContent?.trim()).toBe('主诊断')
+    expect(within(primaryCells[1]!).queryByRole('button', { name: /核实/ })).toBeNull()
+    const verifyButton = within(primaryCells[7]!).getByRole('button', { name: '核实主诊断 · 合成诊断1' })
+    expect(verifyButton.hasAttribute('data-primary-verification')).toBe(true)
+
+    const secondaryCells = within(rows[2]!).getAllByRole('cell')
+    expect(within(secondaryCells[7]!).queryByRole('button')).toBeNull()
+  })
+
+  it('冷启动解析参考目录诊断草稿期间不裸露内部 ID，展示加载文案后切为标准名称与编码', async () => {
+    const refId = 'ref-icd10-e78-0'
+    let resolveRef!: (response: Response) => void
+    const deferredRef = new Promise<Response>((resolve) => {
+      resolveRef = resolve
+    })
+    const originalFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/reference-catalogs/diagnoses')) return deferredRef
+      return originalFetch(input, init)
+    }))
+
+    const initialChangeset = makeDiagnosisChangeset({
+      items: [{ rowId: 'dx-ref-1', catalogItemId: refId, role: 'primary', verificationStatus: 'provisional' }],
+    })
+    render(<DiagnosisPage {...props()} />, { initialChangeset })
+
+    const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
+    expect(pending.queryByText(refId)).toBeNull()
+    expect(pending.getByText('正在加载诊断名称…')).toBeTruthy()
+
+    resolveRef(Response.json({
+      items: [{
+        id: refId,
+        code: 'E78.0',
+        display: '纯高胆固醇血症',
+        domain: 'diagnosis',
+        system: 'https://clinmesh.example.com/icd-10',
+        version: '2026',
+        status: 'active',
+        sourceLocator: 'icd10:E78.0',
+      }],
+      page: 1,
+      pageSize: 20,
+      releaseId: 'synthetic-icd10-2026',
+      total: 1,
+    }))
+    expect(await pending.findByText('纯高胆固醇血症')).toBeTruthy()
+    expect(pending.getByText('E78.0')).toBeTruthy()
+  })
 })

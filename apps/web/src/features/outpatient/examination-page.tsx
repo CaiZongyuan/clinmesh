@@ -318,6 +318,14 @@ export function ExaminationPage({
       }))
   ), [adoptedItems.length, catalogEntries, excludedQuickExamIds])
 
+  const resolveExamTitle = (serviceId: string): string => {
+    const name = serviceById.get(serviceId)?.name
+      ?? requests.find(req => req.service.id === serviceId)?.service.name
+    if (name) return name
+    if (catalog.isPending) return zh ? '正在加载检查名称…' : 'Loading service name…'
+    return serviceId.startsWith('hospital-') ? (zh ? '功能检查项目' : 'Examination') : serviceId
+  }
+
   const safeGroupDrafts = examGroup === undefined ? [] : filterSafeAgentDrafts(examGroup.groupKind, examGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
     .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
@@ -329,7 +337,7 @@ export function ExaminationPage({
         draft,
         rowId: parsed.rowId,
         kind: 'examination' as const,
-        title: svc?.name ?? parsed.serviceId,
+        title: resolveExamTitle(parsed.serviceId),
         subtitle: parsed.indication,
         extra: svc ? <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} /> : null,
         issues: extractRowIssues({ rowId: parsed.rowId, draft, previewGroup }),
@@ -368,7 +376,7 @@ export function ExaminationPage({
 
   const adoptedRows: InlineInvestigationAdoptedRow[] = adoptedItems.map((item) => {
     const svc = serviceById.get(item.serviceId)
-    const title = svc?.name ?? item.serviceId
+    const title = resolveExamTitle(item.serviceId)
     const removeDraft = removeDraftByRowId.get(item.rowId)
     return {
       rowId: item.rowId,

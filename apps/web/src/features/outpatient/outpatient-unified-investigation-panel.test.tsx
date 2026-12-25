@@ -664,4 +664,144 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
 
     client.clear()
   })
+
+  it('冷启动存在未解析的 hospital-laboratory-service-* 检验草稿时展示加载文案并在目录就绪后平滑切换为项目名', async () => {
+    const labElectrolytes: CaseLaboratoryCatalogSearch['items'][number] = {
+      ...labChem,
+      id: 'hospital-laboratory-service-electrolytes-cold',
+      localCode: 'CN-LAB-ELECTROLYTES',
+      nameEn: 'Electrolytes panel',
+      nameZh: '电解质组合',
+    }
+    let resolveLabCatalog!: (response: Response) => void
+    const deferredLabCatalog = new Promise<Response>((resolve) => {
+      resolveLabCatalog = resolve
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path.endsWith('/reference-catalogs/laboratory')) return deferredLabCatalog
+      if (path.endsWith('/examination-services')) return Response.json({ items: [] })
+      if (path.endsWith('/imaging-services')) return Response.json({ items: [] })
+      return Response.json({ items: [], cards: [], packs: [] })
+    }))
+
+    const initialChangeset = {
+      changesetId: 'cs-cold-lab',
+      subjectKind: 'outpatient' as const,
+      subjectId: baseDetail.caseId,
+      patientId: baseDetail.patient.id,
+      rev: 1,
+      status: 'open' as const,
+      attentionReason: null,
+      closedReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'doc-1',
+      closedAt: null,
+      createdAt: '2026-12-25T09:00:00+08:00',
+      updatedAt: '2026-12-25T09:00:00+08:00',
+      groups: [
+        createMockChangesetGroup({
+          groupId: 'grp-lab-cold',
+          groupKind: 'investigation-batch',
+          investigationKind: 'laboratory',
+          payload: {
+            items: [{
+              rowId: 'lab-elec-1',
+              catalogItemId: labElectrolytes.id,
+              indicationCode: 'clinical-evaluation',
+            }],
+          },
+        }),
+      ],
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <OutpatientTestChangesetProvider initialChangeset={initialChangeset} subjectId={baseDetail.caseId}>
+          <OutpatientUnifiedInvestigationPanel
+            active
+            detail={baseDetail}
+            imagingActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            laboratoryActions={{
+              correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
+              deleteDraft: { error: null, onSubmit: vi.fn(), pending: false },
+              issue: { error: null, onSubmit: vi.fn(), pending: false },
+              save: { error: null, onSubmit: vi.fn(), pending: false },
+            }}
+            laboratoryCatalog={[]}
+            locale="zh-CN"
+            messages={getWorkspaceMessages('zh-CN')}
+            pathologyDisabled={false}
+            readOnly={false}
+            referenceSearch={{
+              data: undefined,
+              error: null,
+              isError: false,
+              isFetching: true,
+              isPending: true,
+              onSearch: vi.fn(),
+            }}
+            showCorrection={false}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    )
+
+    const pending = within(screen.getByRole('region', { name: '待签批检验检查' }))
+    expect(pending.queryByText(labElectrolytes.id)).toBeNull()
+    expect(pending.getByText('正在加载项目名称…')).toBeTruthy()
+
+    resolveLabCatalog(Response.json({ items: [labElectrolytes], page: 1, pageSize: 20, total: 1 }))
+    expect(await pending.findByText('电解质组合')).toBeTruthy()
+    expect(pending.queryByText(labElectrolytes.id)).toBeNull()
+    unmount()
+
+    // 若上层已预加载检验目录项，首帧即直接展示中文名
+    const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client2}>
+        <OutpatientTestChangesetProvider initialChangeset={initialChangeset} subjectId={baseDetail.caseId}>
+          <OutpatientUnifiedInvestigationPanel
+            active
+            detail={baseDetail}
+            imagingActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            laboratoryActions={{
+              correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
+              deleteDraft: { error: null, onSubmit: vi.fn(), pending: false },
+              issue: { error: null, onSubmit: vi.fn(), pending: false },
+              save: { error: null, onSubmit: vi.fn(), pending: false },
+            }}
+            laboratoryCatalog={[]}
+            locale="zh-CN"
+            messages={getWorkspaceMessages('zh-CN')}
+            pathologyDisabled={false}
+            preloadedLabItems={[labElectrolytes]}
+            readOnly={false}
+            referenceSearch={{
+              data: undefined,
+              error: null,
+              isError: false,
+              isFetching: false,
+              isPending: true,
+              onSearch: vi.fn(),
+            }}
+            showCorrection={false}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    )
+    expect(within(screen.getByRole('region', { name: '待签批检验检查' })).getByText('电解质组合')).toBeTruthy()
+    client.clear()
+    client2.clear()
+  })
 })

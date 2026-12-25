@@ -536,6 +536,14 @@ export function ImagingPage({
       }))
   ), [adoptedItems.length, excludedQuickImagingIds, serviceEntries])
 
+  const resolveImagingTitle = (serviceId: string): string => {
+    const name = serviceById.get(serviceId)?.name
+      ?? requests.find(req => req.service.id === serviceId)?.service.name
+    if (name) return name
+    if (services.isPending) return zh ? '正在加载检查名称…' : 'Loading service name…'
+    return serviceId.startsWith('hospital-') ? (zh ? '放射检查项目' : 'Imaging') : serviceId
+  }
+
   const safeGroupDrafts = imagingGroup === undefined ? [] : filterSafeAgentDrafts(imagingGroup.groupKind, imagingGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
     .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
@@ -547,7 +555,7 @@ export function ImagingPage({
         draft,
         rowId: parsed.rowId,
         kind: 'imaging' as const,
-        title: svc?.name ?? parsed.serviceId,
+        title: resolveImagingTitle(parsed.serviceId),
         subtitle: parsed.indication,
         extra: <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />,
         issues: extractRowIssues({ rowId: parsed.rowId, draft, previewGroup }),
@@ -586,7 +594,7 @@ export function ImagingPage({
 
   const adoptedRows: InlineInvestigationAdoptedRow[] = adoptedItems.map((item) => {
     const svc = serviceById.get(item.serviceId)
-    const title = svc?.name ?? item.serviceId
+    const title = resolveImagingTitle(item.serviceId)
     const removeDraft = removeDraftByRowId.get(item.rowId)
     return {
       rowId: item.rowId,

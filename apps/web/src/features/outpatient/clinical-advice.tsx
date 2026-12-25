@@ -1,6 +1,8 @@
+import type { ClinicalChangesetInvestigationKind } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalPromptCard, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import type {
+  CaseLaboratoryCatalogSearch,
   ClinicalCatalog,
   ClinicalDocumentContent,
   DoctorCaseDetail,
@@ -61,7 +63,9 @@ export function ClinicalAdvice({
   onReadReport,
   catalog,
   laboratoryCatalog,
+  resolvedLaboratoryItems,
   investigationServiceNames,
+  investigationServiceLookupPending,
   completion,
   workingDocument,
   onNavigateSection,
@@ -82,7 +86,9 @@ export function ClinicalAdvice({
   activeSection?: DoctorCaseSection | undefined
   catalog?: ClinicalCatalog | undefined
   laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  resolvedLaboratoryItems?: readonly CaseLaboratoryCatalogSearch['items'][number][] | undefined
   investigationServiceNames?: ReadonlyMap<string, string> | undefined
+  investigationServiceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   completion?: EncounterCompletionPreview | undefined
   workingDocument?: ClinicalDocumentContent | undefined
   onNavigateSection?: ((target: AdviceDraftLocateTarget) => void) | undefined
@@ -124,6 +130,7 @@ export function ClinicalAdvice({
         catalog={catalog}
         completion={completion}
         detail={detail}
+        investigationServiceLookupPending={investigationServiceLookupPending}
         investigationServiceNames={investigationServiceNames}
         laboratoryCatalog={laboratoryCatalog}
         newDocument={newDocument}
@@ -134,6 +141,7 @@ export function ClinicalAdvice({
         onOpenCompletion={onOpenCompletion}
         onReadReport={onReadReport}
         onReviewAssessment={onReviewAssessment}
+        resolvedLaboratoryItems={resolvedLaboratoryItems}
         revision={revision}
         scope={scope}
         revisions={adviceRevisions}

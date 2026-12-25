@@ -538,6 +538,14 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
     () => new Map((services.data?.items ?? []).map(item => [item.service.id, item])),
     [services.data?.items],
   )
+  const resolvePathologyTitle = (serviceId: string): string => {
+    const name = serviceItemById.get(serviceId)?.service.name
+      ?? state?.requests.find(req => req.service.id === serviceId)?.service.name
+    if (name) return name
+    if (services.isPending) return zh ? '正在加载项目名称…' : 'Loading service name…'
+    return serviceId.startsWith('hospital-') ? (zh ? '病理会诊项目' : 'Pathology') : serviceId
+  }
+
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
     || controller.adoptMutation.isPending
@@ -602,7 +610,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       <DoctorDraftEditorScope id={undefined} open={composerOpen}>
         {commit => (
           <PathologyComposerDialog
-            addedItems={adoptedItems.map(item => serviceItemById.get(item.serviceId)?.service.name ?? item.serviceId)}
+            addedItems={adoptedItems.map(item => resolvePathologyTitle(item.serviceId))}
             draftPending={mutationPending}
             locale={locale}
             notice={editError ?? notice}
@@ -660,7 +668,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
     const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === item.sourceProcedureReference)
     return {
       rowId: item.rowId,
-      title: entry?.service.name ?? item.serviceId,
+      title: resolvePathologyTitle(item.serviceId),
       subtitle: item.purpose,
       extra: (
         <>
@@ -690,7 +698,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       return [{
         draft,
         rowId: parsed.data.rowId,
-        title: entry?.service.name ?? parsed.data.serviceId,
+        title: resolvePathologyTitle(parsed.data.serviceId),
         subtitle: parsed.data.purpose,
         extra: (
           <>

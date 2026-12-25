@@ -204,6 +204,7 @@ export function OutpatientUnifiedInvestigationPanel({
   orderGate,
   pathologyActions,
   pathologyDisabled,
+  preloadedLabItems,
   readOnly: propReadOnly,
   recommendationRevision,
   recommendationScope,
@@ -226,6 +227,7 @@ export function OutpatientUnifiedInvestigationPanel({
   readonly orderGate?: OutpatientOrderPrerequisiteGate | undefined
   readonly pathologyActions?: PathologyPageActions | undefined
   readonly pathologyDisabled: boolean
+  readonly preloadedLabItems?: readonly LabRefItem[] | undefined
   readonly readOnly: boolean
   readonly recommendationRevision?: string | undefined
   readonly recommendationScope?: string | undefined
@@ -354,19 +356,23 @@ export function OutpatientUnifiedInvestigationPanel({
   const imagingById = useMemo(() => new Map(imagingEntries.map(entry => [entry.service.id, entry.service])), [imagingEntries])
 
   const unresolvedLabIds = useMemo(() => {
-    const knownInSearch = new Set(labReferenceItems.map(item => item.id))
+    const knownInSearch = new Set([
+      ...labReferenceItems.map(item => item.id),
+      ...(preloadedLabItems ?? []).map(item => item.id),
+    ])
     const ids = [...adoptedLab.map(item => item.catalogItemId), ...labSafeDrafts.flatMap((draft) => {
       const parsed = parseAgentLabItem(draft)
       return parsed === undefined ? [] : [parsed.catalogItemId]
     })]
     return [...new Set(ids)].filter(id => !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)).sort()
-  }, [adoptedLab, catalogById, labReferenceItems, labSafeDrafts])
+  }, [adoptedLab, catalogById, labReferenceItems, labSafeDrafts, preloadedLabItems])
 
   const hydratedLabCatalog = useLaboratoryReferences(detail.caseId, unresolvedLabIds, active)
 
   const resolveLabDisplay = (catalogItemId: string): CachedLabDisplay => {
     const fromSearch = labReferenceItems.find(item => item.id === catalogItemId)
       ?? baselineLabItems.find(item => item.id === catalogItemId)
+      ?? preloadedLabItems?.find(item => item.id === catalogItemId)
       ?? hydratedLabCatalog.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {
@@ -389,7 +395,46 @@ export function OutpatientUnifiedInvestigationPanel({
         outpatientBilling: local.outpatientBilling,
       }
     }
-    return { display: catalogItemId }
+    const fromRequest = detail.laboratoryRequests?.requests.find(req => req.catalogItemId === catalogItemId)
+    const fromRequestName = zh
+      ? (fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+      : (fromRequest?.laboratoryService?.nameEn ?? fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+    if (fromRequestName) {
+      return { display: fromRequestName }
+    }
+    if (referenceSearch.isFetching || (unresolvedLabIds.includes(catalogItemId) && (hydratedLabCatalog.isPending || hydratedLabCatalog.isFetching))) {
+      return { display: zh ? '正在加载项目名称…' : 'Loading test name…' }
+    }
+    return {
+      display: catalogItemId.startsWith('hospital-')
+        ? (zh ? '检验项目' : 'Laboratory test')
+        : catalogItemId,
+    }
+  }
+
+  const resolveServiceTitle = (
+    kind: 'examination' | 'imaging' | 'pathology',
+    serviceId: string,
+  ): string => {
+    if (kind === 'examination') {
+      const name = examById.get(serviceId)?.name
+        ?? detail.examinationRequests?.requests.find(req => req.service.id === serviceId)?.service.name
+      if (name) return name
+      if (examServicesQuery.isPending) return zh ? '正在加载检查名称…' : 'Loading service name…'
+      return serviceId.startsWith('hospital-') ? (zh ? '功能检查项目' : 'Examination') : serviceId
+    }
+    if (kind === 'imaging') {
+      const name = imagingById.get(serviceId)?.name
+        ?? detail.imagingRequests?.requests.find(req => req.service.id === serviceId)?.service.name
+      if (name) return name
+      if (imagingServicesQuery.isPending) return zh ? '正在加载检查名称…' : 'Loading service name…'
+      return serviceId.startsWith('hospital-') ? (zh ? '放射检查项目' : 'Imaging') : serviceId
+    }
+    const name = pathologyServiceById.get(serviceId)?.service.name
+      ?? detail.pathologyRequests?.requests.find(req => req.service.id === serviceId)?.service.name
+    if (name) return name
+    if (pathologyServicesQuery.isPending) return zh ? '正在加载项目名称…' : 'Loading service name…'
+    return serviceId.startsWith('hospital-') ? (zh ? '病理会诊项目' : 'Pathology') : serviceId
   }
 
   const mutationPending = controller !== undefined && (
@@ -807,7 +852,7 @@ export function OutpatientUnifiedInvestigationPanel({
           draft,
           rowId: parsed.rowId,
           kind: 'examination' as const,
-          title: svc?.name ?? parsed.serviceId,
+          title: resolveServiceTitle('examination', parsed.serviceId),
           subtitle: parsed.indication,
           extra: svc ? <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} /> : null,
           issues: extractRowIssues({ rowId: parsed.rowId, draft, previewGroup: examPreviewGroup }),
@@ -827,7 +872,7 @@ export function OutpatientUnifiedInvestigationPanel({
           draft,
           rowId: parsed.rowId,
           kind: 'imaging' as const,
-          title: svc?.name ?? parsed.serviceId,
+          title: resolveServiceTitle('imaging', parsed.serviceId),
           subtitle: parsed.indication,
           extra: svc ? <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} /> : null,
           issues: extractRowIssues({ rowId: parsed.rowId, draft, previewGroup: imagingPreviewGroup }),
@@ -947,7 +992,7 @@ export function OutpatientUnifiedInvestigationPanel({
     }),
     ...adoptedExam.map((item) => {
       const svc = examById.get(item.serviceId)
-      const title = svc?.name ?? item.serviceId
+      const title = resolveServiceTitle('examination', item.serviceId)
       const removePair = removeDraftByKey.get(`examination:${item.rowId}`)
       return {
         rowId: item.rowId,
@@ -995,7 +1040,7 @@ export function OutpatientUnifiedInvestigationPanel({
     }),
     ...adoptedImaging.map((item) => {
       const svc = imagingById.get(item.serviceId)
-      const title = svc?.name ?? item.serviceId
+      const title = resolveServiceTitle('imaging', item.serviceId)
       const removePair = removeDraftByKey.get(`imaging:${item.rowId}`)
       return {
         rowId: item.rowId,
@@ -1123,7 +1168,7 @@ export function OutpatientUnifiedInvestigationPanel({
     const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === item.sourceProcedureReference)
     return {
       rowId: item.rowId,
-      title: entry?.service.name ?? item.serviceId,
+      title: resolveServiceTitle('pathology', item.serviceId),
       subtitle: item.purpose,
       extra: (
         <>
@@ -1148,7 +1193,7 @@ export function OutpatientUnifiedInvestigationPanel({
       return [{
         draft,
         rowId: parsed.rowId,
-        title: entry?.service.name ?? parsed.serviceId,
+        title: resolveServiceTitle('pathology', parsed.serviceId),
         subtitle: parsed.purpose,
         extra: (
           <>
@@ -1363,7 +1408,7 @@ export function OutpatientUnifiedInvestigationPanel({
             <DoctorDraftEditorScope id={undefined} open={pathologyComposerOpen}>
               {commit => (
                 <LazyPathologyComposerDialog
-                  addedItems={adoptedPathology.map(item => pathologyServiceById.get(item.serviceId)?.service.name ?? item.serviceId)}
+                  addedItems={adoptedPathology.map(item => resolveServiceTitle('pathology', item.serviceId))}
                   draftPending={mutationPending}
                   loadError={pathologyServicesQuery.isError}
                   loading={pathologyServicesQuery.isPending}

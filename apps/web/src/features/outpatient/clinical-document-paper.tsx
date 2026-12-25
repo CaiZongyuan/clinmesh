@@ -242,6 +242,7 @@ export function extractPaperDiagnoses(
   locale: WorkspaceLocale,
   diagnosisGroup?: ClinicalChangesetGroupView | undefined,
   referenceById?: ReadonlyMap<string, { readonly code: string; readonly display: string }> | undefined,
+  referenceLookupPending = false,
 ): PaperDiagnosisEntry[] {
   const catalogById = new Map((catalog ?? []).map(item => [item.id, item]))
   const confirmedEntries = detail?.diagnosis?.confirmation?.entries ?? []
@@ -259,15 +260,18 @@ export function extractPaperDiagnoses(
           const legacy = legacyDraftById.get(item.catalogItemId)
           const local = catalogById.get(item.catalogItemId)
           const reference = referenceById?.get(item.catalogItemId)
+          const resolvedDisplay = confirmed?.display
+            ?? legacy?.referenceConcept?.display
+            ?? (locale === 'zh-CN' ? local?.nameZh : local?.nameEn)
+            ?? local?.nameZh
+            ?? reference?.display
+          const resolvedCode = confirmed?.code ?? legacy?.referenceConcept?.code ?? local?.code ?? reference?.code
           return {
             catalogItemId: item.catalogItemId,
-            code: confirmed?.code ?? legacy?.referenceConcept?.code ?? local?.code ?? reference?.code ?? item.catalogItemId,
-            display: confirmed?.display
-              ?? legacy?.referenceConcept?.display
-              ?? (locale === 'zh-CN' ? local?.nameZh : local?.nameEn)
-              ?? local?.nameZh
-              ?? reference?.display
-              ?? item.catalogItemId,
+            code: resolvedCode ?? (referenceLookupPending ? '' : item.catalogItemId),
+            display: resolvedDisplay ?? (referenceLookupPending
+              ? (locale === 'zh-CN' ? '正在加载诊断名称…' : 'Loading diagnosis…')
+              : item.catalogItemId),
             note: item.note,
             role: item.role,
             verificationStatus: item.verificationStatus ?? 'provisional',
@@ -334,10 +338,10 @@ export function useResolvedPaperDiagnoses(
     }
     return [...missing].sort()
   }, [catalog, detail?.diagnosis?.confirmation?.entries, detail?.diagnosis?.draft?.entries, diagnosisGroup])
-  const { referenceById } = useDiagnosisReferences(unresolvedDiagnosisIds)
+  const { referenceById, isPending: referenceLookupPending } = useDiagnosisReferences(unresolvedDiagnosisIds)
   return useMemo(
-    () => extractPaperDiagnoses(detail, catalog, locale, diagnosisGroup, referenceById),
-    [catalog, detail, diagnosisGroup, locale, referenceById],
+    () => extractPaperDiagnoses(detail, catalog, locale, diagnosisGroup, referenceById, referenceLookupPending),
+    [catalog, detail, diagnosisGroup, locale, referenceById, referenceLookupPending],
   )
 }
 

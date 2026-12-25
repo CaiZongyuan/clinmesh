@@ -22,7 +22,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import type { useQuery, UseQueryResult } from '@tanstack/react-query'
 import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
@@ -87,7 +87,7 @@ import { DocumentEntry } from './doctor-history-panel.tsx'
 import { OutpatientRecordReferenceStrip } from './outpatient-record-reference-strip.tsx'
 import type { PrevisitReferenceConfig } from './previsit-handoff-panel.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
-import { useExaminationServices, useImagingServices, usePathologyServices } from './outpatient-reference-queries.ts'
+import { useExaminationServices, useImagingServices, useLaboratoryReferences, usePathologyServices } from './outpatient-reference-queries.ts'
 import { buildOutpatientTabPendingTooltip } from './outpatient-tab-pending.ts'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
@@ -684,14 +684,55 @@ export function CaseDetail({
     activeCaseChangeset?.groups.some(
       group => group.status === 'draft' && group.groupKind === 'investigation-batch' && group.investigationKind === kind,
     ) ?? false
+  const unresolvedDraftLabIds = useMemo(() => {
+    if (activeCaseChangeset === null) return []
+    const localIds = new Set(laboratoryCatalog.map(item => item.id))
+    const ids = new Set<string>()
+    for (const group of activeCaseChangeset.groups) {
+      if ((group.status !== 'draft' && group.status !== 'discarded')
+        || group.groupKind !== 'investigation-batch'
+        || group.investigationKind !== 'laboratory') continue
+      if (group.status === 'draft' && Array.isArray(group.payload.items)) {
+        for (const raw of group.payload.items) {
+          if (raw && typeof raw === 'object' && 'catalogItemId' in raw
+            && typeof (raw as Record<string, unknown>).catalogItemId === 'string') {
+            const id = (raw as Record<string, unknown>).catalogItemId as string
+            if (!localIds.has(id)) ids.add(id)
+          }
+        }
+      }
+      const drafts = [
+        ...(group.status === 'draft' ? group.agentDrafts : []),
+        ...(group.dismissedAgentDrafts ?? []),
+      ]
+      for (const draft of drafts) {
+        const val = draft.value ?? draft.committedRow
+        if (val && typeof val === 'object' && 'catalogItemId' in val
+          && typeof (val as Record<string, unknown>).catalogItemId === 'string') {
+          const id = (val as Record<string, unknown>).catalogItemId as string
+          if (!localIds.has(id)) ids.add(id)
+        }
+      }
+    }
+    return [...ids].sort()
+  }, [activeCaseChangeset, laboratoryCatalog])
+  const labServicesForTooltip = useLaboratoryReferences(detail.caseId, unresolvedDraftLabIds, unresolvedDraftLabIds.length > 0)
+  const resolvedDraftLabItems = labServicesForTooltip.data?.items
   const examServicesForTooltip = useExaminationServices(detail.caseId, hasDraftInvestigationKind('examination'))
   const imagingServicesForTooltip = useImagingServices(detail.caseId, hasDraftInvestigationKind('imaging'))
   const pathologyServicesForTooltip = usePathologyServices(detail.caseId, !pathologyDisabled && hasDraftInvestigationKind('pathology'))
   const investigationServiceNames = new Map<string, string>([
+    ...(resolvedDraftLabItems?.map(item => [item.id, (locale === 'zh-CN' ? item.nameZh : (item.nameEn ?? item.nameZh))] as const) ?? []),
     ...(examServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
     ...(imagingServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
     ...(pathologyServicesForTooltip.data?.items.map(item => [item.service.id, item.service.name] as const) ?? []),
   ])
+  const investigationServiceLookupPending = {
+    laboratory: unresolvedDraftLabIds.length > 0 && (labServicesForTooltip.isPending || labServicesForTooltip.isFetching),
+    examination: hasDraftInvestigationKind('examination') && examServicesForTooltip.isPending,
+    imaging: hasDraftInvestigationKind('imaging') && imagingServicesForTooltip.isPending,
+    pathology: !pathologyDisabled && hasDraftInvestigationKind('pathology') && pathologyServicesForTooltip.isPending,
+  } as const
   const openNoteGroup = activeCaseChangeset !== null
     ? findOpenDraftGroup(activeCaseChangeset, 'clinical-note')
     : undefined
@@ -812,8 +853,10 @@ export function CaseDetail({
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
             catalog={catalog.data}
             completion={completion.data}
+            investigationServiceLookupPending={investigationServiceLookupPending}
             investigationServiceNames={investigationServiceNames}
             laboratoryCatalog={laboratoryCatalog}
+            resolvedLaboratoryItems={resolvedDraftLabItems}
             newDocument={newDocument && {
               title: newDocument.title ?? externalDocsQuery.data?.documents.find(doc => doc.documentId === newDocument.supplements)?.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
               version: newDocument.edition ?? newDocument.version,
@@ -1118,6 +1161,7 @@ export function CaseDetail({
                       orderGate={orderGate}
                       pathologyActions={pathologyActions}
                       pathologyDisabled={pathologyDisabled}
+                      preloadedLabItems={resolvedDraftLabItems}
                       readOnly={clinicalReadOnly}
                       recommendationRevision={recommendationRevision}
                       recommendationScope={recommendationScope}
@@ -1153,6 +1197,7 @@ export function CaseDetail({
                       onIssueLegacyOrder={onIssueOrder}
                       onLaboratoryItemChange={onLaboratoryItemChange}
                       orderGate={orderGate}
+                      preloadedLabItems={resolvedDraftLabItems}
                       readOnly={clinicalReadOnly}
                       referenceSearch={referenceCatalogSearches.laboratory}
                       editDraft={(agentDraftHydrationRevisions.laboratory ?? 0) > 0}

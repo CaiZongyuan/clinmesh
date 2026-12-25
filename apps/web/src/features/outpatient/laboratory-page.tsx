@@ -174,6 +174,7 @@ export function LaboratoryPage({
   onIndicationChange,
   onIssueLegacyOrder,
   onLaboratoryItemChange,
+  preloadedLabItems,
   readOnly,
   referenceSearch,
   recommendationRevision,
@@ -203,6 +204,7 @@ export function LaboratoryPage({
   onIssueLegacyOrder: () => void
   onLaboratoryItemChange: (value: string) => void
   orderGate?: OutpatientOrderPrerequisiteGate | undefined
+  preloadedLabItems?: readonly LabReferenceItem[] | undefined
   readOnly: boolean
   referenceSearch: ReferenceCatalogSearches['laboratory']
   recommendationRevision?: string | undefined
@@ -323,6 +325,7 @@ export function LaboratoryPage({
             messages={messages}
             onIndicationChange={onIndicationChange}
             onLaboratoryItemChange={onLaboratoryItemChange}
+            preloadedLabItems={preloadedLabItems}
             readOnly={readOnly}
             referenceSearch={referenceSearch}
             recommendationRevision={recommendationRevision}
@@ -359,6 +362,7 @@ function LaboratoryRequestEditor({
   locale,
   messages,
   orderGate,
+  preloadedLabItems,
   readOnly: propReadOnly,
   referenceSearch,
   recommendationRevision,
@@ -383,6 +387,7 @@ function LaboratoryRequestEditor({
   onIndicationChange: (value: string) => void
   onLaboratoryItemChange: (value: string) => void
   orderGate: OutpatientOrderPrerequisiteGate
+  preloadedLabItems?: readonly LabReferenceItem[] | undefined
   readOnly: boolean
   referenceSearch: ReferenceCatalogSearches['laboratory']
   recommendationRevision?: string | undefined
@@ -417,13 +422,16 @@ function LaboratoryRequestEditor({
   const displayCacheRef = useRef<Map<string, CachedLabDisplay>>(new Map())
 
   const unresolvedLabIds = useMemo(() => {
-    const knownInSearch = new Set((referenceSearch.data?.items ?? []).map(item => item.id))
+    const knownInSearch = new Set([
+      ...(referenceSearch.data?.items ?? []).map(item => item.id),
+      ...(preloadedLabItems ?? []).map(item => item.id),
+    ])
     const ids = [...adoptedItems.map(item => item.catalogItemId), ...safeDrafts.flatMap(draft => {
       const item = parseAgentLabItem(draft)
       return item === undefined ? [] : [item.catalogItemId]
     })]
     return [...new Set(ids)].filter(id => !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)).sort()
-  }, [adoptedItems, catalogById, referenceSearch.data?.items, safeDrafts])
+  }, [adoptedItems, catalogById, preloadedLabItems, referenceSearch.data?.items, safeDrafts])
 
   const hydratedLabCatalog = useLaboratoryReferences(caseId, unresolvedLabIds, active)
 
@@ -486,6 +494,7 @@ function LaboratoryRequestEditor({
   const resolveLabDisplay = (catalogItemId: string): CachedLabDisplay => {
     const fromSearch = referenceItems.find(item => item.id === catalogItemId)
       ?? baselineLabItems.find(item => item.id === catalogItemId)
+      ?? preloadedLabItems?.find(item => item.id === catalogItemId)
       ?? hydratedLabCatalog.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {
@@ -508,7 +517,21 @@ function LaboratoryRequestEditor({
         outpatientBilling: local.outpatientBilling,
       }
     }
-    return { display: catalogItemId }
+    const fromRequest = requests.find(req => req.catalogItemId === catalogItemId)
+    const fromRequestName = zh
+      ? (fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+      : (fromRequest?.laboratoryService?.nameEn ?? fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+    if (fromRequestName) {
+      return { display: fromRequestName }
+    }
+    if (referenceSearch.isFetching || (unresolvedLabIds.includes(catalogItemId) && (hydratedLabCatalog.isPending || hydratedLabCatalog.isFetching))) {
+      return { display: zh ? '正在加载项目名称…' : 'Loading test name…' }
+    }
+    return {
+      display: catalogItemId.startsWith('hospital-')
+        ? (zh ? '检验项目' : 'Laboratory test')
+        : catalogItemId,
+    }
   }
 
   const mutationPending = controller !== undefined && (

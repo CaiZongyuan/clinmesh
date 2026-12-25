@@ -1,9 +1,10 @@
-import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalChangesetInvestigationKind, ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type {
   OutpatientAdviceCandidate,
   OutpatientAdviceRevision,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
+  CaseLaboratoryCatalogSearch,
   ClinicalCatalog,
   ClinicalDocumentContent,
   DoctorCaseDetail,
@@ -262,7 +263,9 @@ export function AdviceCards({
   onReviewAssessment,
   catalog,
   laboratoryCatalog,
+  resolvedLaboratoryItems,
   investigationServiceNames,
+  investigationServiceLookupPending,
   completion,
   workingDocument,
   onNavigateSection,
@@ -282,7 +285,9 @@ export function AdviceCards({
   onReviewAssessment?: (() => void) | undefined
   catalog?: ClinicalCatalog | undefined
   laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  resolvedLaboratoryItems?: readonly CaseLaboratoryCatalogSearch['items'][number][] | undefined
   investigationServiceNames?: ReadonlyMap<string, string> | undefined
+  investigationServiceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   completion?: EncounterCompletionPreview | undefined
   workingDocument?: ClinicalDocumentContent | undefined
   onNavigateSection?: ((target: AdviceDraftLocateTarget) => void) | undefined
@@ -1230,6 +1235,8 @@ export function AdviceCards({
             laboratoryCatalog={laboratoryCatalog}
             locale={locale}
             onLocate={onNavigateSection}
+            resolvedLaboratoryItems={resolvedLaboratoryItems}
+            serviceLookupPending={investigationServiceLookupPending}
             serviceNames={investigationServiceNames}
             workingDocument={workingDocument}
           />

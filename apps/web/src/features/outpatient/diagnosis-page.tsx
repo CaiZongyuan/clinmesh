@@ -320,7 +320,7 @@ export function DiagnosisPage({
   const referenceDisplayCache = useRef<Map<string, CachedDiagnosisDisplay>>(new Map())
   const referenceIds = [...new Set([...adoptedItems, ...agentAddRows.map(row => row.item)].map(item => item.catalogItemId))]
     .filter(id => !catalogById.has(id) && !confirmedById.has(id)).sort()
-  const { referenceById } = useDiagnosisReferences(referenceIds)
+  const { referenceById, isPending: referenceLookupPending } = useDiagnosisReferences(referenceIds)
 
   const [editError, setEditError] = useState<Error | null>(null)
   const [searchInput, setSearchInput] = useState('')
@@ -377,6 +377,12 @@ export function DiagnosisPage({
         code: fromSearch.code,
         display: fromSearch.display,
         referenceConcept: diagnosisReferenceSnapshot(fromSearch),
+      }
+    }
+    if (referenceLookupPending && referenceIds.includes(catalogItemId)) {
+      return {
+        code: '',
+        display: zh ? '正在加载诊断名称…' : 'Loading diagnosis…',
       }
     }
     return { code: catalogItemId, display: catalogItemId }
@@ -590,6 +596,9 @@ export function DiagnosisPage({
 
   const primaryCount = adoptedItems.filter(item => item.role === 'primary').length
   const confirmedEntries = state?.confirmation?.entries.toSorted(primaryFirst) ?? []
+  const hasPrimaryVerificationAction = !readOnly
+    && primaryCount === 0
+    && confirmedEntries.some(entry => entry.role === 'primary' && !usedCatalogItemIds.has(entry.catalogItemId))
 
   const hasUpdates = useRecordUpdates(caseId, state?.confirmation?.confirmedAt)
   const updateBadge = hasUpdates && !readOnly ? <Badge variant="warning">{zh ? '有新资料' : 'New information'}</Badge> : null
@@ -1175,20 +1184,27 @@ export function DiagnosisPage({
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-10">#</TableHead>
-                      <TableHead className="w-28">{messages.diagnosisRole}</TableHead>
+                      <TableHead className="w-24">{messages.diagnosisRole}</TableHead>
                       <TableHead>{messages.diagnosisDisplay}</TableHead>
                       <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
                       <TableHead className="w-28">{zh ? '诊断状态' : 'Diagnosis status'}</TableHead>
                       <TableHead>{zh ? '依据' : 'Evidence'}</TableHead>
                       <TableHead>{messages.diagnosisNote}</TableHead>
+                      {hasPrimaryVerificationAction ? (
+                        <TableHead className="w-20 text-right">{zh ? '操作' : 'Actions'}</TableHead>
+                      ) : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {confirmedEntries.map((entry, index) => (
-                      <TableRow key={`${entry.catalogItemId}-${index}`}>
-                        <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">{index + 1}</TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center gap-1.5">
+                    {confirmedEntries.map((entry, index) => {
+                      const canVerifyPrimary = entry.role === 'primary'
+                        && primaryCount === 0
+                        && !usedCatalogItemIds.has(entry.catalogItemId)
+                        && !readOnly
+                      return (
+                        <TableRow key={`${entry.catalogItemId}-${index}`}>
+                          <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">{index + 1}</TableCell>
+                          <TableCell>
                             <DiagnosisRoleControl
                               canPromote={!readOnly && adoptedItems.length === 0 && entry.role === 'secondary' && entry.verificationStatus !== 'refuted'}
                               disabled={mutationPending}
@@ -1199,9 +1215,30 @@ export function DiagnosisPage({
                               role={entry.role}
                               secondaryLabel={messages.secondaryDiagnosis}
                             />
-                            {entry.role === 'primary' && primaryCount === 0 && !usedCatalogItemIds.has(entry.catalogItemId) && !readOnly && (
-                              <>
-                                {updateBadge}
+                          </TableCell>
+                          <TableCell className="whitespace-normal break-words font-medium">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : undefined} data-agent-diagnosis-entry="">
+                                {entry.display}
+                              </span>
+                              {canVerifyPrimary ? updateBadge : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">{entry.code}</TableCell>
+                          <TableCell>
+                            <Badge variant={diagnosisStatusVariant(entry.verificationStatus)}>
+                              {diagnosisStatusLabel(locale, entry.verificationStatus)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="whitespace-normal">
+                            <DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} />
+                          </TableCell>
+                          <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                            {entry.note || (zh ? '未填写备注' : 'No note recorded')}
+                          </TableCell>
+                          {hasPrimaryVerificationAction ? (
+                            <TableCell className="text-right">
+                              {canVerifyPrimary ? (
                                 <Button
                                   agentResponsibility
                                   data-primary-verification=""
@@ -1214,29 +1251,12 @@ export function DiagnosisPage({
                                 >
                                   {zh ? '核实' : 'Verify'}
                                 </Button>
-                              </>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="whitespace-normal break-words font-medium">
-                          <span className={entry.verificationStatus === 'refuted' ? 'text-muted-foreground line-through' : undefined} data-agent-diagnosis-entry="">
-                            {entry.display}
-                          </span>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">{entry.code}</TableCell>
-                        <TableCell>
-                          <Badge variant={diagnosisStatusVariant(entry.verificationStatus)}>
-                            {diagnosisStatusLabel(locale, entry.verificationStatus)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="whitespace-normal">
-                          <DiagnosisEvidenceLinks evidence={entry.evidence} options={evidenceOptions} locale={locale} />
-                        </TableCell>
-                        <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                          {entry.note || (zh ? '未填写备注' : 'No note recorded')}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                              ) : null}
+                            </TableCell>
+                          ) : null}
+                        </TableRow>
+                      )
+                    })}
                   </TableBody>
                 </Table>
               </div>
