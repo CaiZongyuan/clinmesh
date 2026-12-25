@@ -741,7 +741,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const panel = await screen.findByRole('region', { name: '待签批检验检查' })
     expect(within(panel).getByText(/发热/)).toBeTruthy()
     // 行内点击适应证胶囊即可直接切换为「临床评估」，无需移除重开弹窗
-    await user.click(within(panel).getByRole('button', { name: '血常规 检验适应证' }))
+    await user.click(await within(panel).findByRole('button', { name: '血常规 检验适应证' }))
     await user.click(await screen.findByRole('button', { name: '临床评估' }))
     await waitFor(() => expect(within(panel).getByText(/临床评估/)).toBeTruthy())
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()

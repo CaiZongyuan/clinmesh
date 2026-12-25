@@ -223,4 +223,29 @@ describe('InlineOrderGrid primitives (#1112)', () => {
     await user.keyboard('/')
     expect(document.activeElement).not.toBe(combobox)
   })
+
+  it('closes an open catalog menu on Escape even after the combobox input has blurred', async () => {
+    const user = userEvent.setup()
+    render(
+      <InlineCatalogAddRow
+        catalogType="diagnosis"
+        emptyText="无匹配诊断"
+        inputAriaLabel="新增诊断检索"
+        items={sampleOptions}
+        onSelect={vi.fn()}
+        onValueChange={vi.fn()}
+        placeholder="输入诊断"
+        value=""
+      />,
+    )
+
+    const combobox = screen.getByRole('combobox', { name: '新增诊断检索' })
+    await user.click(combobox)
+    expect(await screen.findByRole('listbox', { name: '新增诊断检索' })).toBeTruthy()
+    combobox.blur()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox', { name: '新增诊断检索' })).toBeNull()
+    })
+  })
 })

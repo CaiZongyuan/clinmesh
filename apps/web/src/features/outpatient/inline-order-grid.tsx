@@ -363,8 +363,17 @@ export function InlineCatalogAddRow<Item>({
       if (inputRef.current?.contains(target) || menuRef.current?.contains(target)) return
       setOpen(false)
     }
+    const onEscapeKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setOpen(false)
+    }
     document.addEventListener('mousedown', onPointerDown)
-    return () => document.removeEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onEscapeKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onEscapeKeyDown)
+    }
   }, [open, setOpen])
 
   useEffect(() => {

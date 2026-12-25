@@ -298,6 +298,7 @@ export function OutpatientUnifiedInvestigationPanel({
 
   const resolveLabDisplay = (catalogItemId: string): CachedLabDisplay => {
     const fromSearch = labReferenceItems.find(item => item.id === catalogItemId)
+      ?? baselineLabItems.find(item => item.id === catalogItemId)
       ?? hydratedLabCatalog.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {

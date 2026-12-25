@@ -469,8 +469,23 @@ function LaboratoryRequestEditor({
     return () => window.clearTimeout(timer)
   }, [lastSearchedQuery, readOnly, searchInput, searchOpen])
 
+  const referenceItems = referenceSearch.data?.items ?? []
+
+  // Keep a stable snapshot of the unfiltered catalog for the high-frequency matrix and quick-add strip
+  // so typing a filter term in the bottom combobox never wipes or pollutes them.
+  const [baselineLabItems, setBaselineLabItems] = useState<readonly LabReferenceItem[]>([])
+  useEffect(() => {
+    const items = referenceSearch.data?.items
+    if (items === undefined || items.length === 0) return
+    if (searchInput.trim() === '' && (lastSearchedQuery === '' || lastSearchedQuery === null)) {
+      setBaselineLabItems(items)
+    }
+  }, [lastSearchedQuery, referenceSearch.data?.items, searchInput])
+  const matrixLabItems = baselineLabItems.length > 0 ? baselineLabItems : referenceItems
+
   const resolveLabDisplay = (catalogItemId: string): CachedLabDisplay => {
-    const fromSearch = referenceSearch.data?.items.find(item => item.id === catalogItemId)
+    const fromSearch = referenceItems.find(item => item.id === catalogItemId)
+      ?? baselineLabItems.find(item => item.id === catalogItemId)
       ?? hydratedLabCatalog.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {
@@ -622,20 +637,6 @@ function LaboratoryRequestEditor({
     () => new Map(adoptedItems.map(item => [item.catalogItemId, item])),
     [adoptedItems],
   )
-
-  const referenceItems = referenceSearch.data?.items ?? []
-
-  // Keep a stable snapshot of the unfiltered catalog for the high-frequency matrix and quick-add strip
-  // so typing a filter term in the bottom combobox never wipes or pollutes them.
-  const [baselineLabItems, setBaselineLabItems] = useState<readonly LabReferenceItem[]>([])
-  useEffect(() => {
-    const items = referenceSearch.data?.items
-    if (items === undefined || items.length === 0) return
-    if (searchInput.trim() === '' && (lastSearchedQuery === '' || lastSearchedQuery === null)) {
-      setBaselineLabItems(items)
-    }
-  }, [lastSearchedQuery, referenceSearch.data?.items, searchInput])
-  const matrixLabItems = baselineLabItems.length > 0 ? baselineLabItems : referenceItems
 
   // Build high-frequency matrix groups from loaded hospital lab catalog items.
   const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
