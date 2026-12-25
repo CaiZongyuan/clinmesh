@@ -167,20 +167,14 @@ export function SpecimenTubeFooterSummary({
           </>
         )}
       </div>
-      <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums">
-        <span className="font-mono text-xs font-medium text-muted-foreground">
-          {zh ? `待签 ${entries.length} 项` : `${entries.length} pending`}
+      {hasAnyPrice ? (
+        <span className="inline-flex shrink-0 items-center tabular-nums">
+          <InlineOrderEstimatedTotal
+            amount={formatInlinePriceFen(totalFen)}
+            label={zh ? '预估合计' : 'Est.'}
+          />
         </span>
-        {hasAnyPrice ? (
-          <>
-            <span aria-hidden="true" className="text-muted-foreground/60">{' · '}</span>
-            <InlineOrderEstimatedTotal
-              amount={formatInlinePriceFen(totalFen)}
-              label={zh ? '预估合计' : 'Est.'}
-            />
-          </>
-        ) : null}
-      </span>
+      ) : null}
     </>
   )
 }

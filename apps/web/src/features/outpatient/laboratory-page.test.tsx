@@ -383,7 +383,8 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(summary.querySelector('.clinmesh-specimen-cap[data-cap="yellow"]')).not.toBeNull()
     expect(summary.textContent).toContain('EDTA-K2 紫头管 ×1')
     expect(summary.textContent).toContain('促凝黄头管 ×1')
-    expect(pending.getByText('待签 2 项')).toBeTruthy()
+    expect(pending.getByText('待签 2 / 8')).toBeTruthy()
+    expect(pending.queryByText('待签 2 项')).toBeNull()
     expect(pending.getByText('预估合计').closest('[data-order-estimated-total]')?.textContent).toBe('预估合计 ¥85.00')
   })
 
