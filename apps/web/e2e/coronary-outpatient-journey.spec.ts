@@ -712,7 +712,6 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   const advice = doctor.getByRole('region', { name: '诊疗建议' })
   await openWorkspaceTab(doctor, '检验')
   await addLab(doctor, '低密度脂蛋白', '低密度脂蛋白胆固醇测定 2000404A')
-  await doctor.getByRole('tab', { name: /^功能检查/ }).click()
   await addInlineExamination(doctor, { name: '常规十二导联心电图', indication: '胸部不适评估' })
   await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
   // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
@@ -1234,7 +1233,6 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
     await openWorkspaceTab(doctor, '检验')
     await addLab(doctor, '肌钙蛋白', '高敏心肌肌钙蛋白I测定 2100404B')
-    await doctor.getByRole('tab', { name: /^功能检查/ }).click()
     await addInlineExamination(doctor, { name: '常规十二导联心电图', indication: '胸部不适评估' })
     await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
     await doctor.getByRole('button', { name: '阅读：常规十二导联心电图' }).click()

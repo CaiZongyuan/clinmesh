@@ -1,4 +1,4 @@
-import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { expect, type Page } from '@playwright/test'
 import { readBill, submitPayment } from './billing-payments.fixture.ts'
 import { issueDoctorImagingOrPathologyRequest, issueDoctorLaboratoryRequest, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
@@ -11,7 +11,6 @@ const investigationEvents = kinds.flatMap(kind => ['accept', 'start', 'report'].
 /** 所有正式申请均来自当前医生页面；可复用同次就诊已有的未缴检验申请。 */
 export async function issueBillableInvestigations(doctor: Page, laboratory?: string): Promise<InvestigationIds> {
   const laboratoryId = laboratory ?? await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
-  await investigationCategoryTab(doctor).click()
   const hemoglobin = await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   return {
     laboratory: laboratoryId,
@@ -81,19 +80,24 @@ export async function collectAndObserveInvestigationReports(doctor: Page, cashie
 
   await doctor.reload()
   await openWorkspaceTab(doctor, '检验')
+  // 多类报告回报后，概览区提供按类别筛选胶囊
+  const reportFilter = doctor.getByRole('group', { name: '按类别筛选报告', exact: true })
+  await expect(reportFilter).toBeVisible()
+  await expect(reportFilter.getByRole('button', { name: /^放射检查/ })).toBeVisible()
+  await expect(reportFilter.getByRole('button', { name: /^病理会诊/ })).toBeVisible()
   await doctor.getByRole('button', { name: /^继续开单/ }).click()
-  await investigationCategoryTab(doctor).click()
   await doctor.getByRole('button', { name: '合成白细胞计数 待查看', exact: true }).click()
   await expect(doctor.getByRole('heading', { name: '合成白细胞计数 · 检验报告', exact: true })).toBeVisible()
   await expect(doctor.getByRole('table').getByText('11.2', { exact: true })).toBeVisible()
   await doctor.getByRole('button', { name: '合成血红蛋白 待查看', exact: true }).click()
   await expect(doctor.getByRole('heading', { name: '合成血红蛋白 · 检验报告', exact: true })).toBeVisible()
   await expect(doctor.getByRole('table').getByText('135', { exact: true })).toBeVisible()
-  await doctor.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
+  const issuedFilter = doctor.getByRole('group', { name: '按类别筛选已开具申请', exact: true })
+  await issuedFilter.getByRole('button', { name: /^放射检查/ }).click()
   await doctor.getByRole('button', { name: '胸片 待查看', exact: true }).click()
   await expect(doctor.getByRole('region', { name: '放射申请详情', exact: true }).getByText(reported.imaging!.report!.impression, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开影像', exact: true })).toBeVisible()
-  await doctor.getByRole('tab', { name: /^病理会诊(?:\s+\d+)?$/ }).click()
+  await issuedFilter.getByRole('button', { name: /^病理会诊/ }).click()
   await doctor.getByRole('button', { name: '乳腺切片病理会诊 待查看', exact: true }).click()
   await expect(doctor.getByRole('region', { name: '申请详情', exact: true }).getByText(reported.pathology!.report!.diagnosis, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开切片', exact: true })).toBeVisible()

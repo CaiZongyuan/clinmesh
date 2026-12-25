@@ -84,7 +84,6 @@ test('检查页缺项待补、签批预演警示与填放行理由签批', async
   await openDsapScenario(page, dsapApp, chestWallPainLowRisk)
   await selectDsapPatient(page, chestWallPainLowRisk)
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
   await addInlineExamination(page, { name: '常规十二导联心电图', indication: '左侧胸壁压痛，排除心源性胸痛' })
 
   const line = page.locator('[data-pending-indication]')
@@ -115,8 +114,7 @@ test('检查页缺项待补、签批预演警示与填放行理由签批', async
   expect((await signResponse).status()).toBe(200)
 
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
-  await expect(page.getByRole('tab', { name: '功能检查', exact: true })).toBeVisible()
+  await expect(page.getByText('暂无待签批检验检查项目', { exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: '申请列表', exact: true })).toBeVisible()
   expect(signBodies).toHaveLength(1)
   expect(signBodies[0]).toMatchObject({
@@ -178,8 +176,7 @@ test('放射检查待签批行：行下显示缺项待补', async ({ page, dsapA
   expect(staged.status(), await staged.text()).toBe(200)
   await selectDsapPatient(page, chestWallPainLowRisk)
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: '放射检查 1', exact: true }).click()
-  const row = page.getByRole('region', { name: '待签批放射检查', exact: true }).locator('[data-changeset-row-mode="adopted"]').filter({ hasText: '胸部 CT 平扫' })
+  const row = page.getByRole('region', { name: '待签批检验检查', exact: true }).locator('[data-changeset-row-mode="adopted"]').filter({ hasText: '胸部 CT 平扫' })
   await expect(row).toHaveCount(1)
   await expect(row.locator('[data-pending-indication]')).toContainText(pendingMessage)
   await shoot(page, 'imaging-row', row)

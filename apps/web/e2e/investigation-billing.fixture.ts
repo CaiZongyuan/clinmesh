@@ -174,11 +174,12 @@ export async function startDoctorFirstVisit(page: Page, password: string) {
 export async function issueDoctorLaboratoryRequest(page: Page, item: { query: string; name: string; code: string; priceYuan?: string }) {
   await addInlineLaboratory(page, { query: item.query, name: item.name, code: item.code })
   const laboratory = investigationLaboratoryPanel(page)
-  const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
+  const pending = laboratory.getByRole('region', { name: '待签批检验检查', exact: true })
   await expect(pending.getByText(`本院门诊价格：¥${item.priceYuan ?? '8.00'} / 项目 · 数量 1`, { exact: true })).toBeVisible()
   const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: ['检验申请'] })
   const [id] = await extractIssuedInvestigationRequestIds(signResponse, 'laboratory')
   if (id === undefined) throw new Error('Expected the original laboratory request identity')
+  await laboratory.getByRole('region', { name: '申请列表', exact: true }).getByRole('button', { name: `${item.name} 待执行`, exact: true }).click()
   await expect(laboratory.getByRole('region', { name: '申请收费信息', exact: true }).getByText('待缴费', { exact: true })).toBeVisible()
   return id
 }
@@ -192,11 +193,10 @@ export async function readDoctorBillingCase(page: Page, server: { origin: string
 export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'imaging' | 'pathology') {
   const imaging = kind === 'imaging'
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: imaging ? /^放射检查/ : /^病理会诊/ }).click()
   if (imaging) {
     await addInlineImaging(page, { name: '胸片', indication: '咳嗽两周，合成收费验证。' })
   } else {
-    await page.getByRole('button', { name: '添加病理会诊', exact: true }).click()
+    await page.getByRole('button', { name: /^病理会诊/ }).click()
     const composer = page.getByRole('dialog', { name: '选择病理会诊', exact: true })
     await composer.getByRole('button', { name: /^乳腺切片病理会诊/ }).click()
     await composer.getByLabel('会诊目的', { exact: true }).fill('复核既往手术切片，合成收费验证。')
@@ -204,11 +204,12 @@ export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'im
     await composer.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(composer).toHaveCount(0)
   }
-  const pending = page.getByRole('region', { name: imaging ? '待签批放射检查' : '待签批病理会诊', exact: true })
+  const pending = page.getByRole('region', { name: imaging ? '待签批检验检查' : '待签批病理会诊', exact: true })
   await expect(pending.getByText(imaging ? '本院门诊价格：¥80.00 / 次检查 · 数量 1' : '本院门诊价格：¥200.00 / 次会诊 · 数量 1', { exact: true })).toBeVisible()
   const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: [imaging ? '放射检查' : '病理会诊'] })
   const [id] = await extractIssuedInvestigationRequestIds(signResponse, kind)
   if (id === undefined) throw new Error('Expected the original investigation request identity')
+  await page.getByRole('region', { name: '申请列表', exact: true }).getByRole('button', { name: `${imaging ? '胸片' : '乳腺切片病理会诊'} 待执行`, exact: true }).click()
   await expect(page.getByRole('region', { name: '申请收费信息', exact: true }).getByText('待缴费', { exact: true })).toBeVisible()
   return id
 }

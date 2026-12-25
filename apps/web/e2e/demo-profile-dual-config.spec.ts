@@ -141,17 +141,14 @@ test('T04 真实入口双配置回归：首期演示配置与完整医院配置�
         await expect(banner.getByRole('button', { name: '检查结果闭环' })).toBeVisible()
       }
 
-      // 切换到检验页签，核对病理会诊页签显隐
+      // 切换到检验页签，核对统一聚合开单工作区与病理会诊入口按配置显隐
       await page.getByRole('tablist', { name: '工作分区' }).getByRole('tab', { name: '检验', exact: true }).click()
-      const invTabs = page.getByRole('tablist', { name: '检查分类' })
-      await expect(invTabs).toBeVisible()
-      await expect(invTabs.getByRole('tab', { name: /^检验/ })).toBeVisible()
-      await expect(invTabs.getByRole('tab', { name: /^放射检查/ })).toBeVisible()
-      await expect(invTabs.getByRole('tab', { name: /^功能检查/ })).toBeVisible()
+      await expect(page.getByRole('tablist', { name: '检查分类' })).toHaveCount(0)
+      await expect(page.getByRole('combobox', { name: '搜索并添加检验检查项目', exact: true })).toBeVisible()
       if (demoProfile === 'm1-outpatient') {
-        await expect(invTabs.getByRole('tab', { name: /^病理会诊/ })).toHaveCount(0)
+        await expect(page.getByRole('button', { name: /^病理会诊/ })).toHaveCount(0)
       } else {
-        await expect(invTabs.getByRole('tab', { name: /^病理会诊/ })).toBeVisible()
+        await expect(page.getByRole('button', { name: /^病理会诊/ })).toBeVisible()
       }
     } finally {
       await context.close()

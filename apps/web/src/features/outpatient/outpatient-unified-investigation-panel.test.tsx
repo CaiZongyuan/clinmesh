@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import type {
-  CaseLaboratoryCatalogSearch,
-  DoctorCaseDetail,
-  ExaminationServiceSnapshot,
-  ImagingServiceSnapshot,
+import {
+  doctorCaseDetailSchema,
+  type CaseLaboratoryCatalogSearch,
+  type DoctorCaseDetail,
+  type ExaminationServiceSnapshot,
+  type ImagingServiceSnapshot,
 } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
@@ -153,7 +154,6 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
     }))
 
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
-    const onOpenPathology = vi.fn()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -175,7 +175,6 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
             laboratoryCatalog={[]}
             locale="zh-CN"
             messages={getWorkspaceMessages('zh-CN')}
-            onOpenPathology={onOpenPathology}
             pathologyDisabled={false}
             readOnly={false}
             referenceSearch={{
@@ -194,22 +193,27 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
 
     const user = userEvent.setup()
 
-    // Unpriced lab item disabled with explicit reason
-    expect(await screen.findByRole('button', { name: '未定价专项检验（未配置门诊价格）' })).toHaveProperty('disabled', true)
+    // High-frequency matrix is removed; quick-add strip is permanently visible at footer
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /高频勾选板/ })).toBeNull()
+    const quickStrip = document.querySelector('[data-inline-quick-strip]') as HTMLElement
+    expect(quickStrip).not.toBeNull()
 
-    // 1-click check from 3-column matrix across Lab + Functional Exam
-    await user.click(screen.getByRole('button', { name: '血常规五分类' }))
-    await user.click(await screen.findByRole('button', { name: '常规十二导联心电图' }))
+    // 1-click quick-add chips across Lab + Functional Exam
+    await user.click(within(quickStrip).getByRole('button', { name: '血常规五分类' }))
+    await user.click(await within(quickStrip).findByRole('button', { name: '常规十二导联心电图' }))
 
-    // Cross-category inline autocomplete search adds Imaging (Radiology) via pinyin/code
+    // Cross-category inline autocomplete search shows unpriced item disabled and adds Imaging (Radiology) via code
     const searchInput = screen.getByRole('combobox', { name: '搜索并添加检验检查项目' })
     await user.click(searchInput)
+    const initialListbox = await screen.findByRole('listbox', { name: '搜索并添加检验检查项目' })
+    expect(within(initialListbox).getByRole('option', { name: /未定价专项检验/ }).getAttribute('aria-disabled')).toBe('true')
     await user.type(searchInput, 'CT')
     const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验检查项目' })
     await user.click(within(listbox).getByRole('option', { name: /胸部 CT 平扫/ }))
 
-    // Also check a serum lab item so two distinct cap colors aggregate in footer
-    await user.click(screen.getByRole('button', { name: '肝肾功能生化' }))
+    // Also pick a serum lab item from permanent quick strip so two distinct cap colors aggregate in footer
+    await user.click(within(quickStrip).getByRole('button', { name: '肝肾功能生化' }))
 
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
 
@@ -236,19 +240,12 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
     expect(summaryEl.textContent).toContain('心功能室 ×1')
     expect(summaryEl.textContent).toContain('放射科 ×1')
     expect(pending.getByText(/待签 4 项 · 预估合计 ¥335\.00/)).toBeTruthy()
-
-    // Pathology consultation toolbar entry delegates cleanly to Pathology tab (modal kept there)
-    await user.click(pending.getByRole('button', { name: '病理会诊' }))
-    expect(onOpenPathology).toHaveBeenCalledTimes(1)
-
-    // Collapse high-frequency matrix -> quick strip remains available
-    await user.click(pending.getByRole('button', { name: '收起高频勾选板' }))
-    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    expect(pending.getByRole('button', { name: '病理会诊' })).toBeTruthy()
 
     client.clear()
   })
 
-  it('keeps high-frequency lab matrix intact after remote search filters and disables unavailable exam services', async () => {
+  it('keeps permanent quick-add strip intact after remote search filters and disables unavailable exam services in search', async () => {
     const unavailableExam: ExaminationServiceSnapshot = {
       ...examEcg,
       id: 'exam-unavailable',
@@ -293,7 +290,6 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
             laboratoryCatalog={[]}
             locale="zh-CN"
             messages={getWorkspaceMessages('zh-CN')}
-            onOpenPathology={vi.fn()}
             pathologyDisabled={false}
             readOnly={false}
             referenceSearch={{
@@ -313,16 +309,19 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
     const { rerender } = render(makePanel([labCbc, labChem]))
     const user = userEvent.setup()
 
-    expect(await screen.findByRole('button', { name: '暂未开展功能检查（本院当前未开展）' })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('button', { name: '血常规五分类' })).toBeTruthy()
+    const quickStrip = document.querySelector('[data-inline-quick-strip]') as HTMLElement
+    expect(within(quickStrip).getByRole('button', { name: '血常规五分类' })).toBeTruthy()
+    expect(within(quickStrip).queryByRole('button', { name: '暂未开展功能检查' })).toBeNull()
 
-    // Typing a query in bottom combobox and receiving empty remote search results does NOT wipe the high-frequency lab matrix
+    // Unavailable exam is disabled in cross-category search; empty remote search does NOT wipe baseline quick strip
     const searchInput = screen.getByRole('combobox', { name: '搜索并添加检验检查项目' })
     await user.click(searchInput)
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验检查项目' })
+    expect(within(listbox).getByRole('option', { name: /暂未开展功能检查/ }).getAttribute('aria-disabled')).toBe('true')
     await user.type(searchInput, 'CT')
     rerender(makePanel([]))
-    expect(screen.getByRole('button', { name: '血常规五分类' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '肝肾功能生化' })).toBeTruthy()
+    expect(within(quickStrip).getByRole('button', { name: '血常规五分类' })).toBeTruthy()
+    expect(within(quickStrip).getByRole('button', { name: '肝肾功能生化' })).toBeTruthy()
 
     client.clear()
   })
@@ -467,7 +466,6 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
             laboratoryCatalog={[]}
             locale="zh-CN"
             messages={getWorkspaceMessages('zh-CN')}
-            onOpenPathology={vi.fn()}
             pathologyDisabled={false}
             readOnly={false}
             referenceSearch={{
@@ -484,16 +482,184 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
       </QueryClientProvider>,
     )
 
-    // Wait for pack rule-out bar to expand and display labChem, then collapse matrix to inspect quickStrip
+    // Wait for pack rule-out bar to expand and display labChem; quickStrip is permanently visible
     expect(await screen.findByText('排雷 1 项')).toBeTruthy()
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '收起高频勾选板' }))
     const quickStrip = document.querySelector('[data-inline-quick-strip]')!
     expect(quickStrip).not.toBeNull()
     // labCr stays in quickStrip; labCbc (AI suggestion) and labChem (pack rule-out) are both excluded
     expect(within(quickStrip as HTMLElement).getByRole('button', { name: labCr.nameZh })).toBeTruthy()
     expect(within(quickStrip as HTMLElement).queryByRole('button', { name: labCbc.nameZh })).toBeNull()
     expect(within(quickStrip as HTMLElement).queryByRole('button', { name: labChem.nameZh })).toBeNull()
+
+    client.clear()
+  })
+
+  it('opens PathologyComposerDialog directly from toolbar and renders lightweight pending pathology block + issued category filter', async () => {
+    const pathologyService = {
+      applicability: '既往乳腺手术切片会诊',
+      bodySite: '乳腺',
+      code: 'PATH-BREAST-01',
+      department: '病理科',
+      examCode: 'breast-slide-consultation',
+      id: 'path-breast-consult',
+      name: '乳腺切片病理会诊',
+      outpatientBilling: {
+        currency: 'CNY' as const,
+        effectiveOn: '2026-01-01',
+        id: 'price-path',
+        priceFen: 18000,
+        source: 'synthetic',
+        unit: '次',
+        version: 1,
+      },
+      reportSections: ['specimen', 'microscopy', 'diagnosis', 'immunohistochemistry', 'note'],
+      specimenType: 'HE 染色切片',
+      stain: 'HE',
+      version: 1,
+    }
+    const sourceProcedure = {
+      code: 'BREAST-EXCISION',
+      display: '右乳肿物切除术',
+      performedAt: '2026-03-10T09:00:00+08:00',
+      sourceReference: 'Procedure/proc-1',
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path.endsWith('/examination-services')) return Response.json({ items: [{ available: true, service: examEcg }] })
+      if (path.endsWith('/imaging-services')) return Response.json({ items: [{ available: true, service: imagingCt }] })
+      if (path.endsWith('/pathology-services')) {
+        return Response.json({ items: [{ available: true, service: pathologyService, sourceProcedures: [sourceProcedure] }] })
+      }
+      return Response.json({ items: [], cards: [], packs: [] })
+    }))
+
+    const detailWithIssued = doctorCaseDetailSchema.parse({
+      ...baseDetail,
+      laboratoryRequests: {
+        draftVersion: 0,
+        reportingSupported: true,
+        requests: [{
+          catalogItemId: labCbc.id,
+          id: 'lab-req-1',
+          indicationCode: 'clinical-evaluation',
+          laboratoryService: labCbc,
+          previousReports: [],
+          serviceRequestId: 'sr-lab-1',
+          serviceRequestVersion: '1',
+          status: 'issued',
+          taskId: 'task-lab-1',
+          taskVersion: '1',
+          version: 1,
+        }],
+      },
+      imagingRequests: {
+        draftVersion: 0,
+        requests: [{
+          id: 'img-req-1',
+          indication: '排查肺炎',
+          previousReports: [],
+          report: {
+            diagnosticReportId: 'img-rep-1',
+            diagnosticReportVersion: '1',
+            examinedAt: '2026-12-25T09:00:00+08:00',
+            findings: '双肺纹理清晰。',
+            impression: '胸部 CT 平扫未见明确急性渗出。',
+            issuedAt: '2026-12-25T09:30:00+08:00',
+            revisionNumber: 1,
+            status: 'final',
+            studyId: 'study-ct-1',
+            technique: '轴位平扫',
+          },
+          service: imagingCt,
+          serviceRequestId: 'sr-img-1',
+          serviceRequestVersion: '1',
+          status: 'reported',
+          taskId: 'task-img-1',
+          taskVersion: '1',
+          version: 1,
+        }],
+      },
+    })
+
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <OutpatientTestChangesetProvider recorder={recorder} subjectId={detailWithIssued.caseId}>
+          <OutpatientUnifiedInvestigationPanel
+            active
+            detail={detailWithIssued}
+            imagingActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            laboratoryActions={{
+              correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
+              deleteDraft: { error: null, onSubmit: vi.fn(), pending: false },
+              issue: { error: null, onSubmit: vi.fn(), pending: false },
+              save: { error: null, onSubmit: vi.fn(), pending: false },
+            }}
+            laboratoryCatalog={[]}
+            locale="zh-CN"
+            messages={getWorkspaceMessages('zh-CN')}
+            pathologyActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            pathologyDisabled={false}
+            readOnly={false}
+            referenceSearch={{
+              data: { items: [labCbc], page: 1, pageSize: 20, total: 1 },
+              error: null,
+              isError: false,
+              isFetching: false,
+              isPending: false,
+              onSearch: vi.fn(),
+            }}
+            showCorrection={false}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    )
+
+    const user = userEvent.setup()
+    // Initially no pending pathology block clutters the workspace
+    expect(screen.queryByRole('region', { name: '待签批病理会诊' })).toBeNull()
+
+    // Open PathologyComposerDialog directly from toolbar button and add a pathology consultation
+    await user.click(screen.getByRole('button', { name: '病理会诊' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '选择病理会诊' }))
+    await user.click(await dialog.findByRole('button', { name: /乳腺切片病理会诊/ }))
+    await user.type(dialog.getByRole('textbox', { name: '会诊目的' }), '复核手术切缘与病理分型')
+    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+
+    // Lightweight pending pathology block now appears beneath the unified table
+    const pendingPathology = within(await screen.findByRole('region', { name: '待签批病理会诊' }))
+    expect(pendingPathology.getByText('乳腺切片病理会诊')).toBeTruthy()
+    expect(pendingPathology.getByText('复核手术切缘与病理分型')).toBeTruthy()
+
+    // Issued requests area sorts unread imaging report first under default "全部",
+    // and category filter pills immediately reconcile the right-hand detail pane.
+    const issuedList = within(screen.getByRole('region', { name: '申请列表' }))
+    const issuedButtons = issuedList.getAllByRole('button').filter(button => button.getAttribute('aria-pressed') !== null && !button.closest('[data-issued-category-filter]') && !button.closest('[data-view-switch]'))
+    expect(issuedButtons[0]?.getAttribute('aria-label')).toContain('胸部 CT 平扫')
+    expect(issuedButtons[0]?.getAttribute('aria-pressed')).toBe('true')
+    const detailPane = within(screen.getByRole('region', { name: '申请详情' }))
+    expect(await detailPane.findByText('胸部 CT 平扫未见明确急性渗出。')).toBeTruthy()
+
+    const categoryFilter = within(issuedList.getByRole('group', { name: '按类别筛选已开具申请' }))
+    await user.click(categoryFilter.getByRole('button', { name: /检验/ }))
+    expect(issuedList.getByRole('button', { name: /血常规五分类/ })).toBeTruthy()
+    expect(issuedList.queryByRole('button', { name: /胸部 CT 平扫/ })).toBeNull()
+    expect(detailPane.getByRole('heading', { name: '血常规五分类' })).toBeTruthy()
+
+    await user.click(categoryFilter.getByRole('button', { name: /放射检查/ }))
+    expect(issuedList.getByRole('button', { name: /胸部 CT 平扫/ })).toBeTruthy()
+    expect(issuedList.queryByRole('button', { name: /血常规五分类/ })).toBeNull()
+    expect(await detailPane.findByText('胸部 CT 平扫未见明确急性渗出。')).toBeTruthy()
 
     client.clear()
   })

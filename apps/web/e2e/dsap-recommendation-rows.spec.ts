@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
-import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 /*
  * 专病包建议行界面：排雷清单逐项进「待签批检验项目」、外院待核实链接、识别包只提示行。
@@ -44,8 +44,7 @@ test('排雷清单：逐项进待签批检验项目并标来源与目的，已�
   await openWorkspaceTab(page, '检验')
   // 病例已有待阅报告，首屏先列报告，开单区需展开。
   await page.getByRole('button', { name: /^继续开单/ }).click()
-  await investigationCategoryTab(page, '检验', { exact: true }).click()
-  const panel = page.getByRole('region', { name: '待签批检验项目', exact: true })
+  const panel = page.getByRole('region', { name: '待签批检验检查', exact: true })
   const troponin = panel.getByRole('group', { name: byId('serial-hs-ctni').labelZh })
   const dDimer = panel.getByRole('group', { name: byId('d-dimer').labelZh })
   const creatinine = panel.getByRole('group', { name: renalItem.labelZh })
@@ -133,12 +132,11 @@ test('识别包：仅存只提示识别卡时默认折叠为摘要条，展开�
   const card = before.prompts.cards.find(item => item.category === 'recognition')!
   const packTitle = before.packs.packs.find(pack => pack.packId === card.packId)!.titleZh
 
-  // 后端给的建议确诊检查进「待签批检验项目」，仅存只提示识别卡时默认折叠，展开后可见本院未开展详情与可开立项。
+  // 后端给的建议确诊检查进「待签批检验检查」，仅存只提示识别卡时默认折叠，展开后可见本院未开展详情与可开立项。
   const workup = card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order')
   expect(workup.length).toBeGreaterThan(0)
   await openWorkspaceTab(page, '检验')
-  await investigationCategoryTab(page, '检验', { exact: true }).click()
-  const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
+  const labPanel = page.getByRole('region', { name: '待签批检验检查', exact: true })
   const labPackBar = labPanel.locator('[data-pack-suggestions]')
   await expect(labPackBar).toHaveAttribute('data-pack-suggestions-expanded', 'false')
   // 独立「外院记录核实」区：直接展示每条外院 LDL-C 的具体数值与日期，逐条核实后保留数值并改显已核实；
@@ -206,7 +204,6 @@ test('识别包：仅存只提示识别卡时默认折叠为摘要条，展开�
 
   // 忽略识别卡后切回检验页，尚未核实的 2025-07-18 外院结果仍保留在「外院记录核实」区可继续逐条核实。
   await openWorkspaceTab(page, '检验')
-  await investigationCategoryTab(page, '检验', { exact: true }).click()
   const afterVerifyRegion = labPanel.getByRole('region', { name: '外院记录核实', exact: true })
   await expect(afterVerifyRegion).toContainText(/5\.8 mmol\/L.*2025-07-18/)
   await expect(afterVerifyRegion.getByRole('button', { name: '核实外院结果' })).toBeVisible()

@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { investigationCategoryTab, investigationLaboratoryPanel } from './workspace-tabs.fixture.ts'
+import { investigationLaboratoryPanel } from './workspace-tabs.fixture.ts'
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -126,19 +126,15 @@ export async function addInlineLaboratory(
     readonly query: string
     readonly name: string
     readonly code?: string
-    readonly ensureLabTab?: boolean
   },
 ): Promise<void> {
-  if (options.ensureLabTab !== false) {
-    await investigationCategoryTab(page).click()
-  }
   const laboratory = investigationLaboratoryPanel(page)
-  const combobox = laboratory.getByRole('combobox', { name: '搜索并添加检验项目', exact: true })
+  const combobox = laboratory.getByRole('combobox', { name: '搜索并添加检验检查项目', exact: true })
   await expect(combobox).toBeVisible()
   const matcher = options.code
     ? new RegExp(`${escapeRegex(options.name)}.*${escapeRegex(options.code)}`)
     : new RegExp(escapeRegex(options.name))
-  await selectFromInlineCombobox(page, combobox, '搜索并添加检验项目', {
+  await selectFromInlineCombobox(page, combobox, '搜索并添加检验检查项目', {
     query: options.query,
     optionMatcher: matcher,
   })
@@ -152,9 +148,9 @@ export async function addInlineExamination(
     readonly indication?: string
   },
 ): Promise<void> {
-  const combobox = page.getByRole('combobox', { name: '搜索并添加功能检查', exact: true })
+  const combobox = page.getByRole('combobox', { name: '搜索并添加检验检查项目', exact: true })
   await expect(combobox).toBeVisible()
-  await selectFromInlineCombobox(page, combobox, '搜索并添加功能检查', {
+  await selectFromInlineCombobox(page, combobox, '搜索并添加检验检查项目', {
     query: options.query ?? options.name,
     optionMatcher: new RegExp(escapeRegex(options.name)),
   })
@@ -171,9 +167,9 @@ export async function addInlineImaging(
     readonly indication?: string
   },
 ): Promise<void> {
-  const combobox = page.getByRole('combobox', { name: '搜索并添加放射检查', exact: true })
+  const combobox = page.getByRole('combobox', { name: '搜索并添加检验检查项目', exact: true })
   await expect(combobox).toBeVisible()
-  await selectFromInlineCombobox(page, combobox, '搜索并添加放射检查', {
+  await selectFromInlineCombobox(page, combobox, '搜索并添加检验检查项目', {
     query: options.query ?? options.name,
     optionMatcher: new RegExp(escapeRegex(options.name)),
   })

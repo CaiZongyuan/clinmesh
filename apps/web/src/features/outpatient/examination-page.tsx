@@ -45,14 +45,11 @@ import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import {
   DEFAULT_INLINE_INDICATION_EN,
   DEFAULT_INLINE_INDICATION_ZH,
-  HighFrequencyInvestigationMatrix,
   InlineIndicationTextCell,
   InlineInvestigationTable,
   formatInlinePriceFen,
   type InlineInvestigationAdoptedRow,
   type InlineInvestigationAgentRow,
-  type InvestigationMatrixGroup,
-  type InvestigationMatrixItem,
   type SpecimenFooterEntry,
 } from './outpatient-inline-investigation-grid.tsx'
 
@@ -125,8 +122,6 @@ export function ExaminationPage({
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(examGroup)
 
   const requests = state?.requests ?? []
-  const hasReturnedReports = requests.some(request => request.report !== undefined)
-  const [matrixOpen, setMatrixOpen] = useState(!hasReturnedReports)
   const [searchInput, setSearchInput] = useState('')
   const [notice, setNotice] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
@@ -263,38 +258,6 @@ export function ExaminationPage({
 
   const defaultIndication = zh ? DEFAULT_INLINE_INDICATION_ZH : DEFAULT_INLINE_INDICATION_EN
 
-  const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
-    if (catalogEntries.length === 0) return []
-    const items: InvestigationMatrixItem[] = catalogEntries.map(({ available, service }) => {
-      const checked = adoptedByServiceId.has(service.id)
-      return {
-        id: service.id,
-        kind: 'examination',
-        name: service.name,
-        code: service.code,
-        checked,
-        priceFen: service.outpatientBilling?.priceFen,
-        disabled: !available || (!checked && adoptedItems.length >= 8),
-        disabledReason: !available ? (zh ? '本院当前未开展' : 'Not currently available') : undefined,
-      }
-    })
-    return [{
-      id: 'exam-common',
-      title: zh ? '高频功能检查' : 'Functional examinations',
-      items,
-    }]
-  }, [adoptedByServiceId, adoptedItems.length, catalogEntries, zh])
-
-  const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
-    if (readOnly || mutationPending) return
-    const existing = adoptedByServiceId.get(tile.id)
-    if (existing !== undefined) {
-      void removeExaminationRow(existing.rowId)
-      return
-    }
-    void upsertExamination(tile.id, defaultIndication)
-  }
-
   const autocompleteOptions = useMemo<InlineCatalogOption<{ available: boolean; service: ExaminationServiceSnapshot }>[]>(() => {
     const trimmed = searchInput.trim()
     const filtered = trimmed === ''
@@ -330,16 +293,26 @@ export function ExaminationPage({
     })
   }, [adoptedByServiceId, catalogEntries, searchInput, zh])
 
+  const excludedQuickExamIds = useMemo(() => {
+    const ids = new Set<string>(adoptedByServiceId.keys())
+    for (const draft of safeDrafts) {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') continue
+      const parsed = parseAgentExamItem(draft)
+      if (parsed !== undefined) ids.add(parsed.serviceId)
+    }
+    return ids
+  }, [adoptedByServiceId, safeDrafts])
+
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => (
     catalogEntries
-      .filter(entry => entry.available && !adoptedByServiceId.has(entry.service.id))
+      .filter(entry => entry.available && !excludedQuickExamIds.has(entry.service.id))
       .slice(0, 6)
       .map(entry => ({
         id: entry.service.id,
         label: entry.service.name,
         disabled: adoptedItems.length >= 8,
       }))
-  ), [adoptedByServiceId, adoptedItems.length, catalogEntries])
+  ), [adoptedItems.length, catalogEntries, excludedQuickExamIds])
 
   const safeGroupDrafts = examGroup === undefined ? [] : filterSafeAgentDrafts(examGroup.groupKind, examGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
@@ -493,14 +466,6 @@ export function ExaminationPage({
                 onApply={handleApplyOrderSet}
                 target={{ caseId: detail.caseId, scope: 'outpatient' }}
               />
-              {matrixOpen && matrixGroups.length > 0 ? (
-                <HighFrequencyInvestigationMatrix
-                  disabled={mutationPending}
-                  groups={matrixGroups}
-                  locale={locale}
-                  onToggle={handleToggleMatrixItem}
-                />
-              ) : null}
             </div>
           )
         }
@@ -523,8 +488,6 @@ export function ExaminationPage({
               footerEntries={footerEntries}
               incompleteDrafts={incompleteDrafts}
               locale={locale}
-              matrixOpen={matrixOpen}
-              matrixToggleAvailable={matrixGroups.length > 0}
               notice={notice}
               onAdoptAll={() => {
                 if (examGroup && eligibleDrafts.length > 0) {
@@ -539,7 +502,6 @@ export function ExaminationPage({
               onDismissExpiredRemoval={draft => { if (examGroup) controller?.dismissDraft(examGroup.groupId, draft.draftId) }}
               onDismissIncomplete={draft => { if (examGroup) controller?.dismissDraft(examGroup.groupId, draft.draftId) }}
               onQuickPick={id => { void upsertExamination(id, defaultIndication) }}
-              onToggleMatrix={() => setMatrixOpen(current => !current)}
               onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
               pending={mutationPending}
               quickItems={quickStripItems}

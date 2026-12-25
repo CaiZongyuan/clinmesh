@@ -1,6 +1,5 @@
 import {
   groupInvestigationDispatchUnits,
-  resolveLaboratorySpecimenContainer,
   type DispatchableInvestigationItem,
 } from '@clinmesh/core/laboratory-specimen-container'
 import type {
@@ -18,11 +17,7 @@ import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { cn } from '@clinmesh/ui/lib/utils'
 import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
   CircleAlertIcon,
-  LayoutGridIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react'
@@ -92,114 +87,6 @@ export function investigationKindBadgeVariant(kind: InlineInvestigationKind): 'i
   if (kind === 'laboratory') return 'info'
   if (kind === 'examination') return 'secondary'
   return 'outline'
-}
-
-export interface InvestigationMatrixItem {
-  readonly id: string
-  readonly kind: InlineInvestigationKind
-  readonly name: string
-  readonly code?: string | undefined
-  readonly checked: boolean
-  readonly priceFen?: number | undefined
-  readonly capColor?: LaboratorySpecimenContainer['capColor'] | undefined
-  readonly disabled?: boolean | undefined
-  readonly disabledReason?: string | undefined
-}
-
-export interface InvestigationMatrixGroup {
-  readonly id: string
-  readonly title: string
-  readonly items: readonly InvestigationMatrixItem[]
-}
-
-export function HighFrequencyInvestigationMatrix({
-  disabled = false,
-  groups,
-  locale,
-  onToggle,
-}: {
-  readonly disabled?: boolean | undefined
-  readonly groups: readonly InvestigationMatrixGroup[]
-  readonly locale: WorkspaceLocale
-  readonly onToggle: (item: InvestigationMatrixItem) => void
-}): React.JSX.Element | null {
-  const nonEmptyGroups = groups.filter(group => group.items.length > 0)
-  if (nonEmptyGroups.length === 0) return null
-  const zh = locale === 'zh-CN'
-  const gridColsClass = nonEmptyGroups.length === 1
-    ? 'grid-cols-1'
-    : nonEmptyGroups.length === 2
-      ? 'grid-cols-1 @min-[540px]/inv-matrix:grid-cols-2'
-      : 'grid-cols-1 @min-[540px]/inv-matrix:grid-cols-2 @min-[760px]/inv-matrix:grid-cols-3'
-
-  return (
-    <div
-      aria-label={zh ? '高频检验检查勾选板' : 'High-frequency investigation matrix'}
-      className="@container/inv-matrix rounded-lg border bg-muted/25 p-2.5"
-      data-investigation-matrix=""
-      role="group"
-    >
-      <div className={cn('grid gap-2.5', gridColsClass)}>
-        {nonEmptyGroups.map(group => (
-          <div className="flex min-w-0 flex-col gap-1.5 rounded-md border bg-card p-2" key={group.id}>
-            <div className="px-1 text-[11px] font-semibold tracking-wide text-muted-foreground">
-              {group.title}
-            </div>
-            <div className="flex flex-col gap-1">
-              {group.items.map((item) => {
-                const isDisabled = disabled || item.disabled === true
-                const ariaLabel = item.disabledReason
-                  ? `${item.name}（${item.disabledReason}）`
-                  : item.name
-                return (
-                  <Button
-                    key={`${item.kind}:${item.id}`}
-                    agentResponsibility
-                    aria-label={ariaLabel}
-                    aria-pressed={item.checked}
-                    className={cn(
-                      'h-auto min-h-7.5 w-full justify-start gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-normal whitespace-normal shadow-none',
-                      item.checked
-                        ? 'border-info/45 bg-info/10 text-foreground hover:bg-info/15'
-                        : 'border-transparent bg-transparent text-foreground hover:border-border hover:bg-muted/60',
-                      isDisabled && 'opacity-50',
-                    )}
-                    disabled={isDisabled}
-                    onClick={() => onToggle(item)}
-                    size="xs"
-                    title={item.disabledReason ?? item.name}
-                    type="button"
-                    variant="ghost"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'flex size-3.5 shrink-0 items-center justify-center rounded-xs border',
-                        item.checked
-                          ? 'border-info bg-info text-info-foreground'
-                          : 'border-input bg-card',
-                      )}
-                    >
-                      {item.checked ? <CheckIcon className="size-2.5" /> : null}
-                    </span>
-                    {item.capColor !== undefined ? <SpecimenCapDot capColor={item.capColor} className="size-2" /> : null}
-                    <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
-                    {item.disabledReason ? (
-                      <span className="shrink-0 text-[11px] text-warning">{item.disabledReason}</span>
-                    ) : item.priceFen !== undefined ? (
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                        {formatInlinePriceFen(item.priceFen)}
-                      </span>
-                    ) : null}
-                  </Button>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
 }
 
 export interface SpecimenFooterEntry extends DispatchableInvestigationItem {
@@ -486,29 +373,6 @@ export interface InlineInvestigationAgentRow {
   readonly onDismiss: () => void
 }
 
-export function resolveLabMatrixGroupKey(
-  item: {
-    readonly referenceConcept?: { readonly code?: string | undefined } | undefined
-    readonly specimen?: { readonly code?: string | undefined; readonly display?: string | null | undefined } | undefined
-    readonly specimenContainer?: LaboratorySpecimenContainer | null | undefined
-  },
-  locale: WorkspaceLocale,
-): { readonly id: string; readonly title: string; readonly capColor: LaboratorySpecimenContainer['capColor'] } {
-  const zh = locale === 'zh-CN'
-  const container = resolveLaboratorySpecimenContainer({
-    referenceCode: item.referenceConcept?.code,
-    specimen: item.specimen,
-    specimenContainer: item.specimenContainer,
-  })
-  if (container.capColor === 'purple') {
-    return { id: 'lab-purple', title: zh ? '全血 / 紫头管' : 'Whole blood · Purple', capColor: container.capColor }
-  }
-  if (container.capColor === 'yellow') {
-    return { id: 'lab-yellow', title: zh ? '血清生化 / 黄头管' : 'Serum · Yellow', capColor: container.capColor }
-  }
-  return { id: 'lab-other', title: zh ? '凝血 · 尿液 · 其他检验' : 'Coagulation · Urine · Other', capColor: container.capColor }
-}
-
 export function InlineInvestigationTable({
   addRowControl,
   adoptedRows,
@@ -521,14 +385,11 @@ export function InlineInvestigationTable({
   headerExtra,
   incompleteDrafts = [],
   locale,
-  matrixOpen,
-  matrixToggleAvailable = false,
   notice,
   onAdoptAll,
   onDiscardAll,
   onDismissIncomplete,
   onDismissExpiredRemoval,
-  onToggleMatrix,
   onUndoTurn,
   pending = false,
   quickItems = [],
@@ -548,14 +409,11 @@ export function InlineInvestigationTable({
   readonly headerExtra?: ReactNode
   readonly incompleteDrafts?: readonly ChangesetAgentDraftEntry[] | undefined
   readonly locale: WorkspaceLocale
-  readonly matrixOpen: boolean
-  readonly matrixToggleAvailable?: boolean | undefined
   readonly notice?: string | undefined
   readonly onAdoptAll?: (() => void) | undefined
   readonly onDiscardAll?: (() => void) | undefined
   readonly onDismissIncomplete?: ((draft: ChangesetAgentDraftEntry) => void) | undefined
   readonly onDismissExpiredRemoval?: ((draft: ChangesetAgentDraftEntry) => void) | undefined
-  readonly onToggleMatrix?: (() => void) | undefined
   readonly onUndoTurn?: ((turnId: string) => void) | undefined
   readonly pending?: boolean | undefined
   readonly quickItems?: readonly InlineQuickChipItem[] | undefined
@@ -581,20 +439,6 @@ export function InlineInvestigationTable({
       <div className="flex flex-wrap items-center gap-2">
         {capCountText ? (
           <Badge className="font-mono tabular-nums" variant="outline">{capCountText}</Badge>
-        ) : null}
-        {!readOnly && matrixToggleAvailable && onToggleMatrix !== undefined ? (
-          <Button
-            aria-expanded={matrixOpen}
-            className="h-7 gap-1.5 text-xs"
-            onClick={onToggleMatrix}
-            size="xs"
-            type="button"
-            variant={matrixOpen ? 'secondary' : 'outline'}
-          >
-            <LayoutGridIcon aria-hidden="true" className="size-3.5" />
-            <span>{matrixOpen ? (zh ? '收起高频勾选板' : 'Hide quick matrix') : (zh ? '展开高频勾选板' : 'Show quick matrix')}</span>
-            {matrixOpen ? <ChevronUpIcon aria-hidden="true" className="size-3" /> : <ChevronDownIcon aria-hidden="true" className="size-3" />}
-          </Button>
         ) : null}
         {headerExtra}
         {!readOnly && adoptedRows.length > 0 && onDiscardAll !== undefined ? (
@@ -674,7 +518,7 @@ export function InlineInvestigationTable({
       <InlineOrderGridFrame
         footer={<SpecimenTubeFooterSummary entries={footerEntries} locale={locale} />}
         header={header}
-        quickStrip={!readOnly && !matrixOpen && onQuickPick !== undefined ? (
+        quickStrip={!readOnly && onQuickPick !== undefined ? (
           <InlineOrderGridQuickStrip
             agentResponsibility
             disabled={pending}

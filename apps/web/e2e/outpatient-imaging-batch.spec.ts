@@ -4,7 +4,7 @@ import { openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingS
 import { addInlineImaging } from './outpatient-inline-order.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
-import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 const test = base.extend<{ imagingServer: Awaited<ReturnType<typeof startInvestigationBillingServer>> }>({
   imagingServer: async ({ webRoot }, use) => {
@@ -50,8 +50,7 @@ for (const outcome of ['success', 'failure'] as const) {
     expect(staged.status(), await staged.text()).toBe(200)
     await page.reload()
     await openWorkspaceTab(page, '检验')
-    await page.getByRole('tab', { name: /^放射检查 1$/ }).click()
-    const pending = page.getByRole('region', { name: '待签批放射检查', exact: true })
+    const pending = page.getByRole('region', { name: '待签批检验检查', exact: true })
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
     await expect(pending.getByText('胸部 CT 平扫', { exact: true })).toBeVisible()
     let releaseDiscard: () => void = () => { throw new Error('Discard is not pending') }
@@ -80,11 +79,11 @@ for (const outcome of ['success', 'failure'] as const) {
       if (outcome === 'failure') {
         await expect(pending.getByRole('alert')).toBeVisible()
         await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
-        await expect(page.getByRole('tab', { name: '放射检查 1', exact: true })).toBeVisible()
+        await expect(pending.getByText('待签 1 项', { exact: true })).toBeVisible()
       } else {
         await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
-        await expect(pending.getByText('暂无待签批放射检查', { exact: true })).toBeVisible()
-        await expect(page.getByRole('tab', { name: '放射检查', exact: true })).toBeVisible()
+        await expect(pending.getByText('暂无待签批检验检查项目', { exact: true })).toBeVisible()
+        await expect(pending.locator('[data-slot="badge"]', { hasText: '待签 0 项' })).toBeVisible()
       }
       const current = await readDoctorBillingCase(page, server)
       expect(current.imagingRequests?.requests).toHaveLength(0)
@@ -102,19 +101,17 @@ test('restores two single-track imaging drafts across reload and signs both with
   await openDoctorFirstVisit(page, server)
   const enter = async () => {
     await openWorkspaceTab(page, '检验')
-    await page.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
   }
   await enter()
-  const pending = page.getByRole('region', { name: '待签批放射检查', exact: true })
+  const pending = page.getByRole('region', { name: '待签批检验检查', exact: true })
   for (const [name, indication] of [['胸部 CT 平扫', '持续咳嗽，合成 CT 指征。'], ['胸片', '胸痛，合成胸片独立指征。']]) {
     await addInlineImaging(page, { name: name!, indication: indication! })
   }
-  await investigationCategoryTab(page).click()
-  await expect(page.getByRole('tab', { name: '放射检查 2', exact: true })).toBeVisible()
+  await expect(pending.getByText('待签 2 项', { exact: true })).toBeVisible()
   await page.reload()
   await enter()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
-  await expect(page.getByRole('tab', { name: '放射检查 2', exact: true })).toBeVisible()
+  await expect(pending.getByText('待签 2 项', { exact: true })).toBeVisible()
   await expect(pending.getByRole('textbox', { name: '胸部 CT 平扫 检查指征', exact: true })).toHaveValue('持续咳嗽，合成 CT 指征。')
   await expect(pending.getByRole('textbox', { name: '胸片 检查指征', exact: true })).toHaveValue('胸痛，合成胸片独立指征。')
   expect((await readDoctorBillingCase(page, server)).imagingRequests?.requests).toHaveLength(0)
@@ -144,7 +141,7 @@ test('restores two single-track imaging drafts across reload and signs both with
   await page.reload()
   await enter()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '放射检查', exact: true })).toBeVisible()
+  await expect(pending.locator('[data-slot="badge"]', { hasText: '待签 0 项' })).toBeVisible()
   expect((await readDoctorBillingCase(page, server)).imagingRequests?.requests).toHaveLength(2)
   expect(pixels).toEqual([])
 })

@@ -64,10 +64,9 @@ it('功能检查项目与指征直接写入待签批变更，支持逐项移除�
     </QueryClientProvider>,
   )
   const user = userEvent.setup()
-  // 1-click check from high-frequency matrix adds directly into clinical-changeset with no modal dialog
-  const matrixTile = await screen.findByRole('button', { name: service.name })
-  expect(matrixTile.getAttribute('aria-pressed')).toBe('false')
-  await user.click(matrixTile)
+  // 1-click quick-add chip adds directly into clinical-changeset with no modal dialog
+  expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+  await user.click(await screen.findByRole('button', { name: service.name }))
   expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
 
   const pending = screen.getByRole('region', { name: '待签批功能检查' })

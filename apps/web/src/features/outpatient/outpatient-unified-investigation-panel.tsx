@@ -1,11 +1,13 @@
 import { resolveLaboratorySpecimenContainer } from '@clinmesh/core/laboratory-specimen-container'
 import {
   laboratoryBatchItemSchema,
+  pathologyBatchItemSchema,
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
   type ClinicalChangesetGroupView,
   type EditGroupInput,
   type LaboratoryBatchItem,
+  type PathologyBatchItem,
   type ServiceIndicationBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type {
@@ -18,14 +20,17 @@ import type {
   ImagingServiceSnapshot,
   LaboratoryRequest,
   LaboratorySpecimenContainer,
+  PathologyRequest,
 } from '@clinmesh/contracts/his'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { CheckIcon, CircleAlertIcon, MicroscopeIcon, RefreshCwIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Skeleton } from '@clinmesh/ui/components/skeleton'
+import { CheckIcon, CircleAlertIcon, MicroscopeIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { getWorkspaceMessages, WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
@@ -48,11 +53,9 @@ import {
 } from '../diagnostics/index.ts'
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
-import { useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
-import {
-  ImagingRequestList,
-  type ImagingPageActions,
-} from './imaging-page.tsx'
+import type { InvestigationCategory } from './doctor-case-support.tsx'
+import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
+import type { ImagingPageActions } from './imaging-page.tsx'
 import {
   InlineCatalogAddRow,
   InlineCellPillPopover,
@@ -60,38 +63,44 @@ import {
   type InlineQuickChipItem,
 } from './inline-order-grid.tsx'
 import { matchesInlineCatalogQuery } from './inline-order-search.ts'
-import { investigationStage } from './investigation-overview.tsx'
+import { investigationCategoryLabel } from './investigation-category-filter.tsx'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
-import {
-  LaboratoryRequestReport,
-  type LaboratoryPageActions,
-} from './laboratory-page.tsx'
+import type { LaboratoryPageActions } from './laboratory-page.tsx'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import {
   DEFAULT_INLINE_INDICATION_EN,
   DEFAULT_INLINE_INDICATION_ZH,
-  HighFrequencyInvestigationMatrix,
   InlineIndicationTextCell,
   InlineInvestigationTable,
   SpecimenCapDot,
   formatInlinePriceFen,
   type InlineInvestigationAdoptedRow,
   type InlineInvestigationAgentRow,
-  type InvestigationMatrixGroup,
-  type InvestigationMatrixItem,
   type SpecimenFooterEntry,
 } from './outpatient-inline-investigation-grid.tsx'
+import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { investigationOrderSetEdits } from './outpatient-order-set-edits.ts'
 import {
   useExaminationServices,
   useImagingServices,
   useLaboratoryReferences,
+  usePathologyServices,
 } from './outpatient-reference-queries.ts'
 import { OutpatientPackSuggestionsSection } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { collectExcludedQuickLabIds } from './pack-suggestion-model.ts'
+import type { PathologyPageActions } from './pathology-page.tsx'
+
+const LazyLaboratoryRequestReport = lazy(() => import('./laboratory-page.tsx').then(mod => ({ default: mod.LaboratoryRequestReport })))
+const LazyImagingRequestList = lazy(() => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingRequestList })))
+const LazyPathologyComposerDialog = lazy(() => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyComposerDialog })))
+const LazyPathologyRequestList = lazy(() => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyRequestList })))
+
+function formatPathologyProcedureLabel(procedure: { readonly code: string; readonly display?: string | undefined; readonly performedAt: string }): string {
+  return `${procedure.display ?? procedure.code} · ${procedure.performedAt.slice(0, 10)}`
+}
 
 type WorkspaceMessages = ReturnType<typeof getWorkspaceMessages>
 type LabRefItem = CaseLaboratoryCatalogSearch['items'][number]
@@ -115,6 +124,27 @@ type UnifiedIssuedEntry =
   | { readonly key: string; readonly kind: 'laboratory'; readonly request: LaboratoryRequest; readonly title: string }
   | { readonly key: string; readonly kind: 'examination'; readonly request: ExaminationRequest; readonly title: string }
   | { readonly key: string; readonly kind: 'imaging'; readonly request: ImagingRequest; readonly title: string }
+  | { readonly key: string; readonly kind: 'pathology'; readonly request: PathologyRequest; readonly title: string }
+
+function parseAdoptedPathologyItems(rawItems: unknown): PathologyBatchItem[] {
+  if (!Array.isArray(rawItems)) return []
+  const items: PathologyBatchItem[] = []
+  for (const raw of rawItems) {
+    const parsed = pathologyBatchItemSchema.safeParse(raw)
+    if (parsed.success) items.push(parsed.data)
+  }
+  return items
+}
+
+function parseAgentPathologyItem(draft: ChangesetAgentDraftEntry): PathologyBatchItem | undefined {
+  if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return undefined
+  const rec = draft.value as Record<string, unknown>
+  const rowId = typeof rec.rowId === 'string' && rec.rowId.trim().length > 0
+    ? rec.rowId.trim()
+    : draft.rowId ?? buildSafeChangesetRowId('path-agent', draft.draftId)
+  const parsed = pathologyBatchItemSchema.safeParse({ ...rec, rowId })
+  return parsed.success ? parsed.data : undefined
+}
 
 function parseAdoptedServiceItems(rawItems: unknown): ServiceIndicationBatchItem[] {
   if (!Array.isArray(rawItems)) return []
@@ -150,49 +180,55 @@ function parseAgentServiceItem(
 }
 
 /**
- * 门诊「检验」页签统一跨类 A+ 工作区（全部高频：检验 + 功能检查 + 放射检查）：
- * - 可折叠 3 列高频勾选板（有回报报告时默认收起），点击即时写入对应 `investigation-batch` 草稿组；
- * - 跨类统一可变表格 + 末行三类直搜（自动按类别路由草稿组，各组独立 8 项上限）；
+ * 门诊「检验」页签统一跨类 A+ 工作区（检验 + 功能检查 + 放射检查 + 病理会诊弹窗）：
+ * - 首屏直接呈现跨类统一可变表格 + 表尾常驻高频补加胶囊 + 末行三类直搜（自动按类别路由草稿组，各组独立 8 项上限）；
  * - 表尾复用 `@clinmesh/core/laboratory-specimen-container` 汇总采血管管帽、科室数与预估总价；
- * - 病理会诊保持独立弹窗入口，报告阅读继续走 `OutpatientReportReader`。
+ * - 病理会诊从表头工具栏按钮直达独立弹窗（`PathologyComposerDialog`），存在待签或建议病理项时挂在表格下方轻量区块；
+ * - 下方已开具申请列表支持按类别筛选（检验／功能检查／放射检查／病理会诊），报告阅读继续走 `OutpatientReportReader`。
  */
 export function OutpatientUnifiedInvestigationPanel({
   active,
   actionContext,
   detail,
+  elementId,
   imagingActions,
   laboratoryActions,
   laboratoryCatalog,
   locale,
   messages,
-  onOpenPathology,
   onSelectRequest,
   orderGate,
+  pathologyActions,
   pathologyDisabled,
   readOnly: propReadOnly,
   recommendationRevision,
   recommendationScope,
   referenceSearch,
+  selectedCategory,
   selectedReportId,
+  selectedRequestId,
   showCorrection,
 }: {
   readonly active: boolean
   readonly actionContext?: OutpatientInvestigationActionContext | undefined
   readonly detail: DoctorCaseDetail
+  readonly elementId?: string | undefined
   readonly imagingActions: ImagingPageActions
   readonly laboratoryActions: LaboratoryPageActions
   readonly laboratoryCatalog: ClinicalCatalog['laboratory']
   readonly locale: WorkspaceLocale
   readonly messages: WorkspaceMessages
-  readonly onOpenPathology?: (() => void) | undefined
-  readonly onSelectRequest?: ((category: 'laboratory' | 'examination' | 'imaging', requestId: string) => void) | undefined
+  readonly onSelectRequest?: ((category: InvestigationCategory, requestId: string) => void) | undefined
   readonly orderGate?: OutpatientOrderPrerequisiteGate | undefined
+  readonly pathologyActions?: PathologyPageActions | undefined
   readonly pathologyDisabled: boolean
   readonly readOnly: boolean
   readonly recommendationRevision?: string | undefined
   readonly recommendationScope?: string | undefined
   readonly referenceSearch: ReferenceCatalogSearches['laboratory']
+  readonly selectedCategory?: InvestigationCategory | undefined
   readonly selectedReportId?: string | undefined
+  readonly selectedRequestId?: string | undefined
   readonly showCorrection: boolean
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -206,6 +242,7 @@ export function OutpatientUnifiedInvestigationPanel({
   const labGroup = findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'laboratory')
   const examGroup = findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'examination')
   const imagingGroup = findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'imaging')
+  const pathologyGroup = pathologyDisabled ? undefined : findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'pathology')
 
   const findPreviewGroup = (group: ClinicalChangesetGroupView | undefined) =>
     group === undefined || previewResult === null
@@ -215,26 +252,41 @@ export function OutpatientUnifiedInvestigationPanel({
   const labPreviewGroup = findPreviewGroup(labGroup)
   const examPreviewGroup = findPreviewGroup(examGroup)
   const imagingPreviewGroup = findPreviewGroup(imagingGroup)
+  const pathologyPreviewGroup = findPreviewGroup(pathologyGroup)
 
   const adoptedLab = useMemo(() => parseAdoptedLabItems(labGroup?.payload.items), [labGroup?.payload.items])
   const adoptedExam = useMemo(() => parseAdoptedServiceItems(examGroup?.payload.items), [examGroup?.payload.items])
   const adoptedImaging = useMemo(() => parseAdoptedServiceItems(imagingGroup?.payload.items), [imagingGroup?.payload.items])
+  const adoptedPathology = useMemo(() => parseAdoptedPathologyItems(pathologyGroup?.payload.items), [pathologyGroup?.payload.items])
 
   const labSafeDrafts = useMemo(() => resolveListRowDisplayDrafts(labGroup), [labGroup])
   const examSafeDrafts = useMemo(() => resolveListRowDisplayDrafts(examGroup), [examGroup])
   const imagingSafeDrafts = useMemo(() => resolveListRowDisplayDrafts(imagingGroup), [imagingGroup])
+  const pathologySafeDrafts = useMemo(() => resolveListRowDisplayDrafts(pathologyGroup), [pathologyGroup])
 
   const labUnadoptedCount = countSafeUnadoptedDraftsInGroup(labGroup)
   const examUnadoptedCount = countSafeUnadoptedDraftsInGroup(examGroup)
   const imagingUnadoptedCount = countSafeUnadoptedDraftsInGroup(imagingGroup)
+  const pathologyUnadoptedCount = countSafeUnadoptedDraftsInGroup(pathologyGroup)
 
-  const [matrixOpen, setMatrixOpen] = useState(() => investigationStage(detail) === 'order')
   const [searchInput, setSearchInput] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [lastSearchedQuery, setLastSearchedQuery] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
-  const [selectedIssuedKey, setSelectedIssuedKey] = useState<string>()
+  const [pathologyComposerOpen, setPathologyComposerOpen] = useState(false)
+  const [pathologyNotice, setPathologyNotice] = useState('')
+  const [pathologyEditError, setPathologyEditError] = useState<string | null>(null)
+
+  const externalIssuedKey = selectedCategory !== undefined && selectedRequestId !== undefined
+    ? `${selectedCategory}:${selectedRequestId}`
+    : undefined
+  const [selectedIssuedKey, setSelectedIssuedKey] = useState<string | undefined>(externalIssuedKey)
+  useEffect(() => {
+    if (externalIssuedKey !== undefined) {
+      setSelectedIssuedKey(externalIssuedKey)
+    }
+  }, [externalIssuedKey])
 
   const catalogById = useMemo(() => new Map(laboratoryCatalog.map(item => [item.id, item])), [laboratoryCatalog])
   const displayCacheRef = useRef<Map<string, CachedLabDisplay>>(new Map())
@@ -267,9 +319,19 @@ export function OutpatientUnifiedInvestigationPanel({
 
   const examServicesQuery = useExaminationServices(detail.caseId, active && !readOnly)
   const imagingServicesQuery = useImagingServices(detail.caseId, active && !readOnly)
+  const pathologyServicesQuery = usePathologyServices(
+    detail.caseId,
+    active && !readOnly && !pathologyDisabled && (
+      pathologyComposerOpen || adoptedPathology.length > 0 || pathologySafeDrafts.length > 0
+    ),
+  )
 
   const examEntries = examServicesQuery.data?.items ?? []
   const imagingEntries = imagingServicesQuery.data?.items ?? []
+  const pathologyServiceById = useMemo(
+    () => new Map((pathologyServicesQuery.data?.items ?? []).map(item => [item.service.id, item])),
+    [pathologyServicesQuery.data?.items],
+  )
   const labReferenceItems = referenceSearch.data?.items ?? []
 
   // Snapshot the unfiltered empty-query lab catalog so typing a search term in the bottom combobox
@@ -480,109 +542,36 @@ export function OutpatientUnifiedInvestigationPanel({
     }
   }
 
-  // 3-column high-frequency matrix: Col 1 Whole blood/urgent labs, Col 2 Serum/biochem/other labs, Col 3 Functional exam & Radiology.
-  const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
-    const col1: InvestigationMatrixItem[] = []
-    const col2: InvestigationMatrixItem[] = []
-    const col3: InvestigationMatrixItem[] = []
+  const removePathologyRow = async (rowId: string) => {
+    if (controller === undefined || readOnly) return
+    setPathologyEditError(null)
+    const remaining = adoptedPathology.filter(item => item.rowId !== rowId)
+    try {
+      await controller.enqueueEdit([
+        remaining.length === 0 && pathologyUnadoptedCount === 0
+          ? { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'discard-group' }
+          : {
+              groupKind: 'investigation-batch',
+              investigationKind: 'pathology',
+              action: 'patch',
+              operations: [{ kind: 'delete-row', fieldPath: 'investigation.items', rowId }],
+            },
+      ])
+    } catch (error) {
+      setPathologyEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    }
+  }
 
-    for (const item of matrixLabItems.slice(0, 14)) {
-      const container = resolveLaboratorySpecimenContainer({
-        referenceCode: item.referenceConcept.code,
-        specimen: item.specimen,
-        specimenContainer: item.specimenContainer,
-      })
-      const checked = adoptedLabById.has(item.id)
-      const unpriced = item.outpatientBilling === undefined
-      const tile: InvestigationMatrixItem = {
-        id: item.id,
-        kind: 'laboratory',
-        name: (zh ? item.nameZh : item.nameEn) ?? item.nameZh,
-        code: item.referenceConcept.code,
-        checked,
-        capColor: container.capColor,
-        priceFen: item.outpatientBilling?.priceFen,
-        disabled: unpriced || (!checked && adoptedLab.length >= 8),
-        disabledReason: unpriced ? (zh ? '未配置门诊价格' : 'Price unavailable') : undefined,
-      }
-      if (container.capColor === 'purple' || (col1.length < 5 && container.capColor !== 'yellow')) {
-        col1.push(tile)
-      } else {
-        col2.push(tile)
-      }
+  const discardAllPathology = async () => {
+    if (controller === undefined || readOnly) return
+    setPathologyEditError(null)
+    try {
+      await controller.enqueueEdit([
+        { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'discard-group' },
+      ])
+    } catch (error) {
+      setPathologyEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
     }
-
-    for (const entry of examEntries.slice(0, 6)) {
-      const checked = adoptedExamById.has(entry.service.id)
-      col3.push({
-        id: entry.service.id,
-        kind: 'examination',
-        name: entry.service.name,
-        code: entry.service.code,
-        checked,
-        priceFen: entry.service.outpatientBilling?.priceFen,
-        disabled: !entry.available || (!checked && adoptedExam.length >= 8),
-        disabledReason: !entry.available ? (zh ? '本院当前未开展' : 'Not currently available') : undefined,
-      })
-    }
-
-    for (const entry of imagingEntries.slice(0, 6)) {
-      const checked = adoptedImagingById.has(entry.service.id)
-      col3.push({
-        id: entry.service.id,
-        kind: 'imaging',
-        name: entry.service.name,
-        code: entry.service.code,
-        checked,
-        priceFen: entry.service.outpatientBilling?.priceFen,
-        disabled: !entry.available || (!checked && adoptedImaging.length >= 8),
-        disabledReason: !entry.available ? (zh ? '本院当前未开展' : 'Not currently available') : undefined,
-      })
-    }
-
-    const groups: InvestigationMatrixGroup[] = []
-    if (col1.length > 0) groups.push({ id: 'matrix-lab-1', title: zh ? '全血 / 常规与急查检验' : 'Whole blood & urgent labs', items: col1 })
-    if (col2.length > 0) groups.push({ id: 'matrix-lab-2', title: zh ? '血清生化与专项检验' : 'Serum & chemistry labs', items: col2 })
-    if (col3.length > 0) groups.push({ id: 'matrix-exam-img', title: zh ? '功能检查与放射检查' : 'Functional exam & Radiology', items: col3 })
-    return groups
-  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, matrixLabItems, zh])
-
-  const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
-    if (readOnly || mutationPending) return
-    if (tile.kind === 'laboratory') {
-      const existing = adoptedLabById.get(tile.id)
-      if (existing !== undefined) {
-        void removeRow('laboratory', existing.rowId)
-        return
-      }
-      const svc = matrixLabItems.find(item => item.id === tile.id) ?? labReferenceItems.find(item => item.id === tile.id)
-      if (svc === undefined || svc.outpatientBilling === undefined) return
-      void upsertLab(svc.id, svc.allowedIndicationCodes[0] ?? 'clinical-evaluation', {
-        allowedIndicationCodes: svc.allowedIndicationCodes,
-        code: svc.referenceConcept.code,
-        display: (zh ? svc.nameZh : svc.nameEn) ?? svc.nameZh,
-        outpatientBilling: svc.outpatientBilling,
-        specimen: svc.specimen,
-        specimenContainer: svc.specimenContainer,
-        tatMinutes: svc.tatMinutes,
-      })
-      return
-    }
-    if (tile.kind === 'examination') {
-      const existing = adoptedExamById.get(tile.id)
-      if (existing !== undefined) {
-        void removeRow('examination', existing.rowId)
-        return
-      }
-      void upsertService('examination', tile.id, defaultIndication)
-      return
-    }
-    const existing = adoptedImagingById.get(tile.id)
-    if (existing !== undefined) {
-      void removeRow('imaging', existing.rowId)
-      return
-    }
-    void upsertService('imaging', tile.id, defaultIndication)
   }
 
   // Unified cross-category autocomplete options across Lab + Exam + Imaging.
@@ -733,8 +722,9 @@ export function OutpatientUnifiedInvestigationPanel({
 
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => {
     const chips: InlineQuickChipItem[] = []
+    let labCount = 0
     for (const item of matrixLabItems) {
-      if (chips.length >= 4) break
+      if (labCount >= 5) break
       if (item.outpatientBilling === undefined || excludedQuickLabIds.has(item.id)) continue
       const container = resolveLaboratorySpecimenContainer({
         referenceCode: item.referenceConcept.code,
@@ -747,24 +737,29 @@ export function OutpatientUnifiedInvestigationPanel({
         leading: <SpecimenCapDot capColor={container.capColor} className="size-2" />,
         disabled: adoptedLab.length >= 8,
       })
+      labCount += 1
     }
+    let examCount = 0
     for (const entry of examEntries) {
-      if (chips.length >= 6) break
+      if (examCount >= 3 || chips.length >= 10) break
       if (!entry.available || excludedQuickExamIds.has(entry.service.id)) continue
       chips.push({
         id: `exam:${entry.service.id}`,
         label: entry.service.name,
         disabled: adoptedExam.length >= 8,
       })
+      examCount += 1
     }
+    let imagingCount = 0
     for (const entry of imagingEntries) {
-      if (chips.length >= 8) break
+      if (imagingCount >= 2 || chips.length >= 10) break
       if (!entry.available || excludedQuickImagingIds.has(entry.service.id)) continue
       chips.push({
         id: `img:${entry.service.id}`,
         label: entry.service.name,
         disabled: adoptedImaging.length >= 8,
       })
+      imagingCount += 1
     }
     return chips
   }, [adoptedExam.length, adoptedImaging.length, adoptedLab.length, examEntries, excludedQuickExamIds, excludedQuickImagingIds, excludedQuickLabIds, imagingEntries, matrixLabItems, zh])
@@ -1076,7 +1071,7 @@ export function OutpatientUnifiedInvestigationPanel({
     }),
   ]
 
-  // Unified issued requests across Lab / Exam / Imaging.
+  // Unified issued requests across Lab / Exam / Imaging / Pathology.
   const labRequestName = (request: LaboratoryRequest) => {
     const item = catalogById.get(request.catalogItemId)
     return (zh ? item?.nameZh : item?.nameEn)
@@ -1084,7 +1079,7 @@ export function OutpatientUnifiedInvestigationPanel({
       ?? request.referenceConcept?.display ?? request.catalogItemId
   }
 
-  const issuedEntries: UnifiedIssuedEntry[] = [
+  const rawIssuedEntries: UnifiedIssuedEntry[] = [
     ...(detail.laboratoryRequests?.requests ?? []).map(request => ({
       key: `laboratory:${request.id}`,
       kind: 'laboratory' as const,
@@ -1103,9 +1098,72 @@ export function OutpatientUnifiedInvestigationPanel({
       request,
       title: request.service.name,
     })),
+    ...(detail.pathologyRequests?.requests ?? []).map(request => ({
+      key: `pathology:${request.id}`,
+      kind: 'pathology' as const,
+      request,
+      title: request.service.name,
+    })),
+  ]
+
+  // 默认「全部」视图下优先置顶待查看报告，其余按原始类别顺序排列。
+  const issuedEntries: UnifiedIssuedEntry[] = [
+    ...rawIssuedEntries.filter(entry => investigationProgress(entry.request, actionContext, locale).unread),
+    ...rawIssuedEntries.filter(entry => !investigationProgress(entry.request, actionContext, locale).unread),
   ]
 
   const activeIssued = issuedEntries.find(entry => entry.key === selectedIssuedKey) ?? issuedEntries[0]
+
+  const pathologyAdoptedRows = adoptedPathology.map((item) => {
+    const entry = pathologyServiceById.get(item.serviceId)
+    const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === item.sourceProcedureReference)
+    return {
+      rowId: item.rowId,
+      title: entry?.service.name ?? item.serviceId,
+      subtitle: item.purpose,
+      extra: (
+        <>
+          <ListRowFieldDrafts group={pathologyGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={pathologyPreviewGroup} />
+          <p className="text-xs text-muted-foreground">
+            {zh ? '送检手术：' : 'Source procedure: '}
+            {procedure === undefined ? item.sourceProcedureReference : formatPathologyProcedureLabel(procedure)}
+          </p>
+          <InvestigationPrice locale={locale} presentation="inline" price={entry?.service.outpatientBilling ?? undefined} />
+        </>
+      ),
+    }
+  })
+
+  const pathologyAgentAddRows = pathologySafeDrafts
+    .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
+    .flatMap((draft) => {
+      const parsed = parseAgentPathologyItem(draft)
+      if (parsed === undefined) return []
+      const entry = pathologyServiceById.get(parsed.serviceId)
+      const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === parsed.sourceProcedureReference)
+      return [{
+        draft,
+        rowId: parsed.rowId,
+        title: entry?.service.name ?? parsed.serviceId,
+        subtitle: parsed.purpose,
+        extra: (
+          <>
+            <p className="text-xs text-muted-foreground">
+              {zh ? '送检手术：' : 'Source procedure: '}
+              {procedure === undefined ? parsed.sourceProcedureReference : formatPathologyProcedureLabel(procedure)}
+            </p>
+            <InvestigationPrice locale={locale} presentation="inline" price={entry?.service.outpatientBilling ?? undefined} />
+          </>
+        ),
+      }]
+    })
+
+  const showPendingPathologyBlock = !pathologyDisabled && (
+    adoptedPathology.length > 0
+    || pathologySafeDrafts.length > 0
+    || pathologyEditError !== null
+  )
+  const pathologyPendingCount = adoptedPathology.length + pathologyUnadoptedCount
 
   const addRowControl = (
     <InlineCatalogAddRow
@@ -1169,16 +1227,12 @@ export function OutpatientUnifiedInvestigationPanel({
         onApply={handleApplyOrderSet}
         target={{ caseId: detail.caseId, scope: 'outpatient' }}
       />
-      {matrixOpen && matrixGroups.length > 0 ? (
-        <HighFrequencyInvestigationMatrix
-          disabled={mutationPending}
-          groups={matrixGroups}
-          locale={locale}
-          onToggle={handleToggleMatrixItem}
-        />
-      ) : null}
     </div>
   )
+
+  const handleOpenPathology = () => {
+    setPathologyComposerOpen(true)
+  }
 
   const pending = (
     <section
@@ -1195,22 +1249,25 @@ export function OutpatientUnifiedInvestigationPanel({
         errorMessage={editError}
         expiredRemovals={expiredRemovalPairs.map(pair => pair.draft)}
         footerEntries={footerEntries}
-        headerExtra={!readOnly && !pathologyDisabled && onOpenPathology !== undefined ? (
+        headerExtra={!readOnly && !pathologyDisabled ? (
           <Button
             className="h-7 gap-1.5 text-xs"
-            onClick={onOpenPathology}
+            data-agent-catalog-trigger="pathology"
+            disabled={mutationPending || adoptedPathology.length >= 8}
+            onClick={handleOpenPathology}
             size="xs"
             type="button"
             variant="outline"
           >
             <MicroscopeIcon aria-hidden="true" className="size-3.5" />
             <span>{zh ? '病理会诊' : 'Pathology'}</span>
+            {pathologyPendingCount > 0 ? (
+              <Badge className="px-1.5 tabular-nums" variant="secondary">{pathologyPendingCount}</Badge>
+            ) : null}
           </Button>
         ) : undefined}
         incompleteDrafts={incompletePairs.map(pair => pair.draft)}
         locale={locale}
-        matrixOpen={matrixOpen}
-        matrixToggleAvailable={matrixGroups.length > 0}
         notice={notice}
         onAdoptAll={handleAdoptAll}
         onDiscardAll={() => { void discardAllPending() }}
@@ -1243,7 +1300,6 @@ export function OutpatientUnifiedInvestigationPanel({
             void upsertService('imaging', chipId.slice(4), defaultIndication)
           }
         }}
-        onToggleMatrix={() => setMatrixOpen(current => !current)}
         onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
         pending={mutationPending}
         quickItems={quickStripItems}
@@ -1255,6 +1311,113 @@ export function OutpatientUnifiedInvestigationPanel({
           unadoptedCount: eligiblePairs.length,
         }}
       />
+      {showPendingPathologyBlock ? (
+        <OutpatientInvestigationDraftList
+          adoptedRows={pathologyAdoptedRows}
+          agentAddRows={pathologyAgentAddRows}
+          emptyText={zh ? '暂无待签批病理会诊' : 'No pending pathology consultations'}
+          errorMessage={pathologyComposerOpen ? null : pathologyEditError}
+          group={pathologyGroup}
+          headerActions={readOnly ? null : (
+            <Button
+              disabled={mutationPending || adoptedPathology.length >= 8}
+              onClick={handleOpenPathology}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <PlusIcon aria-hidden="true" data-icon="inline-start" />
+              {zh ? '添加病理会诊' : 'Add pathology consultation'}
+            </Button>
+          )}
+          investigationKind="pathology"
+          locale={locale}
+          onAdoptDraft={(draft, confirmStale) => {
+            if (pathologyGroup !== undefined) {
+              controller?.adoptMutation.mutate({
+                scope: 'entry',
+                groupId: pathologyGroup.groupId,
+                draftId: draft.draftId,
+                ...(confirmStale ? { confirmStale: true } : {}),
+              })
+            }
+          }}
+          onDiscardAllAdopted={() => { void discardAllPathology() }}
+          onDismissDraft={(draftId) => {
+            if (pathologyGroup) controller?.dismissDraft(pathologyGroup.groupId, draftId)
+          }}
+          onRemoveAdoptedRow={(rowId) => { void removePathologyRow(rowId) }}
+          onUndoTurn={(turnId) => {
+            controller?.dismissMutation.mutate({ mode: 'turn', turnId })
+          }}
+          pending={mutationPending}
+          previewGroup={pathologyPreviewGroup}
+          readOnly={readOnly}
+          regionLabel={zh ? '待签批病理会诊' : 'Pending pathology consultations'}
+        />
+      ) : null}
+      {!readOnly && !pathologyDisabled && pathologyComposerOpen ? (
+        <SectionErrorBoundary locale={locale} resetKey={detail.caseId} variant="inline">
+          <Suspense fallback={null}>
+            <DoctorDraftEditorScope id={undefined} open={pathologyComposerOpen}>
+              {commit => (
+                <LazyPathologyComposerDialog
+                  addedItems={adoptedPathology.map(item => pathologyServiceById.get(item.serviceId)?.service.name ?? item.serviceId)}
+                  draftPending={mutationPending}
+                  loadError={pathologyServicesQuery.isError}
+                  loading={pathologyServicesQuery.isPending}
+                  locale={locale}
+                  notice={pathologyEditError ?? pathologyNotice}
+                  onConfirm={async ({ purpose, procedureReference, serviceId }) => {
+                    if (controller === undefined || readOnly) return false
+                    if (adoptedPathology.length >= 8 && !adoptedPathology.some(item => item.serviceId === serviceId)) {
+                      setPathologyNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight consultations; sign or remove one first.')
+                      return false
+                    }
+                    const service = pathologyServicesQuery.data?.items.find(item => item.available && item.service.id === serviceId)?.service
+                    if (service === undefined) return false
+                    const rowId = buildSafeChangesetRowId('path', serviceId)
+                    setPathologyEditError(null)
+                    setPathologyNotice('')
+                    try {
+                      await controller.enqueueEdit([
+                        {
+                          groupKind: 'investigation-batch',
+                          investigationKind: 'pathology',
+                          action: 'patch',
+                          operations: [
+                            {
+                              kind: 'upsert-row',
+                              fieldPath: 'investigation.items',
+                              rowId,
+                              value: {
+                                rowId,
+                                serviceId,
+                                purpose: purpose.trim(),
+                                sourceProcedureReference: procedureReference,
+                              },
+                            },
+                          ],
+                        },
+                      ])
+                    } catch (error) {
+                      setPathologyEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+                      return false
+                    }
+                    commit()
+                    dismissDraftItem(serviceId)
+                    return true
+                  }}
+                  onOpenChange={setPathologyComposerOpen}
+                  onRetryLoad={() => { void pathologyServicesQuery.refetch() }}
+                  open={pathologyComposerOpen}
+                  services={pathologyServicesQuery.data?.items}
+                />
+              )}
+            </DoctorDraftEditorScope>
+          </Suspense>
+        </SectionErrorBoundary>
+      ) : null}
       {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
       <OutpatientPackSuggestionsSection
         adoptedCatalogItemIds={new Set(adoptedLab.map(item => item.catalogItemId))}
@@ -1286,95 +1449,128 @@ export function OutpatientUnifiedInvestigationPanel({
   )
 
   return (
-    <InvestigationRequestWorkspace
-      entry={entry}
-      locale={locale}
-      onSelectRequest={(key) => {
-        setSelectedIssuedKey(key)
-        const entry = issuedEntries.find(item => item.key === key)
-        if (entry !== undefined) onSelectRequest?.(entry.kind, entry.request.id)
-      }}
-      pending={pending}
-      requests={issuedEntries.map(entry => ({
-        id: entry.key,
-        title: entry.title,
-        ...investigationProgress(entry.request, actionContext, locale),
-        inProgress: ['issued', 'accepted', 'in-progress'].includes(entry.request.status),
-      }))}
-      selectedRequestId={activeIssued?.key}
-    >
-      {activeIssued === undefined ? null : activeIssued.kind === 'laboratory' ? (
-        <section aria-label={activeIssued.title} className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold">{activeIssued.title}</h3>
-            <Badge variant="outline">{investigationProgress(activeIssued.request, actionContext, locale).statusLabel}</Badge>
+    <div className="min-w-0 outline-none" id={elementId} tabIndex={-1}>
+      <InvestigationRequestWorkspace
+        entry={entry}
+        locale={locale}
+        onSelectRequest={(key) => {
+          setSelectedIssuedKey(key)
+          const entry = issuedEntries.find(item => item.key === key)
+          if (entry !== undefined) onSelectRequest?.(entry.kind, entry.request.id)
+        }}
+        pending={pending}
+        requests={issuedEntries.map(entry => ({
+          category: entry.kind,
+          categoryLabel: investigationCategoryLabel(entry.kind, locale),
+          id: entry.key,
+          title: entry.title,
+          ...investigationProgress(entry.request, actionContext, locale),
+          inProgress: ['issued', 'accepted', 'in-progress'].includes(entry.request.status),
+        }))}
+        selectedRequestId={activeIssued?.key}
+      >
+        {activeIssued === undefined ? null : activeIssued.kind === 'laboratory' ? (
+          <section aria-label={activeIssued.title} className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">{activeIssued.title}</h3>
+              <Badge variant="outline">{investigationProgress(activeIssued.request, actionContext, locale).statusLabel}</Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {messages.laboratoryIndication}: {indicationLabel(activeIssued.request.indicationCode, messages)}
+            </p>
+            <InvestigationBilling billing={activeIssued.request.billing} locale={locale} />
+            {activeIssued.request.generationError === undefined ? null : (
+              <Alert variant="destructive">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertTitle>{outpatientInvestigationErrorMessage(activeIssued.request.generationError.code, locale)}</AlertTitle>
+              </Alert>
+            )}
+            {activeIssued.request.status === 'in-progress' ? (
+              <Alert>
+                <RefreshCwIcon aria-hidden="true" className="animate-spin" />
+                <AlertTitle>{messages.laboratoryResultPending}</AlertTitle>
+              </Alert>
+            ) : null}
+            {actionContext?.onRead && activeIssued.request.report ? (
+              <Button onClick={() => actionContext.onRead?.(activeIssued.request.report!.diagnosticReportId)} size="sm" variant="outline">
+                {zh ? '阅读' : 'Read'}
+              </Button>
+            ) : null}
+            {activeIssued.request.report === undefined ? null : (
+              <SectionErrorBoundary locale={locale} resetKey={activeIssued.request.id} variant="inline">
+                <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+                  <LazyLaboratoryRequestReport
+                    correctionAction={laboratoryActions.correct}
+                    itemName={activeIssued.title}
+                    key={`unified-lab-report:${activeIssued.request.id}:${activeIssued.request.report.diagnosticReportId}`}
+                    locale={locale}
+                    messages={messages}
+                    readOnly={propReadOnly}
+                    request={activeIssued.request}
+                    selectedReportId={selectedReportId}
+                    showCorrection={showCorrection}
+                  />
+                </Suspense>
+              </SectionErrorBoundary>
+            )}
+          </section>
+        ) : activeIssued.kind === 'examination' ? (
+          <div className="flex flex-col gap-3">
+            <h4>{activeIssued.request.service.name}</h4>
+            <p>{activeIssued.request.indication} · {investigationProgress(activeIssued.request, actionContext, locale).statusLabel}</p>
+            {activeIssued.request.billing ? <InvestigationBilling billing={activeIssued.request.billing} locale={locale} /> : null}
+            {activeIssued.request.generationError ? (
+              <Alert variant="destructive">
+                <AlertTitle>{zh ? '未取得报告' : 'No report'}</AlertTitle>
+                <AlertDescription>{outpatientInvestigationErrorMessage(activeIssued.request.generationError.code, locale)}</AlertDescription>
+              </Alert>
+            ) : null}
+            {activeIssued.request.report ? <ExaminationReportText locale={locale} outpatient report={activeIssued.request.report} /> : null}
+            {actionContext?.onRead && activeIssued.request.report ? (
+              <Button onClick={() => actionContext.onRead?.(activeIssued.request.report!.diagnosticReportId)} size="sm" variant="outline">
+                {zh ? '阅读' : 'Read'}
+              </Button>
+            ) : null}
           </div>
-          <p className="text-xs text-muted-foreground">
-            {messages.laboratoryIndication}: {indicationLabel(activeIssued.request.indicationCode, messages)}
-          </p>
-          <InvestigationBilling billing={activeIssued.request.billing} locale={locale} />
-          {activeIssued.request.generationError === undefined ? null : (
-            <Alert variant="destructive">
-              <CircleAlertIcon aria-hidden="true" />
-              <AlertTitle>{outpatientInvestigationErrorMessage(activeIssued.request.generationError.code, locale)}</AlertTitle>
-            </Alert>
-          )}
-          {activeIssued.request.status === 'in-progress' ? (
-            <Alert>
-              <RefreshCwIcon aria-hidden="true" className="animate-spin" />
-              <AlertTitle>{messages.laboratoryResultPending}</AlertTitle>
-            </Alert>
-          ) : null}
-          {actionContext?.onRead && activeIssued.request.report ? (
-            <Button onClick={() => actionContext.onRead?.(activeIssued.request.report!.diagnosticReportId)} size="sm" variant="outline">
-              {zh ? '阅读' : 'Read'}
-            </Button>
-          ) : null}
-          {activeIssued.request.report === undefined ? null : (
-            <LaboratoryRequestReport
-              correctionAction={laboratoryActions.correct}
-              itemName={activeIssued.title}
-              key={`unified-lab-report:${activeIssued.request.id}:${activeIssued.request.report.diagnosticReportId}`}
-              locale={locale}
-              messages={messages}
-              readOnly={propReadOnly}
-              request={activeIssued.request}
-              selectedReportId={selectedReportId}
-              showCorrection={showCorrection}
-            />
-          )}
-        </section>
-      ) : activeIssued.kind === 'examination' ? (
-        <div className="flex flex-col gap-3">
-          <h4>{activeIssued.request.service.name}</h4>
-          <p>{activeIssued.request.indication} · {investigationProgress(activeIssued.request, actionContext, locale).statusLabel}</p>
-          {activeIssued.request.billing ? <InvestigationBilling billing={activeIssued.request.billing} locale={locale} /> : null}
-          {activeIssued.request.generationError ? (
-            <Alert variant="destructive">
-              <AlertTitle>{zh ? '未取得报告' : 'No report'}</AlertTitle>
-              <AlertDescription>{outpatientInvestigationErrorMessage(activeIssued.request.generationError.code, locale)}</AlertDescription>
-            </Alert>
-          ) : null}
-          {activeIssued.request.report ? <ExaminationReportText locale={locale} outpatient report={activeIssued.request.report} /> : null}
-          {actionContext?.onRead && activeIssued.request.report ? (
-            <Button onClick={() => actionContext.onRead?.(activeIssued.request.report!.diagnosticReportId)} size="sm" variant="outline">
-              {zh ? '阅读' : 'Read'}
-            </Button>
-          ) : null}
-        </div>
-      ) : (
-        <div aria-label={zh ? '放射申请详情' : 'Imaging request details'} role="region">
-          <ImagingRequestList
-            actionContext={actionContext}
-            actions={imagingActions}
-            active={active}
-            locale={locale}
-            readOnly={propReadOnly}
-            requests={[activeIssued.request]}
-            selectedReportId={selectedReportId}
-          />
-        </div>
-      )}
-    </InvestigationRequestWorkspace>
+        ) : activeIssued.kind === 'imaging' ? (
+          <div aria-label={zh ? '放射申请详情' : 'Imaging request details'} role="region">
+            <SectionErrorBoundary locale={locale} resetKey={activeIssued.request.id} variant="inline">
+              <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+                <LazyImagingRequestList
+                  actionContext={actionContext}
+                  actions={imagingActions}
+                  active={active}
+                  locale={locale}
+                  readOnly={propReadOnly}
+                  requests={[activeIssued.request]}
+                  selectedReportId={selectedReportId}
+                />
+              </Suspense>
+            </SectionErrorBoundary>
+          </div>
+        ) : pathologyActions === undefined ? (
+          <div className="flex flex-col gap-2">
+            <h4>{activeIssued.request.service.name}</h4>
+            <p className="text-xs text-muted-foreground">{activeIssued.request.purpose}</p>
+          </div>
+        ) : (
+          <div aria-label={zh ? '病理会诊申请详情' : 'Pathology consultation details'} role="region">
+            <SectionErrorBoundary locale={locale} resetKey={activeIssued.request.id} variant="inline">
+              <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+                <LazyPathologyRequestList
+                  actionContext={actionContext}
+                  actions={pathologyActions}
+                  active={active}
+                  locale={locale}
+                  readOnly={propReadOnly}
+                  requests={[activeIssued.request]}
+                  selectedReportId={selectedReportId}
+                />
+              </Suspense>
+            </SectionErrorBoundary>
+          </div>
+        )}
+      </InvestigationRequestWorkspace>
+    </div>
   )
 }

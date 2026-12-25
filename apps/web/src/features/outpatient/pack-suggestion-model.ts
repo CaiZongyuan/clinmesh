@@ -38,7 +38,7 @@ export interface ExternalUnverifiedFact {
   summary: string
 }
 
-const examinationReasonZh = '功能检查项目，请在“功能检查”页开具'
+const examinationReasonZh = '功能检查项目，请在上方快捷补加或检索行开具'
 
 /** 建议与排雷项共有的可开立引用字段（排雷项的目录字段可为 null）。 */
 type OrderableSuggestion = {

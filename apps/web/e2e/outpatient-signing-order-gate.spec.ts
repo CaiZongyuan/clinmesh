@@ -19,7 +19,7 @@ import {
   stubOutpatientQualityChatPayload,
 } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
-import { investigationCategoryTab, investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { investigationLaboratoryPanel, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { addInlineDiagnosis, addInlineExamination, addInlineLaboratory, addInlineMedication } from './outpatient-inline-order.fixture.ts'
 
 const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
@@ -166,16 +166,14 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await openWorkspaceTab(page, '检验')
   await addInlineLaboratory(page, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
   const laboratory = investigationLaboratoryPanel(page)
-  const pendingLab = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
+  const pendingLab = laboratory.getByRole('region', { name: '待签批检验检查', exact: true })
   await expect(pendingLab).toContainText('合成白细胞计数')
   await expect(pendingLab.getByRole('button', { name: '去签署首版病历', exact: true })).toBeVisible()
 
-  await page.getByRole('tab', { name: /^功能检查/ }).click()
   await addInlineExamination(page, { name: '常规十二导联心电图', indication: '合成发热伴胸闷，排查心律异常。' })
-  await expect(page.getByRole('button', { name: '去签署首版病历', exact: true })).toBeVisible()
-  const pendingExam = page.getByRole('region', { name: '待签批功能检查', exact: true })
-  await pendingExam.getByRole('button', { name: '清空待签批', exact: true }).click()
-  await expect(pendingExam.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
+  await expect(pendingLab).toContainText('常规十二导联心电图')
+  await pendingLab.getByRole('button', { name: '移除 常规十二导联心电图', exact: true }).click()
+  await expect(pendingLab.getByRole('table')).not.toContainText('常规十二导联心电图')
 
   await openWorkspaceTab(page, '处方')
   await page.getByRole('button', { name: '无需用药', exact: true }).click()
@@ -214,11 +212,10 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 
   await openWorkspaceTab(page, '检验')
-  await investigationCategoryTab(page).click()
   await expect(pendingLab.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)
   // 清空本次手动检验草稿，测试后续直接完诊门禁
   await pendingLab.getByRole('button', { name: '清空待签批', exact: true }).click()
-  await expect(pendingLab.getByText('暂无待签批检验项目', { exact: true })).toBeVisible()
+  await expect(pendingLab.getByText('暂无待签批检验检查项目', { exact: true })).toBeVisible()
 
   await openWorkspaceTab(page, '处方')
   await expect(pendingPrescription.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)

@@ -424,6 +424,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
           imagingRequests: { draftVersion: 2, requests: [detailReads < 3 ? issued : reported] }, priorFacts: [],
         })
       }
+      if (path.endsWith('/reference-catalogs/laboratory')) return Response.json({ items: [], ...pagination(0) })
+      if (path.endsWith('/examination-services')) return Response.json({ items: [] })
       if (path.endsWith('/imaging-services')) return Response.json({ items: [] })
       if (path.endsWith('/completion')) return Response.json(completionPreview('encounter-1'))
       throw new Error(`Unexpected request: ${path}`)
@@ -432,7 +434,6 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '检验')
-    await user.click(screen.getByRole('tab', { name: '放射检查' }))
     expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
     const imagingDetail = within(screen.getByRole('region', { name: '放射申请详情' }))
@@ -567,6 +568,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
         },
       })
       if (path.endsWith('/reference-catalogs/laboratory')) return Response.json({ items: [], ...pagination(0) })
+      if (path.endsWith('/examination-services')) return Response.json({ items: [] })
       if (path.endsWith('/imaging-services')) return Response.json({ items: [{ available: true, service: imagingService }] })
       if (path.endsWith('/pathology-services')) return Response.json({ items: [{ available: true, service: pathologyService, sourceProcedures: [sourceProcedure] }] })
       if (path.endsWith('/completion')) return Response.json(completionPreview(queueItem.encounterId))
@@ -575,44 +577,36 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const user = userEvent.setup()
     render(<WebApp />)
     await openRoleWorkspaceTab(user, '检验')
-    const originalCategory = category === 'imaging' ? '放射检查' : '病理会诊'
-    const otherCategory = category === 'imaging' ? '病理会诊' : '放射检查'
-    const otherField = category === 'imaging' ? '会诊目的' : '检查指征'
-    await user.click(screen.getByRole('tab', { name: `${originalCategory} 1` }))
     await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     await waitFor(() => expect(releaseIssue).toBeDefined())
     expect(screen.queryByRole('dialog')).toBeNull()
-    await user.click(screen.getByRole('tab', { name: otherCategory }))
-    // 另一分类中尚未加入的输入不受原签批迟到结果影响：病理保留弹窗录入，放射使用行内直搜。
+    // 另一分类中尚未加入的输入不受原签批迟到结果影响：病理保留弹窗录入，检验检查使用统一行内直搜。
     if (category === 'imaging') {
-      await user.click(screen.getByRole('button', { name: '添加病理会诊' }))
+      await user.click(screen.getByRole('button', { name: /^病理会诊/ }))
       const otherComposer = within(await screen.findByRole('dialog'))
-      await user.click(otherComposer.getByRole('button', { name: new RegExp(`^${pathologyService.name}`) }))
-      const input = await otherComposer.findByRole('textbox', { name: otherField })
+      await user.click(await otherComposer.findByRole('button', { name: new RegExp(`^${pathologyService.name}`) }))
+      const input = await otherComposer.findByRole('textbox', { name: '会诊目的' })
       await user.clear(input)
       await user.type(input, '另一分类尚未保存的申请信息')
       await act(async () => { releaseIssue?.() })
-      await waitFor(() => expect(screen.getAllByRole('tab', { hidden: true }).find(tab => tab.textContent?.startsWith(originalCategory))?.textContent).toBe(originalCategory))
-      // 迟到签批只刷新原分类，另一分类弹窗内未保存的输入保持不动。
-      expect((otherComposer.getByRole('textbox', { name: otherField }) as HTMLTextAreaElement).value).toBe('另一分类尚未保存的申请信息')
-      expect(screen.getByRole('tab', { name: otherCategory, hidden: true }).getAttribute('aria-selected')).toBe('true')
+      // 迟到签批只刷新原分类，病理弹窗内未保存的输入保持不动。
+      await waitFor(() => expect(within(screen.getByRole('region', { name: '申请列表', hidden: true })).getByRole('button', { name: `${imagingService.name} 待执行`, hidden: true })).toBeTruthy())
+      expect((otherComposer.getByRole('textbox', { name: '会诊目的' }) as HTMLTextAreaElement).value).toBe('另一分类尚未保存的申请信息')
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     } else {
-      const imagingSearch = await screen.findByRole('combobox', { name: '搜索并添加放射检查' })
-      await user.type(imagingSearch, '另一分类尚未保存的申请信息')
+      const unifiedSearch = await screen.findByRole('combobox', { name: '搜索并添加检验检查项目' })
+      await user.type(unifiedSearch, '另一分类尚未保存的申请信息')
       await act(async () => { releaseIssue?.() })
-      await waitFor(() => expect(screen.getAllByRole('tab', { hidden: true }).find(tab => tab.textContent?.startsWith(originalCategory))?.textContent).toBe(originalCategory))
-      expect((imagingSearch as HTMLInputElement).value).toBe('另一分类尚未保存的申请信息')
-      expect(screen.getByRole('tab', { name: otherCategory, hidden: true }).getAttribute('aria-selected')).toBe('true')
+      await waitFor(() => expect(screen.queryByRole('region', { name: '待签批病理会诊' })).toBeNull())
+      expect((unifiedSearch as HTMLInputElement).value).toBe('另一分类尚未保存的申请信息')
     }
-    await user.click(await screen.findByRole('tab', { name: originalCategory }))
     const list = await screen.findByRole('region', { name: '申请列表' })
     const serviceName = category === 'imaging' ? imagingService.name : pathologyService.name
     const issuedStatus = '待执行'
-    const prepared = screen.getByRole('region', { name: category === 'imaging' ? '待签批放射检查' : '待签批病理会诊' })
-    expect(within(prepared).queryByText(serviceName)).toBeNull()
+    const pendingAll = screen.getByRole('region', { name: '待签批检验检查' })
+    expect(within(within(pendingAll).getByRole('table')).queryByText(serviceName)).toBeNull()
     const issuedButton = within(list).getByRole('button', { name: `${serviceName} ${issuedStatus}` })
     expect(issuedButton).toBeTruthy()
     await user.click(issuedButton)
@@ -658,9 +652,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const user = userEvent.setup()
     render(<WebApp />)
     await openRoleWorkspaceTab(user, '检验')
-    const categories = screen.getByRole('tablist', { name: '检查分类' })
-    // 默认停留在「全部高频」跨类 A+ 工作区
-    expect(within(categories).getByRole('tab', { name: '全部高频' }).getAttribute('aria-selected')).toBe('true')
+    // 开单区不再渲染多余分类子页签，直接进入统一跨类 A+ 工作区
+    expect(screen.queryByRole('tablist', { name: '检查分类' })).toBeNull()
     const unifiedAdd = await screen.findByRole('combobox', { name: '搜索并添加检验检查项目' })
     await user.click(unifiedAdd)
     if (failFirstRead) {
@@ -673,20 +666,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
     expect(screen.queryByRole('region', { name: '申请列表' })).toBeNull()
 
-    // 切到放射检查：行内直搜，无弹窗
-    await user.click(within(categories).getByRole('tab', { name: '放射检查' }))
-    expect(await screen.findByRole('combobox', { name: '搜索并添加放射检查' })).toBeTruthy()
-    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
-
-    // 切到病理会诊：保留独立弹窗合同
-    await user.click(within(categories).getByRole('tab', { name: '病理会诊' }))
-    await user.click(screen.getByRole('button', { name: '添加病理会诊' }))
+    // 工具栏「病理会诊」按钮直达独立弹窗合同，无需切页签
+    await user.click(screen.getByRole('button', { name: '病理会诊' }))
     expect(await screen.findByLabelText('搜索病理目录')).toBeTruthy()
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-
-    await user.click(within(categories).getByRole('tab', { name: '检验' }))
-    expect(await screen.findByRole('combobox', { name: '搜索并添加检验项目' })).toBeTruthy()
   }, 15_000)
 
   const laboratoryTestCatalog = {
@@ -1122,7 +1106,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const { select, user } = await renderLaboratoryRequestCorrections()
     await select(/血常规 待查看/)
     const bloodCount = within(screen.getByRole('region', { name: '血常规' }))
-    expect(bloodCount.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
+    expect(await bloodCount.findByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
     const wbcRow = screen.getByRole('row', { name: /白细胞计数/ })
     expect(within(wbcRow).getByRole('cell', { name: '11.2' })).toBeTruthy()
     expect(within(wbcRow).getByRole('cell', { name: '10^9/L' })).toBeTruthy()
@@ -1163,7 +1147,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(effects.cancellations).toBe(1)
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者周远' }))
     await openRoleWorkspaceTab(user, '检验')
-    expect(within(await screen.findByRole('tablist', { name: '检查分类' })).getByRole('tab', { name: '检验' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: '待签批检验检查' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: '取消申请结果' })).toBeNull()
     expect(screen.queryByRole('button', { name: /^取消申请：/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: '选择病例 合成候选患者林晓' }))

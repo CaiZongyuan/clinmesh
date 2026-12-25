@@ -319,8 +319,9 @@ describe('outpatient single-track laboratory workspace', () => {
 
     expect(screen.getByText('最多保留 8 项，请先签批或移除项目。')).toBeTruthy()
     const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
-    expect(pending.getByText('合成检验0')).toBeTruthy()
-    expect(pending.queryByText('合成检验8')).toBeNull()
+    const table = within(pending.getByRole('table'))
+    expect(table.getByText('合成检验0')).toBeTruthy()
+    expect(table.queryByText('合成检验8')).toBeNull()
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
     expect(Object.keys(sessionStorage)).toEqual([])
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
@@ -364,11 +365,17 @@ describe('outpatient single-track laboratory workspace', () => {
     render(<LaboratoryPage {...page} />)
     const user = userEvent.setup()
 
-    const disabledTile = screen.getByRole('button', { name: '未定价专项检验（未配置门诊价格）' })
-    expect(disabledTile).toHaveProperty('disabled', true)
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验项目' })
+    expect(within(listbox).getByRole('option', { name: /未定价专项检验/ }).getAttribute('aria-disabled')).toBe('true')
+    await user.keyboard('{Escape}')
 
-    await user.click(screen.getByRole('button', { name: '血常规五分类' }))
-    await user.click(screen.getByRole('button', { name: '肝肾功能生化' }))
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    const quickStrip = document.querySelector('[data-inline-quick-strip]') as HTMLElement
+    expect(quickStrip).not.toBeNull()
+    await user.click(within(quickStrip).getByRole('button', { name: '血常规五分类' }))
+    await user.click(within(quickStrip).getByRole('button', { name: '肝肾功能生化' }))
 
     const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
     const summary = pending.getByText(/采血管 \/ 科室汇总/).parentElement!
@@ -377,10 +384,6 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(summary.textContent).toContain('EDTA-K2 紫头管 ×1')
     expect(summary.textContent).toContain('促凝黄头管 ×1')
     expect(pending.getByText(/待签 2 项 · 预估合计 ¥85\.00/)).toBeTruthy()
-
-    // Collapse high-frequency matrix -> quick strip appears at bottom of grid
-    await user.click(pending.getByRole('button', { name: '收起高频勾选板' }))
-    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
   })
 
   it.each(['adopted', 'agent'] as const)('recovers laboratory names and prices beyond page one after reload (%s)', async source => {
@@ -799,11 +802,11 @@ describe('outpatient single-track laboratory workspace', () => {
     await waitFor(() => expect(row?.textContent).toContain('发热'))
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
-  it('keeps high-frequency matrix collapsed by default when returned reports already exist', () => {
+  it('keeps quick-add strip visible without high-frequency matrix when returned reports already exist', () => {
     render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
       draftVersion: 0, reportingSupported: true, requests: [request('first', '合成第一项', '第一份结论')] } } })} />)
-    expect(screen.getByRole('button', { name: '展开高频勾选板' })).toBeTruthy()
     expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    expect(document.querySelector('[data-inline-quick-strip]')).not.toBeNull()
   })
   it('edits an imported manual row in the shared pending list', async () => {
     const labGroup = createMockChangesetGroup({
@@ -825,7 +828,7 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(await pending.findByText('合成检验项目')).toBeTruthy()
     expect(pending.getByText(/临床评估/)).toBeTruthy()
     await user.click(pending.getByRole('button', { name: '移除 合成检验项目' }))
-    await waitFor(() => expect(pending.queryByText('合成检验项目')).toBeNull())
+    await waitFor(() => expect(within(pending.getByRole('table')).queryByText('合成检验项目')).toBeNull())
     expect(page.onLaboratoryItemChange).not.toHaveBeenCalled()
     expect(page.onIndicationChange).not.toHaveBeenCalled()
   })
@@ -965,8 +968,6 @@ describe('检验页签右列布局', () => {
     render(<LaboratoryPage {...page} />, { initialChangeset: router.getChangeset(detail.caseId) })
 
     expect(await screen.findByText('排雷 1 项')).toBeTruthy()
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '收起高频勾选板' }))
     const quickStrip = document.querySelector('[data-inline-quick-strip]')!
     expect(quickStrip).not.toBeNull()
     expect(within(quickStrip as HTMLElement).getByRole('button', { name: otherLab.nameZh })).toBeTruthy()

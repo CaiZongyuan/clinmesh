@@ -351,12 +351,12 @@ describe('doctor imaging page', () => {
     const { unmount } = renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
     const user = userEvent.setup()
 
-    // Unavailable imaging service is disabled with explicit reason in high-frequency matrix
-    const unavailableTile = await screen.findByRole('button', { name: `${radiographService.name}（本院当前未开展）` })
-    expect(unavailableTile).toHaveProperty('disabled', true)
-
+    // Unavailable imaging service is excluded from quick strip and disabled with explicit reason in autocomplete
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
     const addInput = screen.getByRole('combobox', { name: '搜索并添加放射检查' })
     await user.click(addInput)
+    const initialListbox = await screen.findByRole('listbox', { name: '搜索并添加放射检查' })
+    expect(within(initialListbox).getByRole('option', { name: new RegExp(`^${radiographService.name}`) }).getAttribute('aria-disabled')).toBe('true')
     await user.type(addInput, 'CT')
     const listbox = await screen.findByRole('listbox', { name: '搜索并添加放射检查' })
     expect(within(listbox).queryByRole('option', { name: /^胸片/ })).toBeNull()
@@ -389,7 +389,7 @@ describe('doctor imaging page', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('shows only the selected request report, defaults matrix collapsed when reports exist, and changes detail from the request list', async () => {
+  it('shows only the selected request report without high-frequency matrix, and changes detail from the request list', async () => {
     stubFetch(() => Response.json(services))
     const user = userEvent.setup()
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [
@@ -400,9 +400,8 @@ describe('doctor imaging page', () => {
     expect(await screen.findByText(report.impression)).toBeTruthy()
     expect(screen.getByText(/第 1 版/)).toBeTruthy()
     expect(screen.queryByText('胸片报告结论。')).toBeNull()
-    // High-frequency matrix defaults collapsed when returned reports exist
-    expect(await screen.findByRole('button', { name: '展开高频勾选板' })).toBeTruthy()
     expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    expect(screen.queryByRole('button', { name: /高频勾选板/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: /胸片.*待查看/ }))
     expect(screen.getByText('胸片报告结论。')).toBeTruthy()
     expect(screen.queryByText(report.impression)).toBeNull()

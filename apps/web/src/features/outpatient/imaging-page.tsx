@@ -58,14 +58,11 @@ import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import {
   DEFAULT_INLINE_INDICATION_EN,
   DEFAULT_INLINE_INDICATION_ZH,
-  HighFrequencyInvestigationMatrix,
   InlineIndicationTextCell,
   InlineInvestigationTable,
   formatInlinePriceFen,
   type InlineInvestigationAdoptedRow,
   type InlineInvestigationAgentRow,
-  type InvestigationMatrixGroup,
-  type InvestigationMatrixItem,
   type SpecimenFooterEntry,
 } from './outpatient-inline-investigation-grid.tsx'
 
@@ -365,8 +362,6 @@ export function ImagingPage({
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(imagingGroup)
 
   const requests = state?.requests ?? []
-  const hasReturnedReports = requests.some(request => request.report !== undefined)
-  const [matrixOpen, setMatrixOpen] = useState(!hasReturnedReports)
   const [searchInput, setSearchInput] = useState('')
   const [notice, setNotice] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
@@ -475,38 +470,6 @@ export function ImagingPage({
     }
   }
 
-  const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
-    if (serviceEntries.length === 0) return []
-    const items: InvestigationMatrixItem[] = serviceEntries.slice(0, 12).map(({ available, service }) => {
-      const checked = adoptedByServiceId.has(service.id)
-      return {
-        id: service.id,
-        kind: 'imaging',
-        name: service.name,
-        code: service.code,
-        checked,
-        priceFen: service.outpatientBilling?.priceFen,
-        disabled: !available || (!checked && adoptedItems.length >= 8),
-        disabledReason: !available ? (zh ? '本院当前未开展' : 'Not currently available') : undefined,
-      }
-    })
-    return [{
-      id: 'imaging-common',
-      title: zh ? '高频放射检查' : 'Imaging examinations',
-      items,
-    }]
-  }, [adoptedByServiceId, adoptedItems.length, serviceEntries, zh])
-
-  const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
-    if (effectiveReadOnly || mutationPending) return
-    const existing = adoptedByServiceId.get(tile.id)
-    if (existing !== undefined) {
-      void removeImagingRow(existing.rowId)
-      return
-    }
-    void upsertImagingItem(tile.id, defaultIndication)
-  }
-
   const autocompleteOptions = useMemo<InlineCatalogOption<{ available: boolean; service: ImagingServiceSnapshot }>[]>(() => {
     const trimmed = searchInput.trim()
     const filtered = trimmed === ''
@@ -542,37 +505,52 @@ export function ImagingPage({
     })
   }, [adoptedByServiceId, searchInput, serviceEntries, zh])
 
+  const parseAgentImagingItem = (draft: ChangesetAgentDraftEntry): ServiceIndicationBatchItem | undefined => {
+    if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return undefined
+    const rec = draft.value as Record<string, unknown>
+    const rowId = typeof rec.rowId === 'string' && rec.rowId.trim().length > 0
+      ? rec.rowId.trim()
+      : draft.rowId ?? buildSafeChangesetRowId('img-agent', draft.draftId)
+    const parsed = serviceIndicationBatchItemSchema.safeParse({ ...rec, rowId })
+    return parsed.success ? parsed.data : undefined
+  }
+
+  const excludedQuickImagingIds = useMemo(() => {
+    const ids = new Set<string>(adoptedByServiceId.keys())
+    for (const draft of safeDrafts) {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') continue
+      const parsed = parseAgentImagingItem(draft)
+      if (parsed !== undefined) ids.add(parsed.serviceId)
+    }
+    return ids
+  }, [adoptedByServiceId, safeDrafts])
+
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => (
     serviceEntries
-      .filter(entry => entry.available && !adoptedByServiceId.has(entry.service.id))
+      .filter(entry => entry.available && !excludedQuickImagingIds.has(entry.service.id))
       .slice(0, 6)
       .map(entry => ({
         id: entry.service.id,
         label: entry.service.name,
         disabled: adoptedItems.length >= 8,
       }))
-  ), [adoptedByServiceId, adoptedItems.length, serviceEntries])
+  ), [adoptedItems.length, excludedQuickImagingIds, serviceEntries])
 
   const safeGroupDrafts = imagingGroup === undefined ? [] : filterSafeAgentDrafts(imagingGroup.groupKind, imagingGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
     .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
     .flatMap((draft: ChangesetAgentDraftEntry) => {
-      if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return []
-      const rec = draft.value as Record<string, unknown>
-      const rowId = typeof rec.rowId === 'string' && rec.rowId.trim().length > 0
-        ? rec.rowId.trim()
-        : draft.rowId ?? buildSafeChangesetRowId('img-agent', draft.draftId)
-      const parsed = serviceIndicationBatchItemSchema.safeParse({ ...rec, rowId })
-      if (!parsed.success) return []
-      const svc = serviceById.get(parsed.data.serviceId)
+      const parsed = parseAgentImagingItem(draft)
+      if (parsed === undefined) return []
+      const svc = serviceById.get(parsed.serviceId)
       return [{
         draft,
-        rowId: parsed.data.rowId,
+        rowId: parsed.rowId,
         kind: 'imaging' as const,
-        title: svc?.name ?? parsed.data.serviceId,
-        subtitle: parsed.data.indication,
+        title: svc?.name ?? parsed.serviceId,
+        subtitle: parsed.indication,
         extra: <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />,
-        issues: extractRowIssues({ rowId: parsed.data.rowId, draft, previewGroup }),
+        issues: extractRowIssues({ rowId: parsed.rowId, draft, previewGroup }),
         onAdopt: (confirmStale: boolean) => {
           if (imagingGroup !== undefined) {
             controller?.adoptMutation.mutate({
@@ -698,19 +676,11 @@ export function ImagingPage({
     />
   )
 
-  const entry = effectiveReadOnly ? null : (
+  const entry = effectiveReadOnly ? null : services.isPending ? (
     <div className="flex min-w-0 flex-col gap-2.5" data-changeset-section="imaging">
-      {services.isPending ? <Skeleton className="h-24 w-full" /> : null}
-      {matrixOpen && matrixGroups.length > 0 ? (
-        <HighFrequencyInvestigationMatrix
-          disabled={mutationPending}
-          groups={matrixGroups}
-          locale={locale}
-          onToggle={handleToggleMatrixItem}
-        />
-      ) : null}
+      <Skeleton className="h-24 w-full" />
     </div>
-  )
+  ) : null
 
   const pending = (
     <section
@@ -729,8 +699,6 @@ export function ImagingPage({
         footerEntries={footerEntries}
         incompleteDrafts={incompleteDrafts}
         locale={locale}
-        matrixOpen={matrixOpen}
-        matrixToggleAvailable={matrixGroups.length > 0}
         notice={notice}
         onAdoptAll={() => {
           if (imagingGroup && eligibleDrafts.length > 0) {
@@ -745,7 +713,6 @@ export function ImagingPage({
         onDismissExpiredRemoval={draft => { if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draft.draftId) }}
         onDismissIncomplete={draft => { if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draft.draftId) }}
         onQuickPick={id => { void upsertImagingItem(id, defaultIndication) }}
-        onToggleMatrix={() => setMatrixOpen(current => !current)}
         onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
         pending={mutationPending}
         quickItems={quickStripItems}

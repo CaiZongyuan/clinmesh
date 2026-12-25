@@ -16,12 +16,8 @@ export async function openWorkspaceTab(page: Page, name: string) {
   }).toPass()
 }
 
-export function investigationCategoryTab(page: Page, name: string | RegExp = /^检验(?:\s+\d+)?$/, options?: { exact?: boolean }): Locator {
-  return page.getByRole('tablist', { name: '检查分类' }).getByRole('tab', { name, ...options })
-}
-
 export function investigationLaboratoryPanel(page: Page): Locator {
-  return page.getByRole('tabpanel', { name: '检验', exact: true }).first().getByRole('tabpanel', { name: /^检验(?:\s+\d+)?$/ })
+  return page.getByRole('tabpanel', { name: '检验', exact: true }).first()
 }
 
 export async function openFloatingConsultation(page: Page): Promise<Locator> {

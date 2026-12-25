@@ -26,7 +26,7 @@ describe('packSuggestionRows', () => {
     expect(rows[0]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'a' })
     expect(rows[1]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'b' })
     expect(rows[3]!.dismiss).toBeUndefined()
-    expect(rows[1]).toMatchObject({ blockedReasonZh: '功能检查项目，请在“功能检查”页开具' })
+    expect(rows[1]).toMatchObject({ blockedReasonZh: '功能检查项目，请在上方快捷补加或检索行开具' })
     expect(rows[1]!.value).toBeUndefined()
     expect(rows[2]).toMatchObject({ blockedReasonZh: '目录中没有对应项目' })
     expect(rows[2]).toMatchObject({ referral: true })

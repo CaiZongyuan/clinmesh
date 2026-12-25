@@ -84,8 +84,7 @@ async function acknowledgeReports(page: Page, inpatient = false) {
 /** 原申请由真实医生工作区开立；收费仅调用公开收费员HTTP边界。 */
 export async function runOutpatientExamination(page: Page, app: App, reopen?: () => Promise<void>) {
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: /^功能检查/ }).click()
-  const pending = page.getByRole('region', { name: '待签批功能检查', exact: true })
+  const pending = page.getByRole('region', { name: '待签批检验检查', exact: true })
   for (const [index, name] of names.entries()) {
     await addInlineExamination(page, { name, indication: '合成胸部不适，评估心电与心脏结构功能。' })
     await expect(pending).toContainText(name)
@@ -95,11 +94,11 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
       )
       await pending.getByRole('button', { name: '清空待签批', exact: true }).click()
       expect((await discarded).status()).toBe(200)
-      await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
+      await expect(pending.getByText('暂无待签批检验检查项目', { exact: true })).toBeVisible()
       await addInlineExamination(page, { name, indication: '合成胸部不适，评估心电与心脏结构功能。' })
     }
     await signChangesetInWorkspace(page, { onlyGroupLabels: ['功能检查'] })
-    await expect(pending.getByText('暂无待签批功能检查', { exact: true })).toBeVisible()
+    await expect(pending.getByText('暂无待签批检验检查项目', { exact: true })).toBeVisible()
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.examinationRequests?.requests).toHaveLength(2)

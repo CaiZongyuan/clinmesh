@@ -81,15 +81,11 @@ import {
 } from './inline-order-grid.tsx'
 import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import {
-  HighFrequencyInvestigationMatrix,
   InlineInvestigationTable,
   SpecimenCapDot,
   formatInlinePriceFen,
-  resolveLabMatrixGroupKey,
   type InlineInvestigationAdoptedRow,
   type InlineInvestigationAgentRow,
-  type InvestigationMatrixGroup,
-  type InvestigationMatrixItem,
   type SpecimenFooterEntry,
 } from './outpatient-inline-investigation-grid.tsx'
 
@@ -428,8 +424,6 @@ function LaboratoryRequestEditor({
   const hydratedLabCatalog = useLaboratoryReferences(caseId, unresolvedLabIds, active)
 
   const requests = state?.requests ?? []
-  const hasReturnedReports = requests.some(request => request.report !== undefined)
-  const [matrixOpen, setMatrixOpen] = useState(!hasReturnedReports)
   const [searchInput, setSearchInput] = useState('')
   const [searchPage, setSearchPage] = useState(1)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -639,53 +633,6 @@ function LaboratoryRequestEditor({
     () => new Map(adoptedItems.map(item => [item.catalogItemId, item])),
     [adoptedItems],
   )
-
-  // Build high-frequency matrix groups from loaded hospital lab catalog items.
-  const matrixGroups = useMemo<InvestigationMatrixGroup[]>(() => {
-    const map = new Map<string, { title: string; items: InvestigationMatrixItem[] }>()
-    for (const item of matrixLabItems.slice(0, 18)) {
-      const groupMeta = resolveLabMatrixGroupKey(item, locale)
-      const checked = adoptedByCatalogId.has(item.id)
-      const unpriced = item.outpatientBilling === undefined
-      const display = (zh ? item.nameZh : item.nameEn) ?? item.nameZh
-      const entry: InvestigationMatrixItem = {
-        id: item.id,
-        kind: 'laboratory',
-        name: display,
-        code: item.referenceConcept.code,
-        checked,
-        capColor: groupMeta.capColor,
-        priceFen: item.outpatientBilling?.priceFen,
-        disabled: unpriced || (!checked && adoptedItems.length >= 8),
-        disabledReason: unpriced ? (zh ? '未配置门诊价格' : 'Price unavailable') : undefined,
-      }
-      const bucket = map.get(groupMeta.id)
-      if (bucket) bucket.items.push(entry)
-      else map.set(groupMeta.id, { title: groupMeta.title, items: [entry] })
-    }
-    return [...map.entries()].map(([id, value]) => ({ id, title: value.title, items: value.items }))
-  }, [adoptedByCatalogId, adoptedItems.length, locale, matrixLabItems, zh])
-
-  const handleToggleMatrixItem = (tile: InvestigationMatrixItem) => {
-    if (readOnly || mutationPending) return
-    const existing = adoptedByCatalogId.get(tile.id)
-    if (existing !== undefined) {
-      void removeLabRow(existing.rowId)
-      return
-    }
-    const svc = matrixLabItems.find(item => item.id === tile.id) ?? referenceItems.find(item => item.id === tile.id)
-    if (svc === undefined || svc.outpatientBilling === undefined) return
-    const indication = svc.allowedIndicationCodes[0] ?? 'clinical-evaluation'
-    void upsertLaboratoryItem(svc.id, indication, {
-      allowedIndicationCodes: svc.allowedIndicationCodes,
-      code: svc.referenceConcept.code,
-      display: (zh ? svc.nameZh : svc.nameEn) ?? svc.nameZh,
-      outpatientBilling: svc.outpatientBilling,
-      specimen: svc.specimen,
-      specimenContainer: svc.specimenContainer,
-      tatMinutes: svc.tatMinutes,
-    })
-  }
 
   // Inline autocomplete options (pinyin/name/code/specimen local filter over fetched page).
   const autocompleteOptions = useMemo<InlineCatalogOption<LabReferenceItem>[]>(() => {
@@ -1007,14 +954,6 @@ function LaboratoryRequestEditor({
         onApply={handleApplyOrderSet}
         target={{ caseId, scope: 'outpatient' }}
       />
-      {matrixOpen && matrixGroups.length > 0 ? (
-        <HighFrequencyInvestigationMatrix
-          disabled={mutationPending}
-          groups={matrixGroups}
-          locale={locale}
-          onToggle={handleToggleMatrixItem}
-        />
-      ) : null}
     </div>
   )
 
@@ -1035,8 +974,6 @@ function LaboratoryRequestEditor({
         footerEntries={footerEntries}
         incompleteDrafts={incompleteDrafts}
         locale={locale}
-        matrixOpen={matrixOpen}
-        matrixToggleAvailable={matrixGroups.length > 0}
         notice={notice}
         onAdoptAll={() => {
           if (labGroup && eligibleDrafts.length > 0) {
@@ -1064,7 +1001,6 @@ function LaboratoryRequestEditor({
             })
           }
         }}
-        onToggleMatrix={() => setMatrixOpen(current => !current)}
         onUndoTurn={turnId => { controller?.dismissMutation.mutate({ mode: 'turn', turnId }) }}
         pending={mutationPending}
         quickItems={quickStripItems}
