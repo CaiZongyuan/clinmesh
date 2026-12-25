@@ -971,6 +971,7 @@ const enUS = {
   withdrawPrescriptionTitle: 'Confirm prescription withdrawal',
   withdrawPrescriptionDescription: 'The prescription and its medication requests can no longer be billed, reviewed, or dispensed. Paid charges are not refunded automatically.',
   confirmWithdrawal: 'Confirm withdrawal',
+  prescriptionHistory: 'Prescription history',
   prescriptionWithdrawn: 'Prescription withdrawn',
   confirmNoMedication: 'Confirm no medication',
   noMedicationConfirmed: 'No medication confirmed',

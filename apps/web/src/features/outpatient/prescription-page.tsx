@@ -118,6 +118,7 @@ import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
+import { PrescriptionHistory } from './prescription-history.tsx'
 import {
   InlinePrescriptionCourseCell,
   InlinePrescriptionDoseCell,
@@ -1343,25 +1344,17 @@ function PrescriptionPageContent({
 
       <InlineOrderGridFrame
         feedbackStrip={canEditDraft ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
-        footer={(
-          <>
-            <span>
-              {zh
-                ? '改参数自动算量 · 末行支持速记直入'
-                : 'Auto-recalculates qty · Shorthand supported'}
-            </span>
-            {estimatedTotalFen !== undefined ? (
-              <InlineOrderEstimatedTotal
-                amount={formatFen(estimatedTotalFen, locale)}
-                label={zh ? '预估药费' : 'Est.'}
-              />
-            ) : lockedSource === 'reference' ? (
-              <span className="font-mono font-medium text-foreground tabular-nums">
-                {zh ? '电子外延处方' : 'External Rx'}
-              </span>
-            ) : null}
-          </>
-        )}
+        footer={estimatedTotalFen !== undefined ? (
+          <InlineOrderEstimatedTotal
+            amount={formatFen(estimatedTotalFen, locale)}
+            className="ml-auto"
+            label={zh ? '预估药费' : 'Est.'}
+          />
+        ) : lockedSource === 'reference' ? (
+          <span className="ml-auto font-mono font-medium text-foreground tabular-nums">
+            {zh ? '电子外延处方' : 'External Rx'}
+          </span>
+        ) : undefined}
         header={(
           <>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1443,8 +1436,9 @@ function PrescriptionPageContent({
             agentResponsibility
             disabled={mutationPending}
             items={quickStripItems}
-            label={zh ? '本院常用药 1 秒加入：' : 'Quick add:'}
+            label={zh ? '常用药：' : 'Quick add:'}
             leading={orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
+            locale={locale}
             onPick={(id) => {
               const med = catalogById.get(id)
               if (med) void addLocalMedicationWithDefaults(med)
@@ -1921,6 +1915,24 @@ function PrescriptionPageContent({
     </div>
   )
 
+  const allPrescriptions = [...new Map([
+    ...(state?.prescriptionHistory ?? []),
+    ...(prescription === undefined ? [] : [prescription]),
+  ].map(item => [item.id, item])).values()]
+  const allNoMedications = [...new Map([
+    ...(state?.noMedicationHistory ?? []),
+    ...(noMedicationConclusion === undefined ? [] : [noMedicationConclusion]),
+  ].map(item => [item.id, item])).values()]
+  const hasWithdrawnRecord = allPrescriptions.some(item => item.status === 'withdrawn')
+    || allNoMedications.some(item => item.withdrawal !== undefined)
+  const showActiveOrReadOnlyPrescriptionCard = prescription !== undefined && (
+    prescription.status !== 'withdrawn'
+    || (readOnly && noMedicationConclusion === undefined)
+  )
+  const showPrescriptionHistory = readOnly && showActiveOrReadOnlyPrescriptionCard
+    ? allPrescriptions.length + allNoMedications.length > 1
+    : hasWithdrawnRecord || allPrescriptions.length + allNoMedications.length > 1
+
   return (
     <section
       aria-labelledby="medication-conclusion-heading"
@@ -2005,9 +2017,9 @@ function PrescriptionPageContent({
             {noMedicationPanel}
           </div>
         )}
-        hasRecords={prescription !== undefined}
+        hasRecords={showActiveOrReadOnlyPrescriptionCard}
         pending={pendingPrescriptionSection}
-        records={prescription === undefined ? null : (
+        records={!showActiveOrReadOnlyPrescriptionCard || prescription === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
             {issuedSummary}
             <section aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3 outline-none" ref={recordListRef} tabIndex={-1}>
@@ -2095,19 +2107,18 @@ function PrescriptionPageContent({
       )}
 
       {withdrawNone?.error && <ErrorAlert message={getWorkspaceErrorMessage(withdrawNone.error, messages)} title={messages.operationFailed} />}
-      {state?.noMedicationHistory?.map(item => item.withdrawal && (
-        <p className="text-sm text-muted-foreground" key={item.id}>
-          <span>{zh ? '无需用药 · 已撤回' : 'No medication · Withdrawn'}</span> · {formatClinicalDateTime(item.withdrawal.withdrawnAt, locale)}
-        </p>
-      ))}
-      {state?.prescriptionHistory?.map(item => item.id !== prescription?.id && (
-        <details className="text-sm" key={item.id}>
-          <summary className="cursor-pointer">{item.number} · {prescriptionStatusLabel(item.status, messages)} · {formatClinicalDateTime(item.withdrawal?.withdrawnAt ?? item.authoredAt, locale)}</summary>
-          {item.items.map(drug => <p className="mt-1 text-muted-foreground" key={drug.medicationRequestId}>
-            {drug.display} · {drug.doseText} · {formatMedicationFrequency(drug.frequencyCode, locale)} · {formatMedicationRoute(drug.routeCode, locale)} · {drug.courseDays} {messages.days} · {messages.quantity} {drug.quantity}
-          </p>)}
-        </details>
-      ))}
+      {!showPrescriptionHistory ? null : (
+        <PrescriptionHistory
+          activeNoMedicationId={noMedicationConclusion?.id}
+          activePrescriptionId={hasActivePrescription ? prescription.id : undefined}
+          catalogById={catalogById}
+          locale={locale}
+          noMedications={allNoMedications}
+          prescriptions={allPrescriptions}
+          showWithdrawalRefundNote={!readOnly}
+          withTopBorder={showActiveOrReadOnlyPrescriptionCard || noMedicationConclusion !== undefined || pendingPrescriptionSection !== null}
+        />
+      )}
       <MedicationPackageInsertSheet locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )

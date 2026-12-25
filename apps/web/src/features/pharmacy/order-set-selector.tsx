@@ -358,7 +358,7 @@ export function OrderSetFeedbackBanner({
   return (
     <div
       className={cn(
-        'flex flex-col gap-1.5 border-t px-3 py-2 text-xs',
+        'flex flex-col gap-1.5 border-t px-3 py-2 text-xs last:rounded-b-lg',
         isError ? 'border-destructive/30 bg-destructive/8 text-destructive' : 'border-border/70 bg-muted/20',
       )}
       data-order-set-feedback={isError ? 'error' : 'status'}

@@ -860,10 +860,13 @@ export class OutpatientConsultationService {
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient: patientSummary(patientResource),
     })
+    const diagnosisHistory = this.#context.diagnosisHistory(context, caseId)
     return doctorCompletedCaseDetailSchema.parse({
       ...facts,
+      ...(diagnosisHistory.length > 0 ? { diagnosisHistory } : {}),
       timeline: this.#completedCaseTimeline(context, {
         ...facts,
+        ...(diagnosisHistory.length > 0 ? { diagnosisHistory } : {}),
         encounterId: encounter.id,
       }),
     })
@@ -985,7 +988,8 @@ export class OutpatientConsultationService {
     const diagnosisDraft = diagnosisState?.draft_json === null || diagnosisState?.draft_json === undefined
       ? undefined
       : storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json))
-    const diagnosisConfirmation = this.#context.confirmedDiagnoses(context, row.case_id)
+    const diagnosisHistory = diagnosisState === undefined ? [] : this.#context.diagnosisHistory(context, row.case_id)
+    const diagnosisConfirmation = diagnosisHistory.at(-1)
     const medicationConclusion = this.#context.hasPharmacy
       ? this.#context.pharmacy.medicationConclusionState(context, row.case_id)
       : undefined
@@ -1023,6 +1027,7 @@ export class OutpatientConsultationService {
       ...(diagnosisState === undefined ? {} : {
         diagnosis: {
           ...(diagnosisConfirmation === undefined ? {} : { confirmation: diagnosisConfirmation }),
+          ...(diagnosisHistory.length > 0 ? { history: diagnosisHistory } : {}),
           ...(diagnosisDraft === undefined || diagnosisDraft.entries.length === 0 ? {} : { draft: diagnosisDraft }),
           draftVersion: diagnosisState.version,
         },
@@ -1742,6 +1747,7 @@ export class OutpatientConsultationService {
       | 'completedAt'
       | 'consultation'
       | 'diagnosis'
+      | 'diagnosisHistory'
       | 'examinationRequests'
       | 'imagingRequests'
       | 'laboratoryRequests'
@@ -1954,19 +1960,24 @@ export class OutpatientConsultationService {
         }
       }
     }
-    if (input.diagnosis !== undefined) {
-      const legacyCondition = input.diagnosis.id.startsWith('legacy-') ? input.diagnosis.entries[0] : undefined
+    const diagnosisRevisions = (input.diagnosisHistory?.length ?? 0) > 0
+      ? input.diagnosisHistory!
+      : input.diagnosis === undefined
+        ? []
+        : [input.diagnosis]
+    for (const diagnosis of diagnosisRevisions) {
+      const legacyCondition = diagnosis.id.startsWith('legacy-') ? diagnosis.entries[0] : undefined
       events.push({
         kind: 'diagnosis-confirmed',
-        occurredAt: input.diagnosis.confirmedAt,
+        occurredAt: diagnosis.confirmedAt,
         reference: legacyCondition === undefined
-          ? `DiagnosisConfirmation/${input.diagnosis.id}`
+          ? `DiagnosisConfirmation/${diagnosis.id}`
           : `Condition/${legacyCondition.conditionId}`,
         relatedReferences: [
           ...(legacyCondition === undefined
-            ? input.diagnosis.entries.map(entry => `Condition/${entry.conditionId}`)
+            ? diagnosis.entries.map(entry => `Condition/${entry.conditionId}`)
             : []),
-          `Provenance/${input.diagnosis.provenanceId}`,
+          `Provenance/${diagnosis.provenanceId}`,
         ],
       })
     }

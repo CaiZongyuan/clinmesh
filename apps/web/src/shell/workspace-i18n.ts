@@ -971,6 +971,7 @@ const zhCN = {
   withdrawPrescriptionTitle: '确认撤回处方',
   withdrawPrescriptionDescription: '撤回后处方及其药品请求不可继续收费、审核或发药。已支付费用不会自动退款。',
   confirmWithdrawal: '确认撤回',
+  prescriptionHistory: '处方历史',
   prescriptionWithdrawn: '处方已撤回',
   confirmNoMedication: '确认无需用药',
   noMedicationConfirmed: '已确认无需用药',

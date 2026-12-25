@@ -573,4 +573,73 @@ describe('outpatient single-track A+ inline diagnosis grid (#1113)', () => {
     await user.click(await screen.findByRole('button', { name: '已排除' }))
     await waitFor(() => expect(signFacts(recorder.current!.getChangeset()!.groups[0]!, true, () => '合成诊断1')[0]?.text).toBe('次诊断 · 合成诊断1 · 已排除'))
   })
+
+  it('已签批诊断卡片提供「查看修改历史」弹窗，倒序呈现各版本差异、记录人员与完整诊断', async () => {
+    const rev1 = {
+      confirmedAt: '2026-12-09T09:00:00+08:00',
+      confirmedByDisplay: '门诊主治医生',
+      entries: [
+        {
+          catalogItemId: 'diagnosis-1',
+          code: 'SYN-1',
+          conditionId: 'cond-1-v1',
+          conditionVersion: '1',
+          display: '合成诊断1',
+          role: 'primary' as const,
+          system: 'https://clinmesh.example.com/icd-10',
+          verificationStatus: 'provisional' as const,
+        },
+      ],
+      id: 'confirm-v1',
+      provenanceId: 'prov-v1',
+      revisionNumber: 1,
+    }
+    const rev2 = {
+      confirmedAt: '2026-12-09T09:30:00+08:00',
+      confirmedByDisplay: '门诊主治医生',
+      entries: [
+        {
+          catalogItemId: 'diagnosis-1',
+          code: 'SYN-1',
+          conditionId: 'cond-1-v2',
+          conditionVersion: '1',
+          display: '合成诊断1',
+          note: '结合检验结果确诊',
+          role: 'primary' as const,
+          system: 'https://clinmesh.example.com/icd-10',
+          verificationStatus: 'confirmed' as const,
+        },
+        {
+          catalogItemId: 'diagnosis-2',
+          code: 'SYN-2',
+          conditionId: 'cond-2-v2',
+          conditionVersion: '1',
+          display: '合成诊断2',
+          role: 'secondary' as const,
+          system: 'https://clinmesh.example.com/icd-10',
+          verificationStatus: 'unconfirmed' as const,
+        },
+      ],
+      id: 'confirm-v2',
+      provenanceId: 'prov-v2',
+      revisionNumber: 2,
+      supersedesConfirmationId: 'confirm-v1',
+    }
+    render(<DiagnosisPage {...props({
+      state: { confirmation: rev2, draftVersion: 3, history: [rev1, rev2] },
+    })} />)
+    const user = userEvent.setup()
+
+    const list = within(screen.getByRole('region', { name: '诊断列表' }))
+    await user.click(list.getByRole('button', { name: '查看修改历史' }))
+
+    const dialog = within(await screen.findByRole('dialog', { name: '诊断修改历史' }))
+    const v2Section = within(dialog.getByRole('region', { name: '诊断版本 2' }))
+    const v1Section = within(dialog.getByRole('region', { name: '诊断版本 1' }))
+    expect(v2Section.getByText('当前版本')).toBeTruthy()
+    expect(v2Section.getByText(/合成诊断1：诊断状态 初步诊断 → 确诊；备注 未填写 → 结合检验结果确诊/)).toBeTruthy()
+    expect(v2Section.getByText('新增：合成诊断2')).toBeTruthy()
+    expect(v1Section.getByText('初次记录')).toBeTruthy()
+    expect(v1Section.getByText('门诊主治医生')).toBeTruthy()
+  })
 })

@@ -38,6 +38,7 @@ import {
   type DiagnosisCatalogSelection,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
+import { DiagnosisHistory } from './diagnosis-history.tsx'
 import { DiagnosisRoleControl } from './diagnosis-role-control.tsx'
 import { diagnosisStatusLabel, diagnosisStatusVariant, diagnosisVerificationOptions } from './diagnosis-status-label.ts'
 import { useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
@@ -765,19 +766,13 @@ export function DiagnosisPage({
       ) : null}
 
       <InlineOrderGridFrame
-        footer={
-          <span>
-            {zh
-              ? '点「次诊断」一键升主 · 按 / 聚焦新增'
-              : 'Click Secondary to promote · / to add'}
-          </span>
-        }
         quickStrip={
           <InlineOrderGridQuickStrip
             agentResponsibility
             disabled={mutationPending}
             items={quickStripItems}
             label={zh ? '高频补选：' : 'Quick add:'}
+            locale={locale}
             onPick={(catalogId) => {
               const found = catalogById.get(catalogId)
               if (!found) return
@@ -1167,6 +1162,11 @@ export function DiagnosisPage({
                       : `Revision ${state.confirmation.revisionNumber}`}
                   </span>
                 </p>
+                <DiagnosisHistory
+                  confirmation={state.confirmation}
+                  history={state.history}
+                  locale={locale}
+                />
               </div>
             </div>
             {confirmedEntries.length === 0 ? null : (

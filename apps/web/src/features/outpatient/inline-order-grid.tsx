@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@clinmesh
 import { resolvePortalContainer, usePortalContainer } from '@clinmesh/ui/components/portal-context'
 import { Spinner } from '@clinmesh/ui/components/spinner'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { ChevronDownIcon, PlusIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, PlusIcon } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -19,6 +19,7 @@ import {
   type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export type InlinePillTone = 'neutral' | 'info' | 'success' | 'warning' | 'secondary' | 'destructive'
 
@@ -67,14 +68,16 @@ export function InlineOrderGridFrame({
 
 export function InlineOrderEstimatedTotal({
   amount,
+  className,
   label,
 }: {
   readonly amount: string
+  readonly className?: string | undefined
   readonly label: string
 }): React.JSX.Element {
   return (
     <span
-      className="inline-flex shrink-0 items-baseline gap-1.5 rounded-md border border-primary/20 bg-card px-2.5 py-0.5 text-foreground shadow-2xs dark:border-primary/25 dark:bg-primary/10"
+      className={cn('inline-flex shrink-0 items-baseline gap-1.5 text-foreground', className)}
       data-order-estimated-total=""
     >
       <span className="text-xs font-semibold text-foreground">{label}</span>
@@ -102,6 +105,7 @@ export function InlineOrderGridQuickStrip({
   items,
   label,
   leading,
+  locale = 'zh-CN',
   onPick,
   trailing,
 }: {
@@ -111,43 +115,144 @@ export function InlineOrderGridQuickStrip({
   items: readonly InlineQuickChipItem[]
   label: string
   leading?: ReactNode
+  locale?: WorkspaceLocale | undefined
   onPick: (id: string) => void
   trailing?: ReactNode
 }): React.JSX.Element | null {
-  if (items.length === 0 && !leading && !trailing) return null
+  const zh = locale === 'zh-CN'
+  const rowRef = useRef<HTMLDivElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflow, setOverflow] = useState<{
+    readonly firstHiddenIndex: number | null
+    readonly hiddenCount: number
+    readonly wraps: boolean
+  }>({ firstHiddenIndex: null, hiddenCount: 0, wraps: false })
+
+  const itemsSignature = items.map(item => item.id).join('\0')
+  const hasContent = items.length > 0 || Boolean(leading) || Boolean(trailing)
+
+  const measureOverflow = useCallback(() => {
+    const container = rowRef.current
+    if (container === null) return
+    const firstChild = container.firstElementChild as HTMLElement | null
+    if (firstChild === null) {
+      setOverflow(prev => (prev.wraps ? { firstHiddenIndex: null, hiddenCount: 0, wraps: false } : prev))
+      return
+    }
+    const baseTop = firstChild.offsetTop
+    const chipEls = container.querySelectorAll<HTMLElement>('[data-quick-chip-index]')
+    let firstHiddenIndex: number | null = null
+    let hiddenCount = 0
+    for (const el of chipEls) {
+      if (el.offsetTop > baseTop + 6) {
+        const idx = Number(el.dataset.quickChipIndex)
+        if (firstHiddenIndex === null) firstHiddenIndex = idx
+        hiddenCount += 1
+      }
+    }
+    const wraps = hiddenCount > 0 || container.scrollHeight > 36
+    setOverflow(prev => (
+      prev.firstHiddenIndex === firstHiddenIndex
+      && prev.hiddenCount === hiddenCount
+      && prev.wraps === wraps
+        ? prev
+        : { firstHiddenIndex, hiddenCount, wraps }
+    ))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!hasContent) return
+    measureOverflow()
+  }, [hasContent, itemsSignature, leading, measureOverflow, trailing])
+
+  useEffect(() => {
+    const container = rowRef.current
+    if (!hasContent || container === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => measureOverflow())
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [hasContent, measureOverflow])
+
+  if (!hasContent) return null
+
+  const collapsed = overflow.wraps && !expanded
+  const toggleLabel = expanded
+    ? (zh ? '收起' : 'Less')
+    : overflow.hiddenCount > 0
+      ? (zh ? `展开 +${overflow.hiddenCount}` : `+${overflow.hiddenCount}`)
+      : (zh ? '展开' : 'More')
+
   return (
     <div
-      className={cn('flex flex-wrap items-center gap-1.5 border-t border-dashed bg-muted/25 px-3 py-2', className)}
+      className={cn(
+        'flex items-start gap-1.5 border-t border-dashed bg-muted/25 px-3 py-2 last:rounded-b-lg',
+        className,
+      )}
       data-inline-quick-strip=""
+      data-quick-strip-expanded={overflow.wraps ? (expanded ? 'true' : 'false') : undefined}
     >
-      {leading}
-      {leading && items.length > 0 ? (
-        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border/80" />
+      <div
+        ref={rowRef}
+        className={cn(
+          '-my-0.5 flex min-w-0 flex-1 flex-wrap items-center gap-1.5 py-0.5',
+          collapsed && 'max-h-7 overflow-hidden',
+        )}
+      >
+        {leading}
+        {leading && items.length > 0 ? (
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border/80" />
+        ) : null}
+        {items.length > 0 ? (
+          <>
+            <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+            {items.map((item, idx) => {
+              const isHidden = collapsed && overflow.firstHiddenIndex !== null && idx >= overflow.firstHiddenIndex
+              return (
+                <Button
+                  key={item.id}
+                  agentResponsibility={agentResponsibility}
+                  aria-hidden={isHidden || undefined}
+                  aria-label={item.ariaLabel ?? item.label}
+                  className={cn('h-6 rounded-full px-2.5 text-xs font-normal', isHidden && 'invisible')}
+                  data-quick-chip-index={idx}
+                  disabled={disabled || item.disabled}
+                  onClick={() => onPick(item.id)}
+                  size="xs"
+                  tabIndex={isHidden ? -1 : undefined}
+                  title={item.title}
+                  type="button"
+                  variant="outline"
+                >
+                  {item.leading}
+                  <PlusIcon aria-hidden="true" className="size-3" />
+                  <span className="min-w-0 max-w-44 truncate">{item.label}</span>
+                </Button>
+              )
+            })}
+          </>
+        ) : null}
+        {trailing}
+      </div>
+      {overflow.wraps ? (
+        <Button
+          aria-expanded={expanded}
+          aria-label={expanded
+            ? (zh ? '收起快捷补选' : 'Collapse quick add')
+            : overflow.hiddenCount > 0
+              ? (zh ? `展开其余 ${overflow.hiddenCount} 项快捷补选` : `Expand ${overflow.hiddenCount} more quick-add items`)
+              : (zh ? '展开快捷补选' : 'Expand quick add')}
+          className="h-6 shrink-0 gap-0.5 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+          onClick={() => setExpanded(prev => !prev)}
+          size="xs"
+          type="button"
+          variant="ghost"
+        >
+          <span>{toggleLabel}</span>
+          {expanded
+            ? <ChevronUpIcon aria-hidden="true" className="size-3" />
+            : <ChevronDownIcon aria-hidden="true" className="size-3" />}
+        </Button>
       ) : null}
-      {items.length > 0 ? (
-        <>
-          <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
-          {items.map(item => (
-            <Button
-              key={item.id}
-              agentResponsibility={agentResponsibility}
-              aria-label={item.ariaLabel ?? item.label}
-              className="h-6 rounded-full px-2.5 text-xs font-normal"
-              disabled={disabled || item.disabled}
-              onClick={() => onPick(item.id)}
-              size="xs"
-              title={item.title}
-              type="button"
-              variant="outline"
-            >
-              {item.leading}
-              <PlusIcon aria-hidden="true" className="size-3" />
-              <span className="max-w-44 truncate">{item.label}</span>
-            </Button>
-          ))}
-        </>
-      ) : null}
-      {trailing}
     </div>
   )
 }

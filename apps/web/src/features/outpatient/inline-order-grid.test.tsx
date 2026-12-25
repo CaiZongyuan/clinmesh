@@ -248,4 +248,67 @@ describe('InlineOrderGrid primitives (#1112)', () => {
       expect(screen.queryByRole('listbox', { name: '新增诊断检索' })).toBeNull()
     })
   })
+
+  it('collapses quick-add strip to a single row when chips wrap past one line and toggles expand/collapse', async () => {
+    const callbacks: Array<() => void> = []
+    class MockResizeObserver {
+      readonly #cb: () => void
+      constructor(cb: () => void) {
+        this.#cb = cb
+      }
+      observe() {
+        callbacks.push(this.#cb)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+    try {
+      const onPick = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <InlineOrderGridQuickStrip
+          items={[
+            { id: 'c1', label: '血常规' },
+            { id: 'c2', label: '电解质' },
+            { id: 'c3', label: '心电图' },
+            { id: 'c4', label: '胸片' },
+          ]}
+          label="快捷补加："
+          onPick={onPick}
+        />,
+      )
+
+      const strip = document.querySelector('[data-inline-quick-strip]') as HTMLElement
+      const chips = [...strip.querySelectorAll<HTMLElement>('[data-quick-chip-index]')]
+      expect(chips).toHaveLength(4)
+      // Simulate first 2 chips on row 1 (offsetTop=2) and last 2 chips wrapped to row 2 (offsetTop=32)
+      chips.forEach((el, idx) => {
+        Object.defineProperty(el, 'offsetTop', { configurable: true, value: idx < 2 ? 2 : 32 })
+      })
+      callbacks.forEach(cb => cb())
+
+      const expandBtn = await screen.findByRole('button', { name: '展开其余 2 项快捷补选' })
+      expect(expandBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(expandBtn.textContent).toContain('展开 +2')
+      expect(strip.getAttribute('data-quick-strip-expanded')).toBe('false')
+      expect(chips[2]!.getAttribute('aria-hidden')).toBe('true')
+      expect(chips[2]!.tabIndex).toBe(-1)
+
+      await user.click(expandBtn)
+      const collapseBtn = screen.getByRole('button', { name: '收起快捷补选' })
+      expect(collapseBtn.getAttribute('aria-expanded')).toBe('true')
+      expect(strip.getAttribute('data-quick-strip-expanded')).toBe('true')
+      expect(chips[2]!.getAttribute('aria-hidden')).toBeNull()
+      expect(chips[2]!.tabIndex).toBe(0)
+
+      await user.click(chips[3]!)
+      expect(onPick).toHaveBeenCalledWith('c4')
+
+      await user.click(collapseBtn)
+      expect(screen.getByRole('button', { name: '展开其余 2 项快捷补选' }).getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

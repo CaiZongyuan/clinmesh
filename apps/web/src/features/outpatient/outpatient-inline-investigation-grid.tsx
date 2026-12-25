@@ -541,6 +541,7 @@ export function InlineInvestigationTable({
             items={onQuickPick !== undefined ? quickItems : []}
             label={quickLabel ?? (zh ? '快捷补加：' : 'Quick add:')}
             leading={quickLeading}
+            locale={locale}
             onPick={onQuickPick ?? (() => {})}
           />
         ) : undefined}

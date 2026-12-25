@@ -24,7 +24,10 @@ import {
 } from '../../shell/clinical-document-paper-chrome.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { ClinicalSignPaperMeta } from '../clinical-proposal/index.ts'
+import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
+
+export { sortDiagnosesPrimaryFirst }
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
 import { patientAge } from './patient-summary.tsx'
 
@@ -223,12 +226,6 @@ export function buildClinicalSignPaperMeta({
       verificationStatusVariant: diagnosisStatusVariant(entry.verificationStatus),
     })),
   }
-}
-
-export function sortDiagnosesPrimaryFirst<T extends { readonly role: 'primary' | 'secondary' }>(
-  entries: readonly T[],
-): T[] {
-  return [...entries].sort((left, right) => Number(right.role === 'primary') - Number(left.role === 'primary'))
 }
 
 function parseDiagnosisGroupItems(diagnosisGroup: ClinicalChangesetGroupView | undefined) {

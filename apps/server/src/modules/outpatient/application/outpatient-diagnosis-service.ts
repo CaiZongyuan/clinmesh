@@ -370,6 +370,8 @@ export class OutpatientDiagnosisService {
     const packEffects = this.#context.packSelection?.factsChanged(input.context, { kind: 'outpatient', id: outpatientCase.case_id, patientId: outpatientCase.patient_id }) ?? []
     const confirmation: DiagnosisConfirmation = {
       confirmedAt,
+      confirmedByDisplay: this.#context.resolvePractitionerRoleDisplayName(input.context, input.context.practitionerRoleId)
+        ?? input.context.practitionerRoleId,
       entries: confirmedEntries.map(({ condition, entry }) => ({
         catalogItemId: entry.catalogItemId,
         code: entry.coding.code,

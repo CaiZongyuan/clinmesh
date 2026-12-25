@@ -706,20 +706,59 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       completedAt: '2026-12-14T14:42:00+08:00',
       diagnosis: {
         confirmedAt: '2026-12-14T14:32:00+08:00',
+        confirmedByDisplay: '门诊主治医生',
         entries: [{
           catalogItemId: 'dx-ua',
           code: 'I20.0',
-          conditionId: 'cond-gov-1',
+          conditionId: 'cond-gov-2',
           conditionVersion: '1',
           display: '不稳定型心绞痛',
           role: 'primary',
           system: 'http://hl7.org/fhir/sid/icd-10',
           verificationStatus: 'confirmed',
         }],
-        id: 'dx-conf-gov-1',
-        provenanceId: 'prov-dx-gov-1',
-        revisionNumber: 1,
+        id: 'dx-conf-gov-2',
+        provenanceId: 'prov-dx-gov-2',
+        revisionNumber: 2,
+        supersedesConfirmationId: 'dx-conf-gov-1',
       },
+      diagnosisHistory: [
+        {
+          confirmedAt: '2026-12-14T14:12:00+08:00',
+          confirmedByDisplay: '门诊主治医生',
+          entries: [{
+            catalogItemId: 'dx-ua',
+            code: 'I20.0',
+            conditionId: 'cond-gov-1',
+            conditionVersion: '1',
+            display: '不稳定型心绞痛',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'provisional',
+          }],
+          id: 'dx-conf-gov-1',
+          provenanceId: 'prov-dx-gov-1',
+          revisionNumber: 1,
+        },
+        {
+          confirmedAt: '2026-12-14T14:32:00+08:00',
+          confirmedByDisplay: '门诊主治医生',
+          entries: [{
+            catalogItemId: 'dx-ua',
+            code: 'I20.0',
+            conditionId: 'cond-gov-2',
+            conditionVersion: '1',
+            display: '不稳定型心绞痛',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'confirmed',
+          }],
+          id: 'dx-conf-gov-2',
+          provenanceId: 'prov-dx-gov-2',
+          revisionNumber: 2,
+          supersedesConfirmationId: 'dx-conf-gov-1',
+        },
+      ],
       encounter: { id: 'enc-gov-1', status: 'completed', versionId: '4' },
       laboratoryRequests: [{
         authoredAt: '2026-12-14T14:16:00+08:00',
@@ -763,10 +802,22 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       patient,
       timeline: [
         {
+          kind: 'diagnosis-confirmed',
+          occurredAt: '2026-12-14T14:12:00+08:00',
+          reference: 'DiagnosisConfirmation/dx-conf-gov-1',
+          relatedReferences: ['Condition/cond-gov-1', 'Provenance/prov-dx-gov-1'],
+        },
+        {
           kind: 'clinical-document-signed',
           occurredAt: '2026-12-14T14:15:00+08:00',
           reference: 'Composition/comp-gov-1',
           relatedReferences: ['Bundle/bundle-gov-1'],
+        },
+        {
+          kind: 'diagnosis-confirmed',
+          occurredAt: '2026-12-14T14:32:00+08:00',
+          reference: 'DiagnosisConfirmation/dx-conf-gov-2',
+          relatedReferences: ['Condition/cond-gov-2', 'Provenance/prov-dx-gov-2'],
         },
         {
           kind: 'clinical-document-revised',
@@ -836,10 +887,23 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(screen.getByText('ServiceRequest/sr-gov-1')).toBeTruthy()
     expect(screen.getByText('obs-gov-1')).toBeTruthy()
 
+    // Diagnosis & Medication tab: DiagnosisHistory modal with v1 -> v2 diff
+    await user.click(screen.getByRole('tab', { name: /诊断与用药/ }))
+    await user.click(screen.getByRole('button', { name: '查看修改历史' }))
+    const dxHistoryDialog = within(await screen.findByRole('dialog', { name: '诊断修改历史' }))
+    expect(within(dxHistoryDialog.getByRole('region', { name: '诊断版本 2' })).getByText(/不稳定型心绞痛：诊断状态 初步诊断 → 确诊/)).toBeTruthy()
+    expect(within(dxHistoryDialog.getByRole('region', { name: '诊断版本 1' })).getByText('初次记录')).toBeTruthy()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '诊断修改历史' })).toBeNull())
+
     // Lineage tab: Audit trail -> click FHIR reference -> DAG inspector -> SQL on FHIR v2
     await user.click(screen.getByRole('tab', { name: /数据血缘与审计/ }))
     await user.click(screen.getByRole('radio', { name: '全链路审计轴 & 原始问诊' }))
     const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
+    expect(within(timeline).getByText('版本 1')).toBeTruthy()
+    expect(within(timeline).getByText('版本 2')).toBeTruthy()
+    expect(within(timeline).getByText(/不稳定型心绞痛 \(I20\.0\) · 初步诊断/)).toBeTruthy()
+    expect(within(timeline).getByText(/不稳定型心绞痛 \(I20\.0\) · 确诊/)).toBeTruthy()
     const draftDisclosure = within(timeline).getByTestId('timeline-draft-actions')
     expect(draftDisclosure.hasAttribute('open')).toBe(false)
     expect(within(draftDisclosure).getByText('删除处方草稿')).toBeTruthy()

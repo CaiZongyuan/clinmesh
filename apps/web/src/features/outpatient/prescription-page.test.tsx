@@ -1642,4 +1642,77 @@ describe('处方页签布局、双源目录与安全规则', () => {
       expect(screen.getByRole('button', { name: '合成宽疗程药 疗程' }).textContent).toContain('10天')
     })
   })
+
+  it('存在撤回或多次开方／无需用药记录时在下方呈现「处方历史」有序折叠卡片，单张生效处方不重复展示', async () => {
+    const withdrawnRx = {
+      ...issuedPrescription,
+      authoredAt: '2026-10-10T09:10:00+08:00',
+      id: 'prescription-old',
+      number: 'RX-OLD-001',
+      status: 'withdrawn' as const,
+      withdrawal: {
+        id: 'withdrawal-old',
+        prescriptionId: 'prescription-old',
+        version: 2,
+        withdrawnAt: '2026-10-10T09:20:00+08:00',
+        withdrawnByActorId: 'actor-1',
+        withdrawnByPractitionerRoleId: 'role-doctor',
+      },
+    }
+    const withdrawnNoMed = {
+      authoredAt: '2026-10-10T09:25:00+08:00',
+      authoredByActorId: 'actor-1',
+      authoredByPractitionerRoleId: 'role-doctor',
+      id: 'no-med-old',
+      version: 2,
+      withdrawal: {
+        conclusionId: 'no-med-old',
+        id: 'no-med-withdrawal-1',
+        version: 2,
+        withdrawnAt: '2026-10-10T09:30:00+08:00',
+        withdrawnByActorId: 'actor-1',
+        withdrawnByPractitionerRoleId: 'role-doctor',
+      },
+    }
+    const activeRx = {
+      ...issuedPrescription,
+      authoredAt: '2026-10-10T09:40:00+08:00',
+      id: 'prescription-current',
+      number: 'RX-NEW-002',
+      status: 'signed' as const,
+    }
+
+    const single = renderPage({
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          prescription: activeRx,
+          prescriptionHistory: [activeRx],
+        },
+      },
+    })
+    expect(screen.queryByRole('region', { name: '处方历史' })).toBeNull()
+    single.unmount()
+
+    renderPage({
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 5,
+          noMedicationHistory: [withdrawnNoMed],
+          prescription: activeRx,
+          prescriptionHistory: [withdrawnRx, activeRx],
+        },
+      },
+    })
+
+    const historyRegion = within(screen.getByRole('region', { name: '处方历史' }))
+    expect(historyRegion.getByText('第 2 次开方')).toBeTruthy()
+    expect(historyRegion.getByText('当前生效')).toBeTruthy()
+    expect(historyRegion.getByText('第 1 次开方')).toBeTruthy()
+    expect(historyRegion.getByText('无需用药结论')).toBeTruthy()
+    expect(historyRegion.getAllByText('已撤回')).toHaveLength(2)
+    expect(historyRegion.getByText(/RX-OLD-001/)).toBeTruthy()
+  })
 })
