@@ -449,7 +449,7 @@ export function ExaminationPage({
       onRetry={() => { void catalog.refetch() }}
       onSelect={async entry => entry.available ? (await upsertExamination(entry.service.id, defaultIndication)).ok : false}
       onValueChange={setSearchInput}
-      placeholder={zh ? '输入检查名称、拼音或部位，回车加入后行内填指征…' : 'Search examination name or site, Enter to add…'}
+      placeholder={zh ? '搜索功能检查名称、拼音或部位…' : 'Search examination name or site…'}
       retryLabel={zh ? '重试' : 'Retry'}
       value={searchInput}
     />

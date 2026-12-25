@@ -32,6 +32,7 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   InlineCellPillPopover,
+  InlineOrderEstimatedTotal,
   InlineOrderGridFrame,
   InlineOrderGridQuickStrip,
   type InlineQuickChipItem,
@@ -166,9 +167,19 @@ export function SpecimenTubeFooterSummary({
           </>
         )}
       </div>
-      <span className="shrink-0 font-mono font-medium text-foreground tabular-nums">
-        {zh ? `待签 ${entries.length} 项` : `${entries.length} pending`}
-        {hasAnyPrice ? (zh ? ` · 预估合计 ${formatInlinePriceFen(totalFen)}` : ` · Est. ${formatInlinePriceFen(totalFen)}`) : ''}
+      <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums">
+        <span className="font-mono text-xs font-medium text-muted-foreground">
+          {zh ? `待签 ${entries.length} 项` : `${entries.length} pending`}
+        </span>
+        {hasAnyPrice ? (
+          <>
+            <span aria-hidden="true" className="text-muted-foreground/60">{' · '}</span>
+            <InlineOrderEstimatedTotal
+              amount={formatInlinePriceFen(totalFen)}
+              label={zh ? '预估合计' : 'Est.'}
+            />
+          </>
+        ) : null}
       </span>
     </>
   )
@@ -254,7 +265,7 @@ export function InlineIndicationTextCell({
           aria-invalid={validationError !== null || saveError !== null || undefined}
           aria-label={zh ? `${itemName} 检查指征` : `${itemName} clinical indication`}
           className={cn(
-            'h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-xs shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+            'h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-xs placeholder:text-muted-foreground/55 dark:placeholder:text-muted-foreground/45 shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
             (validationError !== null || saveError !== null) && 'border-destructive/60 bg-card dark:bg-card',
           )}
           disabled={disabled || saving}

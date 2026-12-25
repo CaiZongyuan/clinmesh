@@ -174,7 +174,7 @@ function InlineDiagnosisNoteCell({
         aria-invalid={saveError !== null || undefined}
         aria-label={`${zh ? '诊断备注' : 'Diagnosis note'} ${display}`}
         className={cn(
-          'h-7 w-full min-w-0 border-transparent bg-transparent px-1.5 text-xs shadow-none hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+          'h-7 w-full min-w-0 border-transparent bg-transparent px-1.5 text-xs placeholder:text-muted-foreground/55 dark:placeholder:text-muted-foreground/45 shadow-none hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
           dirtyBaseRevRef.current !== null && 'border-warning/50 bg-card dark:bg-card',
           saveError !== null && 'border-destructive/60 bg-card dark:bg-card',
         )}
@@ -768,8 +768,8 @@ export function DiagnosisPage({
         footer={
           <span>
             {zh
-              ? '点击状态胶囊切换四态 · 点「次诊断」一键升主 · 按 / 跳转末行录入'
-              : 'Click status pill to switch · click Secondary to promote · press / to search'}
+              ? '点「次诊断」一键升主 · 按 / 聚焦新增'
+              : 'Click Secondary to promote · / to add'}
           </span>
         }
         quickStrip={
@@ -1103,7 +1103,7 @@ export function DiagnosisPage({
                 onValueChange={setSearchInput}
                 placeholder={adoptedItems.length >= 8
                   ? (zh ? '已达 8 条诊断上限' : 'Maximum of 8 diagnoses reached')
-                  : (zh ? '输入诊断名称、拼音首字母或 ICD-10，回车新增一行…' : 'Type diagnosis name or ICD-10 and press Enter…')}
+                  : (zh ? '搜索诊断名称、拼音或 ICD-10（/ 聚焦）…' : 'Search diagnosis or ICD-10 (press /)…')}
                 retryLabel={zh ? '重试目录' : 'Retry'}
                 value={searchInput}
               />

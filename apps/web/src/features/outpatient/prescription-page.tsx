@@ -107,6 +107,7 @@ import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import {
   InlineCatalogAddRow,
+  InlineOrderEstimatedTotal,
   InlineOrderGridFrame,
   InlineOrderGridQuickStrip,
   type InlineCatalogOption,
@@ -1346,14 +1347,17 @@ function PrescriptionPageContent({
           <>
             <span>
               {zh
-                ? '点参数胶囊行内微调 · 改剂量/频次/疗程自动联动算量 · 末行支持自然语言速记直入'
-                : 'Click pills to adjust inline · Auto-recalculates quantity · Supports shorthand entry'}
+                ? '改参数自动算量 · 末行支持速记直入'
+                : 'Auto-recalculates qty · Shorthand supported'}
             </span>
-            {estimatedTotalFen !== undefined || lockedSource === 'reference' ? (
+            {estimatedTotalFen !== undefined ? (
+              <InlineOrderEstimatedTotal
+                amount={formatFen(estimatedTotalFen, locale)}
+                label={zh ? '预估药费' : 'Est.'}
+              />
+            ) : lockedSource === 'reference' ? (
               <span className="font-mono font-medium text-foreground tabular-nums">
-                {estimatedTotalFen !== undefined
-                  ? (zh ? `预估药费 ${formatFen(estimatedTotalFen, locale)}` : `Est. ${formatFen(estimatedTotalFen, locale)}`)
-                  : (zh ? '电子外延处方' : 'External Rx')}
+                {zh ? '电子外延处方' : 'External Rx'}
               </span>
             ) : null}
           </>
@@ -1788,8 +1792,8 @@ function PrescriptionPageContent({
                       atCapacity
                         ? (zh ? '已达单张处方 8 味药上限，请先签批或移除药品' : 'Reached 8-medication limit; sign or remove an item first')
                         : catalogSource === 'local'
-                          ? (zh ? '输入药名、拼音或速记（如 美托洛尔 47.5mg qd 28天），回车直加（按 / 聚焦）…' : 'Search drug or shorthand (e.g. Metoprolol 47.5mg qd 28d), Enter to add…')
-                          : (zh ? '输入国家参考目录药品通用名、商品名或厂家检索…' : 'Search national reference generic, brand, or manufacturer…')
+                          ? (zh ? '搜索药名、拼音或速记（如 美托洛尔 47.5mg qd 28天）…' : 'Search drug or shorthand (e.g. Metoprolol 47.5mg qd 28d)…')
+                          : (zh ? '搜索国家参考目录药品通用名、商品名或厂家…' : 'Search national reference generic, brand, or manufacturer…')
                     }
                     retryLabel={zh ? '重试目录' : 'Retry catalog'}
                     topAction={shorthandTopAction}

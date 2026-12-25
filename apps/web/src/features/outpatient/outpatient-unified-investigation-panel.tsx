@@ -1203,7 +1203,7 @@ export function OutpatientUnifiedInvestigationPanel({
         return (await upsertService(candidate.kind, candidate.service.id, defaultIndication)).ok
       }}
       onValueChange={setSearchInput}
-      placeholder={zh ? '输入检验、功能检查或放射名称/拼音/编码，回车跨类直加（按 / 聚焦）…' : 'Search lab, exam, or imaging item, Enter to add (press / to focus)…'}
+      placeholder={zh ? '搜索检验、功能检查或放射名称/拼音/编码（/ 聚焦）…' : 'Search lab, exam, or imaging (press /)…'}
       retryLabel={zh ? '重试' : 'Retry'}
       value={searchInput}
     />

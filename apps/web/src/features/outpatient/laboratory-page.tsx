@@ -942,7 +942,7 @@ function LaboratoryRequestEditor({
         })
       }}
       onValueChange={setSearchInput}
-      placeholder={zh ? '输入检验名称、拼音首字母或 LOINC，回车直加（按 / 快速聚焦）…' : 'Search test name or LOINC, Enter to add (press / to focus)…'}
+      placeholder={zh ? '搜索检验名称、拼音或 LOINC（/ 聚焦）…' : 'Search test name or LOINC (press /)…'}
       retryLabel={zh ? '重试' : 'Retry'}
       value={searchInput}
     />

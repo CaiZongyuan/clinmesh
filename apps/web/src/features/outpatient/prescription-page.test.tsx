@@ -395,14 +395,14 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
     expect(pending.getByText('琥珀酸美托洛尔缓释片')).toBeTruthy()
     expect(pending.getByLabelText('琥珀酸美托洛尔缓释片 数量')).toHaveProperty('value', '28')
-    expect(pending.getByText(/预估药费 ¥28\.00/)).toBeTruthy()
+    expect(pending.getByText('预估药费').closest('[data-order-estimated-total]')?.textContent).toBe('预估药费 ¥28.00')
     expect(pending.queryByRole('button', { name: /恢复 .* 自动算量/ })).toBeNull()
 
     // Changing course days auto-recalculates quantity (still in auto mode: 14天 -> 14片)
     await user.click(pending.getByRole('button', { name: '琥珀酸美托洛尔缓释片 疗程' }))
     await user.click(await screen.findByRole('button', { name: '14天' }))
     await waitFor(() => expect(pending.getByLabelText('琥珀酸美托洛尔缓释片 数量')).toHaveProperty('value', '14'))
-    expect(pending.getByText(/预估药费 ¥14\.00/)).toBeTruthy()
+    expect(pending.getByText('预估药费').closest('[data-order-estimated-total]')?.textContent).toBe('预估药费 ¥14.00')
 
     // Manually stepping quantity up marks manual mode and reveals ↺ reset button
     await user.click(pending.getByRole('button', { name: '增加 琥珀酸美托洛尔缓释片 数量' }))

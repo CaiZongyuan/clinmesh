@@ -670,7 +670,7 @@ export function ImagingPage({
       onRetry={() => { void services.refetch() }}
       onSelect={async entry => entry.available ? (await upsertImagingItem(entry.service.id, defaultIndication)).ok : false}
       onValueChange={setSearchInput}
-      placeholder={zh ? '输入放射检查名称、拼音、部位或方式，回车加入后行内填指征…' : 'Search imaging name, site, or method, Enter to add…'}
+      placeholder={zh ? '搜索放射检查名称、拼音或部位…' : 'Search imaging name, site, or method…'}
       retryLabel={zh ? '重试' : 'Retry'}
       value={searchInput}
     />

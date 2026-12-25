@@ -65,6 +65,27 @@ export function InlineOrderGridFrame({
   )
 }
 
+export function InlineOrderEstimatedTotal({
+  amount,
+  label,
+}: {
+  readonly amount: string
+  readonly label: string
+}): React.JSX.Element {
+  return (
+    <span
+      className="inline-flex shrink-0 items-baseline gap-1.5 rounded-md border border-primary/20 bg-card px-2.5 py-0.5 text-foreground shadow-2xs dark:border-primary/25 dark:bg-primary/10"
+      data-order-estimated-total=""
+    >
+      <span className="text-xs font-semibold text-foreground">{label}</span>
+      {' '}
+      <span className="font-mono text-base leading-none font-bold tracking-tight text-foreground tabular-nums">
+        {amount}
+      </span>
+    </span>
+  )
+}
+
 export interface InlineQuickChipItem {
   readonly id: string
   readonly label: string
@@ -494,7 +515,7 @@ export function InlineCatalogAddRow<Item>({
         aria-expanded={open}
         aria-label={inputAriaLabel}
         autoComplete="off"
-        className="h-7.5 border-dashed border-info/40 bg-card text-xs focus-visible:border-solid focus-visible:border-ring"
+        className="h-7.5 border-dashed border-info/40 bg-card text-xs text-foreground placeholder:text-muted-foreground/55 dark:placeholder:text-muted-foreground/45 focus-visible:border-solid focus-visible:border-ring"
         disabled={disabled}
         id={inputId}
         onChange={(event) => {

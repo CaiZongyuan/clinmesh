@@ -91,7 +91,7 @@ export function InlinePrescriptionInstructionsCell({
         aria-invalid={saveError !== null || undefined}
         aria-label={zh ? `${medicationLabel} 给药说明` : `${medicationLabel} instructions`}
         className={cn(
-          'h-6 border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card focus-visible:text-foreground dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
+          'h-6 border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground placeholder:text-muted-foreground/55 dark:placeholder:text-muted-foreground/45 shadow-none transition-colors hover:border-border hover:bg-card focus-visible:border-ring focus-visible:bg-card focus-visible:text-foreground dark:bg-transparent dark:hover:bg-card dark:focus-visible:bg-card',
           saveError !== null && 'border-destructive/60 bg-card text-foreground dark:bg-card',
         )}
         disabled={disabled || saving}
