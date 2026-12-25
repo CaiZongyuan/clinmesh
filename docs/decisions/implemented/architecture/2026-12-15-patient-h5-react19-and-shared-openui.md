@@ -21,4 +21,4 @@ Status: implemented
 
 ## Consequences
 
-患者端首屏 gzip 体积较 Preact 略有增加但仍远低于 1 MB 上限；双端共享同一套 React 19、`@clinmesh/ui` Token 与测试工具链（`@testing-library/react`），并为预问诊 `BodyAtlas` 与医生右栏智能视图奠定统一的声明式 UI 底座。
+患者端首屏 gzip 体积较 Preact 略有增加但仍远低于 1 MB 上限；双端共享同一套 React 19、`@clinmesh/ui` Token 与测试工具链（`@testing-library/react`），并为预问诊 9 类受控 OpenUI 控件（`BodyAtlas`、`ChoiceCards`、`TimelinePills`、`ScaleSlider`、`NumberInputCard`、`MedicationCheckCard`、`DocumentUploadCard`、`ConflictResolveCard`、`ConfirmCard`）与医生右栏智能视图奠定统一的声明式 UI 底座。患者端填写人确认同步由右上角下拉菜单迁入开场对话快捷胶囊，仅在代填状态于顶栏保留只读提示标签。

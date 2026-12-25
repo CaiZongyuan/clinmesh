@@ -5,18 +5,22 @@ import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord 
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
 import { emptyProcessing, rejectSchema, type TurnProcessing } from './diagnostics.ts'
 import { unsafe, guardRule } from './output-guard.ts'
-import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
+import type { PrevisitTurn, PrevisitWidget } from '@clinmesh/contracts/previsit-turn'
+import type { VisitFactWrite } from '@clinmesh/contracts/visit-facts'
+import type { PrevisitTopicTracking } from './skills.ts'
 
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { visitFactConceptNames, visitFactVocabulary, visitFactWriteSchema, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import { previsitTurnSchema, previsitGuideSchema, previsitReferenceSchema, type PrevisitReference } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
-import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort } from '../../kernel/index.ts'
+import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort, type PrevisitMultiStepProgressEvent } from '../../kernel/index.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 
 export function openingReply(respondent: 'self' | 'family' = 'self') {
-  return respondent === 'family' ? '您好，我是预问诊助手。患者今天想请医生看什么？' : '您好，我是预问诊助手。今天想请医生看什么？'
+  return respondent === 'family'
+    ? '您好，我是预问诊助手。候诊时我先帮您把患者的情况理清楚，进诊室医生能更快抓住重点。您可以直接说说患者最不舒服的地方和大概持续多久，手头有外院报告或药盒也可以拍照发给我，说不清医学名词没关系。'
+    : '您好，我是预问诊助手。候诊时我先帮您把情况理清楚，进诊室医生能更快抓住重点。您可以直接说说今天最不舒服的地方和大概持续多久，手头有外院报告或药盒也可以拍照发给我，说不清医学名词没关系。'
 }
 
 export function rawTurn(): PrevisitTurn {
@@ -222,7 +226,7 @@ export const jsonSchema = z.toJSONSchema(wireSchema, {
   },
 })
 
-const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject']), change.extend({
+const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject', 'unknownReason']), change.extend({
   clearQ: z.array(change.shape.q.keyof()).max(Object.keys(change.shape.q.shape).length).optional(),
   q: z.preprocess(value => {
     const fields = omitNulls(value, Object.keys(change.shape.q.shape))
@@ -338,10 +342,17 @@ export interface TurnContext extends RegistrationKnowledge, Partial<Pick<Previsi
   records?: readonly PrevisitRecord[]
   visitDate?: string
   layers?: readonly string[]
+  onProgress?: ((event: PrevisitMultiStepProgressEvent) => void) | undefined
+  onPreview?: ((text: string) => void) | undefined
 }
 
 export interface Suggestion {
   presentation?: Presentation
+  widget?: PrevisitWidget | null | undefined
+  candidateWrite?: VisitFactWrite | undefined
+  suspectedRisks?: ReadonlyArray<{ readonly quote: string; readonly label: string }> | undefined
+  trackingPatch?: PrevisitTopicTracking | undefined
+  fallbackTurn?: { readonly reply: string; readonly widget: PrevisitWidget | null; readonly gap: string | null } | undefined
   rejected: string[]
   processing?: TurnProcessing
   fallbackReason?: FallbackReason

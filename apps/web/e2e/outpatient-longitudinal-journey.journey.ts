@@ -306,7 +306,7 @@ export async function step1PrevisitIntake(
     const scripts = observeStaffScripts(server.origin)
     patientPage.on('request', scripts.observe)
     await patientPage.goto(previsitUrl)
-    await expect(patientPage.getByRole('button', { name: '本人', exact: true })).toBeVisible()
+    await expect(patientPage.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(1)
     expect(new URL(patientPage.url()).hash).toBe('')
     await assertTokenNotPersisted(patientPage, previsitToken)

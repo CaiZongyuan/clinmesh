@@ -32,8 +32,8 @@ const baseView: Task = {
 }
 const props = { page: 'test', send: async () => true }
 describe('患者任务', () => {
-  it('挂号卡展示真实科室号别和候诊人数，身份菜单不阻塞开口，角色卡不进入患者对话', () => {
-    const { container, getByRole, getByLabelText } = render(
+  it('挂号卡展示真实科室号别和候诊人数，聊天开场确认填写人不阻塞开口，发消息后已选填写人对话保留不消失，顶部无本人下拉菜单', () => {
+    const { container, getByRole, getByLabelText, queryByRole, rerender } = render(
       <Previsit {...props} view={{ ...baseView, messages: [], turns: [] }} />,
     )
     for (const text of ['心血管内科', '冠心病专病门诊', '门诊楼 3 层 02 诊室', '等待叫号', '前面 2 人'])
@@ -43,9 +43,22 @@ describe('患者任务', () => {
     expect(queue.getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(queue)
     expect(queue.getAttribute('aria-expanded')).toBe('false')
+    expect(queryByRole('button', { name: '本人' })).toBeNull()
+    expect(queryByRole('menu')).toBeNull()
+    expect(container.textContent).toContain('请问这次是本人填写，还是帮家人填写？')
+    expect(getByRole('button', { name: '本人填写' })).toBeTruthy()
+    expect(getByRole('button', { name: '帮家人填写' })).toBeTruthy()
     expect(getByLabelText('回复')).toBeTruthy()
+    fireEvent.click(getByRole('button', { name: '帮家人填写' }))
+    expect(container.textContent).toContain('好的，帮家人填写。')
+    expect(container.querySelector('.who.proxy')?.textContent).toContain('帮家人填写')
     expect(container.textContent).not.toContain('本次角色卡')
     expect(container.textContent).not.toContain('规律口服阿托伐他汀')
+    // 发送首条症状消息后，前面已选的填写人对话必须继续留在聊天记录中
+    rerender(<Previsit {...props} view={baseView} />)
+    expect(container.textContent).toContain('请问这次是本人填写，还是帮家人填写？')
+    expect(container.textContent).toContain('好的，帮家人填写。')
+    expect(container.textContent).toContain('快走时胸口发紧')
   })
   it('自动折叠挂号条，核对后草稿保留，语音降级且人体图只发送原话', () => {
     const sent: unknown[] = []
@@ -73,13 +86,14 @@ describe('患者任务', () => {
     fireEvent.click(getByLabelText('关闭'))
     expect(reply.value).toBe('先写下的草稿文字')
     const diagram = getByLabelText('人体正面示意')
-    fireEvent.click(getByRole('button', { name: '左肩' }))
-    const send = diagram.parentElement!.querySelector('button')!
+    expect(diagram.tagName).toBe('svg')
+    fireEvent.click(getByRole('button', { name: '胸骨后' }))
+    const send = container.querySelector<HTMLButtonElement>('[data-atlas-send]')!
     expect(send.disabled).toBe(true)
     fireEvent.change(reply, { target: { value: '' } })
-    fireEvent.click(getByRole('button', { name: '左肩' }))
+    fireEvent.click(getByRole('button', { name: '胸骨后' }))
     fireEvent.click(send)
-    expect(sent).toEqual([{ action: 'message', text: '左肩' }])
+    expect(sent).toEqual([{ action: 'message', text: '胸骨后 / 心前区' }])
   })
   it('PF-09 交出后只读，回执含诊室医生且只保留补充资料，不显示医生站跳转', () => {
     const { container, getByText } = render(

@@ -52,6 +52,13 @@ async function triage(page: Page, name: string, reason: string) {
   await expect(page.getByText('分诊完成', { exact: true })).toBeVisible()
 }
 
+async function dismissPrevisitImportDialog(doctor: Page) {
+  const dialog = doctor.getByRole('dialog', { name: '核对并导入诊前自述', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '暂不导入', exact: true }).click()
+  await expect(dialog).toBeHidden()
+}
+
 async function consult(page: Page, name: string) {
   await openQueue(page)
   await page.getByRole('tab', { name: '待诊', exact: true }).click()
@@ -59,10 +66,11 @@ async function consult(page: Page, name: string) {
   await page.getByRole('button', { name: '开始首诊', exact: true }).click()
   await expectConsultationStarted(page)
   await closeQueue(page)
+  await dismissPrevisitImportDialog(page)
 }
 
 async function submitPrevisit(phone: Page, correctTime = false) {
-  await expect(phone.getByText('本人', { exact:true })).toBeVisible()
+  await expect(phone.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
   await phone.getByLabel('回复').fill(complaint)
   await phone.getByRole('button', { name: '添加资料' }).click()
   await phone.getByLabel('拍照').setInputFiles({
@@ -651,6 +659,7 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     })
     await doctor.locator(`[data-agent-selection="${caseId}"]`).click()
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await dismissPrevisitImportDialog(doctor)
     await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue(/劳力性胸闷.*两周/)
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice).toBeVisible()
@@ -841,6 +850,7 @@ test('医生补选显示项目与依据，手工开单后同步标记，处方�
     await entry.getByRole('button', { name: '开始体验' }).click()
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(doctor)
+    await dismissPrevisitImportDialog(doctor)
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     const troponin = advice.getByRole('article').filter({ hasText: '高敏心肌肌钙蛋白 I' }).first()
     await expect(advice.getByRole('button', { name: / · 鉴别 · .*I25\.1/ }).first()).toBeVisible()
@@ -926,6 +936,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     expect(handoff).toMatchObject({ stage: 'doctor', registrationId: expect.any(String), encounterId: expect.any(String) })
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(doctor)
+    await dismissPrevisitImportDialog(doctor)
     const handoffTrigger = doctor.getByRole('button', { name: /诊前交接/ })
     await expect(handoffTrigger).toHaveAttribute('aria-expanded', 'false')
     await handoffTrigger.click()
@@ -1058,6 +1069,7 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await expect(freshEntry).toContainText('已结束演练')
     await doctor.keyboard.press('Escape')
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await dismissPrevisitImportDialog(doctor)
     await doctor.getByRole('button', { name: /诊前交接/ }).click()
     const handoffReview = doctor.getByRole('region', { name: '诊前交接' })
     await expect(handoffReview).toContainText('胸部不适（劳力诱发，3 周，休息缓解）')
@@ -1146,6 +1158,7 @@ async function startSecondCase(doctor: Page, app: Awaited<ReturnType<typeof clin
   const { handoff } = authoredCasePackSummarySchema.parse(await (await prepared).json())
   await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
   await expectConsultationStarted(doctor)
+  await dismissPrevisitImportDialog(doctor)
   if (!handoff?.outpatientCaseId || !handoff.encounterId) throw new Error('病例二未完成交接')
   return { outpatientCaseId: handoff.outpatientCaseId, encounterId: handoff.encounterId }
 }
@@ -1335,6 +1348,7 @@ test('右栏补齐跨检验检查的两行后一次加入，仍分开签批', as
     await entry.getByRole('button', { name: '开始体验' }).click()
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expectConsultationStarted(doctor)
+    await dismissPrevisitImportDialog(doctor)
     await expect(doctor.getByRole('button', { name: '月经史', exact: true })).toHaveCount(0)
     await expect(doctor.getByRole('button', { name: '孕产史', exact: true })).toHaveCount(0)
     const advice = doctor.getByRole('region', { name: '诊疗建议' })

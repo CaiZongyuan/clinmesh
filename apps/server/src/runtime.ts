@@ -1,4 +1,4 @@
-import { previsitModule } from './modules/previsit/index.ts'
+import { PREVISIT_TRIAL_MONITOR_PORT, previsitModule } from './modules/previsit/index.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -19,6 +19,8 @@ import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
 import type { JsonChatCompletionsProvider } from './infrastructure/ai/openai-chat-completions.ts'
+import { createPrevisitVisionRecognizer } from './infrastructure/ai/previsit-vision-recognizer.ts'
+import { PREVISIT_SERVICE_MODEL_RESOLVER_PORT, type PrevisitMultiStepProvider } from './kernel/index.ts'
 import {
   applyMigrations,
   configureLiveSqliteConnection,
@@ -364,6 +366,7 @@ export interface CreateClinMeshRuntimeOptions {
   pathologyCatalogDirectory?: string
   migrationMode: 'apply' | 'verify'
   chatCompletionsProvider?: JsonChatCompletionsProvider
+  previsitMultiStepProvider?: PrevisitMultiStepProvider
   mockResponder?: CustomMockResponder
   mockTokensPerSecond?: number
   localProviders?: LocalCliProviderDiscoveryOptions
@@ -382,6 +385,8 @@ export interface CreateClinMeshRuntimeOptions {
   telemetry?: ClinMeshTelemetry | ClinMeshTelemetryOptions
   /** Test-only case-source provider override; omitted in production (Synthea dynamic generation retired). */
   syntheaProvider?: ScenarioGenerationProvider
+  trialEntryEnabled?: boolean | undefined
+  trialMaxSlots?: number | undefined
   trustedOrigins: string[]
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
@@ -1465,6 +1470,8 @@ async function bootClinMeshRuntime(
             ? {}
             : { outpatientLaunchDirectIntake: options.outpatientLaunchDirectIntake }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
+          ...(options.trialEntryEnabled === undefined ? {} : { trialEntryEnabled: options.trialEntryEnabled }),
+          ...(options.trialMaxSlots === undefined ? {} : { trialMaxSlots: options.trialMaxSlots }),
           trustedOrigins: options.trustedOrigins,
           ...clockOptions,
         }),
@@ -1620,6 +1627,9 @@ async function bootClinMeshRuntime(
           ...(options.chatCompletionsProvider === undefined
             ? {}
             : { chatCompletionsProvider: options.chatCompletionsProvider }),
+          ...(options.previsitMultiStepProvider === undefined
+            ? {}
+            : { previsitMultiStepProvider: options.previsitMultiStepProvider }),
           ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
           ...(consultationModel === undefined ? {} : { consultationModel }),
           ...(investigationModel === undefined ? {} : { investigationModel }),
@@ -1758,6 +1768,25 @@ async function bootClinMeshRuntime(
     const caseSimulation = moduleHost.ports.tryResolve(CASE_SIMULATION_PORT)
     const laboratoryServicePublisher = moduleHost.ports.tryResolve(LABORATORY_SERVICE_PUBLISHER_PORT)
     const modelExec = moduleHost.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+    const bootClinicalEvidence = moduleHost.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+    const bootTrialMonitor = moduleHost.ports.tryResolve(PREVISIT_TRIAL_MONITOR_PORT)
+    const bootPrevisitModelResolver = moduleHost.ports.tryResolve(PREVISIT_SERVICE_MODEL_RESOLVER_PORT)
+    if (
+      bootPrevisitModelResolver !== undefined
+      && agentRuntime?.modelUsageMeter !== undefined
+    ) {
+      const visionRecognizer = createPrevisitVisionRecognizer({
+        resolveTarget: workspaceId => bootPrevisitModelResolver.resolveRuntimeLlm(workspaceId, 'vision'),
+        usage: agentRuntime.modelUsageMeter,
+        ...(agentRuntime.agentSessions?.providers.getInferenceFetch
+          ? {
+              resolveFetch: target => agentRuntime.agentSessions!.providers.getInferenceFetch!(target.isServerDefault === true),
+            }
+          : {}),
+      })
+      bootClinicalEvidence?.attachDocumentRecognizer?.(visionRecognizer)
+      bootTrialMonitor?.attachDocumentRecognizer?.(visionRecognizer)
+    }
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
       leaseDurationMs: computeOutboxLeaseDurationMs(aiTimeoutMs),

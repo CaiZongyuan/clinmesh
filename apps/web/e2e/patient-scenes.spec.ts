@@ -178,9 +178,23 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
       await reply.fill(text)
       const result = page.waitForResponse((res) => res.url().endsWith('/previsit/task') && res.request().method() === 'POST')
       await page.getByRole('form').getByRole('button', { name: '发送' }).click()
-      const view = previsitTaskViewSchema.parse(await (await result).json())
+      const res = await result
+      expect(res.status()).toBe(200)
       await expect(reply).toBeEnabled()
-      return view
+      const contentType = res.headers()['content-type'] ?? ''
+      if (contentType.includes('text/event-stream')) {
+        const snapshot = await page.evaluate(async () => {
+          const state = history.state as { page?: string } | null
+          const taskRes = await fetch('/api/patient-channel/previsit/task', {
+            cache: 'no-store',
+            headers: { 'X-Patient-Page': state?.page ?? '' },
+          })
+          if (!taskRes.ok) throw new Error('读取任务快照失败: ' + taskRes.status)
+          return taskRes.json() as Promise<unknown>
+        })
+        return previsitTaskViewSchema.parse(snapshot)
+      }
+      return previsitTaskViewSchema.parse(await res.json())
     }
     try {
       if (group === '开场和对话') {
@@ -212,8 +226,8 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await send('还没洗脸', '您能描述一下当时的感受吗？')
         await shot('chat-open')
         await send('这里不舒服', '在图上指给我看吧。', { card: card('location'), guides: ['我用话说吧', '不太确定位置'] })
-        await click('左肩')
-        await click('左胳膊')
+        await click('胸骨后')
+        await click('左臂 / 左手')
         await shot('chat-location')
         await send('还是看一下顺序', '这样记准确吗？', { card: card('timeline', ...v.visitFacts.facts.map((f) => f.factId)) })
         await expect(button('对的')).toBeVisible()

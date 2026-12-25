@@ -558,10 +558,27 @@ test('患者为母亲代填并更正亲属病史，核对和接诊回查同版�
     await patient.goto(app.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath)
     await expect(patient.getByText('您好，请说说这次的情况。')).toBeVisible()
     const send = async (text: string) => {
-      await patient.getByLabel('回复', { exact: true }).fill(text)
+      const replyInput = patient.getByLabel('回复', { exact: true })
+      await replyInput.fill(text)
       const result = patient.waitForResponse(res => res.url().endsWith('/previsit/task') && res.request().method() === 'POST')
       await patient.getByRole('form').getByRole('button', { name: '发送' }).click()
-      return previsitTaskViewSchema.parse(await (await result).json())
+      const res = await result
+      expect(res.status()).toBe(200)
+      await expect(replyInput).toBeEnabled()
+      const contentType = res.headers()['content-type'] ?? ''
+      if (contentType.includes('text/event-stream')) {
+        const snapshot = await patient.evaluate(async () => {
+          const state = window.history.state as { page?: string } | null
+          const response = await fetch('/api/patient-channel/previsit/task', {
+            cache: 'no-store',
+            headers: { 'X-Patient-Page': state?.page ?? '' },
+          })
+          if (!response.ok) throw new Error('读取任务快照失败: ' + response.status)
+          return response.json() as Promise<unknown>
+        })
+        return previsitTaskViewSchema.parse(snapshot)
+      }
+      return previsitTaskViewSchema.parse(await res.json())
     }
     const view = await send(first)
     const factId = view.visitFacts.facts.findIndex(fact => fact.concept === history)

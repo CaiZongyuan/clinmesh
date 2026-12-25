@@ -45,6 +45,7 @@ export class VoiceService implements VoicePort {
   #assertClientSettings(overrides?: VoiceCredentialOverrides): void {
     const policy = this.#options.deploymentPolicy
     policy?.assertClientEndpointAllowed(overrides?.workspace)
+    policy?.assertClientEndpointAllowed(overrides?.wsUrl)
     if (policy?.worldMode === 'live' && overrides?.actorId && this.#options.credentials?.exists()) {
       policy.assertClientEndpointAllowed(this.#options.credentials.getVoiceCredential(overrides.actorId)?.workspace)
     }

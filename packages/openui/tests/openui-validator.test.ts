@@ -55,20 +55,45 @@ describe('@clinmesh/openui/validator', () => {
     expect(urlResult.issues.some(i => i.code === 'forbidden-external-url')).toBe(true)
   })
 
-  it('enforces patient-previsit allowlist: accepts BodyAtlas and blocks Chart/NavButton/EvidenceCard', () => {
-    const validPatient = [
-      'root = Col([title, atlas])',
-      'title = Title("请标记不适部位", "md")',
-      'atlas = BodyAtlas("哪里最不舒服？")',
-    ].join('\n')
-    const okResult = validateClinMeshOpenUiProgram(validPatient, { mode: 'final', profile: 'patient-previsit' })
-    expect(okResult.ok).toBe(true)
-    expect(checkOpenUiClientGuard(validPatient, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(true)
+  it('enforces patient-previsit allowlist: accepts all 9 controlled intake widgets and blocks invalid view or staff-only nodes', () => {
+    for (const validPatient of [
+      [
+        'root = Col([title, atlas])',
+        'title = Title("请标记不适部位", "md")',
+        'atlas = BodyAtlas("哪里最不舒服？")',
+      ].join('\n'),
+      [
+        'root = Col([atlas])',
+        'atlas = BodyAtlas("哪里最不舒服？", "back")',
+      ].join('\n'),
+      [
+        'root = Col([atlas])',
+        'atlas = BodyAtlas("请选腹部部位", "abdomen")',
+      ].join('\n'),
+      'root = Col([c])\nc = ChoiceCards("选择", [{"id":"a","label":"甲"},{"id":"b","label":"乙"}], false)',
+      'root = Col([t])\nt = TimelinePills("时间", [{"id":"now","label":"今天"},{"id":"d3","label":"三天前"}], true)',
+      'root = Col([s])\ns = ScaleSlider("程度", 0, 10, {"step":1,"unit":"分","scaleType":"pain","ticks":[{"value":0,"label":"无痛"},{"value":10,"label":"剧痛"}]})',
+      'root = Col([n])\nn = NumberInputCard("体温", "℃", {"min":35,"max":42,"step":0.1})',
+      'root = Col([m])\nm = MedicationCheckCard("用药核对", "请核实是否仍在服用", [{"id":"rx-1","title":"氨氯地平"}])',
+      'root = Col([d])\nd = DocumentUploadCard("上传报告", "请拍照上传化验单")',
+      'root = Col([cf])\ncf = ConflictResolveCard("核对差异", "三天", "其实是五天", [{"id":"keep","label":"按三天"},{"id":"new","label":"改为五天"}])',
+      'root = Col([ok])\nok = ConfirmCard("核对预问诊", "胸闷三天", "确认交给医生", "继续补充")',
+    ]) {
+      const okResult = validateClinMeshOpenUiProgram(validPatient, { mode: 'final', profile: 'patient-previsit' })
+      expect(okResult.ok, `${validPatient} => ${JSON.stringify(okResult.issues)}`).toBe(true)
+      expect(checkOpenUiClientGuard(validPatient, { mode: 'final', profile: 'patient-previsit' }).ok, validPatient).toBe(true)
+    }
+
+    const badView = 'root = Col([a])\na = BodyAtlas("测试", "invalid")'
+    expect(validateClinMeshOpenUiProgram(badView, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(false)
+
+    const badChoiceRole = 'root = Col([c])\nc = ChoiceCards("坏角色", [{"id":"a","label":"甲","role":"invalid"},{"id":"b","label":"乙"}])'
+    expect(validateClinMeshOpenUiProgram(badChoiceRole, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(false)
+
+    const badChoiceMissing = 'root = Col([c])\nc = ChoiceCards("缺参数")'
+    expect(validateClinMeshOpenUiProgram(badChoiceMissing, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(false)
 
     for (const forbidden of [
-      'root = Col([s])\ns = ScaleSlider("程度", 0, 10)',
-      'root = Col([t])\nt = TimelinePills("时间", [{id: "now", label: "现在"}])',
-      'root = Col([c])\nc = ChoiceCards("选择", [{id: "a", label: "甲"}])',
       'root = Col([c])\nc = Chart("趋势", "line", ["D1"], [{name: "BP", values: [120]}])',
       'root = Col([n])\nn = NavButton("工作台", "/consultation")',
       'root = Col([e])\ne = EvidenceCard("指南", "ESC", "摘要")',

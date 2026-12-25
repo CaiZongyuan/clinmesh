@@ -93,13 +93,14 @@ export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
       if (!valid() || credentials.token !== this.#credentials(overrides).token) {
         throw new VoiceServiceError('VOICE_SESSION_ABORTED', '听写授权失效')
       }
-    })
+    }, overrides.sttModel)
   }
 
   async openSession(input: SttSessionInput) {
     return createParaformerSession({
       credentials: this.#credentials(input.overrides), connectUpstream: this.#connect,
       mode: input.mode, languageHints: input.languageHints, callbacks: input.callbacks, signal: input.signal,
+      model: input.overrides?.sttModel,
     })
   }
 
@@ -115,7 +116,8 @@ export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
     const rate = request.rate ?? (!request.voice && hasPatient ? suggestion.rate : 1)
     const wav = await synthesizeSambertWav({
       credentials, connectUpstream: this.#connect, text: request.text,
-      voice: CURATED_SAMBERT_VOICES[index]!.id, rate, pitch: request.pitch, volume: request.volume, signal,
+      voice: CURATED_SAMBERT_VOICES[index]!.id, model: overrides?.ttsModel,
+      rate, pitch: request.pitch, volume: request.volume, signal,
     })
     return { wav, voice, rate }
   }

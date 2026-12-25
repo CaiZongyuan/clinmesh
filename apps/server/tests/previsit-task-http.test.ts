@@ -16,7 +16,7 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { expect, it, type TestContext } from 'vitest'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
 import { AuditQuery, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
-import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
+import { PREVISIT_TASK_PORT, openingReply } from '../src/modules/previsit/ports.ts'
 import { pharmacyQueueSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
 import { commandHeaders, createPaidMedicationCase, createRegisteredCase, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -81,7 +81,7 @@ it('PF-08 不装配门诊与助手也可创建任务、填写和交出，挂号�
     tasks.create(actor, { ...scope, visitDate, registration: card })
     const { request, sessionId } = await openPage(app, registrar, scope.visitId)
     const initial = await (await request()).json()
-    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
+    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: openingReply(), guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
     const text = '想问一下上次的结果'
     const sent = await request({ action: 'message', revision: 0, text })
     expect(sent.status, await sent.clone().text()).toBe(200)
@@ -1624,4 +1624,322 @@ it('过敏史独立核对否认和不详，处理诊断与两端事实一致', a
   expect(tasks.handoff(actor, scope)?.visitFacts).toEqual(view.visitFacts)
   expect(calls[0]!.systemPrompt).toContain('过敏史')
   expect(calls[0]!.systemPrompt).toContain('否认已知过敏记 history.status=absent')
+})
+
+it('A01 正式挂号扫码一次说明左耳耳鸣三天，改口五天后两端可见且旧版可回查', async context => {
+  const firstText = '左耳耳鸣三天了'
+  const secondText = '不对，是五天了'
+  const outputs: unknown[] = [
+    {
+      ...controlled,
+      chiefComplaint: '左耳耳鸣三天',
+      summary: '患者自述左耳耳鸣三天。',
+      changes: [historyEvent('symptom.tinnitus', {
+        conceptName: '耳鸣',
+        q: { location: '左耳', onset: { min: 3, max: 3, unit: 'day' } },
+        time: '三天',
+      })],
+    },
+    {
+      ...controlled,
+      chiefComplaint: '左耳耳鸣五天',
+      summary: '患者更正为左耳耳鸣五天。',
+      changes: [historyEvent('symptom.tinnitus', {
+        factId: 0,
+        conceptName: '耳鸣',
+        q: { location: '左耳', onset: { min: 5, max: 5, unit: 'day' } },
+        time: '五天',
+      })],
+    },
+  ]
+  const { runtime, visit, request, sessionId } = await controlledVisit(context, () => outputs.shift())
+  const first = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 0, text: firstText })).json())
+  expect(first.visitFacts.version).toBe(1)
+  const factId = first.visitFacts.facts[0]!.factId
+  const second = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 1, text: secondText })).json())
+  expect(second.visitFacts.version).toBe(2)
+  expect(second.visitFacts.facts[0]).toMatchObject({
+    factId,
+    concept: 'symptom.tinnitus',
+    conceptName: '耳鸣',
+    time: '五天',
+    q: { location: '左耳', onset: { min: 5, max: 5, unit: 'day' } },
+    sources: [
+      { kind: 'patient', sessionId, turn: 1, quote: firstText },
+      { kind: 'patient', sessionId, turn: 2, quote: secondText },
+    ],
+    revisions: [{ previousVersion: 1, version: 2, source: { kind: 'patient', sessionId, turn: 2, quote: secondText } }],
+  })
+  expect((await request({ action: 'submit', revision: 2 })).status).toBe(200)
+  const { encounterId } = visit.registration
+  const start = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie),
+    body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+    } }),
+  })
+  expect(start.status, await start.clone().text()).toBe(200)
+  const summary = previsitSummarySchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${visit.caseId}/previsit`,
+    { headers: { cookie: visit.doctorCookie } },
+  )).json())
+  expect(summary.handoff?.visitFacts.version).toBe(2)
+  expect(summary.handoff?.visitFacts.facts[0]).toMatchObject({ factId, time: '五天' })
+  const v1 = await runtime.app.request(`/api/clinical-evidence/cases/${visit.caseId}/visit-facts?version=1`, {
+    headers: { cookie: visit.doctorCookie },
+  })
+  expect(v1.status).toBe(200)
+  expect(await v1.json()).toMatchObject({ version: 1, facts: [{ factId, time: '三天' }] })
+})
+
+it('A02 代填区分父母与本人主体，拒答、不详和未问均不转为阴性', async context => {
+  const text = '我爸有高血压，我没有。过敏史我不想回答，糖尿病不清楚，晕厥还没问。'
+  const { runtime, visit, request, sessionId } = await controlledVisit(context, () => ({
+    ...controlled,
+    speakingFor: 'self',
+    changes: [],
+  }))
+  const sent = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 0, text })).json())
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+  const scope = { visitId: visit.registration.registrationId, patientId: visit.patient.id }
+  const facts = runtime.moduleHost.ports.resolve(VISIT_FACTS_PORT)
+  const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn: 1, quote })
+  const snapshot = runtime.database.driver.transaction(() => facts.writeInCurrentTransaction(actor, scope, {
+    expectedVersion: 0,
+    changes: [
+      { subject: 'father', concept: 'history.hypertension', status: 'present', q: {}, time: null, sources: [source('我爸有高血压')] },
+      { subject: 'self', concept: 'history.hypertension', status: 'absent', q: {}, time: null, sources: [source('我没有')] },
+      { subject: 'self', concept: 'allergy.drug', conceptName: '药物过敏', status: 'unknown', unknownReason: 'declined', q: {}, time: null, sources: [source('过敏史我不想回答')] },
+      { subject: 'self', concept: 'history.diabetes', status: 'unknown', unknownReason: 'unsure', q: {}, time: null, sources: [source('糖尿病不清楚')] },
+      { subject: 'self', concept: 'symptom.syncope', status: 'not-asked', q: {}, time: null, sources: [source('晕厥还没问')] },
+    ],
+  }, () => text))()
+  expect(sent.visitFacts.facts).toEqual([])
+  expect(snapshot.facts.filter(item => item.status === 'absent')).toHaveLength(1)
+  expect(snapshot.facts.find(item => item.concept === 'allergy.drug')).toMatchObject({ status: 'unknown', unknownReason: 'declined' })
+  expect(snapshot.facts.find(item => item.concept === 'history.diabetes')).toMatchObject({ status: 'unknown', unknownReason: 'unsure' })
+  expect(snapshot.facts.find(item => item.concept === 'symptom.syncope')).toMatchObject({ status: 'not-asked' })
+  const view = previsitTaskViewSchema.parse(await (await request()).json())
+  expect(view.visitFacts.facts.filter(item => item.status === 'absent')).toHaveLength(1)
+})
+
+it('A07 医生在途接诊立即取得唯一回执并单列未整理原话，晚到模型结果不能改写交接', async context => {
+  let markStarted!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  let releaseSecond!: (value: unknown) => void
+  const secondOutput = new Promise<unknown>(resolve => { releaseSecond = resolve })
+  let callIndex = 0
+  const { runtime, visit, request, sessionId } = await controlledVisit(context, () => {
+    callIndex += 1
+    if (callIndex === 1) {
+      return {
+        ...controlled,
+        chiefComplaint: '左耳耳鸣',
+        summary: '患者自述左耳耳鸣。',
+        changes: [historyEvent('symptom.tinnitus', { conceptName: '耳鸣', q: { location: '左耳' } })],
+      }
+    }
+    markStarted()
+    return secondOutput
+  })
+
+  const first = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 0, text: '左耳耳鸣' })).json())
+  expect(first.visitFacts.version).toBe(1)
+
+  const pendingText = '这两天还怕吵'
+  const inflight = request({ action: 'message', revision: first.revision, expectedFactsVersion: 1, text: pendingText })
+  await started
+
+  // 暂停期间患者任务可见已受理原话，且未产生未确认事实
+  const during = previsitTaskViewSchema.parse(await (await request()).json())
+  expect(during.visitFacts.version).toBe(1)
+  expect(during.visitFacts.facts).toHaveLength(1)
+  expect(during.pendingMessages).toMatchObject([{ sessionId, turn: 2, text: pendingText }])
+
+  // 携带过期 revision 的 submit 返回 409，不能误中止当前在途推理
+  const staleSubmit = await request({ action: 'submit', revision: 0 })
+  expect(staleSubmit.status).toBe(409)
+  const stillPending = previsitTaskViewSchema.parse(await (await request()).json())
+  expect(stillPending.pendingMessages).toMatchObject([{ sessionId, turn: 2, text: pendingText }])
+  expect(stillPending.receipt).toBeUndefined()
+
+  // 医生抢先接诊，立即返回且不等待模型
+  const { encounterId } = visit.registration
+  const startRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie),
+    body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+    } }),
+  })
+  expect(startRes.status, await startRes.clone().text()).toBe(200)
+
+  const summary = previsitSummarySchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${visit.caseId}/previsit`,
+    { headers: { cookie: visit.doctorCookie } },
+  )).json())
+  expect(summary.handoff).toMatchObject({
+    method: 'reception',
+    reviewed: false,
+    organized: false,
+    visitFacts: { version: 1 },
+    unorganizedMessages: [{ sessionId, turn: 2, text: pendingText }],
+  })
+
+  // 放行晚到的模型结果 -> 被拒且不改写交接或事实版本
+  releaseSecond({
+    ...controlled,
+    changes: [historyEvent('symptom.hyperacusis', { conceptName: '怕吵' })],
+  })
+  const lateResponse = await inflight
+  expect(lateResponse.status).toBe(409)
+
+  const afterSummary = previsitSummarySchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${visit.caseId}/previsit`,
+    { headers: { cookie: visit.doctorCookie } },
+  )).json())
+  expect(afterSummary.handoff).toEqual(summary.handoff)
+  const facts = runtime.moduleHost.ports.resolve(VISIT_FACTS_PORT)
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+  expect(facts.read(actor, { visitId: visit.registration.registrationId, patientId: visit.patient.id })?.version).toBe(1)
+})
+
+it('A07 反向顺序复用患者核对版本，交接后补充幂等可区分且完诊后拒绝', async context => {
+  const { runtime, visit, request, page, sessionId } = await controlledVisit(context, () => ({
+    ...controlled,
+    changes: [historyEvent('symptom.tinnitus', { conceptName: '耳鸣' })],
+  }))
+  const first = previsitTaskViewSchema.parse(await (await request({ action: 'message', revision: 0, text: '左耳耳鸣' })).json())
+  const supplementBefore = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: { ...page, 'idempotency-key': 'supp-before-handoff' },
+    body: JSON.stringify({ action: 'supplement', text: '过早补充' }),
+  })
+  expect(supplementBefore.status).toBe(409)
+
+  expect((await request({ action: 'submit', revision: first.revision, expectedFactsVersion: 1 })).status).toBe(200)
+  const { encounterId, registrationId } = visit.registration
+  const startRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie),
+    body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+    } }),
+  })
+  expect(startRes.status, await startRes.clone().text()).toBe(200)
+
+  const before = previsitSummarySchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${visit.caseId}/previsit`,
+    { headers: { cookie: visit.doctorCookie } },
+  )).json())
+  expect(before.handoff).toMatchObject({ method: 'patient', reviewed: true, visitFacts: { version: 1 } })
+  expect(before.supplements).toBeUndefined()
+
+  // 缺幂等键拒绝
+  const missingKey = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: page,
+    body: JSON.stringify({ action: 'supplement', text: '补充：昨晚睡不好' }),
+  })
+  expect(missingKey.status).toBe(400)
+
+  const suppHeaders = { ...page, 'idempotency-key': 'supp-after-handoff-1' }
+  const suppBody = { action: 'supplement', author: 'family', source: 'patient-text', text: '补充：昨晚睡不好' }
+  const supp1 = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: suppHeaders, body: JSON.stringify(suppBody),
+  })
+  expect(supp1.status, await supp1.clone().text()).toBe(200)
+  const suppReplay = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: suppHeaders, body: JSON.stringify(suppBody),
+  })
+  expect(suppReplay.status).toBe(200)
+  expect(await suppReplay.json()).toEqual(await supp1.json())
+
+  // 同键异载荷 409
+  const suppConflict = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: suppHeaders, body: JSON.stringify({ ...suppBody, text: '不同内容' }),
+  })
+  expect(suppConflict.status).toBe(409)
+
+  const after = previsitSummarySchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${visit.caseId}/previsit`,
+    { headers: { cookie: visit.doctorCookie } },
+  )).json())
+  expect(after.handoff).toEqual(before.handoff)
+  expect(after.supplements).toMatchObject([{
+    sessionId,
+    author: 'family',
+    source: 'patient-text',
+    text: '补充：昨晚睡不好',
+  }])
+
+  // 完诊后拒绝继续补充
+  runtime.database.driver.prepare('UPDATE registration SET status=? WHERE registration_id=?').run('completed', registrationId)
+  runtime.database.driver.prepare('UPDATE outpatient_case SET status=? WHERE case_id=?').run('completed', visit.caseId)
+  const afterEnd = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: { ...page, 'idempotency-key': 'supp-after-ended-1' },
+    body: JSON.stringify({ action: 'supplement', text: '完诊后补充' }),
+  })
+  expect(afterEnd.status).toBe(401)
+  expect(await afterEnd.json()).toMatchObject({ error: { code: 'PATIENT_CHANNEL_VISIT_ENDED' } })
+})
+
+it('重签沿用同一任务且旧凭据失效，显式幂等键重放与过期 expectedFactsVersion 均符合合同', async context => {
+  const { runtime, visit, request, page, calls } = await controlledVisit(context, () => ({
+    ...controlled,
+    changes: [historyEvent('symptom.dizziness')],
+  }))
+  const reqHeaders = { ...page, 'idempotency-key': 'client-msg-turn-1' }
+  const msgBody = { action: 'message', revision: 0, expectedFactsVersion: 0, text: '这几天头晕' }
+  const firstRes = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: reqHeaders, body: JSON.stringify(msgBody),
+  })
+  expect(firstRes.status, await firstRes.clone().text()).toBe(200)
+  const firstData = previsitTaskViewSchema.parse(await firstRes.json())
+  expect(firstData.revision).toBe(1)
+  expect(firstData.visitFacts.version).toBe(1)
+
+  // revision 前进后使用同一显式幂等键仍原样重放 200
+  const replayRes = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: reqHeaders, body: JSON.stringify(msgBody),
+  })
+  expect(replayRes.status).toBe(200)
+  expect(await replayRes.json()).toEqual(firstData)
+
+  // 在新 revision 上复用已提交幂等键传不同文本 -> 409，无孤立 pending，不增加模型调用
+  const callsBeforeConflict = calls.filter(call => call.schemaName === 'previsit_intake').length
+  const reusedKeyConflict = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: reqHeaders,
+    body: JSON.stringify({ action: 'message', revision: 1, expectedFactsVersion: 1, text: '不应受理的冲突原话' }),
+  })
+  expect(reusedKeyConflict.status).toBe(409)
+  expect(await reusedKeyConflict.json()).toMatchObject({ error: { code: 'IDEMPOTENCY_KEY_REUSED' } })
+  const viewAfterConflict = previsitTaskViewSchema.parse(await (await request()).json())
+  expect(viewAfterConflict.pendingMessages).toBeUndefined()
+  expect(calls.filter(call => call.schemaName === 'previsit_intake').length).toBe(callsBeforeConflict)
+
+  // 过期 expectedFactsVersion 返回 409
+  const staleFacts = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: { ...page, 'idempotency-key': 'client-msg-stale-facts' },
+    body: JSON.stringify({ action: 'message', revision: 1, expectedFactsVersion: 0, text: '补充一句' }),
+  })
+  expect(staleFacts.status).toBe(409)
+
+  // 挂号员重签 -> 旧会话报 PATIENT_CHANNEL_ENTRY_REPLACED，新会话接续同一任务
+  const resigned = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  const oldRead = await request()
+  expect(oldRead.status).toBe(401)
+  expect(await oldRead.json()).toMatchObject({ error: { code: 'PATIENT_CHANNEL_ENTRY_REPLACED' } })
+
+  const newView = previsitTaskViewSchema.parse(await (await resigned.request()).json())
+  expect(newView.revision).toBe(1)
+  expect(newView.messages).toMatchObject([{ text: '这几天头晕' }])
+  expect(newView.visitFacts).toEqual(firstData.visitFacts)
+
+  const cont = await resigned.request({ action: 'message', revision: 1, expectedFactsVersion: 1, text: '今天好一点了' })
+  expect(cont.status, await cont.clone().text()).toBe(200)
+  expect(previsitTaskViewSchema.parse(await cont.json()).messages).toHaveLength(2)
+
+  // organize 接口也校验 expectedRevision
+  const badOrganize = await runtime.app.request(`/api/previsit/tasks/${visit.registration.registrationId}/organize`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie),
+    body: JSON.stringify({ input: { expectedRevision: 0, organization: { questions: ['过期版本'] } } }),
+  })
+  expect(badOrganize.status).toBe(409)
 })

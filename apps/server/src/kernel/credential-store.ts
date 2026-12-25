@@ -193,6 +193,7 @@ export interface ServerCredentialStorePort {
   setLlmCredential(actorId: string, input: LlmCredentialUpsertRequest): LlmCredentialStatus
   deleteLlmCredential(actorId: string, provider: CredentialProviderKind): boolean
   getVoiceCredential(actorId: string): VoiceStoredCredential | undefined
+  findSharedVoiceCredential?(): VoiceStoredCredential | undefined
   setVoiceCredential(actorId: string, input: VoiceCredentialUpsertRequest): VoiceCredentialStatus
   deleteVoiceCredential(actorId: string): boolean
   getActorCredentialStatus(actorId: string): ServerCredentialsStatusResponse
@@ -711,6 +712,16 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
       ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
       updatedAt: entry.updatedAt,
     }
+  }
+
+  findSharedVoiceCredential(): VoiceStoredCredential | undefined {
+    const file = this.#readFile()
+    if (file === undefined) return undefined
+    const adminKey = this.#voiceEntryKey('actor-administrator')
+    if (!Object.prototype.hasOwnProperty.call(file.entries, adminKey)) {
+      return undefined
+    }
+    return this.getVoiceCredential('actor-administrator')
   }
 
   setVoiceCredential(actorId: string, input: VoiceCredentialUpsertRequest): VoiceCredentialStatus {

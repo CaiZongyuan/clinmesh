@@ -1824,7 +1824,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await waitFor(() => expect(screen.getByRole('tab', { name: '在诊' }).getAttribute('aria-selected')).toBe('true'))
     await openRoleWorkspaceTab(user, '处方')
     expect(screen.queryByRole('combobox', { name: '药品' })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '添加药品' }))
+    await user.click(await screen.findByRole('button', { name: '添加药品' }))
     const medicationSelect = await screen.findByRole('combobox', { name: '药品' })
     expect(medicationSelect.textContent).not.toContain('磷酸奥司他韦胶囊')
     await user.click(medicationSelect)

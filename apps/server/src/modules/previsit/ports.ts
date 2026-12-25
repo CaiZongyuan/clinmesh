@@ -7,12 +7,25 @@ import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitRecord, PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
 import type { PatientChannelSession } from '../identity/ports.ts'
-import type { PrevisitTaskView, PrevisitHandoff, PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
+import type {
+  PrevisitAcceptedUtterance,
+  PrevisitHandoff,
+  PrevisitOrganization,
+  PrevisitSupplement,
+  PrevisitTaskView,
+} from '@clinmesh/contracts/previsit-task'
+import type { VisitFactWrite } from '@clinmesh/contracts/visit-facts'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 
 export interface TaskScope {
   visitId: string
   patientId: string
+}
+
+export interface RecordTurnOptions {
+  readonly acceptedUtterance?: PrevisitAcceptedUtterance | undefined
+  readonly expectedFactsVersion?: number | undefined
+  readonly candidateWrite?: VisitFactWrite | undefined
 }
 
 export interface PrevisitTaskPort {
@@ -28,12 +41,25 @@ export interface PrevisitTaskPort {
   }): void
   /** 仅医院端可提供当前任务有权展示的记录快照。 */
   authorizeRecords(actor: ActorContext, scope: TaskScope, records: readonly PrevisitRecord[]): void
+  acceptUtterance(session: PatientChannelSession, input: {
+    revision: number
+    text: string
+    source?: 'guide' | undefined
+    expectedFactsVersion?: number | undefined
+  }): PrevisitAcceptedUtterance
+  abortActive(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: TaskScope): boolean
   suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
   begin(session: PatientChannelSession, simulated: boolean): void
-  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number): PrevisitTurn
-  organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void
-  submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; patientFailed?: boolean }): void
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number, sourceKind?: 'guide', options?: RecordTurnOptions): PrevisitTurn
+  organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization, expectedRevision?: number): void
+  submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; expectedFactsVersion?: number; patientFailed?: boolean }): void
   receive(actor: ActorContext, scope: TaskScope, now: string): PrevisitHandoff | undefined
+  supplements(actor: ActorContext, scope: TaskScope): PrevisitSupplement[]
+  supplement(actor: ActorContext, session: PatientChannelSession, at: string, input: {
+    text: string
+    author?: 'patient' | 'family' | undefined
+    source?: 'patient-text' | 'patient-voice' | undefined
+  }): PrevisitSupplement
   turnDiagnostics(actor: ActorContext, scope: TaskScope): {
     fallbacks: ReadonlyMap<number, FallbackReason>
     processing: ReadonlyMap<number, TurnProcessing>
@@ -51,3 +77,12 @@ export { rawTurn, openingReply } from './turn.ts'
 export type { Suggestion } from './turn.ts'
 export { containsForbiddenClinicalDirective, buildPrevisitForbiddenTerms } from './output-guard.ts'
 export { previsitIntakeSchema, visiblePrescriptionSchema, visibleResultSchema } from './intake.ts'
+export {
+  PrevisitCandidateWorkspace,
+  type CandidateToolReceipt,
+  type CandidateWorkspaceInit,
+  type CandidateWorkspaceSnapshot,
+  type StageCandidateChangeInput,
+  type StageCandidateClueInput,
+  type StagedCandidateEntry,
+} from './candidates.ts'

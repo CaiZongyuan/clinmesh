@@ -92,8 +92,10 @@ export interface ServerDefaultLlmConfig {
   baseUrl: string
   apiKey: string
   defaultModel: string
+  consultationModel?: string | undefined
   patientModel?: string | undefined
   timeoutMs: number
+  maxResponseBytes?: number | undefined
 }
 
 export interface ParsedLlmHeaders {
@@ -833,6 +835,10 @@ export class ClinMeshProviderRegistry {
     this.#customMockResponder = responder
   }
 
+  getServerDefaultConfig(): ServerDefaultLlmConfig | undefined {
+    return this.#serverDefault
+  }
+
   get serverDefaultStatus(): LlmProviderStatusResponse {
     if (this.#serverDefault === undefined) {
       return {
@@ -883,6 +889,10 @@ export class ClinMeshProviderRegistry {
 
   #inferenceSsrfGuard(hasClientEndpoint: boolean): ByokSsrfGuard {
     return hasClientEndpoint ? this.#clientSsrfGuard : this.#serverSsrfGuard
+  }
+
+  getInferenceFetch(isServerDefault: boolean): ByokSsrfGuard['fetch'] {
+    return this.#inferenceSsrfGuard(!isServerDefault).fetch
   }
 
   #assertClientLlmEndpointAllowed(baseUrl: string | undefined): void {

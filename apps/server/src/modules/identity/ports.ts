@@ -1,4 +1,9 @@
-import type { ChannelConsent, PatientChannelScope } from '@clinmesh/contracts/patient-channel'
+import type {
+  ChannelConsent,
+  PatientChannelScope,
+  PrevisitTrialIssueResponse,
+  PrevisitTrialProfile,
+} from '@clinmesh/contracts/patient-channel'
 import type {
   DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
   RevokeDutyRosterInput, SetDutyRosterInput,
@@ -345,8 +350,68 @@ export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: Act
   canReplaceOwn?: boolean
 } | undefined
 
+export interface PatientChannelTrialMetadata {
+  readonly slotNumber: number
+  readonly activeCount: number
+  readonly maxSlots: number
+  readonly profile: PrevisitTrialProfile
+  readonly departmentId: string
+  readonly departmentCode: string
+  readonly departmentNameZh: string
+  readonly departmentNameEn: string
+  readonly visitDate: string
+  readonly createdAt: string
+  readonly lastActiveAt: string
+}
+
+export interface PatientChannelTrialSessionSummary {
+  readonly sessionId: string
+  readonly scopeId: string
+  readonly patientId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly slotNumber: number
+  readonly maxSlots: number
+  readonly profile: PrevisitTrialProfile
+  readonly departmentId: string
+  readonly departmentCode: string
+  readonly departmentNameZh: string
+  readonly departmentNameEn: string
+  readonly visitDate: string
+  readonly createdAt: string
+  readonly lastActiveAt: string
+  readonly expiresAt: string
+  readonly writeCount: number
+  readonly uploadCount: number
+}
+
+export interface PatientChannelTrialIssueResult {
+  readonly cookie: string
+  readonly cookieName: string
+  readonly pageId: string
+  readonly secure: boolean
+  readonly data: PrevisitTrialIssueResponse
+}
+
+export interface TrialDocumentRequest {
+  readonly method: string
+  readonly pathname: string
+  readonly request: Request
+  readonly session: PatientChannelSession
+}
+
+export type TrialDocumentHandler = (input: TrialDocumentRequest) => Promise<Response> | Response
+
 export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
-export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string; revisit?: boolean; canReplaceOwn?: boolean }
+export type PatientChannelSession = PatientChannelBinding & {
+  sessionId: string
+  verified: boolean
+  expiresAt: string
+  revisit?: boolean
+  canReplaceOwn?: boolean
+  trial?: PatientChannelTrialMetadata | undefined
+}
 export type ChannelPatient = Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>
 export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'consented'; basis: string }
@@ -376,6 +441,13 @@ export interface PatientChannelPort {
   closeForDeath(patient: ChannelPatient): void
   assertAutomaticOutbound(patient: ChannelPatient): void
   authenticate(cookie: string, expected?: PatientChannelBinding | string, usage?: 'write' | 'upload'): PatientChannelSession
+  authenticateCookieHeader(cookieHeader: string, pageId?: string, usage?: 'write' | 'upload'): PatientChannelSession
+  isTrialSession(sessionId: string): boolean
+  issueTrial(input: { readonly profile?: PrevisitTrialProfile | undefined; readonly source: string }): PatientChannelTrialIssueResult
+  listTrialSessions(): readonly PatientChannelTrialSessionSummary[]
+  onTrialSessionEvicted(listener: (sessionId: string) => void): () => void
+  clearTrialSessions(): void
+  registerTrialDocumentHandler(handler: TrialDocumentHandler): () => void
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
 
   registerResolver(kind: PatientChannelScope['scopeKind'] | 'closure-result', resolve: PatientChannelResolver): void

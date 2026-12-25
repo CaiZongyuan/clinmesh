@@ -22,7 +22,7 @@
 
 挂号回执签发 `previsit`，只在首次成功时交付 `/p/previsit` 片段链接。兑换后的 `GET /api/patient-channel/documents` 和同路径 `POST` 都要求独立 Cookie 和 `X-Patient-Page` 对应同一有效诊前会话。写请求必须有可信 Origin，带 Origin 的读取也校验来源。工作区、Epoch、患者和挂号均来自 identity。初诊和未核对复诊只得到上传限制和空列表。复诊核对后可以查看本人资料的提交时间、版本、补件关系和状态。患者端没有原件读取接口。
 
-诊前兑换、读写和长轮询按[患者通道错误合同](../../packages/contracts/src/patient-channel.ts)返回 `error.code`。重签取代原入口返回 401 `PATIENT_CHANNEL_ENTRY_REPLACED`，到期返回 401 `PATIENT_CHANNEL_ENTRY_EXPIRED`，有效期内挂号、门诊病例或 Encounter 已完成或取消返回 401 `PATIENT_CHANNEL_VISIT_ENDED`。已撤销的入口不再查询就诊状态。未知凭证或已兑换票据重放仍返回 401 `PATIENT_CHANNEL_ENTRY_INVALID`，页面与会话不符返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`。拒绝响应不含患者或就诊信息。患者端只按明确错误码切换终态，网络与服务故障保留重试。
+诊前兑换、读写和长轮询按[患者通道错误合同](../../packages/contracts/src/patient-channel.ts)返回 `error.code`。重签取代原入口返回 401 `PATIENT_CHANNEL_ENTRY_REPLACED`，到期返回 401 `PATIENT_CHANNEL_ENTRY_EXPIRED`，有效期内挂号、门诊病例或 Encounter 已完成或取消返回 401 `PATIENT_CHANNEL_VISIT_ENDED`。已撤销的入口不再查询就诊状态。未知凭证或已兑换票据重放仍返回 401 `PATIENT_CHANNEL_ENTRY_INVALID`，页面与会话不符返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`。正式入口失效后绝不回退进入独立试诊；未携带正式入口凭证直接访问 `/p/previsit` 时进入内存隔离的临时槽位池（默认容量 15 槽位，超出后按最久未用回收并同时使旧凭据与监控不可读）。非责任医生、跨工作区和旧世代均无法读取预问诊对话、附件识别摘要与调用快照，监控写入异常不影响患者提交，预问诊监控与四类服务模型配置路由已排除出 CLI 与 Agent Grant 操作目录。拒绝响应不含患者或就诊信息。患者端只按明确错误码切换终态，网络与服务故障保留重试。
 
 上传使用原始 JPEG 或 PDF 请求体和 UUID `Idempotency-Key`。补交完整报告另传 `X-Supplements` 和 `X-Document-Version`。身份由服务端复查，越域返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`，版本或同键内容冲突返回 409，超限返回 413 或 429，类型不符返回 415。仅本次同步命令可使用 `system:patient-channel` 的 `clinical.document.upload` 权限。对象与事务边界见[患者原件](storage.md#患者原件)。
 

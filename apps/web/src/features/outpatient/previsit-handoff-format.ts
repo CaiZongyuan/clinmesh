@@ -1,6 +1,8 @@
-export { formatFactStatus, formatVisitFactLabel } from '@clinmesh/contracts/visit-fact-display'
+import { formatFactStatus, formatVisitFactLabel } from '@clinmesh/contracts/visit-fact-display'
+export { formatFactStatus, formatVisitFactLabel }
+import type { ExternalDocumentRecognition } from '@clinmesh/contracts/external-documents'
 import type { VisitFact } from '@clinmesh/contracts/visit-facts'
-import type { PrevisitHandoff } from '@clinmesh/contracts/previsit-task'
+import type { PrevisitHandoff, PrevisitSupplement } from '@clinmesh/contracts/previsit-task'
 
 const SUBJECT_LABELS_ZH: Readonly<Record<VisitFact['subject'], string>> = {
   self: '本人',
@@ -32,11 +34,18 @@ export function pendingDocumentClues(handoff: PrevisitHandoff | undefined, liveL
   return handoff?.visitFacts.clues.filter(clue => !clue.clueId || !liveLinkedClueIds.includes(clue.clueId)) ?? []
 }
 
-export function hasRenderableHandoff(handoff: PrevisitHandoff | undefined, pendingClues = pendingDocumentClues(handoff)): handoff is PrevisitHandoff {
+export function hasRenderableHandoff(
+  handoff: PrevisitHandoff | undefined,
+  pendingClues = pendingDocumentClues(handoff),
+  supplements: readonly PrevisitSupplement[] = [],
+): handoff is PrevisitHandoff {
   if (!handoff) return false
   return (
     handoff.degraded === true
     || handoff.messages.length > 0
+    || (handoff.unorganizedMessages?.length ?? 0) > 0
+    || (handoff.suspectedRisks?.length ?? 0) > 0
+    || supplements.length > 0
     || handoff.visitFacts.facts.length > 0
     || pendingClues.length > 0
     || handoff.questions.length > 0
@@ -45,6 +54,97 @@ export function hasRenderableHandoff(handoff: PrevisitHandoff | undefined, pendi
     || handoff.summary !== undefined
     || handoff.departmentMismatch !== undefined
   )
+}
+
+/**
+ * 区分完全未经智能整理的降级态（PF-10 / mixed）与“已有结构化事实 + 并发接诊未整理原话”（A07）。
+ */
+export function isHandoffDegraded(handoff: PrevisitHandoff): boolean {
+  if (handoff.degraded === true) return true
+  if (handoff.organized) return false
+  const hasUnorganized = (handoff.unorganizedMessages?.length ?? 0) > 0
+  const hasStructured = handoff.visitFacts.facts.length > 0
+    || handoff.chiefComplaint !== undefined
+    || handoff.summary !== undefined
+  return !(hasUnorganized && hasStructured)
+}
+
+export interface FirstLayerHighlights {
+  readonly keyHistoryMedAllergy: readonly string[]
+  readonly pendingVerificationItems: readonly string[]
+}
+
+/**
+ * 生成第一层摘要标签：重要病史/用药/过敏与待核实项。
+ * 刻意避免复写第二层四态精确文案“存在/否认/不详/未问及”，保持层级清爽且兼容既有单测。
+ */
+export function summarizeFirstLayerHighlights(
+  facts: readonly VisitFact[],
+  handoff: PrevisitHandoff,
+  zh: boolean,
+): FirstLayerHighlights {
+  const keyHistoryMedAllergy: string[] = []
+  const pendingVerificationItems: string[] = []
+  const patientSubject = handoff.speakingFor ?? 'self'
+
+  for (const fact of facts) {
+    const label = formatVisitFactLabel(fact, zh)
+    const subjectPrefix = fact.subject !== patientSubject ? `${formatFactSubject(fact.subject, zh)}·` : ''
+    const isKeyDomain = fact.concept.startsWith('history.')
+      || fact.concept.startsWith('med.')
+      || fact.concept.startsWith('allergy.')
+    if (isKeyDomain && (fact.status === 'present' || fact.status === 'absent')) {
+      keyHistoryMedAllergy.push(
+        fact.status === 'absent'
+          ? (zh ? `${subjectPrefix}无${label}` : `${subjectPrefix}no ${label}`)
+          : `${subjectPrefix}${label}`,
+      )
+    } else if (fact.status === 'unknown') {
+      const reason = fact.unknownReason === 'declined'
+        ? (zh ? '暂不回答' : 'declined')
+        : (zh ? '记忆不清' : 'unclear')
+      pendingVerificationItems.push(`${subjectPrefix}${label}（${reason}）`)
+    } else if (fact.status === 'not-asked') {
+      pendingVerificationItems.push(zh ? `${subjectPrefix}${label}（待询问）` : `${subjectPrefix}${label} (to ask)`)
+    }
+  }
+
+  return { keyHistoryMedAllergy, pendingVerificationItems }
+}
+
+export function formatSupplementAuthor(author: PrevisitSupplement['author'], zh: boolean): string {
+  if (author === 'family') return zh ? '家属补充' : 'Family'
+  return zh ? '患者本人' : 'Patient'
+}
+
+export function formatSupplementSource(source: PrevisitSupplement['source'], zh: boolean): string {
+  if (source === 'patient-voice') return zh ? '语音转写' : 'Voice'
+  return zh ? '文字输入' : 'Text'
+}
+
+export function formatDocumentCategory(
+  category: ExternalDocumentRecognition['category'],
+  reportKind: ExternalDocumentRecognition['reportKind'],
+  zh: boolean,
+): string | undefined {
+  switch (category) {
+    case 'report':
+      if (reportKind === 'lab') return zh ? '检验报告' : 'Lab report'
+      if (reportKind === 'exam') return zh ? '检查报告' : 'Exam report'
+      return zh ? '医疗报告' : 'Medical report'
+    case 'medication-box':
+      return zh ? '药盒' : 'Medication box'
+    case 'prescription':
+      return zh ? '处方' : 'Prescription'
+    case 'other':
+      return zh ? '其他资料' : 'Other material'
+    case 'irrelevant':
+      return zh ? '无关资料' : 'Irrelevant'
+    case 'unrecognized':
+      return zh ? '未识别' : 'Unrecognized'
+    default:
+      return undefined
+  }
 }
 
 export function formatRespondent(handoff: PrevisitHandoff, zh: boolean): string {

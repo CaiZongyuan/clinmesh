@@ -1,83 +1,52 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  AlertTriangleIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   ClipboardListIcon,
-  FileTextIcon,
   MessageSquareTextIcon,
-  QuoteIcon,
 } from 'lucide-react'
-import { useQueries, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import type { DoctorCaseDetail, SessionContext } from '@clinmesh/contracts/his'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
-import type { PrevisitHandoff } from '@clinmesh/contracts/previsit-task'
+import type { PrevisitSuspectedRisk } from '@clinmesh/contracts/previsit-task'
 import { visitFactsSchema, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { apiGet } from '../../shell/api-client.ts'
-import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
+import { useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import {
-  captureEditableFocusSnapshot,
-  SourceWindow,
-  type FocusRestoreSnapshot,
-} from './source-window.tsx'
+  buildPrevisitImportDrafts,
+  getLatestActiveImportBatch,
+  usePrevisitImportStore,
+  type PrevisitImportableField,
+} from './previsit-import-mapper.ts'
+import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 import {
-  formatRespondent,
-  formatFactStatus,
   formatFactSubject,
-  formatShortDate,
   formatVisitFactLabel,
   groupFactsByStatus,
   hasRenderableHandoff,
+  isHandoffDegraded,
   pendingDocumentClues,
-  splitHighlightSegments,
 } from './previsit-handoff-format.ts'
 
 const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
+const loadPrevisitImportDialog = () => import('./previsit-import-dialog.tsx').then(mod => ({ default: mod.PrevisitImportDialog }))
+const LazyPrevisitImportDialog = lazyWorkspace(loadPrevisitImportDialog, 'overlay')
+const LazyPrevisitRawDialog = lazyWorkspace(() => import('./previsit-raw-dialog.tsx'), 'overlay')
+const LazyPrevisitHandoffDrawer = lazyWorkspace(() => import('./previsit-handoff-drawer.tsx'), 'parent')
 
 // Remember standalone expanded preference per case across tab switches (default collapsed).
 const expandedStateByCase = new Map<string, boolean>()
 
-function formatTimeRange(messages: PrevisitHandoff['messages'], zh: boolean, now: string | undefined): string | undefined {
-  const first = messages[0]?.at
-  const last = messages.at(-1)?.at
-  if (!first) return undefined
-  const locale = zh ? 'zh-CN' : 'en-US'
-  const startText = formatClinicalTime(first, locale, now)
-  if (!last || last === first) return startText
-  const endText = formatClinicalTime(last, locale, now)
-  return startText === endText ? startText : `${startText}–${endText}`
-}
-
-function fallbackDocumentTitle(mediaType: 'image/jpeg' | 'application/pdf' | 'application/json', zh: boolean): string {
-  if (mediaType === 'application/json') return zh ? '外院检查文字报告' : 'External text report'
-  if (mediaType === 'application/pdf') return zh ? '外院 PDF 资料' : 'External PDF document'
-  return zh ? '外院图片资料' : 'External image document'
-}
-
-function HighlightedText({ text, quotes }: { text: string; quotes: readonly string[] }) {
-  const segments = splitHighlightSegments(text, quotes)
-  return (
-    <>
-      {segments.map((segment, index) => (
-        segment.highlighted ? (
-          <mark
-            key={index}
-            className="rounded-[2px] bg-warning/20 px-0.5 text-foreground"
-          >
-            {segment.text}
-          </mark>
-        ) : (
-          <span key={index}>{segment.text}</span>
-        )
-      ))}
-    </>
-  )
-}
+registerSignOutCleanup(() => {
+  expandedStateByCase.clear()
+})
 
 export type PrevisitConsultationAnswer = Pick<
   NonNullable<DoctorCaseDetail['consultation']>['turns'][number],
@@ -128,182 +97,6 @@ function formatFactCountsSummary(
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
 
-function PrevisitRawDialog({
-  answers,
-  caseId,
-  handoff,
-  practitionerRoleId,
-  selectedFact,
-  zh,
-  restoreTarget,
-  close,
-}: {
-  caseId: string
-  handoff: PrevisitHandoff | undefined
-  answers: readonly PrevisitConsultationAnswer[]
-  practitionerRoleId?: string | undefined
-  selectedFact?: VisitFact | undefined
-  zh: boolean
-  restoreTarget?: FocusRestoreSnapshot | undefined
-  close: () => void
-}) {
-  const now = useClinicalNow()
-  const locale = zh ? 'zh-CN' : 'en-US'
-  const revisionVersions = selectedFact
-    ? [...new Set(selectedFact.revisions.map(rev => rev.previousVersion))]
-    : []
-
-  const previousSnapshots = useQueries({
-    queries: revisionVersions.map(version => ({
-      queryKey: ['visit-facts-version', caseId, version],
-      retry: false,
-      staleTime: Infinity,
-      queryFn: ({ signal }: { signal: AbortSignal }) => apiGet(
-        `/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/visit-facts?version=${version}`,
-        visitFactsSchema,
-        signal,
-        { practitionerRoleId },
-      ),
-    })),
-  })
-
-  const previousFactByVersion = new Map<number, VisitFact>()
-  if (selectedFact) {
-    revisionVersions.forEach((version, index) => {
-      const data = previousSnapshots[index]?.data
-      const prior = data?.facts.find(item => item.factId === selectedFact.factId)
-      if (prior) previousFactByVersion.set(version, prior)
-    })
-  }
-
-  const inConsultation = selectedFact && consultationSources(selectedFact, caseId).length > 0
-  const timeRange = handoff && !inConsultation && formatTimeRange(handoff.messages, zh, now)
-  const speakerMeta = handoff && !inConsultation && formatRespondent(handoff, zh)
-  const metaText = [speakerMeta, timeRange].filter(Boolean).join(' · ')
-
-  const quotesForMessage = (sessionId: string, turn: number): string[] => {
-    if (!selectedFact) {
-      return handoff?.priority ? [handoff.priority.quote] : []
-    }
-    const matching: string[] = []
-    for (const source of selectedFact.sources) {
-      if (source.kind === 'patient' && source.sessionId === sessionId && source.turn === turn) {
-        matching.push(source.quote)
-      }
-    }
-    for (const revision of selectedFact.revisions) {
-      if (revision.source.kind === 'patient' && revision.source.sessionId === sessionId && revision.source.turn === turn) {
-        matching.push(revision.source.quote)
-      }
-    }
-    return matching
-  }
-
-  const nonPatientSources = selectedFact
-    ? selectedFact.sources.filter(source => source.kind !== 'patient')
-    : []
-
-  return (
-    <SourceWindow
-      title={inConsultation ? (zh ? '诊中原话' : 'Consultation transcript') : (zh ? '预问诊原话' : 'Previsit transcript')}
-      meta={metaText ? <span className="text-xs font-normal text-muted-foreground tabular-nums">{metaText}</span> : null}
-      zh={zh}
-      restoreTarget={restoreTarget}
-      close={close}
-    >
-      <div className="divide-y divide-border/70 px-4 py-2 text-sm">
-        {selectedFact ? (
-          <div className="space-y-2 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {selectedFact.subject !== 'self' ? (
-                <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-                  {formatFactSubject(selectedFact.subject, zh)}
-                </Badge>
-              ) : null}
-              <span className="font-medium text-foreground">{formatVisitFactLabel(selectedFact, zh)}</span>
-              <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal">
-                {formatFactStatus(selectedFact.status, zh)}
-              </Badge>
-            </div>
-
-            {selectedFact.revisions.length > 0 ? (
-              <div className="space-y-1 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-xs">
-                <p className="font-medium text-foreground">{zh ? '更正记录' : 'Corrections'}</p>
-                {selectedFact.revisions.map((revision, index) => {
-                  const prior = previousFactByVersion.get(revision.previousVersion)
-                  const priorSummary = prior
-                    ? `${prior.subject !== 'self' ? `${formatFactSubject(prior.subject, zh)} · ` : ''}${formatVisitFactLabel(prior, zh)}（${formatFactStatus(prior.status, zh)}）`
-                    : undefined
-                  const turnText = revision.source.kind === 'patient'
-                    ? (zh ? `第 ${revision.source.turn} 轮更正` : `Turn ${revision.source.turn}`)
-                    : (zh ? '来源更正' : 'Source revision')
-                  return (
-                    <div key={`${revision.previousVersion}-${revision.version}-${index}`} className="space-y-0.5 text-muted-foreground">
-                      <p>
-                        <span className="text-foreground">{turnText}</span>
-                        <span> · v{revision.previousVersion} → v{revision.version}</span>
-                        {priorSummary ? (
-                          <span> · {zh ? `原记录：${priorSummary}` : `Was: ${priorSummary}`}</span>
-                        ) : null}
-                      </p>
-                      <p className="text-foreground">“{revision.source.quote}”</p>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : null}
-
-            {nonPatientSources.length > 0 ? (
-              <div className="space-y-1 rounded-md border border-border/80 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                {nonPatientSources.map((source, index) => (
-                  <p key={index}>
-                    {source.kind === 'document'
-                      ? (zh ? `外院资料第 ${source.version} 版` : `External document v${source.version}`)
-                      : (zh ? `院内记录 v${source.version}` : `Hospital record v${source.version}`)}
-                    ：{source.quote}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {inConsultation ? answers.map(answer => {
-          const quotes = quotesForMessage(caseId, answer.sequence)
-          if (!quotes.length) return null
-          return (
-            <p key={answer.sequence} className="space-x-2 py-2">
-              <span className="text-xs text-muted-foreground">{zh ? `诊中第 ${answer.sequence} 轮` : `Consultation turn ${answer.sequence}`}</span>
-              <HighlightedText text={answer.messageText} quotes={quotes} />
-            </p>
-          )
-        }) : !handoff?.messages.length ? (
-          <p className="py-4 text-xs text-muted-foreground">
-            {zh ? '暂无患者原话记录' : 'No raw utterances recorded'}
-          </p>
-        ) : (
-          handoff.messages.map(message => (
-            <div
-              key={`${message.sessionId}-${message.turn}`}
-              className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-2 text-[13.5px] leading-relaxed"
-            >
-              <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
-                {formatClinicalTime(message.at, locale, now)}
-              </span>
-              <span className="min-w-0 wrap-anywhere text-foreground">
-                <HighlightedText
-                  text={message.text}
-                  quotes={quotesForMessage(message.sessionId, message.turn)}
-                />
-              </span>
-            </div>
-          ))
-        )}
-      </div>
-    </SourceWindow>
-  )
-}
-
 export function usePrevisitReferenceState({
   config,
   caseId,
@@ -330,10 +123,32 @@ export function usePrevisitReferenceState({
 
   const now = useClinicalNow()
   const locale = zh ? 'zh-CN' : 'en-US'
+  const autoPromptKey = `${workspaceId}:${epoch}:${scenarioRunId ?? ''}:${actorId}:${caseId}`
+  const changesetContext = useOutpatientChangeset()
 
-  const [rawView, setRawView] = useState<{ open: boolean; fact?: VisitFact | undefined }>({ open: false })
+  const editorBridge = usePrevisitImportStore(state => state.bridges[caseId])
+  const batchesForCase = usePrevisitImportStore(state => state.batchesByCase[caseId])
+  const rawFeedback = usePrevisitImportStore(state => state.feedbackByCase[caseId])
+  const feedback = rawFeedback && (!rawFeedback.scopeKey || rawFeedback.scopeKey === scope)
+    ? rawFeedback
+    : undefined
+  const hasAutoPrompted = usePrevisitImportStore(state => Boolean(state.autoPrompted[autoPromptKey]))
+  const markAutoPrompted = usePrevisitImportStore(state => state.markAutoPrompted)
+  const activeBatch = useMemo(
+    () => getLatestActiveImportBatch(batchesForCase, scope),
+    [batchesForCase, scope],
+  )
+
+  const [rawView, setRawView] = useState<{
+    open: boolean
+    fact?: VisitFact | undefined
+    risk?: PrevisitSuspectedRisk | undefined
+  }>({ open: false })
   const [docWindow, setDocWindow] = useState<{ open: boolean; documentId?: string | undefined }>({ open: false })
   const [restoreTarget, setRestoreTarget] = useState<FocusRestoreSnapshot | undefined>(undefined)
+  const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [importPending, setImportPending] = useState(false)
+  const [importError, setImportError] = useState<string | null>(null)
 
   const previsitQuery = useQuery({
     enabled,
@@ -345,7 +160,7 @@ export function usePrevisitReferenceState({
       { practitionerRoleId },
     ),
     retry: false,
-    refetchInterval: query => enabled && !completed && query.state.data?.handoff?.visitFacts.clues.length ? 15000 : false,
+    refetchInterval: query => (enabled && !completed && Boolean(query.state.data?.handoff) ? 5000 : false),
   })
 
   const answers = consultationTurns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
@@ -376,23 +191,122 @@ export function usePrevisitReferenceState({
     ),
   })
 
-  const openRaw = (fact?: VisitFact) => {
-    setRawView({ open: true, fact })
-  }
-
   const handoff = previsitQuery.data?.handoff
+  const supplements = previsitQuery.data?.supplements ?? []
+  const unorganizedMessages = handoff?.unorganizedMessages ?? []
+  const suspectedRisks = handoff?.suspectedRisks ?? []
   const activeDocuments = (documentsQuery.data?.documents ?? []).filter(doc => !doc.hasSupplement)
   const pendingDocuments = activeDocuments.filter(doc => doc.available && !(doc.accepted && doc.accepted.length > 0))
+  const live = currentFacts.data?.facts
+
+  const importableDrafts = useMemo(
+    () => buildPrevisitImportDrafts({ handoff, liveFacts: live, zh }),
+    [handoff, live, zh],
+  )
+
+  const recordSigned = Boolean(editorBridge?.isSigned)
+  const changesetWritable = changesetContext !== null
+    && changesetContext.clinicalProposalEnabled
+    && !changesetContext.controller.changesetQuery.isPending
+    && changesetContext.controller.changeset?.status !== 'closed'
+
+  const canManuallyImport = enabled
+    && canWrite
+    && !completed
+    && !recordSigned
+    && importableDrafts.length > 0
+    && editorBridge !== undefined
+    && editorBridge.canImport
+    && changesetWritable
+
+  const anyImportedUnedited = useMemo(() => {
+    if (!activeBatch || !editorBridge) return false
+    return activeBatch.importedFields.some(field => {
+      const record = activeBatch.fields[field]
+      return record !== undefined && (editorBridge.currentValues[field] ?? '') === record.importedValue
+    })
+  }, [activeBatch, editorBridge])
+
+  const handoffKey = handoff
+    ? `${handoff.handedAt}:${handoff.visitFacts.version}:${handoff.messages.length}`
+    : ''
+
+  useEffect(() => {
+    if (!enabled || !previsitQuery.isSuccess || !handoff) return
+    if (importableDrafts.length === 0) return
+    if (!canWrite || completed) return
+    if (!changesetWritable) return
+    if (!editorBridge || !editorBridge.canImport || editorBridge.isSigned || editorBridge.hasDoctorNoteContent) return
+    if (activeBatch) return
+    if (hasAutoPrompted) return
+    markAutoPrompted(autoPromptKey)
+    setImportError(null)
+    setImportDialogOpen(true)
+  }, [
+    activeBatch,
+    autoPromptKey,
+    canWrite,
+    changesetWritable,
+    completed,
+    editorBridge,
+    enabled,
+    handoff,
+    hasAutoPrompted,
+    importableDrafts.length,
+    markAutoPrompted,
+    previsitQuery.isSuccess,
+  ])
+
+  const openRaw = (fact?: VisitFact, risk?: PrevisitSuspectedRisk) => {
+    setRawView({ open: true, fact, risk })
+  }
+
+  const handleConfirmImport = async (selectedFields: readonly PrevisitImportableField[]) => {
+    if (!editorBridge || selectedFields.length === 0) return
+    setImportPending(true)
+    setImportError(null)
+    try {
+      await editorBridge.applyImport({
+        drafts: importableDrafts,
+        selectedFields,
+        handoffKey,
+        scopeKey: scope,
+      })
+      markAutoPrompted(autoPromptKey)
+      setImportDialogOpen(false)
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : (zh ? '导入失败，请稍后重试。' : 'Import failed. Please retry.'))
+    } finally {
+      setImportPending(false)
+    }
+  }
+
+  const handleRevertImport = async () => {
+    if (!editorBridge || !activeBatch) return
+    setImportPending(true)
+    setImportError(null)
+    try {
+      await editorBridge.revertImport(activeBatch.batchId)
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : (zh ? '撤回失败，请稍后重试。' : 'Undo failed. Please retry.'))
+    } finally {
+      setImportPending(false)
+    }
+  }
 
   const modals = (
     <>
       {rawView.open ? (
-        <PrevisitRawDialog
+        <LazyPrevisitRawDialog
           caseId={caseId}
           handoff={handoff}
           answers={answers}
           practitionerRoleId={practitionerRoleId}
+          recordSigned={recordSigned}
           selectedFact={rawView.fact}
+          selectedRisk={rawView.risk}
+          supplements={supplements}
+          unorganizedMessages={unorganizedMessages}
           zh={zh}
           restoreTarget={restoreTarget}
           close={() => {
@@ -414,6 +328,22 @@ export function usePrevisitReferenceState({
             setDocWindow({ open: false })
             setRestoreTarget(undefined)
           }}
+        />
+      ) : null}
+      {importDialogOpen && editorBridge && importableDrafts.length > 0 ? (
+        <LazyPrevisitImportDialog
+          open={importDialogOpen}
+          onOpenChange={nextOpen => {
+            if (!nextOpen) markAutoPrompted(autoPromptKey)
+            setImportDialogOpen(nextOpen)
+          }}
+          drafts={importableDrafts}
+          fieldStates={editorBridge.fieldStates}
+          reviewedByPatient={Boolean(handoff?.reviewed)}
+          pending={importPending}
+          error={importError}
+          zh={zh}
+          onConfirm={fields => { void handleConfirmImport(fields) }}
         />
       ) : null}
     </>
@@ -468,9 +398,11 @@ export function usePrevisitReferenceState({
     }
   }
 
-  const live = currentFacts.data?.facts
   const consultationFacts = live?.filter(fact => consultationSources(fact, caseId).length > 0) ?? []
-  const grouped = groupFactsByStatus(handoff?.organized ? live ?? handoff.visitFacts.facts : consultationFacts)
+  const displayFacts = handoff && !isHandoffDegraded(handoff)
+    ? (live ?? handoff.visitFacts.facts)
+    : consultationFacts
+  const grouped = groupFactsByStatus(displayFacts)
   const allFactRows: ReadonlyArray<{
     readonly key: 'present' | 'absent' | 'unknown' | 'not-asked'
     readonly label: string
@@ -495,36 +427,48 @@ export function usePrevisitReferenceState({
           >
             <span className="text-[12.5px] text-muted-foreground">{row.label}</span>
             <div className="flex flex-wrap gap-1.5">
-              {row.items.map(fact => (
-                <Button
-                  key={fact.factId}
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className={cn(
-                    'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
-                    row.variant === 'present'
-                      && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
-                    row.variant === 'muted'
-                      && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                    row.variant === 'dashed'
-                      && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                  )}
-                  onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                  onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                  onClick={() => openRaw(fact)}
-                >
-                  {consultationSources(fact, caseId).length > 0 ? (
-                    <span className="shrink-0 text-[11px] text-info">{zh ? '诊中' : 'Consultation'}</span>
-                  ) : null}
-                  {fact.subject !== 'self' ? (
-                    <span className="shrink-0 text-[11px] text-muted-foreground">
-                      {formatFactSubject(fact.subject, zh)}
-                    </span>
-                  ) : null}
-                  <span>{formatVisitFactLabel(fact, zh)}</span>
-                </Button>
-              ))}
+              {row.items.map(fact => {
+                const hasNonPatientSource = fact.sources.some(src => src.kind !== 'patient')
+                return (
+                  <Button
+                    key={fact.factId}
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className={cn(
+                      'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
+                      row.variant === 'present'
+                        && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
+                      row.variant === 'muted'
+                        && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                      row.variant === 'dashed'
+                        && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                    )}
+                    onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+                    onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+                    onClick={() => openRaw(fact, undefined)}
+                  >
+                    {consultationSources(fact, caseId).length > 0 ? (
+                      <span className="shrink-0 text-[11px] text-info">{zh ? '诊中' : 'Consultation'}</span>
+                    ) : null}
+                    {fact.subject !== 'self' ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {formatFactSubject(fact.subject, zh)}
+                      </span>
+                    ) : null}
+                    <span>{formatVisitFactLabel(fact, zh)}</span>
+                    {fact.status === 'unknown' && fact.unknownReason === 'declined' ? (
+                      <span className="shrink-0 text-[11px] text-warning">{zh ? '暂不回答' : 'Declined'}</span>
+                    ) : null}
+                    {fact.revisions.length > 0 ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{zh ? '已更正' : 'Revised'}</span>
+                    ) : null}
+                    {hasNonPatientSource ? (
+                      <span className="shrink-0 text-[11px] text-info">{zh ? '含资料来源' : 'With record'}</span>
+                    ) : null}
+                  </Button>
+                )
+              })}
             </div>
           </div>
         ))}
@@ -533,7 +477,7 @@ export function usePrevisitReferenceState({
   )
 
   const pendingClues = pendingDocumentClues(handoff, previsitQuery.data?.liveLinkedClueIds)
-  if (!hasRenderableHandoff(handoff, pendingClues)) {
+  if (!hasRenderableHandoff(handoff, pendingClues, supplements)) {
     if (factRows.length === 0) {
       return {
         kind: null,
@@ -582,19 +526,22 @@ export function usePrevisitReferenceState({
     }
   }
 
-  const degraded = !handoff.organized
-  const handedTime = (zh ? '交接 ' : 'Handoff ') + formatClinicalTime(handoff.handedAt, locale, now)
-  const respondent = formatRespondent(handoff, zh)
-  const methodLabel = handoff.method === 'reception'
-    ? (zh ? '接诊时交出' : 'Handed off at consultation')
-    : (zh ? '患者提交' : 'Submitted by patient')
-
+  const degraded = isHandoffDegraded(handoff)
   const triggerBadges: PrevisitReferenceBadge[] = []
   if (handoff.priority) {
     triggerBadges.push({ text: zh ? '优先' : 'Priority', variant: 'warning' })
   }
+  if (suspectedRisks.length > 0) {
+    triggerBadges.push({ text: zh ? `疑似风险 ${suspectedRisks.length}` : `Risks ${suspectedRisks.length}`, variant: 'warning' })
+  }
   if (degraded) {
     triggerBadges.push({ text: zh ? '未经整理' : 'Unorganized', variant: 'warning' })
+  }
+  if (unorganizedMessages.length > 0) {
+    triggerBadges.push({ text: zh ? `未整理 ${unorganizedMessages.length}` : `Unorganized ${unorganizedMessages.length}`, variant: 'warning' })
+  }
+  if (supplements.length > 0) {
+    triggerBadges.push({ text: zh ? `追加补充 ${supplements.length}` : `Supplements ${supplements.length}`, variant: 'info' })
   }
   if (!handoff.reviewed) {
     triggerBadges.push({ text: zh ? '患者未核对' : 'Unreviewed', variant: 'warning' })
@@ -614,75 +561,6 @@ export function usePrevisitReferenceState({
       : undefined)
     : factCountsSummary
 
-  const attachmentsStrip = (activeDocuments.length > 0 || pendingClues.length > 0) ? (
-    <div className="divide-y divide-border/70 border-t border-border/70">
-      {activeDocuments.map(doc => {
-        const title = doc.title ?? fallbackDocumentTitle(doc.mediaType, zh)
-        const shortDate = formatShortDate(doc.date)
-        const label = [title, doc.institution, shortDate].filter(Boolean).join(' · ')
-        const adopted = (doc.accepted?.length ?? 0) > 0
-        return (
-          <div
-            key={`${doc.documentId}:${doc.version}`}
-            className="flex flex-wrap items-center gap-2.5 px-3 py-2 text-[13px]"
-          >
-            <FileTextIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 text-foreground">{label}</span>
-            {!doc.available ? (
-              <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-normal">
-                {zh ? '原件已过期' : 'Expired'}
-              </Badge>
-            ) : adopted ? (
-              <Badge variant="success" className="px-1.5 py-0 text-[11px] font-normal">
-                {zh ? '已采信' : 'Adopted'}
-              </Badge>
-            ) : (
-              <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
-                {zh ? '待核验' : 'Pending verification'}
-              </Badge>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="ml-auto h-6.5 px-2.5 text-xs"
-              onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-              onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-              onClick={() => setDocWindow({ open: true, documentId: doc.documentId })}
-            >
-              {zh ? '核验' : 'Verify'}
-            </Button>
-          </div>
-        )
-      })}
-      {pendingClues.map((clue, index) => (
-        <div
-          key={`${clue.title}-${index}`}
-          className="flex flex-wrap items-center gap-2.5 px-3 py-2 text-[13px]"
-        >
-          <FileTextIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 text-foreground">{clue.title}</span>
-          <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-            {zh ? '未上传' : 'Not uploaded'}
-          </Badge>
-        </div>
-      ))}
-    </div>
-  ) : null
-
-  const priority = handoff.priority ? (
-    <div className="flex items-baseline gap-2 px-3.5 pt-2.5 pb-0.5 text-[13.5px]">
-      <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5 text-warning" />
-      <strong className="shrink-0 font-semibold text-warning">{zh ? '优先' : 'Priority'}</strong>
-      <span className="min-w-0 wrap-anywhere text-foreground">
-        <span className="tabular-nums">{formatClinicalTime(handoff.priority.at, locale, now)}</span>
-        {zh
-          ? ` 自述“${handoff.priority.quote}”，已请其告知现场工作人员`
-          : ` reported "${handoff.priority.quote}"; advised to alert onsite staff`}
-      </span>
-    </div>
-  ) : null
-
   const label = zh ? '诊前交接' : 'Previsit handoff'
 
   return {
@@ -692,158 +570,41 @@ export function usePrevisitReferenceState({
       label,
       summary: triggerSummary,
       badges: triggerBadges,
-      tone: handoff.priority || degraded ? 'warning' : 'default',
+      tone: handoff.priority || suspectedRisks.length > 0 || degraded || !handoff.reviewed || unorganizedMessages.length > 0
+        ? 'warning'
+        : 'default',
     },
-    renderDrawer: onCollapse => {
-      if (degraded) {
-        return (
-          <section
-            aria-label={label}
-            data-handoff-collapsed="false"
-            data-handoff-mode="degraded"
-            className="overflow-hidden rounded-lg border border-border bg-card"
-          >
-            <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
-              <ClipboardListIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
-              <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {handedTime} {methodLabel}
-              </span>
-              {!handoff.reviewed ? (
-                <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
-                  {zh ? '患者未核对' : 'Unreviewed'}
-                </Badge>
-              ) : null}
-              {respondent ? (
-                <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-                  {respondent}
-                </Badge>
-              ) : null}
-              <div className="ml-auto flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  aria-expanded={true}
-                  className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-                  onClick={onCollapse}
-                >
-                  <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-                  <span>{zh ? '收起' : 'Collapse'}</span>
-                </Button>
-              </div>
-            </header>
-
-            {priority}
-            <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-[13px] text-warning">
-              <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-              <span>{zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.'}</span>
-            </div>
-
-            <div className="divide-y divide-border/70 px-3.5 py-1.5">
-              {handoff.messages.map(message => (
-                <div
-                  key={`${message.sessionId}-${message.turn}`}
-                  className="grid grid-cols-[fit-content(40%)_1fr] gap-2.5 py-1.5 text-[13.5px] leading-relaxed"
-                >
-                  <span className="pt-0.5 text-xs tabular-nums text-muted-foreground">
-                    {formatClinicalTime(message.at, locale, now)}
-                  </span>
-                  <span className="min-w-0 wrap-anywhere text-foreground">{message.text}</span>
-                </div>
-              ))}
-            </div>
-
-            {renderFactsList(true)}
-            {attachmentsStrip}
-          </section>
-        )
-      }
-
-      return (
-        <section
-          aria-label={label}
-          data-handoff-collapsed="false"
-          data-handoff-mode="structured"
-          className="overflow-hidden rounded-lg border border-border bg-card"
-        >
-          <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
-            <ClipboardListIcon
-              aria-hidden="true"
-              className={cn('size-3.5 shrink-0', handoff.priority ? 'text-warning' : 'text-muted-foreground')}
-            />
-            <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {handedTime} {methodLabel}
-            </span>
-            {!handoff.reviewed ? (
-              <Badge variant="warning" className="px-1.5 py-0 text-[11px] font-normal">
-                {zh ? '患者未核对' : 'Unreviewed'}
-              </Badge>
-            ) : null}
-            {respondent ? (
-              <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-                {respondent}
-              </Badge>
-            ) : null}
-            <div className="ml-auto flex items-center gap-1">
-              {handoff.messages.length > 0 ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 gap-1 px-1.5 text-xs text-info hover:bg-info/10 hover:text-info"
-                  onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                  onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                  onClick={() => openRaw(undefined)}
-                >
-                  <QuoteIcon aria-hidden="true" className="size-3.5" />
-                  <span>{zh ? '原话' : 'Quotes'}</span>
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-expanded={true}
-                className="h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-                onClick={onCollapse}
-              >
-                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '收起' : 'Collapse'}</span>
-              </Button>
-            </div>
-          </header>
-
-          {priority}
-
-          {handoff.departmentMismatch ? (
-            <div className="flex items-baseline gap-2 px-3.5 pt-1.5 text-[13px] text-warning">
-              <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5" />
-              <span>{handoff.departmentMismatch}</span>
-            </div>
-          ) : null}
-
-          <p className="px-3.5 pt-2.5 pb-1 text-sm leading-relaxed text-foreground wrap-anywhere">
-            {zh ? '主诉：' : 'Chief complaint: '}{handoff.chiefComplaint ?? (zh ? '未整理' : 'Not summarized')}
-          </p>
-          {handoff.summary && handoff.summary !== handoff.chiefComplaint ? (
-            <p className="px-3.5 pb-1 text-[13.5px] wrap-anywhere">{handoff.summary}</p>
-          ) : null}
-
-          {handoff.questions.length > 0 ? (
-            <div className="px-3.5 pb-2.5 text-[13.5px] text-muted-foreground wrap-anywhere">
-              <span>{zh ? '想问医生：' : 'Questions for doctor: '}</span>
-              <span className="font-medium text-foreground">{handoff.questions.join(zh ? '；' : '; ')}</span>
-            </div>
-          ) : null}
-
-          {renderFactsList(true)}
-
-          {attachmentsStrip}
-        </section>
-      )
-    },
+    renderDrawer: onCollapse => (
+      <LazyPrevisitHandoffDrawer
+        activeBatch={activeBatch}
+        activeDocuments={activeDocuments}
+        anyImportedUnedited={anyImportedUnedited}
+        canManuallyImport={canManuallyImport}
+        canRevertImport={Boolean(activeBatch && editorBridge?.canImport && !recordSigned)}
+        displayFacts={displayFacts}
+        factsList={renderFactsList(true)}
+        feedback={feedback}
+        handoff={handoff}
+        importPending={importPending}
+        locale={locale}
+        now={now}
+        pendingClues={pendingClues}
+        recordSigned={recordSigned}
+        supplements={supplements}
+        suspectedRisks={suspectedRisks}
+        unorganizedMessages={unorganizedMessages}
+        zh={zh}
+        onCaptureRestoreTarget={setRestoreTarget}
+        onCollapse={onCollapse}
+        onOpenDocument={documentId => setDocWindow({ open: true, documentId })}
+        onOpenImport={() => {
+          setImportError(null)
+          setImportDialogOpen(true)
+        }}
+        onOpenRaw={openRaw}
+        onRevertImport={() => { void handleRevertImport() }}
+      />
+    ),
     modals,
   }
 }

@@ -9,6 +9,7 @@ import type {
   AmbientVoiceReaderPort,
   ArtifactsRouterPort,
   ConsultationDialoguePort,
+  ModelUsageMeterPort,
   ModelUsageRouterPort,
   OpenArtifactRouterPort,
   OperationClient,
@@ -20,6 +21,7 @@ export interface AgentRuntimeServiceOptions {
   readonly artifacts?: ArtifactsRouterPort | undefined
   readonly openArtifact?: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
+  readonly modelUsageMeter?: ModelUsageMeterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined
@@ -31,6 +33,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
   readonly artifacts?: ArtifactsRouterPort | undefined
   #openArtifact: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
+  readonly modelUsageMeter?: ModelUsageMeterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined
@@ -41,6 +44,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
     this.artifacts = options.artifacts
     this.#openArtifact = options.openArtifact
     this.modelUsage = options.modelUsage
+    this.modelUsageMeter = options.modelUsageMeter
     this.consultationDialogue = options.consultationDialogue
     this.agentOutputScorer = options.agentOutputScorer
     this.visibleCaseReader = options.visibleCaseReader

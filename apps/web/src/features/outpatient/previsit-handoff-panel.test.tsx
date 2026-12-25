@@ -271,7 +271,7 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
   expect(screen.queryByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeNull()
 
   fireEvent.click(expandButton)
-  expect(screen.getByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeTruthy()
+  expect(await screen.findByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeTruthy()
 })
 
 it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四态事实与旧会话摘要', async () => {
@@ -451,4 +451,237 @@ it('DR-02 无预问诊时仍显示诊中事实，可按患者回答轮次核对�
   fireEvent.click(screen.getByRole('button', { name: '关闭' }))
   fireEvent.click(screen.getByRole('button', { name: '收起' }))
   expect(screen.getByRole('button', { name: /诊中事实/ }).getAttribute('aria-expanded')).toBe('false')
+})
+
+it('A03 疑似风险线索仅医生端展示原话、时间与回查高亮，不包含危险信号或分诊台字样', async () => {
+  const client = new QueryClient()
+  const riskQuote = '刚才突然眼前发黑几秒钟'
+  const handoff = makeFullHandoff({
+    priority: undefined,
+    proxy: undefined,
+    reviewed: true,
+    method: 'patient',
+    unasked: [],
+    messages: [
+      { sessionId: SESSION_ID, turn: 1, text: '这几天活动后胸口发闷，' + riskQuote, at: '2026-12-16T09:14:00+08:00' },
+    ],
+    suspectedRisks: [
+      {
+        sessionId: SESSION_ID,
+        turn: 1,
+        quote: riskQuote,
+        at: '2026-12-16T09:14:00+08:00',
+        label: '疑似短暂黑矇风险线索',
+      },
+    ],
+    visitFacts: {
+      version: 1,
+      clues: [],
+      facts: [{
+        factId: FACT_LIPID,
+        version: 1,
+        subject: 'self',
+        concept: 'allergy.drug',
+        conceptName: '药物过敏',
+        status: 'unknown',
+        unknownReason: 'declined',
+        q: {},
+        time: null,
+        sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: riskQuote }],
+        revisions: [],
+      }],
+    },
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    return Response.json({ sessions: [], handoff })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-a03" patientId="patient-1" session={session} scope="scope-a03" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const collapsedTrigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(collapsedTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(collapsedTrigger.textContent).toContain('疑似风险 1')
+  fireEvent.click(collapsedTrigger)
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  const riskSection = region.querySelector('[data-handoff-section="suspected-risks"]')
+  expect(riskSection).toBeTruthy()
+  expect(riskSection?.textContent).toContain('疑似风险线索')
+  expect(riskSection?.textContent).toContain('疑似短暂黑矇风险线索')
+  expect(riskSection?.textContent).toContain(riskQuote)
+  expect(riskSection?.textContent).toContain('仅医生端展示')
+  expect(region.textContent).not.toContain('危险信号')
+  expect(region.textContent).not.toContain('分诊台')
+  expect(region.textContent).toContain('暂不回答')
+
+  fireEvent.click(screen.getByRole('button', { name: '查看原话' }))
+  const dialog = await screen.findByRole('dialog', { name: '预问诊原话' })
+  expect(dialog.querySelector('mark')?.textContent).toBe(riskQuote)
+  expect(dialog.textContent).toContain('疑似短暂黑矇风险线索')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+})
+
+it('A07 并发接诊未整理原话、交接后补充与 #1090 资料识别摘要分区分层展示', async () => {
+  const client = new QueryClient()
+  const docReportId = '88888888-8888-4888-8888-888888888888'
+  const docDupId = '99999999-9999-4999-8999-999999999999'
+  const docMedId = '77777777-7777-4777-8777-777777777779'
+  const handoff = makeFullHandoff({
+    organized: false,
+    priority: undefined,
+    proxy: undefined,
+    unasked: [],
+    messages: [{ sessionId: SESSION_ID, turn: 1, text: '左耳耳鸣三天。', at: '2026-12-16T09:10:00+08:00' }],
+    unorganizedMessages: [{
+      utteranceId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      sessionId: SESSION_ID,
+      turn: 2,
+      text: '刚想起来晚上耳鸣更明显',
+      at: '2026-12-16T09:15:00+08:00',
+    }],
+    chiefComplaint: '左耳耳鸣三天',
+    summary: '自述左耳耳鸣三天。',
+    visitFacts: {
+      version: 1,
+      clues: [],
+      facts: [{
+        factId: FACT_CHEST,
+        version: 1,
+        subject: 'self',
+        concept: 'symptom.tinnitus',
+        conceptName: '耳鸣',
+        status: 'present',
+        q: { location: '左耳' },
+        time: '三天',
+        sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: '左耳耳鸣三天。' }],
+        revisions: [],
+      }],
+    },
+  })
+  const supplements = [
+    {
+      supplementId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+      sessionId: SESSION_ID,
+      author: 'family' as const,
+      source: 'patient-text' as const,
+      text: '家属补充：昨晚几乎没睡好',
+      at: '2026-12-16T09:35:00+08:00',
+    },
+    {
+      supplementId: 'cccccccc-dddd-4eee-8fff-000000000000',
+      sessionId: SESSION_ID,
+      author: 'patient' as const,
+      source: 'patient-voice' as const,
+      text: '语音补充：今天早晨头略沉',
+      at: '2026-12-16T09:36:00+08:00',
+    },
+  ]
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) {
+      return Response.json({
+        documents: [
+          {
+            documentId: docReportId,
+            patientId: 'patient-1',
+            version: 1,
+            title: '血脂检验单',
+            institution: '明州市中心医院',
+            date: '2026-12-14',
+            source: 'patient-upload',
+            mediaType: 'image/jpeg',
+            uploadedAt: '2026-12-16T09:12:00.000Z',
+            size: 1024,
+            supplements: null,
+            available: true,
+            accepted: [],
+            recognition: {
+              name: '血脂检验单',
+              source: '明州市中心医院',
+              date: '2026-12-14',
+              category: 'report',
+              reportKind: 'lab',
+              summary: 'LDL-C 偏高，余项未见明显异常',
+              reportItems: [{ name: 'LDL-C', value: '4.1', unit: 'mmol/L', flag: '↑', status: 'high' }],
+            },
+          },
+          {
+            documentId: docDupId,
+            patientId: 'patient-1',
+            version: 1,
+            title: '血脂检验单（重复拍摄）',
+            source: 'patient-upload',
+            mediaType: 'image/jpeg',
+            uploadedAt: '2026-12-16T09:13:00.000Z',
+            size: 1024,
+            supplements: null,
+            available: true,
+            accepted: [],
+            duplicateOf: docReportId,
+          },
+          {
+            documentId: docMedId,
+            patientId: 'patient-1',
+            version: 1,
+            title: '阿托伐他汀钙片药盒',
+            source: 'patient-upload',
+            mediaType: 'image/jpeg',
+            uploadedAt: '2026-12-16T09:14:00.000Z',
+            size: 512,
+            supplements: null,
+            available: true,
+            accepted: [],
+            recognition: {
+              name: '阿托伐他汀钙片药盒',
+              source: '患者拍摄',
+              date: '2026-12-14',
+              category: 'medication-box',
+              medications: [{ name: '阿托伐他汀钙片', specification: '20mg*7片' }],
+            },
+          },
+        ],
+      })
+    }
+    return Response.json({ sessions: [], handoff, supplements })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-a07" patientId="patient-1" session={session} scope="scope-a07" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const collapsedTrigger = await screen.findByRole('button', { name: /诊前交接/ })
+  expect(collapsedTrigger.getAttribute('aria-expanded')).toBe('false')
+  expect(collapsedTrigger.textContent).toContain('未整理 1')
+  expect(collapsedTrigger.textContent).toContain('追加补充 2')
+  fireEvent.click(collapsedTrigger)
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  // 已有结构化事实 + 未整理原话共存，不降级丢失第 1 轮事实
+  expect(region.getAttribute('data-handoff-mode')).toBe('structured')
+  expect(region.textContent).toContain('左耳耳鸣三天')
+  expect(region.querySelector('[data-handoff-section="unorganized-messages"]')?.textContent).toContain('刚想起来晚上耳鸣更明显')
+
+  const suppSection = region.querySelector('[data-handoff-section="post-handoff-supplements"]')
+  expect(suppSection?.textContent).toContain('家属补充')
+  expect(suppSection?.textContent).toContain('文字输入')
+  expect(suppSection?.textContent).toContain('昨晚几乎没睡好')
+  expect(suppSection?.textContent).toContain('患者本人')
+  expect(suppSection?.textContent).toContain('语音转写')
+  expect(suppSection?.textContent).toContain('今天早晨头略沉')
+
+  // #1090 资料识别摘要、异常项、重复提示、药盒未核实提示
+  expect(region.textContent).toContain('检验报告')
+  expect(region.textContent).toContain('LDL-C 偏高')
+  expect(region.textContent).toContain('4.1 mmol/L')
+  expect(region.textContent).toContain('疑似重复')
+  expect(region.textContent).toContain('药盒')
+  expect(region.textContent).toContain('阿托伐他汀钙片 20mg*7片')
 })

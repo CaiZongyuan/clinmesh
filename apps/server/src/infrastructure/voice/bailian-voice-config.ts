@@ -71,6 +71,9 @@ export interface VoiceCredentialOverrides {
   actorId?: string | undefined
   apiKey?: string | undefined
   workspace?: string | undefined
+  wsUrl?: string | undefined
+  sttModel?: string | undefined
+  ttsModel?: string | undefined
 }
 
 export interface ResolvedBailianCredentials {
@@ -140,7 +143,7 @@ export function resolveBailianCredentials(
   const byokToken = overrides?.apiKey?.trim()
   if (byokToken !== undefined && byokToken.length > 0) {
     const endpoint = resolveBailianEndpoint({
-      wsUrl: serverConfig?.bailianWsUrl,
+      wsUrl: overrides?.wsUrl ?? serverConfig?.bailianWsUrl,
       workspace: overrides?.workspace ?? serverConfig?.bailianWorkspace,
     })
     return {

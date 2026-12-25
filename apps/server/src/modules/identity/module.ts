@@ -49,6 +49,8 @@ export interface CreateIdentitySelfAssembleModuleOptions {
   readonly outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
   readonly passwordHasher?: BetterAuthPasswordHasher
   readonly seedWorkspaceId?: string
+  readonly trialEntryEnabled?: boolean | undefined
+  readonly trialMaxSlots?: number | undefined
   readonly trustedOrigins: string[]
 }
 
@@ -203,7 +205,15 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
       }
       const dutyRoster = registerDutyRoster(context)
-      const channel = context.unitOfWork && new PatientChannelService(context.unitOfWork, identity)
+      const channel = context.unitOfWork && new PatientChannelService(context.unitOfWork, identity, {
+        ...(clockNow === undefined ? {} : { now: clockNow }),
+        ...(!isInjectedIdentityOptions(options) && options.trialEntryEnabled !== undefined
+          ? { trialEntryEnabled: options.trialEntryEnabled }
+          : {}),
+        ...(!isInjectedIdentityOptions(options) && options.trialMaxSlots !== undefined
+          ? { trialMaxSlots: options.trialMaxSlots }
+          : {}),
+      })
       if (channel) context.ports.register(PATIENT_CHANNEL_PORT, channel, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({
         ...(channel && { channel }),

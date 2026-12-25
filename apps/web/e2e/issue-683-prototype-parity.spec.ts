@@ -112,7 +112,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await expect(adminPage).toHaveURL(/\/p\/previsit/)
       await expect(adminPage.locator('iframe')).toHaveCount(0)
 
-      await expect(adminPage.getByRole('button', { name: '本人', exact: true })).toBeVisible()
+      await expect(adminPage.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
       await expect(adminPage.getByLabel('回复')).toBeEnabled()
 
       // 确认真实心内科挂号/候诊提示与无横向溢出

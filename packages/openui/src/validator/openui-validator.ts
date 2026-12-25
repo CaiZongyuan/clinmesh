@@ -148,11 +148,31 @@ function buildClinMeshServerOpenUiLibrary(
         defineComponent({ name: 'KeyValue', props: leafSchemas.KeyValue, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.KeyValue, component: noop }),
         defineComponent({ name: 'Progress', props: leafSchemas.Progress, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.Progress, component: noop }),
         defineComponent({ name: 'BodyAtlas', props: patientLeafSchemas.BodyAtlas, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.BodyAtlas, component: noop }),
+        defineComponent({ name: 'ChoiceCards', props: patientLeafSchemas.ChoiceCards, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ChoiceCards, component: noop }),
+        defineComponent({ name: 'TimelinePills', props: patientLeafSchemas.TimelinePills, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.TimelinePills, component: noop }),
+        defineComponent({ name: 'ScaleSlider', props: patientLeafSchemas.ScaleSlider, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ScaleSlider, component: noop }),
+        defineComponent({ name: 'NumberInputCard', props: patientLeafSchemas.NumberInputCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.NumberInputCard, component: noop }),
+        defineComponent({ name: 'MedicationCheckCard', props: patientLeafSchemas.MedicationCheckCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.MedicationCheckCard, component: noop }),
+        defineComponent({ name: 'DocumentUploadCard', props: patientLeafSchemas.DocumentUploadCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.DocumentUploadCard, component: noop }),
+        defineComponent({ name: 'ConflictResolveCard', props: patientLeafSchemas.ConflictResolveCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ConflictResolveCard, component: noop }),
         defineComponent({ name: 'ConfirmCard', props: patientLeafSchemas.ConfirmCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ConfirmCard, component: noop }),
       ],
       componentGroups: [
         { name: 'Patient Layout & Typography', components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'List', 'KeyValue', 'Progress'] },
-        { name: 'Patient Previsit Intake Controls', components: ['BodyAtlas', 'ConfirmCard'] },
+        {
+          name: 'Patient Previsit Intake Controls',
+          components: [
+            'BodyAtlas',
+            'ChoiceCards',
+            'TimelinePills',
+            'ScaleSlider',
+            'NumberInputCard',
+            'MedicationCheckCard',
+            'DocumentUploadCard',
+            'ConflictResolveCard',
+            'ConfirmCard',
+          ],
+        },
       ],
     })
   }
@@ -292,7 +312,7 @@ export function buildClinMeshOpenUiGuideline(
     def => `- \`${def.signature}\`${def.description ? ` — ${def.description}` : ''}`,
   )
   const v2Note = profile === 'patient-previsit'
-    ? '- **患者预问诊受控模式**：仅开放安全展示组件与 `BodyAtlas`、`ChoiceCards`、`TimelinePills`、`ScaleSlider`、`ConfirmCard`；禁止输出任何站内导航、图表、临床诊断指令或外部链接。'
+    ? '- **患者预问诊受控模式**：仅开放安全展示组件与 `BodyAtlas`、`ChoiceCards`、`TimelinePills`、`ScaleSlider`、`NumberInputCard`、`MedicationCheckCard`、`DocumentUploadCard`、`ConflictResolveCard`、`ConfirmCard`；禁止输出任何站内导航、图表、临床诊断指令或外部链接。'
     : version === OPENUI_LIBRARY_V1
       ? '- 当前为 `cm-openui-v1` 兼容版本（18 个基础组件，Chart 仅支持 `line` / `bar`）。'
       : '- **v2 增强能力**：支持 `Tabs`/`TabItem`、`Accordion`/`AccordionItem`、`Progress`、`KeyValue`、`List`、`EvidenceCard`（临床参考证据标注）、`NavButton`（仅站内白名单路径）、`AskAssistantButton`（仅预填助手输入框，绝不自动提交）以及 `Chart` 的 `pie`/`doughnut`、双 Y 轴（`y1`）与参考带；如需再次确认白名单签名，请调用 `load_ui_guidelines({ modules: ["openui"] })`。'

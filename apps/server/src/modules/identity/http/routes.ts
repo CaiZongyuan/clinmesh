@@ -1,4 +1,4 @@
-import { exchangeEntrySchema, verifyBirthDateSchema } from '@clinmesh/contracts/patient-channel'
+import { exchangeEntrySchema, previsitTrialIssueInputSchema, verifyBirthDateSchema } from '@clinmesh/contracts/patient-channel'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { issueEntryRequestSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { getCookie, setCookie } from 'hono/cookie'
@@ -240,6 +240,63 @@ export function createIdentityRouter(deps: {
   router.post('/api/patient-channel/verify', patientWrite(verifyBirthDateSchema, (context, input, source) => {
     return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source, context.req.header('x-patient-page')))
   }))
+  router.post('/api/patient-channel/previsit/trial', async context => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const origin = context.req.header('origin') ?? ''
+      identity.assertTrustedMutation(new Headers({ origin }))
+      const rawText = await context.req.text()
+      const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
+      const parsed = previsitTrialIssueInputSchema.safeParse(rawBody)
+      if (!parsed.success) return invalidInputResponse(context)
+      const source = context.env ? getConnInfo(context).remote.address ?? 'unknown' : 'unknown'
+      const { cookie, cookieName, pageId, secure, data } = channel().issueTrial({
+        profile: parsed.data.profile,
+        source,
+      })
+      context.header('X-Patient-Page', pageId)
+      setCookie(context, cookieName, cookie, {
+        path: '/api/patient-channel',
+        httpOnly: true,
+        sameSite: 'Strict',
+        secure: secure || origin.startsWith('https://'),
+      })
+      return context.json(data)
+    } catch (error) { return identityErrorResponse(context, error) }
+  })
+  const handleTrialDocument = async (context: Context, next: () => Promise<void>) => {
+    const pageId = context.req.header('x-patient-page') ?? ''
+    if (!pageId || !deps.channel?.isTrialSession(pageId)) {
+      await next()
+      return
+    }
+    context.header('Cache-Control', 'no-store')
+    try {
+      const origin = context.req.header('origin')
+      if (context.req.method === 'POST' || origin) {
+        identity.assertTrustedMutation(new Headers({ origin: origin ?? '' }))
+      }
+      if (new URL(context.req.url).search) {
+        throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+      }
+      const session = deps.channel.authenticateCookieHeader(context.req.header('cookie') ?? '', pageId)
+      if (session.scopeKind !== 'previsit' || session.sessionId !== pageId || session.trial === undefined) {
+        throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+      }
+      const handler = deps.channel.getTrialDocumentHandler()
+      if (!handler) {
+        return context.json(apiErrorBody(context, 'DOCUMENT_UNAVAILABLE', '资料暂时不可用'), 503)
+      }
+      return await handler({
+        method: context.req.method,
+        pathname: context.req.path,
+        request: context.req.raw,
+        session,
+      })
+    } catch (error) { return identityErrorResponse(context, error) }
+  }
+  router.use('/api/patient-channel/documents', handleTrialDocument)
+  router.use('/api/patient-channel/documents/*', handleTrialDocument)
   router.post('/api/patient-channel/exchange', patientWrite(exchangeEntrySchema, (context, input, source) => {
     const { cookie, pageId, secure, data } = channel().exchange(input.entryToken, source, input.birthDate)
     if (data.scopeKind === 'result' || data.scopeKind === 'previsit' || data.scopeKind === 'followup' || data.scopeKind === 'roleplay') context.header('X-Patient-Page', pageId)

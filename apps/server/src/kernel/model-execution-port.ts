@@ -40,11 +40,128 @@ export interface KernelModelBoundRuntime {
   readonly [key: string]: unknown
 }
 
+export interface PrevisitMultiStepToolDef {
+  readonly name: string
+  readonly description: string
+  readonly parameters: Record<string, unknown>
+  readonly terminal?: boolean | undefined
+}
+
+export interface PrevisitMultiStepToolCall {
+  readonly id: string
+  readonly name: string
+  readonly arguments: unknown
+  readonly argumentsError?: string | undefined
+}
+
+export type PrevisitMultiStepMessage =
+  | { readonly role: 'user'; readonly content: string }
+  | {
+      readonly role: 'assistant'
+      readonly text: string
+      readonly toolCalls: readonly PrevisitMultiStepToolCall[]
+    }
+  | {
+      readonly role: 'toolResult'
+      readonly toolCallId: string
+      readonly toolName: string
+      readonly isError: boolean
+      readonly content: string
+    }
+
+export interface PrevisitMultiStepStepInput {
+  readonly stepIndex: number
+  readonly instructions: string
+  readonly messages: readonly PrevisitMultiStepMessage[]
+  readonly tools: readonly PrevisitMultiStepToolDef[]
+  readonly signal: AbortSignal
+  readonly onTextDelta?: ((delta: string) => void) | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+  readonly sessionId?: string | undefined
+  readonly requestId?: string | undefined
+}
+
+export interface PrevisitMultiStepUsage {
+  readonly inputTokens?: number | undefined
+  readonly outputTokens?: number | undefined
+  readonly totalTokens?: number | undefined
+}
+
+export interface PrevisitMultiStepStepResult {
+  readonly model?: string | undefined
+  readonly provider?: string | undefined
+  readonly text: string
+  readonly toolCalls: readonly PrevisitMultiStepToolCall[]
+  readonly stopReason: 'stop' | 'toolUse' | 'length' | 'error' | 'aborted'
+  readonly usage?: PrevisitMultiStepUsage | undefined
+}
+
+export interface PrevisitMultiStepProvider {
+  readonly supportsUsageAccounting?: boolean | undefined
+  readonly isAvailable?: ((workspaceId: string) => boolean) | undefined
+  readonly isRuntimeAdapter?: boolean | undefined
+  runStep(input: PrevisitMultiStepStepInput): Promise<PrevisitMultiStepStepResult>
+}
+
+export interface PrevisitMultiStepProgressEvent {
+  readonly phase: 'thinking' | 'tool' | 'composing'
+  readonly step: number
+  readonly tool?: string | undefined
+}
+
+export interface PrevisitMultiStepToolExecutionResult {
+  readonly result: unknown
+  readonly error?: boolean | undefined
+  readonly terminal?: boolean | undefined
+}
+
+export interface PrevisitMultiStepTurnInput {
+  readonly taskKey: string
+  readonly requestId: string
+  readonly instructions: string
+  readonly userPayload: string
+  readonly tools: readonly PrevisitMultiStepToolDef[]
+  readonly executeTool: (name: string, args: unknown) => PrevisitMultiStepToolExecutionResult
+  readonly signal: AbortSignal
+  readonly maxSteps?: number | undefined
+  readonly maxToolCalls?: number | undefined
+  readonly onProgress?: ((event: PrevisitMultiStepProgressEvent) => void) | undefined
+  readonly onPreview?: ((text: string) => void) | undefined
+  readonly validatePreview?: ((text: string) => boolean) | undefined
+  readonly validateFinalReply?: ((text: string) => boolean) | undefined
+  readonly skills?: readonly string[] | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+  readonly sessionId?: string | undefined
+}
+
+export type PrevisitMultiStepTurnOutcome =
+  | {
+      readonly status: 'completed'
+      readonly reply: string
+      readonly stepsUsed: number
+      readonly toolCallsUsed: number
+      readonly previewEmitted: boolean
+      readonly model?: string | undefined
+      readonly provider?: string | undefined
+      readonly usage?: PrevisitMultiStepUsage | undefined
+    }
+  | {
+      readonly status: 'budget_exhausted' | 'invalid_format' | 'preview_mismatch' | 'unavailable' | 'aborted'
+      readonly stepsUsed: number
+      readonly toolCallsUsed: number
+      readonly previewEmitted: boolean
+      readonly reason: string
+    }
+
 export interface KernelModelExecutionPort {
   /** 仅在可计量时提供。调用方传入本轮共用的截止与中止信号。 */
   executeStructuredOnce?(input: Pick<JsonChatCompletionInput, 'model' | 'reasoningEffort' | 'schemaName' | 'systemPrompt' | 'userPayload' | 'jsonSchema'>
     & Required<Pick<JsonChatCompletionInput, 'usageContext' | 'signal' | 'validate'>>): Promise<string>
   executePrevisitTurn?(input: { agent?: 'patient' | 'assistant'; taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
+  readonly previsitMultiStepProvider?: PrevisitMultiStepProvider | undefined
+  executePrevisitMultiStepTurn?(input: PrevisitMultiStepTurnInput): Promise<PrevisitMultiStepTurnOutcome>
   /** Returns whether `model_task_step` has an in-flight/unknown step for `taskId`. */
   hasPendingModelTaskStep(workspaceId: string, taskId: string, epoch?: string): boolean
   /** Returns whether `model_reply_wait` has a pending reply wait for `attemptId`. */
@@ -101,6 +218,47 @@ export const KERNEL_MODEL_EXECUTION_PORT = createPortToken<KernelModelExecutionP
   {
     owner: 'kernel',
     description: 'L0 bridge port for optional model execution, metering, and task recovery provided by agent-runtime',
+  },
+)
+
+export type PrevisitRuntimeLlmTarget =
+  | { readonly mode: 'mock'; readonly modelId: string }
+  | {
+      readonly mode: 'live'
+      readonly provider: 'openai-compatible' | 'anthropic' | 'gemini'
+      readonly modelId: string
+      readonly baseUrl?: string | undefined
+      readonly apiKey: string
+      readonly timeoutMs: number
+      readonly maxResponseBytes: number
+      readonly isServerDefault: boolean
+    }
+
+export type PrevisitRuntimeVoiceTarget =
+  | {
+      readonly mode: 'inherit'
+      readonly apiKey?: string | undefined
+      readonly workspace?: string | undefined
+    }
+  | { readonly mode: 'mock'; readonly modelId: string }
+  | {
+      readonly mode: 'custom'
+      readonly provider: 'bailian' | 'funasr' | 'cosyvoice' | 'openai-compatible'
+      readonly modelId: string
+      readonly baseUrl?: string | undefined
+      readonly apiKey?: string | undefined
+    }
+
+export interface PrevisitServiceModelResolverPort {
+  resolveRuntimeLlm(workspaceId: string, capability: 'intake' | 'vision'): PrevisitRuntimeLlmTarget | undefined
+  resolveRuntimeVoice(workspaceId: string, capability: 'stt' | 'tts'): PrevisitRuntimeVoiceTarget
+}
+
+export const PREVISIT_SERVICE_MODEL_RESOLVER_PORT = createPortToken<PrevisitServiceModelResolverPort>(
+  'previsit.service-model-resolver',
+  {
+    owner: 'previsit',
+    description: 'Internal runtime resolver for workspace previsit service models',
   },
 )
 

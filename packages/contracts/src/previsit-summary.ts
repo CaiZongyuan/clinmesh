@@ -1,4 +1,4 @@
-import { previsitHandoffSchema } from './previsit-task.ts'
+import { previsitHandoffSchema, previsitSupplementSchema } from './previsit-task.ts'
 import { z } from 'zod'
 
 export const previsitFactItemSchema = z.enum([
@@ -42,6 +42,7 @@ export type PrevisitSummaryFact = z.infer<typeof previsitSummaryFactSchema>
 export const previsitSummarySchema = z.strictObject({
   handoff: previsitHandoffSchema.optional(),
   liveLinkedClueIds: z.array(z.uuid()).optional(),
+  supplements: z.array(previsitSupplementSchema).optional(),
   sessions: z.array(z.strictObject({
   roleplayMode: z.enum(['simulated-agent', 'human-roleplay']).optional(), sessionId: z.uuid(), respondent: z.enum(['self', 'family']), rounds: z.int().min(0).max(64),
   flags: z.array(z.string()), summary: z.string(), chiefComplaint: z.string().optional(),

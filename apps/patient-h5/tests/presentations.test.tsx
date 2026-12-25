@@ -17,17 +17,21 @@ function display(presentation: Presentation) {
   return { send, card: within(screen.getByRole('group', { name: '助手卡片' })) }
 }
 
-it('正面示意可多选和取消，发送一句普通文字', () => {
+it('三视角图谱可多选和取消并切换背面/腹部，发送一句普通文字', () => {
   const { send, card } = display({ type: 'location', recordIds: [] })
-  expect(card.getAllByRole('button').map(node => node.getAttribute('aria-label') ?? node.textContent))
-    .toEqual(['下巴或脖子', '左肩', '右肩', '左胳膊', '右胳膊', '上腹部', '发送'])
   const submit = card.getByRole('button', { name: '发送' })
   fireEvent.click(submit)
   expect(send).not.toHaveBeenCalled()
-  for (const name of ['左肩', '右肩', '左胳膊', '右肩']) fireEvent.click(card.getByRole('button', { name }))
-  expect(card.getByText('左肩、左胳膊')).toBeTruthy()
+  for (const name of ['胸骨后', '右侧胸部', '左臂 / 左手', '右侧胸部']) {
+    fireEvent.click(card.getByRole('button', { name }))
+  }
+  expect(card.getByText('胸骨后 / 心前区、左肩 / 左臂 / 左手')).toBeTruthy()
+  fireEvent.click(card.getByRole('tab', { name: '全身背面' }))
+  expect(card.getByLabelText('人体背面示意').tagName).toBe('svg')
+  fireEvent.click(card.getByRole('tab', { name: '腹部九分法' }))
+  expect(card.getByLabelText('腹部九分法示意').tagName).toBe('svg')
   fireEvent.click(submit)
-  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'message', text: '左肩、左胳膊' })
+  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'message', text: '胸骨后 / 心前区、左肩 / 左臂 / 左手' })
 })
 
 it('病程只提供核对与更正两句回答，时间不重复显示', () => {

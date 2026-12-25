@@ -1,5 +1,5 @@
-import { Bell, DoorOpen, ChevronDown, Check, User, Users } from 'lucide-react'
-import { useState } from 'react'
+import { Bell, DoorOpen, ChevronDown } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { people, type Task } from './task.ts'
 
 export function recipient(view: Task) {
@@ -10,15 +10,14 @@ export function Registration({
   view,
   compact,
   family,
-  change,
+  headerActions,
 }: {
   view: Task
   compact: boolean
   family: boolean
-  change: (family: boolean) => void
+  headerActions?: ReactNode
 }) {
   const [toggle, setToggle] = useState(false)
-  const [menu, setMenu] = useState(false)
   const { registration: reg, waiting, speakingFor } = view
   const ticket = waiting?.ticketNumber
   // 门诊号末段是当日挂号流水。恢复库的编号在日期前另带一段 R + UUID。
@@ -54,38 +53,15 @@ export function Registration({
           <div className="hosp">{reg?.hospital}</div>
           <div className="dept">{reg?.department}</div>
         </div>
-        <button
-          className={family ? 'who proxy' : 'who'}
-          disabled={!!view.receipt}
-          aria-expanded={menu}
-          onClick={() => setMenu(!menu)}
-        >
-          {family ? (speakingFor && speakingFor !== 'self' ? '代填 · ' + people[speakingFor] : '帮家人填写') : '本人'}
-          <ChevronDown size={14} />
-        </button>
+        <div className="appbar-actions">
+          {headerActions}
+          {family && (
+            <span className="who proxy">
+              {speakingFor && speakingFor !== 'self' && speakingFor !== 'relative' ? '代填 · ' + people[speakingFor] : '帮家人填写'}
+            </span>
+          )}
+        </div>
       </div>
-      {menu && !view.receipt && (
-        <>
-          <button className="scrim clear" aria-label="关闭" onClick={() => setMenu(false)} />
-          <div className="menu" role="menu">
-            {[false, true].map((proxy) => (
-              <button
-                role="menuitemradio"
-                key={String(proxy)}
-                aria-checked={proxy === family}
-                onClick={() => {
-                  change(proxy)
-                  setMenu(false)
-                }}
-              >
-                {proxy ? <Users /> : <User />}
-                {proxy ? '帮家人填写' : '本人填写'}
-                {proxy === family && <Check className="ck" />}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
       {reg && (
         <button
           aria-label="本次挂号"

@@ -7,6 +7,7 @@ import type {
   DoctorCompletedCaseDetail,
   SessionContext,
 } from '@clinmesh/contracts/his'
+import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -27,6 +28,7 @@ import type { ClinicalSignPaperMeta } from '../clinical-proposal/index.ts'
 import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
 import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
 import { patientAge } from './patient-summary.tsx'
+import type { PrevisitImportableField } from './previsit-import-mapper.ts'
 
 export { hasLeadingVitalsText, resolvePaperPhysicalExamDisplay }
 
@@ -531,6 +533,7 @@ export function ClinicalDocumentPaperContentBody({
   locale,
   messages,
   showEmptyDiagnosis = false,
+  verifiedImportedFields,
 }: {
   content: ClinicalDocumentContent | { readonly assessment: string; readonly plan: string }
   detail?: DoctorCaseDetail | undefined
@@ -538,6 +541,7 @@ export function ClinicalDocumentPaperContentBody({
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   showEmptyDiagnosis?: boolean | undefined
+  verifiedImportedFields?: ReadonlySet<PrevisitImportableField> | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   if ('plan' in content) {
@@ -577,6 +581,7 @@ export function ClinicalDocumentPaperContentBody({
       ? resolvePaperPhysicalExamDisplay(value, detail?.presentation?.vitalSigns)
       : { bodyText: value, showVitalsStrip: false }
     const showBodyParagraph = examDisplay.bodyText.trim().length > 0 || !examDisplay.showVitalsStrip
+    const verifiedImport = verifiedImportedFields?.has(field as PrevisitImportableField) === true
     return (
       <div className="cm-emr-row" data-clinical-document-field={field} key={field}>
         <div className="cm-emr-row-layout flex flex-col gap-0.5 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
@@ -585,6 +590,17 @@ export function ClinicalDocumentPaperContentBody({
             <span aria-hidden="true">{zh ? '：' : ': '}</span>
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {verifiedImport ? (
+              <div className="cm-emr-print-hide flex items-center gap-1.5 font-sans">
+                <Badge
+                  variant="outline"
+                  data-previsit-import-field-status="doctor-verified-signed"
+                  className="px-1.5 py-0 text-[10px] font-normal"
+                >
+                  {zh ? '医生已核验签署' : 'Verified & signed'}
+                </Badge>
+              </div>
+            ) : null}
             {examDisplay.showVitalsStrip ? <ClinicalDocumentPaperVitalsStrip detail={detail} locale={locale} /> : null}
             {showBodyParagraph ? (
               <p className={cn('whitespace-pre-wrap break-words', !examDisplay.bodyText.trim() && 'text-muted-foreground')}>

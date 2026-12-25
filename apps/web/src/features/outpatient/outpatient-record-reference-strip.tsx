@@ -12,12 +12,10 @@ import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import {
-  DoctorHistoryContent,
-  doctorHistoryRegionLabel,
-} from './doctor-history-panel.tsx'
+import { doctorHistoryRegionLabel } from './doctor-document-entry.tsx'
 import {
   usePrevisitReferenceState,
   type PrevisitReferenceBadge,
@@ -28,6 +26,9 @@ import {
   VisitReportSummaryContent,
   type VisitReportSummaryOpenHandler,
 } from './visit-report-summary.tsx'
+
+const loadDoctorHistoryContent = () => import('./doctor-history-panel.tsx').then(mod => ({ default: mod.DoctorHistoryContent }))
+const DoctorHistoryContent = lazyWorkspace(loadDoctorHistoryContent, 'parent')
 
 export type OutpatientRecordReferenceKey =
   | 'visit-reports'

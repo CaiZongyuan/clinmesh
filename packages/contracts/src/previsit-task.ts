@@ -10,10 +10,46 @@ const source = z.literal('guide').optional()
 const message = z.strictObject({
   source, sessionId: z.uuid(), turn: z.int().positive(), text: z.string().min(1), at: timestamp,
 })
+export const previsitAcceptedUtteranceSchema = z.strictObject({
+  utteranceId: z.uuid(),
+  sessionId: z.uuid(),
+  turn: z.int().positive(),
+  text: z.string().min(1),
+  at: timestamp,
+  source,
+})
+export type PrevisitAcceptedUtterance = z.infer<typeof previsitAcceptedUtteranceSchema>
+
+export const previsitSuspectedRiskSchema = z.strictObject({
+  sessionId: z.uuid(),
+  turn: z.int().positive(),
+  quote: z.string().min(1).max(4000),
+  at: timestamp,
+  label: z.string().trim().min(1).max(120),
+})
+export type PrevisitSuspectedRisk = z.infer<typeof previsitSuspectedRiskSchema>
+
+export const previsitSupplementSchema = z.strictObject({
+  supplementId: z.uuid(),
+  sessionId: z.uuid(),
+  author: z.enum(['patient', 'family']),
+  source: z.enum(['patient-text', 'patient-voice']),
+  text: z.string().trim().min(1).max(4096),
+  at: timestamp,
+})
+export type PrevisitSupplement = z.infer<typeof previsitSupplementSchema>
+
+const expectedFactsVersion = z.int().nonnegative().optional()
 export const previsitTaskInputSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('open'), revision }),
-  z.strictObject({ action: z.literal('message'), revision, source, respondent: z.enum(['self', 'family']).optional(), text: z.string().trim().min(1).max(4096) }),
-  z.strictObject({ action: z.literal('submit'), revision }),
+  z.strictObject({ action: z.literal('open'), revision, expectedFactsVersion }),
+  z.strictObject({ action: z.literal('message'), revision, expectedFactsVersion, source, respondent: z.enum(['self', 'family']).optional(), text: z.string().trim().min(1).max(4096) }),
+  z.strictObject({ action: z.literal('submit'), revision, expectedFactsVersion }),
+  z.strictObject({
+    action: z.literal('supplement'),
+    author: z.enum(['patient', 'family']).optional(),
+    source: z.enum(['patient-text', 'patient-voice']).optional(),
+    text: z.string().trim().min(1).max(4096),
+  }),
 ])
 export const previsitReceiptSchema = z.strictObject({
   method: z.enum(['patient', 'reception']), reviewed: z.boolean(), handedAt: timestamp, version: z.literal(1),
@@ -37,9 +73,14 @@ export const previsitTaskViewSchema = z.strictObject({
     urgentInPerson: z.boolean(), wrapUp: z.boolean(), wrapUpReason: previsitTurnSchema.shape.closure,
     modelUnavailable: z.boolean(),
     card: z.nullable(presentationSchema),
+    widget: previsitTurnSchema.shape.widget,
   }).optional(),
   revision, turns: z.array(previsitTurnSchema).default([]), visitFacts: visitFactsSchema.default({ version: 0, facts: [], clues: [] }), registration: z.optional(previsitRegistrationContextSchema),
-  messages: z.array(message), receipt: previsitReceiptSchema.optional(),
+  messages: z.array(message),
+  pendingMessages: z.array(previsitAcceptedUtteranceSchema).optional(),
+  unorganizedMessages: z.array(previsitAcceptedUtteranceSchema).optional(),
+  supplements: z.array(previsitSupplementSchema).optional(),
+  receipt: previsitReceiptSchema.optional(),
 })
 
 export const previsitOrganizationSchema = z.strictObject({
@@ -64,10 +105,12 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   organized: z.boolean(), speakingFor: previsitTurnSchema.shape.speakingFor,
   chiefComplaint: previsitTurnSchema.shape.chiefComplaint,
   visitFacts: visitFactsSchema, messages: z.array(message),
+  unorganizedMessages: z.array(previsitAcceptedUtteranceSchema).optional(),
   unasked: z.array(z.uuid()),
   questions: previsitOrganizationSchema.shape.questions,
   departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,
   priority: z.strictObject({ at: timestamp, quote: z.string().min(1) }).optional(),
+  suspectedRisks: z.array(previsitSuspectedRiskSchema).max(32).optional(),
   summary: previsitOrganizationSchema.shape.summary,
   proxy: previsitOrganizationSchema.shape.proxy,
   degraded: previsitOrganizationSchema.shape.degraded,
@@ -75,6 +118,10 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   const ids = visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId)
   return ids.length === unasked.length && ids.every((id, index) => id === unasked[index])
 }).refine(({ messages, priority }) => !priority || messages.some(item => item.text === priority.quote && item.at === priority.at))
+  .refine(({ messages, suspectedRisks }) => !suspectedRisks?.length || suspectedRisks.every(risk =>
+    messages.some(item => item.sessionId === risk.sessionId && item.turn === risk.turn && item.at === risk.at && item.text.includes(risk.quote)),
+  ))
   .refine(({ degraded, organized, visitFacts }) => !degraded || (!organized && visitFacts.facts.length === 0))
+  .refine(({ unorganizedMessages, organized }) => !unorganizedMessages?.length || !organized)
 export type PrevisitHandoff = z.infer<typeof previsitHandoffSchema>
 export type PrevisitTaskView = z.infer<typeof previsitTaskViewSchema>

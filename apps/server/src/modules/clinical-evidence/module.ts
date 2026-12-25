@@ -739,10 +739,13 @@ export function createClinicalEvidenceModule(
               documentId: row.document_id, version: row.version,
               status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired'
                 : row.verified_by ? 'verified' : 'pending-verification',
+              mediaType: row.media_type,
+              sizeBytes: row.size,
             }))
         }
         if (materials) {
           selfAssembledService.attachDocumentRecognition = materials.attachRecognition
+          selfAssembledService.attachDocumentRecognizer = materials.attachRecognizer
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
           selfAssembledService.submittedMaterials = materials.submitted

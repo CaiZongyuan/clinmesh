@@ -87,6 +87,21 @@ import { ClinicalDocumentUpdateControl, type ClinicalDocumentUpdates } from './c
 import { ClinicalVisitKindControl, type ClinicalVisitKindAction } from './clinical-visit-kind-control.tsx'
 import { DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import {
+  DEFAULT_EMPTY_PRIOR_HISTORY,
+  PREVISIT_IMPORTABLE_FIELDS,
+  computeImportedFieldWriteValue,
+  computePrevisitImportRevert,
+  getLatestActiveImportBatch,
+  getLatestSignedImportFields,
+  usePrevisitImportStore,
+  type PrevisitFieldCurrentState,
+  type PrevisitImportActionFeedback,
+  type PrevisitImportBatch,
+  type PrevisitImportedFieldRecord,
+  type PrevisitImportableField,
+  type PrevisitRecordEditorBridge,
+} from './previsit-import-mapper.ts'
 
 export type { ClinicalDocumentPaperMeta }
 
@@ -251,6 +266,7 @@ function ClinicalDocumentPageContent({
   onVisibleChiefComplaintChange,
   paperMeta,
   previewResult: propPreviewResult,
+  scope,
   workingDocument,
   defaultRevisionOpen = true,
   formalCorrectionMode = false,
@@ -271,6 +287,7 @@ function ClinicalDocumentPageContent({
   onVisibleChiefComplaintChange?: ((next: VisibleChiefComplaintState) => void) | undefined
   paperMeta?: ClinicalDocumentPaperMeta | undefined
   previewResult?: ClinicalChangesetSignPreviewResult | null | undefined
+  scope?: string | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
   defaultRevisionOpen?: boolean | undefined
@@ -397,6 +414,80 @@ function ClinicalDocumentPageContent({
   latestBaseRef.current = baseDocument
   const latestSignedRef = useRef(latestSignedDocument)
   latestSignedRef.current = latestSignedDocument
+  const latestWorkingDocumentRef = useRef(workingDocument)
+  latestWorkingDocumentRef.current = workingDocument
+  const latestControllerRef = useRef(controller)
+  latestControllerRef.current = controller
+  const latestOnDocumentChangeRef = useRef(onDocumentChange)
+  latestOnDocumentChangeRef.current = onDocumentChange
+
+  const activeScopeKey = scope ?? advice?.scope
+  const batchesForCase = usePrevisitImportStore(state => state.batchesByCase[detail.caseId])
+  const registerEditorBridge = usePrevisitImportStore(state => state.registerEditorBridge)
+  const unregisterEditorBridge = usePrevisitImportStore(state => state.unregisterEditorBridge)
+  const activeImportBatch = useMemo(
+    () => getLatestActiveImportBatch(batchesForCase, activeScopeKey),
+    [activeScopeKey, batchesForCase],
+  )
+  const verifiedImportedFields = useMemo(
+    () => getLatestSignedImportFields(batchesForCase, activeScopeKey),
+    [activeScopeKey, batchesForCase],
+  )
+
+  const previsitFieldStates = useMemo((): Readonly<Record<PrevisitImportableField, PrevisitFieldCurrentState>> => {
+    const result = {} as Record<PrevisitImportableField, PrevisitFieldCurrentState>
+    for (const field of PREVISIT_IMPORTABLE_FIELDS) {
+      const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+      const serverValue = noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string'
+        ? noteGroup.payload[payloadKey]
+        : undefined
+      const localValue = localEdits[field]?.value
+      const persistedDraftValue = detail.clinicalDocument?.draft?.[field]
+      const baseline = workingDocument[field] ?? baseDocument[field] ?? ''
+      const currentValue = mergedDocument[field] ?? ''
+      const isEmptySystemPrior = field === 'priorMedicalHistory'
+        && detail.priorFacts.length === 0
+        && currentValue.trim() === DEFAULT_EMPTY_PRIOR_HISTORY
+      const isTriagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness')
+        && latestSignedDocument === undefined
+        && detail.clinicalDocument?.draft === undefined
+        && baseline === baseDocument[field]
+      const hasServerNonEmpty = serverValue !== undefined && serverValue.trim().length > 0
+      const hasLocalNonEmpty = localValue !== undefined && localValue.trim().length > 0
+      const hasPersistedNonEmpty = persistedDraftValue !== undefined
+        && persistedDraftValue.trim().length > 0
+        && !(field === 'priorMedicalHistory' && persistedDraftValue.trim() === DEFAULT_EMPTY_PRIOR_HISTORY)
+      const hasBaselineDoctorContent = !isTriagePrefill && !isEmptySystemPrior && currentValue.trim().length > 0
+      const protectedByDefault = hasServerNonEmpty || hasLocalNonEmpty || hasPersistedNonEmpty || hasBaselineDoctorContent
+      result[field] = {
+        currentValue,
+        protectedByDefault,
+      }
+    }
+    return result
+  }, [baseDocument, detail.clinicalDocument?.draft, detail.priorFacts.length, latestSignedDocument, localEdits, mergedDocument, noteGroup, workingDocument])
+
+  const previsitCurrentValues = useMemo((): Readonly<Record<PrevisitImportableField, string>> => ({
+    chiefComplaint: mergedDocument.chiefComplaint ?? '',
+    historyOfPresentIllness: mergedDocument.historyOfPresentIllness ?? '',
+    priorMedicalHistory: mergedDocument.priorMedicalHistory ?? '',
+    allergyHistory: mergedDocument.allergyHistory ?? '',
+    familyHistory: mergedDocument.familyHistory ?? '',
+    menstrualHistory: mergedDocument.menstrualHistory ?? '',
+    obstetricHistory: mergedDocument.obstetricHistory ?? '',
+  }), [mergedDocument])
+
+  const previsitCanImport = !readOnly
+    && latestSignedDocument === undefined
+    && detail.encounter.status === 'in-progress'
+    && detail.status !== 'awaiting-doctor'
+    && detail.status !== 'awaiting-triage'
+
+  const previsitHasDoctorNoteContent = latestSignedDocument !== undefined
+    || detail.clinicalDocument?.draft !== undefined
+    || hasAdoptedNoteContent
+    || detail.status === 'awaiting-revisit'
+    || detail.status === 'revisit-draft'
 
   const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean, confirmConflictRetry = false): Promise<void> => {
     if (saveErrorRef.current !== null && !confirmConflictRetry) throw saveErrorRef.current
@@ -563,6 +654,216 @@ function ClinicalDocumentPageContent({
     zh: locale === 'zh-CN',
   })
   latestMergedRef.current = mergedDocument
+
+  const applyPrevisitImport = useCallback<PrevisitRecordEditorBridge['applyImport']>(async ({
+    drafts,
+    selectedFields,
+    handoffKey,
+    scopeKey,
+  }) => {
+    const activeController = latestControllerRef.current
+    if (activeController === undefined || latestSignedRef.current !== undefined) {
+      throw new Error(locale === 'zh-CN' ? '当前病历不可导入诊前自述' : 'Record is not editable for previsit import')
+    }
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = undefined
+    }
+    const selectedSet = new Set<PrevisitImportableField>(selectedFields)
+    const draftByField = new Map(drafts.map(item => [item.field, item]))
+    const currentGroup = latestNoteGroupRef.current
+    const currentMerged = latestMergedRef.current
+    const nextWorking: ClinicalDocumentContent = { ...latestWorkingDocumentRef.current }
+    const operations: ClinicianFieldEditOperation[] = []
+    const fieldsRecord: Partial<Record<PrevisitImportableField, PrevisitImportedFieldRecord>> = {}
+    const importedFields: PrevisitImportableField[] = []
+    const skippedFields: PrevisitImportableField[] = []
+
+    for (const field of PREVISIT_IMPORTABLE_FIELDS) {
+      const draft = draftByField.get(field)
+      if (!draft) continue
+      if (!selectedSet.has(field)) {
+        skippedFields.push(field)
+        continue
+      }
+      const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+      const hadServerValue = currentGroup !== undefined && typeof currentGroup.payload[payloadKey] === 'string'
+      const previousValue = currentMerged[field] ?? ''
+      const writtenValue = computeImportedFieldWriteValue(field, previousValue, draft.value)
+      const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+      operations.push({ kind: 'set', fieldPath, value: writtenValue })
+      nextWorking[field] = writtenValue
+      fieldsRecord[field] = {
+        field,
+        previousValue,
+        hadServerValue,
+        importedValue: writtenValue,
+        citations: draft.citations,
+      }
+      importedFields.push(field)
+    }
+
+    if (operations.length === 0) {
+      const emptyBatch: PrevisitImportBatch = {
+        batchId: crypto.randomUUID(),
+        caseId: detail.caseId,
+        scopeKey,
+        handoffKey,
+        importedAt: new Date().toISOString(),
+        fields: {},
+        importedFields: [],
+        skippedFields,
+      }
+      return emptyBatch
+    }
+
+    // Preserve any unrelated pending manual edits before enqueueing the batch patch.
+    if (pendingEditsRef.current.size > 0) {
+      for (const field of importedFields) {
+        pendingEditsRef.current.delete(field)
+        latestEditsRef.current.delete(field)
+      }
+      if (pendingEditsRef.current.size > 0) {
+        await flushEdits(false)
+      }
+    }
+
+    const updatedGroup = latestNoteGroupRef.current
+    const saved = await activeController.enqueueEdit([{
+      groupKind: 'clinical-note',
+      ...(updatedGroup ? { groupId: updatedGroup.groupId } : {}),
+      action: 'patch',
+      operations,
+    }], { expectedRev: activeController.changeset?.rev ?? 0 })
+
+    latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
+    setLocalEdits(prev => {
+      const next = { ...prev }
+      for (const field of importedFields) delete next[field]
+      return next
+    })
+    latestOnDocumentChangeRef.current(nextWorking)
+
+    const batch: PrevisitImportBatch = {
+      batchId: crypto.randomUUID(),
+      caseId: detail.caseId,
+      scopeKey,
+      handoffKey,
+      importedAt: new Date().toISOString(),
+      fields: fieldsRecord,
+      importedFields,
+      skippedFields,
+    }
+    const feedback: PrevisitImportActionFeedback = {
+      kind: 'imported',
+      batchId: batch.batchId,
+      scopeKey,
+      importedFields,
+      skippedFields,
+    }
+    usePrevisitImportStore.getState().recordImportBatch(detail.caseId, batch, feedback)
+    return batch
+  }, [detail.caseId, flushEdits, locale])
+
+  const revertPrevisitImport = useCallback<PrevisitRecordEditorBridge['revertImport']>(async (batchId) => {
+    const activeController = latestControllerRef.current
+    const batches = usePrevisitImportStore.getState().batchesByCase[detail.caseId]
+    const targetBatch = batchId
+      ? batches?.find(item => item.batchId === batchId && !item.revertedAt && (!activeScopeKey || item.scopeKey === activeScopeKey))
+      : getLatestActiveImportBatch(batches, activeScopeKey)
+    if (!targetBatch) {
+      return { kind: 'reverted', batchId: batchId ?? '', revertedFields: [], preservedEditedFields: [] }
+    }
+    if (activeController === undefined || latestSignedRef.current !== undefined) {
+      throw new Error(locale === 'zh-CN' ? '已签署或只读病历不可撤回导入' : 'Signed or read-only record cannot revert import')
+    }
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = undefined
+    }
+
+    const { revertedFields, preservedEditedFields, operations, restoredValues } = computePrevisitImportRevert({
+      batch: targetBatch,
+      currentValues: latestMergedRef.current,
+      baseValues: latestBaseRef.current,
+    })
+
+    for (const field of revertedFields) {
+      pendingEditsRef.current.delete(field)
+      latestEditsRef.current.delete(field)
+    }
+
+    // Flush any doctor edits that were still inside the debounce window so preserved edits persist.
+    if (pendingEditsRef.current.size > 0) {
+      await flushEdits(false)
+    }
+
+    if (operations.length > 0) {
+      const currentGroup = latestNoteGroupRef.current
+      const changesetOps: ClinicianFieldEditOperation[] = operations.map(op => {
+        const fieldPath = clinicalDocumentFieldToChangesetPath(op.field)
+        return op.kind === 'clear'
+          ? { kind: 'clear', fieldPath }
+          : { kind: 'set', fieldPath, value: op.restoreValue }
+      })
+      const saved = await activeController.enqueueEdit([{
+        groupKind: 'clinical-note',
+        ...(currentGroup ? { groupId: currentGroup.groupId } : {}),
+        action: 'patch',
+        operations: changesetOps,
+      }], { expectedRev: activeController.changeset?.rev ?? 0 })
+      latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
+
+      setLocalEdits(prev => {
+        const next = { ...prev }
+        for (const field of revertedFields) delete next[field]
+        return next
+      })
+      const nextWorking: ClinicalDocumentContent = { ...latestWorkingDocumentRef.current }
+      for (const field of revertedFields) {
+        nextWorking[field] = restoredValues[field] ?? ''
+      }
+      latestOnDocumentChangeRef.current(nextWorking)
+    }
+
+    const feedback: PrevisitImportActionFeedback = {
+      kind: 'reverted',
+      batchId: targetBatch.batchId,
+      scopeKey: targetBatch.scopeKey,
+      revertedFields,
+      preservedEditedFields,
+    }
+    usePrevisitImportStore.getState().markBatchReverted(detail.caseId, targetBatch.batchId, feedback)
+    return feedback
+  }, [activeScopeKey, detail.caseId, flushEdits, locale])
+
+  const editorBridge = useMemo<PrevisitRecordEditorBridge>(() => ({
+    caseId: detail.caseId,
+    canImport: previsitCanImport,
+    isSigned: latestSignedDocument !== undefined,
+    signedRevisionNumber: latestSignedDocument?.revisionNumber,
+    hasDoctorNoteContent: previsitHasDoctorNoteContent,
+    currentValues: previsitCurrentValues,
+    fieldStates: previsitFieldStates,
+    applyImport: applyPrevisitImport,
+    revertImport: revertPrevisitImport,
+  }), [
+    applyPrevisitImport,
+    detail.caseId,
+    latestSignedDocument,
+    previsitCanImport,
+    previsitCurrentValues,
+    previsitFieldStates,
+    previsitHasDoctorNoteContent,
+    revertPrevisitImport,
+  ])
+
+  useEffect(() => {
+    registerEditorBridge(detail.caseId, editorBridge)
+    return () => {
+      unregisterEditorBridge(detail.caseId, editorBridge)
+    }
+  }, [detail.caseId, editorBridge, registerEditorBridge, unregisterEditorBridge])
   const handleFieldBlur = useCallback(() => {
     if (pendingEditsRef.current.size > 0) {
       void flushEdits(false).catch(() => {})
@@ -703,6 +1004,11 @@ function ClinicalDocumentPageContent({
 
   const signedPaper = latestSignedDocument && (
     <div className="cm-emr-stage">
+      <div className="cm-emr-print-hide mb-2 flex justify-end">
+        <Badge variant="success" data-clinical-record-verification-status="doctor-verified-signed">
+          {zh ? '医生已核验并签署' : 'Doctor verified & signed'}
+        </Badge>
+      </div>
       <ClinicalDocumentPaperFrame
         clean
         detail={detail}
@@ -722,6 +1028,7 @@ function ClinicalDocumentPageContent({
           diagnoses={paperDiagnoses}
           locale={locale}
           messages={messages}
+          verifiedImportedFields={verifiedImportedFields}
         />
       </ClinicalDocumentPaperFrame>
     </div>
@@ -777,6 +1084,7 @@ function ClinicalDocumentPageContent({
           onSubmitReportChoice={choice => void adopt([choice])}
           ambientFieldSource={(field, label) => (showSources ? ambient.fieldSource(field, label) : null)}
           origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
+          previsitImportBatch={latestSignedDocument === undefined ? activeImportBatch : undefined}
           disabled={readOnly}
           historyRequirements={detail.clinicalHistory}
           caseId={detail.caseId}
@@ -1357,7 +1665,7 @@ function ClinicalRecordEditor({
   diagnoses,
   reportBaseline,
   initial,
-  origins, group, edits, review, recordChanges,
+  origins, group, edits, review, recordChanges, previsitImportBatch,
   reportSources,
   reportValue,
   reportStale,
@@ -1391,6 +1699,7 @@ function ClinicalRecordEditor({
   edits: Partial<Record<keyof ClinicalDocumentContent, PendingFieldEdit>>
   review(field: keyof ClinicalDocumentContent): ReturnType<typeof reportReviewDecision> | undefined
   origins: ClinicalChangesetGroupView['fieldOrigins']
+  previsitImportBatch?: PrevisitImportBatch | undefined
   reportSources: ClinicalNoteReportSummary['sources'] | undefined
   reportValue: string
   reportStale: boolean
@@ -1596,6 +1905,32 @@ function ClinicalRecordEditor({
                 {zh ? (edited ? '基于助手修改' : '采纳助手') : (edited ? 'Edited from assistant' : 'Assistant accepted')}
               </span>
             ) : null}
+            {(() => {
+              const importedRecord = previsitImportBatch?.fields[field as PrevisitImportableField]
+              if (!importedRecord) return null
+              const untouched = value === importedRecord.importedValue
+              const firstQuote = importedRecord.citations[0]?.quote
+              return (
+                <div
+                  className="cm-emr-edit-only cm-emr-print-hide mt-1 flex flex-wrap items-center gap-1.5 font-sans text-xs"
+                  data-previsit-import-field-status={untouched ? 'self-reported-unverified' : 'doctor-edited'}
+                >
+                  <Badge
+                    variant={untouched ? 'warning' : 'info'}
+                    className="px-1.5 py-0 text-[11px] font-normal"
+                  >
+                    {untouched
+                      ? (zh ? '患者自述导入（待医生核对）' : 'Self-reported import (pending review)')
+                      : (zh ? '医生已修改（待签署）' : 'Edited by doctor (pending sign)')}
+                  </Badge>
+                  {untouched && firstQuote ? (
+                    <span className="max-w-full truncate text-muted-foreground" title={firstQuote}>
+                      {zh ? `出处：“${firstQuote}”` : `Quote: "${firstQuote}"`}
+                    </span>
+                  ) : null}
+                </div>
+              )
+            })()}
             {(() => {
               const sourceNode = ambientFieldSource(field, label)
               return sourceNode ? (
@@ -1909,12 +2244,14 @@ export function ClinicalDocumentContentView({
   diagnoses,
   locale = 'zh-CN',
   messages,
+  verifiedImportedFields,
 }: {
   content: ClinicalDocumentContent
   detail?: DoctorCaseDetail | undefined
   diagnoses?: readonly PaperDiagnosisEntry[] | undefined
   locale?: WorkspaceLocale | undefined
   messages: ReturnType<typeof getWorkspaceMessages>
+  verifiedImportedFields?: ReadonlySet<PrevisitImportableField> | undefined
 }): React.JSX.Element {
   const resolvedDiagnoses = diagnoses ?? extractPaperDiagnoses(detail, undefined, locale)
   return (
@@ -1925,6 +2262,7 @@ export function ClinicalDocumentContentView({
       locale={locale}
       messages={messages}
       showEmptyDiagnosis={detail !== undefined}
+      verifiedImportedFields={verifiedImportedFields}
     />
   )
 }

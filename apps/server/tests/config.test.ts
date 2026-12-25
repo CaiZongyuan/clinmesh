@@ -257,6 +257,7 @@ describe('Node.js server configuration', () => {
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
+      previsitTrialEntry: true,
       referenceVerifyMode: 'metadata',
       telemetry: {
         logLevel: 'info',

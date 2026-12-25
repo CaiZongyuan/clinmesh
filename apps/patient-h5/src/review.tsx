@@ -119,11 +119,12 @@ export function summary(view: Task) {
 export function SummaryBar({ view, open, documents }: { view: Task; open: () => void; documents: number }) {
   const { raw, count } = summary(view)
   const end = !!view.turns.at(-1)?.closure
+  const showRawOnly = raw && count === 0
   return (
     <button className={'sumbar' + (end ? ' cta' : '')} onClick={open}>
       <ClipboardList size={16} />
       <span>
-        {raw ? (
+        {showRawOnly ? (
           <>
             已记下 <b>{view.messages.length}</b> 段话
           </>
@@ -168,7 +169,8 @@ export function Review({
 }) {
   const [row, select] = useState<Row>()
   const [warn, setWarn] = useState(false)
-  const { raw, main, questions, clues, more } = summary(view)
+  const { raw, main, questions, clues, more, count } = summary(view)
+  const showRawOnly = raw && count === 0
   const section = (title: string, rows: Row[]) =>
     rows.length > 0 && (
       <div className="sec">
@@ -229,23 +231,33 @@ export function Review({
     </>
   )
   return (
-    <Sheet title={raw ? '您提供的内容' : '整理的情况'} close={close} full footer={footer}>
-      {raw ? (
-        <div className="sec">
-          <h3>您说的话</h3>
-          <div className="list">
-            {view.messages.map((m) => (
-              <div key={m.sessionId + m.turn} className="item quote">
-                <span className="tm">{time(m.at)}</span>
-                <span className="txt">{m.text}</span>
-              </div>
-            ))}
+    <Sheet title={showRawOnly ? '您提供的内容' : '整理的情况'} close={close} full footer={footer}>
+      {showRawOnly ? (
+        <>
+          <div className="sec">
+            <h3>您说的话</h3>
+            <div className="list">
+              {view.messages.map((m) => (
+                <div key={m.sessionId + m.turn} className="item quote">
+                  <span className="tm">{time(m.at)}</span>
+                  <span className="txt">{m.text}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+          {documents && (
+            <div className="sec">
+              <h3>资料</h3>
+              {documents}
+            </div>
+          )}
+        </>
       ) : (
         <>
           {section(
-            view.speakingFor && view.speakingFor !== 'self' ? '您' + people[view.speakingFor] + '的情况' : '主要情况',
+            view.speakingFor && view.speakingFor !== 'self'
+              ? (view.speakingFor === 'relative' ? '患者的情况' : '您' + people[view.speakingFor] + '的情况')
+              : '主要情况',
             main,
           )}
           {section('想问医生', questions)}
@@ -268,6 +280,35 @@ export function Review({
           )}
           {section(view.receipt ? '未问及' : '还可以补充', more)}
         </>
+      )}
+      {view.unorganizedMessages && view.unorganizedMessages.length > 0 && (
+        <div className="sec">
+          <h3>接诊时未整理的原话</h3>
+          <div className="list">
+            {view.unorganizedMessages.map((item) => (
+              <div key={item.utteranceId} className="item quote">
+                <span className="tm">{time(item.at)}</span>
+                <span className="txt">{item.text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {view.supplements && view.supplements.length > 0 && (
+        <div className="sec">
+          <h3>交接后补充</h3>
+          <div className="list">
+            {view.supplements.map((item) => (
+              <div key={item.supplementId} className="item quote">
+                <span className="tm">{time(item.at)}</span>
+                <span className="txt">
+                  {item.text}
+                  <span className="sub">{item.author === 'family' ? '家属补充' : '本人补充'}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </Sheet>
   )

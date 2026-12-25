@@ -64,7 +64,7 @@
   .history-item:first-of-type { border-top: none; padding-top: 0; margin-top: .5rem; }
 }
 
-.previsit-card button {
+.previsit-card button:not([data-cm-openui-node] button) {
   margin: 0;
   width: 100%;
   min-height: 44px;
@@ -73,13 +73,995 @@
   color: var(--info-foreground);
   font-weight: 600;
 }
-.previsit-card button[data-variant="outline"] {
+.previsit-card button[data-variant="outline"]:not([data-cm-openui-node] button) {
   color: var(--foreground);
   background: var(--card);
   border: 1px solid var(--border-strong);
 }
-.previsit-card svg { fill: var(--muted); stroke: var(--border-strong); }
-.previsit-card svg g[aria-pressed="true"] {
+.previsit-card svg:not([data-cm-openui-node] svg) {
+  fill: var(--muted);
+  stroke: var(--border-strong);
+}
+.previsit-card svg:not([data-cm-openui-node] svg) g[aria-pressed="true"] {
   fill: color-mix(in oklab, var(--info) 55%, var(--card));
   stroke: var(--info);
+}
+
+/* ── OpenUI Sculpted 3-View Anatomical BodyAtlas (Semantic Tokens, Strict CSP) ── */
+[data-cm-openui-node="BodyAtlas"] {
+  --cm-body-top: color-mix(in oklab, var(--card) 92%, var(--muted));
+  --cm-body-mid: color-mix(in oklab, var(--muted) 72%, var(--card));
+  --cm-body-edge: color-mix(in oklab, var(--border-strong) 48%, var(--muted));
+  --cm-body-stroke: color-mix(in oklab, var(--muted-foreground) 62%, var(--border-strong));
+  --cm-landmark: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+  --cm-zone-idle: color-mix(in oklab, var(--info) 0%, transparent);
+  --cm-zone-hover: color-mix(in oklab, var(--info) 16%, transparent);
+  --cm-zone-selected: color-mix(in oklab, var(--info) 30%, transparent);
+  --cm-zone-halo: color-mix(in oklab, var(--info) 18%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-tab {
+  width: 100%;
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-tab.is-active {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  overflow: hidden;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-compass {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--info-ink, var(--foreground));
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-compass-mid {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-stage {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 78px;
+  align-items: stretch;
+  padding: 14px 4px;
+  position: relative;
+  background: radial-gradient(circle at 50% 42%, var(--card) 0%, var(--background) 74%);
+}
+@media (min-width: 400px) {
+  [data-cm-openui-node="BodyAtlas"] .cm-atlas-stage {
+    grid-template-columns: 86px minmax(0, 1fr) 86px;
+    padding: 10px 6px;
+  }
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-rail {
+  position: relative;
+  z-index: 2;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transform: translateY(-50%);
+  width: 100%;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  padding: 4px 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin:hover,
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin.is-hovered {
+  border-color: var(--info);
+  background: var(--info-soft, color-mix(in oklab, var(--info) 12%, var(--card)));
+  color: var(--info-ink, var(--foreground));
+  z-index: 4;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin.is-selected {
+  border-color: var(--info);
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  font-weight: 600;
+  z-index: 3;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin.is-hovered .cm-atlas-pin-dot {
+  background: var(--info);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin.is-selected .cm-atlas-pin-dot {
+  background: var(--info-foreground, var(--card));
+}
+/* Exact CSP-safe vertical placement matching 216x364 SVG leader endpoints (labelY / 364 * 100%) */
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="head"] { top: 8.79%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="neck"] { top: 15.38%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="chest_right"] { top: 25.27%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="chest_center"] { top: 28.02%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="upper_abd"] { top: 39.56%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="chest_left"] { top: 40.66%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="right_arm"] { top: 53.85%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="left_arm"] { top: 53.85%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="lower_abd"] { top: 67.03%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="legs"] { top: 76.37%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="occiput"] { top: 11.54%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="left_shoulder_back"] { top: 29.12%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="mid_back"] { top: 29.12%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="right_shoulder_back"] { top: 43.41%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="lumbar"] { top: 47.80%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-pin[data-pin-id="posterior_legs"] { top: 68.13%; }
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-svg-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+  user-select: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-body-stop-top { stop-color: var(--cm-body-top); }
+[data-cm-openui-node="BodyAtlas"] .cm-body-stop-mid { stop-color: var(--cm-body-mid); }
+[data-cm-openui-node="BodyAtlas"] .cm-body-stop-edge { stop-color: var(--cm-body-edge); }
+[data-cm-openui-node="BodyAtlas"] .cm-mask-stop-clear { stop-color: var(--card); stop-opacity: 0; }
+[data-cm-openui-node="BodyAtlas"] .cm-mask-stop-solid { stop-color: var(--card); stop-opacity: 1; }
+[data-cm-openui-node="BodyAtlas"] .cm-fig-contour {
+  stroke: var(--cm-body-stroke);
+  stroke-width: 1.15;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-detail {
+  fill: none;
+  stroke: var(--cm-landmark);
+  stroke-width: 0.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.62;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-midline { opacity: 0.35; }
+[data-cm-openui-node="BodyAtlas"] .cm-fig-rib-arch { opacity: 0.78; }
+[data-cm-openui-node="BodyAtlas"] .cm-fig-umbilicus {
+  fill: none;
+  stroke: var(--cm-landmark);
+  stroke-width: 0.9;
+  opacity: 0.55;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-organ {
+  fill: color-mix(in oklab, var(--info) 4%, transparent);
+  stroke: var(--cm-landmark);
+  stroke-width: 0.75;
+  stroke-dasharray: 2 2.5;
+  opacity: 0.62;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-zone {
+  fill: var(--cm-zone-idle);
+  stroke: transparent;
+  stroke-width: 1;
+  cursor: pointer;
+  outline: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-zone:hover,
+[data-cm-openui-node="BodyAtlas"] .cm-fig-zone:focus-visible,
+[data-cm-openui-node="BodyAtlas"] .cm-fig-zone.is-hovered {
+  fill: var(--cm-zone-hover);
+  stroke: color-mix(in oklab, var(--info) 40%, transparent);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-zone.is-selected {
+  fill: var(--cm-zone-selected);
+  stroke: var(--info);
+  stroke-width: 1.25;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-halo {
+  fill: var(--cm-zone-halo);
+  stroke: var(--info);
+  stroke-width: 0.9;
+  stroke-opacity: 0.45;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-halo.is-hovered { opacity: 0.72; }
+[data-cm-openui-node="BodyAtlas"] .cm-fig-halo.is-selected { opacity: 1; }
+[data-cm-openui-node="BodyAtlas"] .cm-fig-node {
+  fill: var(--card);
+  stroke: var(--cm-body-stroke);
+  stroke-width: 1.15;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-node.is-hovered {
+  fill: var(--info-soft, var(--muted));
+  stroke: var(--info);
+  stroke-width: 1.4;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-node.is-selected {
+  fill: var(--info);
+  stroke: var(--info-foreground, var(--card));
+  stroke-width: 1.6;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-leader {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 0.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  opacity: 0.46;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-fig-leader.is-hovered,
+[data-cm-openui-node="BodyAtlas"] .cm-fig-leader.is-selected {
+  stroke: var(--info);
+  stroke-width: 1.3;
+  opacity: 1;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-stage {
+  padding: 8px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: radial-gradient(circle at 50% 48%, var(--card) 0%, var(--background) 74%);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-svg-wrap {
+  width: 100%;
+  max-width: 300px;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  user-select: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region {
+  cursor: pointer;
+  outline: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region-fill {
+  fill: var(--cm-zone-idle);
+  stroke: transparent;
+  stroke-width: 1.5;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region:hover .cm-abd-region-fill,
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region:focus-visible .cm-abd-region-fill {
+  fill: var(--cm-zone-hover);
+  stroke: color-mix(in oklab, var(--info) 40%, transparent);
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region.is-selected .cm-abd-region-fill {
+  fill: var(--cm-zone-selected);
+  stroke: var(--info);
+  stroke-width: 1.8;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-title {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--foreground);
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-sub {
+  font-size: 9.8px;
+  font-weight: 500;
+  fill: var(--muted-foreground);
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region:hover .cm-abd-title,
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region.is-selected .cm-abd-title {
+  fill: var(--info-ink, var(--foreground));
+  font-weight: 700;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region:hover .cm-abd-sub,
+[data-cm-openui-node="BodyAtlas"] .cm-abd-region.is-selected .cm-abd-sub {
+  fill: var(--info-ink, var(--foreground));
+  opacity: 0.85;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-divider {
+  fill: none;
+  stroke: var(--cm-landmark);
+  stroke-width: 0.85;
+  stroke-dasharray: 3 3;
+  opacity: 0.58;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-cavity-outline {
+  fill: none;
+  stroke: var(--cm-landmark);
+  stroke-width: 0.9;
+  opacity: 0.52;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-sel-dot {
+  fill: var(--info);
+  stroke: var(--info-foreground, var(--card));
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-abd-caption {
+  font-size: 10.5px;
+  fill: var(--muted-foreground);
+  pointer-events: none;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-foot {
+  padding: 8px 10px;
+  background: var(--card);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-selected {
+  font-size: 12px;
+  color: var(--foreground);
+  font-weight: 500;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-selected strong {
+  color: var(--info-ink, var(--info));
+  font-weight: 600;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-zoom-btn,
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-unsure {
+  width: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-zoom-btn {
+  border: 1px solid color-mix(in oklab, var(--info) 35%, transparent);
+  background: var(--info-soft, color-mix(in oklab, var(--info) 12%, var(--card)));
+  color: var(--info-ink, var(--info));
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-unsure {
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+[data-cm-openui-node="BodyAtlas"] .cm-atlas-unsure.is-selected {
+  border-color: var(--info);
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+}
+[data-cm-openui-node="BodyAtlas"] button[data-atlas-send] {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  font-weight: 600;
+}
+
+/* ── OpenUI Controlled Patient Intake Cards (yuh7741 light-card aesthetic, semantic tokens, strict CSP) ── */
+.cm-openui-widget-slot {
+  margin-top: 8px;
+  white-space: normal;
+}
+
+[data-cm-openui-node].cm-openui-quick-replies-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+
+[data-cm-openui-node] .cm-openui-quick-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--info) 28%, var(--border));
+  background: var(--info-soft, color-mix(in oklab, var(--info) 9%, var(--card)));
+  color: var(--info-ink, var(--foreground));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, transform 80ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn:hover:not(:disabled) {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-active {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+  color: var(--info-ink, var(--foreground));
+  font-weight: 600;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-selected,
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny.is-selected {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 18%, var(--card));
+  color: var(--info-ink, var(--info));
+  font-weight: 600;
+}
+
+[data-cm-openui-node] .cm-openui-quick-btn.is-selected:hover:not(:disabled),
+[data-cm-openui-node] .cm-openui-quick-btn.is-deny.is-selected:hover:not(:disabled) {
+  border-color: var(--info);
+  background: color-mix(in oklab, var(--info) 24%, var(--card));
+  color: var(--info-ink, var(--info));
+}
+
+[data-cm-openui-node] .cm-openui-quick-submit {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--info);
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 110ms ease, transform 80ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-quick-submit:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+[data-cm-openui-node] .cm-openui-date-pop {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.cm-openui-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  white-space: normal;
+  box-shadow: 0 2px 8px color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.cm-openui-card-atlas {
+  padding: 10px;
+}
+
+.cm-openui-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cm-openui-sec-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.35;
+}
+
+.cm-openui-title-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-openui-sec-sub {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.cm-openui-hint {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted-foreground);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.cm-openui-capsules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cm-openui-deny-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+[data-cm-openui-node] .cm-openui-cap {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-cap:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--background);
+}
+
+[data-cm-openui-node] .cm-openui-cap.is-muted {
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-color: var(--border);
+}
+
+[data-cm-openui-node] .cm-openui-cap.is-selected {
+  border-color: var(--info);
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  font-weight: 600;
+}
+
+.cm-openui-tile-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+[data-cm-openui-node] .cm-openui-tile {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+[data-cm-openui-node] .cm-openui-tile:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--card);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-muted {
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-selected {
+  border-color: var(--info);
+  background: var(--info-soft, color-mix(in oklab, var(--info) 11%, var(--card)));
+}
+
+.cm-openui-tile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cm-openui-tile-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+
+[data-cm-openui-node] .cm-openui-tile.is-selected .cm-openui-tile-title {
+  color: var(--info-ink, var(--info));
+}
+
+.cm-openui-tile-desc {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+.cm-openui-tile-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cm-openui-sev-box {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cm-openui-sev-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cm-openui-sev-face {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cm-openui-sev-svg {
+  width: 28px;
+  height: 28px;
+}
+
+.cm-openui-temp-badge {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-sev-face[data-tier="none"],
+.cm-openui-sev-face[data-tier="mild"] {
+  background: var(--success-soft, color-mix(in oklab, var(--success) 12%, var(--card)));
+  color: var(--success);
+}
+
+.cm-openui-sev-face[data-tier="moderate"] {
+  background: var(--warning-soft, color-mix(in oklab, var(--warning) 14%, var(--card)));
+  color: var(--warning);
+}
+
+.cm-openui-sev-face[data-tier="severe"],
+.cm-openui-sev-face[data-tier="extreme"] {
+  background: color-mix(in oklab, var(--destructive) 12%, var(--card));
+  color: var(--destructive);
+}
+
+.cm-openui-sev-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cm-openui-sev-score {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-sev-score[data-tier="none"],
+.cm-openui-sev-score[data-tier="mild"] {
+  color: var(--success);
+}
+
+.cm-openui-sev-score[data-tier="moderate"] {
+  color: var(--warning);
+}
+
+.cm-openui-sev-score[data-tier="severe"],
+.cm-openui-sev-score[data-tier="extreme"] {
+  color: var(--destructive);
+}
+
+.cm-openui-sev-desc {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range {
+  display: block;
+  width: 100%;
+  height: 6px;
+  min-height: 6px;
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--success) 0%, var(--warning) 52%, var(--destructive) 100%);
+  outline: none;
+  cursor: pointer;
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--foreground);
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+[data-cm-openui-node="ScaleSlider"] input[type="range"].cm-openui-sev-range::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--foreground);
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.cm-openui-sev-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-openui-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-cm-openui-node] input.cm-openui-input {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 15px;
+}
+
+[data-cm-openui-node] input.cm-openui-input:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+.cm-openui-unit {
+  font-size: 14px;
+  color: var(--muted-foreground);
+  flex: none;
+}
+
+.cm-openui-inline-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--destructive);
+}
+
+.cm-openui-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.cm-openui-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-cm-openui-node] .cm-openui-btn-primary,
+[data-cm-openui-node] .cm-openui-btn-ghost {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 112px;
+  width: auto;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  padding: 0 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-cm-openui-node] .cm-openui-btn-primary {
+  border: 1px solid transparent;
+  background: var(--info);
+  color: var(--info-foreground, var(--card));
+}
+
+[data-cm-openui-node] .cm-openui-btn-ghost {
+  border: 1px solid var(--border-strong);
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+[data-cm-openui-node] button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.cm-openui-record-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cm-openui-record-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 13.5px;
+}
+
+.cm-openui-record-meta {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.cm-openui-conflict-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cm-openui-conflict-box > div {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+.cm-openui-conflict-box p {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  color: var(--foreground);
+}
+
+.cm-openui-conflict-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
 }

@@ -69,9 +69,10 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
       const url = width === 390 ? await scan() : await link()
       try { await page.goto(url) } catch { throw new Error('诊前入口导航失败') }
       const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-      await click('本人')
-      await page.getByRole('menuitemradio', { name: '帮家人填写' }).click()
-      await expect(page.getByRole('button', { name: '帮家人填写' })).toBeVisible()
+      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+      await click('帮家人填写')
+      await expect(page.getByText('好的，帮家人填写。')).toBeVisible()
+      await expect(page.locator('.who.proxy')).toContainText('帮家人填写')
       await expect(page.locator('form')).toHaveCount(1)
       expect(new URL(page.url()).hash).toBe('')
       await page.getByLabel('回复').fill('发热')
@@ -80,7 +81,7 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
       verifyPatientEntry(patientRoot, (await scripts.settled()).map(script => new URL(script).pathname))
       if (width === 768) {
         await page.goto(await link())
-        await expect(page.getByRole('button', { name: '本人' })).toBeVisible()
+        await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
         await expect(page.getByLabel('回复')).toHaveValue('')
         await page.getByLabel('回复').fill('想请医生看看')
         await click('发送')
@@ -171,13 +172,13 @@ test('诊前入口首次兑换遇网络或服务暂故障可原位重试，失�
       expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
 
       await retry.click()
-      await expect(page.getByRole('button', { name: '本人', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
       await expect(retry).toHaveCount(0)
       expect(attempt).toBe(3)
       expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
 
       await page.reload()
-      await expect(page.getByRole('button', { name: '本人', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
 
       await page.unrouteAll({ behavior: 'wait' })
       try { await page.goto(server.origin + '/p/previsit#invalid-previsit-token') } catch { throw new Error('失效诊前入口导航失败') }

@@ -222,9 +222,70 @@ export type PatientFollowupWithdrawPlanResponse = z.infer<typeof patientFollowup
 
 const documentVersion = z.strictObject({ documentId: z.uuid(), version: z.int().check(z.positive()) })
 const reportLabel = z.string().check(z.trim(), z.minLength(1), z.maxLength(120), z.regex(/^[^\r\n]+$/))
-export const recognitionSchema = z.strictObject({ name: reportLabel, source: reportLabel, date: z.iso.date() })
+const recognitionShortText = z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(/^[^\r\n]+$/))
+const recognitionSummaryText = z.string().check(z.trim(), z.minLength(1), z.maxLength(400), z.regex(/^[^\r\n]+$/))
+export const documentCategorySchema = z.enum(['report', 'medication-box', 'prescription', 'other', 'irrelevant', 'unrecognized'])
+export type DocumentCategory = z.infer<typeof documentCategorySchema>
+export const recognitionReportItemSchema = z.strictObject({
+  name: recognitionShortText,
+  value: recognitionShortText,
+  unit: z.optional(recognitionShortText),
+  reference: z.optional(recognitionShortText),
+  flag: z.optional(z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常'])),
+  status: z.optional(z.enum(['high', 'low', 'marked', 'within', 'unknown', 'conflict'])),
+  explanation: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(240), z.regex(/^[^\r\n]+$/))),
+})
+export type RecognitionReportItem = z.infer<typeof recognitionReportItemSchema>
+export const recognitionMedicationSchema = z.strictObject({
+  name: reportLabel,
+  genericName: z.optional(reportLabel),
+  specification: z.optional(recognitionShortText),
+  manufacturer: z.optional(reportLabel),
+  packageDirections: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(240), z.regex(/^[^\r\n]+$/))),
+})
+export type RecognitionMedication = z.infer<typeof recognitionMedicationSchema>
+export const recognitionSchema = z.strictObject({
+  name: reportLabel,
+  source: reportLabel,
+  date: z.iso.date(),
+  category: z.optional(documentCategorySchema),
+  summary: z.optional(recognitionSummaryText),
+  reportKind: z.optional(z.enum(['lab', 'exam'])),
+  reportItems: z.optional(z.array(recognitionReportItemSchema).check(z.maxLength(32))),
+  medications: z.optional(z.array(recognitionMedicationSchema).check(z.maxLength(16))),
+  duplicateOf: z.optional(z.uuid()),
+  relevant: z.optional(z.boolean()),
+  recognizedAt: z.optional(z.iso.datetime()),
+})
 export type DocumentRecognition = z.infer<typeof recognitionSchema>
-export const documentReceiptSchema = z.extend(documentVersion, { recognition: z.optional(recognitionSchema) })
+export const documentReceiptSchema = z.extend(documentVersion, {
+  recognition: z.optional(recognitionSchema),
+  duplicateOf: z.optional(z.uuid()),
+})
+export type DocumentReceipt = z.infer<typeof documentReceiptSchema>
+export const documentRecognitionResponseSchema = z.discriminatedUnion('status', [
+  z.extend(documentVersion, {
+    status: z.literal('recognized'),
+    recognition: recognitionSchema,
+    duplicateOf: z.optional(z.uuid()),
+  }),
+  z.extend(documentVersion, {
+    status: z.literal('unrecognized'),
+    recognition: z.optional(recognitionSchema),
+    duplicateOf: z.optional(z.uuid()),
+  }),
+  z.extend(documentVersion, {
+    status: z.literal('withdrawn'),
+  }),
+])
+export type DocumentRecognitionResponse = z.infer<typeof documentRecognitionResponseSchema>
+const patientDocumentListItemSchema = z.extend(documentVersion, {
+  uploadedAt: z.iso.datetime(),
+  status: z.enum(['pending', 'archived', 'expired']),
+  supplements: z.nullable(z.uuid()),
+  recognition: z.optional(recognitionSchema),
+  duplicateOf: z.optional(z.uuid()),
+})
 export const patientDocumentsSchema = z.strictObject({
   materialTitle: z.optional(z.string()),
   replaceable: z.optional(z.array(z.extend(documentVersion, {
@@ -232,10 +293,8 @@ export const patientDocumentsSchema = z.strictObject({
   }))),
   verified: z.boolean(), fileBytes: z.int().check(z.positive()),
   canVerify: z.optional(z.boolean()),
-  documents: z.array(z.extend(documentVersion, {
-    uploadedAt: z.iso.datetime(), status: z.enum(['pending', 'archived', 'expired']),
-    supplements: z.nullable(z.uuid()),
-  })),
+  documents: z.array(patientDocumentListItemSchema),
+  ownDocuments: z.optional(z.array(patientDocumentListItemSchema)),
 })
 export type PatientDocuments = z.infer<typeof patientDocumentsSchema>
 
@@ -306,6 +365,9 @@ const prescription = z.strictObject({
 })
 const document = z.strictObject({
   type: z.literal('document'), id, name: cardLabel, origin: z.enum(['hospital', 'external']), date: z.iso.date(), source: cardLabel,
+  category: z.optional(documentCategorySchema),
+  summary: z.optional(recognitionSummaryText),
+  recognitionJson: z.optional(z.string().check(z.maxLength(16_384))),
 })
 export const previsitRecordSchema = z.discriminatedUnion('type', [metric, prescription, document])
 export type PrevisitRecord = z.infer<typeof previsitRecordSchema>
@@ -368,3 +430,56 @@ export const intakeViewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean(), sandbox: z.optional(z.boolean()) }),
 ])
 export type IntakeView = z.infer<typeof intakeViewSchema>
+
+// ── Isolated Trial Previsit Pool Schemas (Zero Formal SQLite Writes) ─────────
+
+export const DEFAULT_PREVISIT_TRIAL_MAX_SLOTS = 15
+
+export const previsitTrialProfileSchema = z.enum([
+  'ent',
+  'cardiology',
+  'general',
+  'gastroenterology',
+  'endocrinology',
+])
+export type PrevisitTrialProfile = z.infer<typeof previsitTrialProfileSchema>
+
+export interface PrevisitTrialProfileSpec {
+  readonly profile: PrevisitTrialProfile
+  readonly departmentId: string
+  readonly departmentCode: string
+  readonly nameZh: string
+  readonly nameEn: string
+}
+
+export const PREVISIT_TRIAL_PROFILES: readonly PrevisitTrialProfileSpec[] = [
+  { profile: 'ent', departmentId: 'department-ent', departmentCode: 'ENT', nameZh: '耳科', nameEn: 'Otology' },
+  { profile: 'cardiology', departmentId: 'department-cardiology', departmentCode: 'CARD', nameZh: '心血管内科', nameEn: 'Cardiology' },
+  { profile: 'general', departmentId: 'department-general-medicine', departmentCode: 'GM', nameZh: '全科医学科', nameEn: 'General Medicine' },
+  { profile: 'gastroenterology', departmentId: 'department-gastroenterology', departmentCode: 'GI', nameZh: '消化内科', nameEn: 'Gastroenterology' },
+  { profile: 'endocrinology', departmentId: 'department-endocrinology', departmentCode: 'ENDO', nameZh: '内分泌科', nameEn: 'Endocrinology' },
+] as const
+
+export function resolvePrevisitTrialProfile(profile?: PrevisitTrialProfile): PrevisitTrialProfileSpec {
+  return PREVISIT_TRIAL_PROFILES.find(item => item.profile === (profile ?? 'ent')) ?? PREVISIT_TRIAL_PROFILES[0]!
+}
+
+export const previsitTrialIssueInputSchema = z.strictObject({
+  profile: z.optional(previsitTrialProfileSchema),
+})
+export type PrevisitTrialIssueInput = z.infer<typeof previsitTrialIssueInputSchema>
+
+export const previsitTrialIssueResponseSchema = z.strictObject({
+  sessionId: z.uuid(),
+  scopeKind: z.literal('previsit'),
+  scopeId: z.string().check(z.minLength(1), z.maxLength(256)),
+  expiresAt: z.iso.datetime({ offset: true }),
+  slotNumber: z.int().check(z.positive()),
+  activeCount: z.int().check(z.positive()),
+  maxSlots: z.int().check(z.positive()),
+  profile: previsitTrialProfileSchema,
+  departmentNameZh: z.string().check(z.minLength(1), z.maxLength(128)),
+  departmentNameEn: z.string().check(z.minLength(1), z.maxLength(128)),
+  entryPath: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
+})
+export type PrevisitTrialIssueResponse = z.infer<typeof previsitTrialIssueResponseSchema>

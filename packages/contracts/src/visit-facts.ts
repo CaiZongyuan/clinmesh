@@ -75,9 +75,12 @@ const fact = z.strictObject({
   concept: visitFactConceptSchema,
   conceptName: conceptName.optional(),
   status: z.enum(['present', 'absent', 'unknown', 'not-asked']),
+  unknownReason: z.enum(['unsure', 'declined']).optional(),
   q: qualifiers,
   time: text.nullable(),
   sources: z.array(visitFactSourceSchema).min(1).max(64),
+}).refine(({ status, unknownReason }) => unknownReason === undefined || status === 'unknown', {
+  path: ['unknownReason'], message: '仅不详状态可标明未知或拒答原因',
 }).refine(({ concept, conceptName }) => inVocabulary(concept) ? conceptName === undefined : conceptName !== undefined, {
   path: ['conceptName'], message: '词表外概念必须提供中文名称，词表内概念统一使用词表名称',
 }).refine(({ concept, q }) => !inVocabulary(concept) || visitFactVocabulary.shape[concept].safeParse(q).success, {

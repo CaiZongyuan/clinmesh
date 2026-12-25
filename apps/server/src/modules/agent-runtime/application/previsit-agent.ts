@@ -1,12 +1,143 @@
 import { defineDoc, defineExtension, defineTool, ProviderDoc, type Conversation, type ConversationId, type Harness } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { z } from 'zod'
-import type { KernelModelExecutionPort } from '../../../kernel/index.ts'
+import type {
+  KernelModelExecutionPort,
+  PrevisitMultiStepMessage,
+  PrevisitMultiStepProvider,
+  PrevisitMultiStepToolExecutionResult,
+  PrevisitMultiStepTurnInput,
+  PrevisitMultiStepTurnOutcome,
+  PrevisitMultiStepUsage,
+} from '../../../kernel/index.ts'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/llm-runtime'
 import type { ClinMeshProviderRegistry } from '../../../infrastructure/agents/byok-provider-resolver.ts'
 
 const index = defineDoc<{ tasks: Record<string, ConversationId> }>({
   kind: 'clinmesh.previsit_index', version: 1, scope: 'session', initial: () => ({ tasks: {} }), checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+})
+
+export type PrevisitMultiStepTraceToolResult = {
+  toolName: string
+  ok: boolean
+  summary: string
+}
+
+export type PrevisitMultiStepTraceEntry = {
+  requestId: string
+  status: PrevisitMultiStepTurnOutcome['status']
+  stepsUsed: number
+  toolCallsUsed: number
+  skills: string[]
+  toolsUsed: string[]
+  model: string | null
+  provider: string | null
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  reason: string | null
+  at: string
+  durationMs?: number | null
+  toolResults?: PrevisitMultiStepTraceToolResult[]
+  authorizedContextSummary?: string | null
+  patientText?: string | null
+  assistantReply?: string | null
+}
+
+let previsitTraceWriteFailureHook: (() => Error | null) | null = null
+
+export function setPrevisitTraceWriteFailureForTest(hook: (() => Error | null) | null): void {
+  previsitTraceWriteFailureHook = hook
+}
+
+function stripReasoningTags(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
+    .trim()
+}
+
+function sanitizeTraceSummary(raw: string, maxLen = 240): string {
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/giu, '')
+    .replace(/data:(?:image|application)\/[^;\s]+;base64,[A-Za-z0-9+/=]+/giu, '[media-redacted]')
+    .replace(/(?:Bearer\s+[\w.\-+/=]+|sk-[A-Za-z0-9_-]{8,})/gi, '[key-redacted]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)1[3-9]\d{9}(?!\d)/gi, '[pii-redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
+}
+
+const tracePayloadMetaSchema = z.object({
+  text: z.string().optional(),
+  registration: z.object({
+    department: z.string().optional(),
+    visitDate: z.string().optional(),
+  }).optional(),
+  records: z.array(z.unknown()).optional(),
+  materialExcerpts: z.array(z.unknown()).optional(),
+})
+
+function extractTracePayloadMeta(rawPayload: string): {
+  patientText: string | null
+  authorizedContextSummary: string | null
+} {
+  try {
+    const parsedResult = tracePayloadMetaSchema.safeParse(JSON.parse(rawPayload))
+    if (!parsedResult.success) return { patientText: null, authorizedContextSummary: null }
+    const parsed = parsedResult.data
+    const patientText = parsed.text && parsed.text.trim().length > 0
+      ? sanitizeTraceSummary(parsed.text, 400)
+      : null
+    const parts: string[] = []
+    if (parsed.registration) {
+      const { department: dep, visitDate } = parsed.registration
+      if (dep || visitDate) parts.push([dep, visitDate].filter(Boolean).join(' · '))
+    }
+    if (parsed.records) {
+      parts.push(`records:${parsed.records.length}`)
+    }
+    if (parsed.materialExcerpts && parsed.materialExcerpts.length > 0) {
+      parts.push(`materials:${parsed.materialExcerpts.length}`)
+    }
+    return {
+      patientText,
+      authorizedContextSummary: parts.length > 0 ? sanitizeTraceSummary(parts.join(' | '), 240) : null,
+    }
+  } catch {
+    return { patientText: null, authorizedContextSummary: null }
+  }
+}
+
+function summarizeToolResult(result: unknown): string {
+  try {
+    const text = typeof result === 'string' ? result : JSON.stringify(result)
+    return sanitizeTraceSummary(text ?? '', 200)
+  } catch {
+    return 'unavailable'
+  }
+}
+
+export async function readPrevisitMultiStepTrace(
+  harness: Harness,
+  taskKey: string,
+): Promise<readonly PrevisitMultiStepTraceEntry[]> {
+  const ctx = BACKGROUND_CONTEXT
+  const conversationId = (await harness.snapshot(index, ctx))?.tasks[taskKey]
+  if (conversationId === undefined) return []
+  const doc = await harness.snapshot(previsitMultiStepTraceDoc, conversationId, ctx)
+  return doc?.turns ? structuredClone(doc.turns) : []
+}
+
+const previsitMultiStepTraceDoc = defineDoc<{ turns: PrevisitMultiStepTraceEntry[] }>({
+  kind: 'clinmesh.previsit_multistep_trace',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({ turns: [] }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 })
 
 // 单次工具调用把本轮事实与回复作为一个候选批次交还给患者命令。工具自身没有数据库写权限。
@@ -89,4 +220,259 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
     signal.removeEventListener('abort', abort)
     providers.releaseTurn(providerSessionId, token)
   }
+}
+
+export async function runMultiStepPrevisitTurn(
+  harness: Harness,
+  provider: PrevisitMultiStepProvider,
+  input: PrevisitMultiStepTurnInput,
+): Promise<PrevisitMultiStepTurnOutcome> {
+  const ctx = BACKGROUND_CONTEXT
+  const maxSteps = Math.max(1, Math.min(input.maxSteps ?? 6, 6))
+  const maxToolCalls = Math.max(1, Math.min(input.maxToolCalls ?? 12, 12))
+  const current = (await harness.snapshot(index, ctx))?.tasks[input.taskKey]
+  const conversation = current
+    ? await harness.conversation(current, ctx)
+    : await harness.createConversation({
+        ownership: { kind: 'ownerless' },
+        agent: { extensions: [previsitExtension], tools: [submit] },
+        init: async (tx, id) => {
+          const doc = await tx.doc(index)
+          if (doc.tasks[input.taskKey]) throw new Error('该预问诊任务已有会话')
+          doc.tasks[input.taskKey] = id
+          await tx.doc(ProviderDoc, id)
+        },
+      }, ctx)
+  if (!conversation) {
+    return { status: 'unavailable', stepsUsed: 0, toolCallsUsed: 0, previewEmitted: false, reason: 'conversation_unavailable' }
+  }
+
+  const messages: PrevisitMultiStepMessage[] = [{ role: 'user', content: input.userPayload }]
+  const toolByName = new Map(input.tools.map(tool => [tool.name, tool]))
+  const hasTerminalTools = input.tools.some(tool => tool.terminal === true)
+  const seenCallIds = new Set<string>()
+  const toolsUsed: string[] = []
+  const toolResults: PrevisitMultiStepTraceToolResult[] = []
+  const startedAtMs = Date.now()
+  const payloadMeta = extractTracePayloadMeta(input.userPayload)
+  let terminal = false
+  let retrySelection = false
+  let lastPreview = ''
+  let previewEmitted = false
+  let stepsUsed = 0
+  let toolCallsUsed = 0
+  let lastModel: string | undefined
+  let lastProvider: string | undefined
+  let lastUsage: PrevisitMultiStepUsage | undefined
+
+  const persistTrace = async (outcome: PrevisitMultiStepTurnOutcome) => {
+    try {
+      const injectedFailure = previsitTraceWriteFailureHook?.()
+      if (injectedFailure) throw injectedFailure
+      await conversation.commit(async tx => {
+        const doc = await tx.doc(previsitMultiStepTraceDoc, conversation.id)
+        doc.turns.push({
+          requestId: input.requestId,
+          status: outcome.status,
+          stepsUsed: outcome.stepsUsed,
+          toolCallsUsed: outcome.toolCallsUsed,
+          skills: [...(input.skills ?? [])],
+          toolsUsed: [...toolsUsed],
+          model: lastModel ?? null,
+          provider: lastProvider ?? null,
+          inputTokens: lastUsage?.inputTokens ?? null,
+          outputTokens: lastUsage?.outputTokens ?? null,
+          totalTokens: lastUsage?.totalTokens ?? null,
+          reason: outcome.status !== 'completed' ? outcome.reason : null,
+          at: new Date().toISOString(),
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          toolResults: [...toolResults],
+          authorizedContextSummary: payloadMeta.authorizedContextSummary,
+          patientText: payloadMeta.patientText,
+          assistantReply: outcome.status === 'completed' ? sanitizeTraceSummary(outcome.reply, 500) : null,
+        })
+      }, ctx)
+    } catch {
+      // 监控与诊断写入异常不得阻断患者提交。
+    }
+  }
+
+  const finalize = async (outcome: PrevisitMultiStepTurnOutcome) => {
+    await persistTrace(outcome)
+    return outcome
+  }
+
+  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
+    if (input.signal.aborted) {
+      return finalize({ status: 'aborted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'aborted' })
+    }
+    if (!terminal && stepIndex === maxSteps - 1) {
+      return finalize({ status: 'budget_exhausted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'step_budget_before_terminal' })
+    }
+    const selectionOnly = !terminal && hasTerminalTools && (retrySelection || stepIndex === maxSteps - 2)
+    const offeredTools = terminal
+      ? []
+      : selectionOnly
+        ? input.tools.filter(tool => tool.terminal === true)
+        : input.tools
+
+    input.onProgress?.({ phase: terminal ? 'composing' : 'thinking', step: stepIndex + 1 })
+
+    let streamed = ''
+    let overflowed = false
+    const onTextDelta = terminal
+      ? (delta: string) => {
+          if (input.signal.aborted || overflowed) return
+          streamed += delta
+          if (streamed.length > 500) {
+            overflowed = true
+            return
+          }
+          if (streamed.trimStart().startsWith('<') && !/<\/(?:think|thinking)>/iu.test(streamed)) return
+          if (/<(?:think|thinking)>[\s\S]*$/iu.test(streamed.replace(/<(?:think|thinking)>[\s\S]*?<\/(?:think|thinking)>/giu, ''))) return
+          const next = stripReasoningTags(streamed)
+          if (!next || /^[`[{]/u.test(next) || next === lastPreview) return
+          if (input.validatePreview && !input.validatePreview(next)) return
+          lastPreview = next
+          previewEmitted = true
+          input.onPreview?.(next)
+        }
+      : undefined
+
+    let stepResult
+    stepsUsed = stepIndex + 1
+    try {
+      stepResult = await provider.runStep({
+        stepIndex: stepIndex + 1,
+        instructions: input.instructions,
+        messages: [...messages],
+        tools: offeredTools,
+        signal: input.signal,
+        ...(onTextDelta !== undefined ? { onTextDelta } : {}),
+        ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+        ...(input.epoch !== undefined ? { epoch: input.epoch } : {}),
+        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        requestId: input.requestId,
+      })
+    } catch {
+      if (input.signal.aborted) {
+        return finalize({ status: 'aborted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'aborted' })
+      }
+      return finalize({ status: 'unavailable', stepsUsed, toolCallsUsed, previewEmitted, reason: 'provider_error' })
+    }
+
+    if (stepResult.model !== undefined) lastModel = stepResult.model
+    if (stepResult.provider !== undefined) lastProvider = stepResult.provider
+    if (stepResult.usage !== undefined) {
+      lastUsage = {
+        inputTokens: (lastUsage?.inputTokens ?? 0) + (stepResult.usage.inputTokens ?? 0),
+        outputTokens: (lastUsage?.outputTokens ?? 0) + (stepResult.usage.outputTokens ?? 0),
+        totalTokens: (lastUsage?.totalTokens ?? 0) + (stepResult.usage.totalTokens ?? 0),
+      }
+    }
+
+    if (input.signal.aborted || stepResult.stopReason === 'aborted') {
+      return finalize({ status: 'aborted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'aborted' })
+    }
+    if (stepResult.stopReason === 'error') {
+      return finalize({ status: 'unavailable', stepsUsed, toolCallsUsed, previewEmitted, reason: 'step_error' })
+    }
+    if (stepResult.stopReason === 'length' || overflowed) {
+      return finalize({ status: 'invalid_format', stepsUsed, toolCallsUsed, previewEmitted, reason: 'reply_length_exceeded' })
+    }
+
+    const calls = stepResult.toolCalls
+    if (calls.length === 0) {
+      if (!terminal) {
+        if (retrySelection || stepIndex >= maxSteps - 2) {
+          return finalize({ status: 'invalid_format', stepsUsed, toolCallsUsed, previewEmitted, reason: 'missing_terminal_tool' })
+        }
+        retrySelection = true
+        messages.push(
+          { role: 'assistant', text: stepResult.text, toolCalls: [] },
+          { role: 'user', content: '上一条文字尚未发布，请先选择一个作答工具（提问控件、保留原问题或收尾）。' },
+        )
+        continue
+      }
+      const finalText = stripReasoningTags(stepResult.text)
+      if (!finalText || finalText.length > 500 || /^[`[{]/u.test(finalText)) {
+        return finalize({
+          status: previewEmitted ? 'preview_mismatch' : 'invalid_format',
+          stepsUsed,
+          toolCallsUsed,
+          previewEmitted,
+          reason: 'invalid_final_reply',
+        })
+      }
+      if (lastPreview && !finalText.startsWith(lastPreview)) {
+        return finalize({ status: 'preview_mismatch', stepsUsed, toolCallsUsed, previewEmitted: true, reason: 'preview_final_mismatch' })
+      }
+      if (input.validateFinalReply && !input.validateFinalReply(finalText)) {
+        return finalize({
+          status: previewEmitted ? 'preview_mismatch' : 'invalid_format',
+          stepsUsed,
+          toolCallsUsed,
+          previewEmitted,
+          reason: 'final_reply_guard',
+        })
+      }
+      return finalize({
+        status: 'completed',
+        reply: finalText,
+        stepsUsed,
+        toolCallsUsed,
+        previewEmitted,
+        ...(lastModel !== undefined ? { model: lastModel } : {}),
+        ...(lastProvider !== undefined ? { provider: lastProvider } : {}),
+        ...(lastUsage !== undefined ? { usage: lastUsage } : {}),
+      })
+    }
+
+    if (terminal) {
+      return finalize({ status: 'invalid_format', stepsUsed, toolCallsUsed, previewEmitted, reason: 'unexpected_tool_after_terminal' })
+    }
+    if (toolCallsUsed + calls.length > maxToolCalls) {
+      return finalize({ status: 'budget_exhausted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'tool_call_budget_exceeded' })
+    }
+
+    messages.push({ role: 'assistant', text: stepResult.text, toolCalls: calls })
+    const badOrder = calls.slice(0, -1).some(call => toolByName.get(call.name)?.terminal === true)
+    let batchFailed = false
+    for (const call of calls) {
+      if (!call.id || seenCallIds.has(call.id)) {
+        return finalize({ status: 'invalid_format', stepsUsed, toolCallsUsed, previewEmitted, reason: 'invalid_tool_call_id' })
+      }
+      seenCallIds.add(call.id)
+      toolCallsUsed += 1
+      toolsUsed.push(call.name)
+      const offered = offeredTools.some(tool => tool.name === call.name)
+      const isTerminalCall = toolByName.get(call.name)?.terminal === true
+      const execResult: PrevisitMultiStepToolExecutionResult = badOrder
+        ? { result: { error: '请先执行查询或暂存工具，再在最后选择一个作答工具。' }, error: true }
+        : !offered
+          ? { result: { error: `当前轮次不可调用工具 ${call.name}，请改用已开放的工具。` }, error: true }
+          : call.argumentsError
+            ? { result: { error: '工具参数 JSON 解析失败，请核对参数格式后重试。' }, error: true }
+            : batchFailed && isTerminalCall
+              ? { result: { error: '同批次前置暂存工具存在报错，已暂停提交该提问工具；请先按上方报错修正暂存参数后再调用提问工具。' }, error: true }
+              : input.executeTool(call.name, call.arguments)
+      toolResults.push({
+        toolName: call.name,
+        ok: !execResult.error,
+        summary: summarizeToolResult(execResult.result),
+      })
+      input.onProgress?.({ phase: 'tool', step: stepIndex + 1, tool: call.name })
+      terminal ||= Boolean(execResult.terminal)
+      batchFailed ||= Boolean(execResult.error)
+      messages.push({
+        role: 'toolResult',
+        toolCallId: call.id,
+        toolName: call.name,
+        isError: Boolean(execResult.error),
+        content: JSON.stringify(execResult.result),
+      })
+    }
+  }
+
+  return finalize({ status: 'budget_exhausted', stepsUsed, toolCallsUsed, previewEmitted, reason: 'step_budget_exceeded' })
 }

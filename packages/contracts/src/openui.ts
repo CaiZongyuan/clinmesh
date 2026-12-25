@@ -113,6 +113,13 @@ export const CLINMESH_OPENUI_PATIENT_LAYOUT_COMPONENTS = [
 
 export const CLINMESH_OPENUI_PATIENT_INTAKE_COMPONENTS = [
   'BodyAtlas',
+  'ChoiceCards',
+  'TimelinePills',
+  'ScaleSlider',
+  'NumberInputCard',
+  'MedicationCheckCard',
+  'DocumentUploadCard',
+  'ConflictResolveCard',
   'ConfirmCard',
 ] as const
 
@@ -627,13 +634,105 @@ export const CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS: Readonly<Record<Cli
   List: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List,
   KeyValue: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue,
   Progress: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress,
-  BodyAtlas: 'Front view body diagram. Args: (prompt)',
+  BodyAtlas: 'Interactive 3-view anatomical body diagram (front/back/abdomen). Args: (prompt, defaultView?)',
+  ChoiceCards: 'Controlled single- or multi-choice option cards or quick-reply capsules. Args: (title, options, multi?, submitLabel?)',
+  TimelinePills: 'Controlled onset timeline pills with optional exact date picker. Args: (title, options, allowExactDate?)',
+  ScaleSlider: 'Controlled severity or temperature slider with visual tier face. Args: (title, min, max, options?)',
+  NumberInputCard: 'Controlled bounded numeric input card with unit validation. Args: (title, unit, options?)',
+  MedicationCheckCard: 'Controlled medication verification card listing authorized records. Args: (title, prompt?, records?)',
+  DocumentUploadCard: 'Controlled external document upload prompt card. Args: (title, prompt?)',
+  ConflictResolveCard: 'Controlled conflict comparison card for reconciling earlier facts. Args: (title, previousValue, currentQuote, options)',
   ConfirmCard: 'Patient previsit summary review and confirmation card. Args: (title, summary, confirmLabel?, editLabel?)',
 }
 
+export const openUiPatientChoiceOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(60),
+  description: z.string().min(1).max(120).optional(),
+  role: z.enum(['normal', 'deny', 'unknown', 'decline']).optional(),
+  exclusive: z.boolean().optional(),
+})
+export type OpenUiPatientChoiceOption = z.infer<typeof openUiPatientChoiceOptionSchema>
+
+export const openUiPatientSimpleOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(60),
+})
+export type OpenUiPatientSimpleOption = z.infer<typeof openUiPatientSimpleOptionSchema>
+
+export const openUiPatientScaleTickSchema = z.object({
+  value: z.number().finite(),
+  label: z.string().min(1).max(24),
+})
+export type OpenUiPatientScaleTick = z.infer<typeof openUiPatientScaleTickSchema>
+
+export const openUiPatientMedicationRecordSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(240),
+  subtitle: z.string().max(240).optional(),
+  meta: z.string().max(240).optional(),
+})
+export type OpenUiPatientMedicationRecord = z.infer<typeof openUiPatientMedicationRecordSchema>
+
+export const openUiPatientScaleOptionsSchema = z.object({
+  step: z.number().positive().finite().optional(),
+  unit: z.string().min(1).max(16).optional(),
+  scaleType: z.enum(['pain', 'symptom', 'severity', 'temperature']).optional(),
+  ticks: z.array(openUiPatientScaleTickSchema).max(12).optional(),
+})
+export type OpenUiPatientScaleOptions = z.infer<typeof openUiPatientScaleOptionsSchema>
+
+export const openUiPatientNumberOptionsSchema = z.object({
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().positive().finite().optional(),
+  placeholder: z.string().min(1).max(60).optional(),
+})
+export type OpenUiPatientNumberOptions = z.infer<typeof openUiPatientNumberOptionsSchema>
+
 export function createClinMeshOpenUiPatientLeafSchemas() {
   return {
-    BodyAtlas: z.object({ prompt: z.string() }),
+    BodyAtlas: z.object({
+      prompt: z.string(),
+      defaultView: z.enum(['front', 'back', 'abdomen']).optional(),
+    }),
+    ChoiceCards: z.object({
+      title: z.string().min(1).max(80),
+      options: z.array(openUiPatientChoiceOptionSchema).min(2).max(10),
+      multi: z.boolean().optional(),
+      submitLabel: z.string().min(1).max(40).optional(),
+    }),
+    TimelinePills: z.object({
+      title: z.string().min(1).max(80),
+      options: z.array(openUiPatientSimpleOptionSchema).min(2).max(8),
+      allowExactDate: z.boolean().optional(),
+    }),
+    ScaleSlider: z.object({
+      title: z.string().min(1).max(80),
+      min: z.number().finite(),
+      max: z.number().finite(),
+      options: openUiPatientScaleOptionsSchema.optional(),
+    }),
+    NumberInputCard: z.object({
+      title: z.string().min(1).max(80),
+      unit: z.string().min(1).max(20),
+      options: openUiPatientNumberOptionsSchema.optional(),
+    }),
+    MedicationCheckCard: z.object({
+      title: z.string().min(1).max(80),
+      prompt: z.string().min(1).max(240).optional(),
+      records: z.array(openUiPatientMedicationRecordSchema).max(32).optional(),
+    }),
+    DocumentUploadCard: z.object({
+      title: z.string().min(1).max(80),
+      prompt: z.string().min(1).max(240).optional(),
+    }),
+    ConflictResolveCard: z.object({
+      title: z.string().min(1).max(80),
+      previousValue: z.string().min(1).max(240),
+      currentQuote: z.string().min(1).max(400),
+      options: z.array(openUiPatientSimpleOptionSchema).min(2).max(6),
+    }),
     ConfirmCard: z.object({
       title: z.string(),
       summary: z.string(),

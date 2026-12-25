@@ -109,7 +109,14 @@ function formatSeverity(value: SeverityValue, zh: boolean): string {
   return value.text ?? (zh ? '说不清' : 'Uncertain')
 }
 
-export function formatFactStatus(status: VisitFact['status'], zh: boolean): string {
+export function formatFactStatus(
+  status: VisitFact['status'],
+  zh: boolean,
+  unknownReason?: VisitFact['unknownReason'],
+): string {
+  if (status === 'unknown' && unknownReason === 'declined') {
+    return zh ? '拒答' : 'Declined'
+  }
   return zh ? STATUS_LABELS_ZH[status] : STATUS_LABELS_EN[status]
 }
 
@@ -172,7 +179,7 @@ function details(fact: LabelFact, zh: boolean, patient = false) {
   return parts
 }
 
-export function formatPatientFact(fact: LabelFact & Pick<VisitFact, 'status'>): string {
+export function formatPatientFact(fact: LabelFact & Pick<VisitFact, 'status' | 'unknownReason'>): string {
   const name = visitFactDisplayName(fact)
   const now = fact.concept.endsWith('.now') && name.startsWith('此刻')
   const topic = now ? name.slice(2) : fact.concept === 'symptom.syncope' ? '晕过去' : name
@@ -180,7 +187,7 @@ export function formatPatientFact(fact: LabelFact & Pick<VisitFact, 'status'>): 
   const statement = {
     present: verb + topic,
     absent: '没有' + verb + topic,
-    unknown: '说不清有没有' + verb + topic,
+    unknown: fact.unknownReason === 'declined' ? '暂不回答有没有' + verb + topic : '说不清有没有' + verb + topic,
     'not-asked': '有没有' + verb + topic,
   }[fact.status]
   const time = fact.time ?? (now ? '现在' : '')

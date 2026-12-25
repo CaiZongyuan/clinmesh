@@ -101,28 +101,37 @@ export async function drivePrevisitCaseOverHttp(
 
   let failure: string | undefined
   let lastComplaint: string | undefined
-  const provider: JsonChatCompletionsProvider | undefined = doctor && modelOptions ? {
-    supportsUsageAccounting: true,
-    supportsRequestControl: true,
-    async completeJson(input) {
-      if (failure) throw new Error(failure)
-      const client = new OpenAIChatCompletionsClient({
-        ...modelOptions.ai,
-        assertEndpointAllowed: url => runtime.resolvePort(DEPLOYMENT_POLICY_PORT)
-          .assertLlmEndpointAllowed({ baseUrl: url?.toString() ?? modelOptions.ai.baseUrl }),
-      })
-      try {
-        if (input.schemaName === 'doctor_recommendations') {
-          lastComplaint = z.object({ chiefComplaint: z.string().optional() }).parse(input.userPayload).chiefComplaint
-        }
-        return await client.completeJson({ ...input, model: 'gpt-5.6-luna', maxAttempts: 1, reasoningEffort: 'medium' })
-      } catch (error) {
-        failure = input.schemaName + ' 模型调用失败 ' + (error instanceof Error ? error.name : 'unknown')
-        if (error instanceof Error && 'code' in error && typeof error.code === 'string') failure += ' ' + error.code
-        throw error
-      }
-    },
-  } : undefined
+  let client: OpenAIChatCompletionsClient | undefined
+  const getClient = () => (client ??= new OpenAIChatCompletionsClient({
+    ...modelOptions!.ai,
+    assertEndpointAllowed: url => runtime.resolvePort(DEPLOYMENT_POLICY_PORT)
+      .assertLlmEndpointAllowed({ baseUrl: url?.toString() ?? modelOptions!.ai.baseUrl }),
+  }))
+  const provider: JsonChatCompletionsProvider | undefined = !unavailable && modelOptions
+    ? (doctor
+        ? {
+            supportsUsageAccounting: true,
+            supportsRequestControl: true,
+            async completeJson(input) {
+              if (failure) throw new Error(failure)
+              try {
+                if (input.schemaName === 'doctor_recommendations') {
+                  lastComplaint = z.object({ chiefComplaint: z.string().optional() }).parse(input.userPayload).chiefComplaint
+                }
+                return await getClient().completeJson({ ...input, model: 'gpt-5.6-luna', maxAttempts: 1, reasoningEffort: 'medium' })
+              } catch (error) {
+                failure = input.schemaName + ' 模型调用失败 ' + (error instanceof Error ? error.name : 'unknown')
+                if (error instanceof Error && 'code' in error && typeof error.code === 'string') failure += ' ' + error.code
+                throw error
+              }
+            },
+          }
+        : {
+            supportsUsageAccounting: true,
+            supportsRequestControl: true,
+            completeJson: input => getClient().completeJson(input),
+          })
+    : undefined
   const runtime = await createClinMeshRuntime({
     ...(provider && { chatCompletionsProvider: provider }),
     ...(unavailable ? {} : modelOptions),
