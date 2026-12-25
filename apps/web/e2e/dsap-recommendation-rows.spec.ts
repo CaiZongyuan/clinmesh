@@ -85,15 +85,17 @@ test('排雷清单：逐项进待签批检验项目并标来源与目的，已�
   const issuedItems = afterIssue.prompts.cards.find(card => card.category === 'rule-out-checklist' && card.packId === 'coronary-cad')!.ruleOutItems
   expect(issuedItems.find(item => item.id === 'd-dimer')!.status).toBe('ordered')
 
-  // 核实外院肌酐：走已有的受审计接口，成功后提示卡不含该事实。
+  // 外院肌酐：行内核实链接展示具体数值与日期，核实后保留数值并改显已核实。
   const verified = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/clinical-fact-verifications') && response.request().method() === 'POST')
+  await expect(creatinine).toContainText(/\d{4}-\d{2}-\d{2}/)
   await creatinine.getByRole('button', { name: '核实外院结果' }).click()
   const verifiedRes = await verified
   expect(verifiedRes.status()).toBe(200)
   const verifiedBody = await verifiedRes.json() as { auditId: string }
   expect(verifiedBody.auditId).not.toBe('')
   await expect(creatinine.getByRole('button', { name: '核实外院结果' })).toHaveCount(0)
-  await expect(creatinine).toContainText('已核实')
+  await expect(creatinine.locator('[data-external-verified]')).toContainText(/\d{4}-\d{2}-\d{2}/)
+  await expect(creatinine.locator('[data-external-verified]')).toContainText('外院结果已核实')
   const reported = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut, 'timing=report-arrived')
   expect(reported.prompts.cards.filter(card => card.suggestions.some(suggestion => suggestion.actionKind === 'verify-external-fact') && card.summary.includes('血清肌酐'))).toHaveLength(0)
 
@@ -139,6 +141,23 @@ test('识别包：仅存只提示识别卡时默认折叠为摘要条，展开�
   const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const labPackBar = labPanel.locator('[data-pack-suggestions]')
   await expect(labPackBar).toHaveAttribute('data-pack-suggestions-expanded', 'false')
+  // 独立「外院记录核实」区：直接展示每条外院 LDL-C 的具体数值与日期，逐条核实后保留数值并改显已核实；
+  // 且不重复渲染在只提示行内。
+  const verification = labPanel.getByRole('region', { name: '外院记录核实', exact: true })
+  await expect(verification).toBeVisible()
+  const result2023 = verification.locator('div').filter({ hasText: /5\.5 mmol\/L.*2023-09-12/ }).last()
+  const result2025 = verification.locator('div').filter({ hasText: /5\.8 mmol\/L.*2025-07-18/ }).last()
+  await expect(result2023.getByRole('button', { name: '核实外院结果' })).toBeVisible()
+  await expect(result2025.getByRole('button', { name: '核实外院结果' })).toBeVisible()
+  await shoot(page, 'familialHypercholesterolemia-external-before', verification)
+  const verified2023 = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/clinical-fact-verifications') && response.request().method() === 'POST')
+  await result2023.getByRole('button', { name: '核实外院结果' }).click()
+  expect((await verified2023).status()).toBe(200)
+  await expect(verification.locator('[data-external-verified]')).toContainText(/5\.5 mmol\/L.*2023-09-12/)
+  await expect(verification.locator('[data-external-verified]')).toContainText('外院结果已核实')
+  await expect(result2025.getByRole('button', { name: '核实外院结果' })).toBeVisible()
+  await shoot(page, 'familialHypercholesterolemia-external-after', verification)
+
   await labPackBar.getByRole('button', { name: '展开专病规则提示' }).click()
   const unavailable = workup.filter(item => !item.catalogItemId && item.catalogItemKind !== 'examination')
   expect(unavailable.length).toBeGreaterThan(0)
@@ -149,6 +168,7 @@ test('识别包：仅存只提示识别卡时默认折叠为摘要条，展开�
   for (const suggestion of workup) {
     const workupRow = labPanel.getByRole('group', { name: suggestion.labelZh })
     await expect(workupRow).toContainText(`${packTitle} · 只提示`)
+    await expect(workupRow.locator('[data-external-verify]')).toHaveCount(0)
     const canStage = suggestion.catalogItemKind === 'laboratory' && suggestion.reviewedService !== undefined
     await expect(workupRow.getByRole('button', { name: `加入待签批 ${suggestion.labelZh}`, exact: true })).toHaveCount(canStage ? 1 : 0)
   }
@@ -183,4 +203,11 @@ test('识别包：仅存只提示识别卡时默认折叠为摘要条，展开�
   await expect(panel.getByRole('group', { name: /（待排）$/ })).toHaveCount(0)
   const after = await readDsapPacksAndPrompts(page, dsapApp, familialHypercholesterolemia)
   expect(after.prompts.cards.some(item => item.category === 'recognition')).toBe(false)
+
+  // 忽略识别卡后切回检验页，尚未核实的 2025-07-18 外院结果仍保留在「外院记录核实」区可继续逐条核实。
+  await openWorkspaceTab(page, '检验')
+  await investigationCategoryTab(page, '检验', { exact: true }).click()
+  const afterVerifyRegion = labPanel.getByRole('region', { name: '外院记录核实', exact: true })
+  await expect(afterVerifyRegion).toContainText(/5\.8 mmol\/L.*2025-07-18/)
+  await expect(afterVerifyRegion.getByRole('button', { name: '核实外院结果' })).toBeVisible()
 })

@@ -1204,4 +1204,120 @@ describe('OutpatientPackSuggestionsSection', () => {
     })
     await waitFor(() => expect(document.querySelector('[data-pack-suggestions]')).toBeNull())
   })
+
+  it('识别包外院记录独立呈现于「外院记录核实」区：显示数值与日期，核实后原地保留数值并改显已核实，忽略识别提示后仍可核实余项', async () => {
+    const fhCard = card({
+      cardId: 'rec-fh-lab',
+      category: 'recognition',
+      diseaseNameZh: '家族性高胆固醇血症',
+      packId: 'p-1',
+      suggestions: [{
+        actionKind: 'draft-order',
+        allowedIndicationCodes: ['synthetic'],
+        catalogItemId: 'lab-ldl',
+        catalogItemKind: 'laboratory',
+        id: 'fh-ldl',
+        itemCodes: ['13457-7'],
+        labelZh: '低密度脂蛋白胆固醇测定（LDL-C 复核）',
+        reviewedService: { id: 'lab-ldl', outpatientBilling: null, version: 1 },
+      }],
+    })
+    const dismissedFhCard = {
+      ...fhCard,
+      dismissal: { auditId: 'aud-fh', dismissedAt: at, dismissedByActorId: 'doctor', note: '已阅识别提示，本次暂不处理', reasonCode: 'clinical-judgement' },
+      status: 'dismissed',
+    }
+    const ext2023 = card({
+      basedOnFactVersions: [{ factId: 'fact-ldl-2023', itemCode: '13457-7', recordId: 'obs-2023', recordType: 'Observation', recordVersion: '1' }],
+      cardId: 'ext-ldl-2023',
+      category: 'missing-fact',
+      factSummaryZh: '低密度脂蛋白胆固醇 (LDL-C) 5.5 mmol/L（2023-09-12）',
+      suggestions: [{ actionKind: 'verify-external-fact', id: 'v-2023', itemCodes: ['13457-7'], labelZh: '形式核实外院 LDL-C' }],
+      summary: '外院低密度脂蛋白胆固醇待形式核实',
+      timing: 'report-arrived',
+    })
+    const ext2025 = card({
+      basedOnFactVersions: [{ factId: 'fact-ldl-2025', itemCode: '13457-7', recordId: 'obs-2025', recordType: 'Observation', recordVersion: '1' }],
+      cardId: 'ext-ldl-2025',
+      category: 'missing-fact',
+      factSummaryZh: '低密度脂蛋白胆固醇 (LDL-C) 5.8 mmol/L（2025-07-18）',
+      suggestions: [{ actionKind: 'verify-external-fact', id: 'v-2025', itemCodes: ['13457-7'], labelZh: '形式核实外院 LDL-C' }],
+      summary: '外院低密度脂蛋白胆固醇待形式核实',
+      timing: 'report-arrived',
+    })
+    let dismissed = false
+    const verifiedIds = new Set<string>()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (init?.method === 'POST' && url.pathname.endsWith('/clinical-fact-verifications')) {
+        const parsed = JSON.parse(String(init.body)) as { input: { factId: string } }
+        verifiedIds.add(parsed.input.factId)
+        return Response.json({
+          auditId: 'aud-v',
+          data: {
+            fact: { ...reportedLedger().facts[0], factId: parsed.input.factId, qualityFlags: [], eligibleForScoringAndRedLine: true },
+            verification: {
+              decision: 'verified', factId: parsed.input.factId, itemCode: '13457-7', note: null, patientId: 'patient-1',
+              sourceReference: 'obs', sourceVersion: '1', subjectId: 'case-1', subjectKind: 'outpatient',
+              verificationId: 'ver-1', verifiedAt: at, verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: 'role',
+            },
+          },
+          effects: [],
+          requestId: 'req-v',
+          warnings: [],
+        })
+      }
+      if (init?.method === 'POST' && url.pathname.endsWith('/dismiss')) {
+        dismissed = true
+        return Response.json({ auditId: 'aud-fh', data: dismissedFhCard, effects: [], requestId: 'req-d', warnings: [] })
+      }
+      if (url.pathname.endsWith('/clinical-fact-ledger')) return Response.json(reportedLedger())
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        if (url.searchParams.get('timing') === 'report-arrived') {
+          const remaining = [
+            { card: ext2023, factId: 'fact-ldl-2023' },
+            { card: ext2025, factId: 'fact-ldl-2025' },
+          ].filter(item => !verifiedIds.has(item.factId)).map(item => item.card)
+          return Response.json(bundle(remaining))
+        }
+        return Response.json(bundle([dismissed ? dismissedFhCard : fhCard]))
+      }
+      return Response.json(packs)
+    }))
+
+    wrap(
+      <OutpatientPackSuggestionsSection
+        caseId="case-1"
+        enabled
+        kind="laboratory"
+        locale="zh-CN"
+        revision="r1"
+        scope="scope"
+      />,
+    )
+
+    // 识别提示条默认折叠，独立「外院记录核实」区直接展示两条带数值和日期的记录
+    const verifyRegion = await screen.findByRole('region', { name: '外院记录核实' })
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(verifyRegion.textContent).toContain('5.5 mmol/L（2023-09-12）')
+    expect(verifyRegion.textContent).toContain('5.8 mmol/L（2025-07-18）')
+    expect(verifyRegion.querySelectorAll('button')).toHaveLength(2)
+
+    const user = userEvent.setup()
+    await user.click(verifyRegion.querySelectorAll('button')[0]!)
+    await waitFor(() => {
+      const verifiedRow = verifyRegion.querySelector('[data-external-verified]')
+      expect(verifiedRow?.textContent).toContain('5.5 mmol/L（2023-09-12）')
+      expect(verifiedRow?.textContent).toContain('外院结果已核实')
+    })
+    expect(verifyRegion.querySelectorAll('button')).toHaveLength(1)
+
+    // 展开并忽略识别卡后，未核实的 2025-07-18 外院记录仍在独立核实区保留
+    await user.click(screen.getByRole('button', { name: '展开专病规则提示' }))
+    await user.click(screen.getByRole('button', { name: '忽略低密度脂蛋白胆固醇测定（LDL-C 复核）' }))
+    await waitFor(() => expect(document.querySelector('[data-pack-suggestions]')).toBeNull())
+    const stillVisibleRegion = screen.getByRole('region', { name: '外院记录核实' })
+    expect(stillVisibleRegion.textContent).toContain('5.8 mmol/L（2025-07-18）')
+    expect(stillVisibleRegion.querySelectorAll('button')).toHaveLength(1)
+  })
 })

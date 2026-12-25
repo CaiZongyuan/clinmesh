@@ -1882,7 +1882,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       }
     }
 
-    if (isActive && input.timing === 'report-arrived') {
+    if ((isActive || suggested) && input.timing === 'report-arrived') {
       // Newly arrived abnormal/critical findings & unverified external facts & longitudinal LDL comparison
       for (const fact of input.ledger.facts) {
         if (isFactSupersededOrInvalid(fact)) continue
@@ -1900,6 +1900,9 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             detail: reported
               ? `${sourceLabel}：“${fact.itemCode.display}”（${fact.value.rawText}），出处 ${fact.provenance.recordId} · 版本 ${fact.provenance.recordVersion}，采信前不作为确认或评分依据。`
               : `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
+            factSummaryZh: reported
+              ? `${sourceLabel} · ${formatClinicalFactSummaryZh([fact]) ?? fact.itemCode.display}`
+              : formatClinicalFactSummaryZh([fact]),
             indicator: 'warning',
             knowledgeSnapshotVersion: snapshotVersion,
             knowledgeStatus: packStatus,

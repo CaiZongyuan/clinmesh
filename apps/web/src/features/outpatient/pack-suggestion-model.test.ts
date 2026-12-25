@@ -96,8 +96,16 @@ describe('externalUnverifiedFacts', () => {
     basedOnFactVersions: [{ factId, itemCode: '2160-0', recordId: 'r', recordType: 'Observation', recordVersion: '3' }],
     suggestions: [{ actionKind: 'verify-external-fact', id: 'v', itemCodes: ['2160-0'], labelZh: '形式核实外院血清肌酐' }], ...extra,
   })
-  it('取待核实事实并按事实合并多个包的重复卡', () => {
-    const facts = externalUnverifiedFacts(parse([external('f1'), external('f1', { packId: 'p-2', cardId: 'ext-2' }), card({ cardId: 'other' })]))
-    expect(facts).toEqual([{ factId: 'f1', itemCode: '2160-0', itemCodes: ['2160-0'], recordType: 'Observation', recordVersion: '3', summary: '外院血清肌酐待形式核实' }])
+  it('取待核实事实并按事实合并多个包的重复卡，优先使用带数值与日期的 factSummaryZh', () => {
+    const facts = externalUnverifiedFacts(parse([
+      external('f1', { factSummaryZh: '低密度脂蛋白胆固醇 (LDL-C) 5.5 mmol/L（2023-09-12）' }),
+      external('f1', { packId: 'p-2', cardId: 'ext-2' }),
+      external('f2'),
+      card({ cardId: 'other' }),
+    ]))
+    expect(facts).toEqual([
+      { factId: 'f1', itemCode: '2160-0', itemCodes: ['2160-0'], recordType: 'Observation', recordVersion: '3', summary: '低密度脂蛋白胆固醇 (LDL-C) 5.5 mmol/L（2023-09-12）' },
+      { factId: 'f2', itemCode: '2160-0', itemCodes: ['2160-0'], recordType: 'Observation', recordVersion: '3', summary: '外院血清肌酐待形式核实' },
+    ])
   })
 })

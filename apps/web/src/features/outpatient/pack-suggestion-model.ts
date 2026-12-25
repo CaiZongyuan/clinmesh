@@ -96,7 +96,15 @@ export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): E
     const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact' || item.actionKind === 'verify-reported-fact')
     const ref = card.basedOnFactVersions[0]
     if (suggestion === undefined || ref === undefined || facts.has(ref.factId)) continue
-    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}), recordVersion: ref.recordVersion, summary: card.summary })
+    facts.set(ref.factId, {
+      factId: ref.factId,
+      itemCode: ref.itemCode,
+      itemCodes: suggestion.itemCodes ?? [],
+      recordType: ref.recordType,
+      ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}),
+      recordVersion: ref.recordVersion,
+      summary: card.factSummaryZh ?? card.summary,
+    })
   }
   return [...facts.values()]
 }
