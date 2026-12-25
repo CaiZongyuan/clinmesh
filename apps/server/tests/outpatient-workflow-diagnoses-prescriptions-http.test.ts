@@ -685,6 +685,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(restoredDetail.diagnosis).toEqual({
       confirmation: confirmed.confirmation,
       draftVersion: 2,
+      history: [confirmed.confirmation],
     })
     expect(restoredDetail.priorFacts).toEqual(initialDetail.priorFacts)
     expect(restoredDetail.priorFacts.map(fact => fact.id)).not.toEqual(
@@ -779,6 +780,34 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       SELECT COUNT(*) AS count FROM diagnosis_confirmation
       WHERE workspace_id = ? AND epoch = ? AND case_id = ?
     `).get('workspace-demo', 'epoch-1', started.caseId)).toEqual({ count: 2 })
+
+    // doctorCaseDetail 保留完整诊断历史（旧版 Condition 虽已更新为 entered-in-error，仍通过 vread v1 还原当时快照）。
+    const caseDetailAfterRevise = doctorCaseDetailSchema.parse(await (
+      await runtime.app.request(`/api/his/v1/doctor/cases/${started.caseId}`, {
+        headers: { cookie: doctorCookie },
+      })
+    ).json())
+    expect(caseDetailAfterRevise.diagnosis?.history).toHaveLength(2)
+    expect(caseDetailAfterRevise.diagnosis?.history?.[0]).toMatchObject({
+      confirmedByDisplay: expect.any(String),
+      id: confirmed.confirmation.id,
+      revisionNumber: 1,
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          catalogItemId: 'diagnosis-influenza',
+          note: confirmed.confirmation.entries[0]?.note,
+          role: 'primary',
+          verificationStatus: confirmed.confirmation.entries[0]?.verificationStatus,
+        }),
+      ]),
+    })
+    expect(caseDetailAfterRevise.diagnosis?.history?.[1]).toMatchObject({
+      confirmedByDisplay: expect.any(String),
+      id: revised.confirmation.id,
+      revisionNumber: 2,
+      supersedesConfirmationId: confirmed.confirmation.id,
+      entries: [expect.objectContaining({ catalogItemId: 'diagnosis-fever', note: '复核后调整为发热待查。', role: 'primary' })],
+    })
   })
 
   it('keeps independent and legacy diagnosis drafts mutually exclusive', async () => {

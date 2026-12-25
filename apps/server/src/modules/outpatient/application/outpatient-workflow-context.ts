@@ -778,12 +778,32 @@ export class OutpatientWorkflowContext {
 
   confirmedDiagnoses(context: ActorContext, caseId: string): DiagnosisConfirmation | undefined {
     const confirmation = this.diagnoses.findLatestConfirmation(context, caseId)
-    if (confirmation === undefined) return undefined
+    return confirmation === undefined ? undefined : this.#projectDiagnosisConfirmation(context, confirmation, true)
+  }
+
+  diagnosisHistory(context: ActorContext, caseId: string): DiagnosisConfirmation[] {
+    const confirmations = this.diagnoses.listConfirmations(context, caseId)
+    return confirmations.map((confirmation, index) => (
+      this.#projectDiagnosisConfirmation(context, confirmation, index === confirmations.length - 1)
+    ))
+  }
+
+  #projectDiagnosisConfirmation(
+    context: ActorContext,
+    confirmation: NonNullable<ReturnType<OutpatientDiagnosisRepository['findLatestConfirmation']>>,
+    isLatest: boolean,
+  ): DiagnosisConfirmation {
     const entryRows = this.diagnoses.listEntriesForConfirmation(context, confirmation.confirmation_id)
     return {
       confirmedAt: confirmation.confirmed_at,
+      confirmedByDisplay: this.resolvePractitionerRoleDisplayName(context, confirmation.confirmed_by_practitioner_role_id)
+        ?? confirmation.confirmed_by_practitioner_role_id,
       entries: entryRows.map(row => {
-        const resource = this.fhir.read(context, 'Condition', row.condition_id)
+        // 历史修订的 Condition 在被取代时会更新为 v2 entered-in-error，故非最新修订通过 vread v1 还原当时快照；
+        // 当前最新修订直接 read 最新版本，保持后续修订的乐观锁 conditionVersion 一致。
+        const resource = isLatest
+          ? this.fhir.read(context, 'Condition', row.condition_id)
+          : this.fhir.vread(context, 'Condition', row.condition_id, '1')
         const condition = confirmedDiagnosisConditionSchema.parse(resource)
         const coding = condition.code.coding[0]!
         const note = condition.note?.[0]?.text

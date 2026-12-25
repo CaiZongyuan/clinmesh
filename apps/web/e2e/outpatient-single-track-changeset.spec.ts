@@ -16,6 +16,7 @@ import {
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { assertAssistantCannotActivate } from './ui-agent.fixture.ts'
 import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineDiagnosis, addInlineExamination } from './outpatient-inline-order.fixture.ts'
 
 async function startSingleTrackServer(webRoot: string) {
   return startBrowserServer(webRoot, {
@@ -108,7 +109,7 @@ test('检验一次加入完整建议，待补指征项保留', async ({ page, si
   server.runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
     .run(JSON.stringify([...group.agentDrafts, legacy]), group.groupId)
   await openWorkspaceTab(page, '检验')
-  const panel = page.getByRole('region', { name: '待签批检验项目' })
+  const panel = page.getByRole('region', { name: '待签批检验检查' })
   await expect(panel.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(2)
   const adoption = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/adopt'))
   await panel.getByRole('button', { name: '全部加入' }).click()
@@ -807,7 +808,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
 
   // 检验页签：助手新增行可通过区块顶部「撤销本轮」撤回
   await openWorkspaceTab(page, '检验')
-  const labRegion = page.getByRole('region', { name: '待签批检验项目', exact: true })
+  const labRegion = page.getByRole('region', { name: '待签批检验检查', exact: true })
   await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
   await signBar.getByRole('button', { name: '核对2 组医嘱与记录', exact: true }).click()
   const preview = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
@@ -851,16 +852,10 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   await page.getByLabel('随访', { exact: true }).blur()
 
   await openWorkspaceTab(page, '诊断')
-  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const dxDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  await dxDialog.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
-  await dxDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await dxDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(page, { query: fever.nameZh, name: fever.nameZh, code: fever.code })
 
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
-  await page.getByLabel('检查指征', { exact: true }).fill('阵发性咳嗽伴发热，常规排查心电改变')
-  await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
+  await addInlineExamination(page, { name: '常规十二导联心电图', indication: '阵发性咳嗽伴发热，常规排查心电改变' })
 
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
   await expect(signBar.getByRole('button', { name: '核对3 组医嘱与记录', exact: true })).toBeVisible()
@@ -1049,11 +1044,7 @@ test('first-note prefilled baseline survives leaving the record tab and signs wi
   await openWorkspaceTab(page, '诊断')
   const catalog = clinicalCatalogSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json())
   const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
-  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  await composer.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
-  await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(page, { query: fever.nameZh, name: fever.nameZh, code: fever.code })
   await page.getByRole('button', { name: '核对2 组医嘱与记录', exact: true }).click()
   const confirmation = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
   await expect(confirmation).toBeVisible()
@@ -1121,8 +1112,10 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   await expect(page.getByRole('region', { name: '待签批诊断清单', exact: true })).toContainText(fever.nameZh)
   await assertAssistantCannotActivate(page, `移除 ${fever.nameZh}`)
   await openWorkspaceTab(page, '检验')
-  await page.getByRole('tab', { name: /^功能检查 1$/ }).click()
-  await expect(page.getByRole('region', { name: '待签批功能检查', exact: true })).toContainText('旧私稿迁入心电图指征')
+  await expect(
+    page.getByRole('region', { name: '待签批检验检查', exact: true })
+      .getByRole('textbox', { name: '常规十二导联心电图 检查指征', exact: true }),
+  ).toHaveValue('旧私稿迁入心电图指征')
 
   // 再次注入旧私稿并点击「丢弃」：无需二次确认即清除并收起横幅
   await page.evaluate(

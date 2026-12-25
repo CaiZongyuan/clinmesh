@@ -6,6 +6,7 @@ import { diagnosisStateRowSchema } from '../domain/outpatient-rules.ts'
 const diagnosisConfirmationRowSchema = z.object({
   confirmation_id: z.string().min(1),
   confirmed_at: z.iso.datetime({ offset: true }),
+  confirmed_by_practitioner_role_id: z.string().min(1),
   provenance_id: z.string().min(1),
   revision_number: z.number().int().positive(),
   supersedes_confirmation_id: z.string().min(1).nullable(),
@@ -102,7 +103,7 @@ export class OutpatientDiagnosisRepository {
     return diagnosisConfirmationRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT confirmation_id, revision_number, supersedes_confirmation_id,
-          provenance_id, confirmed_at
+          provenance_id, confirmed_by_practitioner_role_id, confirmed_at
         FROM diagnosis_confirmation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY revision_number DESC LIMIT 1
@@ -114,7 +115,7 @@ export class OutpatientDiagnosisRepository {
     return z.array(diagnosisConfirmationRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT confirmation_id, revision_number, supersedes_confirmation_id,
-          provenance_id, confirmed_at
+          provenance_id, confirmed_by_practitioner_role_id, confirmed_at
         FROM diagnosis_confirmation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY revision_number ASC

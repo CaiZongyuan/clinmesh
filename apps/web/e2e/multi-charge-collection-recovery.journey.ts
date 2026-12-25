@@ -7,7 +7,7 @@ import { prepareFourChargeCollection } from './multi-charge-collection.journey.t
 import { issueDoctorLaboratoryRequest, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { multiChargeDialog, previewSelectedCharges } from './multi-charge-payment.journey.ts'
 import { satisfyOutpatientOrderPrerequisitesAndRefresh } from './outpatient-order-gate.fixture.ts'
-import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 type BillingServer = Awaited<ReturnType<typeof startInvestigationBillingServer>>
 
@@ -84,7 +84,6 @@ export async function runCrossPatientCollectionRecovery(cashier: Page, doctor: P
   await satisfyOutpatientOrderPrerequisitesAndRefresh(doctor, server.origin, second.outpatientCaseId)
   await openWorkspaceTab(doctor, '检验')
   await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: original.charges.find(charge => charge.category === 'laboratory')!.descriptionZh, code: '0100101A' })
-  await investigationCategoryTab(doctor).click()
   await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   const secondTarget = { origin: server.origin, caseId: second.outpatientCaseId }
   const secondClinical = await readDoctorBillingCase(doctor, secondTarget)

@@ -30,7 +30,7 @@ import type {
   ClinicalChangesetView,
   EditGroupInput,
 } from '@clinmesh/contracts/clinical-proposal'
-import type { ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { CaseLaboratoryCatalogSearch, ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { ClinicalChangesetController } from '../clinical-proposal/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -873,7 +873,9 @@ export function OutpatientAdviceDraftsPanel({
   detail,
   workingDocument,
   laboratoryCatalog,
+  resolvedLaboratoryItems,
   serviceNames,
+  serviceLookupPending,
   locale,
   disabled,
   onAdopt,
@@ -891,7 +893,9 @@ export function OutpatientAdviceDraftsPanel({
   readonly detail?: DoctorCaseDetail | undefined
   readonly workingDocument?: ClinicalDocumentContent | undefined
   readonly laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  readonly resolvedLaboratoryItems?: readonly CaseLaboratoryCatalogSearch['items'][number][] | undefined
   readonly serviceNames?: ReadonlyMap<string, string> | undefined
+  readonly serviceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   readonly locale: WorkspaceLocale
   readonly disabled: boolean
   readonly onAdopt?: ((groupId: string, draftId: string) => void | Promise<unknown>) | undefined
@@ -908,9 +912,11 @@ export function OutpatientAdviceDraftsPanel({
     detail,
     workingDocument,
     laboratoryCatalog,
+    resolvedLaboratoryItems,
     locale,
     serviceNames,
-  }), [adviceCitations, catalog, detail, workingDocument, laboratoryCatalog, locale, serviceNames])
+    serviceLookupPending,
+  }), [adviceCitations, catalog, detail, workingDocument, laboratoryCatalog, resolvedLaboratoryItems, locale, serviceNames, serviceLookupPending])
 
   const items = useMemo(
     () => buildOutpatientAdviceDraftCards(changeset, lookup),

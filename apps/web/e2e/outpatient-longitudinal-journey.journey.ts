@@ -42,6 +42,7 @@ import { signChangesetInWorkspace, signInitialOutpatientRecordInWorkspace } from
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { addInlineDiagnosis } from './outpatient-inline-order.fixture.ts'
 
 export interface LongitudinalJourneyServer {
   readonly origin: string
@@ -494,15 +495,13 @@ export async function step2ConsultationSignAndInFlightComplete(
   const catalog = clinicalCatalogSchema.parse(await catalogResponse.json())
   const primaryDiagnosis = catalog.diagnoses.find(item => item.code === 'R50.9') ?? catalog.diagnoses[0]!
   await openWorkspaceTab(doctorPage, '诊断')
-  await doctorPage.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const diagnosisComposer = doctorPage.getByRole('dialog', { name: '选择诊断', exact: true })
-  await diagnosisComposer.getByRole('button', { name: `选择 ${primaryDiagnosis.nameZh} ${primaryDiagnosis.code}`, exact: true }).click()
-  await diagnosisComposer.getByLabel('诊断备注', { exact: true }).fill('合成主诊断，结合待回检验结果进一步随访。')
-  await diagnosisComposer.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-  await doctorPage.getByRole('option', { name: '确诊', exact: true }).click()
-  await diagnosisComposer.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await diagnosisComposer.getByRole('button', { name: '完成选择', exact: true }).click()
-  await expect(diagnosisComposer).toHaveCount(0)
+  await addInlineDiagnosis(doctorPage, {
+    query: primaryDiagnosis.nameZh,
+    name: primaryDiagnosis.nameZh,
+    code: primaryDiagnosis.code,
+    status: '确诊',
+    note: '合成主诊断，结合待回检验结果进一步随访。',
+  })
   await signChangesetInWorkspace(doctorPage, { onlyGroupLabels: ['门诊诊断'] })
 
   // 3) W3 单轨开立合成检验申请

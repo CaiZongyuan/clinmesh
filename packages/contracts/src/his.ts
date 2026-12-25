@@ -779,6 +779,7 @@ export const diagnosisConfirmationEntrySchema = diagnosisDraftEntrySchema.extend
 
 export const diagnosisConfirmationSchema = z.object({
   confirmedAt: z.iso.datetime({ offset: true }),
+  confirmedByDisplay: z.string().min(1).optional(),
   entries: z.array(diagnosisConfirmationEntrySchema).min(1).max(8),
   id: z.string().min(1),
   provenanceId: z.string().min(1),
@@ -795,6 +796,7 @@ export const confirmDiagnosisResponseSchema = commandResponseSchema(z.object({
 
 export const diagnosisStateSchema = z.object({
   confirmation: diagnosisConfirmationSchema.optional(),
+  history: z.array(diagnosisConfirmationSchema).optional(),
   draft: diagnosisDraftContentSchema.optional(),
   draftVersion: z.number().int().positive(),
 }).strict()
@@ -2405,6 +2407,12 @@ export const doctorCompletedCaseTimelineEventSchema = z.object({
   relatedReferences: z.array(doctorCompletedCaseTimelineReferenceSchema),
 }).strict()
 
+const completedDiagnosisRevisionSchema = diagnosisConfirmationSchema.extend({
+  entries: z.array(diagnosisConfirmationEntrySchema.extend({
+    catalogItemId: diagnosisConfirmationEntrySchema.shape.catalogItemId.optional(),
+  }).strict()).min(1),
+}).strict()
+
 export const doctorCompletedCaseDetailSchema = z.object({
   caseId: z.string().min(1),
   clinicalDocuments: z.array(completedCaseClinicalDocumentSchema),
@@ -2413,11 +2421,8 @@ export const doctorCompletedCaseDetailSchema = z.object({
     turns: z.array(consultationTurnSchema),
     version: z.number().int().positive(),
   }).strict().optional(),
-  diagnosis: diagnosisConfirmationSchema.extend({
-    entries: z.array(diagnosisConfirmationEntrySchema.extend({
-      catalogItemId: diagnosisConfirmationEntrySchema.shape.catalogItemId.optional(),
-    }).strict()).min(1),
-  }).strict().optional(),
+  diagnosis: completedDiagnosisRevisionSchema.optional(),
+  diagnosisHistory: z.array(completedDiagnosisRevisionSchema).optional(),
   encounter: z.object({
     id: z.string().min(1),
     status: z.literal('completed'),

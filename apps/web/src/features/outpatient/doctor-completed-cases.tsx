@@ -87,6 +87,7 @@ import {
   formatCompletedDateTime,
   useCopyFeedback,
 } from './completed-case-visual-primitives.tsx'
+import { DiagnosisHistory } from './diagnosis-history.tsx'
 import { diagnosisStatusLabel, diagnosisStatusVariant } from './diagnosis-status-label.ts'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { patientAge } from './patient-summary.tsx'
@@ -1011,6 +1012,11 @@ function CompletedCaseDiagnosisAndMedicationTab({
               <Badge className="font-mono text-xs" variant="secondary">
                 {zh ? `第 ${detail.diagnosis.revisionNumber} 版` : `v${detail.diagnosis.revisionNumber}`}
               </Badge>
+              <DiagnosisHistory
+                confirmation={detail.diagnosis}
+                history={detail.diagnosisHistory}
+                locale={locale}
+              />
             </div>
           )}
         </CardHeader>

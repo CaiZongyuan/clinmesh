@@ -269,22 +269,20 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     )
 
     const examSection = document.getElementById('examination-tab')!
-    expect(within(examSection).getByRole('region', { name: '待签批功能检查' }).textContent).toContain('既有超声草稿指征')
+    expect(within(examSection).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
 
     const labSection = document.getElementById('laboratory-tab')!
-    await user.click(within(labSection).getByRole('button', { name: '套用组套' }))
-    await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
+    await user.click(within(labSection).getByRole('button', { name: '套用组套 胸痛首诊急查' }))
 
     const pendingLabRegion = await screen.findByRole('region', { name: '待签批检验项目' })
     await waitFor(() => expect(within(pendingLabRegion).getByText(labService.nameZh)).toBeTruthy())
     expect(within(labSection).getByText(/已同步加入功能检查「常规十二导联心电图」/)).toBeTruthy()
     const pendingExam = within(examSection).getByRole('region', { name: '待签批功能检查' })
-    await waitFor(() => expect(pendingExam.textContent).toContain(ecgIndication))
-    expect(pendingExam.textContent).toContain('既有超声草稿指征')
-    await user.click(within(examSection).getByRole('button', { name: '套用组套' }))
-    await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
+    await waitFor(() => expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy())
+    expect(within(pendingExam).getByDisplayValue('既有超声草稿指征')).toBeTruthy()
+    await user.click(within(examSection).getByRole('button', { name: '套用组套 胸痛首诊急查' }))
     await waitFor(() => expect(recorder.current?.edits).toHaveLength(2))
-    expect(pendingExam.textContent).toContain(ecgIndication)
+    expect(within(pendingExam).getByDisplayValue(ecgIndication)).toBeTruthy()
     const groups = recorder.current!.getChangeset()!.groups
     expect(groups.find(group => group.investigationKind === 'laboratory')?.payload.items).toEqual([expect.objectContaining({ catalogItemId: labService.id, indicationCode: 'clinical-evaluation' })])
     expect(groups.find(group => group.investigationKind === 'examination')?.payload.items).toEqual(expect.arrayContaining([
@@ -576,18 +574,17 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       </QueryClientProvider>,
     )
 
-    await user.click(screen.getByRole('button', { name: '套用组套' }))
-    await user.click(screen.getByRole('button', { name: '套用专病组套' }))
+    await user.click(screen.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
     const pendingPanel = await screen.findByRole('region', { name: '待签批处方清单' })
     await waitFor(() => {
-      for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByRole('button', { name: `编辑 ${name}` })).toBeTruthy()
+      for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByRole('row', { name })).toBeTruthy()
     })
-    expect(within(pendingPanel).queryByRole('button', { name: /编辑.*美托洛尔/ })).toBeNull()
+    expect(within(pendingPanel).queryByRole('row', { name: /美托洛尔/ })).toBeNull()
     const riskNote = await screen.findByText('双抗出血风险增高，先核对评分和既往出血史。')
-    let row: HTMLElement | null = riskNote
-    while (row && !within(row).queryByRole('button', { name: '编辑 硫酸氢氯吡格雷片' })) row = row.parentElement
-    expect(row).not.toBeNull()
-    expect(within(row!).queryByRole('button', { name: '编辑 阿司匹林肠溶片' })).toBeNull()
+    const clopidogrelRow = within(pendingPanel).getByRole('row', { name: '硫酸氢氯吡格雷片' })
+    const aspirinRow = within(pendingPanel).getByRole('row', { name: '阿司匹林肠溶片' })
+    expect(clopidogrelRow.contains(riskNote)).toBe(true)
+    expect(aspirinRow.contains(riskNote)).toBe(false)
     expect(screen.getByText('已按禁忌剔除')).toBeTruthy()
     expect(screen.getByText(/心率 46 次\/分 低于 50 次\/分/)).toBeTruthy()
 
@@ -597,18 +594,18 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       expect.objectContaining({ catalogItemId: 'medication-perindopril', instructions: '早餐前口服，监测血压与血钾' }),
     ])))
     expect(actions.saveDraft.onSubmit).not.toHaveBeenCalled()
-    expect(within(pendingPanel).getByText(/早餐前口服，监测血压与血钾/)).toBeTruthy()
+    expect(within(pendingPanel).getByDisplayValue('早餐前口服，监测血压与血钾')).toBeTruthy()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()
 
     // 待核实项目退出可签批载荷，核实后由医生手动重新加入。
     activeBundle = deterioratedBundle
-    await user.click(screen.getByRole('button', { name: '套用专病组套' }))
+    await user.click(screen.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
     await waitFor(() => expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
       expect.objectContaining({ catalogItemId: 'medication-pci-aspirin' }),
     ]))
-    expect(within(pendingPanel).queryByRole('button', { name: '编辑 硫酸氢氯吡格雷片' })).toBeNull()
-    expect(within(pendingPanel).queryByRole('button', { name: '编辑 培哚普利片' })).toBeNull()
-    expect(within(pendingPanel).getByRole('button', { name: '编辑 阿司匹林肠溶片' })).toBeTruthy()
+    expect(within(pendingPanel).queryByRole('row', { name: '硫酸氢氯吡格雷片' })).toBeNull()
+    expect(within(pendingPanel).queryByRole('row', { name: '培哚普利片' })).toBeNull()
+    expect(within(pendingPanel).getByRole('row', { name: '阿司匹林肠溶片' })).toBeTruthy()
     expect(screen.getByText(/已从待开清单移除受限项 2 项/)).toBeTruthy()
     expect(screen.getByText(/编码 CLOPIDOGREL/)).toBeTruthy()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()

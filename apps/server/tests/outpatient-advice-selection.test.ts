@@ -51,6 +51,55 @@ it.each(['B', 'A'])('多个选项及指征，%s 在前时不预填提案', first
   expect(select({ quote: '伪造原话' })).toBeUndefined()
 })
 
+it('检验选项包含默认 clinical-evaluation 时，模型选定 optionId 但未细分指征默认回退 clinical-evaluation', () => {
+  const allowedIndicationCodes = [
+    'clinical-evaluation',
+    'acute-rule-out',
+    'follow-up-recheck',
+    'medication-safety-monitoring',
+    'infection-screening',
+  ]
+  const scopes = ['outpatient']
+  const options = [{ kind: 'laboratory', referenceCode: '2100404B' }]
+  const catalog = buildAdviceCandidates(pack({ orderSets: [{ id: 'chest-pain', scopes, items: [
+    { key: 'hs-ctni', titleZh: '高敏心肌肌钙蛋白 I', scopes, options },
+  ] }] }), [], ([code]) => ({ catalogItemKind: 'laboratory', catalogItemId: `lab:${code!}`, allowedIndicationCodes }))
+
+  const id = 'orderSets/chest-pain/hs-ctni'
+  // 1. 选了 optionId 但 indicationCode 为 null -> 默认回退 clinical-evaluation，可直接生成一键加入草稿行
+  const defaulted = bindAdviceCandidates(
+    catalog.candidates,
+    { candidateIds: [id], bindings: [{ id, optionId: 'O1', indicationCode: null, quote: null }] },
+    new Set(),
+  )![0]!
+  expect(defaulted.indicationCode).toBe('clinical-evaluation')
+  expect(adviceInvestigationRow(defaulted)?.value).toMatchObject({
+    catalogItemId: 'lab:2100404B',
+    indicationCode: 'clinical-evaluation',
+  })
+
+  // 2. 明确选中急症排查 -> 保持 acute-rule-out
+  const explicit = bindAdviceCandidates(
+    catalog.candidates,
+    { candidateIds: [id], bindings: [{ id, optionId: 'O1', indicationCode: 'acute-rule-out', quote: null }] },
+    new Set(),
+  )![0]!
+  expect(explicit.indicationCode).toBe('acute-rule-out')
+  expect(adviceInvestigationRow(explicit)?.value).toMatchObject({
+    catalogItemId: 'lab:2100404B',
+    indicationCode: 'acute-rule-out',
+  })
+
+  // 3. 未选 optionId -> 不编造 indicationCode
+  const noOption = bindAdviceCandidates(
+    catalog.candidates,
+    { candidateIds: [id], bindings: [{ id, optionId: null, indicationCode: null, quote: null }] },
+    new Set(),
+  )![0]!
+  expect(noOption.indicationCode).toBeUndefined()
+  expect(adviceInvestigationRow(noOption)).toBeUndefined()
+})
+
 it('按条目定位绑定问题，不把模型给出的原话或选项写入诊断', () => {
   const id = 'orderSets/test/lab'
   const candidate = { id, kind: 'investigation' as const, label: '检验', source: 'test' }

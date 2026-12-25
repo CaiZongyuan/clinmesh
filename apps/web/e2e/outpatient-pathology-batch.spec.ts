@@ -17,11 +17,9 @@ test('restores two single-track pathology drafts across reload and signs both wi
   await openDoctorFirstVisit(page, server)
   const enter = async () => {
     await openWorkspaceTab(page, '检验')
-    await page.getByRole('tab', { name: /^病理会诊(?:\s+\d+)?$/ }).click()
   }
   await enter()
-  const pending = page.getByRole('region', { name: '待签批病理会诊', exact: true })
-  await pending.getByRole('button', { name: '添加病理会诊', exact: true }).click()
+  await page.getByRole('button', { name: /^病理会诊/ }).click()
   const composer = page.getByRole('dialog', { name: '选择病理会诊', exact: true })
   for (const [name, purpose] of [['乳腺切片病理会诊', '复核第一台手术的病理类型。'], ['合成第二病理会诊', '核对第二台手术切缘。']]) {
     await composer.getByRole('button', { name: new RegExp(`^${name}`) }).click()
@@ -34,7 +32,9 @@ test('restores two single-track pathology drafts across reload and signs both wi
     await expect(composer).toBeVisible()
   }
   await composer.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.getByRole('tab', { name: '病理会诊 2', exact: true })).toBeVisible()
+  const pending = page.getByRole('region', { name: '待签批病理会诊', exact: true })
+  await expect(pending).toBeVisible()
+  await expect(page.getByRole('button', { name: '病理会诊 2', exact: true })).toBeVisible()
   await page.reload()
   await enter()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
@@ -68,8 +68,8 @@ test('restores two single-track pathology drafts across reload and signs both wi
 
   await page.reload()
   await enter()
-  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '病理会诊', exact: true })).toBeVisible()
+  await expect(pending).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '病理会诊', exact: true })).toBeVisible()
   expect((await readDoctorBillingCase(page, server)).pathologyRequests?.requests).toHaveLength(2)
   expect(pixels).toEqual([])
 })

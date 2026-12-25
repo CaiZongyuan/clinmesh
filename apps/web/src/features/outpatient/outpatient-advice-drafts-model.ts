@@ -17,6 +17,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import {
   diagnosisVerificationStatusSchema,
+  type CaseLaboratoryCatalogSearch,
   type ClinicalCatalog,
   type ClinicalDocumentContent,
   type DoctorCaseDetail,
@@ -117,7 +118,9 @@ export interface AdviceDraftsLookupContext {
   readonly detail?: DoctorCaseDetail | undefined
   readonly workingDocument?: ClinicalDocumentContent | undefined
   readonly laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  readonly resolvedLaboratoryItems?: readonly CaseLaboratoryCatalogSearch['items'][number][] | undefined
   readonly serviceNames?: ReadonlyMap<string, string> | undefined
+  readonly serviceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   readonly adviceCitations?: ReadonlyMap<string, string> | undefined
   readonly locale: WorkspaceLocale
 }
@@ -223,17 +226,46 @@ function resolveInvestigationInfo(
           sourceCatalogLabel: zh ? '本院检验目录' : 'Local lab catalog',
         }
       }
-      const cached = ctx.serviceNames?.get(itemId)
-      if (labCatalog && labCatalog.length > 0 && !cached) {
+      const publishedLab = ctx.resolvedLaboratoryItems?.find(item => item.id === itemId)
+      if (publishedLab) {
+        const priceFen = publishedLab.outpatientBilling?.priceFen ?? publishedLab.priceFen
         return {
-          name: stringProp(rawValue, 'name') ?? stringProp(rawValue, 'display') ?? itemId,
+          name: zh ? publishedLab.nameZh : (publishedLab.nameEn ?? publishedLab.nameZh),
+          ...(formatFenPrice(priceFen) ? { priceText: formatFenPrice(priceFen) } : {}),
+          sourceCatalogLabel: zh ? '本院检验目录' : 'Local lab catalog',
+        }
+      }
+      const fromRequest = ctx.detail?.laboratoryRequests?.requests.find(req => req.catalogItemId === itemId)
+      const fromRequestName = zh
+        ? (fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+        : (fromRequest?.laboratoryService?.nameEn ?? fromRequest?.laboratoryService?.nameZh ?? fromRequest?.referenceConcept?.display)
+      if (fromRequestName && fromRequestName.trim().length > 0) {
+        return {
+          name: fromRequestName.trim(),
+          sourceCatalogLabel: zh ? '本院检验目录' : 'Local lab catalog',
+        }
+      }
+      const cached = ctx.serviceNames?.get(itemId)
+      if (cached && cached.trim().length > 0) {
+        return {
+          name: cached.trim(),
+          sourceCatalogLabel: zh ? '本院检验目录' : 'Local lab catalog',
+        }
+      }
+      if (ctx.serviceLookupPending?.laboratory) {
+        return {
+          name: stringProp(rawValue, 'name') ?? stringProp(rawValue, 'display') ?? (zh ? '正在加载检验名称…' : 'Loading test name…'),
+        }
+      }
+      if (labCatalog && labCatalog.length > 0) {
+        return {
+          name: stringProp(rawValue, 'name') ?? stringProp(rawValue, 'display') ?? (itemId.startsWith('hospital-') ? (zh ? '检验项目' : 'Laboratory test') : itemId),
           sourceCatalogLabel: zh ? '参考目录' : 'Reference',
           unavailableHint: zh
             ? '本院检验目录暂未匹配该项目，请定位中栏手动检索替代项。'
             : 'Not matched in local lab catalog; select an alternative in the Orders tab.',
         }
       }
-      if (cached && cached.trim().length > 0) return { name: cached.trim() }
     } else {
       const cached = ctx.serviceNames?.get(itemId)
       if (cached && cached.trim().length > 0) return { name: cached.trim() }
@@ -246,6 +278,11 @@ function resolveInvestigationInfo(
       } else if (kind === 'examination') {
         const req = ctx.detail?.examinationRequests?.requests.find(item => item.service.id === itemId)
         if (req) return { name: req.service.name }
+      }
+      if (kind !== null && ctx.serviceLookupPending?.[kind]) {
+        return {
+          name: stringProp(rawValue, 'name') ?? stringProp(rawValue, 'serviceName') ?? stringProp(rawValue, 'display') ?? (zh ? '正在加载检查名称…' : 'Loading service name…'),
+        }
       }
     }
   }

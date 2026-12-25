@@ -2,6 +2,12 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
+export function sortDiagnosesPrimaryFirst<T extends { readonly role: 'primary' | 'secondary' }>(
+  entries: readonly T[],
+): T[] {
+  return [...entries].sort((left, right) => Number(right.role === 'primary') - Number(left.role === 'primary'))
+}
+
 export function DiagnosisRoleControl({
   canPromote,
   disabled = false,

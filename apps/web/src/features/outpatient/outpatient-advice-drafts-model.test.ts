@@ -404,4 +404,84 @@ describe('buildOutpatientAdviceDraftCards', () => {
     expect(dismissed.map(item => item.draftId)).toEqual(['d-note-old', 'd-dx-disc'])
     expect(dismissed[1]?.title).toBe('劳力性心绞痛')
   })
+
+  it('冷启动解析已发布的 hospital-laboratory-service-* 检验草稿：加载中不裸露代码，就绪后展示中文名与价格', () => {
+    const labId = 'hospital-laboratory-service-electrolytes-001'
+    const changeset: ClinicalChangesetView = {
+      changesetId: 'cs-lab-cold',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      patientId: 'patient-1',
+      rev: 1,
+      status: 'open',
+      attentionReason: null,
+      closedReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'doc-1',
+      closedAt: null,
+      createdAt: '2026-12-25T09:00:00+08:00',
+      updatedAt: '2026-12-25T09:00:00+08:00',
+      groups: [
+        {
+          ...createMockChangesetGroup({
+            groupId: 'grp-lab-1',
+            groupKind: 'investigation-batch',
+            investigationKind: 'laboratory',
+            payload: {
+              items: [{ rowId: 'lab-1', catalogItemId: labId, indicationCode: 'clinical-evaluation' }],
+            },
+          }),
+        },
+      ],
+    }
+
+    const baseCatalog = {
+      diagnoses: [],
+      laboratory: [{ id: 'lab-blood-routine', nameZh: '血常规', nameEn: 'CBC', priceFen: 2000 }],
+      medications: [],
+      prescriptionConclusionSupported: true,
+    } as never
+
+    // 1. 加载中：显示中性加载文案，不裸露 hospital-laboratory-service-* 且不误报目录未匹配
+    const pendingCards = buildOutpatientAdviceDraftCards(changeset, {
+      catalog: baseCatalog,
+      locale: 'zh-CN',
+      serviceLookupPending: { laboratory: true },
+    })
+    expect(pendingCards).toHaveLength(1)
+    expect(pendingCards[0]?.title).toBe('正在加载检验名称…')
+    expect(pendingCards[0]?.title).not.toContain('hospital-laboratory-service')
+    expect(pendingCards[0]?.catalogUnavailableHint).toBeUndefined()
+
+    // 2. 已水合 published laboratory service：显示本院检验目录名称与门诊价格
+    const resolvedCards = buildOutpatientAdviceDraftCards(changeset, {
+      catalog: baseCatalog,
+      locale: 'zh-CN',
+      resolvedLaboratoryItems: [
+        {
+          id: labId,
+          nameZh: '电解质组合',
+          nameEn: 'Electrolytes panel',
+          priceFen: 3500,
+          outpatientBilling: { priceFen: 3500 },
+        } as never,
+      ],
+    })
+    expect(resolvedCards[0]).toMatchObject({
+      title: '电解质组合',
+      referencePriceText: '¥35.00',
+      sourceCatalogLabel: '本院检验目录',
+    })
+    expect(resolvedCards[0]?.catalogUnavailableHint).toBeUndefined()
+
+    // 3. 查询结束后仍未匹配：隐藏内部 hospital-* 哈希代码，仅提示检验项目
+    const missingCards = buildOutpatientAdviceDraftCards(changeset, {
+      catalog: baseCatalog,
+      locale: 'zh-CN',
+      serviceLookupPending: { laboratory: false },
+    })
+    expect(missingCards[0]?.title).toBe('检验项目')
+    expect(missingCards[0]?.title).not.toContain('hospital-laboratory-service')
+  })
 })

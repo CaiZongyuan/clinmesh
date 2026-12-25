@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, type Page } from '@playwright/test'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, diagnosisDraftResponseSchema, confirmDiagnosisResponseSchema } from '@clinmesh/contracts/his'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { addInlineDiagnosis, addInlineMedication, setInlineMedicationDose } from './outpatient-inline-order.fixture.ts'
 import { signChangesetInWorkspace, signInitialOutpatientRecordAndRefresh } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -50,40 +51,23 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   expect(medications[0]!.allowedCombinationIds).toContain(medications[1]!.id)
   expect(medications[1]!.allowedCombinationIds).toContain(medications[0]!.id)
   await openWorkspaceTab(page, '诊断')
-  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const diagnosis = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  await diagnosis.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
-  await diagnosis.getByRole('combobox', { name: '诊断状态', exact: true }).click()
-  await page.getByRole('option', { name: '确诊', exact: true }).click()
-  await diagnosis.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await diagnosis.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(page, { query: fever.nameZh, name: fever.nameZh, code: fever.code, status: '确诊' })
   await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
   await openWorkspaceTab(page, '处方')
   const pending = page.getByRole('region', { name: '待签批处方清单', exact: true })
-  await step('01 · 门诊医生：同一弹窗连续加入两种药品，逐药核对用法用量')
-  await page.getByRole('button', { name: '添加药品', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择药品', exact: true })
+  await step('01 · 门诊医生：在处方 Rp 可变表格连续加入两种药品，逐药核对用法用量')
   for (const [index, medication] of medications.entries()) {
-    await composer.getByRole('button', { name: `选择 ${medication.nameZh}`, exact: true }).click()
-    await expect(composer.getByLabel('剂量', { exact: true })).toHaveValue(medication.defaultDoseText)
-    await composer.getByRole('button', { name: '加入处方', exact: true }).click()
-    await expect(composer).toBeVisible()
-    await expect(composer.getByText(`待签批 ${index + 1} 项`, { exact: true })).toBeVisible()
+    await addInlineMedication(page, { name: medication.nameZh })
+    await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(index + 1)
+    await expect(pending.getByRole('button', { name: `${medication.nameZh} 单次剂量`, exact: true })).toContainText(medication.defaultDoseText)
   }
-  await step('02 · 同窗已准备两种药品，可回看编辑，各行用法独立保留并落库')
-  const pendingRows = page.getByRole('region', { name: '处方待签批清单', exact: true })
-  const editor = page.getByRole('dialog', { name: '编辑药品', exact: true })
+  await step('02 · 行内调整第一药剂量，两行用法独立保留并落库')
   const changedDose = medications[0]!.allowedDoseTexts.find(dose => dose !== medications[0]!.defaultDoseText)
   if (changedDose === undefined) throw new Error('The synthetic first medicine needs a second allowed dose')
-  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
-  await editor.getByLabel('剂量', { exact: true }).fill(changedDose)
-  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).nth(1).click()
-  await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(medications[1]!.defaultDoseText)
-  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
-  await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(changedDose)
-  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(editor).toHaveCount(0)
+  await setInlineMedicationDose(page, medications[0]!.nameZh, changedDose)
+  await expect(pending.getByRole('button', { name: `${medications[0]!.nameZh} 单次剂量`, exact: true })).toContainText(changedDose)
+  await expect(pending.getByRole('button', { name: `${medications[1]!.nameZh} 单次剂量`, exact: true })).toContainText(medications[1]!.defaultDoseText)
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const reopen = async () => {
     await page.reload()
@@ -94,12 +78,9 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     await openWorkspaceTab(page, '处方')
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   }
-  await step('03 · 关闭及刷新后服务端待签批变更保留两药及修改后的剂量')
+  await step('03 · 刷新后服务端待签批变更保留两药及修改后的剂量')
   await reopen()
-  await page.getByRole('button', { name: '添加药品', exact: true }).click()
-  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
-  await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(changedDose)
-  await editor.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(pending.getByRole('button', { name: `${medications[0]!.nameZh} 单次剂量`, exact: true })).toContainText(changedDose)
   await step('04 · 一药适应症不符，签批预演硬性拦截整张处方；两行及全部输入保留')
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
   await openWorkspaceTab(page, '诊断')
@@ -140,11 +121,9 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await reopen()
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.catalogItemId).toBe(influenza.id)
   const revisedDose = medications[0]!.defaultDoseText
-  await pending.getByRole('button', { name: `编辑 ${medications[0]!.nameZh}`, exact: true }).click()
-  await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(changedDose)
-  await editor.getByLabel('剂量', { exact: true }).fill(revisedDose)
-  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(editor).toHaveCount(0)
+  await expect(pending.getByRole('button', { name: `${medications[0]!.nameZh} 单次剂量`, exact: true })).toContainText(changedDose)
+  await setInlineMedicationDose(page, medications[0]!.nameZh, revisedDose)
+  await expect(pending.getByRole('button', { name: `${medications[0]!.nameZh} 单次剂量`, exact: true })).toContainText(revisedDose)
   await openWorkspaceTab(page, '诊断')
   await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
     const response = await route.fetch()

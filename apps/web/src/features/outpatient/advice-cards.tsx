@@ -1,9 +1,10 @@
-import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalChangesetInvestigationKind, ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type {
   OutpatientAdviceCandidate,
   OutpatientAdviceRevision,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
+  CaseLaboratoryCatalogSearch,
   ClinicalCatalog,
   ClinicalDocumentContent,
   DoctorCaseDetail,
@@ -11,6 +12,7 @@ import type {
 } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ActivityIcon,
   BookOpenIcon,
@@ -25,10 +27,12 @@ import {
   TriangleAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { create } from 'zustand'
 import { SpecialtyDockPortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { formatClinicalTime, useClinicalNow } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { askAdvice, requestStageDrafts } from '../assistant/index.ts'
 import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
@@ -53,6 +57,51 @@ const OutpatientAdviceDraftsPanel = lazyWorkspace(loadDraftsPanel, 'parent')
 const AdviceCandidatesList = lazyWorkspace(loadCandidatesList, 'parent')
 const OutpatientSpecialtyScoresBody = lazyWorkspace(loadSpecialtyScoresBody, 'parent')
 const OutpatientGuidelineSheet = lazyWorkspace(loadGuidelineSheet, 'overlay')
+
+const ALL_OVERVIEW_CARDS: readonly AdviceOverviewCardKey[] = ['keyInfo', 'diagnosis', 'workup', 'treatment']
+const MAX_ACK_SCOPES = 64
+
+/** 已展开卡片收到新版建议后，保持高亮展示再平滑淡出消退的时序（共 6 秒）。 */
+export const ADVICE_OPEN_CARD_FADE_DELAY_MS = 5_600
+export const ADVICE_OPEN_CARD_FADE_DURATION_MS = 400
+
+interface AdviceUpdateAckState {
+  readonly byScope: Readonly<Record<string, readonly AdviceOverviewCardKey[]>>
+  readonly scopeOrder: readonly string[]
+  readonly acknowledge: (scopeKey: string, cards: readonly AdviceOverviewCardKey[]) => void
+  readonly reset: () => void
+}
+
+const EMPTY_ACKED_CARDS: readonly AdviceOverviewCardKey[] = []
+
+export const useAdviceUpdateAckStore = create<AdviceUpdateAckState>(set => ({
+  byScope: {},
+  scopeOrder: [],
+  acknowledge: (scopeKey, cards) => {
+    if (cards.length === 0) return
+    set(state => {
+      const existing = state.byScope[scopeKey] ?? EMPTY_ACKED_CARDS
+      const missing = cards.filter(card => !existing.includes(card))
+      if (missing.length === 0) return state
+      const nextCards = [...existing, ...missing]
+      const nextByScope: Record<string, readonly AdviceOverviewCardKey[]> = {
+        ...state.byScope,
+        [scopeKey]: nextCards,
+      }
+      const nextOrder = [...state.scopeOrder.filter(key => key !== scopeKey), scopeKey]
+      while (nextOrder.length > MAX_ACK_SCOPES) {
+        const evicted = nextOrder.shift()
+        if (evicted !== undefined) delete nextByScope[evicted]
+      }
+      return { byScope: nextByScope, scopeOrder: nextOrder }
+    })
+  },
+  reset: () => set({ byScope: {}, scopeOrder: [] }),
+}))
+
+registerSignOutCleanup(() => {
+  useAdviceUpdateAckStore.getState().reset()
+})
 
 function summarizeChangesetDraftCounts(changeset: ClinicalChangesetView | null | undefined): {
   readonly totalItems: number
@@ -189,7 +238,9 @@ function OverviewCollapsibleCard({
   collapsedHint,
   open,
   updatedLabel,
+  updatedFading = false,
   zh,
+  onInteract,
   onToggle,
   children,
 }: {
@@ -198,7 +249,9 @@ function OverviewCollapsibleCard({
   readonly collapsedHint: string
   readonly open: boolean
   readonly updatedLabel?: string | undefined
+  readonly updatedFading?: boolean | undefined
   readonly zh: boolean
+  readonly onInteract?: (() => void) | undefined
   readonly onToggle: () => void
   readonly children: ReactNode
 }): React.JSX.Element {
@@ -212,7 +265,14 @@ function OverviewCollapsibleCard({
         <h3 className="pointer-events-none m-0 inline-flex shrink-0 items-center gap-1.5 text-[13.5px] font-semibold text-foreground">
           <span>{title}</span>
           {updatedLabel ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info">
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-info transition-opacity duration-300 motion-reduce:transition-none',
+                updatedFading ? 'opacity-0' : 'opacity-100',
+              )}
+              data-updated-badge=""
+              data-updated-fading={updatedFading ? '' : undefined}
+            >
               <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
               {updatedLabel}
             </span>
@@ -239,7 +299,10 @@ function OverviewCollapsibleCard({
         </Button>
       </div>
       {open ? (
-        <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[13px] leading-relaxed text-foreground/90">
+        <div
+          className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[13px] leading-relaxed text-foreground/90"
+          onClickCapture={updatedLabel ? onInteract : undefined}
+        >
           {children}
         </div>
       ) : null}
@@ -262,7 +325,9 @@ export function AdviceCards({
   onReviewAssessment,
   catalog,
   laboratoryCatalog,
+  resolvedLaboratoryItems,
   investigationServiceNames,
+  investigationServiceLookupPending,
   completion,
   workingDocument,
   onNavigateSection,
@@ -282,7 +347,9 @@ export function AdviceCards({
   onReviewAssessment?: (() => void) | undefined
   catalog?: ClinicalCatalog | undefined
   laboratoryCatalog?: ClinicalCatalog['laboratory'] | undefined
+  resolvedLaboratoryItems?: readonly CaseLaboratoryCatalogSearch['items'][number][] | undefined
   investigationServiceNames?: ReadonlyMap<string, string> | undefined
+  investigationServiceLookupPending?: Readonly<Partial<Record<ClinicalChangesetInvestigationKind, boolean>>> | undefined
   completion?: EncounterCompletionPreview | undefined
   workingDocument?: ClinicalDocumentContent | undefined
   onNavigateSection?: ((target: AdviceDraftLocateTarget) => void) | undefined
@@ -402,7 +469,136 @@ export function AdviceCards({
     && overviewOpen.workup
     && overviewOpen.treatment
 
+  const now = useClinicalNow()
+  const time = current && formatClinicalTime(current.recordedAt, locale, now)
+  const rail = useAssistantRailControls()
+  const advicePaneVisible = rail === null || (rail.open && rail.mode === 'advice')
+  const [askFailed, setAskFailed] = useState(false)
+  const changed = zh ? '有更新' : 'Updated'
+  const addedLabel = zh ? '新增' : 'New'
+
+  const sectionUpdateLabel = (kind: 'differential' | 'investigation' | 'management'): string | undefined => {
+    if (!current?.updatedSections?.includes(kind)) return undefined
+    return revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : addedLabel
+  }
+
+  const rawUpdatedLabels: Readonly<Record<AdviceOverviewCardKey, string | undefined>> = {
+    keyInfo: overview.keyInfo.updated ? changed : undefined,
+    diagnosis: sectionUpdateLabel('differential'),
+    workup: sectionUpdateLabel('investigation'),
+    treatment: sectionUpdateLabel('management'),
+  }
+
+  const ackScopeKey = current ? `${scope}|${caseId}|${current.encounterId}|${current.revision}` : null
+  const ackedCardsList = useAdviceUpdateAckStore(state => (ackScopeKey ? (state.byScope[ackScopeKey] ?? EMPTY_ACKED_CARDS) : EMPTY_ACKED_CARDS))
+  const acknowledgeCards = useAdviceUpdateAckStore(state => state.acknowledge)
+  const ackedCards = useMemo(() => new Set<AdviceOverviewCardKey>(ackedCardsList), [ackedCardsList])
+
+  const [fadingState, setFadingState] = useState<{
+    readonly scopeKey: string | null
+    readonly cards: Partial<Record<AdviceOverviewCardKey, boolean>>
+  }>({ scopeKey: null, cards: {} })
+  const activeFadingCards = fadingState.scopeKey === ackScopeKey ? fadingState.cards : {}
+
+  const dismissUpdatedCards = useCallback((cards: readonly AdviceOverviewCardKey[]) => {
+    if (!ackScopeKey || cards.length === 0) return
+    acknowledgeCards(ackScopeKey, cards)
+    setFadingState(prev => {
+      if (prev.scopeKey !== ackScopeKey) return prev
+      const nextCards = { ...prev.cards }
+      let changedFlag = false
+      for (const card of cards) {
+        if (nextCards[card]) {
+          delete nextCards[card]
+          changedFlag = true
+        }
+      }
+      return changedFlag ? { scopeKey: ackScopeKey, cards: nextCards } : prev
+    })
+  }, [ackScopeKey, acknowledgeCards])
+
+  const visibleUpdatedLabel = (key: AdviceOverviewCardKey): string | undefined => (
+    rawUpdatedLabels[key] && !ackedCards.has(key) ? rawUpdatedLabels[key] : undefined
+  )
+
+  const openUpdateTimersRef = useRef<Map<string, { fadeTimer: ReturnType<typeof setTimeout>; ackTimer: ReturnType<typeof setTimeout> }>>(new Map())
+  useEffect(() => {
+    const timers = openUpdateTimersRef.current
+    const eligible = new Set<string>()
+    if (ackScopeKey !== null && advicePaneVisible && !updating) {
+      for (const card of ALL_OVERVIEW_CARDS) {
+        if (overviewOpen[card] && rawUpdatedLabels[card] && !ackedCards.has(card)) {
+          eligible.add(`${ackScopeKey}:${card}`)
+        }
+      }
+    }
+    for (const [timerKey, handles] of timers) {
+      if (!eligible.has(timerKey)) {
+        clearTimeout(handles.fadeTimer)
+        clearTimeout(handles.ackTimer)
+        timers.delete(timerKey)
+        const sep = timerKey.lastIndexOf(':')
+        const cardKey = timerKey.slice(sep + 1) as AdviceOverviewCardKey
+        setFadingState(prev => {
+          if (!prev.cards[cardKey]) return prev
+          const nextCards = { ...prev.cards }
+          delete nextCards[cardKey]
+          return { scopeKey: prev.scopeKey, cards: nextCards }
+        })
+      }
+    }
+    if (ackScopeKey !== null) {
+      for (const timerKey of eligible) {
+        if (timers.has(timerKey)) continue
+        const cardKey = timerKey.slice(timerKey.lastIndexOf(':') + 1) as AdviceOverviewCardKey
+        const capturedScope = ackScopeKey
+        const fadeTimer = setTimeout(() => {
+          setFadingState(prev => ({
+            scopeKey: capturedScope,
+            cards: { ...(prev.scopeKey === capturedScope ? prev.cards : {}), [cardKey]: true },
+          }))
+        }, ADVICE_OPEN_CARD_FADE_DELAY_MS)
+        const ackTimer = setTimeout(() => {
+          timers.delete(timerKey)
+          acknowledgeCards(capturedScope, [cardKey])
+          setFadingState(prev => {
+            if (prev.scopeKey !== capturedScope || !prev.cards[cardKey]) return prev
+            const nextCards = { ...prev.cards }
+            delete nextCards[cardKey]
+            return { scopeKey: capturedScope, cards: nextCards }
+          })
+        }, ADVICE_OPEN_CARD_FADE_DELAY_MS + ADVICE_OPEN_CARD_FADE_DURATION_MS)
+        timers.set(timerKey, { fadeTimer, ackTimer })
+      }
+    }
+  }, [
+    ackScopeKey,
+    ackedCards,
+    acknowledgeCards,
+    advicePaneVisible,
+    overviewOpen.diagnosis,
+    overviewOpen.keyInfo,
+    overviewOpen.treatment,
+    overviewOpen.workup,
+    rawUpdatedLabels.diagnosis,
+    rawUpdatedLabels.keyInfo,
+    rawUpdatedLabels.treatment,
+    rawUpdatedLabels.workup,
+    updating,
+  ])
+
+  useEffect(() => () => {
+    for (const handles of openUpdateTimersRef.current.values()) {
+      clearTimeout(handles.fadeTimer)
+      clearTimeout(handles.ackTimer)
+    }
+    openUpdateTimersRef.current.clear()
+  }, [])
+
   const toggleOverviewCard = (key: AdviceOverviewCardKey) => {
+    if (visibleUpdatedLabel(key) !== undefined) {
+      dismissUpdatedCards([key])
+    }
     setManualOverviewOpen(prev => {
       const currentOpen = prev[overviewScopeKey]?.[key] ?? overview.defaultOpen[key]
       return {
@@ -417,6 +613,12 @@ export function AdviceCards({
 
   const toggleAllOverviewCards = () => {
     const next = !allOverviewOpen
+    const cardsToDismiss = ALL_OVERVIEW_CARDS.filter(key =>
+      visibleUpdatedLabel(key) !== undefined && (next || overviewOpen[key]),
+    )
+    if (cardsToDismiss.length > 0) {
+      dismissUpdatedCards(cardsToDismiss)
+    }
     setManualOverviewOpen(prev => ({
       ...prev,
       [overviewScopeKey]: {
@@ -426,18 +628,6 @@ export function AdviceCards({
         treatment: next,
       },
     }))
-  }
-
-  const now = useClinicalNow()
-  const time = current && formatClinicalTime(current.recordedAt, locale, now)
-  const rail = useAssistantRailControls()
-  const [askFailed, setAskFailed] = useState(false)
-  const changed = zh ? '有更新' : 'Updated'
-  const addedLabel = zh ? '新增' : 'New'
-
-  const sectionUpdateLabel = (kind: 'differential' | 'investigation' | 'management'): string | undefined => {
-    if (!current?.updatedSections?.includes(kind)) return undefined
-    return revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : addedLabel
   }
 
   // Sync live pending count & updating state to the Right Rail header & collapsed floating pill
@@ -781,10 +971,12 @@ export function AdviceCards({
           <OverviewCollapsibleCard
             cardKey="keyInfo"
             collapsedHint={overview.keyInfo.collapsedHint}
+            onInteract={() => dismissUpdatedCards(['keyInfo'])}
             onToggle={() => toggleOverviewCard('keyInfo')}
             open={overviewOpen.keyInfo}
             title={zh ? '关键信息分析' : 'Key Clinical Info'}
-            updatedLabel={overview.keyInfo.updated ? changed : undefined}
+            updatedFading={Boolean(activeFadingCards.keyInfo)}
+            updatedLabel={visibleUpdatedLabel('keyInfo')}
             zh={zh}
           >
             <p className="m-0 leading-[1.65]">
@@ -836,10 +1028,12 @@ export function AdviceCards({
           <OverviewCollapsibleCard
             cardKey="diagnosis"
             collapsedHint={overview.diagnosis.collapsedHint}
+            onInteract={() => dismissUpdatedCards(['diagnosis'])}
             onToggle={() => toggleOverviewCard('diagnosis')}
             open={overviewOpen.diagnosis}
             title={zh ? '临床诊断与评估' : 'Diagnosis & Assessment'}
-            updatedLabel={sectionUpdateLabel('differential')}
+            updatedFading={Boolean(activeFadingCards.diagnosis)}
+            updatedLabel={visibleUpdatedLabel('diagnosis')}
             zh={zh}
           >
             {overview.diagnosis.intro ? (
@@ -988,10 +1182,12 @@ export function AdviceCards({
           <OverviewCollapsibleCard
             cardKey="workup"
             collapsedHint={overview.workup.collapsedHint}
+            onInteract={() => dismissUpdatedCards(['workup'])}
             onToggle={() => toggleOverviewCard('workup')}
             open={overviewOpen.workup}
             title={zh ? '检查建议' : 'Workup Recommendations'}
-            updatedLabel={sectionUpdateLabel('investigation')}
+            updatedFading={Boolean(activeFadingCards.workup)}
+            updatedLabel={visibleUpdatedLabel('workup')}
             zh={zh}
           >
             {(overview.workup.goal || overview.workup.strategy) ? (
@@ -1092,10 +1288,12 @@ export function AdviceCards({
           <OverviewCollapsibleCard
             cardKey="treatment"
             collapsedHint={overview.treatment.collapsedHint}
+            onInteract={() => dismissUpdatedCards(['treatment'])}
             onToggle={() => toggleOverviewCard('treatment')}
             open={overviewOpen.treatment}
             title={zh ? '治疗与处方建议' : 'Treatment & Prescription'}
-            updatedLabel={sectionUpdateLabel('management')}
+            updatedFading={Boolean(activeFadingCards.treatment)}
+            updatedLabel={visibleUpdatedLabel('treatment')}
             zh={zh}
           >
             {overview.treatment.allergyLabels.length > 0 ? (
@@ -1230,6 +1428,8 @@ export function AdviceCards({
             laboratoryCatalog={laboratoryCatalog}
             locale={locale}
             onLocate={onNavigateSection}
+            resolvedLaboratoryItems={resolvedLaboratoryItems}
+            serviceLookupPending={investigationServiceLookupPending}
             serviceNames={investigationServiceNames}
             workingDocument={workingDocument}
           />

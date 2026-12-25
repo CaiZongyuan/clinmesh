@@ -869,11 +869,18 @@ describe('Laboratory Service Publisher HTTP contract', () => {
       JSON.parse(rows[0]!.config_json).laboratoryService,
     )
     expect(rootService).toMatchObject({
+      allowedIndicationCodes: [
+        'clinical-evaluation',
+        'acute-rule-out',
+        'follow-up-recheck',
+        'medication-safety-monitoring',
+        'infection-screening',
+      ],
       componentServiceIds: expect.arrayContaining([rows[1]!.service_id, rows[2]!.service_id]),
       doctorOrderable: true,
       nameZh: '合成血常规',
       priceFen: 0,
-      publicationPolicyVersion: 'clinmesh-laboratory-defaults-v4',
+      publicationPolicyVersion: 'clinmesh-laboratory-defaults-v5',
       reportDefinition: {
         conclusionTemplate: '检验结果见明细。',
         results: [

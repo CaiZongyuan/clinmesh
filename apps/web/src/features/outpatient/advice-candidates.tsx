@@ -72,7 +72,14 @@ function CompleteInvestigation({ item, zh, disabled, catalog, choose }: {
           return { value: choice.optionId, label: [name, amount].filter(Boolean).join(' · ') }
         })}
         value={optionId ?? null}
-        onValueChange={value => { choose({ optionId: value ?? undefined, indicationCode: undefined }) }}
+        onValueChange={value => {
+          const picked = item.options?.find(choice => choice.optionId === value)
+          const defaultIndication = picked?.kind === 'laboratory'
+            && picked.allowedIndicationCodes.includes('clinical-evaluation')
+            ? 'clinical-evaluation'
+            : undefined
+          choose({ optionId: value ?? undefined, indicationCode: defaultIndication })
+        }}
       />
       {option?.kind === 'laboratory' ? (
         <WorkspaceSelect

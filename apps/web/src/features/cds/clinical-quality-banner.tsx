@@ -57,7 +57,7 @@ export function QualityFindingList({ items, destructive }: { items: readonly (Cl
   })}</ul>
 }
 
-export function ClinicalOverrideFields({ disabled = false, id, locale, note, setNote, reason, setReason, reasonLabel }: {
+export function ClinicalOverrideFields({ disabled = false, id, locale, note, setNote, reason, setReason, reasonLabel, stacked = false }: {
   disabled?: boolean | undefined
   /** 原因栏标签；默认“受控越权原因”，不采纳提示卡等非越权场景自带。 */
   reasonLabel?: string | undefined
@@ -67,9 +67,11 @@ export function ClinicalOverrideFields({ disabled = false, id, locale, note, set
   setNote: (v: string) => void
   reason: ClinicalOverrideReason | null
   setReason: (v: ClinicalOverrideReason | null) => void
+  /** 微弹层等窄容器内单列纵向堆叠，避免字段被挤窄。 */
+  stacked?: boolean | undefined
 }) {
   const zh = locale === 'zh-CN'
-  return <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+  return <div className={stacked ? 'grid min-w-0 grid-cols-1 gap-2' : 'grid min-w-0 gap-2 sm:grid-cols-2'}>
     <Field>
       <FieldLabel htmlFor={`${id}-r`}>{reasonLabel ?? (zh ? '受控越权原因' : 'Override reason')}</FieldLabel>
       <WorkspaceSelect disabled={disabled} id={`${id}-r`} items={clinicalOverrideReasonSchema.options.map(v => ({ value: v, label: reasonCopy[v][zh ? 0 : 1] }))}

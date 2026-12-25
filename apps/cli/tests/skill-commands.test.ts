@@ -111,10 +111,18 @@ it('W5-2b2：动作上下文示例与受控目录和历史恢复合同一致', a
     expect(getHisOperation(id).version).toBe(id.endsWith('.read') ? 3 : 2)
     expect(getHisOperation(id).summary).toContain('actionContext')
   }
+  for (const [id, idKey] of [['doctor.case.clinical-prompts.dismiss', 'caseId'], ['inpatient.clinical-prompts.dismiss', 'admissionId']] as const) {
+    const op = getHisOperation(id)
+    expect(op.summary).toContain('recognition')
+    expect(op.summary).toContain('INVALID_INPUT')
+    expect(op.input.safeParse({ [idKey]: 'synthetic-subject', cardId: 'card-1', timing: 'encounter-open' }).success).toBe(true)
+    expect(op.input.safeParse({ [idKey]: 'synthetic-subject', cardId: 'card-1', note: '太短', timing: 'encounter-open' }).success).toBe(false)
+  }
   for (const text of [inpatient, doctor]) {
     expect(text).toContain('原幂等键恢复已有回执')
     expect(text).toContain('INVALID_INPUT')
     expect(text).toContain('contextKey')
+    expect(text).toContain('非阻断 `recognition` 识别提示卡可省略')
   }
 })
 

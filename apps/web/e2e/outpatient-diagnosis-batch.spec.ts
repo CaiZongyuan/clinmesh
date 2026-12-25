@@ -1,6 +1,7 @@
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { expect } from '@playwright/test'
 import { test, runOutpatientDiagnosisBatchJourney } from './outpatient-diagnosis-batch.fixture.ts'
+import { addInlineDiagnosis } from './outpatient-inline-order.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
@@ -40,12 +41,12 @@ test('待签批诊断清空失败保留输入，重试成功并退出重登后�
       .find(g => g.groupKind === 'diagnosis-set' && g.status === 'draft')
   }
 
-  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
-  await composer.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
-  await composer.getByLabel('诊断备注', { exact: true }).fill('合成诊断：显式丢弃后不应恢复。')
-  await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
-  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
+  await addInlineDiagnosis(page, {
+    query: '发热',
+    name: '发热，未特指',
+    code: 'R50.9',
+    note: '合成诊断：显式丢弃后不应恢复。',
+  })
   await expect.poll(async () => Array.isArray((await readDiagnosisGroup())?.payload.items) ? (await readDiagnosisGroup())!.payload.items : []).toHaveLength(1)
 
   const pending = page.getByRole('region', { name: '待签批诊断清单', exact: true })
@@ -64,7 +65,7 @@ test('待签批诊断清空失败保留输入，重试成功并退出重登后�
   await page.unroute(endpoint)
   await page.getByRole('button', { name: '清空待签批诊断', exact: true }).click()
   await expect.poll(async () => await readDiagnosisGroup()).toBeUndefined()
-  await expect(pending).not.toContainText('发热，未特指')
+  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
 
   await page.getByRole('button', { name: '用户菜单', exact: true }).click()
   await page.getByRole('menuitem', { name: '退出登录', exact: true }).click()
@@ -74,6 +75,6 @@ test('待签批诊断清空失败保留输入，重试成功并退出重登后�
   await page.getByRole('button', { name: /^选择病例 / }).click()
   await closeQueue(page)
   await openWorkspaceTab(page, '诊断')
-  await expect(pending).not.toContainText('发热，未特指')
+  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
   expect(await readDiagnosisGroup()).toBeUndefined()
 })

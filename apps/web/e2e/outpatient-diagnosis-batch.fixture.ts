@@ -5,6 +5,7 @@ import { clinicalCatalogSchema, doctorCaseDetailSchema } from '@clinmesh/contrac
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test as base } from './fixtures.ts'
+import { addInlineDiagnosis, setInlineDiagnosisNote } from './outpatient-inline-order.fixture.ts'
 import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -86,30 +87,27 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
 
   await openWorkspaceTab(page, '诊断')
   const pending = page.getByRole('region', { name: '待签批诊断清单', exact: true })
-  await step('01 · 门诊医生：从真实待诊队列接诊，同窗连续加入两条诊断')
-  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
-  const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
+  await step('01 · 门诊医生：从真实待诊队列接诊，在可变表格连续加入两条诊断')
   for (const [index, diagnosis] of [fever, influenza].entries()) {
-    await composer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true }).click()
-    await expect(composer.getByRole('button', { name: index === 0 ? '主诊断' : '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await expect(composer.getByLabel('诊断备注', { exact: true })).toHaveValue('')
-    await composer.getByLabel('诊断备注', { exact: true }).fill(notes[index]!)
-    await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
-    await expect(composer).toBeVisible()
-    await expect(composer.getByText(`待签批 ${index + 1} 项 · 最多 8 项`, { exact: true })).toBeVisible()
+    await addInlineDiagnosis(page, {
+      query: diagnosis.nameZh,
+      name: diagnosis.nameZh,
+      code: diagnosis.code,
+      note: notes[index]!,
+    })
+    await expect(page.getByText(`待签批 ${index + 1} / 8`, { exact: true })).toBeVisible()
   }
 
-  await step('02 · 同窗回看两条备注，将第二条改为主诊断，原初步主诊断转为次诊断')
-  await composer.getByRole('button', { name: `编辑待签批诊断 ${influenza.nameZh}`, exact: true }).click()
-  const editor = page.getByRole('dialog', { name: '编辑诊断', exact: true })
-  await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[1]!)
-  await editor.getByRole('button', { name: '主诊断', exact: true }).click()
-  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(editor).toHaveCount(0)
-  await pending.getByRole('button', { name: `编辑 ${fever.nameZh}`, exact: true }).click()
-  await expect(editor.getByRole('button', { name: '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[0]!)
-  await editor.getByRole('button', { name: '完成选择', exact: true }).click()
+  await step('02 · 行内回看两条备注，一键将第二条升为主诊断，原初步主诊断自动转为次诊断')
+  await expect(pending.getByRole('textbox', { name: `诊断备注 ${influenza.nameZh}`, exact: true })).toHaveValue(notes[1]!)
+  const promoteResponse = page.waitForResponse(
+    response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit',
+  )
+  await pending.getByRole('button', { name: `设为主诊断 ${influenza.nameZh}`, exact: true }).click()
+  expect((await promoteResponse).status()).toBe(200)
+  await expect(pending.getByRole('button', { name: `设为主诊断 ${fever.nameZh}`, exact: true })).toBeVisible()
+  await expect(pending.getByRole('textbox', { name: `诊断备注 ${fever.nameZh}`, exact: true })).toHaveValue(notes[0]!)
 
   const reopen = async () => {
     await page.reload()
@@ -153,12 +151,9 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
 
   if (rejection === 'primary') {
-    await pending.getByRole('button', { name: `编辑 ${influenza.nameZh}`, exact: true }).click()
-    await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[1]!)
+    await expect(pending.getByRole('textbox', { name: `诊断备注 ${influenza.nameZh}`, exact: true })).toHaveValue(notes[1]!)
     notes[1] = '合成诊断：明确拒绝后重新核实的主诊断备注。'
-    await editor.getByLabel('诊断备注', { exact: true }).fill(notes[1])
-    await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-    await expect(editor).toHaveCount(0)
+    await setInlineDiagnosisNote(page, influenza.nameZh, notes[1])
   }
 
   await step('05 · 刷新核对保留的主次与备注，重新签批两条完整诊断')
@@ -169,19 +164,21 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
 
   const final = await readCase()
   expect(final.diagnosis?.confirmation?.revisionNumber).toBe(1)
-  expect(final.diagnosis?.confirmation?.entries).toMatchObject([
-    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
-    { catalogItemId: influenza.id, role: 'primary', note: notes[1] },
-  ])
+  const entries = final.diagnosis!.confirmation!.entries
+  expect(entries).toHaveLength(2)
+  expect(entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ catalogItemId: fever.id, role: 'secondary', note: notes[0] }),
+    expect.objectContaining({ catalogItemId: influenza.id, role: 'primary', note: notes[1] }),
+  ]))
   const conditions = await readConditions()
   expect(conditions.total).toBe(2)
-  const entries = final.diagnosis!.confirmation!.entries
   expect(conditions.entry?.map(entry => entry.resource.id).sort()).toEqual(entries.map(entry => entry.conditionId).sort())
   for (const [index, diagnosis] of [fever, influenza].entries()) {
+    const matchedEntry = entries.find(entry => entry.catalogItemId === diagnosis.id)!
     expect(conditions.entry?.map(entry => entry.resource)).toEqual(expect.arrayContaining([
       expect.objectContaining({
         resourceType: 'Condition',
-        id: entries[index]!.conditionId,
+        id: matchedEntry.conditionId,
         code: expect.objectContaining({ coding: [expect.objectContaining({ code: diagnosis.code })] }),
         note: [{ text: notes[index] }],
       }),

@@ -13,7 +13,7 @@ import { expect } from './fixtures.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
-import { investigationCategoryTab, openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { repairImagingAssets } from '../../server/src/infrastructure/imaging-assets/imaging-asset-store.ts'
 
 export type InvestigationActionsApp = Awaited<ReturnType<typeof startInvestigationBillingServer>>
@@ -42,7 +42,6 @@ export async function openOutpatientInvestigationActions(page: Page, subject: Ou
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: `选择病例 ${subject.before.patient.name}`, exact: true }).click()
   await openWorkspaceTab(page, '检验')
-  await investigationCategoryTab(page).click()
 }
 
 /** 未完成清单逐项取消；第二项真实提交后丢响应时，刷新只查原回执，余项须另行核对确认。 */

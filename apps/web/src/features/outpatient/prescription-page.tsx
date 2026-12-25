@@ -1,4 +1,9 @@
-import { useClinicalEditRevision, useReferenceMedicationProducts, batchDraftIds, rowFillDrafts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import {
+  ListRowFieldDrafts,
+  batchDraftIds,
+  rowFillDrafts,
+  useReferenceMedicationProducts,
+} from '../clinical-proposal/index.ts'
 import {
   prescriptionGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -44,10 +49,12 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   CheckIcon,
   CircleAlertIcon,
+  LockIcon,
   PillIcon,
-  PlusIcon,
   RotateCcwIcon,
   Trash2Icon,
+  XIcon,
+  ZapIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
@@ -56,48 +63,75 @@ import {
   getWorkspaceErrorMessage,
   getWorkspaceErrorTitle,
 } from '../../shell/workspace-error.ts'
+import { formatFen } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
-  InlineDraftFieldWrapper,
-  rejectedStaleDraftId,
+  ClinicalFieldIssueList,
   CommittedRowRemoval,
+  InlineDraftFieldWrapper,
   InlineDraftListRow,
   SectionDraftToolbar,
   countSafeUnadoptedDraftsInGroup,
   extractRowIssues,
   filterSafeAgentDrafts,
-  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   latestTurnIdInGroup,
+  rejectedStaleDraftId,
+  resolveListRowDisplayDrafts,
   resolveScalarFieldDraftState,
   type ClinicalChangesetController,
 } from '../clinical-proposal/index.ts'
 import {
   MedicationInsertTriggerButton,
   MedicationPackageInsertSheet,
+  OrderSetFeedbackBanner,
+  OrderSetQuickChips,
   OrderSetRiskNotes,
-  OrderSetSelectorBar,
+  formatMedicationSpec,
+  medicationPackageSummary,
   orderSetExcludedIds,
+  useOrderSetApplier,
   useOrderSetRisks,
   type MedicationPackageInsertTarget,
 } from '../pharmacy/index.ts'
 import {
-  MedicationComposerDialog,
   localMedicationInsertTarget,
   referenceProductInsertTarget,
   resolveMedicationDisplayMeta,
   type MedicationCatalogSelection,
   type MedicationComposerFields,
-  type MedicationComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
-import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
-import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
+import { useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
+import {
+  InlineCatalogAddRow,
+  InlineOrderEstimatedTotal,
+  InlineOrderGridFrame,
+  InlineOrderGridQuickStrip,
+  type InlineCatalogOption,
+  type InlineCatalogTopAction,
+  type InlineQuickChipItem,
+} from './inline-order-grid.tsx'
+import { matchesInlineCatalogQuery } from './inline-order-search.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
-import type { PrescriptionDraftLine } from './prescription-draft-storage.ts'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
+import { PrescriptionHistory } from './prescription-history.tsx'
+import {
+  InlinePrescriptionCourseCell,
+  InlinePrescriptionDoseCell,
+  InlinePrescriptionFrequencyCell,
+  InlinePrescriptionInstructionsCell,
+  InlinePrescriptionQuantityCell,
+  InlinePrescriptionRouteCell,
+  InlineReferencePackageCell,
+} from './prescription-inline-cells.tsx'
+import {
+  computePrescriptionRegimenQuantity,
+  parsePrescriptionShorthand,
+} from './prescription-shorthand.ts'
 
 function ErrorAlert({ message, title }: { message: string; title: string }): React.JSX.Element {
   return (
@@ -169,6 +203,10 @@ function parseAgentPrescriptionItem(draft: ChangesetAgentDraftEntry): Prescripti
     : draft.rowId ?? buildSafeChangesetRowId('rx-agent', draft.draftId)
   const parsed = prescriptionGroupItemSchema.safeParse({ ...rec, rowId })
   return parsed.success ? parsed.data : undefined
+}
+
+function referenceProductGroupKey(product: ReferenceMedicationProduct): string {
+  return `${product.genericName}|${product.manufacturer}|${product.dosageForm}|${product.strength}`
 }
 
 export function PrescriptionPage(props: Parameters<typeof PrescriptionPageContent>[0]) {
@@ -266,9 +304,6 @@ function PrescriptionPageContent({
   const noMedInFlightRef = useRef<{ sequence: number; promise: Promise<boolean> } | undefined>(undefined)
   const noMedReasonTimerRef = useRef<number | undefined>(undefined)
   const [editError, setEditError] = useState<Error | null>(null)
-  const [composerOpen, setComposerOpen] = useState(false)
-  const [composerEditRowId, setComposerEditRowId] = useState<string>()
-  const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [deleteDraftOpen, setDeleteDraftOpen] = useState(false)
   const recordListRef = useRef<HTMLElement>(null)
@@ -277,11 +312,60 @@ function PrescriptionPageContent({
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
   const knownReferenceProducts = new Map(referenceProductCache.current)
   for (const product of referenceSearch.data?.items ?? []) knownReferenceProducts.set(product.id, product)
-  const referenceIds = [...adoptedItems.map(item => item.catalogItemId), ...safeRxDrafts.flatMap(draft => {
+  const referenceIds = [...adoptedItems.map(item => item.catalogItemId), ...safeRxDrafts.flatMap((draft) => {
     const item = parseAgentPrescriptionItem(draft)
     return item === undefined ? [] : [item.catalogItemId]
   })].filter(id => !catalogById.has(id))
   const resolvedReferences = useReferenceMedicationProducts(referenceIds, knownReferenceProducts)
+
+  const lockedSource = useMemo<'local' | 'reference' | undefined>(() => {
+    if (adoptedItems.length === 0) return undefined
+    return adoptedItems.some(item => !catalogById.has(item.catalogItemId)) ? 'reference' : 'local'
+  }, [adoptedItems, catalogById])
+
+  const [catalogSource, setCatalogSource] = useState<'local' | 'reference'>(() => lockedSource ?? 'local')
+  const [searchInput, setSearchInput] = useState('')
+  const [searchPage, setSearchPage] = useState(1)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [lastRefQuery, setLastRefQuery] = useState<string | null>(null)
+  const [manualQuantityRows, setManualQuantityRows] = useState<ReadonlySet<string>>(() => new Set())
+
+  // Follow locked source when loading an existing reference-only prescription draft initially.
+  const sourceSyncedRef = useRef(false)
+  useEffect(() => {
+    if (!sourceSyncedRef.current && lockedSource !== undefined) {
+      sourceSyncedRef.current = true
+      setCatalogSource(lockedSource)
+    }
+  }, [lockedSource])
+
+  const refSearchFnRef = useRef(referenceSearch.onSearch)
+  refSearchFnRef.current = referenceSearch.onSearch
+
+  // Fetch national reference medications only when the doctor switches to national reference catalog.
+  useEffect(() => {
+    if (readOnly || catalogSource !== 'reference') return
+    const trimmed = searchInput.trim()
+    if (lastRefQuery === trimmed) return
+    const delay = lastRefQuery === null ? 0 : 250
+    const timer = window.setTimeout(() => {
+      setLastRefQuery(trimmed)
+      setSearchPage(1)
+      refSearchFnRef.current(trimmed, 1)
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [catalogSource, lastRefQuery, readOnly, searchInput])
+
+  // Trigger reference search on open if not yet queried for this query.
+  useEffect(() => {
+    if (!searchOpen || readOnly || catalogSource !== 'reference') return
+    if (lastRefQuery === null) {
+      const trimmed = searchInput.trim()
+      setLastRefQuery(trimmed)
+      setSearchPage(1)
+      refSearchFnRef.current(trimmed, 1)
+    }
+  }, [catalogSource, lastRefQuery, readOnly, searchInput, searchOpen])
 
   useEffect(() => () => {
     if (noMedReasonTimerRef.current !== undefined) {
@@ -316,18 +400,20 @@ function PrescriptionPageContent({
     return entry !== undefined ? localMedicationInsertTarget(entry, locale) : { title: catalogItemId }
   }
 
-  const canCombineWithCurrentItems = (
+  const canCombineWithCurrentItems = useCallback((
     candidate: PrescriptionMedicationCatalogItem,
     ignoredRowId?: string,
     list: readonly PrescriptionGroupItem[] = adoptedItems,
   ) => list.every((item) => {
     if (item.rowId === ignoredRowId || item.catalogItemId === candidate.id) return true
     const selected = catalogById.get(item.catalogItemId)
-    return selected?.safety && candidate.safety
+    // Cross-source locking is evaluated separately via lockedSource / crossSourceReason.
+    if (selected === undefined) return true
+    return selected.safety && candidate.safety
       ? !medicationCombinationConflict(selected.safety.pharmacologyClasses, candidate.safety.pharmacologyClasses)
-      : selected?.allowedCombinationIds.includes(candidate.id) === true
+      : selected.allowedCombinationIds.includes(candidate.id)
         && candidate.allowedCombinationIds.includes(item.catalogItemId)
-  })
+  }), [adoptedItems, catalogById])
 
   const runEdits = useCallback(async (edits: readonly EditGroupInput[], options?: { automatic?: boolean; expectedRev?: number }): Promise<boolean> => {
     if (controller === undefined || readOnly) return false
@@ -398,7 +484,7 @@ function PrescriptionPageContent({
       edits.push({ groupKind: 'prescription-sheet', action: 'discard-group' })
     }
     edits.push({ groupKind: 'medication-conclusion', ...(noMedGroup ? { groupId: noMedGroup.groupId } : {}), action: 'patch', operations })
-    const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: confirmRetry ? controller?.changeset?.rev ?? 0 : snapshot.revision }).then(ok => {
+    const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: confirmRetry ? controller?.changeset?.rev ?? 0 : snapshot.revision }).then((ok) => {
       if (!ok) noMedSaveFailedRef.current = true
       if (ok && noMedEditRef.current?.sequence === snapshot.sequence) {
         noMedSaveFailedRef.current = false
@@ -448,7 +534,7 @@ function PrescriptionPageContent({
       ? Math.round(fields.quantity)
       : 1
     const courseDays = typeof fields.courseDays === 'number' && Number.isFinite(fields.courseDays) && fields.courseDays > 0
-      ? Math.min(90, Math.round(fields.courseDays))
+      ? Math.min(30, Math.round(fields.courseDays))
       : undefined
     const instructions = fields.instructions?.trim()
     return {
@@ -464,7 +550,12 @@ function PrescriptionPageContent({
   }
 
   const addingMedication = useRef(false)
-  const upsertMedication = async (selection: MedicationCatalogSelection, fields: MedicationComposerFields, editRowId?: string): Promise<boolean> => {
+  const upsertMedication = async (
+    selection: MedicationCatalogSelection,
+    fields: MedicationComposerFields,
+    editRowId?: string,
+    expectedRev?: number,
+  ): Promise<boolean> => {
     if (!canEditDraft || mutationPending) return false
     const catalogItemId = selection.kind === 'reference' ? selection.product.id : selection.medication.id
     if (selection.kind === 'reference') {
@@ -497,11 +588,167 @@ function PrescriptionPageContent({
     if (addingMedication.current) return false
     addingMedication.current = true
     try {
-      return await runEdits(edits, { expectedRev: composerRevision })
+      const saved = await runEdits(edits, expectedRev === undefined ? undefined : { expectedRev })
+      if (saved) {
+        dismissDraftItem(catalogItemId)
+        if (editRowId === undefined) {
+          // Newly added medications always start with auto-calculation enabled.
+          setManualQuantityRows((prev) => {
+            if (!prev.has(rowId)) return prev
+            const next = new Set(prev)
+            next.delete(rowId)
+            return next
+          })
+        }
+      }
+      return saved
     } finally {
       addingMedication.current = false
-      resetComposerRevision()
     }
+  }
+
+  const updateRowFields = async (
+    item: PrescriptionGroupItem,
+    patch: Partial<{
+      readonly catalogItemId: string
+      readonly courseDays: number
+      readonly doseText: string
+      readonly frequencyCode: string
+      readonly instructions: string | undefined
+      readonly quantity: number
+      readonly routeCode: MedicationRoute
+    }>,
+    options?: { readonly quantityMode?: 'manual' | 'reset-auto' | 'auto-if-not-manual' },
+  ): Promise<boolean> => {
+    const nextCatalogItemId = patch.catalogItemId ?? item.catalogItemId
+    const localMed = catalogById.get(nextCatalogItemId)
+    const refProd = localMed === undefined ? lookupReferenceProduct(nextCatalogItemId) : undefined
+    const selection: MedicationCatalogSelection | undefined = localMed !== undefined
+      ? { kind: 'local', medication: localMed }
+      : refProd !== undefined
+        ? { kind: 'reference', product: refProd }
+        : undefined
+    if (selection === undefined) return false
+
+    const nextDose = patch.doseText ?? item.doseText
+    const nextFreq = patch.frequencyCode ?? item.frequencyCode
+    const nextRoute = patch.routeCode ?? item.routeCode
+    const nextCourse = patch.courseDays ?? item.courseDays ?? 3
+    const nextInstructions = 'instructions' in patch ? patch.instructions : item.instructions
+
+    let nextQuantity = patch.quantity ?? item.quantity
+    const qtyMode = options?.quantityMode ?? 'auto-if-not-manual'
+    if (
+      localMed !== undefined
+      && qtyMode === 'auto-if-not-manual'
+      && !manualQuantityRows.has(item.rowId)
+      && (patch.doseText !== undefined || patch.frequencyCode !== undefined || patch.courseDays !== undefined)
+    ) {
+      nextQuantity = computePrescriptionRegimenQuantity(localMed, {
+        doseText: nextDose,
+        frequencyCode: nextFreq,
+        courseDays: nextCourse,
+      }) ?? localMed.defaultQuantity
+    }
+
+    const ok = await upsertMedication(
+      selection,
+      {
+        courseDays: nextCourse,
+        doseText: nextDose,
+        frequencyCode: nextFreq,
+        instructions: nextInstructions,
+        quantity: nextQuantity,
+        routeCode: nextRoute,
+      },
+      item.rowId,
+      currentChangesetRev,
+    )
+    if (ok) {
+      if (qtyMode === 'manual') {
+        setManualQuantityRows(prev => new Set(prev).add(item.rowId))
+      } else if (qtyMode === 'reset-auto') {
+        setManualQuantityRows((prev) => {
+          if (!prev.has(item.rowId)) return prev
+          const next = new Set(prev)
+          next.delete(item.rowId)
+          return next
+        })
+      }
+    }
+    return ok
+  }
+
+  const updateRowInstructions = async (
+    item: PrescriptionGroupItem,
+    nextInstructions: string | undefined,
+    options: { readonly expectedRev: number; readonly confirmRetry: boolean },
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean }> => {
+    if (controller === undefined || readOnly || !canEditDraft) return { ok: false }
+    const value = buildMedicationValue(item.rowId, item.catalogItemId, {
+      courseDays: item.courseDays ?? null,
+      doseText: item.doseText,
+      frequencyCode: item.frequencyCode,
+      instructions: nextInstructions,
+      quantity: item.quantity,
+      routeCode: item.routeCode,
+    })
+    if (value === null) return { ok: false }
+    const edits: EditGroupInput[] = [
+      {
+        groupKind: 'prescription-sheet',
+        ...(rxGroup ? { groupId: rxGroup.groupId } : {}),
+        action: 'patch',
+        operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: item.rowId, value }],
+      },
+    ]
+    setEditError(null)
+    try {
+      await controller.enqueueEdit(edits, {
+        expectedRev: options.expectedRev,
+      })
+      dismissDraftItem(item.catalogItemId)
+      return { ok: true }
+    } catch (error) {
+      setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
+      return {
+        ok: false,
+        conflict: error instanceof ApiClientError && error.status === 409,
+      }
+    }
+  }
+
+  const addLocalMedicationWithDefaults = async (med: PrescriptionMedicationCatalogItem): Promise<boolean> => {
+    const courseDays = med.defaultCourseDays
+    const autoQty = computePrescriptionRegimenQuantity(med, {
+      doseText: med.defaultDoseText,
+      frequencyCode: med.defaultFrequencyCode,
+      courseDays,
+    })
+    return upsertMedication(
+      { kind: 'local', medication: med },
+      {
+        courseDays,
+        doseText: med.defaultDoseText,
+        frequencyCode: med.defaultFrequencyCode,
+        quantity: autoQty ?? med.defaultQuantity,
+        routeCode: med.defaultRouteCode,
+      },
+    )
+  }
+
+  const addReferenceProductWithDefaults = async (product: ReferenceMedicationCatalogItem): Promise<boolean> => {
+    const defaultDose = product.strength?.trim() || (zh ? '1 次' : '1 dose')
+    return upsertMedication(
+      { kind: 'reference', product },
+      {
+        courseDays: 3,
+        doseText: defaultDose,
+        frequencyCode: 'QD',
+        quantity: 1,
+        routeCode: product.defaultRouteCode,
+      },
+    )
   }
 
   const removingLast = useRef(false)
@@ -599,63 +846,148 @@ function PrescriptionPageContent({
     return { addedCount, removedCount, reviewCount }
   }
 
-  const draftLinesForComposer = useMemo<PrescriptionDraftLine[]>(() => adoptedItems.map((item) => {
-    const refProd = lookupReferenceProduct(item.catalogItemId)
-    return {
-      key: item.rowId,
-      catalogItemId: item.catalogItemId,
-      doseText: item.doseText,
-      frequencyCode: item.frequencyCode,
-      routeCode: item.routeCode,
-      courseDays: item.courseDays ?? null,
-      quantity: item.quantity,
-      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
-      ...(refProd === undefined ? {} : { referenceProduct: refProd }),
+  const adoptedCatalogIds = useMemo(
+    () => new Set(adoptedItems.map(item => item.catalogItemId)),
+    [adoptedItems],
+  )
+  const atCapacity = adoptedItems.length >= 8
+  const crossSourceReason = catalogSource === 'local'
+    ? (lockedSource === 'reference'
+        ? (zh ? '已含国家参考目录药品，需与外延处方分开开具' : 'Contains national reference items; issue separately from external prescriptions')
+        : undefined)
+    : (lockedSource === 'local'
+        ? (zh ? '已含本院药房药品，需与本院处方分开开具' : 'Contains hospital pharmacy items; issue separately from hospital prescriptions')
+        : undefined)
+
+  // Group reference products by product identity so adopted rows can switch package variants inline.
+  const referenceVariantsByKey = useMemo(() => {
+    const map = new Map<string, ReferenceMedicationCatalogItem[]>()
+    const seen = new Set<string>()
+    for (const product of [...(referenceSearch.data?.items ?? []), ...resolvedReferences.products.values(), ...referenceProductCache.current.values()]) {
+      if (seen.has(product.id)) continue
+      seen.add(product.id)
+      const key = referenceProductGroupKey(product)
+      const list = map.get(key)
+      if (list) list.push(product)
+      else map.set(key, [product])
     }
-  }), [adoptedItems, referenceSearch.data?.items, resolvedReferences.products])
+    return map
+  }, [referenceSearch.data?.items, resolvedReferences.products])
 
-  const composerExcludedIds = useMemo(() => new Set(
-    adoptedItems.flatMap(item => (item.rowId === composerEditRowId ? [] : [item.catalogItemId])),
-  ), [adoptedItems, composerEditRowId])
+  // Natural-language shorthand preview action at top of InlineCatalogAddRow dropdown.
+  const shorthandMatch = useMemo(() => (
+    parsePrescriptionShorthand(searchInput, {
+      activeSource: catalogSource,
+      atCapacity,
+      canCombineLocal: med => canCombineWithCurrentItems(med),
+      excludedIds: adoptedCatalogIds,
+      localCatalog: catalog,
+      locale,
+      lockedSource,
+      referenceProducts: referenceSearch.data?.items ?? [],
+    })
+  ), [adoptedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, locale, lockedSource, referenceSearch.data?.items, searchInput])
 
-  const composerLockedSource = useMemo<'local' | 'reference' | undefined>(() => {
-    const others = adoptedItems.filter(item => item.rowId !== composerEditRowId)
-    if (others.length === 0) return undefined
-    return others.some(item => !catalogById.has(item.catalogItemId))
-      ? 'reference'
-      : 'local'
-  }, [adoptedItems, catalogById, composerEditRowId])
+  const shorthandTopAction: InlineCatalogTopAction | undefined = shorthandMatch === null ? undefined : {
+    key: `shorthand:${shorthandMatch.selection.kind}:${shorthandMatch.selection.kind === 'local' ? shorthandMatch.selection.medication.id : shorthandMatch.selection.product.id}`,
+    ariaLabel: zh ? `速记直入 ${shorthandMatch.displayName} ${shorthandMatch.summary}` : `Quick add ${shorthandMatch.displayName} ${shorthandMatch.summary}`,
+    content: (
+      <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ZapIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+          <span className="font-semibold text-info">{zh ? '速记直入' : 'Quick add'}</span>
+          <span className="truncate font-medium">{shorthandMatch.displayName}</span>
+        </span>
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{shorthandMatch.summary}</span>
+      </span>
+    ),
+    onSelect: async () => upsertMedication(shorthandMatch.selection, shorthandMatch.fields),
+  }
 
-  const composerLocalCatalog = useMemo(() => {
-    if (composerLockedSource === 'reference') return catalog
-    return catalog.filter(candidate => (
-      composerEditRowId === undefined
-        ? !composerExcludedIds.has(candidate.id) && canCombineWithCurrentItems(candidate)
-        : candidate.id === adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId
-          || (!composerExcludedIds.has(candidate.id) && canCombineWithCurrentItems(candidate, composerEditRowId))
-    ))
-  }, [adoptedItems, catalog, composerEditRowId, composerExcludedIds, composerLockedSource])
-
-  const composerTarget = useMemo<MedicationComposerTarget | undefined>(() => {
-    if (composerEditRowId === undefined) return undefined
-    const item = adoptedItems.find(entry => entry.rowId === composerEditRowId)
-    if (item === undefined) return undefined
-    const fields: MedicationComposerFields = {
-      courseDays: item.courseDays ?? null,
-      doseText: item.doseText,
-      frequencyCode: item.frequencyCode,
-      ...(item.instructions ? { instructions: item.instructions } : {}),
-      quantity: item.quantity,
-      routeCode: item.routeCode,
+  // Build autocomplete options for either Hospital Pharmacy (local) or National Reference Catalog.
+  const autocompleteOptions = useMemo<InlineCatalogOption<MedicationCatalogSelection>[]>(() => {
+    const trimmed = searchInput.trim()
+    if (catalogSource === 'local') {
+      const filtered = trimmed === ''
+        ? catalog
+        : catalog.filter(item => matchesInlineCatalogQuery(trimmed, [
+            item.nameZh,
+            item.nameEn,
+            item.strength,
+            item.packageDescription,
+            item.dosageForm,
+            item.id,
+          ]))
+      return filtered.map((item) => {
+        const display = zh ? item.nameZh : item.nameEn
+        const alreadyAdded = adoptedCatalogIds.has(item.id)
+        const combinable = canCombineWithCurrentItems(item)
+        const specText = formatMedicationSpec(item.strength ?? item.defaultDoseText, item.packageDescription)
+        const priceText = item.priceFen === undefined ? undefined : formatFen(item.priceFen, locale)
+        const disabledReason = crossSourceReason
+          ?? (alreadyAdded ? (zh ? '已添加' : 'Added') : !combinable ? (zh ? '与已选药品存在联用冲突' : 'Combination conflict') : atCapacity ? (zh ? '已达 8 味上限' : 'Max 8 medications') : undefined)
+        return {
+          id: item.id,
+          label: display,
+          secondary: [specText, item.dosageForm].filter(Boolean).join(' · '),
+          trailing: priceText ? (
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{priceText}</span>
+          ) : undefined,
+          badge: crossSourceReason !== undefined
+            ? undefined
+            : alreadyAdded
+              ? { text: zh ? '已添加' : 'Added', variant: 'secondary' }
+              : !combinable
+                ? { text: zh ? '联用冲突' : 'Conflict', variant: 'warning' }
+                : undefined,
+          disabled: Boolean(disabledReason),
+          disabledReason: crossSourceReason ?? (!alreadyAdded && combinable ? disabledReason : undefined),
+          item: { kind: 'local', medication: item },
+        }
+      })
     }
-    const refProd = lookupReferenceProduct(item.catalogItemId)
-    if (refProd !== undefined && !catalogById.has(item.catalogItemId)) {
-      return { key: item.rowId, fields, selection: { kind: 'reference', product: refProd } }
+
+    const remoteItems = referenceSearch.data?.items ?? []
+    return remoteItems.map((product) => {
+      const alreadyAdded = adoptedCatalogIds.has(product.id)
+      const pkgSummary = medicationPackageSummary(product.packageDescription)
+      const disabledReason = crossSourceReason
+        ?? (alreadyAdded ? (zh ? '已添加' : 'Added') : atCapacity ? (zh ? '已达 8 味上限' : 'Max 8 medications') : undefined)
+      return {
+        id: product.id,
+        label: product.genericName,
+        code: [product.strength, pkgSummary].filter(Boolean).join(' · '),
+        secondary: [product.manufacturer, product.brandName].filter(Boolean).join(' · '),
+        badge: alreadyAdded
+          ? { text: zh ? '已添加' : 'Added', variant: 'secondary' }
+          : { text: zh ? '外延' : 'Ext', variant: 'outline' },
+        disabled: Boolean(disabledReason),
+        disabledReason: alreadyAdded ? undefined : disabledReason,
+        item: { kind: 'reference', product },
+      }
+    })
+  }, [adoptedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, crossSourceReason, locale, referenceSearch.data?.items, searchInput, zh])
+
+  const agentProposedCatalogIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const draft of safeRxDrafts) {
+      const parsed = parseAgentPrescriptionItem(draft)
+      if (parsed !== undefined) ids.add(parsed.catalogItemId)
     }
-    const medication = catalogById.get(item.catalogItemId)
-    if (medication === undefined) return undefined
-    return { key: item.rowId, fields, selection: { kind: 'local', medication } }
-  }, [adoptedItems, catalogById, composerEditRowId, resolvedReferences.products])
+    return ids
+  }, [safeRxDrafts])
+
+  const quickStripItems = useMemo<InlineQuickChipItem[]>(() => {
+    if (catalogSource !== 'local' || lockedSource === 'reference') return []
+    return catalog
+      .filter(med => !adoptedCatalogIds.has(med.id) && !agentProposedCatalogIds.has(med.id) && canCombineWithCurrentItems(med))
+      .slice(0, 6)
+      .map(med => ({
+        id: med.id,
+        label: zh ? med.nameZh : med.nameEn,
+        disabled: atCapacity,
+      }))
+  }, [adoptedCatalogIds, agentProposedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, lockedSource, zh])
 
   const visibleRecords = prescription?.items ?? []
 
@@ -698,7 +1030,7 @@ function PrescriptionPageContent({
       unit ? `${item.quantity} ${unit}` : `${messages.quantity} ${item.quantity}`,
       item.instructions,
     ].filter(Boolean).join(' · ')
-    return { label, summary, refProd }
+    return { label, summary, refProd, catalogEntry, specText, unit }
   }
 
   const conclusionModeControl = readOnly || noMedicationConclusion !== undefined || hasActivePrescription ? null : (
@@ -818,135 +1150,6 @@ function PrescriptionPageContent({
     </section>
   )
 
-  const draftEntrySection = !canEditDraft ? null : (
-    <section aria-label={zh ? '填写处方' : 'Enter prescription'} className="flex min-w-0 flex-col gap-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <h4 className="text-sm font-medium">{zh ? `处方草稿 ${adoptedItems.length} 味` : `Prescription draft · ${adoptedItems.length}`}</h4>
-        <span className="flex-1" />
-        <Button
-          data-agent-catalog-trigger="medication"
-          disabled={mutationPending || adoptedItems.length >= 8}
-          onClick={() => {
-            setComposerEditRowId(undefined)
-            setComposerOpen(true)
-          }}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          <PlusIcon data-icon="inline-start" />
-          {zh ? '添加药品' : 'Add medication'}
-        </Button>
-        <OrderSetSelectorBar
-          className="order-last basis-full"
-          collapsible
-          disabled={!canEditDraft || mutationPending}
-          itemKinds={['medication']}
-          locale={locale}
-          onApply={handleApplyOrderSet}
-          target={{ caseId: detail.caseId, scope: 'outpatient' }}
-        />
-        {adoptedItems.length > 0 ? (
-          <Button data-agent-responsibility=""
-            disabled={mutationPending}
-            onClick={() => setDeleteDraftOpen(true)}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            <Trash2Icon aria-hidden="true" data-icon="inline-start" />
-            {messages.deletePrescriptionDraft}
-          </Button>
-        ) : null}
-      </div>
-      <DoctorDraftEditorScope
-        id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId}
-        open={composerOpen}
-      >
-        {commit => (
-          <MedicationComposerDialog
-            atCapacity={adoptedItems.length >= 8}
-            disabled={mutationPending}
-            draftItems={draftLinesForComposer}
-            errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
-            excludedIds={composerExcludedIds}
-            localCatalog={composerLocalCatalog}
-            locale={locale}
-            lockedSource={composerLockedSource}
-            onConfirm={async (selection, fields) => {
-              const id = selection.kind === 'reference' ? selection.product.id : selection.medication.id
-              const previous = composerEditRowId === undefined
-                ? undefined
-                : adoptedItems.find(item => item.rowId === composerEditRowId)
-              const accepted = await upsertMedication(selection, fields, composerEditRowId)
-              if (!accepted) return false
-              commit()
-              if (previous?.catalogItemId !== id) dismissDraftItem(id)
-              return true
-            }}
-            onOpenChange={(open) => {
-              if (!open) commit()
-              setComposerOpen(open)
-            }}
-            open={composerOpen}
-            pendingItems={openInsert => (
-              <section aria-label={zh ? '处方待签批清单' : 'Pending prescription'} className="flex flex-col gap-2 border-b p-4">
-                <p className="text-sm font-medium">
-                  {zh ? `待签批 ${adoptedItems.length} 项` : `${adoptedItems.length} pending`}
-                </p>
-                {adoptedItems.length > 0 ? (
-                  <Button data-agent-responsibility="" disabled={mutationPending} onClick={() => setDeleteDraftOpen(true)} size="sm" type="button" variant="ghost">
-                    {messages.deletePrescriptionDraft}
-                  </Button>
-                ) : null}
-                {adoptedItems.map((item) => {
-                  const { label, summary, refProd } = formatMedicationRowSummary(item)
-                  return (
-                    <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={item.rowId}>
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <Button data-agent-responsibility=""
-                          aria-label={`${zh ? '编辑待签批药品' : 'Edit pending medicine'} ${label}`}
-                          className="h-auto min-w-0 justify-start whitespace-normal text-left"
-                          disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
-                          onClick={() => setComposerEditRowId(item.rowId)}
-                          type="button"
-                          variant="ghost"
-                        >
-                          {label}
-                        </Button>
-                        <p className="break-words px-2.5 text-xs text-muted-foreground">{summary}</p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <MedicationInsertTriggerButton
-                          locale={locale}
-                          onOpen={() => openInsert(insertTargetFor(item.catalogItemId, refProd))}
-                        />
-                        <Button data-agent-responsibility=""
-                          aria-label={`${zh ? '移除待签批药品' : 'Remove pending medicine'} ${label}`}
-                          disabled={mutationPending}
-                          onClick={() => {
-                            removeMedicationRow(item.rowId)
-                            if (composerEditRowId === item.rowId) setComposerEditRowId(undefined)
-                          }}
-                          type="button"
-                          variant="ghost"
-                        >
-                          {zh ? '移除' : 'Remove'}
-                        </Button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </section>
-            )}
-            search={referenceSearch}
-            target={composerTarget}
-          />
-        )}
-      </DoctorDraftEditorScope>
-    </section>
-  )
-
   const confirmedDiagnosisSummary = (detail.diagnosis?.confirmation?.entries ?? [])
     .filter(entry => entry.verificationStatus === undefined || entry.verificationStatus === 'confirmed')
     .map(entry => `${entry.display} ${entry.code}`)
@@ -979,6 +1182,7 @@ function PrescriptionPageContent({
     }
     return ids
   }, [currentChangesetRev, currentRxGroupId, editError, signError, signErrorVariables])
+
   const formatPrescriptionIssues = (item: PrescriptionGroupItem, rawIssues: ReturnType<typeof extractRowIssues>) => {
     const mapped = rawIssues.map(issue => (
       issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && diagnosisNotAllowedText !== undefined
@@ -997,6 +1201,7 @@ function PrescriptionPageContent({
     }
     return mapped
   }
+
   const adoptedRowIssues = adoptedItems.map(item => ({
     item,
     issues: formatPrescriptionIssues(item, extractRowIssues({
@@ -1025,164 +1230,576 @@ function PrescriptionPageContent({
       return removal ? [removal, ...fills] : fills
     }),
   ])
+
+  const estimatedTotalFen = useMemo(() => {
+    let total = 0
+    let hasPriced = false
+    for (const item of adoptedItems) {
+      const med = catalogById.get(item.catalogItemId)
+      if (med?.priceFen !== undefined) {
+        total += med.priceFen * item.quantity
+        hasPriced = true
+      }
+    }
+    return hasPriced ? total : undefined
+  }, [adoptedItems, catalogById])
+
+  const refTotal = referenceSearch.data?.total ?? 0
+  const refPageSize = referenceSearch.data?.pageSize ?? 20
+  const refTotalPages = Math.max(1, Math.ceil(refTotal / refPageSize))
+
+  const searchFooterHint = catalogSource === 'local'
+    ? (autocompleteOptions.length === 0 && lockedSource !== 'local' ? (
+        <div className="flex items-center justify-between gap-2">
+          <span>{zh ? '如需开具电子外延处方：' : 'Need external Rx?'}</span>
+          <Button
+            onClick={() => {
+              setCatalogSource('reference')
+              setLastRefQuery(searchInput.trim())
+              setSearchPage(1)
+              referenceSearch.onSearch(searchInput.trim(), 1)
+            }}
+            onMouseDown={event => event.preventDefault()}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {zh ? '切换至国家参考目录' : 'Switch to national reference'}
+          </Button>
+        </div>
+      ) : undefined)
+    : (refTotalPages > 1 ? (
+        <div className="flex items-center justify-between gap-2">
+          <span>{zh ? `共 ${refTotal} 条 · 第 ${searchPage}/${refTotalPages} 页` : `${refTotal} total · Page ${searchPage}/${refTotalPages}`}</span>
+          <div className="flex items-center gap-1">
+            <Button
+              disabled={searchPage <= 1 || referenceSearch.isFetching}
+              onClick={() => {
+                const next = Math.max(1, searchPage - 1)
+                setSearchPage(next)
+                referenceSearch.onSearch(lastRefQuery ?? searchInput.trim(), next)
+              }}
+              onMouseDown={event => event.preventDefault()}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {zh ? '上一页' : 'Previous'}
+            </Button>
+            <Button
+              disabled={searchPage >= refTotalPages || referenceSearch.isFetching}
+              onClick={() => {
+                const next = Math.min(refTotalPages, searchPage + 1)
+                setSearchPage(next)
+                referenceSearch.onSearch(lastRefQuery ?? searchInput.trim(), next)
+              }}
+              onMouseDown={event => event.preventDefault()}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {zh ? '下一页' : 'Next'}
+            </Button>
+          </div>
+        </div>
+      ) : undefined)
+
+  const orderSet = useOrderSetApplier({
+    disabled: !canEditDraft || mutationPending,
+    itemKinds: ['medication'],
+    locale,
+    onApply: handleApplyOrderSet,
+    target: { caseId: detail.caseId, scope: 'outpatient' },
+  })
+
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined
     || (hasActivePrescription && expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0) ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
-      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
+      {resolvedReferences.error === null ? null : (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center gap-2">
+            <span>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}</span>
+            <Button onClick={resolvedReferences.retry} size="xs" type="button" variant="outline">
+              {zh ? '重试读取药品资料' : 'Retry medication details'}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {rejectedIndicationCount === 0 ? null : (
         <Alert variant="destructive">
           <AlertDescription>{zh ? `${rejectedIndicationCount} 味药不能开具` : `${rejectedIndicationCount} medications cannot be issued`}</AlertDescription>
         </Alert>
       )}
-      {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
-        <SectionDraftToolbar
-          disabled={readOnly}
-          hasNonStaleDrafts={draftIds.length > 0}
-          latestTurnId={latestTurnIdInGroup(rxGroup)}
-          locale={locale}
-          onAdoptAll={() => {
-            controller?.adoptMutation.mutate({ scope: 'section', groupId: rxGroup.groupId, draftIds })
-          }}
-          onUndoTurn={(turnId) => {
-            controller?.dismissMutation.mutate({ mode: 'turn', turnId })
-          }}
-          pending={mutationPending}
-          unadoptedCount={rxUnadoptedCount}
-        />
-      ) : null}
 
-      {expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {zh ? '暂无待签批处方药品，添加药品后请在底部签批栏统一签批。' : 'No pending prescription medications.'}
-        </p>
-      ) : (
-        <div className="flex flex-col gap-2">
-          {expiredRemovals.map(draft => (
-            <CommittedRowRemoval
-              key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
-              pending={mutationPending} onDismiss={draftId => rxGroup && controller?.dismissDraft(rxGroup.groupId, draftId)}
-            />
-          ))}
-          {adoptedRowIssues.map(({ item, issues }) => {
-            const { label, summary, refProd } = formatMedicationRowSummary(item)
-            const removeDraft = removeDraftByRowId.get(item.rowId)
-            const hasIndicationError = issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')
-            return (
-              <InlineDraftListRow
-                actions={
-                  <div className="flex items-center gap-1">
-                    <MedicationInsertTriggerButton
-                      locale={locale}
-                      onOpen={() => setPageInsertTarget(insertTargetFor(item.catalogItemId, refProd))}
-                    />
-                    {!readOnly && canEditDraft && removeDraft === undefined ? (
-                      <>
-                        <Button
-                          aria-label={`${zh ? '编辑' : 'Edit'} ${label}`}
-                          disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
-                          onClick={() => {
-                            setComposerEditRowId(item.rowId)
-                            setComposerOpen(true)
-                          }}
-                          size="xs"
-                          type="button"
-                          variant={hasIndicationError ? 'outline' : 'ghost'}
+      {expiredRemovals.map(draft => (
+        <CommittedRowRemoval
+          disabled={readOnly}
+          draft={draft}
+          key={draft.draftId}
+          locale={locale}
+          onDismiss={draftId => rxGroup && controller?.dismissDraft(rxGroup.groupId, draftId)}
+          pending={mutationPending}
+        />
+      ))}
+
+      <InlineOrderGridFrame
+        feedbackStrip={canEditDraft ? <OrderSetFeedbackBanner applier={orderSet} /> : undefined}
+        footer={estimatedTotalFen !== undefined ? (
+          <InlineOrderEstimatedTotal
+            amount={formatFen(estimatedTotalFen, locale)}
+            className="ml-auto"
+            label={zh ? '预估药费' : 'Est.'}
+          />
+        ) : lockedSource === 'reference' ? (
+          <span className="ml-auto font-mono font-medium text-foreground tabular-nums">
+            {zh ? '电子外延处方' : 'External Rx'}
+          </span>
+        ) : undefined}
+        header={(
+          <>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span aria-hidden="true" className="font-serif text-base leading-none font-bold italic text-info">Rp</span>
+              <h4 className="text-xs font-semibold text-foreground">
+                {catalogSource === 'reference'
+                  ? (zh ? '国家参考目录 · 电子外延处方' : 'National reference · External Rx')
+                  : (zh ? '处方草稿' : 'Prescription draft')}
+              </h4>
+              <Badge className="font-mono tabular-nums" variant="outline">
+                {adoptedItems.length} / 8
+              </Badge>
+              {canEditDraft && adoptedItems.length > 0 ? (
+                <Button
+                  agentResponsibility
+                  disabled={mutationPending}
+                  onClick={() => setDeleteDraftOpen(true)}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2Icon aria-hidden="true" data-icon="inline-start" />
+                  {messages.deletePrescriptionDraft}
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canEditDraft ? (
+                <ToggleGroup
+                  aria-label={zh ? '药品目录来源' : 'Medication catalog source'}
+                  className="flex-wrap"
+                  data-view-switch=""
+                  onValueChange={(values) => {
+                    const next = values[0]
+                    if (next === 'local' || next === 'reference') {
+                      setCatalogSource(next)
+                      if (next === 'reference' && lastRefQuery === null) {
+                        setLastRefQuery(searchInput.trim())
+                        setSearchPage(1)
+                        referenceSearch.onSearch(searchInput.trim(), 1)
+                      }
+                    }
+                  }}
+                  size="sm"
+                  value={[catalogSource]}
+                  variant="outline"
+                >
+                  <ToggleGroupItem className="h-7 gap-1 px-2 text-xs" value="local">
+                    <span>{zh ? '本院药房' : 'Hospital pharmacy'}</span>
+                    {lockedSource === 'reference' ? <LockIcon aria-hidden="true" className="size-3 text-muted-foreground" /> : null}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem className="h-7 gap-1 px-2 text-xs" value="reference">
+                    <span>{zh ? '国家参考目录' : 'National reference'}</span>
+                    {lockedSource === 'local' ? <LockIcon aria-hidden="true" className="size-3 text-muted-foreground" /> : null}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              ) : null}
+              {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
+                <SectionDraftToolbar
+                  disabled={readOnly}
+                  hasNonStaleDrafts={draftIds.length > 0}
+                  latestTurnId={latestTurnIdInGroup(rxGroup)}
+                  locale={locale}
+                  onAdoptAll={() => {
+                    controller?.adoptMutation.mutate({ scope: 'section', groupId: rxGroup.groupId, draftIds })
+                  }}
+                  onUndoTurn={(turnId) => {
+                    controller?.dismissMutation.mutate({ mode: 'turn', turnId })
+                  }}
+                  pending={mutationPending}
+                  unadoptedCount={rxUnadoptedCount}
+                />
+              ) : null}
+            </div>
+          </>
+        )}
+        quickStrip={canEditDraft && (quickStripItems.length > 0 || orderSet.hasOptions) ? (
+          <InlineOrderGridQuickStrip
+            agentResponsibility
+            disabled={mutationPending}
+            items={quickStripItems}
+            label={zh ? '常用药：' : 'Quick add:'}
+            leading={orderSet.hasOptions ? <OrderSetQuickChips applier={orderSet} /> : undefined}
+            locale={locale}
+            onPick={(id) => {
+              const med = catalogById.get(id)
+              if (med) void addLocalMedicationWithDefaults(med)
+            }}
+          />
+        ) : undefined}
+      >
+        {canEditDraft && catalogSource === 'reference' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground">
+            <span>{zh ? '国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药。' : 'National reference items generate external electronic prescriptions only and are not billed or dispensed locally.'}</span>
+            {crossSourceReason ? (
+              <Badge variant="warning">{crossSourceReason}</Badge>
+            ) : null}
+          </div>
+        ) : canEditDraft && crossSourceReason ? (
+          <div className="border-b bg-warning/10 px-3 py-1.5 text-xs text-warning" role="status">
+            {crossSourceReason}
+          </div>
+        ) : null}
+
+        <Table className="min-w-[780px]">
+          <TableHeader>
+            <TableRow className="bg-muted/40 hover:bg-muted/40">
+              <TableHead className="w-8 text-xs">#</TableHead>
+              <TableHead className="min-w-48 text-xs">{zh ? '药品通用名 & 规格' : 'Medication & Spec'}</TableHead>
+              <TableHead className="w-28 text-xs">{zh ? '单次剂量' : 'Dose'}</TableHead>
+              <TableHead className="w-32 text-xs">{zh ? '频次' : 'Freq'}</TableHead>
+              <TableHead className="w-28 text-xs">{zh ? '途径' : 'Route'}</TableHead>
+              <TableHead className="w-24 text-xs">{zh ? '疗程' : 'Course'}</TableHead>
+              <TableHead className="w-36 text-xs">{zh ? '总量' : 'Qty'}</TableHead>
+              <TableHead className="w-20 text-right text-xs">{zh ? '金额' : 'Amount'}</TableHead>
+              <TableHead className="w-22 text-right text-xs"><span className="sr-only">{zh ? '操作' : 'Actions'}</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {adoptedRowIssues.length === 0 && agentRowIssues.length === 0 && expiredRemovals.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell className="py-4 text-center text-xs text-muted-foreground" colSpan={9}>
+                  {zh ? '暂无待签批处方药品，添加药品后请在底部签批栏统一签批。' : 'No pending prescription medications.'}
+                </TableCell>
+              </TableRow>
+            ) : null}
+
+            {adoptedRowIssues.map(({ item, issues }, index) => {
+              const { label, refProd, catalogEntry, specText, unit } = formatMedicationRowSummary(item)
+              const removeDraft = removeDraftByRowId.get(item.rowId)
+              const hasIndicationError = issues.some(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')
+              const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
+              const allowedRoutes: readonly MedicationRoute[] = catalogEntry?.allowedRouteCodes
+                ?? refProd?.allowedRouteCodes
+                ?? [item.routeCode]
+              const autoQty = catalogEntry === undefined
+                ? undefined
+                : computePrescriptionRegimenQuantity(catalogEntry, {
+                    doseText: item.doseText,
+                    frequencyCode: item.frequencyCode,
+                    courseDays: item.courseDays ?? catalogEntry.defaultCourseDays,
+                  }) ?? catalogEntry.defaultQuantity
+              const isManual = manualQuantityRows.has(item.rowId)
+                || (autoQty !== undefined && item.quantity !== autoQty)
+              const refVariants = refProd === undefined
+                ? []
+                : (referenceVariantsByKey.get(referenceProductGroupKey(refProd)) ?? [refProd])
+              const lineAmountFen = catalogEntry?.priceFen === undefined ? undefined : catalogEntry.priceFen * item.quantity
+              const rowReadOnly = readOnly || !canEditDraft || removeDraft !== undefined || (catalogEntry === undefined && refProd === undefined)
+              const rowDisabled = rowReadOnly || mutationPending
+
+              return (
+                <TableRow
+                  aria-label={label}
+                  className={cn(
+                    'group/row align-top',
+                    (hasIndicationError || hasHardBlock) && 'border-destructive/40 bg-destructive/5',
+                    removeDraft !== undefined && 'bg-destructive/5',
+                  )}
+                  data-changeset-field={`prescription.items[${item.rowId}]`}
+                  data-changeset-row-mode={removeDraft === undefined ? 'adopted' : 'agent-remove'}
+                  key={item.rowId}
+                >
+                  <TableCell className="py-2 font-mono text-xs text-muted-foreground tabular-nums">
+                    {index + 1}
+                  </TableCell>
+                  <TableCell className="py-2 whitespace-normal">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn('text-sm font-medium break-words', removeDraft !== undefined && 'line-through text-muted-foreground')}
+                          data-agent-medication-name=""
                         >
-                          {zh ? '编辑' : 'Edit'}
-                        </Button>
+                          {label}
+                        </span>
+                        {refProd !== undefined ? (
+                          <Badge className="px-1.5 text-[10px]" variant="outline">{zh ? '外延' : 'Ext'}</Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        {refProd !== undefined ? (
+                          <>
+                            <span>{refProd.strength}</span>
+                            <span>·</span>
+                            <InlineReferencePackageCell
+                              busy={mutationPending}
+                              disabled={rowReadOnly}
+                              locale={locale}
+                              medicationLabel={label}
+                              onSelectVariant={variant => updateRowFields(item, { catalogItemId: variant.id })}
+                              product={refProd}
+                              variants={refVariants}
+                            />
+                          </>
+                        ) : specText ? (
+                          <span title={catalogEntry?.packageDescription}>{specText}</span>
+                        ) : null}
+                      </div>
+                      {!readOnly && canEditDraft && removeDraft === undefined ? (
+                        <InlinePrescriptionInstructionsCell
+                          changesetRev={currentChangesetRev ?? 0}
+                          disabled={rowDisabled}
+                          locale={locale}
+                          medicationLabel={label}
+                          onCommit={(next, opts) => updateRowInstructions(item, next, opts)}
+                          value={item.instructions ?? ''}
+                        />
+                      ) : item.instructions ? (
+                        <span className="text-[11px] text-muted-foreground">{item.instructions}</span>
+                      ) : null}
+                      <OrderSetRiskNotes catalogItemId={item.catalogItemId} locale={locale} risks={risks} />
+                      <ListRowFieldDrafts
+                        controller={controller}
+                        disabled={readOnly}
+                        group={rxGroup}
+                        locale={locale}
+                        previewGroup={rxPreviewGroup}
+                        rowId={item.rowId}
+                      />
+                      <ClinicalFieldIssueList issues={issues} locale={locale} stale={removeDraft?.stale ?? false} />
+                    </div>
+                  </TableCell>
+                  <TableCell className="py-2 align-middle">
+                    <InlinePrescriptionDoseCell
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
+                      frequencyCode={item.frequencyCode}
+                      locale={locale}
+                      medication={catalogEntry}
+                      medicationLabel={label}
+                      onCommit={nextDose => updateRowFields(item, { doseText: nextDose })}
+                      value={item.doseText}
+                    />
+                  </TableCell>
+                  <TableCell className="py-2 align-middle">
+                    <InlinePrescriptionFrequencyCell
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
+                      locale={locale}
+                      medication={catalogEntry}
+                      medicationLabel={label}
+                      onCommit={nextFreq => updateRowFields(item, { frequencyCode: nextFreq })}
+                      value={item.frequencyCode}
+                    />
+                  </TableCell>
+                  <TableCell className="py-2 align-middle">
+                    <InlinePrescriptionRouteCell
+                      allowedRouteCodes={allowedRoutes}
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
+                      locale={locale}
+                      medicationLabel={label}
+                      onCommit={nextRoute => updateRowFields(item, { routeCode: nextRoute })}
+                      value={item.routeCode}
+                    />
+                  </TableCell>
+                  <TableCell className="py-2 align-middle">
+                    <InlinePrescriptionCourseCell
+                      busy={mutationPending}
+                      disabled={rowReadOnly}
+                      locale={locale}
+                      medication={catalogEntry}
+                      medicationLabel={label}
+                      onCommit={nextDays => updateRowFields(item, { courseDays: nextDays })}
+                      value={item.courseDays ?? catalogEntry?.defaultCourseDays ?? 3}
+                    />
+                  </TableCell>
+                  <TableCell className="py-2 align-middle">
+                    <InlinePrescriptionQuantityCell
+                      autoQuantity={autoQty}
+                      courseDays={item.courseDays ?? catalogEntry?.defaultCourseDays ?? 3}
+                      disabled={rowDisabled}
+                      frequencyCode={item.frequencyCode}
+                      isManual={isManual}
+                      locale={locale}
+                      medication={catalogEntry}
+                      medicationLabel={label}
+                      onCommitManual={nextQty => updateRowFields(item, { quantity: nextQty }, { quantityMode: 'manual' })}
+                      onResetAuto={nextAuto => updateRowFields(item, { quantity: nextAuto }, { quantityMode: 'reset-auto' })}
+                      unit={unit}
+                      value={item.quantity}
+                    />
+                  </TableCell>
+                  <TableCell className="py-2 text-right align-middle font-mono text-xs tabular-nums">
+                    {refProd !== undefined ? (
+                      <span className="text-muted-foreground">{zh ? '外延' : 'Ext'}</span>
+                    ) : lineAmountFen !== undefined ? (
+                      formatFen(lineAmountFen, locale)
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="py-2 text-right align-middle">
+                    <div className="flex items-center justify-end gap-1">
+                      <MedicationInsertTriggerButton
+                        locale={locale}
+                        onOpen={() => setPageInsertTarget(insertTargetFor(item.catalogItemId, refProd))}
+                      />
+                      {!readOnly && canEditDraft && removeDraft !== undefined && rxGroup !== undefined ? (
+                        <>
+                          <Button
+                            agentResponsibility
+                            disabled={mutationPending}
+                            onClick={() => controller?.adoptMutation.mutate({
+                              scope: 'entry',
+                              groupId: rxGroup.groupId,
+                              draftId: removeDraft.draftId,
+                              ...(removeDraft.stale ? { confirmStale: true } : {}),
+                            })}
+                            size="xs"
+                            type="button"
+                            variant="outline"
+                          >
+                            {removeDraft.stale ? (zh ? '核对并移除' : 'Verify & remove') : (zh ? '采纳' : 'Adopt')}
+                          </Button>
+                          <Button
+                            agentResponsibility
+                            aria-label={zh ? '丢弃' : 'Dismiss'}
+                            disabled={mutationPending}
+                            onClick={() => controller?.dismissDraft(rxGroup.groupId, removeDraft.draftId)}
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <XIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                          </Button>
+                        </>
+                      ) : !readOnly && canEditDraft ? (
                         <Button
                           agentResponsibility
                           aria-label={`${zh ? '移除' : 'Remove'} ${label}`}
+                          className="text-muted-foreground hover:text-destructive"
                           disabled={mutationPending}
                           onClick={() => removeMedicationRow(item.rowId)}
-                          size="xs"
+                          size="icon-xs"
+                          title={zh ? '移除' : 'Remove'}
                           type="button"
                           variant="ghost"
                         >
-                          {zh ? '移除' : 'Remove'}
+                          <XIcon aria-hidden="true" className="size-3.5" />
                         </Button>
-                      </>
-                    ) : null}
-                  </div>
-                }
-                disabled={readOnly}
-                fieldPath={`prescription.items[${item.rowId}]`}
-                issues={issues}
-                key={item.rowId}
-                locale={locale}
-                draft={removeDraft}
-                mode={removeDraft === undefined ? 'adopted' : 'agent-remove'}
-                onAdopt={
-                  removeDraft === undefined || rxGroup === undefined
-                    ? undefined
-                    : confirmStale => controller?.adoptMutation.mutate({
-                        scope: 'entry',
-                        groupId: rxGroup.groupId,
-                        draftId: removeDraft.draftId,
-                        ...(confirmStale ? { confirmStale: true } : {}),
-                      })
-                }
-                onDismiss={
-                  removeDraft === undefined
-                    ? undefined
-                    : () => rxGroup && controller?.dismissDraft(rxGroup.groupId, removeDraft.draftId)
-                }
-                pending={mutationPending}
-                rowLabel={label}
-                stale={removeDraft?.stale ?? false}
-              >
-                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                  <span className="font-medium text-foreground break-words">{label}</span>
-                  <span className="text-xs text-muted-foreground break-words">{summary}</span>
-                  <OrderSetRiskNotes catalogItemId={item.catalogItemId} locale={locale} risks={risks} />
-                  <ListRowFieldDrafts group={rxGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={rxPreviewGroup} />
-                </div>
-              </InlineDraftListRow>
-            )
-          })}
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
 
-          {agentRowIssues.map(({ draft, item, issues }) => {
-            const { label, summary, refProd } = formatMedicationRowSummary(item)
-            return (
-              <InlineDraftListRow
-                actions={
-                  <MedicationInsertTriggerButton
-                    locale={locale}
-                    onOpen={() => setPageInsertTarget(insertTargetFor(item.catalogItemId, refProd))}
+            {agentRowIssues.map(({ draft, item, issues }) => {
+              const { label, summary, refProd } = formatMedicationRowSummary(item)
+              return (
+                <TableRow className="bg-info/5 hover:bg-info/5" key={draft.draftId}>
+                  <TableCell className="p-1.5 whitespace-normal" colSpan={9}>
+                    <InlineDraftListRow
+                      actions={
+                        <MedicationInsertTriggerButton
+                          locale={locale}
+                          onOpen={() => setPageInsertTarget(insertTargetFor(item.catalogItemId, refProd))}
+                        />
+                      }
+                      disabled={readOnly}
+                      draft={draft}
+                      fieldPath={draft.fieldPath}
+                      issues={issues}
+                      locale={locale}
+                      mode="agent-add"
+                      onAdopt={(confirmStale) => {
+                        if (rxGroup === undefined) return
+                        controller?.adoptMutation.mutate({
+                          scope: 'entry',
+                          groupId: rxGroup.groupId,
+                          draftId: draft.draftId,
+                          ...(confirmStale ? { confirmStale: true } : {}),
+                        })
+                      }}
+                      onDismiss={() => {
+                        if (rxGroup) controller?.dismissDraft(rxGroup.groupId, draft.draftId)
+                      }}
+                      pending={mutationPending}
+                      rowLabel={label}
+                      stale={draft.stale}
+                    >
+                      <div className="flex min-w-0 flex-col gap-0.5 text-sm">
+                        <span className="font-medium text-foreground break-words">{label}</span>
+                        <span className="text-xs text-muted-foreground break-words">{summary}</span>
+                      </div>
+                    </InlineDraftListRow>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+
+            {canEditDraft ? (
+              <TableRow className="bg-info/5 hover:bg-info/5" data-inline-add-row="">
+                <TableCell className="px-3 py-2" colSpan={9}>
+                  <InlineCatalogAddRow
+                    agentResponsibility
+                    catalogType="medication"
+                    disabled={mutationPending || atCapacity}
+                    emptyText={
+                      catalogSource === 'local'
+                        ? (catalog.length === 0
+                            ? (zh ? '当前暂无可用的本院门诊药品。' : 'No hospital pharmacy medications available.')
+                            : (zh ? '本院药房暂无匹配药品。' : 'No matching hospital pharmacy medications.'))
+                        : (zh ? '没有匹配的国家参考目录药品。' : 'No matching national reference medications.')
+                    }
+                    errorMessage={catalogSource === 'reference' && referenceSearch.isError
+                      ? (zh ? '无法加载国家参考药品目录' : 'Unable to load national reference medication catalog')
+                      : null}
+                    footerHint={searchFooterHint}
+                    headerHint={
+                      catalogSource === 'local'
+                        ? (zh ? '本院药房 · 支持拼音/通用名或速记（如 美托洛尔 47.5mg qd 28天）' : 'Hospital pharmacy · Search or shorthand (e.g. Metoprolol 47.5mg qd 28d)')
+                        : (zh ? '国家参考目录（外延处方）· 通用名 / 商品名 / 厂家' : 'National reference (external Rx)')
+                    }
+                    inputAriaLabel={zh ? '搜索并添加药品' : 'Search and add medication'}
+                    items={autocompleteOptions}
+                    loading={catalogSource === 'reference' && referenceSearch.isFetching}
+                    onOpenChange={setSearchOpen}
+                    onRetry={() => referenceSearch.onSearch(lastRefQuery ?? searchInput.trim(), searchPage)}
+                    onSelect={async (selection) => {
+                      if (selection.kind === 'local') {
+                        return addLocalMedicationWithDefaults(selection.medication)
+                      }
+                      return addReferenceProductWithDefaults(selection.product)
+                    }}
+                    onValueChange={setSearchInput}
+                    placeholder={
+                      atCapacity
+                        ? (zh ? '已达单张处方 8 味药上限，请先签批或移除药品' : 'Reached 8-medication limit; sign or remove an item first')
+                        : catalogSource === 'local'
+                          ? (zh ? '搜索药名、拼音或速记（如 美托洛尔 47.5mg qd 28天）…' : 'Search drug or shorthand (e.g. Metoprolol 47.5mg qd 28d)…')
+                          : (zh ? '搜索国家参考目录药品通用名、商品名或厂家…' : 'Search national reference generic, brand, or manufacturer…')
+                    }
+                    retryLabel={zh ? '重试目录' : 'Retry catalog'}
+                    topAction={shorthandTopAction}
+                    value={searchInput}
                   />
-                }
-                disabled={readOnly}
-                fieldPath={draft.fieldPath}
-                issues={issues}
-                key={draft.draftId}
-                locale={locale}
-                draft={draft}
-                mode="agent-add"
-                onAdopt={(confirmStale) => {
-                  if (rxGroup === undefined) return
-                  controller?.adoptMutation.mutate({
-                    scope: 'entry',
-                    groupId: rxGroup.groupId,
-                    draftId: draft.draftId,
-                    ...(confirmStale ? { confirmStale: true } : {}),
-                  })
-                }}
-                onDismiss={() => {
-                  if (rxGroup) controller?.dismissDraft(rxGroup.groupId, draft.draftId)
-                }}
-                pending={mutationPending}
-                rowLabel={label}
-                stale={draft.stale}
-              >
-                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                  <span className="font-medium text-foreground break-words">{label}</span>
-                  <span className="text-xs text-muted-foreground break-words">{summary}</span>
-                </div>
-              </InlineDraftListRow>
-            )
-          })}
-        </div>
-      )}
+                </TableCell>
+              </TableRow>
+            ) : null}
+          </TableBody>
+        </Table>
+      </InlineOrderGridFrame>
+
       {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
     </section>
   )
@@ -1298,6 +1915,24 @@ function PrescriptionPageContent({
     </div>
   )
 
+  const allPrescriptions = [...new Map([
+    ...(state?.prescriptionHistory ?? []),
+    ...(prescription === undefined ? [] : [prescription]),
+  ].map(item => [item.id, item])).values()]
+  const allNoMedications = [...new Map([
+    ...(state?.noMedicationHistory ?? []),
+    ...(noMedicationConclusion === undefined ? [] : [noMedicationConclusion]),
+  ].map(item => [item.id, item])).values()]
+  const hasWithdrawnRecord = allPrescriptions.some(item => item.status === 'withdrawn')
+    || allNoMedications.some(item => item.withdrawal !== undefined)
+  const showActiveOrReadOnlyPrescriptionCard = prescription !== undefined && (
+    prescription.status !== 'withdrawn'
+    || (readOnly && noMedicationConclusion === undefined)
+  )
+  const showPrescriptionHistory = readOnly && showActiveOrReadOnlyPrescriptionCard
+    ? allPrescriptions.length + allNoMedications.length > 1
+    : hasWithdrawnRecord || allPrescriptions.length + allNoMedications.length > 1
+
   return (
     <section
       aria-labelledby="medication-conclusion-heading"
@@ -1313,7 +1948,7 @@ function PrescriptionPageContent({
             <AlertDialogDescription>{zh ? `将删除 ${adoptedItems.length} 味待签批药品。已开具的处方不受影响。` : `Delete ${adoptedItems.length} pending medications. Issued prescriptions remain valid.`}</AlertDialogDescription>
           </AlertDialogHeader>
           {adoptedItems.length === 0 ? null : <ul className="flex flex-col gap-1.5 text-sm">
-            {adoptedItems.map(item => {
+            {adoptedItems.map((item) => {
               const { label } = formatMedicationRowSummary(item)
               return (
                 <li className="flex flex-wrap justify-between gap-2" key={item.rowId}>
@@ -1331,7 +1966,7 @@ function PrescriptionPageContent({
               onClick={() => {
                 void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }]).then((ok) => {
                   if (ok) {
-                    setComposerEditRowId(undefined)
+                    setManualQuantityRows(new Set())
                     setDeleteDraftOpen(false)
                   }
                 })
@@ -1351,24 +1986,24 @@ function PrescriptionPageContent({
       </div>
       {noMedGroup && !hasActivePrescription && noMedicationConclusion === undefined ? decisionDrafts.map(draft => (
         <OutpatientSuggestionRow
-          key={draft.draftId}
-          draft={draft}
           action={zh ? '采用' : 'Adopt'}
-          locale={locale}
-          issues={draft.precheck.issues}
           disabled={readOnly}
-          pending={mutationPending}
+          draft={draft}
+          issues={draft.precheck.issues}
+          key={draft.draftId}
+          locale={locale}
           onAdopt={confirmStale => controller?.adoptMutation.mutate({
             scope: 'entry', groupId: noMedGroup.groupId, draftId: draft.draftId,
             ...(confirmStale ? { confirmStale: true } : {}),
           })}
           onDismiss={() => controller?.dismissDraft(noMedGroup.groupId, draft.draftId)}
+          pending={mutationPending}
         >
           {zh ? '建议：' : 'Suggested: '}{messages.noMedicationMode}
         </OutpatientSuggestionRow>
       )) : null}
 
-      {editError === null || composerOpen || (directDisallowedCatalogIds.size > 0 && rejectedIndicationCount > 0) ? null : (
+      {editError === null || (directDisallowedCatalogIds.size > 0 && rejectedIndicationCount > 0) ? null : (
         <ErrorAlert
           message={getWorkspaceErrorMessage(editError, messages)}
           title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
@@ -1377,17 +2012,17 @@ function PrescriptionPageContent({
 
       <DoctorOrderWorkspace
         details={null}
-        entry={readOnly || noMedicationConclusion !== undefined ? null : (
+        entry={readOnly || noMedicationConclusion !== undefined || mode === 'prescription' ? null : (
           <div className="flex min-w-0 flex-col gap-3 empty:hidden">
-            {mode === 'prescription' ? draftEntrySection : noMedicationPanel}
+            {noMedicationPanel}
           </div>
         )}
-        hasRecords={prescription !== undefined}
+        hasRecords={showActiveOrReadOnlyPrescriptionCard}
         pending={pendingPrescriptionSection}
-        records={prescription === undefined ? null : (
+        records={!showActiveOrReadOnlyPrescriptionCard || prescription === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
             {issuedSummary}
-            <section ref={recordListRef} tabIndex={-1} aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3 outline-none">
+            <section aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3 outline-none" ref={recordListRef} tabIndex={-1}>
               {visibleRecords.length === 0 ? null : (
                 <div className="min-w-0 overflow-x-auto">
                   <Table>
@@ -1435,7 +2070,7 @@ function PrescriptionPageContent({
             <span>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</span>
             {withdrawNone && allowWithdrawal && !readOnly && detail.encounter.status === 'in-progress' && (
               <AlertDialog pending={withdrawNone.pending}>
-                <AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={withdrawNone.pending} />}>
+                <AlertDialogTrigger render={<Button disabled={withdrawNone.pending} size="sm" type="button" variant="outline" />}>
                   <RotateCcwIcon data-icon="inline-start" />{messages.timeline_noMedicationWithdrawn}
                 </AlertDialogTrigger>
                 <AlertDialogContent>
@@ -1445,8 +2080,11 @@ function PrescriptionPageContent({
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
-                    <AlertDialogAction data-agent-confirm={messages.timeline_noMedicationWithdrawn}
-                      disabled={withdrawNone.pending} onClick={() => withdrawNone.onSubmit(noMedicationConclusion.id)}>
+                    <AlertDialogAction
+                      data-agent-confirm={messages.timeline_noMedicationWithdrawn}
+                      disabled={withdrawNone.pending}
+                      onClick={() => withdrawNone.onSubmit(noMedicationConclusion.id)}
+                    >
                       {messages.confirmWithdrawal}
                     </AlertDialogAction>
                   </AlertDialogFooter>
@@ -1468,20 +2106,19 @@ function PrescriptionPageContent({
         </Alert>
       )}
 
-      {withdrawNone?.error && <ErrorAlert title={messages.operationFailed} message={getWorkspaceErrorMessage(withdrawNone.error, messages)} />}
-      {state?.noMedicationHistory?.map(item => item.withdrawal && (
-        <p key={item.id} className="text-sm text-muted-foreground">
-          <span>{zh ? '无需用药 · 已撤回' : 'No medication · Withdrawn'}</span> · {formatClinicalDateTime(item.withdrawal.withdrawnAt, locale)}
-        </p>
-      ))}
-      {state?.prescriptionHistory?.map(item => item.id !== prescription?.id && (
-        <details key={item.id} className="text-sm">
-          <summary className="cursor-pointer">{item.number} · {prescriptionStatusLabel(item.status, messages)} · {formatClinicalDateTime(item.withdrawal?.withdrawnAt ?? item.authoredAt, locale)}</summary>
-          {item.items.map(drug => <p key={drug.medicationRequestId} className="mt-1 text-muted-foreground">
-            {drug.display} · {drug.doseText} · {formatMedicationFrequency(drug.frequencyCode, locale)} · {formatMedicationRoute(drug.routeCode, locale)} · {drug.courseDays} {messages.days} · {messages.quantity} {drug.quantity}
-          </p>)}
-        </details>
-      ))}
+      {withdrawNone?.error && <ErrorAlert message={getWorkspaceErrorMessage(withdrawNone.error, messages)} title={messages.operationFailed} />}
+      {!showPrescriptionHistory ? null : (
+        <PrescriptionHistory
+          activeNoMedicationId={noMedicationConclusion?.id}
+          activePrescriptionId={hasActivePrescription ? prescription.id : undefined}
+          catalogById={catalogById}
+          locale={locale}
+          noMedications={allNoMedications}
+          prescriptions={allPrescriptions}
+          showWithdrawalRefundNote={!readOnly}
+          withTopBorder={showActiveOrReadOnlyPrescriptionCard || noMedicationConclusion !== undefined || pendingPrescriptionSection !== null}
+        />
+      )}
       <MedicationPackageInsertSheet locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )

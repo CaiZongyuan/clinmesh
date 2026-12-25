@@ -12,7 +12,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
-import { PackExternalVerify } from './pack-panel-parts.tsx'
+import { OutpatientPackSuggestionsSection, PackExternalVerify } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -1085,4 +1085,239 @@ it('已有历史建议时静默后台重拉不闪烁「正在更新」，仅手�
   expect(await screen.findByText('正在更新')).toBeTruthy()
   releaseManualRetry()
   await waitFor(() => expect(screen.queryByText('正在更新')).toBeNull())
+})
+
+describe('OutpatientPackSuggestionsSection', () => {
+  it('默认在存在未入表高危排雷项时展开；全部加入待签批表后收进摘要头计数并自动折叠', async () => {
+    stub(undefined, [])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const onAdopt = vi.fn()
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <OutpatientPackSuggestionsSection
+          adoptedCatalogItemIds={new Set()}
+          caseId="case-1"
+          enabled
+          kind="laboratory"
+          locale="zh-CN"
+          onAdoptOrderableRow={onAdopt}
+          revision="r1"
+          scope="scope"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('排雷 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('true')
+    expect(screen.getByRole('group', { name: '血清肌酐' })).toBeTruthy()
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <OutpatientPackSuggestionsSection
+          adoptedCatalogItemIds={new Set(['lab-cr'])}
+          caseId="case-1"
+          enabled
+          kind="laboratory"
+          locale="zh-CN"
+          onAdoptOrderableRow={onAdopt}
+          revision="r1"
+          scope="scope"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByText('已入待签 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(screen.queryByRole('group', { name: '血清肌酐' })).toBeNull()
+  })
+
+  it('仅存在非阻断 recognition 识别提示时默认折叠，展开后点「忽略」1 键提交轻量忽略（省略 reasonCode/note）且带 data-agent-confirm', async () => {
+    const recognitionCard = card({
+      cardId: 'rec-fh',
+      category: 'recognition',
+      diseaseNameZh: '家族性高胆固醇血症',
+      factSummaryZh: 'LDL-C 多次升高',
+      packId: 'p-1',
+      suggestions: [],
+    })
+    const dismissedCard = {
+      ...recognitionCard,
+      dismissal: {
+        auditId: 'aud-rec-1',
+        dismissedAt: at,
+        dismissedByActorId: 'doctor',
+        note: '已阅识别提示，本次暂不处理',
+        reasonCode: 'clinical-judgement',
+      },
+      status: 'dismissed',
+    }
+    let isDismissed = false
+    const dismissBodies: Array<{ body: unknown; path: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (init?.method === 'POST' && url.pathname.endsWith('/dismiss')) {
+        isDismissed = true
+        dismissBodies.push({ body: JSON.parse(String(init.body)), path: url.pathname })
+        return Response.json({
+          auditId: 'aud-rec-1',
+          data: dismissedCard,
+          effects: [],
+          requestId: 'req-1',
+          warnings: [],
+        })
+      }
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        return Response.json(bundle(url.searchParams.get('timing') === 'report-arrived' ? [] : [isDismissed ? dismissedCard : recognitionCard]))
+      }
+      return Response.json(packs)
+    }))
+
+    wrap(
+      <OutpatientPackSuggestionsSection
+        caseId="case-1"
+        enabled
+        kind="diagnosis"
+        locale="zh-CN"
+        revision="r1"
+        scope="scope"
+      />,
+    )
+
+    expect(await screen.findByText('识别提示 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(screen.queryByRole('group', { name: /家族性高胆固醇血症/ })).toBeNull()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '展开专病规则提示' }))
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('true')
+
+    const ignoreBtn = screen.getByRole('button', { name: '忽略家族性高胆固醇血症（待排）' })
+    expect(ignoreBtn.getAttribute('data-agent-confirm')).toContain('忽略识别提示')
+    await user.click(ignoreBtn)
+
+    await waitFor(() => expect(dismissBodies).toHaveLength(1))
+    expect(dismissBodies[0]).toEqual({
+      body: { input: { packId: 'p-1', timing: 'encounter-open' } },
+      path: '/api/his/v1/doctor/cases/case-1/clinical-prompts/rec-fh/dismiss',
+    })
+    await waitFor(() => expect(document.querySelector('[data-pack-suggestions]')).toBeNull())
+  })
+
+  it('识别包外院记录独立呈现于「外院记录核实」区：显示数值与日期，核实后原地保留数值并改显已核实，忽略识别提示后仍可核实余项', async () => {
+    const fhCard = card({
+      cardId: 'rec-fh-lab',
+      category: 'recognition',
+      diseaseNameZh: '家族性高胆固醇血症',
+      packId: 'p-1',
+      suggestions: [{
+        actionKind: 'draft-order',
+        allowedIndicationCodes: ['synthetic'],
+        catalogItemId: 'lab-ldl',
+        catalogItemKind: 'laboratory',
+        id: 'fh-ldl',
+        itemCodes: ['13457-7'],
+        labelZh: '低密度脂蛋白胆固醇测定（LDL-C 复核）',
+        reviewedService: { id: 'lab-ldl', outpatientBilling: null, version: 1 },
+      }],
+    })
+    const dismissedFhCard = {
+      ...fhCard,
+      dismissal: { auditId: 'aud-fh', dismissedAt: at, dismissedByActorId: 'doctor', note: '已阅识别提示，本次暂不处理', reasonCode: 'clinical-judgement' },
+      status: 'dismissed',
+    }
+    const ext2023 = card({
+      basedOnFactVersions: [{ factId: 'fact-ldl-2023', itemCode: '13457-7', recordId: 'obs-2023', recordType: 'Observation', recordVersion: '1' }],
+      cardId: 'ext-ldl-2023',
+      category: 'missing-fact',
+      factSummaryZh: '低密度脂蛋白胆固醇 (LDL-C) 5.5 mmol/L（2023-09-12）',
+      suggestions: [{ actionKind: 'verify-external-fact', id: 'v-2023', itemCodes: ['13457-7'], labelZh: '形式核实外院 LDL-C' }],
+      summary: '外院低密度脂蛋白胆固醇待形式核实',
+      timing: 'report-arrived',
+    })
+    const ext2025 = card({
+      basedOnFactVersions: [{ factId: 'fact-ldl-2025', itemCode: '13457-7', recordId: 'obs-2025', recordType: 'Observation', recordVersion: '1' }],
+      cardId: 'ext-ldl-2025',
+      category: 'missing-fact',
+      factSummaryZh: '低密度脂蛋白胆固醇 (LDL-C) 5.8 mmol/L（2025-07-18）',
+      suggestions: [{ actionKind: 'verify-external-fact', id: 'v-2025', itemCodes: ['13457-7'], labelZh: '形式核实外院 LDL-C' }],
+      summary: '外院低密度脂蛋白胆固醇待形式核实',
+      timing: 'report-arrived',
+    })
+    let dismissed = false
+    const verifiedIds = new Set<string>()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (init?.method === 'POST' && url.pathname.endsWith('/clinical-fact-verifications')) {
+        const parsed = JSON.parse(String(init.body)) as { input: { factId: string } }
+        verifiedIds.add(parsed.input.factId)
+        return Response.json({
+          auditId: 'aud-v',
+          data: {
+            fact: { ...reportedLedger().facts[0], factId: parsed.input.factId, qualityFlags: [], eligibleForScoringAndRedLine: true },
+            verification: {
+              decision: 'verified', factId: parsed.input.factId, itemCode: '13457-7', note: null, patientId: 'patient-1',
+              sourceReference: 'obs', sourceVersion: '1', subjectId: 'case-1', subjectKind: 'outpatient',
+              verificationId: 'ver-1', verifiedAt: at, verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: 'role',
+            },
+          },
+          effects: [],
+          requestId: 'req-v',
+          warnings: [],
+        })
+      }
+      if (init?.method === 'POST' && url.pathname.endsWith('/dismiss')) {
+        dismissed = true
+        return Response.json({ auditId: 'aud-fh', data: dismissedFhCard, effects: [], requestId: 'req-d', warnings: [] })
+      }
+      if (url.pathname.endsWith('/clinical-fact-ledger')) return Response.json(reportedLedger())
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        if (url.searchParams.get('timing') === 'report-arrived') {
+          const remaining = [
+            { card: ext2023, factId: 'fact-ldl-2023' },
+            { card: ext2025, factId: 'fact-ldl-2025' },
+          ].filter(item => !verifiedIds.has(item.factId)).map(item => item.card)
+          return Response.json(bundle(remaining))
+        }
+        return Response.json(bundle([dismissed ? dismissedFhCard : fhCard]))
+      }
+      return Response.json(packs)
+    }))
+
+    wrap(
+      <OutpatientPackSuggestionsSection
+        caseId="case-1"
+        enabled
+        kind="laboratory"
+        locale="zh-CN"
+        revision="r1"
+        scope="scope"
+      />,
+    )
+
+    // 识别提示条默认折叠，独立「外院记录核实」区直接展示两条带数值和日期的记录
+    const verifyRegion = await screen.findByRole('region', { name: '外院记录核实' })
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(verifyRegion.textContent).toContain('5.5 mmol/L（2023-09-12）')
+    expect(verifyRegion.textContent).toContain('5.8 mmol/L（2025-07-18）')
+    expect(verifyRegion.querySelectorAll('button')).toHaveLength(2)
+
+    const user = userEvent.setup()
+    await user.click(verifyRegion.querySelectorAll('button')[0]!)
+    await waitFor(() => {
+      const verifiedRow = verifyRegion.querySelector('[data-external-verified]')
+      expect(verifiedRow?.textContent).toContain('5.5 mmol/L（2023-09-12）')
+      expect(verifiedRow?.textContent).toContain('外院结果已核实')
+    })
+    expect(verifyRegion.querySelectorAll('button')).toHaveLength(1)
+
+    // 展开并忽略识别卡后，未核实的 2025-07-18 外院记录仍在独立核实区保留
+    await user.click(screen.getByRole('button', { name: '展开专病规则提示' }))
+    await user.click(screen.getByRole('button', { name: '忽略低密度脂蛋白胆固醇测定（LDL-C 复核）' }))
+    await waitFor(() => expect(document.querySelector('[data-pack-suggestions]')).toBeNull())
+    const stillVisibleRegion = screen.getByRole('region', { name: '外院记录核实' })
+    expect(stillVisibleRegion.textContent).toContain('5.8 mmol/L（2025-07-18）')
+    expect(stillVisibleRegion.querySelectorAll('button')).toHaveLength(1)
+  })
 })

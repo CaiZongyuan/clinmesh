@@ -125,6 +125,7 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
     const settled = result({ ...value, rows: value.rows.filter(row => row.revision !== intent.row.revision), intent: { ...intent, settled: true } }, intent.row, 'success', '办理成功')
     saveActionDraft(settled)
     saveActionDraft({ ...settled, intent: null })
+    context.onSelectRequest?.(kind, intent.row.snapshot.id)
   }
   const assertSession = async () => {
     const session = await getSession()

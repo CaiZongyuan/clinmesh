@@ -68,7 +68,7 @@ describe('order set risk notes under medication rows', () => {
     expect(screen.queryByText(/双抗/)).toBeNull()
   })
 
-  it('dismisses with a reason and note, posts them with the card id, then shows the recorded reason', async () => {
+  it('dismisses with a custom reason and note via PackDismissPopover, posts them with the card id, then shows the recorded reason', async () => {
     let dismissed = false
     const dismissedCard = riskCard({ dismissal: { auditId: 'a', dismissedAt: at, dismissedByActorId: 'u', note: '已核对既往无出血史', reasonCode: 'clinical-judgement' }, status: 'dismissed' })
     const { calls } = setup([riskCard()], () => { dismissed = true; return dismissedCard })
@@ -80,6 +80,7 @@ describe('order set risk notes under medication rows', () => {
     const user = userEvent.setup()
     fireEvent.click(screen.getByText('apply'))
     await user.click(await screen.findByRole('button', { name: '不采纳' }))
+    await user.click(await screen.findByRole('button', { name: '自定义原因…' }))
     await user.click(screen.getByLabelText('不采纳原因'))
     await user.click((await screen.findAllByRole('option'))[clinicalOverrideReasonSchema.options.indexOf('clinical-judgement')]!)
     fireEvent.change(screen.getByLabelText(/医学说明/), { target: { value: '已核对既往无出血史' } })
@@ -88,5 +89,35 @@ describe('order set risk notes under medication rows', () => {
     expect(screen.getByText(/已核对既往无出血史/)).toBeTruthy()
     expect(calls.filter(call => call.startsWith('POST'))).toEqual(['POST /api/his/v1/inpatient/admissions/adm-1/clinical-prompts/order-draft-select%3Arisk-tag%3Ap-1%3Ableeding/dismiss'])
     expect(screen.queryByRole('button', { name: '不采纳' })).toBeNull()
+  })
+
+  it('dismisses in 1 click via quick clinical reason chip inside PackDismissPopover with data-agent-confirm', async () => {
+    let dismissed = false
+    const postedBodies: unknown[] = []
+    const dismissedCard = riskCard({ dismissal: { auditId: 'a-quick', dismissedAt: at, dismissedByActorId: 'u', note: '经临床评估本次诊疗暂不符合该项指征', reasonCode: 'clinical-judgement' }, status: 'dismissed' })
+    setup([riskCard()])
+    vi.mocked(fetch).mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        dismissed = true
+        postedBodies.push(JSON.parse(String(init.body)))
+        return Response.json({ auditId: 'a-quick', data: dismissedCard, effects: [], requestId: 'r', warnings: [] })
+      }
+      return Response.json(bundle([dismissed ? dismissedCard : riskCard()]))
+    })
+    const user = userEvent.setup()
+    fireEvent.click(screen.getByText('apply'))
+    await user.click(await screen.findByRole('button', { name: '不采纳' }))
+    const quickChip = await screen.findByRole('button', { name: '临床指征不符' })
+    expect(quickChip.getAttribute('data-agent-confirm')).toContain('临床指征不符')
+    await user.click(quickChip)
+    await screen.findByText(/经临床评估本次诊疗暂不符合该项指征/)
+    expect(postedBodies).toEqual([{
+      input: {
+        note: '经临床评估本次诊疗暂不符合该项指征',
+        packId: 'p-1',
+        reasonCode: 'clinical-judgement',
+        timing: 'order-draft-select',
+      },
+    }])
   })
 })

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render as renderComponent, screen } from '@testing-library/react'
+import { cleanup, render as renderComponent, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
@@ -225,10 +225,14 @@ describe('outpatient order prerequisite gate (#515)', () => {
     expect(navigated).toEqual(['record', 'diagnosis'])
 
     // 病历与主诊断未签前仍可向待签批变更起草功能检查（后续可在底部签批栏一并签署）
-    await user.type(screen.getByLabelText('检查指征'), '胸闷待查')
-    await user.click(screen.getByRole('button', { name: '添加功能检查' }))
-    expect(recorder.current?.edits).toHaveLength(1)
-    expect(screen.getByText('胸闷待查')).toBeTruthy()
+    const serviceName = baseConsultationDetail.examinationRequests!.draft!.service.name
+    await user.click(await screen.findByRole('button', { name: serviceName }))
+    const pendingExam = screen.getByRole('region', { name: '待签批功能检查' })
+    const indicationInput = within(pendingExam).getByRole('textbox', { name: `${serviceName} 检查指征` })
+    await user.clear(indicationInput)
+    await user.type(indicationInput, '胸闷待查{Enter}')
+    expect(recorder.current?.edits.length).toBeGreaterThanOrEqual(2)
+    expect(within(pendingExam).getByDisplayValue('胸闷待查')).toBeTruthy()
 
     cleanup()
     render(

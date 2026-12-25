@@ -1831,9 +1831,29 @@ describe('ClinicalPromptCard core engine', () => {
     )
     expect(externalCard?.basedOnFactVersions[0]?.factId).toBe(longFactId)
     expect(externalCard?.basedOnFactVersions[0]?.recordId).toBe(longRecordId)
+    expect(externalCard?.factSummaryZh).toContain('2026-')
     const reportedCard = reportBuilt.cards.find(card => card.basedOnFactVersions.some(ref => ref.factId === 'reported-local-family'))
     expect(reportedCard?.summary).toContain('家属代述')
+    expect(reportedCard?.factSummaryZh).toContain('家属代述')
+    expect(reportedCard?.factSummaryZh).toContain('家属记得肌酐升高')
     expect(reportedCard?.suggestions[0]?.actionKind).toBe('verify-reported-fact')
+
+    // Suggested (unconfirmed) packs still emit non-blocking report-arrived missing-fact cards for unverified external facts
+    const suggestedReportBuilt = buildTimingPromptCards({
+      asOf: '2026-08-24T10:00:00Z',
+      evaluatedPacks: [{
+        effective: pack,
+        entry: { ...entry, activationStatus: 'inactive', bindingSource: 'trigger-suggestion', bindingStatus: 'suggested' },
+        vocabulary: PUBLIC_CONCEPT_VOCABULARY,
+      }],
+      ledger: makeLedger([...ledger.facts, localReported]),
+      subjectKind: 'outpatient',
+      timing: 'report-arrived',
+    })
+    expect(suggestedReportBuilt.cards.some(
+      c => c.category === 'missing-fact' && c.basedOnFactVersions.some(ref => ref.factId === longFactId),
+    )).toBe(true)
+    expect(suggestedReportBuilt.cards.some(c => c.category === 'indication-alert')).toBe(false)
 
     const ruleOutCard = built.cards.find(c => c.category === 'rule-out-checklist')
     expect(ruleOutCard?.ruleOutItems[0]?.status).toBe('ordered')

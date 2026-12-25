@@ -412,7 +412,7 @@ it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份
     await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })
     expect(within(screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })).getByText('待查看')).toBeTruthy()
   } else {
-    await screen.findByRole('tablist', { name: '检查分类' })
+    await screen.findByRole('region', { name: '待签批检验检查' })
     expect(screen.queryByRole('region', { name: /报告 \d+ 份 · 待查看/ })).toBeNull()
   }
 })

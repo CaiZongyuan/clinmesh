@@ -16,8 +16,7 @@ test('套用含双抗的组套：药品行下出出血风险提示，不采纳�
   expect(card.attachTargets?.catalogItemIds.length).toBeGreaterThan(0)
   await expect(page.locator('[data-order-set-risk]')).toHaveCount(0)
 
-  await page.getByRole('button', { name: '套用组套', exact: true }).click()
-  await page.getByRole('button', { name: '套用专病组套', exact: true }).click()
+  await page.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防', exact: true }).click()
   // 同一张风险卡挂到组套里的每个双抗药品行下（阿司匹林、氯吡格雷各一行），不是单独的卡片区。
   const notes = page.locator('[data-order-set-risk=""]')
   await expect(notes).toHaveCount(card.attachTargets!.catalogItemIds.length)
@@ -25,12 +24,16 @@ test('套用含双抗的组套：药品行下出出血风险提示，不采纳�
   const note = notes.first()
 
   await note.getByRole('button', { name: '不采纳', exact: true }).click()
-  const confirm = note.getByRole('button', { name: '确认不采纳', exact: true })
+  const dismissPopover = page.locator('[data-pack-dismiss-popover]')
+  await expect(dismissPopover).toBeVisible()
+  await expect(dismissPopover.getByRole('button', { name: '临床指征不符', exact: true })).toBeVisible()
+  await dismissPopover.getByRole('button', { name: '自定义原因…', exact: true }).click()
+  const confirm = dismissPopover.getByRole('button', { name: '确认不采纳', exact: true })
   await expect(confirm).toBeDisabled()
-  await note.getByLabel('不采纳原因').click()
+  await dismissPopover.getByLabel('不采纳原因', { exact: true }).click()
   await page.getByRole('option').first().click()
   await expect(confirm).toBeDisabled()
-  await note.getByLabel(/医学说明/).fill('已核对既往无出血史并合用质子泵抑制剂')
+  await dismissPopover.getByLabel(/医学说明/).fill('已核对既往无出血史并合用质子泵抑制剂')
   const dismissed = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/dismiss'))
   await confirm.click()
   const response = await dismissed

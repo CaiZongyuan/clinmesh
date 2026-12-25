@@ -125,3 +125,34 @@ it('就诊只读时不提供行内取消或重试', () => {
   expect(screen.getByText('未出结果')).toBeTruthy()
   expect(screen.queryByRole('button', { name: /合成失败检验$/ })).toBeNull()
 })
+
+it('存在多类报告或申请时提供按类别筛选胶囊，单类时不显示多余筛选条', async () => {
+  const singleKind = detail([lab('normal', '合成肝功能', { values: [{ value: 5 }] })])
+  mount(singleKind)
+  expect(screen.queryByRole('group', { name: '按类别筛选报告' })).toBeNull()
+  cleanup()
+
+  const mixed = detail([
+    lab('critical', '合成肌钙蛋白', { values: [{ value: 30, critical: true }], issuedAt: '2026-10-10T12:00:00+08:00' }),
+    lab('pending', '合成凝血', { status: 'issued', extra: { billing: billing('pending') } }),
+  ], [imaging('reported')])
+  mount(mixed)
+  const user = userEvent.setup()
+  const filterBar = screen.getByRole('group', { name: '按类别筛选报告' })
+  expect(within(filterBar).getByRole('button', { name: /全部/ }).getAttribute('aria-pressed')).toBe('true')
+  expect(within(filterBar).getByRole('button', { name: /检验/ })).toBeTruthy()
+  expect(within(filterBar).getByRole('button', { name: /放射检查/ })).toBeTruthy()
+  expect(within(filterBar).queryByRole('button', { name: /病理会诊/ })).toBeNull()
+
+  await user.click(within(filterBar).getByRole('button', { name: /放射检查/ }))
+  const radReports = screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })
+  expect(within(radReports).getByText('合成胸片')).toBeTruthy()
+  expect(within(radReports).queryByText('合成肌钙蛋白')).toBeNull()
+  expect(screen.queryByRole('region', { name: /未完成/ })).toBeNull()
+
+  await user.click(within(filterBar).getByRole('button', { name: /检验/ }))
+  const labReports = screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })
+  expect(within(labReports).getByText('合成肌钙蛋白')).toBeTruthy()
+  expect(within(labReports).queryByText('合成胸片')).toBeNull()
+  expect(screen.getByRole('region', { name: '未完成 1 项' })).toBeTruthy()
+})

@@ -310,11 +310,14 @@ function describeEvent(
       }
     }
     case 'diagnosis-confirmed': {
-      const current = detail.diagnosis
-      const diagnosis = current !== undefined && (event.reference === `DiagnosisConfirmation/${current.id}`
-        || current.entries.some(entry => event.reference === `Condition/${entry.conditionId}`))
-        ? current
-        : undefined
+      const revisions = [
+        ...(detail.diagnosisHistory ?? []),
+        ...(detail.diagnosis === undefined ? [] : [detail.diagnosis]),
+      ]
+      const diagnosis = revisions.find(item => (
+        event.reference === `DiagnosisConfirmation/${item.id}`
+        || item.entries.some(entry => event.reference === `Condition/${entry.conditionId}`)
+      ))
       if (diagnosis === undefined) return { detailLines: [], tone: 'info' }
       const primary = diagnosis.entries.find(entry => entry.role === 'primary') ?? diagnosis.entries[0]
       const secondaryCount = diagnosis.entries.filter(entry => entry.role === 'secondary').length

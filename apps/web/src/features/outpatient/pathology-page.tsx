@@ -331,13 +331,16 @@ export function PathologyRequestList({ actionContext, actions, active = true, lo
 }
 
 /** 同一弹窗连续加入；每项送检手术与目的独立，加入成功后清除当前输入。 */
-function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onConfirm, onOpenChange, open, services }: {
+export function PathologyComposerDialog({ addedItems, draftPending, loadError = false, loading = false, locale, notice, onConfirm, onOpenChange, onRetryLoad, open, services }: {
   addedItems: string[]
   draftPending: boolean
+  loadError?: boolean | undefined
+  loading?: boolean | undefined
   locale: WorkspaceLocale
   notice: string
   onConfirm: (target: { purpose: string; procedureReference: string; serviceId: string }) => Promise<boolean>
   onOpenChange: (open: boolean) => void
+  onRetryLoad?: (() => void) | undefined
   open: boolean
   services: Array<{ available: boolean; service: PathologyServiceSnapshot; sourceProcedures: PathologySourceProcedure[] }> | undefined
 }): React.JSX.Element {
@@ -387,7 +390,18 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
             onChange={event => setQuery(event.target.value)}
             placeholder={zh ? '名称、编号或标本类型' : 'Name, code, or specimen type'} value={query} /></OrderComposerSearch>
           <div className="min-h-0 flex-1 overflow-y-auto border-y p-1">
-            {visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground" role="status">{zh ? '没有匹配的病理会诊项目。' : 'No matching pathology consultations.'}</p> : (
+            {loading ? (
+              <Skeleton className="m-2 h-24 w-auto" />
+            ) : loadError ? (
+              <Alert className="m-2" variant="destructive">
+                <AlertTitle>{zh ? '无法加载病理会诊服务' : 'Unable to load pathology services'}</AlertTitle>
+                {onRetryLoad === undefined ? null : (
+                  <AlertDescription>
+                    <Button onClick={onRetryLoad} size="sm" type="button" variant="outline">{zh ? '重试' : 'Retry'}</Button>
+                  </AlertDescription>
+                )}
+              </Alert>
+            ) : visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground" role="status">{zh ? '没有匹配的病理会诊项目。' : 'No matching pathology consultations.'}</p> : (
               <ul className="flex flex-col gap-0.5">
                 {visible.map(item => (
                   <li key={item.service.id}>
@@ -524,6 +538,14 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
     () => new Map((services.data?.items ?? []).map(item => [item.service.id, item])),
     [services.data?.items],
   )
+  const resolvePathologyTitle = (serviceId: string): string => {
+    const name = serviceItemById.get(serviceId)?.service.name
+      ?? state?.requests.find(req => req.service.id === serviceId)?.service.name
+    if (name) return name
+    if (services.isPending) return zh ? '正在加载项目名称…' : 'Loading service name…'
+    return serviceId.startsWith('hospital-') ? (zh ? '病理会诊项目' : 'Pathology') : serviceId
+  }
+
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
     || controller.adoptMutation.isPending
@@ -588,7 +610,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       <DoctorDraftEditorScope id={undefined} open={composerOpen}>
         {commit => (
           <PathologyComposerDialog
-            addedItems={adoptedItems.map(item => serviceItemById.get(item.serviceId)?.service.name ?? item.serviceId)}
+            addedItems={adoptedItems.map(item => resolvePathologyTitle(item.serviceId))}
             draftPending={mutationPending}
             locale={locale}
             notice={editError ?? notice}
@@ -646,7 +668,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
     const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === item.sourceProcedureReference)
     return {
       rowId: item.rowId,
-      title: entry?.service.name ?? item.serviceId,
+      title: resolvePathologyTitle(item.serviceId),
       subtitle: item.purpose,
       extra: (
         <>
@@ -676,7 +698,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       return [{
         draft,
         rowId: parsed.data.rowId,
-        title: entry?.service.name ?? parsed.data.serviceId,
+        title: resolvePathologyTitle(parsed.data.serviceId),
         subtitle: parsed.data.purpose,
         extra: (
           <>

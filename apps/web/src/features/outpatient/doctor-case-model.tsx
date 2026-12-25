@@ -175,7 +175,7 @@ export function useDoctorCaseModel({
       const current = previous?.caseId === activeCaseId ? previous : undefined
       return {
         caseId: activeCaseId,
-        category: current?.category ?? 'laboratory',
+        category,
         selected: { ...current?.selected, [category]: requestId },
         reportId: current?.category === category ? undefined : current?.reportId,
       }

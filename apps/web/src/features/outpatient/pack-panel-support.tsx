@@ -12,6 +12,8 @@ export interface PackPanelSupport {
   packTitle: (packId: string | null | undefined) => string | null
   /** 与这些编码对应的外院事实：待核实的与本页已核实的；展示由 `PackExternalVerify` 负责。 */
   externalFactsFor: (codes: readonly string[]) => { done: ExternalUnverifiedFact[]; pending: ExternalUnverifiedFact[] }
+  /** 识别包建议检查涉及的编码（含已忽略识别卡，保证忽略提示后外院结果仍可逐条核实）。 */
+  recognitionWorkupCodes: readonly string[]
   /** 核实外院事实（受审计的现有操作）及其状态。 */
   verify: { error: Error | null; failedFactId: string | undefined; isPending: boolean; run: (fact: ExternalUnverifiedFact) => void }
 }
@@ -34,7 +36,14 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   const reported = useClinicalPrompts(target, scope, { timing: 'report-arrived' }, options)
   const packs = useDiseasePacks(target, scope, options)
   // 带上已不采纳项：逐项不采纳的排雷行要留痕显示，而不是静默消失。
-  const rows = packSuggestionRows(kind, opened.data?.cards ?? [])
+  const cards = opened.data?.cards ?? []
+  const rows = packSuggestionRows(kind, cards)
+  // 忽略识别提示后，外院记录仍保留独立核实入口。
+  const recognitionWorkupCodes = [...new Set(
+    cards
+      .filter(card => card.category === 'recognition')
+      .flatMap(card => card.suggestions.flatMap(suggestion => suggestion.actionKind === 'draft-order' ? suggestion.itemCodes ?? [] : [])),
+  )]
   const [verificationState, setVerificationState] = useState<{ caseId: string; facts: ExternalUnverifiedFact[] }>({ caseId, facts: [] })
   const verified = verificationState.caseId === caseId ? verificationState.facts : []
   const verify = useMutation({
@@ -48,7 +57,11 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
       return verifyLedgerFact(original, ledger.patientId, target)
     },
     onSuccess: async (_result, fact) => {
-      setVerificationState(previous => ({ caseId, facts: [...(previous.caseId === caseId ? previous.facts : []), fact] }))
+      setVerificationState((previous) => {
+        const current = previous.caseId === caseId ? previous.facts : []
+        if (current.some(item => item.factId === fact.factId)) return previous
+        return { caseId, facts: [...current, fact] }
+      })
       await invalidateReportedFactQueries(client, scope, target)
     },
   })
@@ -63,6 +76,7 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   return {
     externalFactsFor: codes => ({ done: verified.filter(fact => covers(fact, codes)), pending: facts.filter(fact => covers(fact, codes)) }),
     packTitle: packId => packSourceLabel(packs.data?.packs ?? [], packId),
+    recognitionWorkupCodes,
     rows,
     verify: { error: verify.error, failedFactId: verify.isError ? verify.variables?.factId : undefined, isPending: verify.isPending, run: verify.mutate },
   }

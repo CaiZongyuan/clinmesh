@@ -38,7 +38,7 @@ export interface ExternalUnverifiedFact {
   summary: string
 }
 
-const examinationReasonZh = '功能检查项目，请在“功能检查”页开具'
+const examinationReasonZh = '功能检查项目，请在上方快捷补加或检索行开具'
 
 /** 建议与排雷项共有的可开立引用字段（排雷项的目录字段可为 null）。 */
 type OrderableSuggestion = {
@@ -96,7 +96,35 @@ export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): E
     const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact' || item.actionKind === 'verify-reported-fact')
     const ref = card.basedOnFactVersions[0]
     if (suggestion === undefined || ref === undefined || facts.has(ref.factId)) continue
-    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}), recordVersion: ref.recordVersion, summary: card.summary })
+    facts.set(ref.factId, {
+      factId: ref.factId,
+      itemCode: ref.itemCode,
+      itemCodes: suggestion.itemCodes ?? [],
+      recordType: ref.recordType,
+      ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}),
+      recordVersion: ref.recordVersion,
+      summary: card.factSummaryZh ?? card.summary,
+    })
   }
   return [...facts.values()]
+}
+
+/** 汇总表尾快捷补加条需去重的检验目录项：已入待签批、AI 建议行及专病未处理高危排雷项。 */
+export function collectExcludedQuickLabIds({
+  adoptedIds,
+  agentDraftIds,
+  packRows,
+}: {
+  readonly adoptedIds: Iterable<string>
+  readonly agentDraftIds: Iterable<string>
+  readonly packRows: readonly PackSuggestionRow[]
+}): ReadonlySet<string> {
+  const ids = new Set<string>(adoptedIds)
+  for (const id of agentDraftIds) ids.add(id)
+  for (const row of packRows) {
+    if (!row.tipOnly && row.state === 'pending' && row.value?.kind === 'laboratory') {
+      ids.add(row.value.catalogItemId)
+    }
+  }
+  return ids
 }

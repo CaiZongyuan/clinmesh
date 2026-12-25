@@ -306,31 +306,28 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
     await openRoleWorkspaceTab(user, '诊断')
-    // 同窗连续加入完整诊断组，最后显式完成选择。
-    const entry = within(await screen.findByRole('region', { name: '填写诊断' }))
-    await user.click(entry.getByRole('button', { name: '添加诊断' }))
-    const primaryComposer = within(await screen.findByRole('dialog'))
-    fireEvent.change(await primaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), { target: { value: '流感' } })
-    await user.click(primaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
+    // 在诊断可变表格末行直接搜索并连续加入主次诊断。
+    expect(await screen.findByRole('region', { name: '填写诊断' })).toBeTruthy()
+    const dxCombobox = await screen.findByRole('combobox', { name: '添加诊断' })
+    await user.click(dxCombobox)
+    await user.type(dxCombobox, '流感')
     await waitFor(() => expect(diagnosisQueries).toContain('流感'))
-    await user.click(await primaryComposer.findByRole('button', {
-      name: '选择 流感伴其他呼吸道表现 J10.1',
+    const dxListbox1 = await screen.findByRole('listbox', { name: '添加诊断' })
+    await user.click(await within(dxListbox1).findByRole('option', {
+      name: /流感伴其他呼吸道表现/,
     }))
-    await user.click(primaryComposer.getByLabelText('诊断备注'))
+    const primaryNoteInput = await screen.findByRole('textbox', { name: '诊断备注 流感伴其他呼吸道表现' })
+    await user.click(primaryNoteInput)
     await user.paste('结合甲型流感抗原结果。')
-    await user.click(primaryComposer.getByRole('button', { name: '加入诊断' }))
-    const dialog = screen.getByRole('dialog')
-    expect(dialog).toBeTruthy()
-    const secondaryComposer = within(dialog)
-    fireEvent.change(secondaryComposer.getByRole('textbox', { name: '搜索疾病目录' }), { target: { value: '高血' } })
-    await user.click(secondaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
+    await user.keyboard('{Enter}')
+    await user.click(dxCombobox)
+    await user.type(dxCombobox, '高血')
     await waitFor(() => expect(diagnosisQueries).toContain('高血'))
-    await user.click(await secondaryComposer.findByRole('button', {
-      name: '选择 原发性高血压 I10',
+    const dxListbox2 = await screen.findByRole('listbox', { name: '添加诊断' })
+    await user.click(await within(dxListbox2).findByRole('option', {
+      name: /原发性高血压/,
     }))
-    await user.click(secondaryComposer.getByRole('button', { name: '加入诊断' }))
-    await user.click(secondaryComposer.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('button', { name: '保存诊断草稿' })).toBeNull()
     await waitFor(() => {
       const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
@@ -359,11 +356,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
     expect(confirmed.getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
     await user.click(confirmed.getByRole('button', { name: '核实主诊断 · 流感伴其他呼吸道表现' }))
-    const verification = within(await screen.findByRole('dialog'))
-    expect(verification.getByLabelText('诊断备注')).toHaveProperty('value', draftEntries[0].note)
-    await user.click(verification.getByRole('button', { name: '保存修改' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const pending = within(await screen.findByRole('region', { name: '待签批诊断清单' }))
+    expect(await pending.findByRole('textbox', { name: '诊断备注 流感伴其他呼吸道表现' })).toHaveProperty('value', draftEntries[0].note)
     await user.click(await pending.findByRole('button', { name: '移除 原发性高血压' }))
     await waitFor(() => {
       const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
@@ -1193,50 +1187,38 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '处方')
-    expect(screen.queryByLabelText('剂量')).toBeNull()
-    // 弹窗合同：药品目录检索、包装选择与剂量填写在同一次「添加药品」弹窗内完成；默认展示「本院药房」，检索国家参考目录需显式切换。
-    await user.click(await screen.findByRole('button', { name: '添加药品' }))
-    const medicationComposer = within(await screen.findByRole('dialog'))
-    expect(medicationComposer.getByRole('tab', { name: '本院药房' }).getAttribute('aria-selected')).toBe('true')
-    await user.click(medicationComposer.getByRole('tab', { name: '国家参考目录' }))
-    await user.type(await medicationComposer.findByRole('textbox', { name: '搜索药品目录' }), '奥司')
-    await user.click(medicationComposer.getByRole('button', { name: '执行药品目录搜索' }))
+    // 方案 A+ Rp 表格：默认处于「本院药房」，显式切换至「国家参考目录」后末行直搜、选包装并在行内微调频次/疗程/总量，全程无弹窗。
+    expect(screen.getByRole('button', { name: '本院药房' }).getAttribute('aria-pressed')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '国家参考目录' }))
+    const addMedInput = await screen.findByRole('combobox', { name: '搜索并添加药品' })
+    await user.click(addMedInput)
+    await user.type(addMedInput, '奥司')
     await waitFor(() => expect(medicationQueries).toContain('奥司'))
-    expect(medicationComposer.queryByText('2 个包装')).toBeNull()
-    expect(medicationComposer.getAllByRole('combobox', { name: /^包装 / })).toHaveLength(2)
-    expect(medicationComposer.queryByText(/^合成制药有限公司 · /)).toBeNull()
-    // 弹窗内同为单行紧凑行：厂家等完整注册事实保留在行级悬停提示。
-    const rowTitles = medicationComposer.getAllByRole('listitem').map(row => row.getAttribute('title') ?? '')
-    expect(rowTitles.filter(title => title.startsWith('合成制药有限公司 · '))).toHaveLength(1)
-    expect(rowTitles.some(title => title.startsWith('另一合成制药有限公司 · '))).toBe(true)
-    await waitFor(() => expect((medicationComposer.getByRole('combobox', { name: '包装 磷酸奥司他韦胶囊 合成制药有限公司' }) as HTMLButtonElement).disabled).toBe(false))
-    act(() => medicationComposer.getByRole('combobox', { name: '包装 磷酸奥司他韦胶囊 合成制药有限公司' }).focus())
-    await user.keyboard('{Enter}')
-    await user.click(await screen.findByRole('option', { name: '12粒/盒' }))
-    await user.click(medicationComposer.getByRole('button', {
-      name: '选择 磷酸奥司他韦胶囊 75 mg 12粒/盒 合成制药有限公司 国药准字H20260001',
-    }))
-    const dose = await medicationComposer.findByLabelText('剂量')
-    const frequency = medicationComposer.getByLabelText('频次')
-    const course = medicationComposer.getByLabelText('疗程')
-    const quantity = medicationComposer.getByLabelText('数量')
-    await user.type(dose, '75 mg')
-    await user.type(frequency, 'BID')
-    await user.clear(course)
-    await user.type(course, '5')
-    await user.clear(quantity)
-    await user.type(quantity, '10')
-    expect(medicationComposer.queryByRole('button', { name: '保存处方草稿' })).toBeNull()
-    await user.click(medicationComposer.getByRole('button', { name: '加入处方' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    await user.click(medicationComposer.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
+    await user.click(within(listbox).getByRole('option', { name: /磷酸奥司他韦胶囊 75 mg · 12粒\/盒/ }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+
+    const pendingRx = within(screen.getByRole('region', { name: '待签批处方清单' }))
+    // 行内切换频次 BID、疗程 5 天、数量 10
+    await user.click(pendingRx.getByRole('button', { name: '磷酸奥司他韦胶囊 频次' }))
+    await user.click(await screen.findByRole('button', { name: '每日两次（BID）' }))
+    await user.click(pendingRx.getByRole('button', { name: '磷酸奥司他韦胶囊 疗程' }))
+    const customCourse = await screen.findByRole('spinbutton', { name: '磷酸奥司他韦胶囊 自定义疗程' })
+    await user.clear(customCourse)
+    await user.type(customCourse, '5{Enter}')
+    const qtyInput = pendingRx.getByLabelText('磷酸奥司他韦胶囊 数量')
+    await user.clear(qtyInput)
+    await user.type(qtyInput, '10')
+    fireEvent.blur(qtyInput)
+
     await waitFor(() => {
       const rxGrp = changesets.getChangeset('case-prescription-conclusion')?.groups.find(g => g.groupKind === 'prescription-sheet')
       expect(rxGrp?.payload.items).toEqual([
         expect.objectContaining({ ...submittedDraftItem }),
       ])
     }, { timeout: 3_000 })
+
+    // 删除草稿保留 AlertDialog 二次确认
     await user.click(screen.getByRole('button', { name: '删除草稿' }))
     const deleteDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
     expect(draftDeletionRequests).toBe(0)
@@ -1244,31 +1226,27 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(within(deleteDialog).getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: '确认删除处方草稿' })).toBeNull())
     await waitFor(() => expect(draftDeletionRequests).toBe(1))
-    // 弹窗合同：重开弹窗即重置为「本院药房」及初始检索，切换至「国家参考目录」后再次选择 12 粒包装。
-    await user.click(screen.getByRole('button', { name: '添加药品' }))
-    const reopenedComposer = within(await screen.findByRole('dialog'))
-    expect(reopenedComposer.getByRole('tab', { name: '本院药房' }).getAttribute('aria-selected')).toBe('true')
-    await user.click(reopenedComposer.getByRole('tab', { name: '国家参考目录' }))
-    await user.type(await reopenedComposer.findByRole('textbox', { name: '搜索药品目录' }), '奥司')
-    await user.click(reopenedComposer.getByRole('button', { name: '执行药品目录搜索' }))
-    await waitFor(() => expect((reopenedComposer.getByRole('combobox', { name: '包装 磷酸奥司他韦胶囊 合成制药有限公司' }) as HTMLButtonElement).disabled).toBe(false))
-    expect(reopenedComposer.getByRole('combobox', { name: '包装 磷酸奥司他韦胶囊 合成制药有限公司' }).textContent).not.toContain('12粒/盒')
-    act(() => reopenedComposer.getByRole('combobox', { name: '包装 磷酸奥司他韦胶囊 合成制药有限公司' }).focus())
-    await user.keyboard('{Enter}')
-    await user.click(await screen.findByRole('option', { name: '12粒/盒' }))
-    await user.click(await reopenedComposer.findByRole('button', {
-      name: '选择 磷酸奥司他韦胶囊 75 mg 12粒/盒 合成制药有限公司 国药准字H20260001',
-    }))
-    await user.type(await reopenedComposer.findByLabelText('剂量'), '75 mg')
-    await user.type(reopenedComposer.getByLabelText('频次'), 'BID')
-    await user.clear(reopenedComposer.getByLabelText('疗程'))
-    await user.type(reopenedComposer.getByLabelText('疗程'), '5')
-    await user.clear(reopenedComposer.getByLabelText('数量'))
-    await user.type(reopenedComposer.getByLabelText('数量'), '10')
-    await user.click(reopenedComposer.getByRole('button', { name: '加入处方' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    await user.click(reopenedComposer.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // 再次行内添加国家参考目录 12 粒包装并填写用法用量
+    await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
+    const reopenedList = await screen.findByRole('listbox', { name: '搜索并添加药品' })
+    await user.click(within(reopenedList).getByRole('option', { name: /磷酸奥司他韦胶囊 75 mg · 12粒\/盒/ }))
+    await user.click(pendingRx.getByRole('button', { name: '磷酸奥司他韦胶囊 频次' }))
+    await user.click(await screen.findByRole('button', { name: '每日两次（BID）' }))
+    await user.click(pendingRx.getByRole('button', { name: '磷酸奥司他韦胶囊 疗程' }))
+    const reopenedCourse = await screen.findByRole('spinbutton', { name: '磷酸奥司他韦胶囊 自定义疗程' })
+    await user.clear(reopenedCourse)
+    await user.type(reopenedCourse, '5{Enter}')
+    const reopenedQty = pendingRx.getByLabelText('磷酸奥司他韦胶囊 数量')
+    await user.clear(reopenedQty)
+    await user.type(reopenedQty, '10')
+    fireEvent.blur(reopenedQty)
+    await waitFor(() => {
+      const rxGrp = changesets.getChangeset('case-prescription-conclusion')?.groups.find(g => g.groupKind === 'prescription-sheet')
+      expect(rxGrp?.payload.items).toEqual([
+        expect.objectContaining({ ...submittedDraftItem }),
+      ])
+    }, { timeout: 3_000 })
     await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     expect(await screen.findByText('已开具')).toBeTruthy()
@@ -1405,14 +1383,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 10 · 疗程 5 天')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     expect(await screen.findByRole('alert')).toBeTruthy()
-    // 签批被拒后待签批条目仍在，剂量详情在「编辑」弹窗内展示。
-    expect(screen.getAllByText('磷酸奥司他韦胶囊').length).toBeGreaterThan(0)
-    await user.click(screen.getByRole('button', { name: '编辑 磷酸奥司他韦胶囊' }))
-    const draftComposer = within(await screen.findByRole('dialog'))
-    expect(draftComposer.getByRole('combobox', { name: '剂量' }).textContent).toContain('75 mg')
-    expect(draftComposer.getByRole('combobox', { name: '频次' }).textContent).toContain('每日两次')
-    expect(draftComposer.getByRole('combobox', { name: '疗程' }).textContent).toContain('5 天')
-    expect(draftComposer.getByRole('combobox', { name: '数量' }).textContent).toContain('10')
+    // 签批被拒后待签批条目仍在，剂量与用法参数直接在处方可变表格行内展示。
+    const rxPending = within(screen.getByRole('region', { name: '待签批处方清单' }))
+    const oseltamivirRow = rxPending.getByRole('row', { name: /磷酸奥司他韦胶囊/ })
+    expect(within(oseltamivirRow).getByRole('button', { name: '磷酸奥司他韦胶囊 单次剂量' }).textContent).toContain('75 mg')
+    expect(within(oseltamivirRow).getByRole('button', { name: '磷酸奥司他韦胶囊 频次' }).textContent).toContain('每日两次')
+    expect(within(oseltamivirRow).getByRole('button', { name: '磷酸奥司他韦胶囊 疗程' }).textContent).toContain('5天')
+    expect((within(oseltamivirRow).getByLabelText('磷酸奥司他韦胶囊 数量') as HTMLInputElement).value).toBe('10')
   })
 
   it('previews clinical signing and completes the Encounter before medication payment', async () => {
@@ -3119,11 +3096,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     )
 
     await openRoleWorkspaceTab(user, '检验')
-    const labPending = await screen.findByRole('region', { name: '待签批检验项目' })
+    const labPending = await screen.findByRole('region', { name: '待签批检验检查' })
     await user.click(within(labPending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())
 
-    expect(await screen.findByText('暂无待签批检验项目')).toBeTruthy()
+    expect(await screen.findByText('暂无待签批检验检查项目')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '取消申请：lab-cbc' }))
     const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
     expect(within(laboratoryCancellationDialog).getByText('lab-cbc')).toBeTruthy()
@@ -3145,14 +3122,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: '确认删除处方草稿' })).toBeNull())
     await waitFor(() => expect(prescriptionDraftDeletionRequest).toBeDefined())
 
-    // 弹窗合同：清空待签批处方后从「添加药品」弹窗重选替代药品并走底部签批栏统一签批。
-    await user.click(screen.getByRole('button', { name: '添加药品' }))
-    const replacementComposer = within(await screen.findByRole('dialog'))
-    await user.click(await replacementComposer.findByRole('button', { name: '选择 磷酸奥司他韦胶囊' }))
-    await user.click(replacementComposer.getByRole('button', { name: '加入处方' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    await user.click(replacementComposer.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // 方案 A+ Rp 表格：清空待签批处方后在行内直接加入替代药品并走底部签批栏统一签批。
+    await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
+    const replacementList = await screen.findByRole('listbox', { name: '搜索并添加药品' })
+    await user.click(within(replacementList).getByRole('option', { name: /磷酸奥司他韦胶囊/ }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
     await waitFor(() => expect(prescriptionDraftRequest).toBeDefined(), { timeout: 3_000 })
     await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))

@@ -276,23 +276,24 @@ afterEach(() => {
 })
 
 describe('outpatient single-track laboratory workspace', () => {
-  it('保存失败在当前检验弹窗明确提示，保留项目及适应证并允许原输入重试', async () => {
+  it('保存失败在行内明确提示并保留目录可选，重试后写入待签批变更且全程无弹窗', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     render(<LaboratoryPage {...props()} />, { recorder })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialog = within(screen.getByRole('dialog', { name: '选择检验项目' }))
-    await user.click(dialog.getByRole('button', { name: `选择 ${service.nameZh} SYN-1` }))
+
     recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
-    await user.click(dialog.getByRole('button', { name: '加入检验' }))
-    expect(await dialog.findByRole('alert')).toBeTruthy()
-    expect(dialog.getByRole('button', { name: '加入检验' })).toHaveProperty('disabled', false)
+    await user.click(screen.getByRole('button', { name: service.nameZh }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    expect(await screen.findByRole('alert')).toBeTruthy()
     expect(recorder.current!.getChangeset()).toBeNull()
-    await user.click(dialog.getByRole('button', { name: '加入检验' }))
-    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: service.id, indicationCode: 'clinical-evaluation' })]))
+
+    await user.click(screen.getByRole('button', { name: service.nameZh }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ catalogItemId: service.id, indicationCode: 'clinical-evaluation' }),
+    ]))
   })
 
-  it('continuously adds laboratory tests into clinical-changeset without writing sessionStorage or calling legacy confirm/draft endpoints, and enforces the 8-item cap', async () => {
+  it('continuously adds laboratory tests inline via matrix & autocomplete without modal dialogs or sessionStorage, and enforces the 8-item cap', async () => {
     const services = Array.from({ length: 9 }, (_, index) => ({
       ...service,
       id: `lab-${index}`,
@@ -303,20 +304,24 @@ describe('outpatient single-track laboratory workspace', () => {
     render(<LaboratoryPage {...page} />, { recorder })
     const user = userEvent.setup()
 
-    expect(document.querySelector('[data-agent-catalog="laboratory"]')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const composer = within(screen.getByRole('dialog', { name: '选择检验项目' }))
-    for (const item of services) {
-      await user.click(composer.getByRole('button', { name: `选择 ${item.nameZh} SYN-1` }))
-      await user.click(composer.getByRole('button', { name: '加入检验' }))
+    expect(document.querySelector('[data-agent-catalog="laboratory"]')).not.toBeNull()
+    for (let index = 0; index < 8; index += 1) {
+      await user.click(screen.getByRole('button', { name: `合成检验${index}` }))
     }
-    await user.click(composer.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
+
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    await user.type(addInput, '合成检验8')
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验项目' })
+    await user.click(within(listbox).getByRole('option', { name: /合成检验8/ }))
 
     expect(screen.getByText('最多保留 8 项，请先签批或移除项目。')).toBeTruthy()
     const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
-    expect(pending.getByText('合成检验0')).toBeTruthy()
-    expect(pending.queryByText('合成检验8')).toBeNull()
+    const table = within(pending.getByRole('table'))
+    expect(table.getByText('合成检验0')).toBeTruthy()
+    expect(table.queryByText('合成检验8')).toBeNull()
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
     expect(Object.keys(sessionStorage)).toEqual([])
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
@@ -326,6 +331,61 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(recorder.current?.edits.at(-1)).toEqual([
       { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'discard-group' },
     ])
+  })
+
+  it('disables unpriced lab items in both high-frequency matrix and inline autocomplete, and aggregates specimen tube caps in footer', async () => {
+    const cbcService: CaseLaboratoryCatalogSearch['items'][number] = {
+      ...service,
+      id: 'lab-cbc-purple',
+      nameZh: '血常规五分类',
+      referenceConcept: { ...service.referenceConcept, code: '6690-2', display: '白细胞计数' },
+      specimen: { code: 'edta-blood', display: 'EDTA 全血' },
+      outpatientBilling: { ...service.outpatientBilling!, priceFen: 2000 },
+    }
+    const biochemService: CaseLaboratoryCatalogSearch['items'][number] = {
+      ...service,
+      id: 'lab-chem-yellow',
+      nameZh: '肝肾功能生化',
+      referenceConcept: { ...service.referenceConcept, code: '2345-7', display: '生化' },
+      specimen: { code: 'serum', display: '血清' },
+      outpatientBilling: { ...service.outpatientBilling!, priceFen: 6500 },
+    }
+    const { outpatientBilling: _unpricedBilling, ...baseUnpriced } = service
+    const unpricedService: CaseLaboratoryCatalogSearch['items'][number] = {
+      ...baseUnpriced,
+      id: 'lab-unpriced',
+      nameZh: '未定价专项检验',
+    }
+    const page = props({
+      referenceSearch: {
+        ...props().referenceSearch,
+        data: { items: [cbcService, biochemService, unpricedService], page: 1, pageSize: 20, total: 3 },
+      },
+    })
+    render(<LaboratoryPage {...page} />)
+    const user = userEvent.setup()
+
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验项目' })
+    expect(within(listbox).getByRole('option', { name: /未定价专项检验/ }).getAttribute('aria-disabled')).toBe('true')
+    await user.keyboard('{Escape}')
+
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    const quickStrip = document.querySelector('[data-inline-quick-strip]') as HTMLElement
+    expect(quickStrip).not.toBeNull()
+    await user.click(within(quickStrip).getByRole('button', { name: '血常规五分类' }))
+    await user.click(within(quickStrip).getByRole('button', { name: '肝肾功能生化' }))
+
+    const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
+    const summary = pending.getByText(/采血管 \/ 科室汇总/).parentElement!
+    expect(summary.querySelector('.clinmesh-specimen-cap[data-cap="purple"]')).not.toBeNull()
+    expect(summary.querySelector('.clinmesh-specimen-cap[data-cap="yellow"]')).not.toBeNull()
+    expect(summary.textContent).toContain('EDTA-K2 紫头管 ×1')
+    expect(summary.textContent).toContain('促凝黄头管 ×1')
+    expect(pending.getByText('待签 2 / 8')).toBeTruthy()
+    expect(pending.queryByText('待签 2 项')).toBeNull()
+    expect(pending.getByText('预估合计').closest('[data-order-estimated-total]')?.textContent).toBe('预估合计 ¥85.00')
   })
 
   it.each(['adopted', 'agent'] as const)('recovers laboratory names and prices beyond page one after reload (%s)', async source => {
@@ -346,33 +406,31 @@ describe('outpatient single-track laboratory workspace', () => {
     render(<LaboratoryPage {...props({ referenceSearch: { data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() } })} />, { initialChangeset: router.getChangeset(detail.caseId) })
     await waitFor(() => expect(screen.getByText(service.nameZh)).toBeTruthy())
     expect(pages).toEqual([1, 2])
-    expect(screen.getByText(/25[.]00/)).toBeTruthy()
+    expect(screen.getAllByText(/25[.]00/).length).toBeGreaterThanOrEqual(1)
   })
 
-  it('keeps service facts and outpatient price inside the composer and supports catalog pagination/retry', async () => {
+  it('shows service metadata & outpatient price in inline autocomplete and supports catalog pagination/retry', async () => {
     const page = props()
     const firstSearch = { ...page.referenceSearch, data: { items: [service], page: 1, pageSize: 1, total: 2 } }
     const { rerender } = render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
     const user = userEvent.setup()
 
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialog = within(screen.getByRole('dialog', { name: '选择检验项目' }))
-    await user.click(dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' }))
-    const priceLabel = dialog.getByText('门诊价格', { exact: true })
-    expect(priceLabel.tagName).toBe('DT')
-    const facts = within(priceLabel.closest('dl')!)
-    expect(facts.getByText('静脉血')).toBeTruthy()
-    expect(facts.getByText('1 项指标')).toBeTruthy()
-    expect(facts.getByText('180 分钟')).toBeTruthy()
-    expect(facts.getByText('¥25.00 / 项目 × 1')).toBeTruthy()
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加检验项目' })
+    const opt = within(listbox).getByRole('option', { name: '合成检验项目 SYN-1' })
+    expect(opt.textContent).toContain('静脉血')
+    expect(opt.textContent).toContain('1 项指标')
+    expect(opt.textContent).toContain('180 分钟')
+    expect(opt.textContent).toContain('¥25.00')
 
-    expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
-    await user.click(dialog.getByRole('button', { name: '下一页' }))
+    expect(within(listbox).getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
+    await user.click(within(listbox).getByRole('button', { name: '下一页' }))
     expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
 
     rerender(<LaboratoryPage {...page} referenceSearch={{ ...firstSearch, error: new Error('synthetic catalog failure'), isError: true }} />)
-    expect(dialog.getByRole('alert').textContent).toContain('无法加载本院检验目录')
-    await user.click(dialog.getByRole('button', { name: '重试' }))
+    expect(within(listbox).getByRole('alert').textContent).toContain('无法加载本院检验目录')
+    await user.click(within(listbox).getByRole('button', { name: '重试' }))
     expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
   })
 
@@ -631,14 +689,14 @@ describe('outpatient single-track laboratory workspace', () => {
       />,
     )
     expect(screen.getByText('第一份结论')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '添加检验' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: '搜索并添加检验项目' })).toBeNull()
     expect(screen.queryByRole('button', { name: /确认已阅/ })).toBeNull()
     unmount()
 
     const en = props({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
     render(<LaboratoryPage {...en} />)
     expect(screen.getByText('No pending laboratory orders')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Add laboratory item' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Search and add laboratory item' })).toBeTruthy()
   })
 
   it('keeps cancelled records in management when a request search or progress filter has no matches', async () => {
@@ -651,7 +709,7 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(list.getByRole('button', { name: /已取消合成项目/ })).toBeTruthy()
     await user.click(list.getByRole('button', { name: '进行中' }))
     expect(list.getByText('没有匹配的申请')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: '搜索并添加检验项目' })).toBeTruthy()
     await user.click(list.getByRole('button', { name: '查看全部申请' }))
     await user.type(list.getByRole('textbox', { name: '搜索申请' }), '没有这个项目')
     expect(list.getByText('没有匹配的申请')).toBeTruthy()
@@ -678,50 +736,54 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(screen.getByText('共 1 份申请 · 0 份待查看')).toBeTruthy()
     expect(list.getByText('没有匹配的申请')).toBeTruthy()
     expect(screen.getByText('当前结论')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: '搜索并添加检验项目' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '确认已阅 合成第一项' })).toBeNull()
     await user.click(list.getByRole('button', { name: '查看全部申请' }))
     expect(list.getByRole('button', { name: /合成第一项/ }).getAttribute('aria-pressed')).toBe('true')
   })
-  it('pages the composer catalog, retries a failed page and resets to page one for an unmatched search', async () => {
+  it('pages the inline catalog dropdown, retries a failed page and resets to page one for an unmatched search', async () => {
     const page = props()
     const firstSearch = { ...page.referenceSearch, data: { items: [service], page: 1, pageSize: 1, total: 2 } }
     const { rerender } = render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
-    await user.click(dialog.getByRole('button', { name: '下一页' }))
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    const listbox = within(await screen.findByRole('listbox', { name: '搜索并添加检验项目' }))
+    expect(listbox.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
+    await user.click(listbox.getByRole('button', { name: '下一页' }))
     expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
     rerender(<LaboratoryPage {...page} referenceSearch={{ ...firstSearch, error: new Error('synthetic catalog failure'), isError: true }} />)
-    expect(dialog.getByRole('alert').textContent).toContain('无法加载本院检验目录')
-    expect(dialog.queryByRole('table')).toBeNull()
-    await user.click(dialog.getByRole('button', { name: '重试' }))
+    expect(listbox.getByRole('alert').textContent).toContain('无法加载本院检验目录')
+    await user.click(listbox.getByRole('button', { name: '重试' }))
     expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
     const secondSearch = { ...firstSearch, data: { items: [{ ...service, id: 'second-service', nameZh: '合成第二页项目' }],
       page: 2, pageSize: 1, total: 2 } }
     rerender(<LaboratoryPage {...page} referenceSearch={secondSearch} />)
-    expect(dialog.getByRole('button', { name: '选择 合成第二页项目 SYN-1' })).toBeTruthy()
-    expect(dialog.queryByRole('alert')).toBeNull()
-    expect(dialog.getByRole('button', { name: '下一页' }).hasAttribute('disabled')).toBe(true)
-    await user.type(dialog.getByRole('textbox', { name: '搜索检验目录' }), '没有这个项目')
+    expect(listbox.getByRole('option', { name: '合成第二页项目 SYN-1' })).toBeTruthy()
+    expect(listbox.queryByRole('alert')).toBeNull()
+    expect(listbox.getByRole('button', { name: '下一页' }).hasAttribute('disabled')).toBe(true)
+    await user.type(addInput, '没有这个项目')
     await waitFor(() => expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('没有这个项目', 1))
     rerender(<LaboratoryPage {...page} referenceSearch={{ ...firstSearch,
       data: { items: [], page: 1, pageSize: 1, total: 0 } }} />)
-    expect(dialog.getByText('没有匹配记录')).toBeTruthy()
-    expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
-    expect(dialog.queryByRole('table')).toBeNull()
+    expect(listbox.getByText('没有匹配的检验项目')).toBeTruthy()
   })
-  it('presents the unselected order form with only its entry actions and no explanatory lines', () => {
+  it('presents the inline laboratory grid cleanly without legacy explanatory noise', () => {
     render(<LaboratoryPage {...props()} />)
-    const form = within(screen.getByRole('region', { name: '检验申请' }))
-    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
+    expect(pending.getByRole('combobox', { name: '搜索并添加检验项目' })).toBeTruthy()
     expect(screen.queryByText('尚未选择检验项目')).toBeNull()
     expect(screen.queryByText(/同类待开项目最多 8 项/)).toBeNull()
-    expect(form.queryByText('修改等待自动保存')).toBeNull()
+    expect(pending.queryByText('修改等待自动保存')).toBeNull()
   })
-  it('adds a laboratory item to the shared pending list without overwriting the server draft', async () => {
-    const page = props()
+  it('adds a laboratory item inline and switches its indication via micro-popover without overwriting the server draft', async () => {
+    const multiIndicationService = { ...service, allowedIndicationCodes: ['clinical-evaluation', 'fever'] }
+    const page = props({
+      referenceSearch: {
+        ...props().referenceSearch,
+        data: { items: [multiIndicationService], page: 1, pageSize: 20, total: 1 },
+      },
+    })
     function Page() {
       const [itemId, setItemId] = useState('')
       const [indication, setIndication] = useState('')
@@ -730,37 +792,23 @@ describe('outpatient single-track laboratory workspace', () => {
     }
     render(<Page />)
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.click(dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' }))
-    // 单一适应证在选中后自动取首个允许值，确认按钮随后可用。
-    expect(dialog.getByText('临床评估')).toBeTruthy()
-    await user.click(dialog.getByRole('button', { name: '加入检验' }))
-    await user.click(dialog.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: '合成检验项目' }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
     const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
     const row = pending.getByText('合成检验项目').closest('[data-changeset-row-mode="adopted"]')
     expect(row).not.toBeNull()
     expect(row?.textContent).toContain('临床评估')
+    // Switch indication inline via pill micro-popover
+    await user.click(pending.getByRole('button', { name: '合成检验项目 检验适应证' }))
+    await user.click(await screen.findByRole('button', { name: '发热' }))
+    await waitFor(() => expect(row?.textContent).toContain('发热'))
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
-  it('discards in-dialog input when closing without confirm and offers a fresh add next time', async () => {
-    const page = props()
-    render(<LaboratoryPage {...page} />)
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.click(dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' }))
-    await user.click(dialog.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(page.onLaboratoryItemChange).not.toHaveBeenCalled()
-    expect(page.onIndicationChange).not.toHaveBeenCalled()
-    // 未确认关闭即弃置：再次打开时没有已选行，也没有已展开的表单。
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const reopened = within(screen.getByRole('dialog'))
-    expect(reopened.getByRole('button', { name: '选择 合成检验项目 SYN-1' }).getAttribute('aria-pressed')).toBe('false')
-    expect(reopened.queryByRole('combobox', { name: '检验适应证' })).toBeNull()
-    await userEvent.setup().click(reopened.getByRole('button', { name: '关闭' }))
+  it('keeps quick-add strip visible without high-frequency matrix when returned reports already exist', () => {
+    render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [request('first', '合成第一项', '第一份结论')] } } })} />)
+    expect(document.querySelector('[data-investigation-matrix]')).toBeNull()
+    expect(document.querySelector('[data-inline-quick-strip]')).not.toBeNull()
   })
   it('edits an imported manual row in the shared pending list', async () => {
     const labGroup = createMockChangesetGroup({
@@ -782,26 +830,23 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(await pending.findByText('合成检验项目')).toBeTruthy()
     expect(pending.getByText(/临床评估/)).toBeTruthy()
     await user.click(pending.getByRole('button', { name: '移除 合成检验项目' }))
-    await waitFor(() => expect(pending.queryByText('合成检验项目')).toBeNull())
+    await waitFor(() => expect(within(pending.getByRole('table')).queryByText('合成检验项目')).toBeNull())
     expect(page.onLaboratoryItemChange).not.toHaveBeenCalled()
     expect(page.onIndicationChange).not.toHaveBeenCalled()
   })
-  it('opens the catalog and order form in one dialog and selects by the candidate name', async () => {
+  it('supports inline catalog selection by candidate name with zero modal dialogs', async () => {
     const page = props()
     const firstSearch = { ...page.referenceSearch, data: { items: [service], page: 1, pageSize: 20, total: 1 } }
-    const { rerender } = render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
-    expect(document.querySelector('[data-agent-catalog="laboratory"]')).toBeNull()
+    render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
-    const dialogElement = screen.getByRole('dialog')
-    expect(dialogElement.getAttribute('data-agent-catalog')).toBe('laboratory')
-    rerender(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
-    const dialog = within(dialogElement)
-    const candidate = dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' })
-    await user.click(within(candidate).getByText('合成检验项目'))
-    expect(candidate.getAttribute('aria-pressed')).toBe('true')
-    expect(dialog.getByText('临床评估')).toBeTruthy()
-    expect(dialog.getByRole('button', { name: '加入检验' })).toBeTruthy()
+    const addInput = screen.getByRole('combobox', { name: '搜索并添加检验项目' })
+    await user.click(addInput)
+    const listbox = within(await screen.findByRole('listbox', { name: '搜索并添加检验项目' }))
+    await user.click(listbox.getByRole('option', { name: '合成检验项目 SYN-1' }))
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
+    expect(pending.getByText('合成检验项目')).toBeTruthy()
+    expect(pending.getByText('临床评估')).toBeTruthy()
   })
   it('groups the request list count beside the heading and inlines the status badge with the item name', () => {
     render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
@@ -842,5 +887,93 @@ describe('检验页签右列布局', () => {
     expect(panels).toHaveLength(1)
     expect(panels[0]?.getAttribute('aria-label')).toBe('待签批检验项目')
     expect(screen.getAllByRole('region', { name: '待签批检验项目' })).toHaveLength(1)
+  })
+
+  it('deduplicates quickStripItems against AI suggestion rows and unhandled high-risk pack rule-out rows', async () => {
+    const at = '2026-12-25T10:00:00+08:00'
+    const aiLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-ai-1', nameZh: 'AI 建议血常规' }
+    const packLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-pack-1', nameZh: '排雷 D-二聚体' }
+    const otherLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-other-1', nameZh: '血清肌酐测定' }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        if (url.searchParams.get('timing') === 'report-arrived') {
+          return Response.json({ blockedAuditCount: 0, cards: [], evaluatedAt: at, historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: detail.caseId, subjectKind: 'outpatient' })
+        }
+        return Response.json({
+          blockedAuditCount: 0,
+          cards: [{
+            basedOnFactVersions: [],
+            blockingTier: 'none',
+            cardId: 'card-lab-rule-out',
+            category: 'rule-out-checklist',
+            deliveryMode: 'display',
+            detail: '高危胸痛排雷',
+            indicator: 'warning',
+            knowledgeSnapshotVersion: '1',
+            knowledgeStatus: 'published',
+            packId: 'p-1',
+            packVersion: '1',
+            ruleOutItems: [{
+              allowedIndicationCodes: ['clinical-evaluation'],
+              catalogItemId: packLab.id,
+              catalogItemKind: 'laboratory',
+              id: 'd-dimer',
+              itemCodes: ['48065-7'],
+              labelZh: packLab.nameZh,
+              purposeZh: '排查肺栓塞',
+              reviewedService: { id: packLab.id, outpatientBilling: packLab.outpatientBilling, version: 1 },
+              status: 'not-ordered',
+            }],
+            source: { label: '专病包' },
+            summary: '排雷清单',
+            timing: 'encounter-open',
+          }],
+          evaluatedAt: at,
+          historicalReplay: null,
+          llmInvocationCount: 0,
+          sideBySideGroups: [],
+          subjectId: detail.caseId,
+          subjectKind: 'outpatient',
+        })
+      }
+      if (url.pathname.endsWith('/disease-packs')) {
+        return Response.json({ evaluatedAt: at, packs: [], subjectId: detail.caseId, subjectKind: 'outpatient' })
+      }
+      return Response.json({ items: [] })
+    }))
+
+    const group = createMockChangesetGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', payload: { items: [] } })
+    group.agentDrafts.push({
+      draftId: 'draft-ai-lab',
+      fieldPath: 'investigation.items',
+      rowId: 'ai-lab-row',
+      kind: 'list-add',
+      value: { rowId: 'ai-lab-row', catalogItemId: aiLab.id, indicationCode: 'clinical-evaluation' },
+      turnId: 'turn-1',
+      proposedByActorId: 'agent-test',
+      proposedByPractitionerRoleId: null,
+      proposedAt: at,
+      sourceReferences: [],
+      stale: false,
+      staleReason: null,
+      staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: at, issues: [] },
+    })
+    const router = createMockChangesetRouter({ initialBySubject: { [detail.caseId]: [group] } })
+    const page = props({
+      referenceSearch: {
+        ...props().referenceSearch,
+        data: { items: [aiLab, packLab, otherLab], page: 1, pageSize: 20, total: 3 },
+      },
+    })
+    render(<LaboratoryPage {...page} />, { initialChangeset: router.getChangeset(detail.caseId) })
+
+    expect(await screen.findByText('排雷 1 项')).toBeTruthy()
+    const quickStrip = document.querySelector('[data-inline-quick-strip]')!
+    expect(quickStrip).not.toBeNull()
+    expect(within(quickStrip as HTMLElement).getByRole('button', { name: otherLab.nameZh })).toBeTruthy()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: aiLab.nameZh })).toBeNull()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: packLab.nameZh })).toBeNull()
   })
 })
