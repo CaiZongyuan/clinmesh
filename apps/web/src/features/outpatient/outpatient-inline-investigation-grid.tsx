@@ -443,6 +443,12 @@ export function InlineInvestigationTable({
     && incompleteDrafts.length === 0
     && expiredRemovals.length === 0
 
+  const hasSectionDraftToolbar = !readOnly
+    && sectionDraftToolbarProps !== undefined
+    && onAdoptAll !== undefined
+    && onUndoTurn !== undefined
+  const showDiscardAll = !readOnly && adoptedRows.length > 0 && onDiscardAll !== undefined
+
   const header = (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -450,32 +456,39 @@ export function InlineInvestigationTable({
           <Badge className="font-mono tabular-nums" variant="outline">{capCountText}</Badge>
         ) : null}
         {headerExtra}
-        {!readOnly && adoptedRows.length > 0 && onDiscardAll !== undefined ? (
-          <Button
-            agentResponsibility
-            disabled={pending}
-            onClick={onDiscardAll}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <Trash2Icon aria-hidden="true" data-icon="inline-start" />
-            {zh ? '清空待签批' : 'Clear pending'}
-          </Button>
-        ) : null}
       </div>
-      {!readOnly && sectionDraftToolbarProps !== undefined && onAdoptAll !== undefined && onUndoTurn !== undefined ? (
-        <SectionDraftToolbar
-          adoptAllLabel={sectionDraftToolbarProps.adoptAllLabel}
-          disabled={readOnly}
-          hasNonStaleDrafts={sectionDraftToolbarProps.hasNonStaleDrafts}
-          latestTurnId={sectionDraftToolbarProps.latestTurnId}
-          locale={locale}
-          onAdoptAll={onAdoptAll}
-          onUndoTurn={onUndoTurn}
-          pending={pending}
-          unadoptedCount={sectionDraftToolbarProps.unadoptedCount}
-        />
+      {hasSectionDraftToolbar || showDiscardAll ? (
+        <div className="ml-auto flex flex-wrap items-center gap-2" data-investigation-header-actions="">
+          {hasSectionDraftToolbar ? (
+            <SectionDraftToolbar
+              adoptAllLabel={sectionDraftToolbarProps.adoptAllLabel}
+              disabled={readOnly}
+              hasNonStaleDrafts={sectionDraftToolbarProps.hasNonStaleDrafts}
+              latestTurnId={sectionDraftToolbarProps.latestTurnId}
+              locale={locale}
+              onAdoptAll={onAdoptAll}
+              onUndoTurn={onUndoTurn}
+              pending={pending}
+              unadoptedCount={sectionDraftToolbarProps.unadoptedCount}
+            />
+          ) : null}
+          {showDiscardAll ? (
+            <Button
+              agentResponsibility
+              aria-label={zh ? '清空待签批' : 'Clear pending'}
+              className="h-7 gap-1 px-2.5 text-xs"
+              disabled={pending}
+              onClick={onDiscardAll}
+              size="xs"
+              title={zh ? '清空待签批' : 'Clear pending'}
+              type="button"
+              variant="outline"
+            >
+              <Trash2Icon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '清空' : 'Clear'}</span>
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </>
   )
