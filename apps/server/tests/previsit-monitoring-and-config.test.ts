@@ -994,5 +994,73 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     })
     expect(monitorDetail.status).toBe(200)
     expect(await monitorDetail.text()).not.toContain(arbitrarySecret)
+
+    // 6) vision 在 inherit（未显式独立配置）状态下绝不回落到系统默认通用对话模型
+    const providers = runtime.agentRuntime.agentSessions.providers as unknown as {
+      getServerDefaultConfig?: (() => unknown) | undefined
+      serverDefaultStatus?: unknown
+    }
+    const prevGetServerDefault = providers.getServerDefaultConfig
+    const prevServerDefaultDescriptor = Object.getOwnPropertyDescriptor(providers, 'serverDefaultStatus')
+    providers.getServerDefaultConfig = () => ({
+      provider: 'openai-compatible',
+      baseUrl: 'https://llm.example.com/v1',
+      apiKey: 'sk-server-default-chat-9999',
+      defaultModel: 'generic-chat-model',
+      consultationModel: 'generic-chat-model',
+      timeoutMs: 30_000,
+      maxResponseBytes: 1_048_576,
+    })
+    Object.defineProperty(providers, 'serverDefaultStatus', {
+      configurable: true,
+      get: () => ({
+        serverDefaultConfigured: true,
+        serverDefaultProvider: 'openai-compatible',
+        serverDefaultModel: 'generic-chat-model',
+      }),
+    })
+    try {
+      const resetVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+        method: 'PUT',
+        headers: { ...jsonHeaders, cookie: adminCookie },
+        body: JSON.stringify({
+          services: {
+            intake: { mode: 'inherit', clearApiKey: true },
+            vision: { mode: 'inherit', clearApiKey: true },
+          },
+        }),
+      })
+      expect(resetVision.status).toBe(200)
+      const resetView = previsitServiceModelsResponseSchema.parse(await resetVision.json())
+      expect(resetView.effective.intake.effectiveSource).toBe('inherited-server-default')
+      expect(resetView.effective.vision).toMatchObject({
+        mode: 'inherit',
+        effectiveSource: 'unconfigured',
+        available: false,
+        credentialConfigured: false,
+      })
+      expect(resolver.resolveRuntimeLlm('workspace-demo', 'intake')?.mode).toBe('live')
+      expect(resolver.resolveRuntimeLlm('workspace-demo', 'vision')).toBeUndefined()
+
+      const validateInheritVision = await runtime.app.request('/api/his/v1/previsit/service-models', {
+        method: 'POST',
+        headers: { ...jsonHeaders, cookie: adminCookie },
+        body: JSON.stringify({ capability: 'vision' }),
+      })
+      expect(validateInheritVision.status).toBe(200)
+      expect(validatePrevisitServiceModelResponseSchema.parse(await validateInheritVision.json())).toMatchObject({
+        ok: false,
+        capability: 'vision',
+        verifiedBy: 'unconfigured',
+        errorCode: 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+      })
+    } finally {
+      providers.getServerDefaultConfig = prevGetServerDefault
+      if (prevServerDefaultDescriptor) {
+        Object.defineProperty(providers, 'serverDefaultStatus', prevServerDefaultDescriptor)
+      } else {
+        delete providers.serverDefaultStatus
+      }
+    }
   })
 })

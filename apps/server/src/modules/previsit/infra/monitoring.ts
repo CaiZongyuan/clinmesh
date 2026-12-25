@@ -1805,6 +1805,11 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       return undefined
     }
 
+    if (capability === 'vision') {
+      // 资料图片像素绝不隐式发往通用对话默认模型，仅在管理员显式配置专用 vision 服务时启用。
+      return undefined
+    }
+
     if (serverDefault && serverDefault.apiKey.trim().length > 0) {
       try {
         this.deps.deploymentPolicy?.assertServerLlmEndpointAllowed(serverDefault.baseUrl, serverDefault.baseUrl)
@@ -1924,6 +1929,19 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           available,
         })
       }
+      return previsitResolvedServiceModelSchema.parse({
+        capability,
+        mode: 'inherit',
+        effectiveSource: 'unconfigured',
+        effectiveProvider: null,
+        effectiveModelId: null,
+        effectiveBaseUrlHost: null,
+        credentialConfigured: false,
+        available: false,
+      })
+    }
+
+    if (capability === 'vision') {
       return previsitResolvedServiceModelSchema.parse({
         capability,
         mode: 'inherit',
@@ -2187,6 +2205,22 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           ? `独立百炼语音服务配置已校验（${resolved.effectiveProvider}/${resolved.effectiveModelId}）`
           : '独立百炼语音服务缺少可用 API Key 或当前策略禁止云端语音',
         errorCode: ok ? null : 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+      })
+    }
+
+    if (input.capability === 'vision' && resolved.mode === 'inherit') {
+      return validatePrevisitServiceModelResponseSchema.parse({
+        ok: false,
+        capability: input.capability,
+        mode: resolved.mode,
+        effectiveSource: resolved.effectiveSource,
+        effectiveProvider: null,
+        effectiveModelId: null,
+        effectiveBaseUrlHost: null,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        verifiedBy: 'unconfigured',
+        message: '资料视觉识别需由管理员显式独立配置专用视觉模型后才会启用，默认不复用通用对话模型',
+        errorCode: 'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
       })
     }
 

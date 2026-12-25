@@ -342,7 +342,12 @@ export function PrevisitServiceModelsCard({
                       <WorkspaceSelect
                         id={`previsit-mode-${cap.id}`}
                         items={[
-                          { value: 'inherit', label: zh ? '继承系统默认' : 'Inherit system default' },
+                          {
+                            value: 'inherit',
+                            label: cap.id === 'vision'
+                              ? (zh ? '未启用（不复用对话模型）' : 'Disabled (opt-in required)')
+                              : (zh ? '继承系统默认' : 'Inherit system default'),
+                          },
                           { value: 'custom', label: zh ? '独立配置' : 'Custom configuration' },
                         ]}
                         onValueChange={value => {
@@ -360,8 +365,8 @@ export function PrevisitServiceModelsCard({
                                 : 'Automatically reuses the ClinMesh Voice settings card below (Bailian / server voice); falls back to browser speech if unconfigured.')
                             : cap.id === 'vision'
                               ? (zh
-                                  ? '自动复用 ClinMesh 默认模型通道；如默认模型不支持图片输入，请切换为「独立配置」指定多模态视觉模型。'
-                                  : 'Reuses the default ClinMesh model channel; switch to Custom if the default model does not support image input.')
+                                  ? '资料图片绝不自动发往通用对话模型；如需启用预问诊资料视觉识别，请切换为「独立配置」并显式指定专用多模态视觉模型（或受控模拟）。'
+                                  : 'Patient images are never forwarded to the generic chat model; switch to Custom to explicitly enable a dedicated multimodal vision model (or controlled mock).')
                               : (zh
                                   ? '自动复用 ClinMesh 系统默认对话模型通道。'
                                   : 'Reuses the default ClinMesh chat model channel.')}
