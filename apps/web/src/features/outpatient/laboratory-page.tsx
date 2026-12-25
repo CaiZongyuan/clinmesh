@@ -71,6 +71,8 @@ import {
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientPackSuggestionsSection } from './pack-panel-parts.tsx'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
+import { collectExcludedQuickLabIds } from './pack-suggestion-model.ts'
 import {
   InlineCatalogAddRow,
   InlineCellPillPopover,
@@ -734,9 +736,27 @@ function LaboratoryRequestEditor({
     })
   }, [adoptedByCatalogId, referenceItems, searchInput, zh])
 
+  const packSupport = usePackPanelSupport({
+    caseId,
+    enabled: active && !propReadOnly,
+    kind: 'laboratory',
+    revision: recommendationRevision,
+    scope: recommendationScope,
+  })
+
+  const excludedQuickLabIds = useMemo(() => collectExcludedQuickLabIds({
+    adoptedIds: adoptedByCatalogId.keys(),
+    agentDraftIds: safeDrafts.flatMap((draft) => {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') return []
+      const parsed = parseAgentLabItem(draft)
+      return parsed === undefined ? [] : [parsed.catalogItemId]
+    }),
+    packRows: packSupport.rows,
+  }), [adoptedByCatalogId, packSupport.rows, safeDrafts])
+
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => (
     matrixLabItems
-      .filter(item => item.outpatientBilling !== undefined && !adoptedByCatalogId.has(item.id))
+      .filter(item => item.outpatientBilling !== undefined && !excludedQuickLabIds.has(item.id))
       .slice(0, 6)
       .map((item) => {
         const display = (zh ? item.nameZh : item.nameEn) ?? item.nameZh
@@ -752,7 +772,7 @@ function LaboratoryRequestEditor({
           disabled: adoptedItems.length >= 8,
         }
       })
-  ), [adoptedByCatalogId, adoptedItems.length, matrixLabItems, zh])
+  ), [adoptedItems.length, excludedQuickLabIds, matrixLabItems, zh])
 
   const safeGroupDrafts = labGroup === undefined ? [] : filterSafeAgentDrafts(labGroup.groupKind, labGroup.agentDrafts)
   const agentAddRows: InlineInvestigationAgentRow[] = safeDrafts
@@ -1064,6 +1084,7 @@ function LaboratoryRequestEditor({
         enabled={active && !propReadOnly}
         kind="laboratory"
         locale={locale}
+        pack={packSupport}
         onAdoptOrderableRow={(draft) => {
           if (draft.kind !== 'laboratory' || controller === undefined || readOnly) return
           if (draft.reviewedService !== undefined) {

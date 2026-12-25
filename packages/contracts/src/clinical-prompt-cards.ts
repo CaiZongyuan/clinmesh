@@ -549,7 +549,7 @@ export const clinicalPromptDismissReasonSchema = z.object({
   reasonCode: clinicalOverrideReasonSchema,
 }).strict()
 
-export const clinicalPromptDismissBodySchema = clinicalPromptDismissReasonSchema.extend({
+export const clinicalPromptDismissBodySchema = clinicalPromptDismissReasonSchema.partial().extend({
   actionContext: clinicalPromptActionContextSchema.optional(),
   expectedAuditId: nonEmptyId.optional(),
   packId: diseasePackSlugSchema.optional(),

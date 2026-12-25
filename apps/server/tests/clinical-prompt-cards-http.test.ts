@@ -672,6 +672,75 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
   })
 
+  it('风险分层忽略：非阻断 recognition 识别卡允许省略 reasonCode/note 一键忽略并落默认审计，非 recognition 卡与短说明仍拒绝 400', async () => {
+    const { fixture } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '胸闷伴极高 LDL-C 评估')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    insertCondition(fixture, { ...visit, code: 'E78.01', display: '家族性高胆固醇血症' })
+    for (const [value, effectiveAt] of [[7.2, '2026-08-20T00:00:00Z'], [7.4, '2026-08-24T00:00:00Z']] as const) {
+      insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    }
+
+    const openBundle = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    const fhCard = openBundle.cards.find(card => card.category === 'recognition' && card.packId === 'familial-hypercholesterolemia')
+    expect(fhCard).toBeDefined()
+
+    // Explicit short note (< 4 chars) is still rejected even for recognition cards
+    const shortNoteRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(fhCard!.cardId)}/dismiss`,
+      { note: '太短', packId: 'familial-hypercholesterolemia', timing: 'encounter-open' },
+    )
+    expect(shortNoteRes.status).toBe(400)
+    expect(apiErrorSchema.parse(await shortNoteRes.json()).error.code).toBe('INVALID_INPUT')
+
+    // Lightweight 1-click dismissal omitting reasonCode and note succeeds and writes audited defaults
+    const lightRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(fhCard!.cardId)}/dismiss`,
+      { packId: 'familial-hypercholesterolemia', timing: 'encounter-open' },
+    )
+    expect(lightRes.status, await lightRes.clone().text()).toBe(200)
+    const lightBody = clinicalPromptDismissResponseSchema.parse(await lightRes.json())
+    expect(lightBody.auditId).toBeTruthy()
+    expect(lightBody.data.status).toBe('dismissed')
+    expect(lightBody.data.dismissal).toMatchObject({
+      note: '已阅识别提示，本次暂不处理',
+      reasonCode: 'clinical-judgement',
+    })
+
+    const persistedRow = fixture.runtime.database.driver.prepare(`
+      SELECT reason_code, note, audit_id FROM clinical_prompt_card_dismissal
+      WHERE subject_kind = 'outpatient' AND subject_id = ? AND card_id = ?
+    `).get(visit.caseId, fhCard!.cardId) as { audit_id: string; note: string; reason_code: string } | undefined
+    expect(persistedRow).toMatchObject({
+      note: '已阅识别提示，本次暂不处理',
+      reason_code: 'clinical-judgement',
+    })
+    expect(persistedRow?.audit_id).toBe(lightBody.data.dismissal?.auditId)
+
+    // Dismissed recognition card disappears from default display and reappears with audited defaults under includeDismissed=true
+    const afterDismiss = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
+      clinicalPromptBundleSchema,
+    )
+    expect(afterDismiss.cards.some(card => card.cardId === fhCard!.cardId)).toBe(false)
+    const withDismissed = await fixture.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open&includeDismissed=true`,
+      clinicalPromptBundleSchema,
+    )
+    expect(withDismissed.cards.find(card => card.cardId === fhCard!.cardId)?.dismissal).toMatchObject({
+      note: '已阅识别提示，本次暂不处理',
+      reasonCode: 'clinical-judgement',
+    })
+  })
+
   it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
     const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
     const visit = await createOutpatientVisit(fixture, '常规随诊')
@@ -801,6 +870,15 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(coronaryDapt?.attachTargets?.catalogItemIds).toEqual(expect.arrayContaining(['medication-pci-aspirin', 'medication-pci-clopidogrel']))
     expect(coronaryDapt?.attachTargets?.templateId).toBe('cad-pci-secondary-prevention')
     expect(coronaryDapt?.detail).not.toContain('cad-pci-secondary-prevention')
+
+    // Non-recognition order-set-risk card still strictly rejects omitted reasonCode/note
+    const missingOrderSetReason = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(daptCard!.cardId)}/dismiss`,
+      { timing: 'order-draft-select' },
+    )
+    expect(missingOrderSetReason.status).toBe(400)
+    expect(apiErrorSchema.parse(await missingOrderSetReason.json()).error.code).toBe('INVALID_INPUT')
 
     const dismissRes = await fixture.request(
       'doctor',
@@ -2003,6 +2081,31 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     expect(spuriousAuditRes.status).toBe(409)
     expect(apiErrorSchema.parse(await spuriousAuditRes.json()).error.code).toBe('CLINICAL_PROMPT_ALREADY_DISMISSED')
+
+    // Risk-tiered dismissal guard: non-recognition cards (rule-out-checklist / per-item ruleOutItemId) MUST still require reasonCode and note
+    const missingReasonRuleOutRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        packId: 'coronary-cad',
+        ruleOutItemId: 'd-dimer',
+        timing: 'encounter-open',
+      },
+    )
+    expect(missingReasonRuleOutRes.status).toBe(400)
+    expect(apiErrorSchema.parse(await missingReasonRuleOutRes.json()).error.code).toBe('INVALID_INPUT')
+
+    const missingNoteCardRes = await fixture.request(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts/${encodeURIComponent(ruleOutCard!.cardId)}/dismiss`,
+      {
+        packId: 'coronary-cad',
+        reasonCode: 'clinical-judgement',
+        timing: 'encounter-open',
+      },
+    )
+    expect(missingNoteCardRes.status).toBe(400)
+    expect(apiErrorSchema.parse(await missingNoteCardRes.json()).error.code).toBe('INVALID_INPUT')
 
     const dismissRes = await fixture.request(
       'doctor',

@@ -90,7 +90,10 @@ export function InlineOrderGridQuickStrip({
 }): React.JSX.Element | null {
   if (items.length === 0 && !trailing) return null
   return (
-    <div className={cn('flex flex-wrap items-center gap-1.5 border-t border-dashed bg-muted/25 px-3 py-2', className)}>
+    <div
+      className={cn('flex flex-wrap items-center gap-1.5 border-t border-dashed bg-muted/25 px-3 py-2', className)}
+      data-inline-quick-strip=""
+    >
       <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
       {items.map(item => (
         <Button

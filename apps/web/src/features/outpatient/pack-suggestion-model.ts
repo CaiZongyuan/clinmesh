@@ -100,3 +100,23 @@ export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): E
   }
   return [...facts.values()]
 }
+
+/** 汇总表尾快捷补加条需去重的检验目录项：已入待签批、AI 建议行及专病未处理高危排雷项。 */
+export function collectExcludedQuickLabIds({
+  adoptedIds,
+  agentDraftIds,
+  packRows,
+}: {
+  readonly adoptedIds: Iterable<string>
+  readonly agentDraftIds: Iterable<string>
+  readonly packRows: readonly PackSuggestionRow[]
+}): ReadonlySet<string> {
+  const ids = new Set<string>(adoptedIds)
+  for (const id of agentDraftIds) ids.add(id)
+  for (const row of packRows) {
+    if (!row.tipOnly && row.state === 'pending' && row.value?.kind === 'laboratory') {
+      ids.add(row.value.catalogItemId)
+    }
+  }
+  return ids
+}

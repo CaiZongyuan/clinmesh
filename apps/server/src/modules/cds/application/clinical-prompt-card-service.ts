@@ -2457,9 +2457,9 @@ export class ClinicalPromptCardService {
       actionContext?: ClinicalPromptActionContext | undefined
       cardId: string
       expectedAuditId?: string | undefined
-      note: string
+      note?: string | undefined
       packId?: string | undefined
-      reasonCode: PromptCardDismissalRow['reason_code']
+      reasonCode?: PromptCardDismissalRow['reason_code'] | undefined
       ruleOutItemId?: string | undefined
       timing?: ClinicalPromptTiming | undefined
     },
@@ -2520,6 +2520,19 @@ export class ClinicalPromptCardService {
       }
     }
 
+    const isLightweightRecognition = targetCard.category === 'recognition'
+      && targetCard.blockingTier === 'none'
+      && input.ruleOutItemId === undefined
+    if (!isLightweightRecognition && (input.reasonCode === undefined || input.note === undefined)) {
+      throw new ClinicalPromptCardError(
+        'INVALID_INPUT',
+        '非识别类临床提示卡忽略须提供原因编码与至少 4 字医学说明',
+        400,
+      )
+    }
+    const effectiveReasonCode: PromptCardDismissalRow['reason_code'] = input.reasonCode ?? 'clinical-judgement'
+    const effectiveNote = input.note ?? '已阅识别提示，本次暂不处理'
+
     const auditId = uuidv7()
     const effectivePackId = input.packId ?? targetCard.packId ?? null
     const dismissalCardId = input.ruleOutItemId === undefined
@@ -2554,9 +2567,9 @@ export class ClinicalPromptCardService {
         auditId,
         cardId: dismissalCardId,
         dismissedAt: now,
-        note: input.note,
+        note: effectiveNote,
         packId: effectivePackId,
-        reasonCode: input.reasonCode,
+        reasonCode: effectiveReasonCode,
         subjectId: subject.id,
         subjectKind: subject.kind,
       })
@@ -2574,9 +2587,9 @@ export class ClinicalPromptCardService {
         cardId: dismissalCardId,
         dismissedAt: now,
         expectedAuditId: input.expectedAuditId,
-        note: input.note,
+        note: effectiveNote,
         packId: effectivePackId,
-        reasonCode: input.reasonCode,
+        reasonCode: effectiveReasonCode,
         subjectId: subject.id,
         subjectKind: subject.kind,
       })
@@ -2615,8 +2628,8 @@ export class ClinicalPromptCardService {
         auditId,
         dismissedAt: now,
         dismissedByActorId: context.actorId,
-        note: input.note,
-        reasonCode: input.reasonCode,
+        note: effectiveNote,
+        reasonCode: effectiveReasonCode,
       },
       status: 'dismissed',
     })

@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { OutpatientUnifiedInvestigationPanel } from './outpatient-unified-investigation-panel.tsx'
@@ -322,6 +323,177 @@ describe('OutpatientUnifiedInvestigationPanel (A+ cross-category workbench)', ()
     rerender(makePanel([]))
     expect(screen.getByRole('button', { name: '血常规五分类' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '肝肾功能生化' })).toBeTruthy()
+
+    client.clear()
+  })
+
+  it('deduplicates quickStripItems against pending high-risk rule-out pack rows and AI suggestion rows', async () => {
+    const at = '2026-12-25T10:00:00+08:00'
+    const labCr: CaseLaboratoryCatalogSearch['items'][number] = {
+      ...labChem,
+      id: 'lab-cr-extra',
+      localCode: 'LAB-CR',
+      nameEn: 'Serum creatinine',
+      nameZh: '血清肌酐测定',
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/examination-services')) {
+        return Response.json({ items: [{ available: true, service: examEcg }] })
+      }
+      if (url.pathname.endsWith('/imaging-services')) {
+        return Response.json({ items: [{ available: true, service: imagingCt }] })
+      }
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        if (url.searchParams.get('timing') === 'report-arrived') {
+          return Response.json({ blockedAuditCount: 0, cards: [], evaluatedAt: at, historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: baseDetail.caseId, subjectKind: 'outpatient' })
+        }
+        return Response.json({
+          blockedAuditCount: 0,
+          cards: [{
+            basedOnFactVersions: [],
+            blockingTier: 'none',
+            cardId: 'card-rule-out',
+            category: 'rule-out-checklist',
+            deliveryMode: 'display',
+            detail: '排雷清单',
+            indicator: 'warning',
+            knowledgeSnapshotVersion: '1',
+            knowledgeStatus: 'published',
+            packId: 'p-1',
+            packVersion: '1',
+            ruleOutItems: [{
+              allowedIndicationCodes: ['clinical-evaluation'],
+              catalogItemId: labChem.id,
+              catalogItemKind: 'laboratory',
+              id: 'chem-rule-out',
+              itemCodes: ['2345-7'],
+              labelZh: labChem.nameZh,
+              purposeZh: '排查肝肾异常',
+              reviewedService: { id: labChem.id, outpatientBilling: labChem.outpatientBilling, version: 1 },
+              status: 'not-ordered',
+            }],
+            source: { label: '专病包' },
+            summary: '排雷清单',
+            timing: 'encounter-open',
+          }],
+          evaluatedAt: at,
+          historicalReplay: null,
+          llmInvocationCount: 0,
+          sideBySideGroups: [],
+          subjectId: baseDetail.caseId,
+          subjectKind: 'outpatient',
+        })
+      }
+      if (url.pathname.endsWith('/disease-packs')) {
+        return Response.json({
+          evaluatedAt: at,
+          packs: [{
+            activationReason: 'trigger-matched',
+            activationStatus: 'active',
+            allowedTools: [],
+            currentStageId: null,
+            forbiddenActions: [],
+            localizations: {},
+            manualOverride: null,
+            manualOverrideVersion: 0,
+            matchedInapplicableIds: [],
+            matchedInapplicables: [],
+            matchedTriggerIds: [],
+            matchedTriggers: [],
+            packId: 'p-1',
+            packType: 'full',
+            readinessTasks: [],
+            recognitionCard: null,
+            specialty: 'sp',
+            stages: [],
+            status: 'active',
+            titleEn: 'Pack',
+            titleZh: '冠心病专病包',
+            version: '1',
+          }],
+          subjectId: baseDetail.caseId,
+          subjectKind: 'outpatient',
+        })
+      }
+      return Response.json({ items: [], cards: [], packs: [] })
+    }))
+
+    const group = createMockChangesetGroup({
+      groupId: 'grp-lab-ai',
+      groupKind: 'investigation-batch',
+      investigationKind: 'laboratory',
+      payload: { items: [] },
+    })
+    group.agentDrafts.push({
+      draftId: 'draft-ai-cbc',
+      turnId: 'turn-1',
+      fieldPath: 'investigation.items',
+      kind: 'list-add',
+      rowId: 'ai-cbc-1',
+      value: { rowId: 'ai-cbc-1', catalogItemId: labCbc.id, indicationCode: 'clinical-evaluation' },
+      proposedByActorId: 'agent-1',
+      proposedByPractitionerRoleId: null,
+      proposedAt: at,
+      sourceReferences: [],
+      rationale: 'AI 建议常规筛查',
+      stale: false,
+      staleReason: null,
+      staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: at, issues: [] },
+    })
+    const initialChangeset = createMockChangesetRouter({
+      initialBySubject: { [baseDetail.caseId]: [group] },
+    }).getChangeset(baseDetail.caseId)
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <OutpatientTestChangesetProvider initialChangeset={initialChangeset} subjectId={baseDetail.caseId}>
+          <OutpatientUnifiedInvestigationPanel
+            active
+            detail={baseDetail}
+            imagingActions={{
+              canCorrect: false,
+              onChanged: vi.fn(),
+              view: { isOpen: () => false, markShown: vi.fn(), setOpen: vi.fn(), shownReports: () => [] } as never,
+            }}
+            laboratoryActions={{
+              correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
+              deleteDraft: { error: null, onSubmit: vi.fn(), pending: false },
+              issue: { error: null, onSubmit: vi.fn(), pending: false },
+              save: { error: null, onSubmit: vi.fn(), pending: false },
+            }}
+            laboratoryCatalog={[]}
+            locale="zh-CN"
+            messages={getWorkspaceMessages('zh-CN')}
+            onOpenPathology={vi.fn()}
+            pathologyDisabled={false}
+            readOnly={false}
+            referenceSearch={{
+              data: { items: [labCbc, labChem, labCr], page: 1, pageSize: 20, total: 3 },
+              error: null,
+              isError: false,
+              isFetching: false,
+              isPending: false,
+              onSearch: vi.fn(),
+            }}
+            showCorrection={false}
+          />
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    )
+
+    // Wait for pack rule-out bar to expand and display labChem, then collapse matrix to inspect quickStrip
+    expect(await screen.findByText('排雷 1 项')).toBeTruthy()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '收起高频勾选板' }))
+    const quickStrip = document.querySelector('[data-inline-quick-strip]')!
+    expect(quickStrip).not.toBeNull()
+    // labCr stays in quickStrip; labCbc (AI suggestion) and labChem (pack rule-out) are both excluded
+    expect(within(quickStrip as HTMLElement).getByRole('button', { name: labCr.nameZh })).toBeTruthy()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: labCbc.nameZh })).toBeNull()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: labChem.nameZh })).toBeNull()
 
     client.clear()
   })

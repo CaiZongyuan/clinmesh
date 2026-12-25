@@ -90,6 +90,8 @@ import {
   useLaboratoryReferences,
 } from './outpatient-reference-queries.ts'
 import { OutpatientPackSuggestionsSection } from './pack-panel-parts.tsx'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
+import { collectExcludedQuickLabIds } from './pack-suggestion-model.ts'
 
 type WorkspaceMessages = ReturnType<typeof getWorkspaceMessages>
 type LabRefItem = CaseLaboratoryCatalogSearch['items'][number]
@@ -691,11 +693,49 @@ export function OutpatientUnifiedInvestigationPanel({
     return options
   }, [adoptedExamById, adoptedImagingById, adoptedLabById, examEntries, imagingEntries, labReferenceItems, searchInput, zh])
 
+  const packSupport = usePackPanelSupport({
+    caseId: detail.caseId,
+    enabled: active && !propReadOnly,
+    kind: 'laboratory',
+    revision: recommendationRevision,
+    scope: recommendationScope,
+  })
+
+  const excludedQuickLabIds = useMemo(() => collectExcludedQuickLabIds({
+    adoptedIds: adoptedLabById.keys(),
+    agentDraftIds: labSafeDrafts.flatMap((draft) => {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') return []
+      const parsed = parseAgentLabItem(draft)
+      return parsed === undefined ? [] : [parsed.catalogItemId]
+    }),
+    packRows: packSupport.rows,
+  }), [adoptedLabById, labSafeDrafts, packSupport.rows])
+
+  const excludedQuickExamIds = useMemo(() => {
+    const ids = new Set<string>(adoptedExamById.keys())
+    for (const draft of examSafeDrafts) {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') continue
+      const parsed = parseAgentServiceItem(draft, 'exam-agent')
+      if (parsed !== undefined) ids.add(parsed.serviceId)
+    }
+    return ids
+  }, [adoptedExamById, examSafeDrafts])
+
+  const excludedQuickImagingIds = useMemo(() => {
+    const ids = new Set<string>(adoptedImagingById.keys())
+    for (const draft of imagingSafeDrafts) {
+      if (draft.kind !== 'list-add' && draft.kind !== 'fill') continue
+      const parsed = parseAgentServiceItem(draft, 'img-agent')
+      if (parsed !== undefined) ids.add(parsed.serviceId)
+    }
+    return ids
+  }, [adoptedImagingById, imagingSafeDrafts])
+
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => {
     const chips: InlineQuickChipItem[] = []
     for (const item of matrixLabItems) {
       if (chips.length >= 4) break
-      if (item.outpatientBilling === undefined || adoptedLabById.has(item.id)) continue
+      if (item.outpatientBilling === undefined || excludedQuickLabIds.has(item.id)) continue
       const container = resolveLaboratorySpecimenContainer({
         referenceCode: item.referenceConcept.code,
         specimen: item.specimen,
@@ -710,7 +750,7 @@ export function OutpatientUnifiedInvestigationPanel({
     }
     for (const entry of examEntries) {
       if (chips.length >= 6) break
-      if (!entry.available || adoptedExamById.has(entry.service.id)) continue
+      if (!entry.available || excludedQuickExamIds.has(entry.service.id)) continue
       chips.push({
         id: `exam:${entry.service.id}`,
         label: entry.service.name,
@@ -719,7 +759,7 @@ export function OutpatientUnifiedInvestigationPanel({
     }
     for (const entry of imagingEntries) {
       if (chips.length >= 8) break
-      if (!entry.available || adoptedImagingById.has(entry.service.id)) continue
+      if (!entry.available || excludedQuickImagingIds.has(entry.service.id)) continue
       chips.push({
         id: `img:${entry.service.id}`,
         label: entry.service.name,
@@ -727,7 +767,7 @@ export function OutpatientUnifiedInvestigationPanel({
       })
     }
     return chips
-  }, [adoptedExam.length, adoptedExamById, adoptedImaging.length, adoptedImagingById, adoptedLab.length, adoptedLabById, examEntries, imagingEntries, matrixLabItems, zh])
+  }, [adoptedExam.length, adoptedImaging.length, adoptedLab.length, examEntries, excludedQuickExamIds, excludedQuickImagingIds, excludedQuickLabIds, imagingEntries, matrixLabItems, zh])
 
   // Aggregate AI drafts across all 3 investigation-batch groups.
   const collectGroupDrafts = (group: ClinicalChangesetGroupView | undefined) =>
@@ -1223,6 +1263,7 @@ export function OutpatientUnifiedInvestigationPanel({
         enabled={active && !propReadOnly}
         kind="laboratory"
         locale={locale}
+        pack={packSupport}
         onAdoptOrderableRow={(draft) => {
           if (draft.kind !== 'laboratory' || controller === undefined || readOnly) return
           if (draft.reviewedService !== undefined) {

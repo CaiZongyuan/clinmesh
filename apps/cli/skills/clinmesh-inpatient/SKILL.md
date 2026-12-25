@@ -333,7 +333,7 @@ clinmesh inpatient clinical-prompts dismiss --input @inpatient-clinical-prompt-d
 
 `disease-packs list` 的 `comparisons` 与 `clinical-prompts get` 在 `encounter-open` / `report-arrived` 返回的 `longitudinalComparison.operatorResult` 是包声明驱动的通用 `comparison`：核对 `baseline` / `latest` 的数值、测量时间、共同 `unit` 与 `delta`，并保留包/包版本、`contentHash`、算子版本及 `basedOnFactVersions`。无声明、有效时点不足、单位不可比较或算子故障时不产出比较；仅展示数值与变化，不推断目标或达标，不覆盖医生签批目标。
 
-`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（已忽略项再次覆盖须传入当前 `auditId`，否则返回 `409`）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被拦截卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
+`clinical-prompts dismiss` 按提示卡风险分层校验并支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（已忽略项再次覆盖须传入当前 `auditId`，否则返回 `409`）：对非阻断 `recognition` 识别提示卡可省略 `reasonCode`/`note` 一键轻量忽略（服务端自动归并默认审计记录 `clinical-judgement` / `已阅识别提示，本次暂不处理`），其余提示卡类别及按 `ruleOutItemId` 逐项忽略仍须提供受控 `reasonCode` 与至少 4 字 `note`（缺失返回 `400 INVALID_INPUT`）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被拦截卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
 
 ## 单次耗材预计、工作稿与整批确认
 

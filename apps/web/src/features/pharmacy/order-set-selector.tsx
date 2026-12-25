@@ -14,7 +14,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import { useId, useState } from 'react'
 import { getOrderSetDrafts, type DiseasePackTarget } from '../../shell/api-client.ts'
-import { PackDismissedLine, PackDismissForm, PackSourceTag, useClinicalPrompts, useDismissClinicalPrompt } from '../cds/index.ts'
+import { PackDismissedLine, PackDismissPopover, PackSourceTag, useClinicalPrompts, useDismissClinicalPrompt } from '../cds/index.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
@@ -191,18 +191,21 @@ export type OrderSetRisks = ReturnType<typeof useOrderSetRisks>
 
 function OrderSetRiskNote({ card, locale, risks }: { card: ClinicalPromptCard; locale: WorkspaceLocale; risks: OrderSetRisks }) {
   const zh = locale === 'zh-CN'
-  const [open, setOpen] = useState(false)
   const { dismiss } = risks
   if (card.dismissal) {
     return <PackDismissedLine data-order-set-risk="dismissed" label={card.summary} locale={locale} note={card.dismissal.note} />
   }
-  return <div className="flex min-w-0 flex-col gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs" data-order-set-risk="">
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-      <PackSourceTag titleZh={card.source.label} />
-      <span className="min-w-0 flex-1 break-words">{card.detail}</span>
-      {open ? null : <Button aria-expanded={open} onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
-    </div>
-    {open ? <PackDismissForm dismiss={dismiss} locale={locale} onCancel={() => setOpen(false)} target={{ cardId: card.cardId, packId: card.packId ?? null }} timing="order-draft-select" /> : null}
+  return <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs" data-order-set-risk="">
+    <PackSourceTag titleZh={card.source.label} />
+    <span className="min-w-0 flex-1 break-words">{card.detail}</span>
+    <PackDismissPopover
+      dismiss={dismiss}
+      locale={locale}
+      target={{ cardId: card.cardId, packId: card.packId ?? null }}
+      timing="order-draft-select"
+      triggerAriaLabel={zh ? '不采纳' : 'Dismiss'}
+      triggerLabel={zh ? '不采纳' : 'Dismiss'}
+    />
   </div>
 }
 

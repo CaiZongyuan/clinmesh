@@ -1516,7 +1516,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '动作卡携带 timing=action 与 actionContext；旧 pci-plan 请求仅重放已有回执、历史卡保留原引用；按受控原因编码与理由忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
+    summary: '动作卡携带 timing=action 与 actionContext；旧 pci-plan 请求仅重放已有回执、历史卡保留原引用；按风险分层忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录：非阻断 recognition 识别提示卡允许省略 reasonCode/note 一键轻量忽略并由服务端落默认审计，其余类别与单条排雷项仍须提供受控原因编码与至少 4 字医学说明（否则返回 INVALID_INPUT）；重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 2,
   },
   {
@@ -3793,7 +3793,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '动作卡携带 timing=action 与 actionContext；旧 pci-plan 请求仅重放已有回执、历史卡保留原引用；按受控原因编码与理由忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
+    summary: '动作卡携带 timing=action 与 actionContext；旧 pci-plan 请求仅重放已有回执、历史卡保留原引用；按风险分层忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录：非阻断 recognition 识别提示卡允许省略 reasonCode/note 一键轻量忽略并由服务端落默认审计，其余类别与单条排雷项仍须提供受控原因编码与至少 4 字医学说明（否则返回 INVALID_INPUT）；重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 2,
   },
   {

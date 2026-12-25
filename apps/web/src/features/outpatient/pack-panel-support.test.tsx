@@ -12,7 +12,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
-import { PackExternalVerify } from './pack-panel-parts.tsx'
+import { OutpatientPackSuggestionsSection, PackExternalVerify } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -1085,4 +1085,123 @@ it('已有历史建议时静默后台重拉不闪烁「正在更新」，仅手�
   expect(await screen.findByText('正在更新')).toBeTruthy()
   releaseManualRetry()
   await waitFor(() => expect(screen.queryByText('正在更新')).toBeNull())
+})
+
+describe('OutpatientPackSuggestionsSection', () => {
+  it('默认在存在未入表高危排雷项时展开；全部加入待签批表后收进摘要头计数并自动折叠', async () => {
+    stub(undefined, [])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const onAdopt = vi.fn()
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <OutpatientPackSuggestionsSection
+          adoptedCatalogItemIds={new Set()}
+          caseId="case-1"
+          enabled
+          kind="laboratory"
+          locale="zh-CN"
+          onAdoptOrderableRow={onAdopt}
+          revision="r1"
+          scope="scope"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('排雷 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('true')
+    expect(screen.getByRole('group', { name: '血清肌酐' })).toBeTruthy()
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <OutpatientPackSuggestionsSection
+          adoptedCatalogItemIds={new Set(['lab-cr'])}
+          caseId="case-1"
+          enabled
+          kind="laboratory"
+          locale="zh-CN"
+          onAdoptOrderableRow={onAdopt}
+          revision="r1"
+          scope="scope"
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByText('已入待签 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(screen.queryByRole('group', { name: '血清肌酐' })).toBeNull()
+  })
+
+  it('仅存在非阻断 recognition 识别提示时默认折叠，展开后点「忽略」1 键提交轻量忽略（省略 reasonCode/note）且带 data-agent-confirm', async () => {
+    const recognitionCard = card({
+      cardId: 'rec-fh',
+      category: 'recognition',
+      diseaseNameZh: '家族性高胆固醇血症',
+      factSummaryZh: 'LDL-C 多次升高',
+      packId: 'p-1',
+      suggestions: [],
+    })
+    const dismissedCard = {
+      ...recognitionCard,
+      dismissal: {
+        auditId: 'aud-rec-1',
+        dismissedAt: at,
+        dismissedByActorId: 'doctor',
+        note: '已阅识别提示，本次暂不处理',
+        reasonCode: 'clinical-judgement',
+      },
+      status: 'dismissed',
+    }
+    let isDismissed = false
+    const dismissBodies: Array<{ body: unknown; path: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (init?.method === 'POST' && url.pathname.endsWith('/dismiss')) {
+        isDismissed = true
+        dismissBodies.push({ body: JSON.parse(String(init.body)), path: url.pathname })
+        return Response.json({
+          auditId: 'aud-rec-1',
+          data: dismissedCard,
+          effects: [],
+          requestId: 'req-1',
+          warnings: [],
+        })
+      }
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        return Response.json(bundle(url.searchParams.get('timing') === 'report-arrived' ? [] : [isDismissed ? dismissedCard : recognitionCard]))
+      }
+      return Response.json(packs)
+    }))
+
+    wrap(
+      <OutpatientPackSuggestionsSection
+        caseId="case-1"
+        enabled
+        kind="diagnosis"
+        locale="zh-CN"
+        revision="r1"
+        scope="scope"
+      />,
+    )
+
+    expect(await screen.findByText('识别提示 1 项')).toBeTruthy()
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('false')
+    expect(screen.queryByRole('group', { name: /家族性高胆固醇血症/ })).toBeNull()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '展开专病规则提示' }))
+    expect(document.querySelector('[data-pack-suggestions]')?.getAttribute('data-pack-suggestions-expanded')).toBe('true')
+
+    const ignoreBtn = screen.getByRole('button', { name: '忽略家族性高胆固醇血症（待排）' })
+    expect(ignoreBtn.getAttribute('data-agent-confirm')).toContain('忽略识别提示')
+    await user.click(ignoreBtn)
+
+    await waitFor(() => expect(dismissBodies).toHaveLength(1))
+    expect(dismissBodies[0]).toEqual({
+      body: { input: { packId: 'p-1', timing: 'encounter-open' } },
+      path: '/api/his/v1/doctor/cases/case-1/clinical-prompts/rec-fh/dismiss',
+    })
+    await waitFor(() => expect(document.querySelector('[data-pack-suggestions]')).toBeNull())
+  })
 })

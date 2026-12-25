@@ -163,6 +163,19 @@ describe('clinical-fact-ledger contracts', () => {
       ruleOutItemId: 'd-dimer',
     }).ruleOutItemId).toBe('d-dimer')
 
+    // 风险分层轻量忽略：非阻断识别提示卡允许省略 reasonCode / note，但显式传入不足 4 字的 note 仍被拒绝
+    expect(clinicalPromptDismissBodySchema.parse({
+      packId: 'familial-hypercholesterolemia',
+      timing: 'encounter-open',
+    })).toEqual({
+      packId: 'familial-hypercholesterolemia',
+      timing: 'encounter-open',
+    })
+    expect(clinicalPromptDismissBodySchema.safeParse({
+      note: '太短',
+      timing: 'encounter-open',
+    }).success).toBe(false)
+
     const parsedCard = clinicalPromptCardSchema.parse({
       basedOnFactVersions: [{
         factId: longFactId,

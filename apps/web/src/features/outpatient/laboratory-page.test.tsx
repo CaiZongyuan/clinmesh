@@ -883,4 +883,94 @@ describe('检验页签右列布局', () => {
     expect(panels[0]?.getAttribute('aria-label')).toBe('待签批检验项目')
     expect(screen.getAllByRole('region', { name: '待签批检验项目' })).toHaveLength(1)
   })
+
+  it('deduplicates quickStripItems against AI suggestion rows and unhandled high-risk pack rule-out rows', async () => {
+    const at = '2026-12-25T10:00:00+08:00'
+    const aiLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-ai-1', nameZh: 'AI 建议血常规' }
+    const packLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-pack-1', nameZh: '排雷 D-二聚体' }
+    const otherLab: CaseLaboratoryCatalogSearch['items'][number] = { ...service, id: 'lab-other-1', nameZh: '血清肌酐测定' }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/clinical-prompts')) {
+        if (url.searchParams.get('timing') === 'report-arrived') {
+          return Response.json({ blockedAuditCount: 0, cards: [], evaluatedAt: at, historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: detail.caseId, subjectKind: 'outpatient' })
+        }
+        return Response.json({
+          blockedAuditCount: 0,
+          cards: [{
+            basedOnFactVersions: [],
+            blockingTier: 'none',
+            cardId: 'card-lab-rule-out',
+            category: 'rule-out-checklist',
+            deliveryMode: 'display',
+            detail: '高危胸痛排雷',
+            indicator: 'warning',
+            knowledgeSnapshotVersion: '1',
+            knowledgeStatus: 'published',
+            packId: 'p-1',
+            packVersion: '1',
+            ruleOutItems: [{
+              allowedIndicationCodes: ['clinical-evaluation'],
+              catalogItemId: packLab.id,
+              catalogItemKind: 'laboratory',
+              id: 'd-dimer',
+              itemCodes: ['48065-7'],
+              labelZh: packLab.nameZh,
+              purposeZh: '排查肺栓塞',
+              reviewedService: { id: packLab.id, outpatientBilling: packLab.outpatientBilling, version: 1 },
+              status: 'not-ordered',
+            }],
+            source: { label: '专病包' },
+            summary: '排雷清单',
+            timing: 'encounter-open',
+          }],
+          evaluatedAt: at,
+          historicalReplay: null,
+          llmInvocationCount: 0,
+          sideBySideGroups: [],
+          subjectId: detail.caseId,
+          subjectKind: 'outpatient',
+        })
+      }
+      if (url.pathname.endsWith('/disease-packs')) {
+        return Response.json({ evaluatedAt: at, packs: [], subjectId: detail.caseId, subjectKind: 'outpatient' })
+      }
+      return Response.json({ items: [] })
+    }))
+
+    const group = createMockChangesetGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', payload: { items: [] } })
+    group.agentDrafts.push({
+      draftId: 'draft-ai-lab',
+      fieldPath: 'investigation.items',
+      rowId: 'ai-lab-row',
+      kind: 'list-add',
+      value: { rowId: 'ai-lab-row', catalogItemId: aiLab.id, indicationCode: 'clinical-evaluation' },
+      turnId: 'turn-1',
+      proposedByActorId: 'agent-test',
+      proposedByPractitionerRoleId: null,
+      proposedAt: at,
+      sourceReferences: [],
+      stale: false,
+      staleReason: null,
+      staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: at, issues: [] },
+    })
+    const router = createMockChangesetRouter({ initialBySubject: { [detail.caseId]: [group] } })
+    const page = props({
+      referenceSearch: {
+        ...props().referenceSearch,
+        data: { items: [aiLab, packLab, otherLab], page: 1, pageSize: 20, total: 3 },
+      },
+    })
+    render(<LaboratoryPage {...page} />, { initialChangeset: router.getChangeset(detail.caseId) })
+
+    expect(await screen.findByText('排雷 1 项')).toBeTruthy()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '收起高频勾选板' }))
+    const quickStrip = document.querySelector('[data-inline-quick-strip]')!
+    expect(quickStrip).not.toBeNull()
+    expect(within(quickStrip as HTMLElement).getByRole('button', { name: otherLab.nameZh })).toBeTruthy()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: aiLab.nameZh })).toBeNull()
+    expect(within(quickStrip as HTMLElement).queryByRole('button', { name: packLab.nameZh })).toBeNull()
+  })
 })
