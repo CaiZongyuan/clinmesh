@@ -10,32 +10,9 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import { getDoctorCaseHistory, getDoctorCaseHistoryDetail } from '../../shell/api-client.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
-import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
-import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
+import { DocumentEntry, doctorHistoryRegionLabel } from './doctor-document-entry.tsx'
 
-const Documents = lazyWorkspace(() => import('./external-documents.tsx'), 'overlay')
-
-export function doctorHistoryRegionLabel(locale: WorkspaceLocale): string {
-  return locale === 'zh-CN'
-    ? '本院既往诊疗（门诊与已出院住院）'
-    : 'Previous care at this hospital (outpatient and discharged inpatient)'
-}
-
-export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [restoreTarget, setRestoreTarget] = useState<FocusRestoreSnapshot | undefined>(undefined)
-  return <>
-    {count > 0 && <Button
-      variant="outline"
-      size="sm"
-      aria-label={zh ? '外院资料' : 'External documents'}
-      onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-      onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-      onClick={() => setOpen(true)}
-    >{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>}
-    {open && <Documents {...{ caseId, scope, zh, patientId, canWrite, restoreTarget }} close={() => { setOpen(false); setRestoreTarget(undefined) }} />}
-  </>
-}
+export { DocumentEntry, doctorHistoryRegionLabel }
 
 export function InpatientHistorySummary({ record, locale }: { record: z.infer<typeof doctorInpatientHistoryRecordSchema>; locale: WorkspaceLocale }) {
   const zh = locale === 'zh-CN'

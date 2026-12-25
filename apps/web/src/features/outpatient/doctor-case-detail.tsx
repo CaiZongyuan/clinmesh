@@ -54,13 +54,11 @@ import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary } from './doctor-assistant-summary.tsx'
 import { type ConsultationPageAction } from './consultation-page.tsx'
 import type { DiagnosisPageActions } from './diagnosis-page.tsx'
-import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
 import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, SubmittingFieldset, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
-import { RevisitEditor } from './doctor-revisit-editor.tsx'
 import type { ImagingPageActions } from './imaging-page.tsx'
 import {
   ClinicalDownstreamReturns,
@@ -84,7 +82,7 @@ import { investigationStage } from '../../shell/outpatient-report-records.ts'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
-import { DocumentEntry } from './doctor-history-panel.tsx'
+import { DocumentEntry } from './doctor-document-entry.tsx'
 import { OutpatientRecordReferenceStrip } from './outpatient-record-reference-strip.tsx'
 import type { PrevisitReferenceConfig } from './previsit-handoff-panel.tsx'
 import { EncounterReviewEntry } from './encounter-review-entry.tsx'
@@ -111,6 +109,10 @@ const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
 const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
 const OutpatientReportReader = lazyWorkspace(loadReportReader, 'overlay')
+const loadFloatingConsultationWidget = () => import('./floating-consultation-widget.tsx').then(mod => ({ default: mod.FloatingConsultationWidget }))
+const loadRevisitEditor = () => import('./doctor-revisit-editor.tsx').then(mod => ({ default: mod.RevisitEditor }))
+const FloatingConsultationWidget = lazyWorkspace(loadFloatingConsultationWidget, 'overlay')
+const RevisitEditor = lazyWorkspace(loadRevisitEditor, 'parent')
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
