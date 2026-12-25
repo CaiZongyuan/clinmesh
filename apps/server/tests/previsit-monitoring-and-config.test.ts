@@ -18,7 +18,12 @@ import {
   validatePrevisitServiceModelResponseSchema,
 } from '@clinmesh/contracts/previsit-monitor'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
-import { PREVISIT_SERVICE_MODEL_RESOLVER_PORT, type PrevisitMultiStepProvider } from '../src/kernel/index.ts'
+import {
+  CredentialStoreError,
+  PREVISIT_SERVICE_MODEL_RESOLVER_PORT,
+  SERVER_CREDENTIAL_STORE_PORT,
+  type PrevisitMultiStepProvider,
+} from '../src/kernel/index.ts'
 import { setPrevisitTraceWriteFailureForTest } from '../src/modules/agent-runtime/application/previsit-agent.ts'
 import {
   PREVISIT_MONITOR_SERVICE_PORT,
@@ -1062,5 +1067,78 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
         delete providers.serverDefaultStatus
       }
     }
+
+    // 7) 凭据库删除失败（例如锁超时）时必须报错并拒绝改写配置，绝不静默标 hasApiKey=false 而继续使用旧密钥
+    const clearFailKey = 'sk-clear-must-not-linger-7788'
+    const saveBeforeClear = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: {
+            mode: 'custom',
+            provider: 'openai-compatible',
+            modelId: 'gpt-5-mini',
+            baseUrl: 'https://llm.example.com/v1',
+            apiKey: clearFailKey,
+          },
+        },
+      }),
+    })
+    expect(saveBeforeClear.status).toBe(200)
+
+    const credStore = runtime.moduleHost.ports.resolve(SERVER_CREDENTIAL_STORE_PORT)
+    const origDeleteLlm = credStore.deleteLlmCredential.bind(credStore)
+    credStore.deleteLlmCredential = () => {
+      throw new CredentialStoreError('CREDENTIAL_STORE_LOCK_TIMEOUT', 'simulated lock timeout')
+    }
+    try {
+      const failedClear = await runtime.app.request('/api/his/v1/previsit/service-models', {
+        method: 'PUT',
+        headers: { ...jsonHeaders, cookie: adminCookie },
+        body: JSON.stringify({
+          services: {
+            intake: {
+              mode: 'custom',
+              provider: 'openai-compatible',
+              modelId: 'gpt-5-mini',
+              baseUrl: 'https://llm.example.com/v1',
+              clearApiKey: true,
+            },
+          },
+        }),
+      })
+      expect(failedClear.status).toBe(503)
+      expect(await failedClear.text()).toContain('CREDENTIAL_STORE_LOCK_TIMEOUT')
+
+      const afterFailedClear = previsitServiceModelsResponseSchema.parse(
+        await (await runtime.app.request('/api/his/v1/previsit/service-models', {
+          headers: { cookie: adminCookie },
+        })).json(),
+      )
+      expect(afterFailedClear.services.intake.hasApiKey).toBe(true)
+    } finally {
+      credStore.deleteLlmCredential = origDeleteLlm
+    }
+
+    const okClear = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: {
+            mode: 'custom',
+            provider: 'openai-compatible',
+            modelId: 'gpt-5-mini',
+            baseUrl: 'https://llm.example.com/v1',
+            clearApiKey: true,
+          },
+        },
+      }),
+    })
+    expect(okClear.status).toBe(200)
+    const afterOkClear = previsitServiceModelsResponseSchema.parse(await okClear.json())
+    expect(afterOkClear.services.intake.hasApiKey).toBe(false)
+    expect(resolver.resolveRuntimeLlm('workspace-demo', 'intake')).toBeUndefined()
   })
 })

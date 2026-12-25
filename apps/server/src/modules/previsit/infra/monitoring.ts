@@ -1591,13 +1591,23 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
 
   #deleteSecret(workspaceId: string, capability: PrevisitServiceCapability, provider: PrevisitServiceProvider | null): void {
     const actorId = serviceCredentialActorId(workspaceId, capability)
-    this.#ephemeralSecrets.delete(actorId)
     const creds = this.deps.credentials
-    if (!creds || !creds.hasMasterKey()) return
-    try {
+    if (creds) {
+      if (!creds.hasMasterKey()) {
+        if (creds.exists()) {
+          throw new PrevisitMonitorError(
+            'PREVISIT_SERVICE_MODEL_UNAVAILABLE',
+            '服务端未配置凭据加密主密钥，无法安全清理已保存的服务密钥',
+          )
+        }
+        this.#ephemeralSecrets.delete(actorId)
+        return
+      }
       if (provider && LLM_PROVIDERS.has(provider)) {
         creds.deleteLlmCredential(actorId, provider as 'openai-compatible' | 'anthropic' | 'gemini')
       } else if (provider) {
+        creds.deleteVoiceCredential(actorId)
+      } else if (capability === 'stt' || capability === 'tts') {
         creds.deleteVoiceCredential(actorId)
       } else {
         for (const candidate of CAPABILITY_ALLOWED_PROVIDERS[capability]) {
@@ -1605,11 +1615,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
             creds.deleteLlmCredential(actorId, candidate as 'openai-compatible' | 'anthropic' | 'gemini')
           }
         }
-        creds.deleteVoiceCredential(actorId)
       }
-    } catch {
-      // 忽略清理已不存在凭据的异常。
     }
+    this.#ephemeralSecrets.delete(actorId)
   }
 
   #readStoredSecretValue(
@@ -1783,13 +1791,16 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         entry.provider
         && LLM_PROVIDERS.has(entry.provider)
         && entry.modelId
+        && entry.hasApiKey
       ) {
         try {
           this.#assertSafeEndpoint(capability, entry.baseUrl, entry.provider)
         } catch {
           return undefined
         }
-        const apiKey = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+        const apiKey = entry.hasApiKey
+        ? this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+        : undefined
         if (!apiKey || apiKey.trim().length === 0) return undefined
         return {
           mode: 'live',
@@ -1876,7 +1887,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           modelId: entry.modelId,
         }
       }
-      const apiKey = this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+      const apiKey = entry.hasApiKey
+        ? this.#readStoredSecretValue(workspaceId, capability, entry.provider)
+        : undefined
       return {
         mode: 'custom',
         provider: entry.provider as 'bailian' | 'funasr' | 'cosyvoice' | 'openai-compatible',
@@ -2054,21 +2067,47 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       if (prepared.stagedSecretOp) stagedOps.push(prepared.stagedSecretOp)
     }
 
-    for (const op of stagedOps) {
-      if (op.kind === 'delete') {
-        this.#deleteSecret(actor.workspaceId, op.capability, op.provider)
-      } else {
-        this.#storeSecret(actor.workspaceId, op.capability, op.provider, op.baseUrl, op.apiKey)
+    const appliedRollbacks: Array<() => void> = []
+    try {
+      for (const op of stagedOps) {
+        const previousEntry = current.services[op.capability]
+        const previousSecret = this.#readStoredSecretValue(actor.workspaceId, op.capability, op.provider)
+        if (op.kind === 'delete') {
+          this.#deleteSecret(actor.workspaceId, op.capability, op.provider)
+          appliedRollbacks.push(() => {
+            if (previousSecret) {
+              this.#storeSecret(actor.workspaceId, op.capability, op.provider, previousEntry.baseUrl, previousSecret)
+            }
+          })
+        } else {
+          this.#storeSecret(actor.workspaceId, op.capability, op.provider, op.baseUrl, op.apiKey)
+          appliedRollbacks.push(() => {
+            if (previousSecret) {
+              this.#storeSecret(actor.workspaceId, op.capability, op.provider, previousEntry.baseUrl, previousSecret)
+            } else {
+              this.#deleteSecret(actor.workspaceId, op.capability, op.provider)
+            }
+          })
+        }
       }
-    }
 
-    const next: StoredServiceModels = {
-      version: current.version + 1,
-      updatedAt: nowIso,
-      services: nextServices,
+      const next: StoredServiceModels = {
+        version: current.version + 1,
+        updatedAt: nowIso,
+        services: nextServices,
+      }
+      this.#writeStoredModels(actor.workspaceId, next)
+      return this.#buildServiceModelsResponse(actor.workspaceId, next)
+    } catch (error) {
+      for (const rollback of appliedRollbacks.reverse()) {
+        try {
+          rollback()
+        } catch {
+          // 最佳努力回滚，保留原始错误抛出。
+        }
+      }
+      throw error
     }
-    this.#writeStoredModels(actor.workspaceId, next)
-    return this.#buildServiceModelsResponse(actor.workspaceId, next)
   }
 
   async validateServiceModel(
