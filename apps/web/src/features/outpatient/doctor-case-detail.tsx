@@ -1008,6 +1008,7 @@ export function CaseDetail({
                     onDocumentChange={onClinicalDocumentChange}
                     onVisibleChiefComplaintChange={handleVisibleChiefComplaintChange}
                     paperMeta={paperMeta}
+                    scope={recommendationScope}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

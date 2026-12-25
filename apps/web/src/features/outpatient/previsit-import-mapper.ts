@@ -84,6 +84,7 @@ export interface PrevisitImportBatch {
 export interface PrevisitImportActionFeedback {
   readonly kind: 'imported' | 'reverted'
   readonly batchId: string
+  readonly scopeKey?: string | undefined
   readonly importedFields?: readonly PrevisitImportableField[] | undefined
   readonly skippedFields?: readonly PrevisitImportableField[] | undefined
   readonly revertedFields?: readonly PrevisitImportableField[] | undefined
@@ -622,18 +623,29 @@ registerSignOutCleanup(() => {
   usePrevisitImportStore.getState().resetAll()
 })
 
+export function filterImportBatchesByScope(
+  batches: readonly PrevisitImportBatch[] | undefined,
+  scopeKey?: string | undefined,
+): readonly PrevisitImportBatch[] | undefined {
+  if (!batches?.length || !scopeKey) return batches
+  return batches.filter(item => item.scopeKey === scopeKey)
+}
+
 export function getLatestActiveImportBatch(
   batches: readonly PrevisitImportBatch[] | undefined,
+  scopeKey?: string | undefined,
 ): PrevisitImportBatch | undefined {
-  if (!batches?.length) return undefined
-  return batches.findLast(item => !item.revertedAt && item.importedFields.length > 0)
+  const scoped = filterImportBatchesByScope(batches, scopeKey)
+  if (!scoped?.length) return undefined
+  return scoped.findLast(item => !item.revertedAt && item.importedFields.length > 0)
 }
 
 export function getLatestSignedImportFields(
   batches: readonly PrevisitImportBatch[] | undefined,
+  scopeKey?: string | undefined,
 ): Set<PrevisitImportableField> {
   const fields = new Set<PrevisitImportableField>()
-  for (const batch of batches ?? []) {
+  for (const batch of filterImportBatchesByScope(batches, scopeKey) ?? []) {
     if (batch.revertedAt) continue
     for (const field of batch.importedFields) {
       fields.add(field)

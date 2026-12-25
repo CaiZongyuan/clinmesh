@@ -891,4 +891,59 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(v1.visitFacts.facts).toHaveLength(1)
     expect(v1.visitFacts.facts[0]?.subject).toBe('relative')
   })
+
+  it('超过 14 轮对话时，模型上下文窗口中近期患者原话与对应助手回复和 gap 保持逐轮对齐', async context => {
+    let lastPayloadMessages: Array<{ turn: number; text: string; reply?: string; gap?: string }> = []
+    let turnCounter = 0
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        const userMsg = input.messages.find(m => m.role === 'user')
+        if (userMsg?.role === 'user') {
+          const parsed = JSON.parse(userMsg.content) as {
+            messages: Array<{ turn: number; text: string; reply?: string; gap?: string }>
+          }
+          lastPayloadMessages = parsed.messages
+        }
+        turnCounter += 1
+        return {
+          text: '',
+          stopReason: 'toolUse',
+          toolCalls: [{
+            id: `ask-${turnCounter}`,
+            name: 'ask_free_text',
+            arguments: { topic: `topic.turn_${turnCounter}` },
+          }],
+        }
+      }
+      return {
+        text: `第${turnCounter}轮助手回复，已记录您的描述。`,
+        stopReason: 'stop',
+        toolCalls: [],
+      }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    let revision = 0
+    for (let i = 1; i <= 16; i += 1) {
+      const res = await p.send({ action: 'message', revision, text: `第${i}轮患者描述` })
+      expect(res.status).toBe(200)
+      const view = previsitTaskViewSchema.parse(await res.json())
+      revision = view.revision
+    }
+
+    expect(lastPayloadMessages).toHaveLength(14)
+    expect(lastPayloadMessages[0]).toMatchObject({
+      turn: 2,
+      text: '第2轮患者描述',
+      reply: '第2轮助手回复，已记录您的描述。',
+      gap: 'topic.turn_2',
+    })
+    expect(lastPayloadMessages.at(-1)).toMatchObject({
+      turn: 15,
+      text: '第15轮患者描述',
+      reply: '第15轮助手回复，已记录您的描述。',
+      gap: 'topic.turn_15',
+    })
+  })
 })

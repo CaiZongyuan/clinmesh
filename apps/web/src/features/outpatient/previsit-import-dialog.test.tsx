@@ -13,7 +13,10 @@ import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
 import {
   buildPrevisitImportDrafts,
   computePrevisitImportRevert,
+  getLatestActiveImportBatch,
+  getLatestSignedImportFields,
   resetPrevisitImportStoreForTest,
+  usePrevisitImportStore,
   type PrevisitImportBatch,
 } from './previsit-import-mapper.ts'
 
@@ -311,15 +314,20 @@ function IntegratedWorkspace({
   initialChangeset = null,
   clinicalProposalEnabled = true,
   recorder,
+  scopeOverride,
+  sessionOverride = session,
 }: {
   caseDetail: DoctorCaseDetail
   initialDoc?: ClinicalDocumentContent
   initialChangeset?: ClinicalChangesetView | null
   clinicalProposalEnabled?: boolean
   recorder?: { current: OutpatientChangesetTestRecorder | null }
+  scopeOverride?: string
+  sessionOverride?: SessionContext
 }) {
   const [doc, setDoc] = useState<ClinicalDocumentContent>(initialDoc)
   const completed = caseDetail.encounter.status === 'completed'
+  const effectiveScope = scopeOverride ?? `scope:${caseDetail.caseId}`
   return (
     <OutpatientTestChangesetProvider
       subjectId={caseDetail.caseId}
@@ -328,11 +336,11 @@ function IntegratedWorkspace({
       recorder={recorder}
     >
       <PrevisitHandoffPanel
-        key={caseDetail.caseId}
+        key={`${effectiveScope}:${caseDetail.caseId}`}
         caseId={caseDetail.caseId}
         patientId={caseDetail.patient.id}
-        session={session}
-        scope={`scope:${caseDetail.caseId}`}
+        session={sessionOverride}
+        scope={effectiveScope}
         canWrite={!completed}
         completed={completed}
         zh
@@ -345,6 +353,7 @@ function IntegratedWorkspace({
         locale="zh-CN"
         messages={getWorkspaceMessages('zh-CN')}
         onDocumentChange={setDoc}
+        scope={effectiveScope}
         workingDocument={doc}
       />
     </OutpatientTestChangesetProvider>
@@ -525,4 +534,61 @@ it('不满足条件（已签署/只读/无 Changeset/医生已有草稿/空可�
   const noDraftsRegion = await screen.findByRole('region', { name: '诊前交接' })
   expect(noDraftsRegion.getAttribute('data-handoff-collapsed')).toBe('false')
   expect(screen.queryByRole('button', { name: '核对并导入病历' })).toBeNull()
+})
+
+it('同一 caseId 跨工作区或世代复用时，按 scopeKey 隔离导入批次且不阻断新上下文首次自动弹窗', async () => {
+  const sharedCaseId = 'case-shared-scope'
+  const priorBatch: PrevisitImportBatch = {
+    batchId: 'batch-old-epoch',
+    caseId: sharedCaseId,
+    scopeKey: 'ws-old:epoch-1',
+    handoffKey: 'h-old',
+    importedAt: '2026-12-22T09:15:00.000Z',
+    importedFields: ['chiefComplaint'],
+    skippedFields: [],
+    fields: {
+      chiefComplaint: {
+        field: 'chiefComplaint',
+        previousValue: '',
+        hadServerValue: false,
+        importedValue: '旧世代主诉',
+        citations: [{ kind: 'fact', quote: '旧世代主诉' }],
+      },
+    },
+  }
+  usePrevisitImportStore.getState().recordImportBatch(sharedCaseId, priorBatch, {
+    kind: 'imported',
+    batchId: priorBatch.batchId,
+    scopeKey: priorBatch.scopeKey,
+    importedFields: ['chiefComplaint'],
+    skippedFields: [],
+  })
+
+  expect(getLatestActiveImportBatch([priorBatch], 'ws-old:epoch-1')?.batchId).toBe('batch-old-epoch')
+  expect(getLatestActiveImportBatch([priorBatch], 'ws-new:epoch-2')).toBeUndefined()
+  expect(getLatestSignedImportFields([priorBatch], 'ws-new:epoch-2').size).toBe(0)
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const newSession: SessionContext = {
+    ...session,
+    actor: {
+      ...session.actor,
+      workspaceId: 'ws-new',
+      epoch: 'epoch-2',
+    },
+  }
+  stubHandoffFetch(makeSevenFieldHandoff())
+  render(
+    <QueryClientProvider client={client}>
+      <IntegratedWorkspace
+        caseDetail={makeDetail({ caseId: sharedCaseId })}
+        scopeOverride="ws-new:epoch-2"
+        sessionOverride={newSession}
+      />
+    </QueryClientProvider>,
+  )
+
+  const dialog = await screen.findByRole('dialog', { name: '核对并导入诊前自述' })
+  expect(dialog.textContent).toContain('左耳耳鸣三天')
+  expect(screen.queryByRole('button', { name: '撤回最近导入' })).toBeNull()
 })

@@ -1168,6 +1168,7 @@ export async function suggestMultiStep(
   const timeoutSignal = runtime.createGenerationSignal?.(budgetMs) ?? AbortSignal.timeout(budgetMs)
   const signal = context.signal ? AbortSignal.any([context.signal, timeoutSignal]) : timeoutSignal
 
+  const recentMessageOffset = Math.max(0, view.messages.length - 14)
   const payload = JSON.stringify({
     text,
     respondent,
@@ -1177,12 +1178,15 @@ export async function suggestMultiStep(
     materialExcerpts,
     visitFacts: view.visitFacts,
     tracking: initialTracking,
-    messages: view.messages.slice(-14).map((msg, idx) => ({
-      turn: msg.turn,
-      text: msg.text,
-      reply: view.turns[idx]?.reply,
-      gap: view.turns[idx]?.gap,
-    })),
+    messages: view.messages.slice(recentMessageOffset).map((msg, idx) => {
+      const pairedTurn = view.turns[recentMessageOffset + idx]
+      return {
+        turn: msg.turn,
+        text: msg.text,
+        reply: pairedTurn?.reply,
+        gap: pairedTurn?.gap,
+      }
+    }),
   })
 
   const outcome = await runtime.executePrevisitMultiStepTurn!({

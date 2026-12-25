@@ -128,10 +128,16 @@ export function usePrevisitReferenceState({
 
   const editorBridge = usePrevisitImportStore(state => state.bridges[caseId])
   const batchesForCase = usePrevisitImportStore(state => state.batchesByCase[caseId])
-  const feedback = usePrevisitImportStore(state => state.feedbackByCase[caseId])
+  const rawFeedback = usePrevisitImportStore(state => state.feedbackByCase[caseId])
+  const feedback = rawFeedback && (!rawFeedback.scopeKey || rawFeedback.scopeKey === scope)
+    ? rawFeedback
+    : undefined
   const hasAutoPrompted = usePrevisitImportStore(state => Boolean(state.autoPrompted[autoPromptKey]))
   const markAutoPrompted = usePrevisitImportStore(state => state.markAutoPrompted)
-  const activeBatch = getLatestActiveImportBatch(batchesForCase)
+  const activeBatch = useMemo(
+    () => getLatestActiveImportBatch(batchesForCase, scope),
+    [batchesForCase, scope],
+  )
 
   const [rawView, setRawView] = useState<{
     open: boolean

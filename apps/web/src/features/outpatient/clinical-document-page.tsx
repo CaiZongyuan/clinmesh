@@ -266,6 +266,7 @@ function ClinicalDocumentPageContent({
   onVisibleChiefComplaintChange,
   paperMeta,
   previewResult: propPreviewResult,
+  scope,
   workingDocument,
   defaultRevisionOpen = true,
   formalCorrectionMode = false,
@@ -286,6 +287,7 @@ function ClinicalDocumentPageContent({
   onVisibleChiefComplaintChange?: ((next: VisibleChiefComplaintState) => void) | undefined
   paperMeta?: ClinicalDocumentPaperMeta | undefined
   previewResult?: ClinicalChangesetSignPreviewResult | null | undefined
+  scope?: string | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
   defaultRevisionOpen?: boolean | undefined
@@ -419,16 +421,17 @@ function ClinicalDocumentPageContent({
   const latestOnDocumentChangeRef = useRef(onDocumentChange)
   latestOnDocumentChangeRef.current = onDocumentChange
 
+  const activeScopeKey = scope ?? advice?.scope
   const batchesForCase = usePrevisitImportStore(state => state.batchesByCase[detail.caseId])
   const registerEditorBridge = usePrevisitImportStore(state => state.registerEditorBridge)
   const unregisterEditorBridge = usePrevisitImportStore(state => state.unregisterEditorBridge)
   const activeImportBatch = useMemo(
-    () => getLatestActiveImportBatch(batchesForCase),
-    [batchesForCase],
+    () => getLatestActiveImportBatch(batchesForCase, activeScopeKey),
+    [activeScopeKey, batchesForCase],
   )
   const verifiedImportedFields = useMemo(
-    () => getLatestSignedImportFields(batchesForCase),
-    [batchesForCase],
+    () => getLatestSignedImportFields(batchesForCase, activeScopeKey),
+    [activeScopeKey, batchesForCase],
   )
 
   const previsitFieldStates = useMemo((): Readonly<Record<PrevisitImportableField, PrevisitFieldCurrentState>> => {
@@ -754,6 +757,7 @@ function ClinicalDocumentPageContent({
     const feedback: PrevisitImportActionFeedback = {
       kind: 'imported',
       batchId: batch.batchId,
+      scopeKey,
       importedFields,
       skippedFields,
     }
@@ -765,8 +769,8 @@ function ClinicalDocumentPageContent({
     const activeController = latestControllerRef.current
     const batches = usePrevisitImportStore.getState().batchesByCase[detail.caseId]
     const targetBatch = batchId
-      ? batches?.find(item => item.batchId === batchId && !item.revertedAt)
-      : getLatestActiveImportBatch(batches)
+      ? batches?.find(item => item.batchId === batchId && !item.revertedAt && (!activeScopeKey || item.scopeKey === activeScopeKey))
+      : getLatestActiveImportBatch(batches, activeScopeKey)
     if (!targetBatch) {
       return { kind: 'reverted', batchId: batchId ?? '', revertedFields: [], preservedEditedFields: [] }
     }
@@ -825,12 +829,13 @@ function ClinicalDocumentPageContent({
     const feedback: PrevisitImportActionFeedback = {
       kind: 'reverted',
       batchId: targetBatch.batchId,
+      scopeKey: targetBatch.scopeKey,
       revertedFields,
       preservedEditedFields,
     }
     usePrevisitImportStore.getState().markBatchReverted(detail.caseId, targetBatch.batchId, feedback)
     return feedback
-  }, [detail.caseId, flushEdits, locale])
+  }, [activeScopeKey, detail.caseId, flushEdits, locale])
 
   const editorBridge = useMemo<PrevisitRecordEditorBridge>(() => ({
     caseId: detail.caseId,
