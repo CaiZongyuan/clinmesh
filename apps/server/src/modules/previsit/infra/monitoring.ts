@@ -1686,6 +1686,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
   }
 
   #preparePatchEntry(
+    workspaceId: string,
     capability: PrevisitServiceCapability,
     current: StoredServiceConfigEntry,
     patch: PrevisitServiceModelPatchEntry,
@@ -1693,10 +1694,10 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     forPersistence: boolean,
   ): {
     readonly entry: StoredServiceConfigEntry
-    readonly stagedSecretOp?: (
+    readonly stagedSecretOps: ReadonlyArray<
       | { readonly kind: 'delete'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null }
       | { readonly kind: 'store'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null; readonly baseUrl: string | null; readonly apiKey: string }
-    ) | undefined
+    >
     readonly transientApiKey?: string | undefined
   } {
     if (patch.mode === 'inherit') {
@@ -1710,9 +1711,9 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
           apiKeyPreview: patch.clearApiKey ? null : current.apiKeyPreview,
           updatedAt: nowIso,
         },
-        ...(forPersistence && patch.clearApiKey
-          ? { stagedSecretOp: { kind: 'delete' as const, capability, provider: current.provider } }
-          : {}),
+        stagedSecretOps: forPersistence && patch.clearApiKey
+          ? [{ kind: 'delete', capability, provider: current.provider }]
+          : [],
       }
     }
 
@@ -1736,21 +1737,26 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     let hasApiKey = current.hasApiKey
     let apiKeyPreview = current.apiKeyPreview
     let transientApiKey: string | undefined
-    let stagedSecretOp:
+    const stagedSecretOps: Array<
       | { readonly kind: 'delete'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null }
       | { readonly kind: 'store'; readonly capability: PrevisitServiceCapability; readonly provider: PrevisitServiceProvider | null; readonly baseUrl: string | null; readonly apiKey: string }
-      | undefined
+    > = []
 
     if (patch.clearApiKey) {
       if (forPersistence) {
-        stagedSecretOp = { kind: 'delete', capability, provider: current.provider }
+        stagedSecretOps.push({ kind: 'delete', capability, provider: null })
       }
       hasApiKey = false
       apiKeyPreview = null
     } else if (patch.apiKey && patch.apiKey.length > 0) {
       if (forPersistence) {
         this.#assertCanPersistSecret(provider)
-        stagedSecretOp = { kind: 'store', capability, provider, baseUrl, apiKey: patch.apiKey }
+        if (current.provider && current.provider !== provider && current.provider !== 'mock') {
+          stagedSecretOps.push({ kind: 'delete', capability, provider: current.provider })
+        } else if (!current.provider && current.hasApiKey) {
+          stagedSecretOps.push({ kind: 'delete', capability, provider: null })
+        }
+        stagedSecretOps.push({ kind: 'store', capability, provider, baseUrl, apiKey: patch.apiKey })
         apiKeyPreview = maskCredentialPreview(patch.apiKey)
         hasApiKey = true
       } else {
@@ -1759,10 +1765,21 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         apiKeyPreview = maskCredentialPreview(patch.apiKey)
         hasApiKey = true
       }
-    } else if (current.provider && current.provider !== provider && forPersistence) {
-      stagedSecretOp = { kind: 'delete', capability, provider: current.provider }
+    } else if (current.provider && current.provider !== provider) {
+      if (forPersistence && current.provider !== 'mock') {
+        stagedSecretOps.push({ kind: 'delete', capability, provider: current.provider })
+      }
       hasApiKey = false
       apiKeyPreview = null
+    } else if (!current.provider && current.hasApiKey) {
+      const existingForProvider = this.#readStoredSecretValue(workspaceId, capability, provider)
+      if (!existingForProvider) {
+        if (forPersistence) {
+          stagedSecretOps.push({ kind: 'delete', capability, provider: null })
+        }
+        hasApiKey = false
+        apiKeyPreview = null
+      }
     }
 
     return {
@@ -1775,7 +1792,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         apiKeyPreview,
         updatedAt: nowIso,
       },
-      ...(stagedSecretOp ? { stagedSecretOp } : {}),
+      stagedSecretOps,
       ...(transientApiKey ? { transientApiKey } : {}),
     }
   }
@@ -2057,6 +2074,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
       const patch = servicesPatch[capability]
       if (!patch) continue
       const prepared = this.#preparePatchEntry(
+        actor.workspaceId,
         capability,
         current.services[capability],
         patch,
@@ -2064,22 +2082,32 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
         true,
       )
       nextServices[capability] = prepared.entry
-      if (prepared.stagedSecretOp) stagedOps.push(prepared.stagedSecretOp)
+      stagedOps.push(...prepared.stagedSecretOps)
     }
 
     const appliedRollbacks: Array<() => void> = []
     try {
       for (const op of stagedOps) {
         const previousEntry = current.services[op.capability]
-        const previousSecret = this.#readStoredSecretValue(actor.workspaceId, op.capability, op.provider)
         if (op.kind === 'delete') {
+          const priorSnapshots: Array<{ provider: PrevisitServiceProvider; secret: string }> = []
+          if (op.provider) {
+            const secret = this.#readStoredSecretValue(actor.workspaceId, op.capability, op.provider)
+            if (secret) priorSnapshots.push({ provider: op.provider, secret })
+          } else {
+            for (const candidate of CAPABILITY_ALLOWED_PROVIDERS[op.capability]) {
+              const secret = this.#readStoredSecretValue(actor.workspaceId, op.capability, candidate)
+              if (secret) priorSnapshots.push({ provider: candidate, secret })
+            }
+          }
           this.#deleteSecret(actor.workspaceId, op.capability, op.provider)
           appliedRollbacks.push(() => {
-            if (previousSecret) {
-              this.#storeSecret(actor.workspaceId, op.capability, op.provider, previousEntry.baseUrl, previousSecret)
+            for (const snap of priorSnapshots) {
+              this.#storeSecret(actor.workspaceId, op.capability, snap.provider, previousEntry.baseUrl, snap.secret)
             }
           })
         } else {
+          const previousSecret = this.#readStoredSecretValue(actor.workspaceId, op.capability, op.provider)
           this.#storeSecret(actor.workspaceId, op.capability, op.provider, op.baseUrl, op.apiKey)
           appliedRollbacks.push(() => {
             if (previousSecret) {
@@ -2122,6 +2150,7 @@ export class PrevisitMonitorService implements PrevisitServiceModelResolverPort 
     let transientApiKey: string | undefined
     if (input.override) {
       const patched = this.#preparePatchEntry(
+        actor.workspaceId,
         input.capability,
         current,
         input.override,

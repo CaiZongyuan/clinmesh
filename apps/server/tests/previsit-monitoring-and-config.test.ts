@@ -1140,5 +1140,60 @@ describe('预问诊监控与四类服务模型配置 (Wave 5 / #1093 / #1064)', 
     const afterOkClear = previsitServiceModelsResponseSchema.parse(await okClear.json())
     expect(afterOkClear.services.intake.hasApiKey).toBe(false)
     expect(resolver.resolveRuntimeLlm('workspace-demo', 'intake')).toBeUndefined()
+
+    // 8) 切换服务商并同时提供新密钥时，必须同步清理旧服务商凭据，避免孤儿密钥滞留在加密凭据库
+    const saveProviderA = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: {
+            mode: 'custom',
+            provider: 'openai-compatible',
+            modelId: 'gpt-5-mini',
+            baseUrl: 'https://llm.example.com/v1',
+            apiKey: 'sk-provider-a-old-1111',
+          },
+        },
+      }),
+    })
+    expect(saveProviderA.status).toBe(200)
+    expect(credStore.getLlmCredential('previsit-service:workspace-demo:intake', 'openai-compatible')?.apiKey).toBe('sk-provider-a-old-1111')
+
+    const switchToProviderB = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: {
+            mode: 'custom',
+            provider: 'gemini',
+            modelId: 'gemini-2.5-flash',
+            apiKey: 'sk-provider-b-new-2222',
+          },
+        },
+      }),
+    })
+    expect(switchToProviderB.status).toBe(200)
+    expect(credStore.getLlmCredential('previsit-service:workspace-demo:intake', 'openai-compatible')).toBeUndefined()
+    expect(credStore.getLlmCredential('previsit-service:workspace-demo:intake', 'gemini')?.apiKey).toBe('sk-provider-b-new-2222')
+
+    const clearAfterSwitch = await runtime.app.request('/api/his/v1/previsit/service-models', {
+      method: 'PUT',
+      headers: { ...jsonHeaders, cookie: adminCookie },
+      body: JSON.stringify({
+        services: {
+          intake: {
+            mode: 'custom',
+            provider: 'gemini',
+            modelId: 'gemini-2.5-flash',
+            clearApiKey: true,
+          },
+        },
+      }),
+    })
+    expect(clearAfterSwitch.status).toBe(200)
+    expect(credStore.getLlmCredential('previsit-service:workspace-demo:intake', 'openai-compatible')).toBeUndefined()
+    expect(credStore.getLlmCredential('previsit-service:workspace-demo:intake', 'gemini')).toBeUndefined()
   })
 })
