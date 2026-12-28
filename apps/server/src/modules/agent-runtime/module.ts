@@ -5,6 +5,11 @@ import {
   ClinMeshProviderRegistry,
   type CustomMockResponder,
 } from '../../infrastructure/agents/byok-provider-resolver.ts'
+import {
+  createByokSsrfGuard,
+  parseAllowPrivateHostsEnv,
+  type ByokSsrfGuard,
+} from '../../infrastructure/agents/byok-ssrf-guard.ts'
 import type { LocalCliProviderDiscoveryOptions } from '../../infrastructure/agents/local-cli-providers.ts'
 import {
   OpenAIChatCompletionsClient,
@@ -290,12 +295,28 @@ export function createAgentRuntimeModule(
         modelUsageScopeReader,
       )
 
+      const serverChatGuard: ByokSsrfGuard | undefined = options.chatCompletionsProvider === undefined && options.ai !== undefined
+        ? createByokSsrfGuard({
+            allowPrivateHosts: options.llmAllowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+            isRegisteredDestination: url => deploymentPolicy?.isRegisteredEndpoint('llm', url.href) === true,
+            assertDestinationAllowed: url => {
+              if (deploymentPolicy?.worldMode === 'live') {
+                deploymentPolicy.assertServerLlmEndpointAllowed(url.href, options.ai!.baseUrl)
+              } else {
+                deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: url.href })
+              }
+            },
+            followRedirects: false,
+          })
+        : undefined
+
       const unaccountedChatCompletions: JsonChatCompletionsProvider | undefined = options.chatCompletionsProvider
         ?? (options.ai === undefined
           ? undefined
           : new OpenAIChatCompletionsClient({
               apiKey: options.ai.apiKey,
               baseUrl: options.ai.baseUrl,
+              ...(serverChatGuard === undefined ? {} : { fetch: serverChatGuard.fetch }),
               ...(deploymentPolicy === undefined
                 ? {}
                 : {
@@ -881,6 +902,7 @@ export function createAgentRuntimeModule(
             if (closeOnShutdown) {
               await agentRuntime.close()
             }
+            await serverChatGuard?.close()
           } finally {
             generationAbort.signal.removeEventListener('abort', onGenerationAbort)
             ambientTrigger.stopAll()

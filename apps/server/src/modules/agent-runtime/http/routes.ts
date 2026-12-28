@@ -55,6 +55,7 @@ import {
   DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
+  OutboundProxyError,
   WorkspaceContextError,
   type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
@@ -111,6 +112,9 @@ function agentRuntimeErrorResponse(
   }
   if (error instanceof ByokSsrfError) {
     return context.json(apiErrorBody(context, error.code, error.message), 400)
+  }
+  if (error instanceof OutboundProxyError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof CredentialStoreError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)

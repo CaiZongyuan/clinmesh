@@ -356,6 +356,12 @@ export function classifyLlmError(message: string): { code: string; message: stri
   if (lower.includes('llm_ssrf_blocked')) {
     return { code: 'LLM_SSRF_BLOCKED', message }
   }
+  if (lower.includes('outbound_proxy_invalid')) {
+    return { code: 'OUTBOUND_PROXY_INVALID', message }
+  }
+  if (lower.includes('outbound_proxy_failed')) {
+    return { code: 'OUTBOUND_PROXY_FAILED', message }
+  }
   if (lower.includes('agent_auth_context_expired')) {
     return { code: 'AGENT_AUTH_CONTEXT_EXPIRED', message }
   }

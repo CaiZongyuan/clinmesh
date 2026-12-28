@@ -487,12 +487,16 @@ export {
 
 export {
   CredentialStoreError,
+  DEFAULT_DEVELOPMENT_ENV_FILENAME,
   DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
   DEFAULT_SERVER_CREDENTIALS_FILENAME,
   SERVER_CREDENTIAL_STORE_PORT,
   ServerCredentialStore,
   maskCredentialPreview,
+  resolveSandboxMasterKeySelection,
   type CredentialReencryptResult,
+  type SandboxMasterKeySelection,
+  type SandboxMasterKeySource,
   type CredentialStoreErrorCode,
   type LlmStoredCredential,
   type ServerCredentialStoreOptions,
@@ -664,3 +668,18 @@ export {
   type TelemetryLogLevel,
   type TelemetryOtlpConfig,
 } from './telemetry.ts'
+
+export {
+  OutboundProxyError,
+  assertHostnameResolvesToAllowedIps,
+  buildProxyAuthorizationHeader,
+  isEnvProxyEnabled,
+  isHostBypassedByNoProxy,
+  makeGuardedDnsLookup,
+  resolveOutboundProxy,
+  sanitizeProxyErrorMessage,
+  sanitizeProxyUrlForLogs,
+  type OutboundDnsLookup,
+  type OutboundProxyErrorCode,
+  type ResolvedOutboundProxy,
+} from './outbound-proxy.ts'
