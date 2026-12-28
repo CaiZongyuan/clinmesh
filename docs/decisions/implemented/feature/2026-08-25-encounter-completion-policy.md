@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-下述完诊只检查报告闭合的部分由[门诊签署复核决策](2026-12-18-outpatient-report-signature.md)取代。七项预览仍为只读，完诊命令在事务内同时写入剩余报告的复核事实。
+下述完诊只检查报告闭合的部分由[门诊签署复核决策](2026-12-18-outpatient-report-signature.md)取代，完诊主诊断两档判定（轻症观察无用药路径放行初步／未确认主诊断）由[门诊轻症观察与健康咨询无用药结案路径](../architecture/2026-12-28-outpatient-mild-observation-closure.md)扩展。七项预览仍为只读，完诊命令在事务内同时写入剩余报告的复核事实。
 
 以单一门诊 `Encounter` 串联跨岗位交接、各领域独立持久草稿与不可变修订链、只读汇总完诊门禁及责任绑定的已完诊病例库，当前完整合同见[门诊业务流程](../../../architecture/outpatient-workflows.md)、[处方、医嘱与药事](../../../architecture/orders-and-pharmacy.md)及[检验、检查与报告](../../../architecture/examinations-and-reports.md)：
 

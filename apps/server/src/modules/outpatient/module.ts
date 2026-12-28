@@ -1001,9 +1001,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           assertNoLegacyPrescriptionOwner: (actor, caseId) => (
             workflowContext.assertNoLegacyPrescriptionOwner(actor, caseId)
           ),
-          assertOutpatientOrderPrerequisites: (actor, caseId) => {
+          assertOutpatientOrderPrerequisites: (actor, caseId, purpose = 'prescription') => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
-            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'medication')
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, purpose)
           },
           requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
           caseByEncounter: (actor, encounterId) => workflowContext.caseByEncounter(actor, encounterId),

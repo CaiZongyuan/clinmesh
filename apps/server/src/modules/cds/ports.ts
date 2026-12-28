@@ -701,6 +701,7 @@ export interface CdsPort {
       readonly encounterId: string
     },
   ): ClinicalQualityCheck
+  hasUndismissedHighRiskBlockingPrompts?(context: ActorContext, caseId: string): boolean
   evaluateInpatientOrderQuality(
     context: ActorContext,
     input: {

@@ -274,8 +274,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         assertNoLegacyPrescriptionOwner(actor, caseId) {
           requireOutpatientPeer('assertNoLegacyPrescriptionOwner').assertNoLegacyPrescriptionOwner(actor, caseId)
         },
-        assertOutpatientOrderPrerequisites(actor, caseId) {
-          outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)
+        assertOutpatientOrderPrerequisites(actor, caseId, purpose = 'prescription') {
+          outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId, purpose)
         },
         requireDoctorCase(actor, caseId) {
           requireOutpatientPeer('requireDoctorCase').requireDoctorCase(actor, caseId)

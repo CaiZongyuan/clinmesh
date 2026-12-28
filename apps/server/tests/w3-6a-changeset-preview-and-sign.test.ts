@@ -3318,4 +3318,189 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(replayedGroups).toBe(0)
     expect(signClinicalChangesetResponseSchema.parse(await signRes.json()).data.groups.map(group => group.status)).toEqual(['committed'])
   })
+
+  it('aligns outpatient ClinicalChangeset preview-sign with tiered diagnosis prerequisites for prescription-sheet vs medication-conclusion', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+
+    // 1. Sign clinical-note and provisional R05 diagnosis-set via changeset
+    const initialEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: 0,
+          edits: [
+            { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+            {
+              groupKind: 'diagnosis-set',
+              action: 'patch',
+              operations: [{
+                kind: 'upsert-row',
+                fieldPath: 'diagnosis.items',
+                rowId: 'dx-1',
+                value: {
+                  catalogItemId: 'diagnosis-cough',
+                  role: 'primary',
+                  verificationStatus: 'provisional',
+                },
+              }],
+            },
+          ],
+        },
+      }),
+    })
+    expect(initialEditRes.status, await initialEditRes.clone().text()).toBe(200)
+    const initialCs = editClinicalChangesetResponseSchema.parse(await initialEditRes.json()).data.changeset
+    const initialIds = initialCs.groups.map(group => group.groupId)
+    const initialPreviewRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: initialCs.rev,
+          selectedGroupIds: initialIds,
+        },
+      }),
+    })
+    expect(initialPreviewRes.status, await initialPreviewRes.clone().text()).toBe(200)
+    const initialPreview = previewClinicalChangesetSignResponseSchema.parse(await initialPreviewRes.json())
+    expect(initialPreview.canSign).toBe(true)
+    const initialSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: initialCs.rev,
+          selectedGroupIds: initialIds,
+          previewDigest: initialPreview.payloadDigest,
+          expectedVersions: initialPreview.expectedVersions,
+        },
+      }),
+    })
+    expect(initialSignRes.status, await initialSignRes.clone().text()).toBe(200)
+    signClinicalChangesetResponseSchema.parse(await initialSignRes.json())
+    const afterInitialSignCs = readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).changeset!
+
+    // 2. Stage prescription-sheet on top of provisional primary diagnosis -> preview-sign must hard-block with DIAGNOSIS_UNCONFIRMED
+    const stageRxEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: afterInitialSignCs.rev,
+          edits: [
+            {
+              groupKind: 'prescription-sheet',
+              action: 'patch',
+              operations: [{
+                kind: 'upsert-row',
+                fieldPath: 'prescription.items',
+                rowId: 'rx-1',
+                value: {
+                  catalogItemId: 'medication-acetaminophen',
+                  courseDays: 3,
+                  doseText: '0.5 g',
+                  frequencyCode: 'PRN',
+                  quantity: 6,
+                  routeCode: 'PO',
+                },
+              }],
+            },
+          ],
+        },
+      }),
+    })
+    expect(stageRxEditRes.status, await stageRxEditRes.clone().text()).toBe(200)
+    const stagedRxCs = editClinicalChangesetResponseSchema.parse(await stageRxEditRes.json()).data.changeset
+    const rxGroupId = stagedRxCs.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!.groupId
+
+    const rxPreviewRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: stagedRxCs.rev,
+          selectedGroupIds: [rxGroupId],
+        },
+      }),
+    })
+    expect(rxPreviewRes.status, await rxPreviewRes.clone().text()).toBe(200)
+    const rxPreview = previewClinicalChangesetSignResponseSchema.parse(await rxPreviewRes.json())
+    expect(rxPreview.canSign).toBe(false)
+    expect(rxPreview.groups[0]?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'DIAGNOSIS_UNCONFIRMED', severity: 'hard-block' }),
+    ]))
+
+    // 3. Switch to medication-conclusion (no-medication) -> preview-sign and sign succeed with provisional primary diagnosis
+    const stageNoMedEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: stagedRxCs.rev,
+          edits: [
+            {
+              groupKind: 'medication-conclusion',
+              action: 'patch',
+              operations: [
+                { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+                { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '轻症观察，暂不用药' },
+              ],
+            },
+          ],
+        },
+      }),
+    })
+    expect(stageNoMedEditRes.status, await stageNoMedEditRes.clone().text()).toBe(200)
+    const stagedNoMedCs = editClinicalChangesetResponseSchema.parse(await stageNoMedEditRes.json()).data.changeset
+    const noMedGroupId = stagedNoMedCs.groups.find(group => group.groupKind === 'medication-conclusion' && group.status === 'draft')!.groupId
+
+    const noMedPreviewRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: stagedNoMedCs.rev,
+          selectedGroupIds: [noMedGroupId],
+        },
+      }),
+    })
+    expect(noMedPreviewRes.status, await noMedPreviewRes.clone().text()).toBe(200)
+    const noMedPreview = previewClinicalChangesetSignResponseSchema.parse(await noMedPreviewRes.json())
+    expect(noMedPreview.canSign).toBe(true)
+    const noMedSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: stagedNoMedCs.rev,
+          selectedGroupIds: [noMedGroupId],
+          previewDigest: noMedPreview.payloadDigest,
+          expectedVersions: noMedPreview.expectedVersions,
+        },
+      }),
+    })
+    expect(noMedSignRes.status, await noMedSignRes.clone().text()).toBe(200)
+    expect(signClinicalChangesetResponseSchema.parse(await noMedSignRes.json()).data.groups.map(group => group.status)).toEqual(['committed'])
+  })
 })

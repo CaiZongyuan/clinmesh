@@ -258,6 +258,10 @@ export class CdsService implements CdsPort {
     return this.#clinicalQuality.outpatientCompletion(context, input)
   }
 
+  hasUndismissedHighRiskBlockingPrompts(context: ActorContext, caseId: string): boolean {
+    return this.#promptCards?.hasUndismissedHighRiskBlockingOutpatientPrompts(context, caseId) ?? false
+  }
+
   evaluateInpatientOrderQuality(
     context: ActorContext,
     input: {

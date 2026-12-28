@@ -151,7 +151,11 @@ export {
   type ListHospitalConceptMappingsFilter,
   type MappingKey,
 } from './infra/concept-mapping-repository.ts'
-export { HospitalCatalogRepository } from './infra/hospital-catalog-repository.ts'
+export {
+  HospitalCatalogRepository,
+  toDiagnosisCatalogSeedEntry,
+  type DiagnosisCatalogSeedEntry,
+} from './infra/hospital-catalog-repository.ts'
 export { SqliteReferenceProvider } from './infra/sqlite-reference-provider.ts'
 export {
   ConceptMappingService,

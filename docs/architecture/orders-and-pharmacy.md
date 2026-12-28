@@ -21,7 +21,7 @@
 
 ### 无需用药结论与受控单张处方撤回
 
-`无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊同样受首版病历签署与主诊断确认前置门禁约束），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。病例内任意未撤回、未退回的生效处方与无需用药结论严格互斥：存在任意生效处方时禁止确认无需用药（须先逐张撤回全部生效处方），确认无需用药同步清空处方草稿并递增草稿版本，在撤回无需用药结论后方可开具处方。
+`无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊须先签署首版根病历、满足专病号同诊报告复核安全线并记录任意非排除主诊断 `confirmed` / `provisional` / `unconfirmed`；正式处方签发仍严格要求 `confirmed` 主诊断，见[门诊业务流程](outpatient-workflows.md#主接诊责任与七项完诊门禁)与[门诊轻症观察与健康咨询无用药结案路径](../decisions/implemented/architecture/2026-12-28-outpatient-mild-observation-closure.md)），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。病例内任意未撤回、未退回的生效处方与无需用药结论严格互斥：存在任意生效处方时禁止确认无需用药（须先逐张撤回全部生效处方），确认无需用药同步清空处方草稿并递增草稿版本，在撤回无需用药结论后方可开具处方。
 
 负责医生在接诊中通过 `encounter.medication-conclusion.withdraw-none` 撤回无需用药结论，携带就诊版本、当前结论 ID 与结论版本。系统在同一事务内追加 `no_medication_conclusion_withdrawal` 并递增原结论版本。撤回后可重新确认或开方，完诊后不可撤回该结论。病例详情的 `prescriptionHistory`、`noMedicationHistory` 分别保留签发和撤回事实，已撤回项不满足完诊条件。
 

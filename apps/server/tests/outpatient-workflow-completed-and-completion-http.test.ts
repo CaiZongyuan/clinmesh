@@ -8,11 +8,15 @@ import {
   apiErrorSchema,
   sendConsultationMessageResponseSchema,
   billingQueueSchema,
+  clinicalDocumentDraftResponseSchema,
   clinicalDocumentRevisionResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
+  clinicalDocumentSignResponseSchema,
   clinicalSignPreviewResponseSchema,
+  confirmDiagnosisResponseSchema,
   confirmNoMedicationResponseSchema,
   correctLaboratoryReportResponseSchema,
+  diagnosisDraftResponseSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
   doctorCaseDetailSchema,
@@ -30,6 +34,10 @@ import {
   sessionContextSchema,
   triageQueueSchema,
 } from '@clinmesh/contracts/his'
+import {
+  clinicalPromptCardSchema,
+  clinicalPromptDismissResponseSchema,
+} from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   afterEach,
   describe,
@@ -49,6 +57,8 @@ import {
   StubSyntheaProvider,
   startSyntheticPatientConsultation,
   createCompletionReadyConsultation,
+  dispatchAfterQualityChecks,
+  payIndependentLaboratoryRequest,
   selectAdditionalDoctorRole,
   createTriagedCase,
   createRevisitDraftCase,
@@ -1825,6 +1835,577 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       'failed',
       'success',
     ])
+  })
+
+  it('supports mild-observation completion for provisional/unconfirmed diagnoses, canConfirmNoMedication preview flag, and normal acknowledged screening labs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-mild-observation-completion-http-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      chatCompletionsProvider: new QueuePersonaProvider(),
+      consultationModel: 'fake-consultation-model',
+      investigationModel: 'fake-investigation-model',
+      patientPersonaModel: 'fake-persona-model',
+      syntheaProvider: new StubSyntheaProvider(),
+    })
+    runtimes.push(runtime)
+
+    const signNoteAndDiagnosis = async (input: {
+      catalogItemId: string
+      document?: typeof structuredClinicalDocument
+      verificationStatus: 'provisional' | 'unconfirmed'
+    }) => {
+      const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, password)
+      let encounterVersion = started.encounterVersion
+      const docDraft = clinicalDocumentDraftResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/draft`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { document: input.document ?? structuredClinicalDocument, expectedDraftVersion: 0 },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'PUT',
+        },
+      )).json()).data
+      const docPreview = clinicalDocumentSignPreviewResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/preview-sign`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { expectedDraftVersion: docDraft.draftVersion },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json()).data
+      clinicalDocumentSignResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/sign`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { commitToken: docPreview.commitToken, previewId: docPreview.previewId },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json())
+      const dxDraft = diagnosisDraftResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: {
+              entries: [{
+                catalogItemId: input.catalogItemId,
+                role: 'primary',
+                verificationStatus: input.verificationStatus,
+              }],
+              expectedDraftVersion: 0,
+            },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'PUT',
+        },
+      )).json()).data
+      encounterVersion = confirmDiagnosisResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/diagnosis/actions/confirm`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { expectedDraftVersion: dxDraft.draftVersion },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json()).data.encounterVersion
+      return { doctorCookie, encounterVersion, started }
+    }
+
+    // 1. Zero-lab mild observation with provisional R05: canConfirmNoMedication -> confirm -> complete
+    const zeroLab = await signNoteAndDiagnosis({
+      catalogItemId: 'diagnosis-cough',
+      verificationStatus: 'provisional',
+    })
+    const beforeNoMedPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${zeroLab.started.encounterId}/completion`,
+      { headers: { cookie: zeroLab.doctorCookie } },
+    )).json())
+    expect(beforeNoMedPreview.canComplete).toBe(false)
+    expect(beforeNoMedPreview.canConfirmNoMedication).toBe(true)
+
+    const confirmNoMedRes = await runtime.app.request(
+      `/api/his/v1/encounters/${zeroLab.started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${zeroLab.started.encounterId}`]: zeroLab.encounterVersion },
+          input: { expectedDraftVersion: 0 },
+        }),
+        headers: commandHeaders(zeroLab.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(confirmNoMedRes.status).toBe(200)
+    confirmNoMedicationResponseSchema.parse(await confirmNoMedRes.json())
+
+    const afterNoMedPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${zeroLab.started.encounterId}/completion`,
+      { headers: { cookie: zeroLab.doctorCookie } },
+    )).json())
+    expect(afterNoMedPreview.canComplete).toBe(true)
+    expect(afterNoMedPreview.canConfirmNoMedication).toBeUndefined()
+    expect(afterNoMedPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'complete',
+      statusText: '已录初步/观察诊断（无用药路径可完诊）',
+    })
+    const zeroLabCompleteRes = await runtime.app.request(
+      `/api/his/v1/encounters/${zeroLab.started.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${zeroLab.started.encounterId}`]: zeroLab.encounterVersion },
+          input: {},
+        }),
+        headers: commandHeaders(zeroLab.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(zeroLabCompleteRes.status, await zeroLabCompleteRes.clone().text()).toBe(200)
+    expect(encounterCompletionResponseSchema.parse(await zeroLabCompleteRes.json()).data.status).toBe('completed')
+
+    // 2. Unconfirmed Z71.1 + routine screening lab: blocked while unclosed/abnormal, passes once all results are normal & closed
+    const withLab = await signNoteAndDiagnosis({
+      catalogItemId: 'diagnosis-feared-complaint-no-diagnosis',
+      verificationStatus: 'unconfirmed',
+    })
+    confirmNoMedicationResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${withLab.started.encounterId}`]: withLab.encounterVersion },
+          input: { expectedDraftVersion: 0 },
+        }),
+        headers: commandHeaders(withLab.doctorCookie),
+        method: 'POST',
+      },
+    )).json())
+
+    const labDraft = laboratoryRequestDraftResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/laboratory-request/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${withLab.started.encounterId}`]: withLab.encounterVersion },
+          input: { catalogItemId: 'lab-cbc', expectedDraftVersion: 0, indicationCode: 'fever' },
+        }),
+        headers: commandHeaders(withLab.doctorCookie),
+        method: 'PUT',
+      },
+    )).json()).data
+    const issuedLab = issueLaboratoryRequestResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/laboratory-request/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${withLab.started.encounterId}`]: withLab.encounterVersion },
+          input: { expectedDraftVersion: labDraft.draftVersion },
+        }),
+        headers: commandHeaders(withLab.doctorCookie),
+        method: 'POST',
+      },
+    )).json()).data.request
+
+    // Unclosed lab enforces strict diagnosis tier
+    const unclosedPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/completion`,
+      { headers: { cookie: withLab.doctorCookie } },
+    )).json())
+    expect(unclosedPreview.canComplete).toBe(false)
+    expect(unclosedPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: expect.stringContaining('主诊断仍为初步'),
+    })
+
+    await payIndependentLaboratoryRequest(runtime, password, withLab.started.caseId, issuedLab)
+    for (const kind of ['laboratory.accept-request', 'laboratory.start-request', 'laboratory.report-request']) {
+      expect(await dispatchAfterQualityChecks(runtime)).toMatchObject({ kind, status: 'completed' })
+    }
+    const abnormalRequest = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${withLab.started.caseId}`,
+      { headers: { cookie: withLab.doctorCookie } },
+    )).json()).laboratoryRequests?.requests.find(item => item.id === issuedLab.id)
+    if (abnormalRequest?.report === undefined) throw new Error('Expected laboratory report')
+
+    // Even after opening report so required-reports-acknowledged is complete, abnormal WBC (11.2 high) keeps strict tier active
+    await openReport(runtime, withLab.doctorCookie, withLab.started.encounterId, abnormalRequest.report)
+    await resolveReportDraft(runtime, withLab.doctorCookie, withLab.started.caseId, 'discard')
+    const abnormalPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/completion`,
+      { headers: { cookie: withLab.doctorCookie } },
+    )).json())
+    expect(abnormalPreview.items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('complete')
+    expect(abnormalPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: expect.stringContaining('主诊断仍为初步'),
+    })
+    const blockedAbnormalComplete = await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${withLab.started.encounterId}`]: withLab.encounterVersion },
+          input: {},
+        }),
+        headers: commandHeaders(withLab.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(blockedAbnormalComplete.status).toBe(409)
+    expect(apiErrorSchema.parse(await blockedAbnormalComplete.json())).toMatchObject({
+      error: {
+        code: 'ENCOUNTER_COMPLETION_BLOCKED',
+        message: expect.stringContaining('主诊断仍为初步'),
+      },
+    })
+
+    // Correct WBC to normal (6.8), open corrected report -> normal screening lab allows mild-observation completion
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const correctRes = await runtime.app.request(
+      `/api/his/v1/laboratory-requests/${abnormalRequest.id}/reports/${abnormalRequest.report.diagnosticReportId}/actions/correct`,
+      {
+        body: JSON.stringify({
+          expectedVersions: {
+            [`DiagnosticReport/${abnormalRequest.report.diagnosticReportId}`]: abnormalRequest.report.diagnosticReportVersion,
+          },
+          input: {
+            conclusion: '血常规各项结果位于参考范围内。',
+            expectedRequestVersion: abnormalRequest.version,
+            reason: '复核常规筛查检验结果全部正常。',
+            results: abnormalRequest.report.results.map(result => ({
+              code: result.code,
+              value: result.code === '6690-2' ? 6.8 : result.value,
+            })),
+          },
+        }),
+        headers: commandHeaders(adminCookie),
+        method: 'POST',
+      },
+    )
+    expect(correctRes.status, await correctRes.clone().text()).toBe(200)
+    correctLaboratoryReportResponseSchema.parse(await correctRes.json())
+    const normalRequest = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${withLab.started.caseId}`,
+      { headers: { cookie: withLab.doctorCookie } },
+    )).json()).laboratoryRequests?.requests.find(item => item.id === issuedLab.id)
+    if (normalRequest?.report === undefined) throw new Error('Expected corrected laboratory report')
+    await openReport(runtime, withLab.doctorCookie, withLab.started.encounterId, normalRequest.report)
+    await resolveReportDraft(runtime, withLab.doctorCookie, withLab.started.caseId, 'discard')
+
+    const normalPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/completion`,
+      { headers: { cookie: withLab.doctorCookie } },
+    )).json())
+    expect(normalPreview.canComplete).toBe(true)
+    expect(normalPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'complete',
+      statusText: '已录初步/观察诊断（无用药路径可完诊）',
+    })
+    const normalCompleteRes = await runtime.app.request(
+      `/api/his/v1/encounters/${withLab.started.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${withLab.started.encounterId}`]: withLab.encounterVersion },
+          input: {},
+        }),
+        headers: commandHeaders(withLab.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(normalCompleteRes.status, await normalCompleteRes.clone().text()).toBe(200)
+    expect(encounterCompletionResponseSchema.parse(await normalCompleteRes.json()).data.status).toBe('completed')
+  })
+
+  it('enforces strict confirmed diagnosis tier for CDS alerts, undismissed high-risk prompt cards, missing safety-net fields, and zero diagnosis', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-mild-observation-strict-blocks-http-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      chatCompletionsProvider: new QueuePersonaProvider(),
+      consultationModel: 'fake-consultation-model',
+      investigationModel: 'fake-investigation-model',
+      patientPersonaModel: 'fake-persona-model',
+      syntheaProvider: new StubSyntheaProvider(),
+    })
+    runtimes.push(runtime)
+
+    const setupPreliminaryNoMedCase = async (input: {
+      catalogItemId: string
+      confirmNoMed: boolean
+      document?: typeof structuredClinicalDocument
+    }) => {
+      const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, password)
+      let encounterVersion = started.encounterVersion
+      const docDraft = clinicalDocumentDraftResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/draft`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { document: input.document ?? structuredClinicalDocument, expectedDraftVersion: 0 },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'PUT',
+        },
+      )).json()).data
+      const docPreview = clinicalDocumentSignPreviewResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/preview-sign`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { expectedDraftVersion: docDraft.draftVersion },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json()).data
+      clinicalDocumentSignResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/sign`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { commitToken: docPreview.commitToken, previewId: docPreview.previewId },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json())
+      const dxDraft = diagnosisDraftResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: {
+              entries: [{ catalogItemId: input.catalogItemId, role: 'primary', verificationStatus: 'provisional' }],
+              expectedDraftVersion: 0,
+            },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'PUT',
+        },
+      )).json()).data
+      encounterVersion = confirmDiagnosisResponseSchema.parse(await (await runtime.app.request(
+        `/api/his/v1/encounters/${started.encounterId}/diagnosis/actions/confirm`,
+        {
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+            input: { expectedDraftVersion: dxDraft.draftVersion },
+          }),
+          headers: commandHeaders(doctorCookie),
+          method: 'POST',
+        },
+      )).json()).data.encounterVersion
+      if (input.confirmNoMed) {
+        confirmNoMedicationResponseSchema.parse(await (await runtime.app.request(
+          `/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+          {
+            body: JSON.stringify({
+              expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
+              input: { expectedDraftVersion: 0 },
+            }),
+            headers: commandHeaders(doctorCookie),
+            method: 'POST',
+          },
+        )).json())
+      }
+      return { doctorCookie, encounterVersion, started }
+    }
+
+    // 1. CDS acute chest-pain completion alert (R07.4 without ECG/troponin) blocks both canConfirmNoMedication and mild-observation completion
+    const chestPainCase = await setupPreliminaryNoMedCase({
+      catalogItemId: 'diagnosis-chest-pain',
+      confirmNoMed: false,
+    })
+    const chestPainBeforeNoMed = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${chestPainCase.started.encounterId}/completion`,
+      { headers: { cookie: chestPainCase.doctorCookie } },
+    )).json())
+    expect(chestPainBeforeNoMed.canConfirmNoMedication).toBeUndefined()
+    confirmNoMedicationResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${chestPainCase.started.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${chestPainCase.started.encounterId}`]: chestPainCase.encounterVersion },
+          input: { expectedDraftVersion: 0 },
+        }),
+        headers: commandHeaders(chestPainCase.doctorCookie),
+        method: 'POST',
+      },
+    )).json())
+    const chestPainAfterNoMed = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${chestPainCase.started.encounterId}/completion`,
+      { headers: { cookie: chestPainCase.doctorCookie } },
+    )).json())
+    expect(chestPainAfterNoMed.canComplete).toBe(false)
+    expect(chestPainAfterNoMed.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: expect.stringContaining('主诊断仍为初步'),
+    })
+
+    // 2. Active undismissed high-risk/blocking prompt card blocks mild-observation completion; dismissing it unblocks completion
+    const promptBlockedCase = await setupPreliminaryNoMedCase({
+      catalogItemId: 'diagnosis-observation-suspected-condition',
+      confirmNoMed: true,
+    })
+    const cardId = 'report-arrived:synthetic-high-risk-alert'
+    const persistedCard = clinicalPromptCardSchema.parse({
+      basedOnFactVersions: [],
+      blockingTier: 'alert',
+      cardId,
+      category: 'indication-alert',
+      deliveryMode: 'display',
+      detail: '合成高危风险提示：需先核实或审计忽略后方可按无用药轻症路径完诊。',
+      factSummaryZh: '合成测试高危警示',
+      indicator: 'critical',
+      knowledgeSnapshotVersion: null,
+      knowledgeStatus: 'published',
+      overrideReasons: [],
+      packId: null,
+      packVersion: null,
+      riskTags: [],
+      ruleId: 'synthetic-high-risk-alert',
+      sideBySideGroupKey: null,
+      source: { conclusionKind: 'rule', label: '合成测试高危规则' },
+      status: 'active',
+      suggestions: [],
+      summary: '存在未处理高危提示',
+      timing: 'report-arrived',
+      trialBadgeZh: null,
+      trialDisclaimerZh: null,
+    })
+    runtime.database.driver.prepare(`
+      INSERT INTO clinical_prompt_card_snapshot (
+        workspace_id, epoch, subject_kind, subject_id, encounter_id, card_id,
+        timing, pack_id, pack_version, knowledge_snapshot_version, delivery_mode,
+        based_on_fact_versions_json, card_json, created_at, created_as_of
+      ) VALUES (?, ?, 'outpatient', ?, ?, ?, 'report-arrived', NULL, NULL, NULL, 'display', '[]', ?, '2026-08-24T09:05:00+08:00', '2026-08-24T09:05:00+08:00')
+    `).run(
+      'workspace-demo',
+      'epoch-1',
+      promptBlockedCase.started.caseId,
+      promptBlockedCase.started.encounterId,
+      cardId,
+      JSON.stringify(persistedCard),
+    )
+
+    const promptBlockedPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${promptBlockedCase.started.encounterId}/completion`,
+      { headers: { cookie: promptBlockedCase.doctorCookie } },
+    )).json())
+    expect(promptBlockedPreview.canComplete).toBe(false)
+    expect(promptBlockedPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: expect.stringContaining('主诊断仍为初步'),
+    })
+
+    const dismissRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${promptBlockedCase.started.caseId}/clinical-prompts/${encodeURIComponent(cardId)}/dismiss`,
+      {
+        body: JSON.stringify({
+          input: {
+            note: '已复核临床症状及体征，排除高危风险并告知复诊指征',
+            reasonCode: 'clinical-judgement',
+            timing: 'report-arrived',
+          },
+        }),
+        headers: commandHeaders(promptBlockedCase.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(dismissRes.status, await dismissRes.clone().text()).toBe(200)
+    clinicalPromptDismissResponseSchema.parse(await dismissRes.json())
+
+    const promptDismissedPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${promptBlockedCase.started.encounterId}/completion`,
+      { headers: { cookie: promptBlockedCase.doctorCookie } },
+    )).json())
+    expect(promptDismissedPreview.canComplete).toBe(true)
+    expect(promptDismissedPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'complete',
+      statusText: '已录初步/观察诊断（无用药路径可完诊）',
+    })
+    const promptDismissedComplete = await runtime.app.request(
+      `/api/his/v1/encounters/${promptBlockedCase.started.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${promptBlockedCase.started.encounterId}`]: promptBlockedCase.encounterVersion },
+          input: {},
+        }),
+        headers: commandHeaders(promptBlockedCase.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(promptDismissedComplete.status).toBe(200)
+
+    // 3. Missing disposition or followUp still blocks completion even under mild-observation tier
+    const missingSafetyNetCase = await setupPreliminaryNoMedCase({
+      catalogItemId: 'diagnosis-headache',
+      confirmNoMed: true,
+      document: {
+        ...structuredClinicalDocument,
+        disposition: '',
+        followUp: '',
+      },
+    })
+    const missingSafetyNetPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${missingSafetyNetCase.started.encounterId}/completion`,
+      { headers: { cookie: missingSafetyNetCase.doctorCookie } },
+    )).json())
+    expect(missingSafetyNetPreview.canComplete).toBe(false)
+    expect(missingSafetyNetPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')?.status).toBe('complete')
+    expect(missingSafetyNetPreview.items.filter(item => item.status === 'incomplete').map(item => item.code)).toEqual([
+      'disposition-complete',
+      'follow-up-complete',
+    ])
+    const missingSafetyNetComplete = await runtime.app.request(
+      `/api/his/v1/encounters/${missingSafetyNetCase.started.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${missingSafetyNetCase.started.encounterId}`]: missingSafetyNetCase.encounterVersion },
+          input: {},
+        }),
+        headers: commandHeaders(missingSafetyNetCase.doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(missingSafetyNetComplete.status).toBe(409)
+    expect(apiErrorSchema.parse(await missingSafetyNetComplete.json())).toMatchObject({
+      error: { code: 'ENCOUNTER_COMPLETION_BLOCKED' },
+    })
+
+    // 4. Zero diagnosis remains strictly blocked
+    const zeroDxCase = await createCompletionReadyConsultation(runtime, password, {
+      diagnosis: false,
+      medication: false,
+    })
+    const zeroDxPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${zeroDxCase.started.encounterId}/completion`,
+      { headers: { cookie: zeroDxCase.doctorCookie } },
+    )).json())
+    expect(zeroDxPreview.canComplete).toBe(false)
+    expect(zeroDxPreview.canConfirmNoMedication).toBeUndefined()
+    expect(zeroDxPreview.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: '待确认主诊断',
+    })
   })
 
 })

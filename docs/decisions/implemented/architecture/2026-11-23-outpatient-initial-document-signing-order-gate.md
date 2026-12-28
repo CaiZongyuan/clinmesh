@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-本记录的门诊推荐批量确认路径由[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)取代；原子性、开单门禁与未知结果恢复的理由继续适用，当前接口以架构合同为准。
+本记录的门诊推荐批量确认路径由[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)取代，无需用药结论的主诊断前置口径由[门诊轻症观察与健康咨询无用药结案路径](2026-12-28-outpatient-mild-observation-closure.md)细分为独立分档（允许任意非排除主诊断，处方签发仍严格要求 `confirmed` 主诊断）；原子性、开单门禁与未知结果恢复的理由继续适用，当前接口以架构合同为准。
 
 1. **统一门诊开单前置门禁与判定次序**：在 `ClinicalRequestContext.assertOutpatientOrderPrerequisites` 中对现代 `Consultation` 门诊病例统一执行两级服务端硬门禁——先校验 `signed_clinical_document` 是否存在根文书（`revision_of_document_id IS NULL`，缺失返回 `409 CLINICAL_DOCUMENT_UNSIGNED`），再校验最新 `diagnosis_confirmation` 是否含有效主诊断（缺失返回 `409 DIAGNOSIS_UNCONFIRMED`）。门禁统一覆盖 `encounter.laboratory-request.issue`、`encounter.examination-request.issue`、`encounter.imaging-request.issue`、`encounter.pathology-request.issue`、`encounter.prescription.issue`、`encounter.medication-conclusion.confirm-none` 六个单项 Command，以及 `doctor.recommendations.confirm` 的 `laboratory`、`imaging`、`pathology`、`prescription` 四类工作台集中确认入口（位于逐项 savepoint 之前整批校验）。
 2. **保留门禁前准备能力与历史兼容边界**：门禁生效前，病历、诊断、四类医技与处方的草稿保存和删除、专病医嘱组套预填、门诊病历完备性质控、四关口 AI 诊疗建议生成以及诊断确认本身全部保持开放；住院医技（`InpatientInvestigations`）与无 `Consultation` 聚合的首期兼容门诊路径不受该门禁影响，历史回执中的 `PRESCRIPTION_DIAGNOSIS_UNCONFIRMED` 枚举保留只读兼容。

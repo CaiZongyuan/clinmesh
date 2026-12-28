@@ -185,6 +185,7 @@ export interface EncounterCompletionGateInput {
   readonly encounterVersion: string
   readonly primaryDiagnosisPreliminary?: boolean
   readonly primaryDiagnosisConfirmed: boolean
+  readonly allowPreliminaryPrimaryDiagnosis?: boolean
   readonly signedDocumentContent: ClinicalDocumentContent | undefined
   readonly handoffCount?: number | undefined
   readonly requiredReportsAcknowledged: boolean
@@ -194,6 +195,41 @@ export interface EncounterCompletionGateInput {
   readonly pendingInvestigationDraftTarget: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly hasPendingDiagnosisDraft: boolean
   readonly hasPendingMedicationDraft: boolean
+}
+
+const changesetDiagnosisSetPreviewItemSchema = z.object({
+  role: z.enum(['primary', 'secondary']).optional(),
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
+}).passthrough()
+
+const changesetDiagnosisSetPreviewPayloadSchema = z.object({
+  items: z.array(changesetDiagnosisSetPreviewItemSchema).optional(),
+}).passthrough()
+
+/**
+ * Resolves the post-confirmation primary diagnosis verification tier of a staged
+ * `diagnosis-set` changeset payload using the same `legacyConfirmation` rule as
+ * `OutpatientDiagnosisService.confirmDiagnosis`.
+ */
+export function resolveChangesetDiagnosisSetPrimaryState(
+  payload: unknown,
+  requiresSameVisitReview: boolean,
+): 'missing' | 'preliminary' | 'confirmed' {
+  const parsed = changesetDiagnosisSetPreviewPayloadSchema.safeParse(payload)
+  if (!parsed.success) return 'missing'
+  const items = parsed.data.items ?? []
+  const legacyConfirmation = !requiresSameVisitReview
+    && items.length > 0
+    && items.every(item => item.verificationStatus === undefined)
+  const primaryEntries = items.filter(item => item.role === 'primary')
+  if (primaryEntries.length === 0) return 'missing'
+  let hasNonRefuted = false
+  for (const item of primaryEntries) {
+    const status = item.verificationStatus ?? (legacyConfirmation ? 'confirmed' : 'provisional')
+    if (status === 'confirmed') return 'confirmed'
+    if (status !== 'refuted') hasNonRefuted = true
+  }
+  return hasNonRefuted ? 'preliminary' : 'missing'
 }
 
 export function evaluateEncounterCompletionGate(
@@ -212,12 +248,21 @@ export function evaluateEncounterCompletionGate(
   const noPendingDrafts = pendingDraftTarget === undefined
   const dispositionComplete = (input.signedDocumentContent?.disposition.trim().length ?? 0) >= 2
   const followUpComplete = (input.signedDocumentContent?.followUp.trim().length ?? 0) >= 2
+  const primaryDiagnosisPassed = input.primaryDiagnosisConfirmed
+    || (input.primaryDiagnosisPreliminary === true && input.allowPreliminaryPrimaryDiagnosis === true)
+  const primaryDiagnosisStatusText = input.primaryDiagnosisConfirmed
+    ? '已确认主诊断'
+    : input.primaryDiagnosisPreliminary
+      ? input.allowPreliminaryPrimaryDiagnosis
+        ? '已录初步/观察诊断（无用药路径可完诊）'
+        : '主诊断仍为初步'
+      : '待确认主诊断'
 
   const items: EncounterCompletionPreview['items'] = [
     {
       code: 'primary-diagnosis-confirmed',
-      status: input.primaryDiagnosisConfirmed ? 'complete' : 'incomplete',
-      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : input.primaryDiagnosisPreliminary ? '主诊断仍为初步' : '待确认主诊断',
+      status: primaryDiagnosisPassed ? 'complete' : 'incomplete',
+      statusText: primaryDiagnosisStatusText,
       target: 'diagnosis',
     },
     {

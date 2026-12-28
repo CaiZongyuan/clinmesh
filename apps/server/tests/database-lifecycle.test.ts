@@ -1,5 +1,6 @@
 import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { persona, StubSyntheaProvider, startConsultationCase, signIn } from './fixtures/consultation.ts'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -3555,6 +3556,74 @@ describe('SQLite lifecycle', () => {
       for (const db of opened) {
         if (db.driver.open) db.close()
       }
+    }
+  })
+
+  it('idempotently backfills the 5 mild-observation diagnosis codes into persisted workspaces on restart without bumping existing versions', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-mild-dx-backfill-'))
+    const databasePath = join(directory, 'clinmesh.sqlite')
+    const password = `Test-${randomUUID()}-Aa1!`
+    const expectedCodes = ['Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51']
+    let firstRuntime: Awaited<ReturnType<typeof createClinMeshRuntime>> | undefined
+    let secondRuntime: Awaited<ReturnType<typeof createClinMeshRuntime>> | undefined
+    let thirdRuntime: Awaited<ReturnType<typeof createClinMeshRuntime>> | undefined
+    try {
+      const runtimeOptions = {
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath,
+        demoPassword: password,
+        migrationMode: 'apply' as const,
+        trustedOrigins: ['http://localhost'],
+      }
+      firstRuntime = await createClinMeshRuntime(runtimeOptions)
+      // 新库默认已包含 5 项观察／症状诊断码
+      const initialCodes = (firstRuntime.database.driver.prepare(
+        `SELECT code FROM diagnosis_catalog WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND active = 1`,
+      ).all() as Array<{ code: string }>).map(row => row.code)
+      for (const code of expectedCodes) {
+        expect(initialCodes).toContain(code)
+      }
+      // 模拟升级前既有持久化 .data/ 库：删去这 5 个诊断码并记录已有条目的版本号
+      firstRuntime.database.driver.prepare(
+        `DELETE FROM diagnosis_catalog WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND code IN ('Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51')`,
+      ).run()
+      const existingBefore = firstRuntime.database.driver.prepare(
+        `SELECT item_id, version FROM diagnosis_catalog WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' ORDER BY item_id`,
+      ).all() as Array<{ item_id: string; version: number }>
+      await firstRuntime.close()
+      firstRuntime = undefined
+
+      // 重启挂载既有数据库：幂等就地补齐 5 项诊断码，不重置世代且不递增既有条目版本
+      secondRuntime = await createClinMeshRuntime(runtimeOptions)
+      const doctorCookie = await signIn(secondRuntime, 'doctor@demo.clinmesh.local', password)
+      const catalogRes = await secondRuntime.app.request('/api/his/v1/catalogs/clinical', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(catalogRes.status).toBe(200)
+      const catalog = (await catalogRes.json()) as { diagnoses: Array<{ code: string; nameZh: string }> }
+      for (const code of expectedCodes) {
+        expect(catalog.diagnoses.some(item => item.code === code), `missing code ${code}`).toBe(true)
+      }
+      const existingAfter = secondRuntime.database.driver.prepare(
+        `SELECT item_id, version FROM diagnosis_catalog WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND item_id IN (${existingBefore.map(() => '?').join(',')}) ORDER BY item_id`,
+      ).all(...existingBefore.map(row => row.item_id)) as Array<{ item_id: string; version: number }>
+      expect(existingAfter).toEqual(existingBefore)
+      await secondRuntime.close()
+      secondRuntime = undefined
+
+      // 再次重启保持完全幂等
+      thirdRuntime = await createClinMeshRuntime(runtimeOptions)
+      const countAfterSecondRestart = (thirdRuntime.database.driver.prepare(
+        `SELECT COUNT(*) AS cnt FROM diagnosis_catalog WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND code IN ('Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51')`,
+      ).get() as { cnt: number }).cnt
+      expect(countAfterSecondRestart).toBe(5)
+    } finally {
+      await thirdRuntime?.close()
+      await secondRuntime?.close()
+      await firstRuntime?.close()
+      await rm(directory, { force: true, recursive: true })
     }
   })
 })

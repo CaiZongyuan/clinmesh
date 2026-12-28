@@ -12,6 +12,29 @@ const catalogRowSchema = z.object({
 
 export type CatalogSearchRow = z.infer<typeof catalogRowSchema>
 
+export interface DiagnosisCatalogSeedEntry {
+  readonly itemId: string
+  readonly codeSystem: string
+  readonly code: string
+  readonly nameZh: string
+  readonly nameEn: string
+}
+
+export function toDiagnosisCatalogSeedEntry(diagnosis: {
+  readonly id: string
+  readonly codeSystem: string
+  readonly code: string
+  readonly name: string
+}): DiagnosisCatalogSeedEntry {
+  return {
+    itemId: diagnosis.id,
+    codeSystem: diagnosis.codeSystem,
+    code: diagnosis.code,
+    nameZh: diagnosis.name,
+    nameEn: diagnosis.name,
+  }
+}
+
 const inpatientLabPriceRowSchema = z.object({
   availableScopesJson: z.string(),
   code: z.string(),
@@ -1972,6 +1995,35 @@ export class HospitalCatalogRepository {
     for (const diagnosis of diagnoses) {
       insertDiagnosis.run(workspaceId, epoch, ...diagnosis)
     }
+  }
+
+  /**
+   * 幂等就地补齐已有工作区／世代中缺失的基线诊断目录项，不覆盖或递增已存在条目的版本。
+   */
+  insertDiagnosisCatalogIfAbsent(
+    workspaceId: string,
+    epoch: string,
+    diagnoses: readonly DiagnosisCatalogSeedEntry[],
+  ): number {
+    const insertDiagnosis = this.#database.driver.prepare(`
+      INSERT OR IGNORE INTO diagnosis_catalog (
+        workspace_id, epoch, item_id, code_system, code, name_zh, name_en,
+        version, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)
+    `)
+    let inserted = 0
+    for (const diagnosis of diagnoses) {
+      inserted += insertDiagnosis.run(
+        workspaceId,
+        epoch,
+        diagnosis.itemId,
+        diagnosis.codeSystem,
+        diagnosis.code,
+        diagnosis.nameZh,
+        diagnosis.nameEn,
+      ).changes
+    }
+    return inserted
   }
 
   readOutpatientMedicationItem(

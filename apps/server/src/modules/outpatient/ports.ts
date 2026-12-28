@@ -77,9 +77,9 @@ import {
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { DoctorRecommendationMedicationCatalogItem } from '../pharmacy/ports.ts'
 import { WorkflowError, type WorkflowErrorCode } from './domain/workflow-error.ts'
-import type { ConsultationTurnDto } from './domain/outpatient-rules.ts'
+import { resolveChangesetDiagnosisSetPrimaryState, type ConsultationTurnDto } from './domain/outpatient-rules.ts'
 
-export { WorkflowError, type WorkflowErrorCode }
+export { resolveChangesetDiagnosisSetPrimaryState, WorkflowError, type WorkflowErrorCode }
 export type { ConsultationTurnDto }
 
 // ── Narrow Catalog & External Context Ports ─────────────────────────────────
@@ -431,6 +431,8 @@ export interface OutpatientChangesetSignBaseline {
   readonly latestSignedCompositionId?: string | undefined
   readonly latestSignedCompositionVersion?: string | undefined
   readonly hasConfirmedPrimaryDiagnosis: boolean
+  readonly hasDefinitivePrimaryDiagnosis?: boolean | undefined
+  readonly requiresSameVisitReview?: boolean | undefined
 }
 
 export interface OutpatientChangesetExecutionResult {
@@ -1163,6 +1165,8 @@ export {
 
 export interface OutpatientMedicationConclusionEvaluation {
   readonly recorded: boolean
+  readonly hasActivePrescription?: boolean | undefined
+  readonly hasNoMedicationConclusion?: boolean | undefined
   readonly hasPendingDraft: boolean
   readonly enforced: boolean
   readonly source?: string | undefined
@@ -1180,6 +1184,8 @@ export interface OutpatientMedicationConclusionPort {
 export interface OutpatientMedicationConclusionExtensionPort {
   evaluate(context: ActorContext, caseId: string): {
     readonly recorded: boolean
+    readonly hasActivePrescription?: boolean | undefined
+    readonly hasNoMedicationConclusion?: boolean | undefined
     readonly hasPendingDraft?: boolean | undefined
     readonly enforceWhenPharmacyDisabled?: boolean | undefined
     readonly source?: string | undefined
