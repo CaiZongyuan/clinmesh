@@ -1288,6 +1288,7 @@ export function outpatientReportStatus(
 }
 
 export const encounterCompletionPreviewSchema = z.object({
+  canConfirmNoMedication: z.boolean().optional(),
   reports: z.array(z.object({
     reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
     name: z.string().min(1), revision: z.number().int().positive(),
@@ -2457,6 +2458,7 @@ export const sameVisitReportViewSchema = z.object({
 export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisitReportViewSchema)
 
 export const doctorCaseDetailSchema = z.object({
+  requiresSameVisitReview: z.boolean().optional(),
   timeAdvances: z.array(z.object({
     calibration: z.boolean().optional(),
     minutes: z.number().int().positive(),

@@ -147,7 +147,11 @@ export interface PharmacyOutpatientContextPort {
   assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertNoLegacyPrescriptionOwner(context: ActorContext, caseId: string): void
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+  assertOutpatientOrderPrerequisites(
+    context: ActorContext,
+    caseId: string,
+    purpose?: 'prescription' | 'no-medication',
+  ): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   caseByEncounter(context: ActorContext, encounterId: string): PharmacyOutpatientCaseRow
   readCaseById(

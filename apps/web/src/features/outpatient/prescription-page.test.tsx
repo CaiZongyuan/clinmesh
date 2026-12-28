@@ -22,6 +22,7 @@ import {
 } from './outpatient-changeset.test-support.tsx'
 import { ClinicalDownstreamReturns } from '../clinical-proposal/index.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
 
 type Medication = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>['medications'][number]
@@ -1714,5 +1715,63 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(historyRegion.getByText('无需用药结论')).toBeTruthy()
     expect(historyRegion.getAllByText('已撤回')).toHaveLength(2)
     expect(historyRegion.getByText(/RX-OLD-001/)).toBeTruthy()
+  })
+
+  it('主诊断为初步或疑似时，开具处方仍提示主诊断仍为初步，切换至无需用药不再误报需确诊', async () => {
+    const user = userEvent.setup()
+    const provisionalDetail: DoctorCaseDetail = {
+      ...detail,
+      consultation: { turns: [], version: 1 },
+      clinicalDocument: {
+        signed: [{
+          bundleId: 'bundle-1',
+          compositionId: 'comp-1',
+          compositionVersion: '1',
+          content: {
+            chiefComplaint: '偶发干咳 2 天。',
+            historyOfPresentIllness: '无发热胸闷。',
+            priorMedicalHistory: '无特殊。',
+            physicalExamination: '双肺呼吸音清。',
+            auxiliaryExamination: '无。',
+            assessment: '轻症咳嗽。',
+            disposition: '居家观察。',
+            followUp: '加重复诊。',
+          },
+          documentId: 'doc-1',
+          provenanceId: 'prov-1',
+          revisionNumber: 1,
+          signedAt: NOW,
+        }],
+      },
+      diagnosis: {
+        confirmation: {
+          confirmedAt: NOW,
+          entries: [{
+            catalogItemId: 'diagnosis-cough',
+            code: 'R05',
+            conditionId: 'cond-cough',
+            conditionVersion: '1',
+            display: '咳嗽',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'provisional',
+          }],
+          id: 'confirm-1',
+          provenanceId: 'prov-dx',
+          revisionNumber: 1,
+        },
+        draftVersion: 1,
+      },
+    }
+    renderPage({
+      detail: provisionalDetail,
+      orderGate: resolveOutpatientOrderPrerequisiteGate(provisionalDetail, vi.fn()),
+    })
+
+    // 开具处方视图仍要求确诊主诊断
+    expect(screen.getByText('主诊断仍为初步')).toBeTruthy()
+    // 切换至无需用药视图后，不再误报「主诊断仍为初步」
+    await user.click(screen.getByRole('button', { name: '无需用药' }))
+    expect(screen.queryByText('主诊断仍为初步')).toBeNull()
   })
 })

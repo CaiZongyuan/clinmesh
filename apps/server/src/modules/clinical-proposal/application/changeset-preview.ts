@@ -17,6 +17,9 @@ withChangesetTelemetryAsync,
 type ActorContext
 } from '../../../kernel/index.ts'
 import {
+  resolveChangesetDiagnosisSetPrimaryState,
+} from '../../outpatient/ports.ts'
+import {
 assertEnabledSubjectKind,
 computePreviewPayloadDigest,
 hasAdoptedGroupContent
@@ -232,6 +235,32 @@ export class ChangesetPreviewOrchestrator {
             overridable: issue.severity === 'warning',
             source: issue.source,
           }))
+          if (
+            subject.subjectKind === 'outpatient'
+            && plan.groupKind === 'prescription-sheet'
+            && outpatientBaseline?.hasDefinitivePrimaryDiagnosis !== undefined
+          ) {
+            const diagnosisSetPlan = orderedPlans.find(candidate => candidate.groupKind === 'diagnosis-set')
+            const effectivePrimaryState: 'missing' | 'preliminary' | 'confirmed' = diagnosisSetPlan !== undefined
+              ? resolveChangesetDiagnosisSetPrimaryState(
+                  diagnosisSetPlan.payload,
+                  outpatientBaseline.requiresSameVisitReview === true,
+                )
+              : outpatientBaseline.hasDefinitivePrimaryDiagnosis
+                ? 'confirmed'
+                : outpatientBaseline.hasConfirmedPrimaryDiagnosis
+                  ? 'preliminary'
+                  : 'missing'
+            if (effectivePrimaryState !== 'confirmed') {
+              issues.push({
+                severity: 'hard-block',
+                code: 'DIAGNOSIS_UNCONFIRMED',
+                message: effectivePrimaryState === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
+                overridable: false,
+                source: 'domain',
+              })
+            }
+          }
           if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
             issues.push(unsignedOrderDraftWarningIssue)
           }

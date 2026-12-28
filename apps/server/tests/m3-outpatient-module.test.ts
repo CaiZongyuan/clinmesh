@@ -30,6 +30,7 @@ import {
   classifyPayerTypeFromInsuranceDisplay,
   patientPayerTypeExtensionUrl,
   readPatientPayerTypeExtension,
+  resolveChangesetDiagnosisSetPrimaryState,
 } from '../src/modules/outpatient/domain/outpatient-rules.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -354,6 +355,73 @@ describe('M3.5 Outpatient module', () => {
     })
     expect(ready.canComplete).toBe(true)
     expect(ready.items.every(item => item.status === 'complete')).toBe(true)
+
+    // Mild-observation tier: preliminary primary diagnosis passes only when explicitly allowed, never on zero diagnosis
+    const mildReady = evaluateEncounterCompletionGate({
+      encounterId: 'enc-1',
+      encounterStatus: 'in-progress',
+      encounterVersion: '6',
+      primaryDiagnosisConfirmed: false,
+      primaryDiagnosisPreliminary: true,
+      allowPreliminaryPrimaryDiagnosis: true,
+      signedDocumentContent: defaultOutpatientGateDocument,
+      requiredReportsAcknowledged: true,
+      firstUnacknowledgedReportKind: undefined,
+      medicationConclusionRecorded: true,
+      hasPendingDocumentDraft: false,
+      pendingInvestigationDraftTarget: undefined,
+      hasPendingDiagnosisDraft: false,
+      hasPendingMedicationDraft: false,
+    })
+    expect(mildReady.canComplete).toBe(true)
+    expect(mildReady.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'complete',
+      statusText: '已录初步/观察诊断（无用药路径可完诊）',
+    })
+
+    const strictPreliminary = evaluateEncounterCompletionGate({
+      encounterId: 'enc-1',
+      encounterStatus: 'in-progress',
+      encounterVersion: '6',
+      primaryDiagnosisConfirmed: false,
+      primaryDiagnosisPreliminary: true,
+      allowPreliminaryPrimaryDiagnosis: false,
+      signedDocumentContent: defaultOutpatientGateDocument,
+      requiredReportsAcknowledged: true,
+      firstUnacknowledgedReportKind: undefined,
+      medicationConclusionRecorded: true,
+      hasPendingDocumentDraft: false,
+      pendingInvestigationDraftTarget: undefined,
+      hasPendingDiagnosisDraft: false,
+      hasPendingMedicationDraft: false,
+    })
+    expect(strictPreliminary.canComplete).toBe(false)
+    expect(strictPreliminary.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: '主诊断仍为初步',
+    })
+
+    const zeroDiagnosis = evaluateEncounterCompletionGate({
+      encounterId: 'enc-1',
+      encounterStatus: 'in-progress',
+      encounterVersion: '6',
+      primaryDiagnosisConfirmed: false,
+      primaryDiagnosisPreliminary: false,
+      allowPreliminaryPrimaryDiagnosis: true,
+      signedDocumentContent: defaultOutpatientGateDocument,
+      requiredReportsAcknowledged: true,
+      firstUnacknowledgedReportKind: undefined,
+      medicationConclusionRecorded: true,
+      hasPendingDocumentDraft: false,
+      pendingInvestigationDraftTarget: undefined,
+      hasPendingDiagnosisDraft: false,
+      hasPendingMedicationDraft: false,
+    })
+    expect(zeroDiagnosis.canComplete).toBe(false)
+    expect(zeroDiagnosis.items.find(item => item.code === 'primary-diagnosis-confirmed')).toMatchObject({
+      status: 'incomplete',
+      statusText: '待确认主诊断',
+    })
   })
 
   it('enforces narrowed ModuleHost dependency rules (identity, hospital-catalog, clinical-evidence), allows booting without optional L2 peers, and registers OUTPATIENT_PORT', async () => {
@@ -996,5 +1064,28 @@ describe('M3.5 Outpatient module', () => {
       id: 'pat-3',
       resourceType: 'Patient',
     })).toBeUndefined()
+  })
+
+  it('resolves changeset diagnosis-set primary verification tier with legacyConfirmation parity', () => {
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary', verificationStatus: 'confirmed' }],
+    }, false)).toBe('confirmed')
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary', verificationStatus: 'provisional' }],
+    }, false)).toBe('preliminary')
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary', verificationStatus: 'unconfirmed' }],
+    }, false)).toBe('preliminary')
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary', verificationStatus: 'refuted' }],
+    }, false)).toBe('missing')
+    // Legacy confirmation omitting verificationStatus defaults to confirmed on general visits, provisional on specialist visits
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary' }],
+    }, false)).toBe('confirmed')
+    expect(resolveChangesetDiagnosisSetPrimaryState({
+      items: [{ role: 'primary' }],
+    }, true)).toBe('preliminary')
+    expect(resolveChangesetDiagnosisSetPrimaryState({ items: [] }, false)).toBe('missing')
   })
 })

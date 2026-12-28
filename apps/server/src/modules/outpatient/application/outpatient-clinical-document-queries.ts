@@ -122,6 +122,8 @@ export class OutpatientClinicalDocumentQueries {
       outpatientCase.case_id,
     )
     const medicationConclusionRecorded = !medicationConclusion.enforced || medicationConclusion.recorded
+    const hasConfirmedNoMedicationOnly = medicationConclusion.hasNoMedicationConclusion === true
+      && medicationConclusion.hasActivePrescription !== true
     const clinicalDocumentDraft = this.#context.documents.findStructuredDocumentDraft(
       context,
       outpatientCase.case_id,
@@ -135,12 +137,55 @@ export class OutpatientClinicalDocumentQueries {
     )
     const diagnosisState = this.#context.diagnoses.findDiagnosisState(context, outpatientCase.case_id)
     const hasPendingDiagnosisDraft = hasDiagnosisDraftEntries(diagnosisState?.draft_json)
+
+    let strictBlockEvaluated: boolean | undefined
+    const hasNonMedicationStrictBlock = (): boolean => {
+      if (strictBlockEvaluated !== undefined) return strictBlockEvaluated
+      if (this.#context.requiresSameVisitReview(context, outpatientCase.case_id)) {
+        strictBlockEvaluated = true
+        return true
+      }
+      if (!reportClosure.allClosed) {
+        strictBlockEvaluated = true
+        return true
+      }
+      if (
+        this.#context.hasDiagnostics
+        && this.#context.diagnostics.hasAbnormalOrUnclosedResults?.(context, outpatientCase.case_id, {
+          allowPendingSameVisitReview: signing,
+        }) === true
+      ) {
+        strictBlockEvaluated = true
+        return true
+      }
+      if (this.#context.hasCds) {
+        const quality = this.#context.cds.evaluateOutpatientCompletionQuality(context, {
+          caseId: outpatientCase.case_id,
+          encounterId,
+        })
+        if (quality.redLines.length > 0 || quality.alerts.length > 0) {
+          strictBlockEvaluated = true
+          return true
+        }
+        if (this.#context.cds.hasUndismissedHighRiskBlockingPrompts?.(context, outpatientCase.case_id) === true) {
+          strictBlockEvaluated = true
+          return true
+        }
+      }
+      strictBlockEvaluated = false
+      return false
+    }
+
+    const allowPreliminaryPrimaryDiagnosis = primary === 'preliminary'
+      && hasConfirmedNoMedicationOnly
+      && !hasNonMedicationStrictBlock()
     const basePolicy = evaluateEncounterCompletionGate({
       encounterId,
       encounterStatus: encounter.status,
       encounterVersion: encounter.meta.versionId,
       primaryDiagnosisConfirmed: primary === 'confirmed',
       primaryDiagnosisPreliminary: primary === 'preliminary',
+      allowPreliminaryPrimaryDiagnosis,
       signedDocumentContent: signedDocument?.content,
       requiredReportsAcknowledged: reportClosure.allClosed,
       handoffCount: reportClosure.handoffCount,
@@ -156,15 +201,36 @@ export class OutpatientClinicalDocumentQueries {
       context,
       outpatientCase.case_id,
     ) ?? []
-    if (extraItems.length === 0) return basePolicy
     const allItems = [...basePolicy.items]
     for (const item of extraItems) {
       const existing = allItems.findIndex(candidate => candidate.code === item.code)
       if (existing < 0) allItems.push(item)
       else if (item.status === 'incomplete') allItems[existing] = item
     }
+    const canConfirmNoMedication = signing
+      && encounter.status === 'in-progress'
+      && medicationConclusion.enforced
+      && !medicationConclusion.recorded
+      && !medicationConclusion.hasPendingDraft
+      && medicationConclusion.hasActivePrescription !== true
+      && signedDocument !== undefined
+      && primary !== 'missing'
+      && reportClosure.allClosed
+      && !hasPendingDocumentDraft
+      && !hasPendingDiagnosisDraft
+      && reportClosure.pendingDraftTarget === undefined
+      && allItems.every(item => (
+        item.status === 'complete'
+        || item.code === 'medication-conclusion-recorded'
+        || (item.code === 'primary-diagnosis-confirmed' && primary === 'preliminary')
+      ))
+      && !hasNonMedicationStrictBlock()
+    if (extraItems.length === 0) {
+      return canConfirmNoMedication ? { ...basePolicy, canConfirmNoMedication: true } : basePolicy
+    }
     return {
       ...basePolicy,
+      ...(canConfirmNoMedication ? { canConfirmNoMedication: true } : {}),
       canComplete: encounter.status === 'in-progress'
         && allItems.every(item => item.status === 'complete'),
       items: allItems,
@@ -185,6 +251,7 @@ export class OutpatientClinicalDocumentQueries {
     const signedDocuments = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const latestSigned = signedDocuments.at(-1)
     const confirmedDiagnosis = this.#context.confirmedDiagnoses(context, outpatientCase.case_id)
+    const primaryState = primaryDiagnosisState(confirmedDiagnosis?.entries)
     return {
       caseId: outpatientCase.case_id,
       encounterId: outpatientCase.encounter_id,
@@ -198,7 +265,9 @@ export class OutpatientClinicalDocumentQueries {
             latestSignedCompositionId: latestSigned.compositionId,
             latestSignedCompositionVersion: latestSigned.compositionVersion,
           }),
-      hasConfirmedPrimaryDiagnosis: confirmedDiagnosis?.entries.some(entry => entry.role === 'primary') === true,
+      hasConfirmedPrimaryDiagnosis: primaryState !== 'missing',
+      hasDefinitivePrimaryDiagnosis: primaryState === 'confirmed',
+      requiresSameVisitReview: this.#context.requiresSameVisitReview(context, outpatientCase.case_id),
     }
   }
 

@@ -85,6 +85,12 @@ import {
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { ClinicalDocumentUpdateControl, type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { ClinicalVisitKindControl, type ClinicalVisitKindAction } from './clinical-visit-kind-control.tsx'
+import {
+  MILD_OBSERVATION_CLOSURE_TEMPLATE,
+  MildObservationClosureDialog,
+  resolveMildObservationFieldValue,
+  type MildObservationMergeMode,
+} from './mild-observation-closure.tsx'
 import { DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import {
@@ -1048,6 +1054,166 @@ function ClinicalDocumentPageContent({
   const mutationPending = confirming || controller !== undefined
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
+  const [mildClosureApplying, setMildClosureApplying] = useState(false)
+  const [mildClosureDialogOpen, setMildClosureDialogOpen] = useState(false)
+
+  const hasActivePrescription = detail.medicationConclusion?.prescription !== undefined
+    && !['withdrawn', 'returned'].includes(detail.medicationConclusion.prescription.status)
+  const openPrescriptionGroup = isInProgress
+    ? findOpenDraftGroup(controller?.changeset, 'prescription-sheet')
+    : undefined
+  const hasPrescriptionDraft = detail.medicationConclusion?.draft !== undefined
+    || (
+      openPrescriptionGroup !== undefined
+      && (
+        hasAdoptedGroupContent('prescription-sheet', openPrescriptionGroup.payload)
+        || countSafeUnadoptedDraftsInGroup(openPrescriptionGroup) > 0
+      )
+    )
+  const hasActiveOrDraftInvestigation = (detail.laboratoryRequests?.requests ?? []).some(request => request.status !== 'cancelled')
+    || (detail.examinationRequests?.requests ?? []).some(request => request.status !== 'cancelled')
+    || (detail.imagingRequests?.requests ?? []).some(request => request.status !== 'cancelled')
+    || (detail.pathologyRequests?.requests ?? []).some(request => request.status !== 'cancelled')
+    || detail.laboratoryRequests?.draft !== undefined
+    || detail.examinationRequests?.draft !== undefined
+    || detail.imagingRequests?.draft !== undefined
+    || detail.pathologyRequests?.draft !== undefined
+    || (controller?.changeset?.groups ?? []).some(group => (
+      group.status === 'draft'
+      && group.groupKind === 'investigation-batch'
+      && (
+        hasAdoptedGroupContent('investigation-batch', group.payload)
+        || countSafeUnadoptedDraftsInGroup(group) > 0
+      )
+    ))
+  const canShowMildObservationClosure = !readOnly
+    && !formalCorrectionMode
+    && detail.requiresSameVisitReview !== true
+    && !hasActivePrescription
+    && !hasPrescriptionDraft
+    && !hasActiveOrDraftInvestigation
+
+  const readDoctorWrittenConclusionField = useCallback((field: 'disposition' | 'followUp'): string => {
+    const resolution = resolutions.get(field)
+    const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+    const serverValue = noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string'
+      ? noteGroup.payload[payloadKey]
+      : undefined
+    if (localEdits[field] !== undefined) return localEdits[field].value
+    if (serverValue !== undefined) return serverValue
+    if (resolution?.mode === 'fill') return ''
+    return mergedDocument[field] ?? ''
+  }, [localEdits, mergedDocument, noteGroup, resolutions])
+
+  const applyMildObservationClosure = useCallback(async (mode: MildObservationMergeMode) => {
+    if (controller === undefined || readOnly) return
+    const template = MILD_OBSERVATION_CLOSURE_TEMPLATE[locale]
+    const existingDisposition = readDoctorWrittenConclusionField('disposition')
+    const existingFollowUp = readDoctorWrittenConclusionField('followUp')
+    const nextDisposition = resolveMildObservationFieldValue(existingDisposition, template.disposition, mode)
+    const nextFollowUp = resolveMildObservationFieldValue(existingFollowUp, template.followUp, mode)
+
+    setMildClosureApplying(true)
+    setEditError(null)
+    try {
+      if (debounceTimerRef.current !== undefined) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = undefined
+      }
+      pendingEditsRef.current.delete('disposition')
+      pendingEditsRef.current.delete('followUp')
+      latestEditsRef.current.delete('disposition')
+      latestEditsRef.current.delete('followUp')
+      if (pendingEditsRef.current.size > 0) {
+        await flushEdits(false)
+      }
+
+      const currentGroup = latestNoteGroupRef.current
+      const noteOperations: ClinicianFieldEditOperation[] = []
+      const serverDisposition = currentGroup !== undefined && typeof currentGroup.payload.disposition === 'string'
+        ? currentGroup.payload.disposition
+        : undefined
+      const serverFollowUp = currentGroup !== undefined && typeof currentGroup.payload.followUp === 'string'
+        ? currentGroup.payload.followUp
+        : undefined
+      if (nextDisposition.trim().length > 0 && nextDisposition !== serverDisposition) {
+        noteOperations.push({ kind: 'set', fieldPath: 'clinicalNote.disposition', value: nextDisposition })
+      }
+      if (nextFollowUp.trim().length > 0 && nextFollowUp !== serverFollowUp) {
+        noteOperations.push({ kind: 'set', fieldPath: 'clinicalNote.followUp', value: nextFollowUp })
+      }
+
+      const edits: Array<Parameters<ClinicalChangesetController['enqueueEdit']>[0][number]> = []
+      if (noteOperations.length > 0) {
+        edits.push({
+          groupKind: 'clinical-note',
+          ...(currentGroup ? { groupId: currentGroup.groupId } : {}),
+          action: 'patch',
+          operations: noteOperations,
+        })
+      }
+      const noMedGroup = findOpenDraftGroup(controller.changeset, 'medication-conclusion')
+      const shouldDraftNoMed = detail.medicationConclusion?.noMedication === undefined
+        && !hasActivePrescription
+        && !hasPrescriptionDraft
+        && noMedGroup?.payload.decision !== 'no-medication'
+      if (shouldDraftNoMed) {
+        edits.push({
+          groupKind: 'medication-conclusion',
+          ...(noMedGroup ? { groupId: noMedGroup.groupId } : {}),
+          action: 'patch',
+          operations: [
+            { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+          ],
+        })
+      }
+
+      if (edits.length > 0) {
+        const saved = await controller.enqueueEdit(edits, {
+          expectedRev: controller.changeset?.rev ?? 0,
+        })
+        latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
+      }
+      setLocalEdits(prev => {
+        const next = { ...prev }
+        delete next.disposition
+        delete next.followUp
+        return next
+      })
+      onDocumentChange({
+        ...latestWorkingDocumentRef.current,
+        disposition: nextDisposition,
+        followUp: nextFollowUp,
+      })
+      setMildClosureDialogOpen(false)
+    } catch (error) {
+      setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
+    } finally {
+      setMildClosureApplying(false)
+    }
+  }, [
+    controller,
+    detail.medicationConclusion?.noMedication,
+    flushEdits,
+    hasActivePrescription,
+    hasPrescriptionDraft,
+    locale,
+    messages.serviceErrorDescription,
+    onDocumentChange,
+    readDoctorWrittenConclusionField,
+    readOnly,
+  ])
+
+  const handleMildObservationClosureClick = useCallback(() => {
+    const existingDisposition = readDoctorWrittenConclusionField('disposition')
+    const existingFollowUp = readDoctorWrittenConclusionField('followUp')
+    if (existingDisposition.trim().length > 0 || existingFollowUp.trim().length > 0) {
+      setMildClosureDialogOpen(true)
+      return
+    }
+    void applyMildObservationClosure('replace')
+  }, [applyMildObservationClosure, readDoctorWrittenConclusionField])
+
   const reportReview = (field: keyof ClinicalDocumentContent) => {
     if (!reportSummary || reportSummary.status === 'stale' || !needsReportReview(field)) return
     return reportReviewDecision(reportSummary, mergedDocument[field] ?? '', zh,
@@ -1100,6 +1266,24 @@ function ClinicalDocumentPageContent({
             handleFieldChange(field, value, fromDraft)
           }}
           onDismissDraft={handleDismissDraft}
+          mildObservationClosureAction={canShowMildObservationClosure ? (
+            <div className="cm-emr-edit-only cm-emr-print-hide flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 font-sans text-xs">
+              <span className="min-w-0 text-muted-foreground">
+                {zh ? '轻症观察／健康咨询（无需开药）可一键填入居家观察与红旗预警模板并起草无需用药' : 'Mild observation / health counseling: draft safety-net advice and no-medication conclusion'}
+              </span>
+              <Button
+                agentResponsibility
+                data-mild-observation-closure=""
+                disabled={readOnly || mutationPending || mildClosureApplying}
+                onClick={handleMildObservationClosureClick}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '按轻症观察结案' : 'Mild observation closure'}
+              </Button>
+            </div>
+          ) : null}
           pending={mutationPending}
           updates={updates}
         />
@@ -1430,6 +1614,14 @@ function ClinicalDocumentPageContent({
           {renderSingleTrackEditor()}
         </form>
       )}
+      <MildObservationClosureDialog
+        applying={mildClosureApplying}
+        locale={locale}
+        messages={messages}
+        onApply={mode => { void applyMildObservationClosure(mode) }}
+        onOpenChange={setMildClosureDialogOpen}
+        open={mildClosureDialogOpen}
+      />
       </RecordEditing.Provider>
     </section>
   )
@@ -1686,6 +1878,7 @@ function ClinicalRecordEditor({
   onBlur,
   onChange,
   onDismissDraft,
+  mildObservationClosureAction,
   pending,
   updates,
   historyRequirements,
@@ -1721,6 +1914,7 @@ function ClinicalRecordEditor({
   onBlur: () => void
   onChange: (field: keyof ClinicalDocumentContent, value: string, adoptedFromDraftId?: string) => void
   onDismissDraft: (draftId: string) => void
+  mildObservationClosureAction?: ReactNode
   pending: boolean
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
@@ -1981,7 +2175,8 @@ function ClinicalRecordEditor({
   const renderedLeading = leadingFields.map(mapFieldSpec)
   const renderedReproductive = reproductiveFields.map(mapFieldSpec)
   const renderedExam = examFields.map(mapFieldSpec)
-  const renderedConclusion = conclusionFields.map(mapFieldSpec)
+  const renderedAssessment = mapFieldSpec(conclusionFields[0]!)
+  const renderedDispositionAndFollowUp = conclusionFields.slice(1).map(mapFieldSpec)
 
   return (
     <FieldGroup className={paperStackClassName}>
@@ -1989,7 +2184,9 @@ function ClinicalRecordEditor({
       {renderedReproductive}
       {renderedExam}
       <ClinicalDocumentPaperDiagnosisSection diagnoses={diagnoses} locale={locale} />
-      {renderedConclusion}
+      {renderedAssessment}
+      {mildObservationClosureAction}
+      {renderedDispositionAndFollowUp}
       {folded.length > 0 && (
         <div className="cm-emr-edit-only cm-emr-print-hide flex flex-wrap gap-1 pt-1 font-sans text-muted-foreground">
           {folded.map(({ field, label }) => (

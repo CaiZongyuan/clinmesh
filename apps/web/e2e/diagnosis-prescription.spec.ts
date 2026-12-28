@@ -165,12 +165,13 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   expect((await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(1)
   await openWorkspaceTab(page, '处方')
   await expect(page.getByText('主诊断仍为初步', { exact: true }).first()).toBeVisible()
-  await page.getByRole('button', { name: '无需用药', exact: true }).click()
   await page.getByRole('button', { name: '去确认诊断', exact: true }).click()
   const verify = page.getByRole('dialog', { name: '切换诊断状态', exact: true })
   await expect(verify.getByRole('button', { name: '初步诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await verify.getByRole('button', { name: '初步诊断', exact: true }).click()
   await expect(page.getByRole('button', { name: '去确认诊断' })).toBeFocused()
+  await page.getByRole('button', { name: '无需用药', exact: true }).click()
+  await expect(page.getByText('主诊断仍为初步', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '开具处方', exact: true }).click()
   await openWorkspaceTab(page, '诊断')
   await expect(pendingDiagnoses).toContainText(diagnosis.nameZh)
@@ -684,4 +685,123 @@ test('localizes disallowed prescription row after deterministic execution confli
   } finally {
     proposal.setTestHooks?.(undefined)
   }
+})
+
+test('supports mild-observation non-medication closure via quick record template, provisional R05/Z71.1 codes, and completion modal confirm-no-medication', async ({ browserApp, consultationCase, page }) => {
+  void consultationCase
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+
+  // 1. 确认目录已具备 5 项轻症观察/症状诊断码，并在诊断页直接检索录入 R05 咳嗽（保持初步诊断，不强改确诊）
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  for (const code of ['Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51']) {
+    expect(catalog.diagnoses.some(item => item.code === code), `missing ${code}`).toBe(true)
+  }
+  const cough = catalog.diagnoses.find(item => item.code === 'R05')!
+
+  await openWorkspaceTab(page, '病历')
+  const recordSection = page.locator('[data-changeset-section="record"]')
+  await recordSection.getByLabel('主诉', { exact: true }).fill('偶发干咳 2 天，无发热胸闷。')
+  await recordSection.getByLabel('现病史', { exact: true }).fill('2 天前受凉后偶发干咳，无咳痰、无呼吸困难及胸痛。')
+  await recordSection.getByLabel('既往史', { exact: true }).fill('既往体健，否认慢性心肺疾病。')
+  await recordSection.getByLabel('体格检查', { exact: true }).fill('神志清，咽部轻度充血，双肺呼吸音清。')
+  await recordSection.getByLabel('辅助检查', { exact: true }).fill('本次轻症暂未行特殊检查。')
+  await recordSection.getByLabel('评估', { exact: true }).fill('轻症咳嗽，考虑自限性上呼吸道刺激，建议居家观察。')
+
+  // 点击病历页「按轻症观察结案」：带入安全网处置/随访模板并同步起草无需用药
+  const quickClosureBtn = recordSection.getByRole('button', { name: '按轻症观察结案', exact: true })
+  await expect(quickClosureBtn).toBeVisible()
+  await quickClosureBtn.click()
+  await expect(recordSection.getByLabel('处置', { exact: true })).toHaveValue(/居家观察/)
+  await expect(recordSection.getByLabel('随访', { exact: true })).toHaveValue(/红旗预警/)
+
+  // 诊断页添加 R05 咳嗽（保持初步诊断）
+  await openWorkspaceTab(page, '诊断')
+  await addInlineDiagnosis(page, {
+    query: 'R05',
+    name: cough.nameZh,
+    code: cough.code,
+    status: '初步诊断',
+  })
+
+  // 通过标准底部签批栏一次按序签署病历 + 初步主诊断 + 无需用药结论
+  await signChangesetInWorkspace(page, { expectedGroups: 3 })
+
+  // 完诊核对：初步主诊断在无用药轻症观察路径下显示可完诊，无需改为确诊即可签署完诊
+  await page.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
+  const reviewDialog = page.getByRole('dialog', { name: '完诊核对', exact: true })
+  await expect(reviewDialog).toContainText('初步/观察（无用药路径可完诊）')
+  const completeBtn = reviewDialog.getByRole('button', { name: '签署并完诊', exact: true })
+  await expect(completeBtn).toBeEnabled()
+  await completeBtn.click()
+  await expect(page.getByText('完诊列表可查')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('allows one-click confirm-no-medication inside completion modal when record and provisional diagnosis are signed', async ({ browserApp, consultationCase, page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+
+  // 已签首版病历（含处置/随访）
+  await signInitialOutpatientRecordAndRefresh(page, browserApp.origin, consultationCase.outpatientCaseId, {
+    assessment: '健康咨询，查体未见明显异常。',
+    chiefComplaint: '担心近期劳累影响健康前来咨询。',
+    disposition: '暂无需药物治疗，建议规律作息与居家观察。',
+    followUp: '如出现持续高热、胸闷胸痛或呼吸困难立即返院。',
+    historyOfPresentIllness: '无明确发热、胸痛、咳嗽等不适。',
+    menstrualHistory: '患者自述已绝经。',
+    obstetricHistory: '患者自述孕2产2。',
+    physicalExamination: '神志清楚，心肺腹查体未见异常。',
+  })
+
+  // 录入 Z71.1 观察诊断（初步诊断）并签署，暂不记录用药结论
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const observation = catalog.diagnoses.find(item => item.code === 'Z71.1')!
+  await openWorkspaceTab(page, '诊断')
+  await addInlineDiagnosis(page, {
+    query: 'Z71.1',
+    name: observation.nameZh,
+    code: observation.code,
+    status: '初步诊断',
+  })
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+
+  // 直接点开完诊核对弹窗：在用药结论行旁一键「确认无需用药」，随后直接「签署并完诊」
+  await page.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
+  const reviewDialog = page.getByRole('dialog', { name: '完诊核对', exact: true })
+  const confirmNoMedBtn = reviewDialog.getByRole('button', { name: '确认无需用药', exact: true })
+  await expect(confirmNoMedBtn).toBeVisible()
+  await confirmNoMedBtn.click()
+  await expect(reviewDialog).toContainText('初步/观察（无用药路径可完诊）')
+  const completeBtn = reviewDialog.getByRole('button', { name: '签署并完诊', exact: true })
+  await expect(completeBtn).toBeEnabled()
+  await completeBtn.click()
+  await expect(page.getByText('完诊列表可查')).toBeVisible()
+  expect(errors).toEqual([])
 })

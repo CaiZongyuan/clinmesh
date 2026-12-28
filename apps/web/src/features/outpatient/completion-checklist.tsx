@@ -64,11 +64,16 @@ type ReviewRow = {
   item?: EncounterCompletionItem
 }
 
-export function EncounterCompletionChecklist({ completion, detail, documents, locale, messages, onNavigate }: {
+export function EncounterCompletionChecklist({ completion, detail, documents, locale, medicationConclusionAction, messages, onNavigate }: {
   completion: EncounterCompletionPreview
   detail?: DoctorCaseDetail | undefined
   documents?: readonly ExternalDocument[] | undefined
   locale: WorkspaceLocale
+  medicationConclusionAction?: {
+    readonly label: string
+    readonly onSubmit: () => void
+    readonly pending: boolean
+  } | undefined
   messages: WorkspaceMessages
   onNavigate?: (target: EncounterCompletionTarget) => void
 }): React.JSX.Element {
@@ -87,9 +92,13 @@ export function EncounterCompletionChecklist({ completion, detail, documents, lo
   }
   const complete = (code: EncounterCompletionItem['code']) =>
     completion.items.some(item => item.code === code && item.status === 'complete')
+  const primaryVerified = primary?.verificationStatus === undefined || primary.verificationStatus === 'confirmed'
   append('primary-diagnosis-confirmed', zh ? '主诊断' : 'Primary diagnosis',
     primary && complete('primary-diagnosis-confirmed')
-      ? `${primary.display} ${primary.code} · ${zh ? '已确认' : 'Confirmed'}` : undefined)
+      ? primaryVerified
+        ? `${primary.display} ${primary.code} · ${zh ? '已确认' : 'Confirmed'}`
+        : `${primary.display} ${primary.code} · ${zh ? '初步/观察（无用药路径可完诊）' : 'Provisional/observation (eligible without medication)'}`
+      : undefined)
   append('clinical-document-signed', zh ? '门诊病历' : 'Record',
     record && complete('clinical-document-signed')
       ? [zh ? `第 ${record.revisionNumber} 版` : `v${record.revisionNumber}`,
@@ -123,12 +132,26 @@ export function EncounterCompletionChecklist({ completion, detail, documents, lo
     {rows.map(({ item, label, value, complete }) => {
       const goTo = !complete && item && onNavigate && (item.code !== 'required-reports-acknowledged' || !unread)
         ? completionGoToLabels(item, locale, messages) : undefined
+      const showConfirmNoMed = !complete
+        && item?.code === 'medication-conclusion-recorded'
+        && medicationConclusionAction !== undefined
       return <li key={item?.code ?? 'external'} className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm">
         {complete
           ? <CheckCircleIcon aria-label={zh ? '已完成' : 'Complete'} className="size-4 shrink-0 text-success" />
           : <CircleAlertIcon aria-label={zh ? '待处理' : 'Pending'} className="size-4 shrink-0 text-warning" />}
         <span className="w-16 shrink-0 sm:w-28 text-muted-foreground">{label}</span>
         <span className="min-w-0 flex-1 whitespace-pre-line break-words">{value}</span>
+        {showConfirmNoMed ? (
+          <Button
+            data-agent-confirm={medicationConclusionAction.label}
+            disabled={medicationConclusionAction.pending}
+            onClick={medicationConclusionAction.onSubmit}
+            size="xs"
+            type="button"
+          >
+            {medicationConclusionAction.pending ? (zh ? '确认中…' : 'Confirming…') : medicationConclusionAction.label}
+          </Button>
+        ) : null}
         {goTo && item && <Button aria-label={goTo.aria} onClick={() => onNavigate?.(item.target)} size="xs" type="button" variant="outline">
           {goTo.visible}
         </Button>}

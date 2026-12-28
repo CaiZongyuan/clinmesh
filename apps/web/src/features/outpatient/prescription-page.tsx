@@ -1146,7 +1146,7 @@ function PrescriptionPageContent({
           if (reason && noMedEditRef.current === reason) void flushNoMedReason(reason.value, reason.adoptedFromDraftId, true, reviewReason ? true : reason.confirmStale)
         }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
       </div> : null}
-      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
+      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
     </section>
   )
 

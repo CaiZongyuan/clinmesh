@@ -135,7 +135,12 @@
       { "id": "diagnosis-heart-failure", "code": "I50.9", "name": "心力衰竭", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
       { "id": "diagnosis-dyslipidemia", "code": "E78.5", "name": "血脂异常", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
       { "id": "diagnosis-chronic-kidney-disease", "code": "N18.9", "name": "慢性肾脏病", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
-      { "id": "diagnosis-pneumonia", "code": "J18.9", "name": "肺炎", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 }
+      { "id": "diagnosis-pneumonia", "code": "J18.9", "name": "肺炎", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-observation-suspected-condition", "code": "Z03.9", "name": "疑为疾病或情况的观察（临床观察）", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-feared-complaint-no-diagnosis", "code": "Z71.1", "name": "担心患病但未发现异常（咨询后未见明显异常）", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-health-counseling", "code": "Z71.9", "name": "健康咨询", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-cough", "code": "R05", "name": "咳嗽", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 },
+      { "id": "diagnosis-headache", "code": "R51", "name": "头痛", "codeSystem": "http://hl7.org/fhir/sid/icd-10", "priceFen": 0 }
     ],
     "investigations": [
       {

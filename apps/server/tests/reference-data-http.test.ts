@@ -787,6 +787,16 @@ describe('Reference Data HTTP contract', () => {
         expect(result.items.map(item => item.code)).toEqual(expectedCodes)
       }
     }
+    for (const code of ['Z03.9', 'Z71.1', 'Z71.9', 'R05', 'R51'] as const) {
+      const conceptId = `preview-diagnosis:${code}`
+      const diagnosisResponse = await runtime.app.request(
+        `/api/his/v1/reference-catalogs/diagnoses?${new URLSearchParams({ conceptId })}`,
+        { headers: { cookie } },
+      )
+      expect(diagnosisResponse.status).toBe(200)
+      const diagnosisResult = referenceDiagnosisCatalogSearchSchema.parse(await diagnosisResponse.json())
+      expect(diagnosisResult.items).toEqual([expect.objectContaining({ code, id: conceptId })])
+    }
   })
 
   it('keeps seed and anchor fallback disabled in live even when running in development mode', async () => {

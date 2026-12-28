@@ -286,6 +286,51 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#requests.openRequestStatuses(context, caseId)
   }
 
+  /**
+   * 极窄只读查询：判断门诊病例是否存在未闭合报告、结构化异常／危急检验检查结果，
+   * 或非取消的自由文本放射／病理申请（无结构化 normal 判定，默认 fail-closed 走严格档）。
+   */
+  hasAbnormalOrUnclosedResults(
+    context: ActorContext,
+    caseId: string,
+    options?: { readonly allowPendingSameVisitReview?: boolean | undefined },
+  ): boolean {
+    const statuses = this.openRequestStatuses(context, caseId)
+    if (statuses.length === 0) return false
+    const allowReported = options?.allowPendingSameVisitReview === true
+      && this.pendingSameVisitReview(context, caseId) !== undefined
+    if (statuses.some(status => status !== 'acknowledged' && !(allowReported && status === 'reported'))) {
+      return true
+    }
+    const labRequests = this.laboratoryState(context, caseId)?.requests ?? []
+    for (const request of labRequests) {
+      if (request.status === 'cancelled') continue
+      if (request.report === undefined || request.report.results.length === 0) return true
+      if (request.report.results.some(result => (
+        ('critical' in result && result.critical === true) || result.interpretation !== 'normal'
+      ))) {
+        return true
+      }
+    }
+    for (const request of this.examinationState(context, caseId).requests) {
+      if (request.status === 'cancelled') continue
+      if (request.report === undefined || request.report.results.length === 0) return true
+      if (request.report.results.some(result => (
+        result.critical === true || result.interpretation !== 'normal'
+      ))) {
+        return true
+      }
+    }
+    // 放射影像与病理切片报告以自由文本所见／印象为主，缺少结构化正常标记，凡存在未取消申请均保守归入严格档。
+    if (this.imagingState(context, caseId).requests.some(request => request.status !== 'cancelled')) {
+      return true
+    }
+    if (this.pathologyState(context, caseId).requests.some(request => request.status !== 'cancelled')) {
+      return true
+    }
+    return false
+  }
+
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void {
     if (this.#outpatientHost.assertDoctorCaseAccessible !== undefined) {
       this.#outpatientHost.assertDoctorCaseAccessible(context, caseId)

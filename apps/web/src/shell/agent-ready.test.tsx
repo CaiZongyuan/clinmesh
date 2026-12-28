@@ -830,5 +830,6 @@ describe('Agent-ready UI SDK contracts', () => {
     expect(labels).toContain('打印病历')
     expect(screen.getByRole('button', { name: '全部采纳 1' }).hasAttribute('data-agent-responsibility')).toBe(true)
     expect(screen.getByRole('button', { name: '采纳' }).hasAttribute('data-agent-responsibility')).toBe(true)
+    expect(screen.getByRole('button', { name: '按轻症观察结案' }).hasAttribute('data-agent-responsibility')).toBe(true)
   })
 })

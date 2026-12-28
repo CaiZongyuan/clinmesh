@@ -139,8 +139,13 @@ export class OutpatientWorkflowContext {
         const extension = this.#medicationConclusionExtension?.evaluate(context, caseId)
         if (this.#hasPharmacy) {
           const status = this.#pharmacy.medicationCompletionStatus(context, caseId)
+          const hasActivePrescription = status.hasIssuedPrescription || extension?.hasActivePrescription === true
+          const hasNoMedicationConclusion = !hasActivePrescription
+            && (status.hasNoMedicationConclusion || extension?.hasNoMedicationConclusion === true)
           return {
             enforced: status.prescriptionConclusionSupported || extension?.recorded === true,
+            hasActivePrescription,
+            hasNoMedicationConclusion,
             hasPendingDraft: status.hasDraft || extension?.hasPendingDraft === true,
             recorded: status.hasIssuedPrescription
               || status.hasNoMedicationConclusion
@@ -153,6 +158,8 @@ export class OutpatientWorkflowContext {
         if (extension !== undefined) {
           return {
             enforced: extension.enforceWhenPharmacyDisabled ?? true,
+            hasActivePrescription: extension.hasActivePrescription === true,
+            hasNoMedicationConclusion: extension.hasNoMedicationConclusion === true,
             hasPendingDraft: extension.hasPendingDraft ?? false,
             recorded: extension.recorded,
             source: extension.source ?? 'external-approved-order',
@@ -160,6 +167,8 @@ export class OutpatientWorkflowContext {
         }
         return {
           enforced: false,
+          hasActivePrescription: false,
+          hasNoMedicationConclusion: false,
           hasPendingDraft: false,
           recorded: true,
           source: 'pharmacy-disabled',
@@ -642,7 +651,11 @@ export class OutpatientWorkflowContext {
     return this.cases.findSubjectBinding(context, caseId)?.visit_type_id === 'visit-specialist-cad'
   }
 
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string, purpose: 'investigation' | 'medication'): void {
+  assertOutpatientOrderPrerequisites(
+    context: ActorContext,
+    caseId: string,
+    purpose: 'investigation' | 'prescription' | 'no-medication',
+  ): void {
     if (!this.consultations.hasConsultation(context, caseId)) return
     if (this.documents.findSignedDocumentRoot(context, caseId) === undefined) {
       throw new WorkflowError(
@@ -651,15 +664,23 @@ export class OutpatientWorkflowContext {
       )
     }
     const primary = primaryDiagnosisState(this.confirmedDiagnoses(context, caseId)?.entries)
-    if (primary === 'missing' || (purpose === 'medication' && primary !== 'confirmed')) {
+    if (primary === 'missing' || (purpose === 'prescription' && primary !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。'
-          : primary === 'preliminary' ? '主诊断仍为初步' : '确认用药结论前须有已确认的主诊断。',
+        purpose === 'investigation'
+          ? '开立检查前须先记录一条未排除的主诊断。'
+          : purpose === 'no-medication'
+            ? '确认无需用药前须先记录一条未排除的主诊断。'
+            : primary === 'preliminary'
+              ? '主诊断仍为初步'
+              : '确认用药结论前须有已确认的主诊断。',
       )
     }
-    if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
-      && !this.reportClosure.evaluate(context, caseId).allClosed) {
+    if (
+      (purpose === 'prescription' || purpose === 'no-medication')
+      && this.requiresSameVisitReview(context, caseId)
+      && !this.reportClosure.evaluate(context, caseId).allClosed
+    ) {
       throw new WorkflowError('WORKFLOW_CONFLICT', '本次就诊的必要报告尚未全部回报并确认已阅，请复核每份报告的最新版本。')
     }
   }

@@ -195,6 +195,8 @@ export class ChangesetLifecycleHooks {
     caseId: string,
   ): {
     readonly recorded: boolean
+    readonly hasActivePrescription?: boolean | undefined
+    readonly hasNoMedicationConclusion?: boolean | undefined
     readonly hasPendingDraft?: boolean | undefined
     readonly enforceWhenPharmacyDisabled?: boolean | undefined
     readonly source?: string | undefined
@@ -203,6 +205,8 @@ export class ChangesetLifecycleHooks {
     if (committed !== undefined) {
       return {
         recorded: true,
+        hasActivePrescription: committed.group_kind === 'prescription-sheet',
+        hasNoMedicationConclusion: committed.group_kind === 'medication-conclusion',
         hasPendingDraft: false,
         enforceWhenPharmacyDisabled: true,
         source: committed.execution_binding === 'external-write-port'
@@ -212,6 +216,8 @@ export class ChangesetLifecycleHooks {
     }
     return {
       recorded: false,
+      hasActivePrescription: false,
+      hasNoMedicationConclusion: false,
       hasPendingDraft: false,
       enforceWhenPharmacyDisabled: true,
       source: 'clinical-proposal-external-directive',
