@@ -435,4 +435,40 @@ describe('verifyProductionArtifacts', () => {
     expect(result.violations.some(v => v.category === 'docs-portal' && v.target === 'web')).toBe(true)
     expect(result.violations.some(v => v.category === 'local-dev-launcher' && v.target === 'server')).toBe(true)
   })
+
+  it('rejects bare CJS require/__dirname/__filename and inlined undici/pdfjs/openjpeg/typescript in server ESM bundles', async () => {
+    const root = createFixture({
+      ...cleanFixtureFiles(),
+      'apps/server/dist/assets/leaked-undici.js': 'const http2 = require("node:http2"); export class ProxyAgent extends DispatcherBase {}\n',
+      'apps/server/dist/assets/leaked-pdf.js': 'GlobalWorkerOptions.workerSrc ||= "./pdf.worker.mjs";\n',
+      'apps/server/dist/assets/leaked-openjpeg.js': 'var OpenJPEGWASM = (() => __dirname + "/");\n',
+      'apps/server/dist/drg-rules-prepare.js': 'function isFileSystemCaseSensitive() { return __filename; }\n',
+    })
+    const result = await verifyProductionArtifacts(root)
+
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'esm-cjs-leak',
+      file: 'apps/server/dist/assets/leaked-undici.js',
+    }))
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'inlined-runtime-dependency',
+      file: 'apps/server/dist/assets/leaked-undici.js',
+    }))
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'inlined-runtime-dependency',
+      file: 'apps/server/dist/assets/leaked-pdf.js',
+    }))
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'esm-cjs-leak',
+      file: 'apps/server/dist/assets/leaked-openjpeg.js',
+    }))
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'inlined-runtime-dependency',
+      file: 'apps/server/dist/assets/leaked-openjpeg.js',
+    }))
+    expect(result.violations).toContainEqual(expect.objectContaining({
+      category: 'inlined-runtime-dependency',
+      file: 'apps/server/dist/drg-rules-prepare.js',
+    }))
+  })
 })
