@@ -614,11 +614,23 @@ export function CaseDetail({
     function locate() {
       const rootEl = detailRoot.current
       let targetEl: HTMLElement | null = null
-      if (rootEl !== null && target.fieldPath !== undefined) {
-        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(target.fieldPath)
-          : target.fieldPath.replace(/"/g, '\\"')
+      const escapeSelectorValue = (value: string) => (
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(value)
+          : value.replace(/"/g, '\\"')
+      )
+      if (rootEl !== null && target.primaryDiagnosis === true) {
+        targetEl = rootEl.querySelector<HTMLElement>('[data-diagnosis-action], [data-diagnosis-edit], [data-primary-verification]')
+      }
+      if (targetEl === null && rootEl !== null && target.fieldPath !== undefined) {
+        const escaped = escapeSelectorValue(target.fieldPath)
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escaped}"]`)
+        if (targetEl === null) {
+          const normalizedRowPath = target.fieldPath.replace(/(\[[^\]]+\])\..*$/u, '$1')
+          if (normalizedRowPath !== target.fieldPath) {
+            targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-field="${escapeSelectorValue(normalizedRowPath)}"]`)
+          }
+        }
         if (targetEl === null && target.fieldPath.startsWith('clinicalNote.')) {
           const scalarKey = target.fieldPath.slice('clinicalNote.'.length) as ClinicalNotePayloadScalarKey
           const docKey = NOTE_TO_CLINICAL_DOCUMENT_FIELD[scalarKey]
@@ -642,6 +654,12 @@ export function CaseDetail({
       }
       observer.disconnect()
       scrollAndFlashProposalElement(targetEl)
+      if (target.focusTarget === true && targetEl !== null) {
+        const focusable = targetEl.matches('textarea, input, button, [tabindex]')
+          ? targetEl
+          : targetEl.querySelector<HTMLElement>('textarea, input, button')
+        focusable?.focus({ preventScroll: true })
+      }
       clearLocateRequest(nonce)
     }
     const rafId = window.requestAnimationFrame(locate)

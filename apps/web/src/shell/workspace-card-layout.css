@@ -105,7 +105,7 @@
 }
 .clinmesh-card-action-center {
   display: flex;
-  flex: 1 1 16rem;
+  flex: 1 1 12rem;
   justify-content: center;
   min-width: 0;
 }
@@ -116,10 +116,10 @@
 .clinmesh-card-action-end {
   margin-inline-start: auto;
 }
-@container clinmesh-card-main (min-width: 48rem) {
+@container clinmesh-card-main (min-width: 36rem) {
   .clinmesh-card-action[data-has-center] {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(16rem, 26rem) minmax(max-content, 1fr);
+    grid-template-columns: minmax(0, auto) minmax(9rem, 1fr) max-content;
     align-items: center;
   }
   .clinmesh-card-action-start,
@@ -133,6 +133,11 @@
   .clinmesh-card-action-end {
     justify-self: end;
     margin-inline-start: 0;
+  }
+}
+@container clinmesh-card-main (min-width: 44rem) {
+  .clinmesh-card-action[data-has-center] {
+    grid-template-columns: minmax(0, 1fr) minmax(12rem, 26rem) minmax(max-content, 1fr);
   }
 }
 /* The action bar stays above the scrim so a form inside the overlay queue can still be submitted. */

@@ -305,11 +305,13 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   await selectInpatientStage(page, '出院')
   await page.getByLabel('出院处理说明', { exact: true }).fill('患者冠脉情况稳定，拟办理出院门诊衔接')
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
-  await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
-  await expect(signBar.getByRole('checkbox', { name: '出院医嘱', exact: true })).toBeVisible()
-  for (const checkbox of await signBar.getByRole('checkbox').all()) {
+  await signBar.locator('[data-changeset-scope-trigger="true"]').click()
+  const selector = page.locator('[data-changeset-group-selector="true"]')
+  await expect(selector.getByRole('checkbox', { name: '出院医嘱', exact: true })).toBeVisible()
+  for (const checkbox of await selector.getByRole('checkbox').all()) {
     if (await checkbox.getAttribute('aria-label') !== '出院医嘱') await checkbox.uncheck()
   }
+  await page.keyboard.press('Escape')
   const previewResponse = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/preview-sign') && response.request().method() === 'POST')
   const { summary, confirm } = await reviewInpatientChangeset(page, 1)
   const preview = previewClinicalChangesetSignResponseSchema.parse(await (await previewResponse).json())

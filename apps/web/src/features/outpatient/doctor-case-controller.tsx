@@ -655,6 +655,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
             fallback={completionBar}
             previewNoteRef={previewNoteRef}
             priorNote={priorNote}
+            outpatientPrerequisites={detail.data === undefined ? undefined : {
+              clinicalNoteSigned: (detail.data.clinicalDocument?.signed.length ?? 0) > 0,
+              primaryDiagnosisConfirmed: detail.data.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary') === true,
+            }}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
