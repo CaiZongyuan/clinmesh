@@ -149,15 +149,17 @@ function closePrevisitPlaceholderTab(tab: Window | null | undefined): void {
 
 function deliverPrevisitInNewTab(tab: Window | null | undefined, targetUrl: string): boolean {
   if (tab) {
+    if (tab.closed) {
+      return false
+    }
     try {
-      if (!tab.closed) {
-        try { tab.opener = null } catch { /* ignore */ }
-        tab.location.replace(targetUrl)
-        try { tab.focus() } catch { /* ignore */ }
-        return true
-      }
+      try { tab.opener = null } catch { /* ignore */ }
+      tab.location.replace(targetUrl)
+      try { tab.focus() } catch { /* ignore */ }
+      return true
     } catch {
       closePrevisitPlaceholderTab(tab)
+      return false
     }
   }
   try {
@@ -225,6 +227,7 @@ function CaseSelection({
   const [dismissedConflict, setDismissedConflict] = useState(false)
   const [blockedPrevisit, setBlockedPrevisit] = useState<BlockedPrevisitState | null>(null)
   const pendingPrevisitTabRef = useRef<Window | null>(null)
+  const mountedRef = useRef(true)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId
@@ -285,6 +288,18 @@ function CaseSelection({
       if (pendingPrevisitTabRef.current === previsitTab) {
         pendingPrevisitTabRef.current = null
       }
+      if (!mountedRef.current) {
+        closePrevisitPlaceholderTab(previsitTab)
+        await Promise.all([
+          ['golden-case-active'],
+          ['golden-case-pack', scope, selection],
+          ['synthetic-patient-profiles'],
+          ['registration-catalog', workspaceId, epoch],
+          ['doctor-queue'],
+          ['registration-synthetic-cases', workspaceId, epoch],
+        ].map(key => client.invalidateQueries({ queryKey: key })))
+        return
+      }
       setPrompt(null)
       choose(selection)
 
@@ -317,6 +332,7 @@ function CaseSelection({
         ['registration-synthetic-cases', workspaceId, epoch],
       ].map(key => client.invalidateQueries({ queryKey: key })))
 
+      if (!mountedRef.current) return
       if ((previsitOpened || effectivePrevisit === 'ai') && handoff?.outpatientCaseId) {
         onContinue?.(handoff.outpatientCaseId)
       }
@@ -326,6 +342,7 @@ function CaseSelection({
         pendingPrevisitTabRef.current = null
       }
       closePrevisitPlaceholderTab(previsitTab)
+      if (!mountedRef.current) return
       if (!(err instanceof ApiClientError)) return
       const parsedRun = coronaryActiveRunSchema.safeParse(err.details?.activeRun)
       if (err.code === 'GOLDEN_CASE_ALREADY_ACTIVE' && parsedRun.success) {
@@ -367,9 +384,13 @@ function CaseSelection({
     onPendingChange?.(prepare.isPending || end.isPending)
   }, [end.isPending, onPendingChange, prepare.isPending])
 
-  useEffect(() => () => {
-    closePrevisitPlaceholderTab(pendingPrevisitTabRef.current)
-    pendingPrevisitTabRef.current = null
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      closePrevisitPlaceholderTab(pendingPrevisitTabRef.current)
+      pendingPrevisitTabRef.current = null
+    }
   }, [])
 
   function openPrevisitPlaceholderTab(selection: CoronarySelection): Window | null {

@@ -462,6 +462,80 @@ describe('GoldenCaseEntry', () => {
     openSpy.mockRestore()
   })
 
+  it('prepare 尚未返回前组件已卸载时，关闭预开空白页且请求返回后不再重新弹窗或触发 onContinue', async () => {
+    const entryPath = `/p/previsit#${'e'.repeat(43)}`
+    let releasePrepare!: () => void
+    const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve })
+    let prepareResolved = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        await prepareGate
+        prepareResolved = true
+        return Response.json({
+          auditId: 'audit-unmount',
+          requestId: 'req-unmount',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai-previsit-human',
+            packageVersion: '2026-12-15.r1',
+            name: '冠心病门诊评估',
+            nameEn: 'Coronary outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-a',
+              title: '劳力性胸闷三周伴外院资料',
+              titleEn: 'Exertional chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-1',
+              sourceHash: 'a'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'case-unmount',
+              registrationId: 'reg-unmount',
+              encounterId: 'enc-unmount',
+              patientEntryPath: entryPath,
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const placeholderTab = {
+      closed: false,
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      focus: vi.fn(),
+      close: vi.fn(function (this: { closed: boolean }) { this.closed = true }),
+    }
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholderTab as unknown as Window)
+    const onContinue = vi.fn()
+    const { unmount } = renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '开始体验' }))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+
+    // 请求尚在进行时卸载组件：关闭占位页
+    unmount()
+    expect(placeholderTab.close).toHaveBeenCalledTimes(1)
+
+    // 后端随后返回：不得再次 window.open、不得跳转旧页、不得触发 onContinue
+    releasePrepare()
+    await waitFor(() => expect(prepareResolved).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(placeholderTab.location.replace).not.toHaveBeenCalled()
+    expect(onContinue).not.toHaveBeenCalled()
+    openSpy.mockRestore()
+  })
+
   it('previsitMode 为 ai 时进入医生站并展示后台预问诊状态', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
