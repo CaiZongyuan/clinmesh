@@ -1,12 +1,13 @@
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { verifyBuiltDiseasePackExam } from './verify-disease-pack-exam-artifact.ts'
+import { verifyBuiltRuntimeExternals } from './verify-runtime-externals-artifact.ts'
 import { verifyBuiltVoice } from './verify-voice-artifact.ts'
 
 export interface ReleaseArtifactViolation {
   readonly target: 'server'
   readonly file: string
-  readonly category: 'invalid-disease-pack-exam' | 'invalid-voice-adapters'
+  readonly category: 'invalid-disease-pack-exam' | 'invalid-voice-adapters' | 'invalid-runtime-externals'
   readonly detail: string
 }
 
@@ -43,6 +44,17 @@ export async function verifyReleaseArtifacts(
     })
   }
 
+  try {
+    await verifyBuiltRuntimeExternals(rootDir)
+  } catch (error) {
+    violations.push({
+      target: 'server',
+      file: 'apps/server/dist/runtime.js',
+      category: 'invalid-runtime-externals',
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  }
+
   return { violations }
 }
 
@@ -58,7 +70,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Release build artifacts verified cleanly (isolated artifact exam: 8 scenarios, zero model calls; isolated live voice: FunASR + CosyVoice, cloud/browser closed).',
+    'Release build artifacts verified cleanly (isolated artifact exam: 8 scenarios, zero model calls; isolated live voice: FunASR + CosyVoice, cloud/browser closed; isolated runtime externals: HTTP/2 proxy + PDF + OpenJPEG WASM + DRG CLI).',
   )
 }
 

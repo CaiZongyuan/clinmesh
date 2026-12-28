@@ -100,7 +100,7 @@ pnpm guidelines:sync -- --check
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
 - **前端直配、服务端加密凭据与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并测试连通性。个人模型与语音 API Key 经 AES-256-GCM 加密写入服务端独立凭据文件。客户端推理端点仅在允许自带密钥的 `sandbox` 中接受公网 HTTPS 地址。接入本机 Ollama / vLLM 或局域网模型网关时，参照[服务端端点登记](#服务端端点登记)配置服务端默认端点或登记院内端点，再重启服务。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），同时受 `deploymentPolicy.localCliCredentials` 控制（`sandbox` 仅开发模式默认开启，`live` 默认关闭），凭证仅留在服务端回合内存中。
-- **服务端凭据主密钥与密钥轮换**：凭据文件默认存于运行数据目录 `.data/server-credentials.enc.json`（可通过 `CLINMESH_CREDENTIALS_PATH` 覆盖，与业务 SQLite 与 `runtime-assembly.json` 物理分离，文件权限 `0600`），使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）经 HKDF-SHA256 派生 AES-256-GCM 密钥。本地源码开发启动在 `.data/development.env` 生成并持久化缺失的主密钥，已有的 `.data/.dev-credential-master-key` 继续沿用。绕过开发启动引导的 `sandbox` 运行时缺少主密钥时，回退到运行数据目录内的 `.dev-credential-master-key`，缺失时生成该文件（权限 `0600`）。`live` 模式默认关闭 `byok-model-keys` 且必须由部署方通过环境变量提供主密钥，缺失时凡需解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务运行期间按条目 `keyVersion` 解密旧密文并用新密钥写入新条目），随后执行重加密命令并移除旧密钥：
+- **服务端凭据主密钥与密钥轮换**：凭据文件默认存于运行数据目录 `.data/server-credentials.enc.json`（可通过 `CLINMESH_CREDENTIALS_PATH` 覆盖，与业务 SQLite 与 `runtime-assembly.json` 物理分离，文件权限 `0600`），使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）经 HKDF-SHA256 派生 AES-256-GCM 密钥。本地源码开发启动在 `.data/development.env` 生成并持久化缺失的主密钥。`sandbox` 模式下未显式配置 `CLINMESH_CREDENTIAL_MASTER_KEY` 时（含 `pnpm dev:server` 与生产构建直跑 `pnpm --filter @clinmesh/server start` 之间切换），服务端统一按现有 `server-credentials.enc.json` 的 `activeKeyVersion` 在 `.data/development.env`（仅读取主密钥，不加载开发态认证或演示口令）与历史 `.data/.dev-credential-master-key` 之间匹配复用正确密钥，不会因残留 `.dev-credential-master-key` 遮蔽开发主密钥；若现有密文文件与候选密钥均不匹配，服务端拒绝生成新密钥文件并确定返回 `CREDENTIAL_MASTER_KEY_MISMATCH`，仅在全新的空沙箱运行目录内自动生成 `.dev-credential-master-key`（权限 `0600`）。`live` 模式默认关闭 `byok-model-keys` 且完全忽略两份沙箱本地文件，必须由部署方通过环境变量提供主密钥，缺失时凡需解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务运行期间按条目 `keyVersion` 解密旧密文并用新密钥写入新条目），随后执行重加密命令并移除旧密钥：
 
 ```sh
 CLINMESH_CREDENTIAL_MASTER_KEY="<新主密钥>" \
@@ -392,6 +392,8 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 | `CLINMESH_ON_PREM_SPEECH_ENDPOINTS` | URL 或 `<id>=<url>`，支持 HTTP／HTTPS／WS／WSS | `asr=ws://10.10.0.22:8080/asr` |
 
 各变量以逗号分隔条目。启动时校验协议和地址，拒绝内嵌用户名或密码、云元数据、链路本地、保留及未指定地址。诊断标注变量名和条目序号。登记端点可使用院内私网地址，按类别视为院内端点，适用的云端或院外调用开关不限制登记端点。服务端私网主机白名单 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 支持 `host`、`host:port`、`*.domain` 与 IPv4／IPv6 CIDR。
+
+**公网出口代理（`NODE_USE_ENV_PROXY=1`）**：在需要经出口代理访问公网大模型或阿里云百炼云语音的环境中，启动 Server 时设置 `NODE_USE_ENV_PROXY=1` 及标准 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`（兼容小写 `https_proxy` / `http_proxy` / `no_proxy`，仅支持 `http://` 与 `https://` 代理，不支持 `socks5://` / `ALL_PROXY`）；未设置或非 `1` 时全部保持直连。所有命中 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS`、上述已登记院内端点或 `NO_PROXY` 的请求以及院内只读接口探测始终直连。代理派发前仍执行本地 DNS 公网校验与重定向守卫（若宿主机启用了 Clash/TUN Fake-IP 将域名解析到 `198.18.0.0/15`，需为模型与语音域名关闭 Fake-IP 或提供真实公网解析）；代理配置非法或不可达时严格失败关闭且不静默回退直连，详见[安全与可靠性](../architecture/security-and-reliability.md#8-项部署策略服务端加密凭据与能力矩阵)。
 
 ### 诊间单点拉起（Clinician SSO Launch）签名与内嵌配置
 

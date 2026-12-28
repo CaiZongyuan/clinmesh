@@ -76,7 +76,7 @@ export function effectivePort(url: URL): number {
   if (url.port.length > 0) {
     return Number.parseInt(url.port, 10)
   }
-  return url.protocol === 'https:' ? 443 : 80
+  return url.protocol === 'https:' || url.protocol === 'wss:' ? 443 : 80
 }
 
 export function parseIpv4ToUint32(ip: string): number | null {

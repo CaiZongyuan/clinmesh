@@ -307,6 +307,65 @@ function scanDistTarget(
 
 const PRIVATE_KEY_FILENAME_RE = /\.(?:pem|key|p8|p12|pfx)$/i
 const INLINED_QUICKJS_INTERNALS_RE = /\bqjs_init2\b|\bqjs_eval_bytecode\b/
+const BARE_CJS_REQUIRE_RE = /(?<![.\w$])require\(\s*['"]([^'"]+)['"]\s*\)/
+const BARE_CJS_PATH_GLOBAL_RE = /(?<![.\w$])__(?:dirname|filename)\b/
+const INLINED_SERVER_EXTERNAL_PATTERNS: ReadonlyArray<{
+  readonly pkg: string
+  readonly pattern: RegExp
+}> = [
+  { pkg: 'undici', pattern: /\bclass\s+ProxyAgent\s+extends\s+DispatcherBase\b/ },
+  { pkg: 'pdfjs-dist', pattern: /\bGlobalWorkerOptions\.workerSrc\b/ },
+  { pkg: '@cornerstonejs/codec-openjpeg', pattern: /\bvar\s+OpenJPEGWASM\s*=/ },
+  { pkg: 'typescript', pattern: /\bfunction\s+isFileSystemCaseSensitive\b/ },
+]
+
+function verifyServerExternalRuntimeDeps(
+  rootDir: string,
+  violations: ProductionArtifactViolation[],
+): void {
+  const distDir = resolve(rootDir, 'apps/server/dist')
+  if (!existsSync(distDir) || !statSync(distDir).isDirectory()) return
+
+  for (const absFile of walkFiles(distDir)) {
+    if (!['.js', '.mjs'].includes(extname(absFile))) continue
+    const relFromDist = toPosix(relative(distDir, absFile))
+    if (relFromDist.startsWith('disease-packs/')) continue
+    const relFromRoot = toPosix(relative(rootDir, absFile))
+    const content = readFileSync(absFile, 'utf8')
+
+    const reqMatch = BARE_CJS_REQUIRE_RE.exec(content)
+    if (reqMatch !== null) {
+      violations.push({
+        target: 'server',
+        file: relFromRoot,
+        category: 'esm-cjs-leak',
+        detail: `server ESM bundle contains bare require("${reqMatch[1]}"); externalize the originating CJS dependency in apps/server/vite.config.ts`,
+      })
+    }
+
+    const dirMatch = BARE_CJS_PATH_GLOBAL_RE.exec(content)
+    if (dirMatch !== null) {
+      violations.push({
+        target: 'server',
+        file: relFromRoot,
+        category: 'esm-cjs-leak',
+        detail: `server ESM bundle contains bare "${dirMatch[0]}"; externalize the originating CJS dependency in apps/server/vite.config.ts`,
+      })
+    }
+
+    for (const rule of INLINED_SERVER_EXTERNAL_PATTERNS) {
+      const match = rule.pattern.exec(content)
+      if (match !== null) {
+        violations.push({
+          target: 'server',
+          file: relFromRoot,
+          category: 'inlined-runtime-dependency',
+          detail: `${rule.pkg} must stay externalized in server production bundles (found "${match[0]}")`,
+        })
+      }
+    }
+  }
+}
 
 const PROD_SANDBOX_SMOKE_OPERATOR = `
 function evaluate(inputJson) {
@@ -751,6 +810,7 @@ export async function verifyProductionArtifacts(
     violations,
   )
   verifyShippedOfficialDiseasePacks(rootDir, violations)
+  verifyServerExternalRuntimeDeps(rootDir, violations)
   await verifyShippedOperatorSandbox(rootDir, violations)
   const webScanned = scanDistTarget(
     rootDir,
