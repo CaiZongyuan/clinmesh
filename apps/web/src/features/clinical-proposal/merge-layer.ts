@@ -540,6 +540,8 @@ export interface ProposalReceiptTarget {
   readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | 'investigations' | undefined
   readonly investigationKind?: ClinicalChangesetInvestigationKind | undefined
   readonly fieldPath?: string | undefined
+  readonly primaryDiagnosis?: boolean | undefined
+  readonly focusTarget?: boolean | undefined
   readonly groupId?: string | undefined
   readonly groupKind?: ClinicalChangesetGroupKind | undefined
 }

@@ -861,10 +861,11 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   await expect(signBar.getByRole('button', { name: '核对3 组医嘱与记录', exact: true })).toBeVisible()
 
   // 仅勾选「功能检查」发起签批：触发 409 CHANGESET_PREREQUISITE_UNSIGNED，原位出现「一并签署病历与诊断」入口
-  await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
-  const selector = signBar.locator('[data-changeset-group-selector="true"]')
+  await signBar.locator('[data-changeset-scope-trigger="true"]').click()
+  const selector = page.locator('[data-changeset-group-selector="true"]')
   await selector.getByRole('checkbox', { name: '门诊病历', exact: true }).click()
   await selector.getByRole('checkbox', { name: '诊断', exact: true }).click()
+  await page.keyboard.press('Escape')
   await signBar.getByRole('button', { name: '核对1 项检验检查', exact: true }).click()
 
   const prerequisiteNotice = signBar.locator('[data-changeset-prerequisite-notice="true"]')
@@ -1177,4 +1178,178 @@ base('shows graceful notice without crashing when clinical-proposal module is no
   } finally {
     await server.close()
   }
+})
+
+test('#1125 底部签批栏 A+C 融合：分段向上浮层零顶推、退回紧凑胶囊、弹窗内全分区轻闪定位与跳过拦截原地重演签署', async ({
+  page,
+  singleTrackServer: server,
+  outpatientCase,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openStartedOutpatientCase(page, server.origin, server.password)
+
+  const subjectId = outpatientCase.outpatientCaseId
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const fever = catalog.diagnoses.find(item => item.nameZh.includes('上呼吸道')) ?? catalog.diagnoses[0]!
+
+  // 写入患者奥司他韦活动过敏史，制造真实的处方硬拦截
+  const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+  server.runtime.fhir.create(scope, {
+    resourceType: 'AllergyIntolerance',
+    id: randomUUID(),
+    clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }] },
+    verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }] },
+    category: ['medication'],
+    code: { coding: [{ code: 'OSELTAMIVIR', display: '磷酸奥司他韦胶囊过敏' }], text: '磷酸奥司他韦胶囊过敏' },
+    patient: { reference: `Patient/${outpatientCase.patientId}` },
+  })
+
+  // 通过真实变更集接口一次性构造 4 组待签草稿（病历 + 诊断 + 功能检查 + 含过敏冲突药的处方）
+  const endpoint = `${server.origin}/api/his/v1/clinical-changesets`
+  const current = readClinicalChangesetResponseSchema.parse(
+    await (await page.request.get(`${endpoint}?subjectKind=outpatient&subjectId=${subjectId}`)).json(),
+  ).changeset
+  const editResp = await page.request.post(`${endpoint}/actions/edit`, {
+    headers: { origin: server.origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(page, server.origin) },
+    data: {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId,
+        expectedRev: current?.rev ?? 0,
+        edits: [
+          {
+            groupKind: 'clinical-note',
+            action: 'patch',
+            operations: [
+              { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: defaultE2eOutpatientGateDocument.chiefComplaint },
+              { kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: defaultE2eOutpatientGateDocument.historyOfPresentIllness },
+              { kind: 'set', fieldPath: 'clinicalNote.physicalExamination', value: defaultE2eOutpatientGateDocument.physicalExamination },
+              { kind: 'set', fieldPath: 'clinicalNote.assessment', value: defaultE2eOutpatientGateDocument.assessment },
+              { kind: 'set', fieldPath: 'clinicalNote.disposition', value: defaultE2eOutpatientGateDocument.disposition },
+              { kind: 'set', fieldPath: 'clinicalNote.followUp', value: defaultE2eOutpatientGateDocument.followUp },
+            ],
+          },
+          {
+            groupKind: 'diagnosis-set',
+            action: 'patch',
+            operations: [
+              { kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-1', value: { catalogItemId: fever.id, role: 'primary', verificationStatus: 'confirmed' } },
+            ],
+          },
+          {
+            groupKind: 'investigation-batch',
+            investigationKind: 'examination',
+            action: 'patch',
+            operations: [
+              { kind: 'upsert-row', fieldPath: 'investigation.items', rowId: 'exam-1', value: { serviceId: 'examination-ecg-12-lead', indication: '发热伴胸闷排查心电改变' } },
+            ],
+          },
+          {
+            groupKind: 'prescription-sheet',
+            action: 'patch',
+            operations: [
+              { kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-safe', value: { catalogItemId: 'medication-acetaminophen', doseText: '0.5 g', frequencyCode: 'PRN', routeCode: 'PO', quantity: 3 } },
+              { kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-blocked', value: { catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, courseDays: 5 } },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(editResp.status(), await editResp.text()).toBe(200)
+  await page.reload()
+
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  const scopeTrigger = signBar.locator('[data-changeset-scope-trigger="true"]')
+  await expect(scopeTrigger).toBeVisible()
+  await expect(scopeTrigger).toContainText('4/4 项')
+  await expect(signBar.getByRole('button', { name: '核对4 组医嘱与记录', exact: true })).toBeVisible()
+
+  // 1) 三栏宽度下展开向上浮层：底栏高度恒定不增高、正文零横向溢出且浮层锚定在触发器上方
+  const barBoxBefore = await signBar.boundingBox()
+  expect(barBoxBefore).not.toBeNull()
+  expect(barBoxBefore!.height).toBeLessThanOrEqual(60)
+  const triggerBox = await scopeTrigger.boundingBox()
+  expect(triggerBox).not.toBeNull()
+
+  await scopeTrigger.click()
+  const scopePopover = page.locator('[data-changeset-group-selector="true"]')
+  await expect(scopePopover).toBeVisible()
+  const barBoxWithPopover = await signBar.boundingBox()
+  const popoverBox = await scopePopover.boundingBox()
+  expect(barBoxWithPopover!.height).toBeCloseTo(barBoxBefore!.height, 0)
+  expect(popoverBox).not.toBeNull()
+  expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(triggerBox!.y + 4)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await expect(scopePopover).toHaveCount(0)
+
+  // 2) 点击核对 4 组 -> 处方过敏硬拦截；点「返回修改」后底栏零裸列表、高度不变、左下出现紧凑红胶囊
+  await signBar.getByRole('button', { name: '核对4 组医嘱与记录', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: '签署前核对', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('[data-modal-scope-bar="true"]')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '跳过 1 项拦截，先核对可签的 3 组', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '返回修改', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('list', { name: '最近预演问题' })).toHaveCount(0)
+
+  const blockerPill = signBar.locator('[data-changeset-blocker-pill="true"]')
+  await expect(blockerPill).toBeVisible()
+  await expect(blockerPill).toContainText('1 项签批拦截 · 查看')
+  const barBoxAfterReturn = await signBar.boundingBox()
+  expect(barBoxAfterReturn!.height).toBeCloseTo(barBoxBefore!.height, 0)
+
+  // 3) 校验窄屏 390×844 与深色主题下零横向溢出
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => document.documentElement.classList.add('dark'))
+  await expect(scopeTrigger).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+  await page.evaluate(() => document.documentElement.classList.remove('dark'))
+  await page.setViewportSize({ width: 1280, height: 800 })
+
+  // 4) 弹窗内点击处方卡「前往修改 →」自动切至处方页并轻闪定位冲突药行
+  await page.evaluate(() => {
+    const flashed: string[] = []
+    ;(window as unknown as { __signBarFlashed?: string[] }).__signBarFlashed = flashed
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.target instanceof HTMLElement && record.target.getAttribute('data-proposal-locate-flash') === 'true') {
+          flashed.push(record.target.getAttribute('data-changeset-field') ?? '')
+        }
+      }
+    })
+    observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['data-proposal-locate-flash'] })
+  })
+  await signBar.getByRole('button', { name: '核对4 组医嘱与记录', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.locator('[data-preview-group-id]').filter({ hasText: '处方' }).getByRole('button', { name: '前往修改 →', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('[data-changeset-field="prescription.items[rx-blocked]"]')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __signBarFlashed?: string[] }).__signBarFlashed ?? []))
+    .toContain('prescription.items[rx-blocked]')
+
+  // 5) 再次打开弹窗，一键「跳过 1 项拦截，先核对可签的 3 组」原地重演刷新后人工签署，剩余单组自动隐藏分段触发器
+  await signBar.getByRole('button', { name: '核对4 组医嘱与记录', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  const rePreviewResp = page.waitForResponse(
+    response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/preview-sign',
+  )
+  await dialog.getByRole('button', { name: '跳过 1 项拦截，先核对可签的 3 组', exact: true }).click()
+  expect((await rePreviewResp).status()).toBe(200)
+
+  const confirmThreeBtn = dialog.getByRole('button', { name: '签署3 组医嘱与记录', exact: true })
+  await expect(confirmThreeBtn).toBeEnabled()
+  const signResp = page.waitForResponse(
+    response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign',
+  )
+  await confirmThreeBtn.click()
+  expect((await signResp).status()).toBe(200)
+  await expect(dialog).toHaveCount(0)
+
+  // 仅剩 1 组处方待签 -> 右侧分段触发器自动隐藏，保持单按钮零噪音
+  await expect(signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true })).toBeVisible()
+  await expect(signBar.locator('[data-changeset-scope-trigger="true"]')).toHaveCount(0)
 })

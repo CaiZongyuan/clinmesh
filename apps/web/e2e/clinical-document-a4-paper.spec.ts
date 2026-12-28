@@ -556,11 +556,11 @@ test('核对弹窗关闭并同步切换页签后返回病历记录不残留 iner
     await page.reload()
     await openWorkspaceTab(page, '病历')
 
-    // 打开底部「核对1 项诊断」弹窗 -> 点击「核对主诊断」（同帧关闭弹窗并切到「诊断」页签）
+    // 打开底部「核对1 项诊断」弹窗 -> 点击「前往修改 →」（同帧关闭弹窗并切到「诊断」页签）
     await page.getByRole('button', { name: '核对1 项诊断' }).click()
     const signDialog = page.getByRole('alertdialog', { name: '签署前核对' })
     await expect(signDialog).toBeVisible()
-    await signDialog.getByRole('button', { name: '核对主诊断' }).click()
+    await signDialog.getByRole('button', { name: '前往修改 →' }).click()
     await expect(signDialog).toHaveCount(0)
     await expect(page.getByRole('tab', { name: /^诊断/ })).toHaveAttribute('aria-selected', 'true')
 

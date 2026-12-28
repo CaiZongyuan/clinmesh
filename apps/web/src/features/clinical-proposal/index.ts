@@ -33,6 +33,7 @@ export {
   ClinicalSignBar,
   type ClinicalSignBarProps,
 } from './clinical-sign-bar.tsx'
+export type { OutpatientPrerequisiteStatus } from './sign-bar-model.ts'
 export type { ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 export {
   ClinicalFieldIssueList,

@@ -291,10 +291,10 @@ export async function signChangesetInWorkspace(
   await expect(bar).toBeVisible()
 
   if (options.onlyGroupLabels !== undefined && options.onlyGroupLabels.length > 0) {
-    const selectToggle = bar.getByRole('button', { name: '选择签批项', exact: true })
+    const selectToggle = bar.locator('[data-changeset-scope-trigger="true"]')
     if (await selectToggle.isVisible()) {
       await selectToggle.click()
-      const selector = bar.locator('[data-changeset-group-selector="true"]')
+      const selector = page.locator('[data-changeset-group-selector="true"]')
       await expect(selector).toBeVisible()
       const checkboxes = selector.getByRole('checkbox')
       const count = await checkboxes.count()
@@ -307,6 +307,7 @@ export async function signChangesetInWorkspace(
           await cb.click()
         }
       }
+      await page.keyboard.press('Escape')
     }
   }
 

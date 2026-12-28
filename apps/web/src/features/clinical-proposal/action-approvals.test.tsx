@@ -239,3 +239,14 @@ it('精准映射 ROLE_NOT_ALLOWED 与 EXPECTED_VERSION_CONFLICT 而不落入泛�
   expect(screen.queryByText(/内部/)).toBeNull()
   expect(screen.queryByText(/审批未完成/)).toBeNull()
 })
+
+it('待批准 N 通过向上 Popover 浮层（role=dialog）展示且保留 aria-expanded 状态', async () => {
+  mount('outpatient', [proposal(1, { subjectKind: 'outpatient' })])
+  const trigger = await screen.findByRole('button', { name: '待批准 1' })
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(trigger)
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  const popover = document.querySelector<HTMLElement>('[data-changeset-approvals-drawer="true"]')
+  expect(popover).not.toBeNull()
+  expect(popover?.getAttribute('role')).toBe('dialog')
+})
