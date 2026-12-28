@@ -212,9 +212,20 @@ export function CompletedMedicationSection({
         ? latestCohortEntry.prescriptions
         : (detail.medicationConclusion?.prescriptions ?? []))
     : []
-  const displayedPrescriptions: readonly CompletedPrescription[] = activePrescriptions.length > 0 || returnedCurrentPrescriptions.length > 0
-    ? [...activePrescriptions, ...returnedCurrentPrescriptions]
-    : latestInactiveCohortPrescriptions
+  const displayedPrescriptions: readonly CompletedPrescription[] = (
+    activePrescriptions.length > 0 || returnedCurrentPrescriptions.length > 0
+      ? [...activePrescriptions, ...returnedCurrentPrescriptions]
+      : latestInactiveCohortPrescriptions
+  ).toSorted((left, right) => {
+    const leftTime = Date.parse(left.authoredAt)
+    const rightTime = Date.parse(right.authoredAt)
+    const timeDelta = (Number.isNaN(leftTime) ? 0 : leftTime) - (Number.isNaN(rightTime) ? 0 : rightTime)
+    if (timeDelta !== 0) return timeDelta
+    const seqDelta = (left.batchSequence ?? Number.MAX_SAFE_INTEGER) - (right.batchSequence ?? Number.MAX_SAFE_INTEGER)
+    if (seqDelta !== 0) return seqDelta
+    const numberDelta = left.number.localeCompare(right.number)
+    return numberDelta !== 0 ? numberDelta : left.id.localeCompare(right.id)
+  })
   const fallbackWithdrawnNoMedication = displayedPrescriptions.length === 0 && activeNoMedication === undefined
     ? summary.allNoMedications.at(-1)
     : undefined

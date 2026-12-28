@@ -191,6 +191,20 @@ type PrescriptionClinicalCatalog = Extract<
 >
 type PrescriptionMedicationCatalogItem = PrescriptionClinicalCatalog['medications'][number]
 
+function comparePrescriptionsChronologically(
+  left: { readonly authoredAt: string; readonly batchSequence?: number | undefined; readonly number: string; readonly id: string },
+  right: { readonly authoredAt: string; readonly batchSequence?: number | undefined; readonly number: string; readonly id: string },
+): number {
+  const leftTime = Date.parse(left.authoredAt)
+  const rightTime = Date.parse(right.authoredAt)
+  const timeDelta = (Number.isNaN(leftTime) ? 0 : leftTime) - (Number.isNaN(rightTime) ? 0 : rightTime)
+  if (timeDelta !== 0) return timeDelta
+  const seqDelta = (left.batchSequence ?? Number.MAX_SAFE_INTEGER) - (right.batchSequence ?? Number.MAX_SAFE_INTEGER)
+  if (seqDelta !== 0) return seqDelta
+  const numberDelta = left.number.localeCompare(right.number)
+  return numberDelta !== 0 ? numberDelta : left.id.localeCompare(right.id)
+}
+
 function parseAdoptedPrescriptionItems(rawItems: unknown): PrescriptionGroupItem[] {
   if (!Array.isArray(rawItems)) return []
   const items: PrescriptionGroupItem[] = []
@@ -267,7 +281,9 @@ function PrescriptionPageContent({
 
   const withdrawNone = actions.withdrawNoMedication
   const state = detail.medicationConclusion
-  const activePrescriptions = (state?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const activePrescriptions = (state?.prescriptions ?? [])
+    .filter(isActiveOutpatientPrescription)
+    .toSorted(comparePrescriptionsChronologically)
   const fallbackPrescription = state?.prescriptions?.[0] ?? state?.prescriptionHistory?.[0]
   const displayedPrescriptions = activePrescriptions.length > 0
     ? activePrescriptions

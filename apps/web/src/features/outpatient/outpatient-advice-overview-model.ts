@@ -744,7 +744,18 @@ export function deriveOutpatientAdviceOverview(
 
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
-  const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? [])
+    .filter(isActiveOutpatientPrescription)
+    .toSorted((left, right) => {
+      const leftTime = Date.parse(left.authoredAt)
+      const rightTime = Date.parse(right.authoredAt)
+      const timeDelta = (Number.isNaN(leftTime) ? 0 : leftTime) - (Number.isNaN(rightTime) ? 0 : rightTime)
+      if (timeDelta !== 0) return timeDelta
+      const seqDelta = (left.batchSequence ?? Number.MAX_SAFE_INTEGER) - (right.batchSequence ?? Number.MAX_SAFE_INTEGER)
+      if (seqDelta !== 0) return seqDelta
+      const numberDelta = left.number.localeCompare(right.number)
+      return numberDelta !== 0 ? numberDelta : left.id.localeCompare(right.id)
+    })
   const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap((rx, rxIndex) => {
     const isExternal = rx.category === 'external'
     const sequencePart = activePrescriptions.length > 1 ? `Rp ${rxIndex + 1}` : undefined

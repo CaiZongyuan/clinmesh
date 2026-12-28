@@ -1780,6 +1780,59 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
   })
 
+  it('后端按最新批次倒序返回多张生效处方时，按最早开具时间升序排为 Rp 1、Rp 2、Rp 3', () => {
+    const firstBatchRx1 = {
+      ...issuedPrescription,
+      id: 'rx-earliest-1',
+      number: 'CM-RX-20261228-0001',
+      authoredAt: '2026-12-28T20:28:00+08:00',
+      batchId: 'batch-1',
+      batchSequence: 1,
+      batchTotal: 2,
+      status: 'signed' as const,
+    }
+    const firstBatchRx2 = {
+      ...issuedPrescription,
+      id: 'rx-earliest-2',
+      number: 'CM-RX-20261228-0002',
+      authoredAt: '2026-12-28T20:28:00+08:00',
+      batchId: 'batch-1',
+      batchSequence: 2,
+      batchTotal: 2,
+      status: 'signed' as const,
+    }
+    const followUpRx3 = {
+      ...issuedPrescription,
+      id: 'rx-latest-3',
+      number: 'CM-RX-20261228-0003',
+      authoredAt: '2026-12-28T20:30:00+08:00',
+      batchId: 'batch-2',
+      batchSequence: 1,
+      batchTotal: 1,
+      status: 'signed' as const,
+    }
+
+    // 模拟后端 authored_at DESC 返回顺序：0003 在最前，0001/0002 在后
+    renderPage({
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 3,
+          prescriptions: [followUpRx3, firstBatchRx1, firstBatchRx2],
+        },
+      },
+    })
+
+    const rows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(rows).toHaveLength(3)
+    expect(rows[0]?.textContent).toContain('Rp 1')
+    expect(rows[0]?.textContent).toContain('CM-RX-20261228-0001')
+    expect(rows[1]?.textContent).toContain('Rp 2')
+    expect(rows[1]?.textContent).toContain('CM-RX-20261228-0002')
+    expect(rows[2]?.textContent).toContain('Rp 3')
+    expect(rows[2]?.textContent).toContain('CM-RX-20261228-0003')
+  })
+
   it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」允许带黄牌提示补量同品规，同时仍禁选药理互斥药', async () => {
     const activeMed: Medication = {
       ...medication,
