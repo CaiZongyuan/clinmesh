@@ -186,10 +186,10 @@ test('门诊西药/中成药混源自动拆方、签发即收费审方、局部�
   expect((await signPromise).status()).toBe(200)
   await expect(dialog).toHaveCount(0)
 
-  // 4. 签后立即展示 3 张独立处方卡（1/3、2/3、3/3 + 外延标识），禁用「无需用药」，提供「补开新处方」入口
-  await expect(page.getByText('1/3', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText('2/3', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText('3/3', { exact: true }).first()).toBeVisible()
+  // 4. 签后立即展示 3 张独立处方卡（本诊统一 Rp 1、Rp 2、Rp 3 + 外延标识），禁用「无需用药」，提供「补开新处方」入口
+  await expect(page.getByText('Rp 1', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Rp 2', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Rp 3', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('外延', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: '无需用药', exact: true })).toHaveAttribute('aria-disabled', 'true')
   await expect(page.getByTestId('no-medication-disabled-hint')).toContainText('撤回全部生效处方')
@@ -277,7 +277,7 @@ test('门诊西药/中成药混源自动拆方、签发即收费审方、局部�
   expect((await returnResp).status()).toBe(200)
   await expect(returnDialog).toHaveCount(0)
 
-  // 7. 医生回到 /consultation「处方」页签：仅见到 Rx-2 退回卡片（带处方号与 2/3），点击「修改后重签」仅回填 Rx-2（1 味药），修改数量为 2 后重签
+  // 7. 医生回到 /consultation「处方」页签：仅见到 Rx-2 退回卡片（带处方号与味数），点击「修改后重签」仅回填 Rx-2（1 味药），修改数量为 2 后重签
   await signInAs(page, server.origin, '/consultation', 'doctor@demo.clinmesh.local', server.password)
   await openQueue(page)
   await page.getByRole('button', { name: /^选择病例 / }).click()
@@ -287,7 +287,7 @@ test('门诊西药/中成药混源自动拆方、签发即收费审方、局部�
   const returnPanel = page.locator('[data-downstream-returns]')
   await expect(returnPanel).toBeVisible()
   await expect(returnPanel).toContainText(rx2.number)
-  await expect(returnPanel).toContainText('2/3')
+  await expect(returnPanel).toContainText('1 味药')
   await expect(returnPanel).toContainText('请核对硝酸甘油舌下含服剂量与数量')
   await expect(returnPanel).not.toContainText(rx1.number)
 

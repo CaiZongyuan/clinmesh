@@ -303,20 +303,19 @@ export function PrescriptionHistoryDialog({
                   </div>
                 ) : (
                   <div className="flex min-w-0 flex-col gap-3">
-                    {cohort.prescriptions.map((rx) => {
+                    {cohort.prescriptions.map((rx, rxIndex) => {
                       const rxWithdrawn = rx.status === 'withdrawn'
                       const rxReturned = rx.status === 'returned'
                       const rxExternal = rx.category === 'external'
-                      const rxBatchBadge = rx.batchTotal !== undefined && rx.batchTotal > 1 && rx.batchSequence !== undefined
-                        ? `${rx.batchSequence}/${rx.batchTotal}`
-                        : null
                       return (
                         <div className="flex min-w-0 flex-col gap-2" key={rx.id}>
                           {cohort.prescriptions.length > 1 ? (
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="font-serif text-xs leading-none font-bold italic text-info tabular-nums">
+                                {`Rp ${rxIndex + 1}`}
+                              </span>
                               <Badge variant="secondary" className="font-mono tabular-nums">{messages.prescriptionNumber} {rx.number}</Badge>
                               {rxExternal ? <Badge variant="outline">{zh ? '外延' : 'External'}</Badge> : <Badge variant="outline">{zh ? '本院' : 'Hospital'}</Badge>}
-                              {rxBatchBadge ? <Badge variant="outline" className="font-mono tabular-nums">{rxBatchBadge}</Badge> : null}
                               {rxWithdrawn ? <Badge variant="outline">{messages.prescriptionStatus_withdrawn}</Badge> : null}
                               {rxReturned ? <Badge variant="warning">{messages.prescriptionStatus_returned}</Badge> : null}
                             </div>

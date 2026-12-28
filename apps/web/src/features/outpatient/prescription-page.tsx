@@ -2044,15 +2044,18 @@ function PrescriptionPageContent({
     const isActive = isActiveOutpatientPrescription(rx)
     const isWithdrawingThis = actions.withdraw.pending
       && (actions.withdraw.pendingPrescriptionId === undefined || actions.withdraw.pendingPrescriptionId === rx.id)
-    const batchBadge = rx.batchTotal !== undefined && rx.batchTotal > 1 && rx.batchSequence !== undefined
-      ? `${rx.batchSequence}/${rx.batchTotal}`
-      : null
 
     return (
       <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3" key={rx.id}>
         <div className="flex flex-col gap-3">
-          {/* 终态收敛为一行：状态徽章为主行，编号、时间与条目说明为辅，撤回动作就近；进度条继续承载发放链路。 */}
+          {/* 终态收敛为一行：本诊统一 Rp 序与状态徽章为主行，编号、时间与条目说明为辅，撤回动作就近；进度条继续承载发放链路。 */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-id={rx.id} data-prescription-status="">
+            <span
+              className="shrink-0 font-serif text-sm leading-none font-bold italic text-info tabular-nums"
+              data-prescription-sequence={cardIndex + 1}
+            >
+              {`Rp ${cardIndex + 1}`}
+            </span>
             <Badge className="shrink-0 gap-1" variant={rx.status === 'returned' ? 'warning' : rx.status === 'withdrawn' ? 'outline' : 'secondary'}>
               {rx.status === 'withdrawn'
                 ? <RotateCcwIcon aria-hidden="true" className="size-3" />
@@ -2064,9 +2067,6 @@ function PrescriptionPageContent({
             ) : displayedPrescriptions.length > 1 ? (
               <Badge className="shrink-0" variant="outline">{zh ? '本院' : 'Hospital'}</Badge>
             ) : null}
-            {batchBadge === null ? null : (
-              <Badge className="shrink-0 font-mono tabular-nums" variant="outline">{batchBadge}</Badge>
-            )}
             <p className="min-w-0 flex-1 text-xs text-muted-foreground">
               {messages.prescriptionNumber} {rx.number} · {formatClinicalDateTime(rx.authoredAt, locale)}
               {rx.authoredByName === undefined ? null : ` · ${zh ? '开方医生' : 'Prescribed by'} ${rx.authoredByName}`}

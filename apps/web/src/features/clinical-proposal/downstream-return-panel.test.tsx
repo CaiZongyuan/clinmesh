@@ -337,7 +337,7 @@ it('多张处方裂变后仅退回 Rx-2 时展示处方号与同批序号，且�
   )
   expect(screen.queryByText('CM-RX-20260824-0001')).toBeNull()
   expect(screen.getByText('CM-RX-20260824-0002')).toBeTruthy()
-  expect(screen.getByText('2/2')).toBeTruthy()
+  expect(screen.queryByText('2/2')).toBeNull()
   expect(screen.getByText('1 味药')).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))

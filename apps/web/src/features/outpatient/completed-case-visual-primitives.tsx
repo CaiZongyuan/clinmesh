@@ -268,13 +268,8 @@ export function CompletedMedicationSection({
         </div>
       ) : null}
 
-      {displayedPrescriptions.map((displayedPrescription) => {
+      {displayedPrescriptions.map((displayedPrescription, rxIndex) => {
         const isExternal = displayedPrescription.category === 'external'
-        const batchBadge = displayedPrescription.batchTotal !== undefined
-          && displayedPrescription.batchTotal > 1
-          && displayedPrescription.batchSequence !== undefined
-          ? `${displayedPrescription.batchSequence}/${displayedPrescription.batchTotal}`
-          : null
         const rxSteps = buildStepsForPrescription(displayedPrescription)
         return (
           <div
@@ -287,15 +282,17 @@ export function CompletedMedicationSection({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
+                {displayedPrescriptions.length > 1 ? (
+                  <span className="font-serif text-sm leading-none font-bold italic text-info tabular-nums">
+                    {`Rp ${rxIndex + 1}`}
+                  </span>
+                ) : null}
                 <Badge variant="secondary">{messages.prescriptionNumber} {displayedPrescription.number}</Badge>
                 {isExternal ? (
                   <Badge variant="outline">{zh ? '外延' : 'External'}</Badge>
                 ) : displayedPrescriptions.length > 1 ? (
                   <Badge variant="outline">{zh ? '本院' : 'Hospital'}</Badge>
                 ) : null}
-                {batchBadge === null ? null : (
-                  <Badge className="font-mono tabular-nums" variant="outline">{batchBadge}</Badge>
-                )}
                 <Badge
                   variant={
                     displayedPrescription.status === 'dispensed'

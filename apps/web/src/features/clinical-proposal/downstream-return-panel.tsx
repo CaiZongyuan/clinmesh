@@ -102,15 +102,11 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
     const rxItemCount = group.groupKind === 'prescription-sheet' && Array.isArray(group.payload.items)
       ? group.payload.items.length
       : undefined
-    const rxBatchLabel = rxMeta?.batchTotal && rxMeta.batchTotal > 1 && rxMeta.batchSequence
-      ? `${rxMeta.batchSequence}/${rxMeta.batchTotal}`
-      : null
     return <section tabIndex={-1} key={`${group.groupId}:${group.downstreamStatusSeq}`} data-returned-group-id={group.groupId} data-returned-prescription-id={rxMeta?.prescriptionId} data-returned-seq={group.downstreamStatusSeq} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)}</span>
         {rxMeta ? <Badge variant="secondary" className="font-mono text-xs tabular-nums">{rxMeta.prescriptionNumber}</Badge> : null}
         {rxMeta?.category === 'external' ? <Badge variant="outline">{zh ? '外延' : 'External'}</Badge> : null}
-        {rxBatchLabel ? <Badge variant="outline" className="font-mono text-xs tabular-nums">{rxBatchLabel}</Badge> : null}
         {rxItemCount !== undefined && rxItemCount > 0 ? <span className="text-xs text-muted-foreground tabular-nums">{zh ? `${rxItemCount} 味药` : `${rxItemCount} med(s)`}</span> : null}
         <Badge variant={group.returnResolution || readOnly ? 'outline' : 'warning'}>{group.downstreamStatus === 'cancelled' ? (zh ? '下游已取消' : 'Cancelled downstream') : (zh ? '已退回' : 'Returned')}</Badge>
         {group.downstreamSource ? <span className="text-xs text-muted-foreground">{sourceLabels[group.downstreamSource][zh ? 0 : 1]}</span> : null}

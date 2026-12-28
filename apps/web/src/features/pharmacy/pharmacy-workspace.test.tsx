@@ -356,8 +356,9 @@ it('同病例拆分出多张本院处方时各自作为独立队列项展示同�
 
   expect((await screen.findAllByText('CM-RX-MULTI-0001')).length).toBeGreaterThanOrEqual(1)
   expect(screen.getAllByText('CM-RX-MULTI-0002').length).toBeGreaterThanOrEqual(1)
-  expect(screen.getAllByText('1/2').length).toBeGreaterThanOrEqual(1)
-  expect(screen.getAllByText('2/2').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getAllByText('同诊 2 张').length).toBeGreaterThanOrEqual(2)
+  expect(screen.queryByText('1/2')).toBeNull()
+  expect(screen.queryByText('2/2')).toBeNull()
   expect(screen.getByText('阿司匹林肠溶片')).toBeTruthy()
 
   // 切换至同患者第二张处方，独立展示第二张药品

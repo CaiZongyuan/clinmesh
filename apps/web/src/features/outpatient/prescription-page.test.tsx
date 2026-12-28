@@ -1766,8 +1766,10 @@ describe('处方页签布局、双源目录与安全规则', () => {
 
     expect(screen.getByText(/RX-SPLIT-1/)).toBeTruthy()
     expect(screen.getByText(/RX-SPLIT-2/)).toBeTruthy()
-    expect(screen.getByText('1/2')).toBeTruthy()
-    expect(screen.getByText('2/2')).toBeTruthy()
+    expect(screen.getByText('Rp 1')).toBeTruthy()
+    expect(screen.getByText('Rp 2')).toBeTruthy()
+    expect(screen.queryByText('1/2')).toBeNull()
+    expect(screen.queryByText('2/2')).toBeNull()
 
     const withdrawButtons = screen.getAllByRole('button', { name: '撤回处方' })
     expect(withdrawButtons).toHaveLength(1)

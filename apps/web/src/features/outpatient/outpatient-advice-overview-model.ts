@@ -745,14 +745,12 @@ export function deriveOutpatientAdviceOverview(
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
   const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
-  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap(rx => {
+  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap((rx, rxIndex) => {
     const isExternal = rx.category === 'external'
-    const batchPart = (rx.batchTotal ?? 1) > 1 && rx.batchSequence !== undefined
-      ? `${rx.batchSequence}/${rx.batchTotal}`
-      : undefined
+    const sequencePart = activePrescriptions.length > 1 ? `Rp ${rxIndex + 1}` : undefined
     const badgeParts = [
+      sequencePart,
       isExternal ? (zh ? '外延' : 'Ext') : (activePrescriptions.length > 1 ? (zh ? '本院' : 'Local') : undefined),
-      batchPart,
     ].filter(Boolean)
     const prescriptionBadge = badgeParts.length > 0 ? badgeParts.join(' · ') : undefined
     return rx.items.map((item, idx) => ({
