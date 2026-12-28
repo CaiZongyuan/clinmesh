@@ -594,7 +594,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     })
     observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
     return () => observer.disconnect()
-  })
+  }, [activeCaseId, changesetController.changeset?.changesetId, consulting, onLocated, returnTarget])
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {

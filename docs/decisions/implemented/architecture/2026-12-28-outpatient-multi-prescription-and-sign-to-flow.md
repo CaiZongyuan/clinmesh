@@ -15,6 +15,7 @@ Status: implemented
 3. **签即流转与聚合状态机**：门诊处方签署后即具备收费、审方与调剂资格，不再要求先完成就诊；完诊门禁要求存在至少一张有效处方或有效无需用药结论，且病例内不得残留未处理的 `returned` 处方（需撤回或重签后方可通过）。存在任意有效处方时禁止确认「无需用药」，反之确认「无需用药」后须先撤回方可开具处方。病例对外状态与 `ScenarioRun` 结算统一由有效处方集合聚合推导（`deriveOutpatientCaseMedicationStatus`）：仍处于诊中时保持诊中态，仅在完诊后根据是否存在未缴/未发本院处方推进至 `awaiting-medication-payment`、`awaiting-pharmacy` 或 `completed`。
 4. **病例级分批医保结算**：门诊医保试算与结算允许对同一病例中当前待缴的本院处方按批汇总结算；若后续补开新处方，可独立完成新的自费缴费或医保结算。撤回已参与医保结算的处方前须先撤销对应医保结算单，未参与结算或已撤销结算且未发药的处方允许单张独立撤回而不影响同病例已发药的其他处方。
 5. **纯复数契约与幂等重放兼容**：公开响应与病例视图统一使用纯复数契约（`prescriptions: [...]` 与 `batchId` / `batchSequence` / `batchTotal` / `category`），不长期保留单数别名字段。为保证历史命令幂等重放不中断，在 `CommandExecutor` 层注册 `normalizeReplayData` 钩子，将旧单数回执 `{ prescription, ... }` 规范化投影为复数数组结构再通过当前响应 schema 校验。
+6. **单轨 `ClinicalChangeset` 1→N 提交裂变与全角色工作面闭环**：编辑态维持单组 `prescription-sheet` 草稿（上限 32 味）并在签批预演输出确定性 `prescriptionSplit` 拆方摘要；正式签批与失败恢复/同事接手对账在同一事务内将原草稿组 `G0` 置为 `skipped` 并原子物化 N 条 1:1 绑定单张 `prescriptionId`、`prescriptionMeta` 与隔离 `effects` 的 `committed` 处方组（仅首张承接 `return_source`）。药师局部退回精准命中对应单张处方组，医生「修改后重签」仅回填被退回单张药品且多张退回遵守单草稿槽防覆盖；处方页取消 `lockedSource` 单源锁定并支持同表混选、独立多方卡与「补开新处方」；收费/药房队列与已完诊 `batchId` 同批演化视图全面适配多张处方。
 
 ## Alternatives considered
 
@@ -24,6 +25,6 @@ Status: implemented
 
 ## Consequences
 
-- 数据库迁移、纯复数接口、收费/药房按处方独立流转及 `CommandExecutor` 历史重放兼容已落地，需持续通过 `outpatient-multi-prescription-migration.test.ts`、`outpatient-multi-prescription-http.test.ts`、`w3-2-followup-nurse-role.test.ts` 与全量契约检查守卫 `canonicalStateHash`、外键完整性及并发版本边界。
+- 数据库迁移、纯复数接口、收费/药房按处方独立流转、`CommandExecutor` 历史重放兼容、单轨 `ClinicalChangeset` 1→N 裂变提交/恢复及多张处方全角色前端工作面均已落地，需持续通过 `outpatient-multi-prescription-migration.test.ts`、`outpatient-multi-prescription-http.test.ts`、`outpatient-multi-prescription-changeset.test.ts` 与前端组件单测守卫 `canonicalStateHash`、外键完整性、局部退回隔离与并发版本边界。
 - 临床页面与操作入口必须以每张处方 ID 为粒度（例如撤回任意一张未发药的有效处方），避免默认取 `prescriptions[0]` 导致首张已发药后无法撤回其余处方。
-- 中药饮片（`herbal-decoction`）拆方与煎服规则、以及单轨 `ClinicalChangeset` 1 草稿组签批落 N 张 `committed` 组与完整多处方工作台交互由后续切片逐步交付，不在本记录已实现范围内夸大描述。
+- 中药饮片（`herbal-decoction`）拆方与煎服规则不在本次范围，继续由预留分类枚举承接后续独立演进。

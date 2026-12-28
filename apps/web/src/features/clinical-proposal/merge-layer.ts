@@ -724,7 +724,14 @@ export function extractProposalReceiptsFromBlocks(
     for (const key of DRAFT_BUCKET_ORDER) {
       const count = bucketCounts.get(key) ?? 0
       if (count > 0) {
-        parts.push(bucketLabelAndUnit(key, count, zh))
+        let label = bucketLabelAndUnit(key, count, zh)
+        if (key === 'prescription-sheet' && count > 5) {
+          const splitEstimate = Math.ceil(count / 5)
+          label = zh
+            ? `${label}（预计拆 ${splitEstimate} 张）`
+            : `${label} (~${splitEstimate} Rx)`
+        }
+        parts.push(label)
         totalCount += count
       }
     }

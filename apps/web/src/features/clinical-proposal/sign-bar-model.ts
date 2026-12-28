@@ -214,8 +214,6 @@ export function formatPrescriptionSplitSummary(
   locale: WorkspaceLocale,
 ): string {
   const zh = locale === 'zh-CN'
-  const localBuckets = split.buckets.filter(bucket => bucket.category === 'western-or-patent')
-  const externalBuckets = split.buckets.filter(bucket => bucket.category === 'external')
 
   if (split.prescriptionCount === 1) {
     const only = split.buckets[0]!
@@ -229,26 +227,10 @@ export function formatPrescriptionSplitSummary(
       : `${split.totalItemCount} med(s) → 1 hospital Rx`
   }
 
-  const parts: string[] = []
-  if (localBuckets.length > 0) {
-    const counts = localBuckets.map(bucket => bucket.itemCount).join('+')
-    parts.push(
-      zh
-        ? `本院 ${localBuckets.length} 张（${counts}）`
-        : `${localBuckets.length} hospital (${counts})`,
-    )
-  }
-  if (externalBuckets.length > 0) {
-    const counts = externalBuckets.map(bucket => bucket.itemCount).join('+')
-    parts.push(
-      zh
-        ? `外延 ${externalBuckets.length} 张（${counts}）`
-        : `${externalBuckets.length} external (${counts})`,
-    )
-  }
+  const breakdown = formatPrescriptionSplitBreakdown(split, locale)
   return zh
-    ? `共 ${split.totalItemCount} 味药 → 自动拆为 ${split.prescriptionCount} 张处方：${parts.join('、')}`
-    : `${split.totalItemCount} meds → auto-split into ${split.prescriptionCount} Rx: ${parts.join(', ')}`
+    ? `共 ${split.totalItemCount} 味药 → 自动拆为 ${split.prescriptionCount} 张处方：${breakdown}`
+    : `${split.totalItemCount} meds → auto-split into ${split.prescriptionCount} Rx: ${breakdown}`
 }
 
 export function formatPrescriptionSplitBreakdown(

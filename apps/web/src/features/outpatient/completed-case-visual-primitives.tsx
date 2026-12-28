@@ -201,14 +201,20 @@ export function CompletedMedicationSection({
 
   const catalogById = new Map((catalog?.medications ?? []).map(item => [item.id, item]))
   const { activeNoMedication, activePrescriptions, cohorts } = summary
-  const fallbackWithdrawnPrescription = activePrescriptions.length === 0 && activeNoMedication === undefined
-    ? (detail.medicationConclusion?.prescriptions?.[0] ?? summary.allPrescriptions.at(-1))
-    : undefined
-  const displayedPrescriptions = activePrescriptions.length > 0
-    ? activePrescriptions
-    : fallbackWithdrawnPrescription !== undefined
-      ? [fallbackWithdrawnPrescription]
-      : []
+  const returnedCurrentPrescriptions = (detail.medicationConclusion?.prescriptions ?? []).filter(
+    rx => rx.status === 'returned' && !activePrescriptions.some(active => active.id === rx.id),
+  )
+  const latestCohortEntry = cohorts.at(-1)
+  const latestInactiveCohortPrescriptions: readonly CompletedPrescription[] = activePrescriptions.length === 0
+    && returnedCurrentPrescriptions.length === 0
+    && activeNoMedication === undefined
+    ? (latestCohortEntry?.kind === 'prescription-batch'
+        ? latestCohortEntry.prescriptions
+        : (detail.medicationConclusion?.prescriptions ?? []))
+    : []
+  const displayedPrescriptions: readonly CompletedPrescription[] = activePrescriptions.length > 0 || returnedCurrentPrescriptions.length > 0
+    ? [...activePrescriptions, ...returnedCurrentPrescriptions]
+    : latestInactiveCohortPrescriptions
   const fallbackWithdrawnNoMedication = displayedPrescriptions.length === 0 && activeNoMedication === undefined
     ? summary.allNoMedications.at(-1)
     : undefined

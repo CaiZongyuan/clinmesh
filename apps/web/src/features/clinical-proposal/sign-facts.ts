@@ -6,6 +6,7 @@ import {
   investigationBatchGroupPayloadSchema,
   medicationConclusionGroupPayloadSchema,
   prescriptionSheetGroupPayloadSchema,
+  type ChangesetSignPreviewGroupResult,
   type ChangesetSignPreviewIssue,
   type ClinicalChangesetGroupView,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -125,7 +126,11 @@ export function locateSignIssues(facts: ReturnType<typeof signFacts>, issues: re
   return { rows, groupIssues }
 }
 
-export function outpatientSignAction(groups: readonly ClinicalChangesetGroupView[], zh: boolean) {
+export function outpatientSignAction(
+  groups: readonly ClinicalChangesetGroupView[],
+  zh: boolean,
+  previewByGroupId?: ReadonlyMap<string, ChangesetSignPreviewGroupResult> | undefined,
+) {
   const [group] = groups
   if (!group) return { review: zh ? '请选择内容' : 'Select items', sign: '' }
   const issue = groups.every(item => item.groupKind === 'investigation-batch' || item.groupKind === 'prescription-sheet')
@@ -143,6 +148,13 @@ export function outpatientSignAction(groups: readonly ClinicalChangesetGroupView
       }
       case 'prescription-sheet': {
         const count = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
+        const previewSplitCount = previewByGroupId?.get(group.groupId)?.prescriptionSplit?.prescriptionCount
+        const estimatedSplitCount = previewSplitCount ?? (count > 5 ? Math.ceil(count / 5) : 1)
+        if (estimatedSplitCount > 1) {
+          return zh
+            ? `处方（${count} 种药 · 拆 ${estimatedSplitCount} 张）`
+            : `prescriptions (${count} items · ${estimatedSplitCount} Rx)`
+        }
         return zh ? `处方（${count} 种药）` : `prescription (${count} items)`
       }
       case 'medication-conclusion': return zh ? '无需用药结论' : 'no-medication decision'

@@ -302,11 +302,13 @@ function PrescriptionPageContent({
   const [modeOverride, setModeOverride] = useState<'prescription' | 'no-medication' | null>(null)
   const mode: 'prescription' | 'no-medication' = noMedicationConclusion !== undefined
     ? 'no-medication'
-    : noMedGroup?.payload.decision === 'no-medication' || typeof noMedGroup?.payload.reason === 'string' || (decisionDrafts.length === 0 && safeNoMedDrafts.length > 0)
-      ? 'no-medication'
-      : rxGroup !== undefined
-        ? 'prescription'
-        : (modeOverride ?? 'prescription')
+    : hasActivePrescription
+      ? 'prescription'
+      : noMedGroup?.payload.decision === 'no-medication' || typeof noMedGroup?.payload.reason === 'string' || (decisionDrafts.length === 0 && safeNoMedDrafts.length > 0)
+        ? 'no-medication'
+        : rxGroup !== undefined
+          ? 'prescription'
+          : (modeOverride ?? 'prescription')
 
   const [localNoMedReason, setLocalNoMedReason] = useState<string | undefined>(undefined)
   const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined; confirmStale?: true | undefined } | undefined>(undefined)
@@ -1565,13 +1567,11 @@ function PrescriptionPageContent({
             role="status"
           >
             <span className="font-medium">{formatPrescriptionSplitSummary(draftSplitPreview, locale)}</span>
-            <span className="text-muted-foreground">
-              {zh ? '每张西药／中成药处方最多 5 味，本院与外延自动分张' : 'Up to 5 meds per Rx; hospital & external split automatically'}
-            </span>
-          </div>
-        ) : canEditDraft && catalogSource === 'reference' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground">
-            <span>{zh ? '国家参考目录药品将自动单独拆为电子外延处方，可与本院药房药品同表混选。' : 'National reference items split automatically into external electronic prescriptions and may be mixed with hospital pharmacy items.'}</span>
+            {draftSplitPreview.prescriptionCount > 1 ? (
+              <span className="text-muted-foreground">
+                {zh ? '每张最多 5 味，本院与外延自动分张' : 'Up to 5 meds per Rx; hospital & external split automatically'}
+              </span>
+            ) : null}
           </div>
         ) : null}
 
@@ -2212,10 +2212,7 @@ function PrescriptionPageContent({
             )}
             {visiblePrescriptionCards.map((rx, index) => renderPrescriptionCard(rx, index))}
             {!readOnly && hasActivePrescription && noMedicationConclusion === undefined && !showAdditionalPrescriptionDraft ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed bg-muted/20 px-3 py-2.5">
-                <span className="text-xs text-muted-foreground">
-                  {zh ? '如需补充其他药品，可继续补开新处方（系统自动校验跨方重复与配伍冲突）。' : 'Need more medications? Add a follow-up prescription (cross-Rx safety checks apply automatically).'}
-                </span>
+              <div className="flex items-center justify-end">
                 <Button
                   data-testid="add-follow-up-prescription-btn"
                   disabled={mutationPending}

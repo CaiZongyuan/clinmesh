@@ -382,17 +382,6 @@ export function ClinicalSignBar({
     ? (zh ? `批准前 ${batch.length} 条可批项（共 ${batchApprovableProposals.length} 条）` : `Approve first ${batch.length} of ${batchApprovableProposals.length} eligible actions`)
     : (zh ? `全部批准（${batch.length}）` : `Approve all (${batch.length})`)
 
-  const signableCount = signableGroups.length
-  const selectedCount = selectedGroups.length
-  const outpatient = changeset?.subjectKind === 'outpatient'
-  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh).review : null
-  const signLabel = outpatient && activePreview
-    ? outpatientSignAction(signableGroups.filter(group => activePreview.selectedGroupIds.includes(group.groupId)), zh).sign
-    : null
-  const pendingApprovalCount = pendingActionProposals.length
-  const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
-  const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
-
   const signableIdSet = useMemo(
     () => new Set(signableGroups.map(group => group.groupId)),
     [signableGroups],
@@ -409,6 +398,31 @@ export function ClinicalSignBar({
     }
     return map
   }, [latest, signableIdSet])
+
+  const activePreviewByGroupId = useMemo(() => {
+    const map = new Map<string, ChangesetSignPreviewGroupResult>()
+    if (activePreview !== null) {
+      for (const group of activePreview.groups) {
+        map.set(group.groupId, group)
+      }
+    }
+    return map
+  }, [activePreview])
+
+  const signableCount = signableGroups.length
+  const selectedCount = selectedGroups.length
+  const outpatient = changeset?.subjectKind === 'outpatient'
+  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh, latestPreviewByGroupId).review : null
+  const signLabel = outpatient && activePreview
+    ? outpatientSignAction(
+        signableGroups.filter(group => activePreview.selectedGroupIds.includes(group.groupId)),
+        zh,
+        activePreviewByGroupId,
+      ).sign
+    : null
+  const pendingApprovalCount = pendingActionProposals.length
+  const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
+  const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
 
   const restoredIssues = useMemo(
     () => (confirmationMode === 'idle' && latest !== null
@@ -1137,7 +1151,20 @@ export function ClinicalSignBar({
       )
     }
 
-    // 4. 住院单组待签保留简洁条目名，门诊常规态保持左下清爽留白
+    // 4. 单组门诊多张拆方处方在左下透出紧凑分源拆方摘要；住院单组保留简洁条目名
+    if (outpatient && signableCount === 1 && signableGroups[0]?.groupKind === 'prescription-sheet') {
+      const rxSplit = latestPreviewByGroupId.get(signableGroups[0].groupId)?.prescriptionSplit
+      if (rxSplit !== undefined && rxSplit.prescriptionCount > 1) {
+        return (
+          <span
+            data-changeset-split-pill="true"
+            className="truncate text-xs text-muted-foreground tabular-nums"
+          >
+            {formatPrescriptionSplitBreakdown(rxSplit, locale)}
+          </span>
+        )
+      }
+    }
     if (!outpatient && signableCount === 1 && signableGroups[0] !== undefined) {
       return (
         <span className="truncate text-xs text-foreground">

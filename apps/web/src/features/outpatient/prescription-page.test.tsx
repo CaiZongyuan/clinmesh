@@ -1273,7 +1273,6 @@ describe('处方页签布局、双源目录与安全规则', () => {
     await user.click(within(listbox).getByRole('button', { name: '切换至国家参考目录' }))
     expect(screen.getByRole('button', { name: '国家参考目录' }).getAttribute('aria-pressed')).toBe('true')
     expect(onSearch).toHaveBeenLastCalledWith('氯', 1)
-    expect(screen.getByText(/国家参考目录药品将自动单独拆为电子外延处方，可与本院药房药品同表混选/)).toBeTruthy()
     first.unmount()
 
     const retrySearch = vi.fn()

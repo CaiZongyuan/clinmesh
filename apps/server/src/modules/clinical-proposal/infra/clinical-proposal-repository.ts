@@ -38,6 +38,15 @@ import { ClinicalProposalError } from '../domain/errors.ts'
 
 export type ClinicalProposalScope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
+export interface SplitPrescriptionGroupWriteEntry {
+  readonly groupId: string
+  readonly payloadJson: string
+  readonly lockedFieldPathsJson: string
+  readonly executionIdempotencyKey: string
+  readonly frozenPayloadSha256: string
+  readonly receiptJson: string
+}
+
 const clinicalChangesetRowSchema = z.object({
   workspace_id: z.string().min(1),
   epoch: z.string().min(1),
@@ -1413,14 +1422,7 @@ export class ClinicalProposalRepository {
       readonly attemptActorId: string
       readonly attemptPractitionerRoleId: string
       readonly parentReceiptJson: string
-      readonly entries: ReadonlyArray<{
-        readonly groupId: string
-        readonly payloadJson: string
-        readonly lockedFieldPathsJson: string
-        readonly executionIdempotencyKey: string
-        readonly frozenPayloadSha256: string
-        readonly receiptJson: string
-      }>
+      readonly entries: readonly SplitPrescriptionGroupWriteEntry[]
       readonly updatedAt: string
     },
   ): boolean {
@@ -1458,14 +1460,7 @@ export class ClinicalProposalRepository {
     scope: ClinicalProposalScope,
     changesetId: string,
     sourceGroupId: string,
-    entries: ReadonlyArray<{
-      readonly groupId: string
-      readonly payloadJson: string
-      readonly lockedFieldPathsJson: string
-      readonly executionIdempotencyKey: string
-      readonly frozenPayloadSha256: string
-      readonly receiptJson: string
-    }>,
+    entries: readonly SplitPrescriptionGroupWriteEntry[],
     now: string,
   ): void {
     const source = this.findGroupById(scope, changesetId, sourceGroupId)!
@@ -1829,14 +1824,7 @@ export class ClinicalProposalRepository {
       readonly sourceGroupId: string
       readonly attemptActorId: string
       readonly parentReceiptJson: string
-      readonly entries: ReadonlyArray<{
-        readonly groupId: string
-        readonly payloadJson: string
-        readonly lockedFieldPathsJson: string
-        readonly executionIdempotencyKey: string
-        readonly frozenPayloadSha256: string
-        readonly receiptJson: string
-      }>
+      readonly entries: readonly SplitPrescriptionGroupWriteEntry[]
       readonly updatedAt: string
     },
   ): boolean {

@@ -2424,4 +2424,85 @@ describe('门诊多张处方自动拆方摘要在底部签批栏与核对弹窗�
     const confirmButton = within(dialog).getByRole('button', { name: /签署\s*2 组医嘱与记录/ })
     expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(true)
   })
+
+  it('单组门诊多张拆方处方在底部签批栏直接呈现拆方张数、分源摘要与确认按钮文案', async () => {
+    const rxGroup = makeGroup({
+      groupId: 'grp-rx-only',
+      groupKind: 'prescription-sheet',
+      payload: {
+        items: [
+          { rowId: 'rx-1', catalogItemId: 'med-a', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+          { rowId: 'rx-2', catalogItemId: 'med-b', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+          { rowId: 'rx-3', catalogItemId: 'ref-ext-1', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
+        ],
+      },
+    })
+    const splitPreview: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 1,
+      checkedAt: NOW,
+      payloadDigest: 'b'.repeat(64),
+      selectedGroupIds: ['grp-rx-only'],
+      expectedVersions: { 'Encounter/enc-1': '1' },
+      canSign: true,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      groups: [
+        {
+          groupId: 'grp-rx-only',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.prescription.issue',
+          commandOperation: 'encounter.issue-prescription',
+          payloadSha256: 'c'.repeat(64),
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+          prescriptionSplit: {
+            totalItemCount: 3,
+            prescriptionCount: 2,
+            localPrescriptionCount: 1,
+            externalPrescriptionCount: 1,
+            buckets: [
+              { batchSequence: 1, batchTotal: 2, category: 'western-or-patent', itemCount: 2, rowIds: ['rx-1', 'rx-2'], catalogItemIds: ['med-a', 'med-b'] },
+              { batchSequence: 2, batchTotal: 2, category: 'external', itemCount: 1, rowIds: ['rx-3'], catalogItemIds: ['ref-ext-1'] },
+            ],
+          },
+        },
+      ],
+    }
+    const changeset = {
+      ...makeChangeset([rxGroup], 1),
+      lastPreviewRev: 1,
+      lastPreviewAt: NOW,
+      lastPreview: splitPreview,
+    }
+    render(
+      <ClinicalSignBar
+        changeset={changeset}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn().mockResolvedValue(splitPreview)}
+        onSign={vi.fn().mockResolvedValue({})}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        getItemName={(_group, id) => id}
+      />,
+    )
+
+    expect(screen.getByText('本院 1 张（2）、外延 1 张（1）')).toBeTruthy()
+    const triggerButton = screen.getByRole('button', { name: '核对处方（3 种药 · 拆 2 张）' })
+    expect(triggerButton.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(triggerButton)
+    const dialog = await screen.findByRole('alertdialog')
+    const confirmButton = within(dialog).getByRole('button', { name: '签发处方（3 种药 · 拆 2 张）' })
+    expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(true)
+  })
 })
