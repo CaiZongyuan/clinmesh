@@ -94,6 +94,11 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     copyDependency('better-sqlite3', serverRequire)
     copyDependency('quickjs-wasi', serverRequire)
     copyDependency('@earendil-works/pi-ai', serverRequire)
+    copyDependency('undici', serverRequire)
+    copyDependency('pino', serverRequire)
+    copyDependency('ws', serverRequire)
+    copyDependency('@cornerstonejs/codec-openjpeg', serverRequire)
+    copyDependency('pdfjs-dist', serverRequire)
 
     const fixture = join(isolated, 'candidate')
     mkdirSync(join(fixture, 'data'), { recursive: true })

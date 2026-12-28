@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
+import http2 from 'node:http2'
 import https from 'node:https'
 import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -539,6 +540,39 @@ describe('ByokSsrfGuard with NODE_USE_ENV_PROXY', () => {
       systemPrompt: 'sys',
       userPayload: { hello: true },
     })).rejects.toThrow(/redirects are disabled/)
+
+    // 9. Pure HTTP/2 (ALPN h2, allowHTTP1: false) upstream behind HTTP CONNECT proxy succeeds cleanly
+    const h2Cert = generateSelfSignedCert(['h2.public.test'])
+    const h2Server = http2.createSecureServer({ key: h2Cert.key, cert: h2Cert.cert, allowHTTP1: false })
+    h2Server.on('stream', (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+      stream.respond({ ':status': 200, 'content-type': 'application/json' })
+      stream.end(JSON.stringify({ h2: true, path: headers[':path'] }))
+    })
+    await new Promise<void>((resolvePromise) => h2Server.listen(0, '127.0.0.1', () => resolvePromise()))
+    const h2Port = (h2Server.address() as AddressInfo).port
+    registerCleanup(() => new Promise<void>((resolvePromise) => h2Server.close(() => resolvePromise())))
+
+    const h2Proxy = await startMockConnectProxy({
+      expectedProxyAuth: expectedAuth,
+      routeTarget: (authority) => (
+        authority === `h2.public.test:${h2Port}`
+          ? { host: '127.0.0.1', port: h2Port }
+          : undefined
+      ),
+    })
+    const h2Guard = createByokSsrfGuard({
+      env: {
+        NODE_USE_ENV_PROXY: '1',
+        HTTPS_PROXY: `http://clinmesh-proxy:proxy-secret-99@127.0.0.1:${h2Proxy.port}`,
+      },
+      lookup: makeFixedLookup({ 'h2.public.test': '93.184.216.36' }),
+      proxyRequestTls: { ca: h2Cert.cert },
+    })
+    registerCleanup(() => h2Guard.close())
+    const h2Res = await h2Guard.fetch(`https://h2.public.test:${h2Port}/v1/h2-check`)
+    expect(h2Res.status).toBe(200)
+    expect(await h2Res.json()).toEqual({ h2: true, path: '/v1/h2-check' })
+    expect(h2Proxy.connectRequests).toHaveLength(1)
   })
 
   it('fails closed when proxy is unreachable or invalid without leaking proxy credentials', async () => {
