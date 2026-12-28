@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { doctorCaseDetailSchema, type SessionContext } from '@clinmesh/contracts/his'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import '../../shell/workspace-catalogs.ts'
 import { InvestigationOverview, investigationStage } from './investigation-overview.tsx'
 
 const session: SessionContext = {
@@ -39,15 +41,49 @@ function detail(laboratory: unknown[], imagingRequests: unknown[] = []) {
     laboratoryRequests: { draftVersion: 0, reportingSupported: true, requests: laboratory },
     imagingRequests: { draftVersion: 0, requests: imagingRequests } })
 }
-function mount(value: ReturnType<typeof detail>, readOnly = false) {
+function mount(
+  value: ReturnType<typeof detail>,
+  readOnly = false,
+  options: {
+    readonly onReview?: () => void
+    readonly summary?: React.ComponentProps<typeof InvestigationOverview>['summary']
+  } = {},
+) {
   const onRead = vi.fn()
-  render(<InvestigationOverview context={context} detail={value} locale="zh-CN" onRead={onRead} readOnly={readOnly} />)
-  return onRead
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <InvestigationOverview
+        context={context}
+        detail={value}
+        locale="zh-CN"
+        onRead={onRead}
+        onReview={options.onReview}
+        readOnly={readOnly}
+        summary={options.summary}
+      />
+    </QueryClientProvider>,
+  )
+  return { client, onRead, view }
 }
-beforeEach(() => { sessionStorage.clear() })
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+beforeEach(() => {
+  sessionStorage.clear()
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/context') return Response.json(session)
+    const body = init?.body ? JSON.parse(String(init.body)) : {}
+    return Response.json({ data: body.input ?? {}, effects: [], warnings: [], requestId: 'req', auditId: 'audit' })
+  }))
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-it('报告回来后待阅清单按危急值、异常、未见异常、无标签排序，同级按报告时间，汇总按份计数', async () => {
+it('报告回来后待阅清单按危急值、异常、未见异常、无标签排序，点击行内抽屉展开阅读并记录查看而不弹出弹窗', async () => {
+  const posts: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/context') return Response.json(session)
+    const body = JSON.parse(String(init?.body))
+    posts.push([url, body])
+    return Response.json({ data: body.input, effects: [], warnings: [], requestId: 'req', auditId: 'audit' })
+  }))
   const value = detail([
     lab('normal', '合成肝功能', { values: [{ value: 5 }], issuedAt: '2026-10-10T09:00:00+08:00' }),
     lab('abnormal-late', '合成肾功能', { values: [{ value: 12 }, { value: 13 }, { value: 4 }], issuedAt: '2026-10-10T11:00:00+08:00' }),
@@ -57,7 +93,7 @@ it('报告回来后待阅清单按危急值、异常、未见异常、无标签�
     lab('pending', '合成凝血', { status: 'issued', extra: { billing: billing('pending') } }),
   ], [imaging('reported')])
   expect(investigationStage(value)).toBe('review')
-  const onRead = mount(value), user = userEvent.setup()
+  const { onRead } = mount(value), user = userEvent.setup()
   const reports = screen.getByRole('region', { name: '报告 6 份 · 待查看 5' })
   expect(within(reports).getByText('危急值 1 份')).toBeTruthy()
   expect(within(reports).getByText('异常 2 份')).toBeTruthy()
@@ -70,15 +106,103 @@ it('报告回来后待阅清单按危急值、异常、未见异常、无标签�
   expect(rows[3]).toContain('未见异常')
   expect(rows[4]).not.toMatch(/危急值|异常|未见异常/)
   expect(rows[5]).toContain('已复核')
-  // 报告行只给入口，不显示指标数值、放行与费用，也不提供确认已阅。
+  // 收起态报告行只给入口，不显示指标数值、放行与费用，也不提供确认已阅，且未自动触发查看写入。
   expect(reports.textContent).not.toMatch(/mg\/L|合成指标|放行|缴费|确认已阅/)
-  await user.click(within(reports).getByRole('button', { name: '阅读：合成肌钙蛋白' }))
-  await user.click(within(reports).getByRole('button', { name: '阅读：合成肾功能' }))
-  await user.click(within(reports).getByRole('button', { name: '阅读：合成血脂' }))
-  expect(onRead.mock.calls).toEqual([['laboratory:critical'], ['laboratory:abnormal-late'], ['laboratory:read']])
+  expect(posts).toEqual([])
+
+  // 点击行内展开抽屉：在当前行下方直接渲染报告全文并记录本次查看，不触发弹窗 onRead
+  const criticalToggle = within(reports).getByRole('button', { name: '阅读：合成肌钙蛋白' })
+  expect(criticalToggle.getAttribute('aria-expanded')).toBe('false')
+  await user.click(criticalToggle)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(onRead).not.toHaveBeenCalled()
+  const expandedPanel = document.querySelector('[data-inline-report-panel="laboratory:critical"]')
+  expect(expandedPanel).not.toBeNull()
+  expect(within(expandedPanel as HTMLElement).getByRole('article', { name: '当前报告全文' })).toBeTruthy()
+  expect(expandedPanel?.textContent).toContain('合成指标0')
+  expect(expandedPanel?.textContent).toContain('mg/L')
+  await waitFor(() => expect(posts).toEqual([[
+    '/api/his/v1/encounters/encounter-1/reports/actions/view',
+    { input: { reportId: 'report-critical', version: '1' } },
+  ]]))
+
+  // 再次点击收起抽屉
+  const collapseButton = within(reports).getByRole('button', { name: '收起：合成肌钙蛋白' })
+  expect(collapseButton.getAttribute('aria-expanded')).toBe('true')
+  await user.click(collapseButton)
+  expect(document.querySelector('[data-inline-report-panel="laboratory:critical"]')).toBeNull()
+
   const pending = screen.getByRole('region', { name: '未完成 1 项' })
   expect(pending.textContent).toContain('待缴费')
   expect(pending.textContent).toContain('合成凝血')
+})
+
+it('DR-08 报告修订新版到达后自动收起已展开旧版抽屉不代签，且标题栏支持直达核对病历', async () => {
+  const posts: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/context') return Response.json(session)
+    const body = JSON.parse(String(init?.body))
+    posts.push([url, body])
+    return Response.json({ data: body.input, effects: [], warnings: [], requestId: 'req', auditId: 'audit' })
+  }))
+  const onReview = vi.fn()
+  const v1 = detail([lab('ldl', '合成低密度脂蛋白', { values: [{ value: 12 }] })])
+  const { client, view } = mount(v1, false, {
+    onReview,
+    summary: {
+      status: 'suggested',
+      previous: '',
+      text: '合成低密度脂蛋白：12 mg/L',
+      sources: [{ name: '合成低密度脂蛋白', reportId: 'report-ldl', version: '1', line: '合成低密度脂蛋白：12 mg/L' }],
+    },
+  })
+  const user = userEvent.setup()
+
+  await user.click(screen.getByRole('button', { name: '阅读：合成低密度脂蛋白' }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(document.querySelector('[data-inline-report-panel="laboratory:ldl"]')).not.toBeNull()
+
+  // 报告修订至 v2 后，已展开的 v1 抽屉自动收起，不会静默记入 v2 查看
+  const v2 = detail([lab('ldl', '合成低密度脂蛋白', { values: [{ value: 15 }] })])
+  v2.laboratoryRequests!.requests[0]!.report!.diagnosticReportVersion = '2'
+  v2.laboratoryRequests!.requests[0]!.report!.revisionNumber = 2
+  v2.sameVisitReportViews = [{ reportId: 'report-ldl', version: '1' }]
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <InvestigationOverview context={context} detail={v2} locale="zh-CN" onReview={onReview} readOnly={false} />
+    </QueryClientProvider>,
+  )
+  expect(document.querySelector('[data-inline-report-panel="laboratory:ldl"]')).toBeNull()
+  expect(posts).toHaveLength(1)
+
+  // 医生主动重新展开 v2 才记录 v2 查看
+  await user.click(screen.getByRole('button', { name: '阅读：合成低密度脂蛋白' }))
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1]).toEqual([
+    '/api/his/v1/encounters/encounter-1/reports/actions/view',
+    { input: { reportId: 'report-ldl', version: '2' } },
+  ])
+
+  // 标题栏核对病历入口正常触发
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <InvestigationOverview
+        context={context}
+        detail={v2}
+        locale="zh-CN"
+        onReview={onReview}
+        readOnly={false}
+        summary={{
+          status: 'suggested',
+          previous: '',
+          text: '合成低密度脂蛋白：15 mg/L',
+          sources: [{ name: '合成低密度脂蛋白', reportId: 'report-ldl', version: '2', line: '合成低密度脂蛋白：15 mg/L' }],
+        }}
+      />
+    </QueryClientProvider>,
+  )
+  await user.click(screen.getByRole('button', { name: '核对病历' }))
+  expect(onReview).toHaveBeenCalledTimes(1)
 })
 
 it('全部已阅时首屏为已阅清单，没有报告时只列未完成申请', () => {

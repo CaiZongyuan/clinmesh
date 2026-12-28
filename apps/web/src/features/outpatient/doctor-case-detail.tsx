@@ -1182,7 +1182,7 @@ export function CaseDetail({
               groups={changeset.groups.filter(group => group.groupKind === 'investigation-batch'
                 && !(pathologyDisabled && group.investigationKind === 'pathology'))} /> : null}
             {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
-              onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
+              onRead={investigationActionContext.onRead} onReview={onReviewAssessment} readOnly={clinicalReadOnly} summary={noteSummary} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
               <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
