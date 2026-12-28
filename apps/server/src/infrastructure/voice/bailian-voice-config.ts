@@ -262,6 +262,16 @@ function assertSafeDashScopeWsUrl(
   return parsed
 }
 
+function tlsIdentityOptions(host: string): Pick<tls.ConnectionOptions, 'servername' | 'checkServerIdentity'> {
+  if (isIP(host) === 0) {
+    return { servername: host }
+  }
+  return {
+    servername: '',
+    checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(host, cert),
+  }
+}
+
 function openHttpConnectTunnel(
   proxy: ResolvedOutboundProxy,
   targetUrl: URL,
@@ -299,14 +309,7 @@ function openHttpConnectTunnel(
       timeout: timeoutMs,
       ...(proxy.proxyUrl.protocol === 'https:'
         ? {
-            ...(isIP(proxyHost) === 0
-              ? { servername: proxyHost }
-              : {
-                  servername: '',
-                  checkServerIdentity: (_host: string, cert: tls.PeerCertificate) => (
-                    tls.checkServerIdentity(proxyHost, cert)
-                  ),
-                }),
+            ...tlsIdentityOptions(proxyHost),
             ...proxyTlsOptions,
           }
         : {}),
@@ -392,7 +395,7 @@ function createPreconnectedWsAgent(
       consumed = true
       return tls.connect({
         socket: tunnelSocket,
-        ...(isIP(bareHost) === 0 ? { servername: bareHost } : {}),
+        ...tlsIdentityOptions(bareHost),
         ...tlsOptions,
       })
     }

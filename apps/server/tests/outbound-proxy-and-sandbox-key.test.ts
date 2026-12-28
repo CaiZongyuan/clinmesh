@@ -54,11 +54,18 @@ afterEach(async () => {
   }
 })
 
-function generateSelfSignedCert(hostnames: readonly string[]): { key: string; cert: string } {
+function generateSelfSignedCert(
+  hostnames: readonly string[],
+  ips: readonly string[] = ['127.0.0.1'],
+): { key: string; cert: string } {
   const dir = makeTempDir('clinmesh-proxy-tls-')
   const keyPath = join(dir, 'key.pem')
   const certPath = join(dir, 'cert.pem')
-  const san = hostnames.map(host => `DNS:${host}`).join(',')
+  const sanEntries = [
+    ...hostnames.map(host => `DNS:${host}`),
+    ...ips.map(ip => `IP:${ip}`),
+  ]
+  const cn = hostnames[0] ?? ips[0] ?? 'localhost'
   execFileSync('openssl', [
     'req',
     '-x509',
@@ -72,9 +79,9 @@ function generateSelfSignedCert(hostnames: readonly string[]): { key: string; ce
     '-days',
     '2',
     '-subj',
-    `/CN=${hostnames[0] ?? 'localhost'}`,
+    `/CN=${cn}`,
     '-addext',
-    `subjectAltName=${san},IP:127.0.0.1`,
+    `subjectAltName=${sanEntries.join(',')}`,
   ], { stdio: 'ignore' })
   return {
     key: readFileSync(keyPath, 'utf8'),
@@ -702,6 +709,67 @@ describe('connectDashScopeWebSocket with NODE_USE_ENV_PROXY', () => {
     )
     expect(httpsVoiceProxy.connectRequests).toHaveLength(1)
     httpsProxiedUpstream.close()
+
+    // 1b2. Proxied IP-literal wss:// validates certificate strictly against the target IP (not Node's default 'localhost')
+    const publicIpCert = generateSelfSignedCert([], ['93.184.216.34'])
+    const ipWssHttp = https.createServer(publicIpCert)
+    const ipWss = new WebSocketServer({ server: ipWssHttp })
+    await new Promise<void>((resolvePromise) => ipWssHttp.listen(0, '127.0.0.1', () => resolvePromise()))
+    const ipWssPort = (ipWssHttp.address() as AddressInfo).port
+    registerCleanup(async () => {
+      await new Promise<void>((resolvePromise) => ipWss.close(() => resolvePromise()))
+      await new Promise<void>((resolvePromise) => ipWssHttp.close(() => resolvePromise()))
+    })
+    const localhostOnlyCert = generateSelfSignedCert(['localhost'], [])
+    const localhostWssHttp = https.createServer(localhostOnlyCert)
+    const localhostWss = new WebSocketServer({ server: localhostWssHttp })
+    await new Promise<void>((resolvePromise) => localhostWssHttp.listen(0, '127.0.0.1', () => resolvePromise()))
+    const localhostWssPort = (localhostWssHttp.address() as AddressInfo).port
+    registerCleanup(async () => {
+      await new Promise<void>((resolvePromise) => localhostWss.close(() => resolvePromise()))
+      await new Promise<void>((resolvePromise) => localhostWssHttp.close(() => resolvePromise()))
+    })
+    const ipTargetProxy = await startMockConnectProxy({
+      expectedProxyAuth: expectedAuth,
+      routeTarget: (authority) => {
+        if (authority === `93.184.216.34:${ipWssPort}`) return { host: '127.0.0.1', port: ipWssPort }
+        if (authority === `93.184.216.34:${localhostWssPort}`) return { host: '127.0.0.1', port: localhostWssPort }
+        return undefined
+      },
+    })
+    const ipOkUpstream = await connectDashScopeWebSocket(
+      {
+        token: 'sk-dashscope-token-xyz',
+        wsUrl: `wss://93.184.216.34:${ipWssPort}/api-ws/v1/inference`,
+        source: 'server',
+      },
+      undefined,
+      5_000,
+      {
+        env: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTPS_PROXY: `http://voice-proxy:voice-secret-42@127.0.0.1:${ipTargetProxy.port}`,
+        },
+        tlsOptions: { ca: publicIpCert.cert },
+      },
+    )
+    ipOkUpstream.close()
+    await expect(connectDashScopeWebSocket(
+      {
+        token: 'sk-dashscope-token-xyz',
+        wsUrl: `wss://93.184.216.34:${localhostWssPort}/api-ws/v1/inference`,
+        source: 'server',
+      },
+      undefined,
+      5_000,
+      {
+        env: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTPS_PROXY: `http://voice-proxy:voice-secret-42@127.0.0.1:${ipTargetProxy.port}`,
+        },
+        tlsOptions: { ca: localhostOnlyCert.cert },
+      },
+    )).rejects.toMatchObject({ code: 'VOICE_UPSTREAM_FAILED' })
 
     // 1c. Proxied WSS handshake + text & binary frames over HTTP CONNECT proxy
     const upstream = await connectDashScopeWebSocket(
