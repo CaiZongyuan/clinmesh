@@ -220,12 +220,14 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(localMedList.getByRole('option', { name: /磷酸奥司他韦胶囊/ })).toContainText('75 mg · 10粒/盒')
   await page.keyboard.press('Escape')
   await pendingPrescription.getByRole('button', { name: '国家参考目录', exact: true }).click()
-  await expect(pendingPrescription.getByText('国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药。', { exact: true })).toBeVisible()
+  await expect(pendingPrescription.getByRole('button', { name: '国家参考目录', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await addInlineMedication(page, {
     name: medication.nameZh,
     query: medication.nameZh,
     optionMatcher: new RegExp(`${medication.nameZh}.*10片/盒`),
   })
+  await expect(pendingPrescription.getByTestId('prescription-split-preview')).toContainText('1 张外延处方')
+  await expect(pendingPrescription.getByText('外延药不在本院计费', { exact: true })).toBeVisible()
   await expect(pendingPrescription).toContainText(medication.nameZh)
   await expect(pendingPrescription.getByRole('button', { name: `包装 ${medication.nameZh}`, exact: true })).toContainText('10片/盒')
   await setInlineMedicationDose(page, medication.nameZh, medication.defaultDoseText)
@@ -536,12 +538,14 @@ test('completes encounter with national reference external prescription without 
   const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
   await expect(pendingPrescription.getByRole('button', { name: '本院药房', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await pendingPrescription.getByRole('button', { name: '国家参考目录', exact: true }).click()
-  await expect(pendingPrescription.getByText('国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药。', { exact: true })).toBeVisible()
+  await expect(pendingPrescription.getByRole('button', { name: '国家参考目录', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await addInlineMedication(page, {
     name: '对乙酰氨基酚片',
     query: '对乙酰氨基酚片',
     optionMatcher: /对乙酰氨基酚片.*10片\/盒/,
   })
+  await expect(pendingPrescription.getByTestId('prescription-split-preview')).toContainText('1 张外延处方')
+  await expect(pendingPrescription.getByText('外延药不在本院计费', { exact: true })).toBeVisible()
   await setInlineMedicationDose(page, '对乙酰氨基酚片', '500 mg')
   await setInlineMedicationFrequency(page, '对乙酰氨基酚片', 'PRN')
   await setInlineMedicationCourseDays(page, '对乙酰氨基酚片', 3)
