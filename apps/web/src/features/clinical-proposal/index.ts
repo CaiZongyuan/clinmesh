@@ -99,6 +99,7 @@ export {
   StructuredDirectiveCard,
   StructuredDirectivesList,
 } from './structured-directive-card.tsx'
+export const loadStructuredDirectivesList = () => import('./structured-directive-card.tsx').then(mod => ({ default: mod.StructuredDirectivesList }))
 export {
   rejectedStaleDraftId,
   useClinicalChangeset,

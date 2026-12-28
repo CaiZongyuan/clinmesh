@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
@@ -61,7 +60,6 @@ import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import type { ImagingPageActions } from './imaging-page.tsx'
 import {
   NOTE_TO_CLINICAL_DOCUMENT_FIELD,
-  StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
   countSafeUnadoptedDraftsInGroup,
   findOpenDraftGroup,
@@ -69,6 +67,7 @@ import {
   listDirectiveReceipts,
   loadChangesetRecoveryPanel,
   loadClinicalDownstreamReturns,
+  loadStructuredDirectivesList,
   scrollAndFlashProposalElement,
   useClinicalProposalLocatorStore,
   type ChangesetRecoverRequest,
@@ -110,6 +109,24 @@ const FloatingConsultationWidget = lazyWorkspace(loadFloatingConsultationWidget,
 const RevisitEditor = lazyWorkspace(loadRevisitEditor, 'parent')
 const ClinicalDownstreamReturns = lazyWorkspace(loadClinicalDownstreamReturns, 'parent')
 const ChangesetRecoveryPanel = lazyWorkspace(loadChangesetRecoveryPanel, 'parent')
+const loadLegacyDraftMigrationBanner = () => import('./legacy-draft-migration-banner.tsx').then(mod => ({ default: mod.LegacyDraftMigrationBanner }))
+const LegacyDraftMigrationBanner = lazyWorkspace(loadLegacyDraftMigrationBanner, 'parent')
+const StructuredDirectivesList = lazyWorkspace(loadStructuredDirectivesList, 'parent')
+
+const LEGACY_OUTPATIENT_DRAFT_STORAGE_PREFIX = 'clinmesh.outpatient-investigation.'
+
+function hasLegacyOutpatientDraftStorageKeys(): boolean {
+  if (typeof sessionStorage === 'undefined') return false
+  try {
+    for (let index = 0; index < sessionStorage.length; index++) {
+      const key = sessionStorage.key(index)
+      if (key !== null && key.startsWith(LEGACY_OUTPATIENT_DRAFT_STORAGE_PREFIX)) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
 
 function hasDownstreamReturnContent(group: {
   readonly downstreamStatus?: string | null | undefined
@@ -972,7 +989,7 @@ export function CaseDetail({
 
         {!clinicalReadOnly && clinicalProposalEnabled && changesetController !== undefined ? (
           <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
-            {demoPresetNoiseReduction ? null : (
+            {!demoPresetNoiseReduction && hasLegacyOutpatientDraftStorageKeys() ? (
               <LegacyDraftMigrationBanner
                 caseId={detail.caseId}
                 changeset={changeset}
@@ -980,7 +997,7 @@ export function CaseDetail({
                 locale={locale}
                 onMigrate={edits => changesetController.enqueueEdit(edits)}
               />
-            )}
+            ) : null}
             {attentionGroups.length > 0 ? (
               <ChangesetRecoveryPanel
                 currentActorId={currentActorId}
@@ -991,12 +1008,14 @@ export function CaseDetail({
                 pendingGroupId={pendingRecoverGroupId}
               />
             ) : null}
-            <StructuredDirectivesList
-              directives={directiveReceipts}
-              locale={locale}
-              onAcknowledge={(directive) => { void handleAcknowledgeDirective(directive) }}
-              pendingDirectiveId={pendingDirectiveId}
-            />
+            {directiveReceipts.length > 0 ? (
+              <StructuredDirectivesList
+                directives={directiveReceipts}
+                locale={locale}
+                onAcknowledge={(directive) => { void handleAcknowledgeDirective(directive) }}
+                pendingDirectiveId={pendingDirectiveId}
+              />
+            ) : null}
           </div>
         ) : null}
 

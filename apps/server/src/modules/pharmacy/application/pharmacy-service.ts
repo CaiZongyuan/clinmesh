@@ -122,6 +122,10 @@ export class PharmacyService implements PharmacyPort {
     return this.#outpatientPrescriptions.listCasePrescriptionStatuses(context, caseId)
   }
 
+  listActiveOutpatientPrescriptionMedications(context: RepositoryContext, caseId: string) {
+    return this.#outpatientPrescriptions.listActiveOutpatientPrescriptionMedications(context, caseId)
+  }
+
   findLatestUnresolvedReturnedPrescriptionId(context: RepositoryContext, caseId: string) {
     return this.#outpatientPrescriptions.findLatestUnresolvedReturnedPrescriptionId(context, caseId)
   }

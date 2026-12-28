@@ -548,16 +548,25 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     expect(detailMidVisit.medicationConclusion?.prescriptions?.[0]).toMatchObject({ id: rx1.id, status: 'dispensed' })
 
     // 3. Cross-prescription safety checks against active Rx-1:
-    // 3a. Duplicate catalogItemId (amlodipine) rejected
-    const dupRes = await saveAndIssue(firstData.draftVersion, [
+    // 3a. Same-draft duplicate still hard-blocked
+    const singleDraftDup = await saveAndIssue(firstData.draftVersion, [
+      { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 7 },
       { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 7 },
     ])
-    expect(dupRes.saveRes.status).toBe(409)
-    expect(apiErrorSchema.parse(await dupRes.saveRes.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED' },
+    expect(singleDraftDup.saveRes.status).toBe(409)
+
+    // 3a2. Cross-prescription same-medication refill exceeding visit cumulative cap (aspirin: 14 already dispensed + 80 = 94 > 90) hard-blocked
+    // First issue aspirin (14) on Rx-1 or check amlodipine cumulative cap:
+    // amlodipine has maxDailyQuantity = 2, allowedCourseDays = 1..30 -> visit cap 60; Rx-1 already has 14, so adding 50 (<= 60 individually, 14 + 50 = 64 > 60) must be rejected
+    const overCapRefill = await saveAndIssue(firstData.draftVersion, [
+      { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 50 },
+    ])
+    expect(overCapRefill.saveRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await overCapRefill.saveRes.json())).toMatchObject({
+      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' },
     })
 
-    // 3b. Pharmacological exclusion across prescriptions: ACEI (perindopril in Rx-1) + ARB (valsartan in new draft) rejected
+    // 3b. Pharmacological exclusion across prescriptions: ACEI (perindopril in Rx-1) + ARB (valsartan in new draft) hard-blocked
     const arbConflict = await saveAndIssue(firstData.draftVersion, [
       { catalogItemId: 'medication-valsartan', doseText: '80 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
     ])
@@ -580,8 +589,20 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     )
     expect(noMedBlocked.status).toBe(409)
 
+    // 3d. Cross-prescription same-medication refill within visit cumulative cap (amlodipine 14 + 7 = 21 <= 60) succeeds cleanly even after Rx-1 is dispensed
+    const refillRes = await saveAndIssue(firstData.draftVersion, [
+      { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 7 },
+    ])
+    expect(refillRes.issueRes!.status, await refillRes.issueRes!.clone().text()).toBe(200)
+    const refillData = issuePrescriptionResponseSchema.parse(await refillRes.issueRes!.json()).data
+    const rxRefill = refillData.prescriptions[0]!
+    expect(rxRefill.items[0]).toMatchObject({ catalogItemId: 'medication-amlodipine', quantity: 7 })
+    // 撤回刚补开的未发药补量处方，验证单张独立撤回不影响已发药 Rx-1，随后继续原有 Rx-2 流程
+    const withdrawRefill = await withdrawPrescription(visit, rxRefill)
+    expect(withdrawRefill.status, await withdrawRefill.clone().text()).toBe(200)
+
     // 4. Follow-up Rx-2 (atorvastatin) succeeds independently without modifying Rx-1
-    const second = await saveAndIssue(firstData.draftVersion, [
+    const second = await saveAndIssue(refillData.draftVersion, [
       { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
     ])
     expect(second.issueRes!.status, await second.issueRes!.clone().text()).toBe(200)
@@ -696,7 +717,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       { headers: { cookie: visit.doctor } },
     )).json())
     expect(completedCase.medicationConclusion?.prescriptions?.map(rx => rx.id).sort()).toEqual([rx1.id, rx3.id].sort())
-    expect(completedCase.medicationConclusion?.prescriptionHistory).toHaveLength(4)
+    expect(completedCase.medicationConclusion?.prescriptionHistory).toHaveLength(5)
 
     // 9. Pay Rx-3 -> case moves to awaiting-dispense; dispense Rx-3 -> case & scenario complete!
     const billAfterComplete = billingCaseSchema.parse(await (await visit.runtime.app.request(

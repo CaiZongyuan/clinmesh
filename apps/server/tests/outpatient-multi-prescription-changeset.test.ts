@@ -461,24 +461,107 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
       status: 'incomplete',
     }))
 
-    // 医生点击修改后重签：同时写入与已发药 Rx-1 重复的阿司匹林和与 Rx-1 培哚普利（ACEI）互斥的缬沙坦（ARB），验证跨方重复与互斥联检
-    const conflictDraft = await s.edit(afterReturn.rev, [{
+    // 医生点击修改后重签：
+    // 1）写入与已发药 Rx-1 同品规的阿司匹林（未超上限：14 + 7 = 21 <= 90）→ 静态预检与签批预演均给出黄牌警示（允许确认补量）
+    // 2）叠加与 Rx-1 培哚普利（ACEI）互斥的缬沙坦（ARB）及超累计上限的阿司匹林（14 + 80 = 94 > 90）→ 均硬拦截
+    const refillDraft = await s.edit(afterReturn.rev, [{
       groupKind: 'prescription-sheet',
       returnSource: { changesetId: afterReturn.changesetId, groupId: g2!.groupId, downstreamStatusSeq: 1 },
       operations: [
         {
           kind: 'upsert-row',
           fieldPath: 'prescription.items',
-          rowId: 'dup-from-rx1',
+          rowId: 'refill-from-rx1',
           value: {
             catalogItemId: 'medication-pci-aspirin',
             doseText: '100 mg',
             frequencyCode: 'QD',
             routeCode: 'PO',
+            quantity: 7,
+            courseDays: 7,
+          },
+        },
+      ],
+    }])
+    const replacementDraft = refillDraft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
+
+    // 同品规未超上限预演：status='warning'、canSign=true、精准定位到行并给出累计数量提示
+    const refillPreview = await s.preview(refillDraft.rev, [replacementDraft.groupId])
+    expect(refillPreview.canSign).toBe(true)
+    expect(refillPreview.groups[0]!.status).toBe('warning')
+    expect(refillPreview.groups[0]!.issues).toContainEqual(expect.objectContaining({
+      severity: 'warning',
+      code: 'PRESCRIPTION_SAME_MEDICATION_REFILL',
+      fieldPath: 'prescription.items[refill-from-rx1]',
+      overridable: false,
+    }))
+
+    // 静态预检（propose）：不同品规他汀（瑞舒伐他汀 vs 已发药 Rx-1 阿托伐他汀）仍命中药理互斥红线
+    const proposeRes = await s.postAsAgent('/api/his/v1/clinical-changesets/actions/propose', {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      expectedRev: refillDraft.rev,
+      turnId: 'turn-cross-rx-precheck',
+      proposals: [{
+        groupId: replacementDraft.groupId,
+        groupKind: 'prescription-sheet',
+        entries: [{
+          fieldPath: 'prescription.items',
+          operation: 'list-add',
+          rowId: 'agent-dual-statin',
+          value: {
+            catalogItemId: 'medication-rosuvastatin',
+            doseText: '10 mg',
+            frequencyCode: 'QN',
+            routeCode: 'PO',
             quantity: 14,
             courseDays: 14,
           },
+          rationale: '测试跨方双他汀互斥静态预检',
+          sourceReferences: [],
+        }],
+      }],
+    })
+    expect(proposeRes.status, await proposeRes.clone().text()).toBe(200)
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json()).data
+    const precheck = proposed.precheckByGroup[replacementDraft.groupId]!
+    expect(precheck.status).toBe('blocked')
+    expect(precheck.issues.some(issue => issue.code === 'MEDICATION_CLASS_DUPLICATION')).toBe(true)
+
+    // 同品规累计超上限（14 + 80 = 94 > 90）→ 预演硬拦截 PRESCRIPTION_DOSAGE_NOT_ALLOWED
+    const overCapDraft = await s.edit(proposed.changeset.rev, [{
+      groupId: replacementDraft.groupId,
+      groupKind: 'prescription-sheet',
+      operations: [
+        {
+          kind: 'upsert-row',
+          fieldPath: 'prescription.items',
+          rowId: 'refill-from-rx1',
+          value: {
+            catalogItemId: 'medication-pci-aspirin',
+            doseText: '100 mg',
+            frequencyCode: 'QD',
+            routeCode: 'PO',
+            quantity: 80,
+            courseDays: 30,
+          },
         },
+      ],
+    }])
+    const overCapPreview = await s.preview(overCapDraft.rev, [replacementDraft.groupId])
+    expect(overCapPreview.canSign).toBe(false)
+    expect(overCapPreview.groups[0]!.issues).toContainEqual(expect.objectContaining({
+      severity: 'hard-block',
+      code: 'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+      fieldPath: 'prescription.items[refill-from-rx1]',
+    }))
+
+    // 跨 Rx-1 培哚普利（ACEI）+ 缬沙坦（ARB）互斥 → 预演硬拦截 PRESCRIPTION_COMBINATION_NOT_ALLOWED
+    const exclOnlyDraft = await s.edit(overCapDraft.rev, [{
+      groupId: replacementDraft.groupId,
+      groupKind: 'prescription-sheet',
+      operations: [
+        { kind: 'delete-row', fieldPath: 'prescription.items', rowId: 'refill-from-rx1' },
         {
           kind: 'upsert-row',
           fieldPath: 'prescription.items',
@@ -492,56 +575,6 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
             courseDays: 14,
           },
         },
-      ],
-    }])
-    const replacementDraft = conflictDraft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
-
-    // 静态预检（propose）也命中跨已发药 Rx-1 的重复/互斥红线
-    const proposeRes = await s.postAsAgent('/api/his/v1/clinical-changesets/actions/propose', {
-      subjectKind: 'outpatient',
-      subjectId: s.encounter.caseId,
-      expectedRev: conflictDraft.rev,
-      turnId: 'turn-cross-rx-precheck',
-      proposals: [{
-        groupId: replacementDraft.groupId,
-        groupKind: 'prescription-sheet',
-        entries: [{
-          fieldPath: 'prescription.items',
-          operation: 'list-add',
-          rowId: 'agent-dup',
-          value: {
-            catalogItemId: 'medication-pci-atorvastatin',
-            doseText: '20 mg',
-            frequencyCode: 'QN',
-            routeCode: 'PO',
-            quantity: 14,
-            courseDays: 14,
-          },
-          rationale: '测试跨方静态预检',
-          sourceReferences: [],
-        }],
-      }],
-    })
-    expect(proposeRes.status, await proposeRes.clone().text()).toBe(200)
-    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json()).data
-    const precheck = proposed.precheckByGroup[replacementDraft.groupId]!
-    expect(precheck.status).toBe('blocked')
-    expect(precheck.issues.some(issue => issue.code === 'MEDICATION_CLASS_DUPLICATION')).toBe(true)
-
-    // 预演（preview-sign）先阻断重复行 dup-from-rx1；移除重复行后，继续命中与已发药 Rx-1 培哚普利（ACEI）互斥的缬沙坦（ARB）
-    const conflictPreview = await s.preview(proposed.changeset.rev, [replacementDraft.groupId])
-    expect(conflictPreview.canSign).toBe(false)
-    expect(conflictPreview.groups[0]!.issues).toContainEqual(expect.objectContaining({
-      severity: 'hard-block',
-      code: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
-      fieldPath: 'prescription.items[dup-from-rx1]',
-    }))
-
-    const exclOnlyDraft = await s.edit(proposed.changeset.rev, [{
-      groupId: replacementDraft.groupId,
-      groupKind: 'prescription-sheet',
-      operations: [
-        { kind: 'delete-row', fieldPath: 'prescription.items', rowId: 'dup-from-rx1' },
       ],
     }])
     const exclPreview = await s.preview(exclOnlyDraft.rev, [replacementDraft.groupId])

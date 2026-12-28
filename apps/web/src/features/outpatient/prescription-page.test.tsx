@@ -1777,7 +1777,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
   })
 
-  it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」展开草稿网格且禁止重复开具生效处方已有药', async () => {
+  it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」允许带黄牌提示补量同品规，同时仍禁选药理互斥药', async () => {
     const activeMed: Medication = {
       ...medication,
       id: medication.id,
@@ -1791,8 +1791,15 @@ describe('处方页签布局、双源目录与安全规则', () => {
       nameEn: 'Synthetic follow-up med',
       allowedCombinationIds: [medication.id],
     }
+    const conflictingMed: Medication = {
+      ...medication,
+      id: 'medication-conflict',
+      nameZh: '合成互斥药',
+      nameEn: 'Synthetic conflicting med',
+      allowedCombinationIds: [],
+    }
     const mounted = renderPage({
-      catalog: [activeMed, followUpMed],
+      catalog: [activeMed, followUpMed, conflictingMed],
       detail: {
         ...detail,
         medicationConclusion: {
@@ -1821,16 +1828,18 @@ describe('处方页签布局、双源目录与安全规则', () => {
     const pending = within(await screen.findByRole('region', { name: '待签批处方清单' }))
     expect(pending.getByRole('heading', { name: '补开新处方草稿' })).toBeTruthy()
 
-    // 生效处方已开具药品在联想中置灰不可重复选，其他药品可正常补开
+    // 同诊次生效处方已有同品规允许补量（带黄牌提示「本诊已开」），药理互斥药仍置灰禁选
     await user.click(pending.getByRole('combobox', { name: '搜索并添加药品' }))
     const listbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
-    const dupOption = within(listbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
-    expect(dupOption).toHaveProperty('disabled', true)
-    expect(dupOption.textContent).toContain('已开具')
-    const okOption = within(listbox).getByRole('option', { name: /合成补开药/ })
-    expect(okOption).toHaveProperty('disabled', false)
-    await user.click(okOption)
+    const conflictOption = within(listbox).getByRole('option', { name: /合成互斥药/ })
+    expect(conflictOption).toHaveProperty('disabled', true)
+    expect(conflictOption.textContent).toContain('联用冲突')
+    const refillOption = within(listbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
+    expect(refillOption).toHaveProperty('disabled', false)
+    expect(refillOption.textContent).toContain('本诊已开')
+    await user.click(refillOption)
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(1))
+    expect(pending.getByText(/本诊已开/)).toBeTruthy()
   })
 
   it('主诊断为初步或疑似时，开具处方仍提示主诊断仍为初步，切换至无需用药不再误报需确诊', async () => {

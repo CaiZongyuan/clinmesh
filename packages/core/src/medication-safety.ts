@@ -254,3 +254,25 @@ export function medicationQuantityAllowed(
     ? Number.isSafeInteger(quantity) && quantity > 0 && quantity <= Math.min(1000, config.safety.maximumDailyQuantity * effectiveDays)
     : config.allowedQuantities.includes(quantity)
 }
+
+/** 计算同一门诊就诊内某品规在全部有效处方中的累计数量硬上限（用于跨处方同品规补量安全守卫）。 */
+export function medicationMaxVisitQuantity(
+  config: {
+    safety?: MedicationSafetyRule | undefined
+    allowedCourseDays?: readonly number[] | undefined
+    allowedQuantities: readonly number[]
+  },
+  courseDays: number,
+  frequencyCode?: string,
+): number | undefined {
+  if (config.safety) {
+    const maxCourseDays = frequencyCode === 'ONCE'
+      ? 1
+      : Math.max(courseDays, ...(config.allowedCourseDays ?? [courseDays]))
+    return Math.min(1000, Math.floor(config.safety.maximumDailyQuantity * maxCourseDays))
+  }
+  if (config.allowedQuantities.length > 0) {
+    return Math.max(...config.allowedQuantities)
+  }
+  return undefined
+}

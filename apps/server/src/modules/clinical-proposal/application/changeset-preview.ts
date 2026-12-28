@@ -31,7 +31,7 @@ import {
 classifyPreviewExecutionError
 } from './changeset-sign-errors.ts'
 import { buildPrescriptionSplitPreview } from './prescription-changeset-split.ts'
-import { runStaticPrecheck } from './static-precheck.ts'
+import { buildOutpatientSameMedicationRefillWarnings, runStaticPrecheck } from './static-precheck.ts'
 
 import type { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
 import {
@@ -187,6 +187,11 @@ export class ChangesetPreviewOrchestrator {
             }
           : undefined
 
+        const activeOutpatientMedications = subject.subjectKind === 'outpatient'
+          && orderedPlans.some(plan => plan.groupKind === 'prescription-sheet')
+          ? this.#ctx.optional.pharmacy?.listActiveOutpatientPrescriptionMedications?.(input.context, subject.subjectId)
+          : undefined
+
         const resolvePrescriptionSplit = (plan: (typeof orderedPlans)[number]) => (
           subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet'
             ? buildPrescriptionSplitPreview(
@@ -227,6 +232,7 @@ export class ChangesetPreviewOrchestrator {
           const staticCheck = runStaticPrecheck({
             context: input.context,
             cds: this.#ctx.optional.cds,
+            activeOutpatientMedications,
             subject: {
               subjectKind: subject.subjectKind,
               subjectId: subject.subjectId,
@@ -243,7 +249,7 @@ export class ChangesetPreviewOrchestrator {
             code: issue.code,
             message: issue.message,
             ...(issue.fieldPath === undefined ? {} : { fieldPath: issue.fieldPath }),
-            overridable: issue.severity === 'warning',
+            overridable: issue.severity === 'warning' && issue.code !== 'PRESCRIPTION_SAME_MEDICATION_REFILL',
             source: issue.source,
           }))
           if (
@@ -373,6 +379,9 @@ export class ChangesetPreviewOrchestrator {
                 const extraIssues: ChangesetSignPreviewIssue[] = []
                 if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
                   extraIssues.push(unsignedOrderDraftWarningIssue)
+                }
+                if (subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet') {
+                  extraIssues.push(...buildOutpatientSameMedicationRefillWarnings(plan.payload, activeOutpatientMedications))
                 }
                 internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,

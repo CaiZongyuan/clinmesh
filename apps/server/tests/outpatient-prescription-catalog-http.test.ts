@@ -656,7 +656,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ALLERGY_CONFLICT' },
     })
 
-    // 6. Confirm influenza and issue oseltamivir, then verify cross-prescription duplicate rejection
+    // 6. Confirm influenza and issue oseltamivir, then verify same-medication refill succeeds within visit cap and exceeds cap -> PRESCRIPTION_DOSAGE_NOT_ALLOWED
     encounterVersion = await confirmDiagnosis(
       runtime,
       visit.doctor,
@@ -669,10 +669,18 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issued.status).toBe(200)
     const issuedData = issuePrescriptionResponseSchema.parse(await issued.json()).data
 
-    const duplicateActive = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
-    expect(duplicateActive.status).toBe(409)
-    expect(apiErrorSchema.parse(await duplicateActive.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED' },
+    const refillWithinCap = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
+    expect(refillWithinCap.status).toBe(200)
+    const refillData = issuePrescriptionResponseSchema.parse(await refillWithinCap.json()).data
+
+    const overCapRefill = await confirmPrepared(
+      encounterVersion,
+      { ...oseltamivir, courseDays: 30, quantity: 110 },
+      refillData.draftVersion,
+    )
+    expect(overCapRefill.status).toBe(409)
+    expect(apiErrorSchema.parse(await overCapRefill.json())).toMatchObject({
+      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' },
     })
 
     // 7. Complete encounter, then verify PRESCRIPTION_ENCOUNTER_NOT_ACTIVE
@@ -686,7 +694,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     expect(completed.status).toBe(200)
     const completedVersion = encounterCompletionResponseSchema.parse(await completed.json()).data.encounterVersion
-    const inactiveEncounter = await confirmPrepared(completedVersion, oseltamivir, issuedData.draftVersion)
+    const inactiveEncounter = await confirmPrepared(completedVersion, oseltamivir, refillData.draftVersion)
     expect(inactiveEncounter.status).toBe(403)
     expect(apiErrorSchema.parse(await inactiveEncounter.json())).toMatchObject({
       error: { code: 'ROLE_NOT_ALLOWED' },

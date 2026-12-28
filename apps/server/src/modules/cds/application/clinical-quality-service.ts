@@ -698,7 +698,9 @@ export class ClinicalQualityService {
       }
     }
     for (const finding of doseLimitFindings(combinedMedications)) pushRedLine(finding)
-    for (const finding of classDuplicationFindings(medications, activeMedications)) pushRedLine(finding)
+    for (const finding of classDuplicationFindings(medications, activeMedications, {
+      allowSameCatalogIdWithActive: gate === 'outpatient-prescription',
+    })) pushRedLine(finding)
     const hasRenalMonitoredCombined = combinedMedications.some(
       medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item)),
     )

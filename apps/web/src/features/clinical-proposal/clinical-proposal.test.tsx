@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { OutpatientInvestigationDraftList } from '../outpatient/outpatient-investigation-draft-list.tsx'
-import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
+import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/legacy-draft-migration-banner.tsx'
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {

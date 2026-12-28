@@ -419,6 +419,16 @@ export interface PharmacyPort {
     readonly status: 'draft' | 'signed' | 'paid' | 'dispensed' | 'withdrawn' | 'returned'
     readonly withdrawn: boolean
   }>
+  listActiveOutpatientPrescriptionMedications?(
+    context: RepositoryContext,
+    caseId: string,
+  ): Array<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly quantity: number
+    readonly unit?: string | undefined
+    readonly displayName: string
+  }>
   findLatestUnresolvedReturnedPrescriptionId?(context: RepositoryContext, caseId: string): string | undefined
   hasUnresolvedReturnedPrescription?(context: RepositoryContext, caseId: string): boolean
   hasPrescriptionDraftState(context: RepositoryContext, caseId: string): boolean

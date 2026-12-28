@@ -28,6 +28,7 @@ import {
   formatMedicationRoute,
   isActiveOutpatientPrescription,
   medicationCombinationConflict,
+  medicationMaxVisitQuantity,
   splitOutpatientPrescriptionItems,
 } from '@clinmesh/core/medication-safety'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -372,21 +373,37 @@ function PrescriptionPageContent({
     }
   }, [adoptedItems, catalogById])
 
-  const activePrescriptionCatalogIds = useMemo(() => {
-    const ids = new Set<string>()
+  const activeMedicationById = useMemo(() => {
+    const map = new Map<string, { totalQuantity: number; prescriptionCount: number; unit: string }>()
     for (const rx of activePrescriptions) {
+      const seenInRx = new Set<string>()
       for (const item of rx.items) {
-        ids.add(item.catalogItemId)
+        const fallbackUnit = catalogById.get(item.catalogItemId)?.unit
+          ?? (rx.category === 'external' ? (zh ? '盒' : 'box') : '')
+        const existing = map.get(item.catalogItemId)
+        if (existing !== undefined) {
+          existing.totalQuantity += item.quantity
+          if (!seenInRx.has(item.catalogItemId)) {
+            existing.prescriptionCount += 1
+          }
+        } else {
+          map.set(item.catalogItemId, {
+            totalQuantity: item.quantity,
+            prescriptionCount: 1,
+            unit: fallbackUnit,
+          })
+        }
+        seenInRx.add(item.catalogItemId)
       }
     }
-    return ids
-  }, [activePrescriptions])
+    return map
+  }, [activePrescriptions, catalogById, zh])
 
   const activeLocalMedications = useMemo(() => (
-    [...activePrescriptionCatalogIds]
+    [...activeMedicationById.keys()]
       .map(id => catalogById.get(id))
       .filter((med): med is PrescriptionMedicationCatalogItem => med !== undefined)
-  ), [activePrescriptionCatalogIds, catalogById])
+  ), [activeMedicationById, catalogById])
 
   const refSearchFnRef = useRef(referenceSearch.onSearch)
   refSearchFnRef.current = referenceSearch.onSearch
@@ -630,7 +647,6 @@ function PrescriptionPageContent({
       : adoptedItems.filter(item => item.rowId !== editRowId)
     if (editRowId === undefined && adoptedItems.length >= MAX_PRESCRIPTION_DRAFT_ITEMS) return false
     if (others.some(item => item.catalogItemId === catalogItemId)) return false
-    if (activePrescriptionCatalogIds.has(catalogItemId)) return false
     if (selection.kind === 'local' && !canCombineWithCurrentItems(selection.medication, editRowId)) return false
 
     const rowId = editRowId ?? buildSafeChangesetRowId('rx', catalogItemId)
@@ -863,7 +879,7 @@ function PrescriptionPageContent({
         continue
       }
       if (working.some(item => item.catalogItemId === candidate.catalogItemId)) continue
-      if (activePrescriptionCatalogIds.has(candidate.catalogItemId)) continue
+      if (activeMedicationById.has(candidate.catalogItemId)) continue
       const catalogItem = catalogById.get(candidate.catalogItemId)
       if (working.length >= MAX_PRESCRIPTION_DRAFT_ITEMS || (catalogItem && !canCombineWithCurrentItems(catalogItem, undefined, working))) {
         continue
@@ -909,11 +925,7 @@ function PrescriptionPageContent({
     () => new Set(adoptedItems.map(item => item.catalogItemId)),
     [adoptedItems],
   )
-  const excludedCatalogIds = useMemo(() => {
-    const merged = new Set<string>(adoptedCatalogIds)
-    for (const id of activePrescriptionCatalogIds) merged.add(id)
-    return merged
-  }, [activePrescriptionCatalogIds, adoptedCatalogIds])
+  const excludedCatalogIds = adoptedCatalogIds
   const atCapacity = adoptedItems.length >= MAX_PRESCRIPTION_DRAFT_ITEMS
 
   // Group reference products by product identity so adopted rows can switch package variants inline.
@@ -977,19 +989,17 @@ function PrescriptionPageContent({
       return filtered.map((item) => {
         const display = zh ? item.nameZh : item.nameEn
         const alreadyAdded = adoptedCatalogIds.has(item.id)
-        const alreadyActive = activePrescriptionCatalogIds.has(item.id)
+        const activeInfo = activeMedicationById.get(item.id)
         const combinable = canCombineWithCurrentItems(item)
         const specText = formatMedicationSpec(item.strength ?? item.defaultDoseText, item.packageDescription)
         const priceText = item.priceFen === undefined ? undefined : formatFen(item.priceFen, locale)
         const disabledReason = alreadyAdded
           ? (zh ? '已添加' : 'Added')
-          : alreadyActive
-            ? (zh ? '同诊生效处方已开' : 'Already prescribed this visit')
-            : !combinable
-              ? (zh ? '与本诊次药品存在联用冲突' : 'Combination conflict with visit medications')
-              : atCapacity
-                ? (zh ? `已达 ${MAX_PRESCRIPTION_DRAFT_ITEMS} 味草稿上限` : `Max ${MAX_PRESCRIPTION_DRAFT_ITEMS} medications`)
-                : undefined
+          : !combinable
+            ? (zh ? '与本诊次药品存在联用冲突' : 'Combination conflict with visit medications')
+            : atCapacity
+              ? (zh ? `已达 ${MAX_PRESCRIPTION_DRAFT_ITEMS} 味草稿上限` : `Max ${MAX_PRESCRIPTION_DRAFT_ITEMS} medications`)
+              : undefined
         return {
           id: item.id,
           label: display,
@@ -999,13 +1009,18 @@ function PrescriptionPageContent({
           ) : undefined,
           badge: alreadyAdded
             ? { text: zh ? '已添加' : 'Added', variant: 'secondary' }
-            : alreadyActive
-              ? { text: zh ? '已开具' : 'Active Rx', variant: 'secondary' }
-              : !combinable
-                ? { text: zh ? '联用冲突' : 'Conflict', variant: 'warning' }
+            : !combinable
+              ? { text: zh ? '联用冲突' : 'Conflict', variant: 'warning' }
+              : activeInfo !== undefined
+                ? {
+                    text: zh
+                      ? `本诊已开 ${activeInfo.totalQuantity}${activeInfo.unit}`
+                      : `Active: ${activeInfo.totalQuantity}${activeInfo.unit ? ` ${activeInfo.unit}` : ''}`,
+                    variant: 'warning',
+                  }
                 : undefined,
           disabled: Boolean(disabledReason),
-          disabledReason: !alreadyAdded && !alreadyActive && combinable ? disabledReason : undefined,
+          disabledReason: !alreadyAdded && combinable ? disabledReason : undefined,
           item: { kind: 'local', medication: item },
         }
       })
@@ -1014,15 +1029,13 @@ function PrescriptionPageContent({
     const remoteItems = referenceSearch.data?.items ?? []
     return remoteItems.map((product) => {
       const alreadyAdded = adoptedCatalogIds.has(product.id)
-      const alreadyActive = activePrescriptionCatalogIds.has(product.id)
+      const activeInfo = activeMedicationById.get(product.id)
       const pkgSummary = medicationPackageSummary(product.packageDescription)
       const disabledReason = alreadyAdded
         ? (zh ? '已添加' : 'Added')
-        : alreadyActive
-          ? (zh ? '同诊生效处方已开' : 'Already prescribed this visit')
-          : atCapacity
-            ? (zh ? `已达 ${MAX_PRESCRIPTION_DRAFT_ITEMS} 味草稿上限` : `Max ${MAX_PRESCRIPTION_DRAFT_ITEMS} medications`)
-            : undefined
+        : atCapacity
+          ? (zh ? `已达 ${MAX_PRESCRIPTION_DRAFT_ITEMS} 味草稿上限` : `Max ${MAX_PRESCRIPTION_DRAFT_ITEMS} medications`)
+          : undefined
       return {
         id: product.id,
         label: product.genericName,
@@ -1030,15 +1043,20 @@ function PrescriptionPageContent({
         secondary: [product.manufacturer, product.brandName].filter(Boolean).join(' · '),
         badge: alreadyAdded
           ? { text: zh ? '已添加' : 'Added', variant: 'secondary' }
-          : alreadyActive
-            ? { text: zh ? '已开具' : 'Active Rx', variant: 'secondary' }
+          : activeInfo !== undefined
+            ? {
+                text: zh
+                  ? `本诊已开 ${activeInfo.totalQuantity}${activeInfo.unit}`
+                  : `Active: ${activeInfo.totalQuantity}${activeInfo.unit ? ` ${activeInfo.unit}` : ''}`,
+                variant: 'warning',
+              }
             : { text: zh ? '外延' : 'Ext', variant: 'outline' },
         disabled: Boolean(disabledReason),
-        disabledReason: alreadyAdded || alreadyActive ? undefined : disabledReason,
+        disabledReason: alreadyAdded ? undefined : disabledReason,
         item: { kind: 'reference', product },
       }
     })
-  }, [activePrescriptionCatalogIds, adoptedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, locale, referenceSearch.data?.items, searchInput, zh])
+  }, [activeMedicationById, adoptedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, locale, referenceSearch.data?.items, searchInput, zh])
 
   const agentProposedCatalogIds = useMemo(() => {
     const ids = new Set<string>()
@@ -1052,14 +1070,14 @@ function PrescriptionPageContent({
   const quickStripItems = useMemo<InlineQuickChipItem[]>(() => {
     if (catalogSource !== 'local') return []
     return catalog
-      .filter(med => !excludedCatalogIds.has(med.id) && !agentProposedCatalogIds.has(med.id) && canCombineWithCurrentItems(med))
+      .filter(med => !excludedCatalogIds.has(med.id) && !activeMedicationById.has(med.id) && !agentProposedCatalogIds.has(med.id) && canCombineWithCurrentItems(med))
       .slice(0, 6)
       .map(med => ({
         id: med.id,
         label: zh ? med.nameZh : med.nameEn,
         disabled: atCapacity,
       }))
-  }, [agentProposedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, excludedCatalogIds, zh])
+  }, [activeMedicationById, agentProposedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, excludedCatalogIds, zh])
 
   const expiredRemovals = safeRxDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = useMemo(() => {
@@ -1619,6 +1637,18 @@ function PrescriptionPageContent({
                 ? []
                 : (referenceVariantsByKey.get(referenceProductGroupKey(refProd)) ?? [refProd])
               const lineAmountFen = catalogEntry?.priceFen === undefined ? undefined : catalogEntry.priceFen * item.quantity
+              const activeInfo = activeMedicationById.get(item.catalogItemId)
+              const cumulativeQuantity = activeInfo === undefined ? undefined : activeInfo.totalQuantity + item.quantity
+              const maxVisitQuantity = catalogEntry === undefined
+                ? undefined
+                : medicationMaxVisitQuantity(
+                    catalogEntry,
+                    item.courseDays ?? catalogEntry.defaultCourseDays,
+                    item.frequencyCode,
+                  )
+              const cumulativeExceeded = cumulativeQuantity !== undefined
+                && maxVisitQuantity !== undefined
+                && cumulativeQuantity > maxVisitQuantity
               const rowReadOnly = readOnly || !canEditDraft || removeDraft !== undefined || (catalogEntry === undefined && refProd === undefined)
               const rowDisabled = rowReadOnly || mutationPending
 
@@ -1627,7 +1657,7 @@ function PrescriptionPageContent({
                   aria-label={label}
                   className={cn(
                     'group/row align-top',
-                    (hasIndicationError || hasHardBlock) && 'border-destructive/40 bg-destructive/5',
+                    (hasIndicationError || hasHardBlock || cumulativeExceeded) && 'border-destructive/40 bg-destructive/5',
                     removeDraft !== undefined && 'bg-destructive/5',
                   )}
                   data-changeset-field={`prescription.items[${item.rowId}]`}
@@ -1650,6 +1680,26 @@ function PrescriptionPageContent({
                           <Badge className="px-1.5 text-[10px]" variant="outline">{zh ? '外延' : 'Ext'}</Badge>
                         ) : hasMixedAdoptedSources ? (
                           <Badge className="px-1.5 text-[10px]" variant="secondary">{zh ? '本院' : 'Local'}</Badge>
+                        ) : null}
+                        {activeInfo !== undefined && cumulativeQuantity !== undefined ? (
+                          <Badge
+                            className={cn(
+                              'px-1.5 text-[10px] tabular-nums',
+                              cumulativeExceeded
+                                ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                : 'border-warning/50 bg-warning/10 text-warning',
+                            )}
+                            data-refill-warning={item.catalogItemId}
+                            variant="outline"
+                          >
+                            {cumulativeExceeded
+                              ? (zh
+                                  ? `本诊已开 ${activeInfo.totalQuantity}${unit} · 累计 ${cumulativeQuantity}${unit} 超上限 ${maxVisitQuantity}${unit}`
+                                  : `Active ${activeInfo.totalQuantity} · total ${cumulativeQuantity} exceeds max ${maxVisitQuantity}`)
+                              : (zh
+                                  ? `本诊已开 ${activeInfo.totalQuantity}${unit} · 累计 ${cumulativeQuantity}${unit}`
+                                  : `Active ${activeInfo.totalQuantity} · total ${cumulativeQuantity}`)}
+                          </Badge>
                         ) : null}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">

@@ -10,6 +10,7 @@ import {
   medicationCombinationConflict,
   medicationDoseConflict,
   medicationIndicationMatches,
+  medicationMaxVisitQuantity,
   medicationQuantityAllowed,
   medicationRouteAllowed,
   medicationRouteConcept,
@@ -209,5 +210,29 @@ describe('共享药事安全规则', () => {
     expect(isActiveOutpatientPrescription({ status: 'withdrawn' })).toBe(false)
     expect(isActiveOutpatientPrescription({ status: 'returned' })).toBe(false)
     expect(isActiveOutpatientPrescription({ status: 'signed', withdrawal: { id: 'w-1' } })).toBe(false)
+
+    // 同诊次累计总量硬上限：优先按最大允许疗程 × 单日最大数量，旧目录按 allowedQuantities 最大值
+    expect(medicationMaxVisitQuantity(
+      {
+        allowedCourseDays: [3, 7, 14, 28, 30],
+        allowedQuantities: [],
+        safety: {
+          maximumDailyQuantity: 3,
+          pharmacologyClasses: ['antiplatelet-aspirin'],
+          indicationPrefixes: ['I25'],
+          doseLimits: { unit: 'mg', minimumSingleDose: 50, maximumSingleDose: 300, maximumDailyDose: 300 },
+        },
+      },
+      7,
+      'QD',
+    )).toBe(90)
+    expect(medicationMaxVisitQuantity(
+      {
+        allowedCourseDays: [3, 7, 14],
+        allowedQuantities: [1, 5, 10],
+      },
+      7,
+      'QD',
+    )).toBe(10)
   })
 })

@@ -232,7 +232,7 @@ rules:
     ruleType: RISK_CONTROL
     scope: CROSS_OBJECT
     version: "5.0"
-    description: 单草稿支持至多 32 味混选本院药房与国家参考目录药品，正式签发时按本院/外延来源自动分张且每张至多 5 味顺序切分；对同病例其余全部有效处方与本次提交药品的并集执行跨处方重复用药、药理互斥禁忌、受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/适应证/极量及肾功能红线校验。
+    description: 单草稿支持至多 32 味混选本院药房与国家参考目录药品，正式签发时按本院/外延来源自动分张且每张至多 5 味顺序切分；对同病例其余全部有效处方与本次提交药品实行分级安全校验（单草稿重复与不同品规药理互斥硬拦截，跨生效处方同品规补开输出黄牌提示并按同诊次累计总量上限硬守卫），同步校验受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/适应证/极量及肾功能红线。
     referencedObjects:
       - AGG-PRESCRIPTION
       - AGG-DIAGNOSIS

@@ -31,6 +31,7 @@ import {
   isActiveOutpatientPrescription,
   medicationCombinationConflict,
   medicationIndicationMatches,
+  medicationMaxVisitQuantity,
   medicationQuantityAllowed,
   medicationRegimenDoseAllowed,
   medicationRouteAllowed,
@@ -429,6 +430,43 @@ export class OutpatientPrescriptionService {
       status: row.status,
       withdrawn: row.withdrawn,
     }))
+  }
+
+  listActiveOutpatientPrescriptionMedications(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): Array<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly quantity: number
+    readonly unit?: string | undefined
+    readonly displayName: string
+  }> {
+    const snapshotSchema = z.object({
+      display: z.string().optional(),
+      genericName: z.string().optional(),
+      unit: z.string().optional(),
+    }).passthrough()
+    return this.#repository.listActiveCasePrescriptionItems(context, caseId).map(item => {
+      let displayName = item.medication_id
+      let unit: string | undefined
+      try {
+        const parsed = snapshotSchema.safeParse(JSON.parse(item.medication_snapshot_json))
+        if (parsed.success) {
+          displayName = parsed.data.display ?? parsed.data.genericName ?? item.medication_id
+          unit = parsed.data.unit
+        }
+      } catch {
+        // Fallback to catalogItemId when snapshot JSON is malformed
+      }
+      return {
+        catalogItemId: item.medication_id,
+        external: item.prescription_category === 'external',
+        quantity: item.quantity,
+        ...(unit === undefined ? {} : { unit }),
+        displayName,
+      }
+    })
   }
 
   findLatestUnresolvedReturnedPrescriptionId(
@@ -2630,18 +2668,11 @@ export class OutpatientPrescriptionService {
     const activeCaseItems = caseId === undefined
       ? []
       : this.#repository.listActiveCasePrescriptionItems(context, caseId)
-    const activeMedicationIds = new Set(activeCaseItems.map(item => item.medication_id))
-    const duplicatedActive = medications.find(item => activeMedicationIds.has(item.catalogItemId))
-    if (duplicatedActive !== undefined) {
-      return attachRedLines(
-        this.#workflowError(
-          'WORKFLOW_CONFLICT',
-          `Medication ${duplicatedActive.catalogItemId} is already prescribed in an active prescription for this Encounter`,
-          undefined,
-          'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
-          undefined,
-          duplicatedActive.catalogItemId,
-        ),
+    const activeQuantityByCatalogId = new Map<string, number>()
+    for (const activeItem of activeCaseItems) {
+      activeQuantityByCatalogId.set(
+        activeItem.medication_id,
+        (activeQuantityByCatalogId.get(activeItem.medication_id) ?? 0) + activeItem.quantity,
       )
     }
     for (const medication of medications) {
@@ -2652,6 +2683,17 @@ export class OutpatientPrescriptionService {
           `The route is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
+        )
+      }
+      const priorExternalQuantity = activeQuantityByCatalogId.get(medication.catalogItemId) ?? 0
+      if (priorExternalQuantity > 0 && priorExternalQuantity + medication.quantity > 1000) {
+        throw this.#workflowError(
+          'CATALOG_CONFLICT',
+          `同诊次 ${medication.catalog.name_zh} 累计数量（已开 ${priorExternalQuantity} + 本次 ${medication.quantity} = ${priorExternalQuantity + medication.quantity}）超出上限（1000）`,
+          undefined,
+          'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
           undefined,
           medication.catalogItemId,
         )
@@ -2690,6 +2732,8 @@ export class OutpatientPrescriptionService {
             JSON.parse(candidate.catalog.config_json ?? '{}') as unknown,
           )
           const conflictsWithActive = activeCatalogConfigs.some(({ itemId, config: activeConfig }) => {
+            // 同品规跨处方补开不视为药理互斥，改为黄牌提示 + 下方同诊累计总量上限硬拦截
+            if (itemId === candidate.catalogItemId) return false
             if (candidateConfig.safety && activeConfig.safety) {
               return medicationCombinationConflict(
                 candidateConfig.safety.pharmacologyClasses,
@@ -2741,6 +2785,20 @@ export class OutpatientPrescriptionService {
           undefined,
           medication.catalogItemId,
         )
+      }
+      const priorActiveQuantity = activeQuantityByCatalogId.get(medication.catalogItemId) ?? 0
+      if (priorActiveQuantity > 0) {
+        const maxVisitQuantity = medicationMaxVisitQuantity(config, medication.courseDays, medication.frequencyCode)
+        if (maxVisitQuantity !== undefined && priorActiveQuantity + medication.quantity > maxVisitQuantity) {
+          throw this.#workflowError(
+            'CATALOG_CONFLICT',
+            `同诊次 ${medication.catalog.name_zh} 累计数量（已开 ${priorActiveQuantity} + 本次 ${medication.quantity} = ${priorActiveQuantity + medication.quantity}）超出目录上限（${maxVisitQuantity}）`,
+            undefined,
+            'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+            undefined,
+            medication.catalogItemId,
+          )
+        }
       }
     }
     return medications
