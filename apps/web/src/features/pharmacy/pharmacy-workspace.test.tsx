@@ -274,3 +274,94 @@ it('keeps the last-page dispense result while offering the first remaining presc
   expect(screen.queryByText(/可用库存批次/)).toBeNull()
   expect(screen.queryByRole('combobox', { name: /批次/ })).toBeNull()
 })
+
+it('同病例拆分出多张本院处方时各自作为独立队列项展示同批序号并可独立切换审方', async () => {
+  const sameVisitItems = pharmacyQueueSchema.parse({
+    page: 1,
+    pageSize: 20,
+    total: 2,
+    items: [
+      {
+        allergyWarnings: [],
+        authoredBy: 'synthetic-doctor',
+        batchId: 'batch-same-visit',
+        batchSequence: 1,
+        batchTotal: 2,
+        caseId: 'case-multi',
+        encounterId: 'encounter-multi',
+        encounterStatus: 'in-progress',
+        encounterVersion: '1',
+        medications: [{
+          doseText: '100 mg',
+          dispensedQuantity: 0,
+          frequencyCode: 'QD',
+          lots: [{ expiresOn: '2027-12-31', id: 'lot-a', locationId: 'pharmacy', lotNumber: 'LOT-A', quantityOnHand: 50, version: 1 }],
+          medicationId: 'med-a',
+          medicationRequestId: 'mr-a',
+          medicationRequestVersion: '1',
+          nameEn: 'Synthetic Aspirin',
+          nameZh: '阿司匹林肠溶片',
+          quantity: 14,
+          remainingQuantity: 14,
+          routeCode: 'PO',
+          unitPriceFen: 100,
+        }],
+        patient: { id: 'pat-multi', identifier: 'SYN-MULTI-1', name: '同诊多方患者', synthetic: true, versionId: '1' },
+        prescriptionId: 'rx-multi-1',
+        prescriptionNumber: 'CM-RX-MULTI-0001',
+        prescriptionStatus: 'paid',
+        prescriptionVersion: 1,
+        status: 'awaiting-review',
+      },
+      {
+        allergyWarnings: [],
+        authoredBy: 'synthetic-doctor',
+        batchId: 'batch-same-visit',
+        batchSequence: 2,
+        batchTotal: 2,
+        caseId: 'case-multi',
+        encounterId: 'encounter-multi',
+        encounterStatus: 'in-progress',
+        encounterVersion: '1',
+        medications: [{
+          doseText: '0.5 mg',
+          dispensedQuantity: 0,
+          frequencyCode: 'PRN',
+          lots: [{ expiresOn: '2027-12-31', id: 'lot-b', locationId: 'pharmacy', lotNumber: 'LOT-B', quantityOnHand: 30, version: 1 }],
+          medicationId: 'med-b',
+          medicationRequestId: 'mr-b',
+          medicationRequestVersion: '1',
+          nameEn: 'Synthetic Nitroglycerin',
+          nameZh: '硝酸甘油片',
+          quantity: 1,
+          remainingQuantity: 1,
+          routeCode: 'SL',
+          unitPriceFen: 500,
+        }],
+        patient: { id: 'pat-multi', identifier: 'SYN-MULTI-1', name: '同诊多方患者', synthetic: true, versionId: '1' },
+        prescriptionId: 'rx-multi-2',
+        prescriptionNumber: 'CM-RX-MULTI-0002',
+        prescriptionStatus: 'paid',
+        prescriptionVersion: 1,
+        status: 'awaiting-review',
+      },
+    ],
+  }).items
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ page: 1, pageSize: 20, total: 2, items: sameVisitItems })))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  render(<QueryClientProvider client={client}><PharmacyWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
+
+  expect((await screen.findAllByText('CM-RX-MULTI-0001')).length).toBeGreaterThanOrEqual(1)
+  expect(screen.getAllByText('CM-RX-MULTI-0002').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getAllByText('1/2').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getAllByText('2/2').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getByText('阿司匹林肠溶片')).toBeTruthy()
+
+  // 切换至同患者第二张处方，独立展示第二张药品
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '选择处方 同诊多方患者 CM-RX-MULTI-0002' }))
+  expect(await screen.findByText('硝酸甘油片')).toBeTruthy()
+})

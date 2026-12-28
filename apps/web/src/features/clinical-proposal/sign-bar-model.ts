@@ -9,6 +9,7 @@ import {
   type ClinicalChangesetGroupView,
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetSignPreviewResult,
+  type PrescriptionSplitPreview,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { mapGroupKindToOutpatientSection, type OutpatientChangesetSection } from './merge-layer.ts'
@@ -208,9 +209,77 @@ export function resolveModalScopeToggle(
   }
 }
 
+export function formatPrescriptionSplitSummary(
+  split: PrescriptionSplitPreview,
+  locale: WorkspaceLocale,
+): string {
+  const zh = locale === 'zh-CN'
+  const localBuckets = split.buckets.filter(bucket => bucket.category === 'western-or-patent')
+  const externalBuckets = split.buckets.filter(bucket => bucket.category === 'external')
+
+  if (split.prescriptionCount === 1) {
+    const only = split.buckets[0]!
+    if (zh) {
+      return only.category === 'external'
+        ? `共 ${split.totalItemCount} 味药 → 1 张外延处方`
+        : `共 ${split.totalItemCount} 味药 → 1 张本院处方`
+    }
+    return only.category === 'external'
+      ? `${split.totalItemCount} med(s) → 1 external Rx`
+      : `${split.totalItemCount} med(s) → 1 hospital Rx`
+  }
+
+  const parts: string[] = []
+  if (localBuckets.length > 0) {
+    const counts = localBuckets.map(bucket => bucket.itemCount).join('+')
+    parts.push(
+      zh
+        ? `本院 ${localBuckets.length} 张（${counts}）`
+        : `${localBuckets.length} hospital (${counts})`,
+    )
+  }
+  if (externalBuckets.length > 0) {
+    const counts = externalBuckets.map(bucket => bucket.itemCount).join('+')
+    parts.push(
+      zh
+        ? `外延 ${externalBuckets.length} 张（${counts}）`
+        : `${externalBuckets.length} external (${counts})`,
+    )
+  }
+  return zh
+    ? `共 ${split.totalItemCount} 味药 → 自动拆为 ${split.prescriptionCount} 张处方：${parts.join('、')}`
+    : `${split.totalItemCount} meds → auto-split into ${split.prescriptionCount} Rx: ${parts.join(', ')}`
+}
+
+export function formatPrescriptionSplitBreakdown(
+  split: PrescriptionSplitPreview,
+  locale: WorkspaceLocale,
+): string {
+  const zh = locale === 'zh-CN'
+  const localBuckets = split.buckets.filter(bucket => bucket.category === 'western-or-patent')
+  const externalBuckets = split.buckets.filter(bucket => bucket.category === 'external')
+  const parts: string[] = []
+  if (localBuckets.length > 0) {
+    parts.push(
+      zh
+        ? `本院 ${localBuckets.length} 张（${localBuckets.map(bucket => bucket.itemCount).join('+')}）`
+        : `${localBuckets.length} hospital (${localBuckets.map(bucket => bucket.itemCount).join('+')})`,
+    )
+  }
+  if (externalBuckets.length > 0) {
+    parts.push(
+      zh
+        ? `外延 ${externalBuckets.length} 张（${externalBuckets.map(bucket => bucket.itemCount).join('+')}）`
+        : `${externalBuckets.length} external (${externalBuckets.map(bucket => bucket.itemCount).join('+')})`,
+    )
+  }
+  return parts.join(zh ? '、' : ', ')
+}
+
 export function formatGroupItemSummary(
   group: ClinicalChangesetGroupView,
   locale: WorkspaceLocale,
+  previewGroup?: ChangesetSignPreviewGroupResult | undefined,
 ): string | null {
   const zh = locale === 'zh-CN'
   switch (group.groupKind) {
@@ -235,7 +304,12 @@ export function formatGroupItemSummary(
     }
     case 'prescription-sheet': {
       const count = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
-      return count > 0 ? (zh ? `${count} 种药` : `${count} meds`) : null
+      if (count <= 0) return null
+      const splitCount = previewGroup?.prescriptionSplit?.prescriptionCount
+      if (splitCount !== undefined && splitCount > 1) {
+        return zh ? `${count} 种药 → 拆 ${splitCount} 张` : `${count} meds → ${splitCount} Rx`
+      }
+      return zh ? `${count} 种药` : `${count} meds`
     }
     case 'medication-conclusion':
       return zh ? '无需用药' : 'No medication'

@@ -1398,6 +1398,162 @@ export class ClinicalProposalRepository {
     return result.changes === 1
   }
 
+  /**
+   * 门诊多张处方 1 → N 提交裂变（与业务写入同事务，满足全部冻结触发器与唯一槽约束）：
+   * 1. 带栅栏将原执行组由 `executing` 置为 `skipped`（`superseded_by_group_id = entries[0].groupId`），释放槽位与 `return_source` 唯一索引；
+   * 2. 同事务插入 N 条 1:1 `committed` 处方组，各自持有 <=5 味药 `payload_json` 与单张 `prescriptionId` 回执；
+   * 3. 保留原组未采纳智能体草稿（迁移至新草稿槽）并由首张裂变组结算原 `return_source`。
+   */
+  commitSplitPrescriptionGroupsFenced(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly sourceGroupId: string
+      readonly runId: string
+      readonly attemptActorId: string
+      readonly attemptPractitionerRoleId: string
+      readonly parentReceiptJson: string
+      readonly entries: ReadonlyArray<{
+        readonly groupId: string
+        readonly payloadJson: string
+        readonly lockedFieldPathsJson: string
+        readonly executionIdempotencyKey: string
+        readonly frozenPayloadSha256: string
+        readonly receiptJson: string
+      }>
+      readonly updatedAt: string
+    },
+  ): boolean {
+    if (input.entries.length < 2) return false
+    const firstEntry = input.entries[0]!
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'skipped',
+          superseded_by_group_id = ?,
+          receipt_json = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND run_id = ?
+        AND attempt_actor_id = ?
+        AND attempt_practitioner_role_id = ?
+    `).run(
+      firstEntry.groupId,
+      input.parentReceiptJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.sourceGroupId,
+      input.runId,
+      input.attemptActorId,
+      input.attemptPractitionerRoleId,
+    )
+    if (result.changes !== 1) return false
+    this.#materializeSplitPrescriptionGroups(scope, input.changesetId, input.sourceGroupId, input.entries, input.updatedAt)
+    return true
+  }
+
+  #materializeSplitPrescriptionGroups(
+    scope: ClinicalProposalScope,
+    changesetId: string,
+    sourceGroupId: string,
+    entries: ReadonlyArray<{
+      readonly groupId: string
+      readonly payloadJson: string
+      readonly lockedFieldPathsJson: string
+      readonly executionIdempotencyKey: string
+      readonly frozenPayloadSha256: string
+      readonly receiptJson: string
+    }>,
+    now: string,
+  ): void {
+    const source = this.findGroupById(scope, changesetId, sourceGroupId)!
+    const baseSeq = this.nextGroupCreatedSeq(scope, changesetId)
+    const insertStmt = this.#database.driver.prepare(`
+      INSERT INTO clinical_changeset_group (
+        workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
+        order_action, step_no, created_seq, payload_json, locked_field_paths_json,
+        agent_draft_json, return_source_json, status, run_id, saga_definition_version,
+        execution_binding, catalog_operation_id, command_operation, execution_idempotency_key,
+        frozen_payload_sha256, approved_by_actor_id, approved_by_practitioner_role_id,
+        approved_at, clinical_override_json, attempt_actor_id, attempt_practitioner_role_id,
+        frozen_acting_context_json, frozen_expected_versions_json, lease_version,
+        reconciliation_state, superseded_by_group_id, receipt_json, error_json,
+        created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 'committed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, NULL, ?, ?
+      )
+    `)
+    const sourceReturnSourceJson = source.return_source ? JSON.stringify(source.return_source) : null
+    for (const [index, entry] of entries.entries()) {
+      insertStmt.run(
+        scope.workspaceId,
+        scope.epoch,
+        changesetId,
+        entry.groupId,
+        source.group_kind,
+        source.investigation_kind,
+        source.order_action,
+        source.step_no,
+        baseSeq + index,
+        entry.payloadJson,
+        entry.lockedFieldPathsJson,
+        index === 0 ? sourceReturnSourceJson : null,
+        source.run_id,
+        source.saga_definition_version,
+        source.execution_binding,
+        source.catalog_operation_id,
+        source.command_operation,
+        entry.executionIdempotencyKey,
+        entry.frozenPayloadSha256,
+        source.approved_by_actor_id,
+        source.approved_by_practitioner_role_id,
+        source.approved_at,
+        source.clinical_override_json,
+        source.attempt_actor_id,
+        source.attempt_practitioner_role_id,
+        source.frozen_acting_context_json,
+        source.frozen_expected_versions_json,
+        entry.receiptJson,
+        now,
+        now,
+      )
+    }
+
+    const remaining = parseAgentDraftsJson(source.agent_draft_json)
+    if (remaining.length > 0) {
+      this.insertDraftGroup(scope, {
+        changesetId,
+        groupId: uuidv7(),
+        groupKind: source.group_kind,
+        investigationKind: source.investigation_kind,
+        orderAction: source.order_action,
+        stepNo: source.step_no,
+        createdSeq: this.nextGroupCreatedSeq(scope, changesetId),
+        payloadJson: '{}',
+        lockedFieldPathsJson: source.locked_field_paths_json,
+        agentDraftJson: JSON.stringify(carryForwardDrafts(remaining, parseGroupPayloadJson(source.payload_json), now)),
+        now,
+      })
+      this.#database.driver.prepare(`
+        UPDATE clinical_changeset_group SET agent_draft_json = '[]'
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'skipped'
+      `).run(scope.workspaceId, scope.epoch, changesetId, sourceGroupId)
+    }
+
+    if (source.return_source) {
+      const firstGroupId = entries[0]!.groupId
+      const original = this.findPendingReturnSource(scope, changesetId, source.return_source)
+      if (!original) {
+        throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签来源已失效，请刷新后重新选择退回组', 409)
+      }
+      if (!this.resolveDownstreamReturn(scope, original, firstGroupId, now)) {
+        throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '重签来源状态已变化', 409)
+      }
+    }
+  }
+
   failGroupAndRevertQueuedToDraft(
     scope: ClinicalProposalScope,
     input: {
@@ -1664,6 +1820,52 @@ export class ClinicalProposalRepository {
     )
     if (result.changes === 1) this.#finalizeCommittedGroup(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
+  }
+
+  reconcileFailedSplitPrescriptionGroupsFromReceipt(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly sourceGroupId: string
+      readonly attemptActorId: string
+      readonly parentReceiptJson: string
+      readonly entries: ReadonlyArray<{
+        readonly groupId: string
+        readonly payloadJson: string
+        readonly lockedFieldPathsJson: string
+        readonly executionIdempotencyKey: string
+        readonly frozenPayloadSha256: string
+        readonly receiptJson: string
+      }>
+      readonly updatedAt: string
+    },
+  ): boolean {
+    if (input.entries.length < 2) return false
+    const firstEntry = input.entries[0]!
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'skipped',
+          superseded_by_group_id = ?,
+          receipt_json = ?,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'internal-command'
+        AND attempt_actor_id = ?
+    `).run(
+      firstEntry.groupId,
+      input.parentReceiptJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.sourceGroupId,
+      input.attemptActorId,
+    )
+    if (result.changes !== 1) return false
+    this.#materializeSplitPrescriptionGroups(scope, input.changesetId, input.sourceGroupId, input.entries, input.updatedAt)
+    return true
   }
 
   failRetryingGroup(

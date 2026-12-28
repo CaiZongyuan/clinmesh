@@ -228,7 +228,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
       {queue.isPending ? <Skeleton className="h-36 w-full" /> : queue.isError ? <PharmacyError action={<Button size="sm" variant="outline" disabled={queue.isFetching} onClick={() => void queue.refetch()}>{t('重试发药队列', 'Retry pharmacy queue')}</Button>} message={getWorkspaceErrorMessage(queue.error, messages)} title={messages.pharmacyUnavailable} />
         : !queueCurrent ? <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-muted-foreground">{t('等待读取最新处方后继续。', 'Read the current prescription before continuing.')}</p><Button size="sm" variant="outline" disabled={queue.isFetching} onClick={() => void queue.refetch()}>{t('重试发药队列', 'Retry pharmacy queue')}</Button></div>
           : !queue.data.items.length ? <p className="text-sm text-muted-foreground">{status === 'pending' ? queue.data.total > 0 ? t('本页处方已处理完，其他页仍有待发处方。', 'This page is complete. Other pages still contain pending prescriptions.') : t('暂无待发处方；缴费后的处方会进入这里。', 'Paid prescriptions appear here when ready.') : t('暂无已发药处方。', 'No dispensed prescriptions yet.')}</p>
-            : <div data-workspace-queue-items className="flex flex-col gap-2" role="list">{queue.data.items.map(item => <PrescriptionRow key={item.prescriptionId} item={item} messages={messages} selected={item.prescriptionId === selectedPrescription?.prescriptionId} onSelect={() => { if (!busy) { dispense.reset(); selectPrescription(item.prescriptionId) } }} />)}</div>}
+            : <div data-workspace-queue-items className="flex flex-col gap-2" role="list">{queue.data.items.map(item => <PrescriptionRow key={item.prescriptionId} item={item} locale={locale} messages={messages} selected={item.prescriptionId === selectedPrescription?.prescriptionId} siblingCount={queue.data.items.filter(other => other.caseId === item.caseId).length} onSelect={() => { if (!busy) { dispense.reset(); selectPrescription(item.prescriptionId) } }} />)}</div>}
       {queue.data === undefined || queue.data.total === 0 ? null : hasEarlierPendingPage
         ? <Button disabled={busy} variant="outline" onClick={() => { dispense.reset(); setManual(undefined); setSelection({ namespace, page: earlierPendingPage }) }}>{t('查看其他待发处方', 'View other pending prescriptions')}</Button>
         : <PaginationControls disabled={busy || !queueCurrent} messages={messages} page={queue.data.page} pageSize={queue.data.pageSize} total={queue.data.total} onPageChange={nextPage => { if (!busy && queueCurrent) { dispense.reset(); setSelection({ namespace, page: nextPage }); setManual(undefined) } }} />}
@@ -253,6 +253,11 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
   const activePatientPrescription = selectedPrescription ?? completedPrescriptionSnapshot
   const activePatientAge = activePatientPrescription?.patient.birthDate ? patientAge(activePatientPrescription.patient.birthDate) : undefined
   const activePatientGender = activePatientPrescription?.patient.gender ? messages[`gender_${activePatientPrescription.patient.gender}` as 'gender_male'] : undefined
+  const activePatientBatchLabel = activePatientPrescription?.batchTotal !== undefined
+    && activePatientPrescription.batchTotal > 1
+    && activePatientPrescription.batchSequence !== undefined
+    ? `${activePatientPrescription.batchSequence}/${activePatientPrescription.batchTotal}`
+    : null
   const activePatientStatusBadge = activePatientPrescription
     ? activePatientPrescription.status === 'completed'
       ? <Badge variant="success">{messages.dispenseCompleted}</Badge>
@@ -262,7 +267,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
           ? <Badge variant="warning">{t('部分已发 · 待继续发药', 'Partially dispensed')}</Badge>
           : <Badge variant="info">{messages.pendingDispense}</Badge>
     : null
-  const patient = activePatientPrescription ? <WorkspacePatientCard title={activePatientPrescription.patient.name} description={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">{activePatientGender ? <><span>{activePatientGender}{activePatientAge !== undefined && activePatientAge !== null ? ` · ${activePatientAge} ${t('岁', 'years')}` : ''}</span><span>·</span></> : null}<span className="inline-flex items-center gap-1 font-mono text-foreground">{activePatientPrescription.prescriptionNumber}<Button type="button" variant="ghost" size="icon-xs" aria-label={t('复制处方号', 'Copy prescription number')} className="size-5 rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => { void navigator.clipboard?.writeText(activePatientPrescription.prescriptionNumber) }}><CopyIcon aria-hidden="true" className="size-3" /></Button></span><span>·</span><span>{activePatientPrescription.encounterStatus === 'completed' ? t('就诊已完成', 'Visit completed') : activePatientPrescription.encounterStatus === 'in-progress' ? t('诊疗中', 'In progress') : activePatientPrescription.encounterStatus ?? t('未记录', 'Not recorded')}</span><details className="inline"><summary className="inline cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline">{t('查看开方记录', 'View prescription source')}</summary><span className="ml-1 text-xs text-muted-foreground">{t('医生已开具并完成收费', 'Issued by the doctor and paid')}</span></details></span>} actions={<div className="flex flex-wrap items-center gap-1.5">{selectedPrescription ? <Badge variant="outline">{messages.paid}</Badge> : <Badge variant="secondary">{completed?.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}{activePatientStatusBadge}</div>}>
+  const patient = activePatientPrescription ? <WorkspacePatientCard title={activePatientPrescription.patient.name} description={<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">{activePatientGender ? <><span>{activePatientGender}{activePatientAge !== undefined && activePatientAge !== null ? ` · ${activePatientAge} ${t('岁', 'years')}` : ''}</span><span>·</span></> : null}<span className="inline-flex items-center gap-1 font-mono text-foreground">{activePatientPrescription.prescriptionNumber}{activePatientBatchLabel ? <Badge variant="outline" className="px-1.5 py-0 font-mono text-[11px] tabular-nums">{activePatientBatchLabel}</Badge> : null}<Button type="button" variant="ghost" size="icon-xs" aria-label={t('复制处方号', 'Copy prescription number')} className="size-5 rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => { void navigator.clipboard?.writeText(activePatientPrescription.prescriptionNumber) }}><CopyIcon aria-hidden="true" className="size-3" /></Button></span><span>·</span><span>{activePatientPrescription.encounterStatus === 'completed' ? t('就诊已完成', 'Visit completed') : activePatientPrescription.encounterStatus === 'in-progress' ? t('诊疗中', 'In progress') : activePatientPrescription.encounterStatus ?? t('未记录', 'Not recorded')}</span><details className="inline"><summary className="inline cursor-pointer text-xs text-muted-foreground underline-offset-2 hover:underline">{t('查看开方记录', 'View prescription source')}</summary><span className="ml-1 text-xs text-muted-foreground">{t('医生已开具并完成收费', 'Issued by the doctor and paid')}</span></details></span>} actions={<div className="flex flex-wrap items-center gap-1.5">{selectedPrescription ? <Badge variant="outline">{messages.paid}</Badge> : <Badge variant="secondary">{completed?.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}{activePatientStatusBadge}</div>}>
     <p role="note" aria-label={messages.allergyWarnings} className="text-xs wrap-anywhere"><span className="font-medium">{messages.allergyWarnings}：</span><span className={activePatientPrescription.allergyWarnings.length ? 'font-medium text-destructive' : 'font-medium'}>{activePatientPrescription.allergyWarnings.length ? activePatientPrescription.allergyWarnings.map(item => item.display).join('；') : messages.noAllergyWarnings}</span><span className="ml-2 text-muted-foreground">{t('请药师核对过敏信息；此提示不阻止审核或发药。', 'Review allergy information. This warning does not prevent review or dispensing.')}</span></p>
   </WorkspacePatientCard> : completed ? <WorkspacePatientCard title={completed.patientName} description={dispense.variables?.prescriptionNumber}
     actions={<Badge variant="secondary">{completed.status === 'partial' ? messages.dispensePartiallyCompleted : messages.dispenseCompleted}</Badge>}>{null}</WorkspacePatientCard>
@@ -311,16 +316,23 @@ function PreparedSummary({ command, locale }: { command: PharmacyCommand; locale
   </ul>
 }
 
-function PrescriptionRow({ item, messages, onSelect, selected }: {
+function PrescriptionRow({ item, locale, messages, onSelect, selected, siblingCount = 1 }: {
   item: PharmacyQueueItem
+  locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onSelect: () => void
   selected: boolean
+  siblingCount?: number | undefined
 }): React.JSX.Element {
+  const batchLabel = item.batchTotal !== undefined && item.batchTotal > 1 && item.batchSequence !== undefined
+    ? `${item.batchSequence}/${item.batchTotal}`
+    : siblingCount > 1
+      ? (locale === 'zh-CN' ? `同诊 ${siblingCount} 张` : `${siblingCount} Rx`)
+      : null
   return (
-    <div role="listitem"><QueuePatientRow selectionId={item.prescriptionId} label={`${messages.selectPrescription} ${item.patient.name}`}
+    <div role="listitem"><QueuePatientRow selectionId={item.prescriptionId} label={siblingCount > 1 ? `${messages.selectPrescription} ${item.patient.name} ${item.prescriptionNumber}` : `${messages.selectPrescription} ${item.patient.name}`}
       name={item.patient.name} onSelect={onSelect} selected={selected}
-      number={<span className="block break-all font-mono tabular-nums select-text">{item.prescriptionNumber}</span>}
+      number={<span className="inline-flex flex-wrap items-center gap-1.5 break-all font-mono tabular-nums select-text"><span>{item.prescriptionNumber}</span>{batchLabel ? <Badge variant="outline" className="px-1 py-0 text-[10px] tabular-nums">{batchLabel}</Badge> : null}</span>}
       status={<Badge variant={item.status === 'completed' ? 'secondary' : 'outline'}>
         {item.status === 'completed'
           ? messages.completedDispense

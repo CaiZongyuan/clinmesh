@@ -1,6 +1,7 @@
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import type { ClinicalCatalog, DoctorCompletedCaseDetail } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -180,12 +181,14 @@ export function CompletedMedicationSection({
   catalog,
   detail,
   locale,
+  onOpenMedicationCorrection,
   showEvolution = false,
   showResourceIds = false,
 }: {
   catalog: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
   locale: WorkspaceLocale
+  onOpenMedicationCorrection?: (() => void) | undefined
   showEvolution?: boolean | undefined
   showResourceIds?: boolean | undefined
 }): React.JSX.Element {
@@ -197,46 +200,60 @@ export function CompletedMedicationSection({
   }
 
   const catalogById = new Map((catalog?.medications ?? []).map(item => [item.id, item]))
-  const { activeNoMedication, activePrescription, revisions } = summary
-  const fallbackWithdrawnPrescription = activePrescription === undefined && activeNoMedication === undefined
+  const { activeNoMedication, activePrescriptions, cohorts } = summary
+  const fallbackWithdrawnPrescription = activePrescriptions.length === 0 && activeNoMedication === undefined
     ? (detail.medicationConclusion?.prescriptions?.[0] ?? summary.allPrescriptions.at(-1))
     : undefined
-  const displayedPrescription = activePrescription ?? fallbackWithdrawnPrescription
-  const fallbackWithdrawnNoMedication = displayedPrescription === undefined && activeNoMedication === undefined
+  const displayedPrescriptions = activePrescriptions.length > 0
+    ? activePrescriptions
+    : fallbackWithdrawnPrescription !== undefined
+      ? [fallbackWithdrawnPrescription]
+      : []
+  const fallbackWithdrawnNoMedication = displayedPrescriptions.length === 0 && activeNoMedication === undefined
     ? summary.allNoMedications.at(-1)
     : undefined
 
-  const firstRev = revisions[0]
-  const latestRev = revisions.at(-1)
+  const firstCohort = cohorts[0]
+  const latestCohort = cohorts.at(-1)
   const evolutionTags = showEvolution ? computeMedicationEvolutionTags(summary, locale) : []
 
-  const rxSteps: ClosedLoopStep[] = displayedPrescription === undefined
-    ? []
-    : displayedPrescription.status === 'withdrawn'
-      ? [
-          { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(displayedPrescription.authoredAt, locale) },
-          { label: zh ? '② 撤回留痕' : '2. Withdrawn', state: 'warn', time: formatCompletedClock(displayedPrescription.withdrawal?.withdrawnAt, locale) },
-        ]
-      : displayedPrescription.status === 'returned'
-        ? [
-            { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(displayedPrescription.authoredAt, locale) },
-            { label: zh ? '② 审方退回' : '2. Returned', state: 'warn' },
-          ]
-        : [
-            { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(displayedPrescription.authoredAt, locale) },
-            { label: zh ? '② 门诊收费' : '2. Paid', state: displayedPrescription.status === 'paid' || displayedPrescription.status === 'dispensed' ? 'done' : 'muted' },
-            { label: zh ? '③ 药房发药' : '3. Dispensed', state: displayedPrescription.status === 'dispensed' ? 'done' : 'muted' },
-          ]
+  const buildStepsForPrescription = (
+    rx: (typeof displayedPrescriptions)[number],
+  ): ClosedLoopStep[] => {
+    if (rx.status === 'withdrawn') {
+      return [
+        { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(rx.authoredAt, locale) },
+        { label: zh ? '② 撤回留痕' : '2. Withdrawn', state: 'warn', time: formatCompletedClock(rx.withdrawal?.withdrawnAt, locale) },
+      ]
+    }
+    if (rx.status === 'returned') {
+      return [
+        { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(rx.authoredAt, locale) },
+        { label: zh ? '② 审方退回' : '2. Returned', state: 'warn' },
+      ]
+    }
+    if (rx.category === 'external') {
+      return [
+        { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(rx.authoredAt, locale) },
+        { label: zh ? '② 电子外延' : '2. External Rx', state: 'done' },
+      ]
+    }
+    return [
+      { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(rx.authoredAt, locale) },
+      { label: zh ? '② 门诊收费' : '2. Paid', state: rx.status === 'paid' || rx.status === 'dispensed' ? 'done' : 'muted' },
+      { label: zh ? '③ 药房发药' : '3. Dispensed', state: rx.status === 'dispensed' ? 'done' : 'muted' },
+    ]
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {evolutionTags.length > 0 && firstRev !== undefined && latestRev !== undefined ? (
+      {evolutionTags.length > 0 && firstCohort !== undefined && latestCohort !== undefined ? (
         <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs">
           <span className="font-medium text-foreground">
-            {revisions.length > 1
+            {cohorts.length > 1
               ? (zh
-                  ? `用药变更演进（v${firstRev.versionNumber} ${formatCompletedClock(firstRev.authoredAt, locale) ?? ''} → v${latestRev.versionNumber} ${formatCompletedClock(latestRev.authoredAt, locale) ?? ''}）：`
-                  : `Medication evolution (v${firstRev.versionNumber} → v${latestRev.versionNumber}):`)
+                  ? `用药变更演进（v${firstCohort.versionNumber} ${formatCompletedClock(firstCohort.authoredAt, locale) ?? ''} → v${latestCohort.versionNumber} ${formatCompletedClock(latestCohort.authoredAt, locale) ?? ''}）：`
+                  : `Medication evolution (v${firstCohort.versionNumber} → v${latestCohort.versionNumber}):`)
               : (zh ? '用药变更演进：' : 'Medication evolution:')}
           </span>
           {evolutionTags.map(tag => (
@@ -245,94 +262,128 @@ export function CompletedMedicationSection({
         </div>
       ) : null}
 
-      {displayedPrescription === undefined ? null : (
-        <div className="flex min-w-0 flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary">{messages.prescriptionNumber} {displayedPrescription.number}</Badge>
-              <Badge
-                variant={
-                  displayedPrescription.status === 'dispensed'
-                    ? 'success'
-                    : displayedPrescription.status === 'withdrawn' || displayedPrescription.status === 'returned'
-                      ? 'warning'
-                      : 'outline'
-                }
-              >
-                {messages[prescriptionStatusMessageKeys[displayedPrescription.status]]}
-              </Badge>
-            </div>
-            {showEvolution ? (
-              displayedPrescription.authoredByName === undefined ? null : (
-                <span className="text-xs text-muted-foreground">
-                  {zh ? '开方医生' : 'Prescribed by'} {displayedPrescription.authoredByName}
-                </span>
-              )
-            ) : (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {messages.authoredAt} {formatCompletedDateTime(displayedPrescription.authoredAt, locale)}
-                {displayedPrescription.authoredByName === undefined
-                  ? null
-                  : ` · ${zh ? '开方医生' : 'Prescribed by'} ${displayedPrescription.authoredByName}`}
-              </span>
+      {displayedPrescriptions.map((displayedPrescription) => {
+        const isExternal = displayedPrescription.category === 'external'
+        const batchBadge = displayedPrescription.batchTotal !== undefined
+          && displayedPrescription.batchTotal > 1
+          && displayedPrescription.batchSequence !== undefined
+          ? `${displayedPrescription.batchSequence}/${displayedPrescription.batchTotal}`
+          : null
+        const rxSteps = buildStepsForPrescription(displayedPrescription)
+        return (
+          <div
+            className={cn(
+              'flex min-w-0 flex-col gap-2.5',
+              displayedPrescriptions.length > 1 && 'rounded-md border p-3',
             )}
-          </div>
-
-          <ClosedLoopStepper steps={rxSteps} />
-
-          {displayedPrescription.withdrawal === undefined ? null : (
-            <div className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
-              {messages.prescriptionWithdrawn} · {formatCompletedDateTime(displayedPrescription.withdrawal.withdrawnAt, locale)}
+            data-completed-prescription-id={displayedPrescription.id}
+            key={displayedPrescription.id}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary">{messages.prescriptionNumber} {displayedPrescription.number}</Badge>
+                {isExternal ? (
+                  <Badge variant="outline">{zh ? '外延' : 'External'}</Badge>
+                ) : displayedPrescriptions.length > 1 ? (
+                  <Badge variant="outline">{zh ? '本院' : 'Hospital'}</Badge>
+                ) : null}
+                {batchBadge === null ? null : (
+                  <Badge className="font-mono tabular-nums" variant="outline">{batchBadge}</Badge>
+                )}
+                <Badge
+                  variant={
+                    displayedPrescription.status === 'dispensed'
+                      ? 'success'
+                      : displayedPrescription.status === 'withdrawn' || displayedPrescription.status === 'returned'
+                        ? 'warning'
+                        : 'outline'
+                  }
+                >
+                  {messages[prescriptionStatusMessageKeys[displayedPrescription.status]]}
+                </Badge>
+                {onOpenMedicationCorrection !== undefined && displayedPrescription.withdrawalSupported === true ? (
+                  <Button
+                    onClick={onOpenMedicationCorrection}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    {zh ? '前往撤回处方' : 'Open withdrawal'}
+                  </Button>
+                ) : null}
+              </div>
+              {showEvolution ? (
+                displayedPrescription.authoredByName === undefined ? null : (
+                  <span className="text-xs text-muted-foreground">
+                    {zh ? '开方医生' : 'Prescribed by'} {displayedPrescription.authoredByName}
+                  </span>
+                )
+              ) : (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {messages.authoredAt} {formatCompletedDateTime(displayedPrescription.authoredAt, locale)}
+                  {displayedPrescription.authoredByName === undefined
+                    ? null
+                    : ` · ${zh ? '开方医生' : 'Prescribed by'} ${displayedPrescription.authoredByName}`}
+                </span>
+              )}
             </div>
-          )}
 
-          <div className="min-w-0 overflow-x-auto rounded-md border">
-            <Table className="min-w-[40rem]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{messages.medication}</TableHead>
-                  <TableHead>{zh ? '规格与包装' : 'Strength & package'}</TableHead>
-                  <TableHead>{messages.dose}</TableHead>
-                  <TableHead>{messages.frequency}</TableHead>
-                  <TableHead>{messages.route}</TableHead>
-                  <TableHead>{messages.course}</TableHead>
-                  <TableHead>{messages.quantity}</TableHead>
-                  {showResourceIds ? <TableHead>FHIR Resource</TableHead> : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {displayedPrescription.items.map(item => {
-                  const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(
-                    item,
-                    catalogById.get(item.catalogItemId),
-                  )
-                  return (
-                    <TableRow
-                      className={displayedPrescription.status === 'withdrawn' ? 'opacity-65 line-through' : undefined}
-                      key={item.medicationRequestId}
-                    >
-                      <TableCell className="whitespace-normal break-words font-medium">{item.display}</TableCell>
-                      <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                        {specText ? <span title={packageDescription}>{specText}</span> : '—'}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">{item.doseText}</TableCell>
-                      <TableCell>{formatMedicationFrequency(item.frequencyCode, locale)}</TableCell>
-                      <TableCell>{formatMedicationRoute(item.routeCode, locale)}</TableCell>
-                      <TableCell className="tabular-nums">{item.courseDays} {messages.days}</TableCell>
-                      <TableCell className="font-mono text-xs tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
-                      {showResourceIds ? (
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          MedicationRequest/{item.medicationRequestId}
+            <ClosedLoopStepper steps={rxSteps} />
+
+            {displayedPrescription.withdrawal === undefined ? null : (
+              <div className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+                {messages.prescriptionWithdrawn} · {formatCompletedDateTime(displayedPrescription.withdrawal.withdrawnAt, locale)}
+              </div>
+            )}
+
+            <div className="min-w-0 overflow-x-auto rounded-md border">
+              <Table className="min-w-[40rem]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{messages.medication}</TableHead>
+                    <TableHead>{zh ? '规格与包装' : 'Strength & package'}</TableHead>
+                    <TableHead>{messages.dose}</TableHead>
+                    <TableHead>{messages.frequency}</TableHead>
+                    <TableHead>{messages.route}</TableHead>
+                    <TableHead>{messages.course}</TableHead>
+                    <TableHead>{messages.quantity}</TableHead>
+                    {showResourceIds ? <TableHead>FHIR Resource</TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {displayedPrescription.items.map(item => {
+                    const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(
+                      item,
+                      catalogById.get(item.catalogItemId),
+                    )
+                    return (
+                      <TableRow
+                        className={displayedPrescription.status === 'withdrawn' ? 'opacity-65 line-through' : undefined}
+                        key={item.medicationRequestId}
+                      >
+                        <TableCell className="whitespace-normal break-words font-medium">{item.display}</TableCell>
+                        <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                          {specText ? <span title={packageDescription}>{specText}</span> : '—'}
                         </TableCell>
-                      ) : null}
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
+                        <TableCell className="font-mono text-xs tabular-nums">{item.doseText}</TableCell>
+                        <TableCell>{formatMedicationFrequency(item.frequencyCode, locale)}</TableCell>
+                        <TableCell>{formatMedicationRoute(item.routeCode, locale)}</TableCell>
+                        <TableCell className="tabular-nums">{item.courseDays} {messages.days}</TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
+                        {showResourceIds ? (
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            MedicationRequest/{item.medicationRequestId}
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           </div>
-        </div>
-      )}
+        )
+      })}
 
       {activeNoMedication === undefined ? null : (
         <div className="flex flex-col gap-2">

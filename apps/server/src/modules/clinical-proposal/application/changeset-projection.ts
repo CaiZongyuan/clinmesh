@@ -46,6 +46,7 @@ addressableDrafts,
 parseResourceReference,
 type ResolvedSubject
 } from './service-context.ts'
+import { extractCommittedPrescriptionMeta } from './prescription-changeset-split.ts'
 
 export class ChangesetProjectionService {
   readonly #ctx: ClinicalProposalContext
@@ -320,6 +321,7 @@ export class ChangesetProjectionService {
       const directiveReceipt = directiveRow === undefined
         ? null
         : this.#ctx.toDirectiveReceiptView(directiveRow, group.investigation_kind)
+      const prescriptionMeta = extractCommittedPrescriptionMeta(group)
       return {
         groupId: group.group_id,
         groupKind: group.group_kind,
@@ -331,6 +333,7 @@ export class ChangesetProjectionService {
         payload: parseGroupPayloadJson(group.payload_json),
         lockedFieldPaths: parseLockedFieldPathsJson(group.locked_field_paths_json),
         agentDrafts: transformDrafts(addressableDrafts(group)),
+        ...(prescriptionMeta ? { prescriptionMeta } : {}),
         ...(group.report_summary && { reportSummary: group.status === 'draft' && this.#ctx.reportSummaryStale(context, row.subject_id, group)
           ? { ...group.report_summary, status: 'stale' as const } : group.report_summary }),
         ...(group.field_origins && Object.keys(group.field_origins).length > 0 ? { fieldOrigins: group.field_origins } : {}),

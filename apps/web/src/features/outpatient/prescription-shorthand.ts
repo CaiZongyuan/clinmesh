@@ -129,7 +129,8 @@ function matchAllowedDoseText(rawDose: string, allowedDoseTexts: readonly string
 /**
  * 纯前端自然语言处方速记解析器（如 `美托洛尔 47.5mg qd 28天` 或 `mtle 47.5mg qd 14天`）：
  * - 仅在匹配唯一目录药且全部字段满足目录与 `prescriptionDraftItemSchema` 约束时返回；
- * - 跨源锁定、达到 8 味上限、冲突禁联用或任意字段不合法时均返回 `null`，避免误落行。
+ * - 达到 32 味草稿上限、冲突禁联用或任意字段不合法时均返回 `null`，避免误落行。
+ * - 支持同草稿混选本院药房与国家参考目录药品，不再按单源加锁。
  */
 export function parsePrescriptionShorthand(
   input: string,
@@ -140,12 +141,10 @@ export function parsePrescriptionShorthand(
     readonly excludedIds: ReadonlySet<string>
     readonly localCatalog: readonly OutpatientPrescriptionMedication[]
     readonly locale: WorkspaceLocale
-    readonly lockedSource?: 'local' | 'reference' | undefined
     readonly referenceProducts: readonly ReferenceMedicationCatalogItem[]
   },
 ): ParsedPrescriptionShorthand | null {
   if (context.atCapacity) return null
-  if (context.lockedSource !== undefined && context.lockedSource !== context.activeSource) return null
 
   const trimmed = input.trim()
   const tokens = trimmed.split(/\s+/).filter(Boolean)

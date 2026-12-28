@@ -1208,6 +1208,9 @@ export class OutpatientPrescriptionService {
           unitPriceFen: bucket.items.length === 1 ? bucket.items[0]?.catalog.price_fen ?? 0 : medicationTotalFen,
           totalFen: medicationTotalFen,
           createdAt: authoredAt,
+          prescriptionNumber,
+          batchSequence: bucket.batchSequence,
+          batchTotal: bucket.batchTotal,
         })
         effects.push({
           kind: 'created' as const,
@@ -1934,6 +1937,9 @@ export class OutpatientPrescriptionService {
           encounterVersion: String(encounter.meta?.versionId ?? '1'),
           medications,
           patient: patientSummary(patient),
+          ...(prescription.batch_id === null ? {} : { batchId: prescription.batch_id }),
+          ...(prescription.batch_sequence === null ? {} : { batchSequence: prescription.batch_sequence }),
+          ...(prescription.batch_total === null ? {} : { batchTotal: prescription.batch_total }),
           prescriptionId: prescription.prescription_id,
           prescriptionNumber: prescription.prescription_number,
           prescriptionStatus: prescription.status,

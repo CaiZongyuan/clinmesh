@@ -33,6 +33,7 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { ClinicalSignPaperSheet, type ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import {
   computeSafeSubsetAfterSkippingBlocked,
+  formatPrescriptionSplitSummary,
   groupHasHardBlock,
   groupHasWarning,
   resolveCorrectionTarget,
@@ -467,6 +468,23 @@ export function ClinicalSignReviewDialog({
                       </li>
                     )
                   }
+                  const prescriptionSplit = group.groupKind === 'prescription-sheet' ? group.prescriptionSplit : undefined
+                  const rowsById = new Map(rows.map(row => [row.rowId, row]))
+                  const groupedBuckets = prescriptionSplit !== undefined && prescriptionSplit.prescriptionCount > 1
+                    ? prescriptionSplit.buckets.map(bucket => ({
+                        bucket,
+                        bucketRows: bucket.rowIds
+                          .map(rowId => rowsById.get(rowId))
+                          .filter((item): item is (typeof rows)[number] => item !== undefined),
+                      }))
+                    : null
+                  const groupedRowIds = groupedBuckets === null
+                    ? null
+                    : new Set(groupedBuckets.flatMap(entry => entry.bucketRows.map(row => row.rowId)))
+                  const ungroupedRows = groupedRowIds === null
+                    ? rows
+                    : rows.filter(row => !groupedRowIds.has(row.rowId))
+
                   return (
                     <li
                       key={group.groupId}
@@ -482,15 +500,75 @@ export function ClinicalSignReviewDialog({
                       )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{label}</span>
+                          {prescriptionSplit !== undefined && prescriptionSplit.prescriptionCount > 1 ? (
+                            <Badge variant="outline" className="font-mono text-xs tabular-nums">
+                              {zh ? `自动拆为 ${prescriptionSplit.prescriptionCount} 张` : `${prescriptionSplit.prescriptionCount} Rx`}
+                            </Badge>
+                          ) : prescriptionSplit?.buckets[0]?.category === 'external' ? (
+                            <Badge variant="outline" className="text-xs">{zh ? '外延处方' : 'External Rx'}</Badge>
+                          ) : null}
                           {statusBadge}
                         </div>
                         {groupActions}
                       </div>
 
+                      {prescriptionSplit !== undefined && prescriptionSplit.prescriptionCount > 1 ? (
+                        <p
+                          data-prescription-split-summary="true"
+                          className="rounded border border-info/30 bg-info/10 px-2.5 py-1.5 text-xs text-foreground"
+                        >
+                          {formatPrescriptionSplitSummary(prescriptionSplit, locale)}
+                        </p>
+                      ) : null}
+
                       {rows.length === 0 && (group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge') ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
-                      {rows.length > 0 ? (
+                      {groupedBuckets !== null ? (
+                        <div className="flex flex-col gap-2">
+                          {groupedBuckets.map(({ bucket, bucketRows }) => (
+                            <div
+                              key={`${bucket.category}:${bucket.batchSequence}`}
+                              data-prescription-split-bucket={`${bucket.batchSequence}/${bucket.batchTotal}`}
+                              className="flex flex-col gap-1 rounded border border-border/70 bg-background/70 px-2.5 py-1.5"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                <Badge variant="secondary" className="px-1.5 py-0 font-mono text-[11px] tabular-nums">
+                                  {bucket.batchSequence}/{bucket.batchTotal}
+                                </Badge>
+                                <span>
+                                  {bucket.category === 'external'
+                                    ? (zh ? '国家参考外延处方' : 'External prescription')
+                                    : (zh ? '本院药房处方' : 'Hospital prescription')}
+                                </span>
+                                <span className="tabular-nums">
+                                  · {zh ? `${bucket.itemCount} 味` : `${bucket.itemCount} med(s)`}
+                                </span>
+                              </div>
+                              {bucketRows.length > 0 ? (
+                                <ul className="space-y-1 wrap-anywhere">
+                                  {bucketRows.map(row => (
+                                    <li key={row.rowId}>
+                                      <span className="whitespace-pre-wrap">{row.text}</span>
+                                      <SignIssues issues={row.issues} />
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : null}
+                            </div>
+                          ))}
+                          {ungroupedRows.length > 0 ? (
+                            <ul className="space-y-1 wrap-anywhere">
+                              {ungroupedRows.map(row => (
+                                <li key={row.rowId}>
+                                  <span className="whitespace-pre-wrap">{row.text}</span>
+                                  <SignIssues issues={row.issues} />
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      ) : rows.length > 0 ? (
                         <ul className="space-y-1 wrap-anywhere">
                           {rows.map(row => (
                             <li key={row.rowId}>

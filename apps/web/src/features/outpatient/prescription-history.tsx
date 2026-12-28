@@ -176,6 +176,14 @@ export function PrescriptionHistory({
                       <Badge variant="outline">
                         {zh ? `第 ${sequenceNumber} 次开方` : `Prescription #${sequenceNumber}`}
                       </Badge>
+                      {record.category === 'external' ? (
+                        <Badge variant="outline">{zh ? '外延' : 'External'}</Badge>
+                      ) : null}
+                      {(record.batchTotal ?? 1) > 1 && record.batchSequence !== undefined ? (
+                        <Badge className="font-mono tabular-nums" variant="outline">
+                          {`${record.batchSequence}/${record.batchTotal}`}
+                        </Badge>
+                      ) : null}
                       {isCurrent
                         ? <Badge variant="secondary">{zh ? '当前生效' : 'Current'}</Badge>
                         : isWithdrawn

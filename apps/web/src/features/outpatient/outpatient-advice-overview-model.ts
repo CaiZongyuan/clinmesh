@@ -87,6 +87,7 @@ export interface AdviceOverviewMedicationEntry {
   readonly id: string
   readonly display: string
   readonly detail: string
+  readonly prescriptionBadge?: string | undefined
 }
 
 export interface OutpatientAdviceOverviewModel {
@@ -744,15 +745,25 @@ export function deriveOutpatientAdviceOverview(
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
   const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
-  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap(rx =>
-    rx.items.map((item, idx) => ({
+  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap(rx => {
+    const isExternal = rx.category === 'external'
+    const batchPart = (rx.batchTotal ?? 1) > 1 && rx.batchSequence !== undefined
+      ? `${rx.batchSequence}/${rx.batchTotal}`
+      : undefined
+    const badgeParts = [
+      isExternal ? (zh ? '外延' : 'Ext') : (activePrescriptions.length > 1 ? (zh ? '本院' : 'Local') : undefined),
+      batchPart,
+    ].filter(Boolean)
+    const prescriptionBadge = badgeParts.length > 0 ? badgeParts.join(' · ') : undefined
+    return rx.items.map((item, idx) => ({
       id: `${rx.id}:${item.catalogItemId}:${idx}`,
       display: item.display,
       detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
         .filter(Boolean)
         .join(' · '),
-    })),
-  )
+      ...(prescriptionBadge !== undefined ? { prescriptionBadge } : {}),
+    }))
+  })
   const openRxGroup = changeset?.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')
   const openRxItems = openRxGroup ? (prescriptionSheetGroupPayloadSchema.safeParse(openRxGroup.payload).data?.items ?? []) : []
   const draftMedications: AdviceOverviewMedicationEntry[] = openRxItems.map(item => {
@@ -794,7 +805,9 @@ export function deriveOutpatientAdviceOverview(
   const admissionAssessmentHint = llmTreatment?.dispositionAlert ?? deterministicAdmissionAssessmentHint
 
   const treatmentCollapsedHint = issuedMedications.length > 0
-    ? (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`)
+    ? (activePrescriptions.length > 1
+        ? (zh ? `已签发 ${activePrescriptions.length} 张处方（${issuedMedications.length} 种药）` : `${activePrescriptions.length} Rx issued (${issuedMedications.length} meds)`)
+        : (zh ? `已签发 ${issuedMedications.length} 种用药` : `${issuedMedications.length} issued`))
     : hasNoMedication
       ? (zh ? '已确认无需用药' : 'No medication confirmed')
       : draftMedications.length > 0

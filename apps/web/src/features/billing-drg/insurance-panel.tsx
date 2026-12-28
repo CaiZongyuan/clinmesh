@@ -244,9 +244,26 @@ export function InsurancePanel({
                   {review === 'cancel' ? t('确认撤销医保', 'Confirm benefits cancellation') : t('确认医保结算', 'Confirm benefits settlement')}
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  {t('核对本次基金、个人账户及患者应付。服务端会重新检查费用和年度余额；发生变化须重新预览。', 'Review fund, personal account and patient due. The server rechecks charges and annual balances; changed facts require another preview.')}
+                  {review === 'cancel' && op
+                    ? t(
+                        '撤销本次病例级医保待遇将同步解除以下全部关联费用／处方的医保分摊；撤销后未发药处方才可由医生撤回，且已缴现金不会自动退回。',
+                        'Cancelling this visit-level benefits settlement releases insurance allocations across all linked charges and prescriptions below. Eligible un-dispensed prescriptions can only be withdrawn after cancellation.',
+                      )
+                    : t('核对本次基金、个人账户及患者应付。服务端会重新检查费用和年度余额；发生变化须重新预览。', 'Review fund, personal account and patient due. The server rechecks charges and annual balances; changed facts require another preview.')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
+              {review === 'cancel' && op && reviewSettlement !== undefined && reviewSettlement.source.charges.length > 0 ? (
+                <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="insurance-cancel-linked-charges">
+                  <p className="font-medium">
+                    {t(`关联费用与处方（共 ${reviewSettlement.source.charges.length} 项）：`, `Linked charges & prescriptions (${reviewSettlement.source.charges.length}):`)}
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+                    {reviewSettlement.source.charges.map(charge => (
+                      <li key={charge.reference}>{charge.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {reviewSettlement ? <InsuranceAmounts settlement={reviewSettlement} locale={locale} /> : null}
               {feedback}
               <AlertDialogFooter>

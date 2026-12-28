@@ -2303,3 +2303,125 @@ it('检验建议未通过载荷预检时，不提供单条或全部加入，显�
   fireEvent.click(screen.getByRole('button', { name: '忽略' }))
   expect(dismiss).toHaveBeenCalledWith(draft.draftId)
 })
+
+describe('门诊多张处方自动拆方摘要在底部签批栏与核对弹窗的呈现', () => {
+  it('底部签批栏范围浮层与核对弹窗按本院/外延分桶展示拆方摘要，并保留跨方安全告警定位与医生本人确认契约', async () => {
+    const rxGroup = makeGroup({
+      groupId: 'grp-rx-split',
+      groupKind: 'prescription-sheet',
+      payload: {
+        items: [
+          { rowId: 'loc-1', catalogItemId: 'med-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 },
+          { rowId: 'loc-2', catalogItemId: 'med-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 },
+          { rowId: 'ext-1', catalogItemId: 'ref-ext-1', doseText: '10 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 1, courseDays: 7 },
+        ],
+      },
+    })
+    const noteGroup = makeGroup({
+      groupId: 'grp-note-1',
+      groupKind: 'clinical-note',
+      payload: { chiefComplaint: '胸闷 2 天' },
+    })
+    const splitPreview: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 3,
+      selectedGroupIds: ['grp-note-1', 'grp-rx-split'],
+      payloadDigest: 'd'.repeat(64),
+      expectedVersions: { 'Encounter/enc-1': '1' },
+      canSign: true,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      checkedAt: NOW,
+      groups: [
+        {
+          groupId: 'grp-note-1',
+          groupKind: 'clinical-note',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 0,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.clinical-document.sign',
+          commandOperation: 'clinical-document.sign',
+          payloadSha256: 'a'.repeat(64),
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+        {
+          groupId: 'grp-rx-split',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'encounter.prescription.issue',
+          commandOperation: 'encounter.issue-prescription',
+          payloadSha256: 'b'.repeat(64),
+          status: 'warning',
+          issues: [{
+            severity: 'warning',
+            code: 'RENAL_CREATININE_MISSING',
+            message: '请结合肾功能复核跨方用药安全',
+            fieldPath: 'prescription.items[loc-2]',
+            overridable: true,
+            source: 'cds',
+          }],
+          unadoptedAgentDraftCount: 0,
+          prescriptionSplit: {
+            totalItemCount: 3,
+            prescriptionCount: 2,
+            localPrescriptionCount: 1,
+            externalPrescriptionCount: 1,
+            buckets: [
+              { category: 'western-or-patent', batchSequence: 1, batchTotal: 2, itemCount: 2, rowIds: ['loc-1', 'loc-2'], catalogItemIds: ['med-aspirin', 'med-clopidogrel'] },
+              { category: 'external', batchSequence: 2, batchTotal: 2, itemCount: 1, rowIds: ['ext-1'], catalogItemIds: ['ref-ext-1'] },
+            ],
+          },
+        },
+      ],
+    }
+
+    const changeset = {
+      ...makeChangeset([noteGroup, rxGroup], 3),
+      lastPreviewRev: 3,
+      lastPreviewAt: NOW,
+      lastPreview: splitPreview,
+    }
+    const onPreviewSign = vi.fn().mockResolvedValue(splitPreview)
+    const onSign = vi.fn().mockResolvedValue({})
+
+    render(
+      <ClinicalSignBar
+        changeset={changeset}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+        getItemName={(_group, id) => ({
+          'med-aspirin': '阿司匹林肠溶片',
+          'med-clopidogrel': '硫酸氢氯吡格雷片',
+          'ref-ext-1': '国家参考外延药',
+        }[id] ?? id)}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /选择签批项/ }))
+    expect(await screen.findByText(/3 种药 → 拆 2 张/)).toBeTruthy()
+    expect(screen.getByText('本院 1 张（2）、外延 1 张（1）')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /核对\s*2 组医嘱与记录/ }))
+    const dialog = await screen.findByRole('alertdialog')
+    await waitFor(() => expect(within(dialog).getByText(/共 3 味药 → 自动拆为 2 张处方：本院 1 张（2）、外延 1 张（1）/)).toBeTruthy())
+    expect(dialog.querySelector('[data-prescription-split-bucket="1/2"]')?.textContent).toContain('阿司匹林肠溶片')
+    expect(dialog.querySelector('[data-prescription-split-bucket="1/2"]')?.textContent).toContain('请结合肾功能复核跨方用药安全')
+    expect(dialog.querySelector('[data-prescription-split-bucket="2/2"]')?.textContent).toContain('国家参考外延药')
+    const confirmButton = within(dialog).getByRole('button', { name: /签署\s*2 组医嘱与记录/ })
+    expect(confirmButton.hasAttribute('data-agent-confirm')).toBe(true)
+  })
+})

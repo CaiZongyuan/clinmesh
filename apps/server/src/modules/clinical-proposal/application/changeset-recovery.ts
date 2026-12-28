@@ -28,6 +28,10 @@ type ClinicalChangesetGroupRow
 import {
 summarizeSignGroupError
 } from './changeset-sign-errors.ts'
+import {
+buildSplitPrescriptionCommitPlan,
+type SplitPrescriptionCommitPlan,
+} from './prescription-changeset-split.ts'
 
 import type { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
 import type { ChangesetProjectionService } from './changeset-projection.ts'
@@ -963,17 +967,51 @@ export class ChangesetRecoveryOrchestrator {
                   409,
                 )
               }
+              const recoveredResponse = typeof claimOutcome.receipt.response === 'object' && claimOutcome.receipt.response !== null
+                ? claimOutcome.receipt.response as Record<string, unknown>
+                : undefined
+              const recoveredData = recoveredResponse !== undefined && typeof recoveredResponse.data === 'object' && recoveredResponse.data !== null
+                ? recoveredResponse.data as Record<string, unknown>
+                : undefined
+              const recoveredEffects = recoveredResponse !== undefined && Array.isArray(recoveredResponse.effects)
+                ? recoveredResponse.effects as Parameters<typeof buildSplitPrescriptionCommitPlan>[0]['effects']
+                : []
+              const splitPlan = subject.subjectKind === 'outpatient'
+                && claimOutcome.lockedGroup.group_kind === 'prescription-sheet'
+                && recoveredData !== undefined
+                ? buildSplitPrescriptionCommitPlan({
+                    sourceGroup: claimOutcome.lockedGroup,
+                    baseIdempotencyKey: claimOutcome.lockedGroup.execution_idempotency_key ?? claimOutcome.receipt.idempotencyKey,
+                    catalogOperationId: claimOutcome.lockedGroup.catalog_operation_id ?? 'encounter.prescription.issue',
+                    commandOperation: claimOutcome.lockedGroup.command_operation ?? claimOutcome.receipt.operation,
+                    data: recoveredData,
+                    effects: recoveredEffects,
+                    recoveredMeta: {
+                      recoveredFromCommandReceipt: true,
+                      recoveredAt: claimOutcome.receipt.updatedAt,
+                    },
+                  })
+                : undefined
               const receiptPayload = this.#projection.buildRecoveredReceiptPayload(
                 claimOutcome.lockedGroup,
                 claimOutcome.receipt,
               )
-              const reconciled = this.#ctx.repository.reconcileFailedGroupFromReceipt(input.context, {
-                changesetId: changeset.changeset_id,
-                groupId: claimOutcome.lockedGroup.group_id,
-                attemptActorId: input.context.actorId,
-                receiptJson: JSON.stringify(receiptPayload),
-                updatedAt: now,
-              })
+              const reconciled = splitPlan !== undefined
+                ? this.#ctx.repository.reconcileFailedSplitPrescriptionGroupsFromReceipt(input.context, {
+                    changesetId: changeset.changeset_id,
+                    sourceGroupId: claimOutcome.lockedGroup.group_id,
+                    attemptActorId: input.context.actorId,
+                    parentReceiptJson: splitPlan.parentReceiptJson,
+                    entries: splitPlan.entries,
+                    updatedAt: now,
+                  })
+                : this.#ctx.repository.reconcileFailedGroupFromReceipt(input.context, {
+                    changesetId: changeset.changeset_id,
+                    groupId: claimOutcome.lockedGroup.group_id,
+                    attemptActorId: input.context.actorId,
+                    receiptJson: JSON.stringify(receiptPayload),
+                    updatedAt: now,
+                  })
               if (!reconciled) {
                 throw new ClinicalProposalError(
                   CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
@@ -1016,24 +1054,25 @@ export class ChangesetRecoveryOrchestrator {
                 subject.subjectKind,
                 subject.subjectId,
               )
+              const targetRowId = splitPlan?.entries[0]?.groupId ?? claimOutcome.lockedGroup.group_id
               const refreshedRow = this.#ctx.repository.findGroupById(
                 input.context,
                 changeset.changeset_id,
-                claimOutcome.lockedGroup.group_id,
+                targetRowId,
               )!
               return {
                 data: {
                   action: 'retry-original-key' as const,
                   outcome: 'reconciled-from-receipt' as const,
-                  groupId: claimOutcome.lockedGroup.group_id,
+                  groupId: targetRowId,
                   changeset: refreshedView,
                   group: this.#projection.toSignGroupOutcome(refreshedRow),
-                  supersededByGroupId: null,
+                  supersededByGroupId: splitPlan?.entries[0]?.groupId ?? null,
                   replacementGroup: null,
                 },
                 effects: [{
                   kind: 'updated' as const,
-                  reference: `ClinicalChangesetGroup/${claimOutcome.lockedGroup.group_id}`,
+                  reference: `ClinicalChangesetGroup/${targetRowId}`,
                   versionId: String(refreshedView.rev),
                 }],
               }
@@ -1075,6 +1114,7 @@ export class ChangesetRecoveryOrchestrator {
             )
 
             let execReceipt: Record<string, unknown> = {}
+            let splitPlan: SplitPrescriptionCommitPlan | undefined
             const execResult = withChangesetTelemetry(
               this.#ctx.telemetry,
               {
@@ -1108,13 +1148,25 @@ export class ChangesetRecoveryOrchestrator {
                       draftingAgentActorIds,
                       isPreview: false,
                     })
-                    execReceipt = {
-                      catalogOperationId: result.catalogOperationId,
-                      commandOperation: result.commandOperation,
-                      idempotencyKey: originalIdempotencyKey,
-                      data: result.data,
-                      effects: result.effects,
-                    }
+                    splitPlan = subject.subjectKind === 'outpatient' && groupKind === 'prescription-sheet'
+                      ? buildSplitPrescriptionCommitPlan({
+                          sourceGroup: lockedGroup,
+                          baseIdempotencyKey: originalIdempotencyKey,
+                          catalogOperationId: result.catalogOperationId,
+                          commandOperation: result.commandOperation,
+                          data: result.data,
+                          effects: result.effects,
+                        })
+                      : undefined
+                    execReceipt = splitPlan !== undefined
+                      ? splitPlan.parentReceipt
+                      : {
+                          catalogOperationId: result.catalogOperationId,
+                          commandOperation: result.commandOperation,
+                          idempotencyKey: originalIdempotencyKey,
+                          data: result.data,
+                          effects: result.effects,
+                        }
                     return result
                   },
                   {
@@ -1125,15 +1177,27 @@ export class ChangesetRecoveryOrchestrator {
                         groupKind,
                         runId: retryRunId,
                       })
-                      const fenced = this.#ctx.repository.commitGroupFenced(input.context, {
-                        changesetId: changeset.changeset_id,
-                        groupId: lockedGroup.group_id,
-                        runId: retryRunId,
-                        attemptActorId: input.context.actorId,
-                        attemptPractitionerRoleId: practitionerRoleId,
-                        receiptJson: JSON.stringify(execReceipt),
-                        updatedAt: this.#ctx.currentTime(input.context),
-                      })
+                      const committedAt = this.#ctx.currentTime(input.context)
+                      const fenced = splitPlan !== undefined
+                        ? this.#ctx.repository.commitSplitPrescriptionGroupsFenced(input.context, {
+                            changesetId: changeset.changeset_id,
+                            sourceGroupId: lockedGroup.group_id,
+                            runId: retryRunId,
+                            attemptActorId: input.context.actorId,
+                            attemptPractitionerRoleId: practitionerRoleId,
+                            parentReceiptJson: splitPlan.parentReceiptJson,
+                            entries: splitPlan.entries,
+                            updatedAt: committedAt,
+                          })
+                        : this.#ctx.repository.commitGroupFenced(input.context, {
+                            changesetId: changeset.changeset_id,
+                            groupId: lockedGroup.group_id,
+                            runId: retryRunId,
+                            attemptActorId: input.context.actorId,
+                            attemptPractitionerRoleId: practitionerRoleId,
+                            receiptJson: JSON.stringify(execReceipt),
+                            updatedAt: committedAt,
+                          })
                       if (!fenced) {
                         throw new ClinicalProposalError(
                           CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
@@ -1173,19 +1237,20 @@ export class ChangesetRecoveryOrchestrator {
                 subject.subjectKind,
                 subject.subjectId,
               )
+              const targetRowId = splitPlan?.entries[0]?.groupId ?? lockedGroup.group_id
               const refreshedRow = this.#ctx.repository.findGroupById(
                 input.context,
                 changeset.changeset_id,
-                lockedGroup.group_id,
+                targetRowId,
               )!
               return {
                 data: {
                   action: 'retry-original-key' as const,
                   outcome: 'replayed-and-committed' as const,
-                  groupId: lockedGroup.group_id,
+                  groupId: targetRowId,
                   changeset: refreshedView,
                   group: this.#projection.toSignGroupOutcome(refreshedRow),
-                  supersededByGroupId: null,
+                  supersededByGroupId: splitPlan?.entries[0]?.groupId ?? null,
                   replacementGroup: null,
                 },
                 effects: [...execResult.effects],

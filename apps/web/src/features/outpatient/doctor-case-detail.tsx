@@ -60,8 +60,6 @@ import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fiel
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import type { ImagingPageActions } from './imaging-page.tsx'
 import {
-  ClinicalDownstreamReturns,
-  ChangesetRecoveryPanel,
   NOTE_TO_CLINICAL_DOCUMENT_FIELD,
   StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
@@ -69,6 +67,8 @@ import {
   findOpenDraftGroup,
   listAttentionGroups,
   listDirectiveReceipts,
+  loadChangesetRecoveryPanel,
+  loadClinicalDownstreamReturns,
   scrollAndFlashProposalElement,
   useClinicalProposalLocatorStore,
   type ChangesetRecoverRequest,
@@ -108,6 +108,17 @@ const loadFloatingConsultationWidget = () => import('./floating-consultation-wid
 const loadRevisitEditor = () => import('./doctor-revisit-editor.tsx').then(mod => ({ default: mod.RevisitEditor }))
 const FloatingConsultationWidget = lazyWorkspace(loadFloatingConsultationWidget, 'overlay')
 const RevisitEditor = lazyWorkspace(loadRevisitEditor, 'parent')
+const ClinicalDownstreamReturns = lazyWorkspace(loadClinicalDownstreamReturns, 'parent')
+const ChangesetRecoveryPanel = lazyWorkspace(loadChangesetRecoveryPanel, 'parent')
+
+function hasDownstreamReturnContent(group: {
+  readonly downstreamStatus?: string | null | undefined
+  readonly returnHistory?: readonly unknown[] | undefined
+}): boolean {
+  return group.downstreamStatus === 'returned'
+    || group.downstreamStatus === 'cancelled'
+    || (group.returnHistory !== undefined && group.returnHistory.length > 0)
+}
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -970,14 +981,16 @@ export function CaseDetail({
                 onMigrate={edits => changesetController.enqueueEdit(edits)}
               />
             )}
-            <ChangesetRecoveryPanel
-              currentActorId={currentActorId}
-              errorMessage={recoverError}
-              groups={attentionGroups}
-              locale={locale}
-              onRecover={(request) => { void handleRecoverGroup(request) }}
-              pendingGroupId={pendingRecoverGroupId}
-            />
+            {attentionGroups.length > 0 ? (
+              <ChangesetRecoveryPanel
+                currentActorId={currentActorId}
+                errorMessage={recoverError}
+                groups={attentionGroups}
+                locale={locale}
+                onRecover={(request) => { void handleRecoverGroup(request) }}
+                pendingGroupId={pendingRecoverGroupId}
+              />
+            ) : null}
             <StructuredDirectivesList
               directives={directiveReceipts}
               locale={locale}
@@ -1144,8 +1157,10 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
-            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
-              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch'
+            {changesetController && changeset?.groups.some(group => group.groupKind === 'investigation-batch'
+              && !(pathologyDisabled && group.investigationKind === 'pathology')
+              && hasDownstreamReturnContent(group)) ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset.groups.filter(group => group.groupKind === 'investigation-batch'
                 && !(pathologyDisabled && group.investigationKind === 'pathology'))} /> : null}
             {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
               onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
@@ -1235,8 +1250,9 @@ export function CaseDetail({
           </DoctorCasePanel>
 
           <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.prescription} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
-            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
-              groups={changeset?.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
+            {changesetController && changeset?.groups.some(group => (group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')
+              && hasDownstreamReturnContent(group)) ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
             {detail.consultation === undefined || catalog.isPending ? (
               detail.consultation === undefined ? revisitWorkflow : <Skeleton className="h-72 w-full" />
             ) : catalog.isError ? (

@@ -594,13 +594,28 @@ export class BillingService implements BillingPort {
       unitPriceFen: number
       totalFen: number
       createdAt: string
+      prescriptionNumber?: string | undefined
+      batchSequence?: number | undefined
+      batchTotal?: number | undefined
     },
   ): void {
+    const batchSuffixZh = input.batchTotal !== undefined && input.batchTotal > 1 && input.batchSequence !== undefined
+      ? `（${input.batchSequence}/${input.batchTotal}）`
+      : ''
+    const batchSuffixEn = input.batchTotal !== undefined && input.batchTotal > 1 && input.batchSequence !== undefined
+      ? ` (${input.batchSequence}/${input.batchTotal})`
+      : ''
+    const descriptionZh = input.prescriptionNumber !== undefined
+      ? `门诊药品 · ${input.prescriptionNumber}${batchSuffixZh}`
+      : '门诊药品'
+    const descriptionEn = input.prescriptionNumber !== undefined
+      ? `Outpatient medication · ${input.prescriptionNumber}${batchSuffixEn}`
+      : 'Outpatient medication'
     this.#require(this.#billingRepository, 'billingRepository').insertChargeRecord(context, {
       ...input,
       category: 'medication',
-      descriptionZh: '门诊药品',
-      descriptionEn: 'Outpatient medication',
+      descriptionZh,
+      descriptionEn,
       coverageJson: null,
     })
   }

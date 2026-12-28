@@ -575,13 +575,25 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId || !consulting
       || changesetController.changeset?.changesetId !== returnTarget.changesetId) return
-    const element = Array.from(caseDetailRoot.current?.querySelectorAll<HTMLElement>('[data-returned-group-id]') ?? []).find(node =>
-      node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
-      && !node.closest('details, [hidden]'))
-    if (element && scrollAndFlashProposalElement(element)) {
-      element.focus({ preventScroll: true })
-      onLocated()
+    const root = caseDetailRoot.current
+    if (!root) return
+    const tryLocate = () => {
+      const element = Array.from(root.querySelectorAll<HTMLElement>('[data-returned-group-id]')).find(node =>
+        node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
+        && !node.closest('details, [hidden]'))
+      if (element && scrollAndFlashProposalElement(element)) {
+        element.focus({ preventScroll: true })
+        onLocated()
+        return true
+      }
+      return false
     }
+    if (tryLocate()) return
+    const observer = new MutationObserver(() => {
+      if (tryLocate()) observer.disconnect()
+    })
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
+    return () => observer.disconnect()
   })
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,

@@ -27,6 +27,7 @@ type ClinicalChangesetGroupRow
 import {
 classifyPreviewExecutionError
 } from './changeset-sign-errors.ts'
+import { buildPrescriptionSplitPreview } from './prescription-changeset-split.ts'
 import { runStaticPrecheck } from './static-precheck.ts'
 
 import type { ChangesetExecutionEngine } from './changeset-execution-engine.ts'
@@ -183,11 +184,21 @@ export class ChangesetPreviewOrchestrator {
             }
           : undefined
 
+        const resolvePrescriptionSplit = (plan: (typeof orderedPlans)[number]) => (
+          subject.subjectKind === 'outpatient' && plan.groupKind === 'prescription-sheet'
+            ? buildPrescriptionSplitPreview(
+                plan.payload,
+                catalogItemId => this.#ctx.optional.referenceData?.medicationById(input.context, catalogItemId) !== undefined,
+              )
+            : undefined
+        )
+
         const buildStaticPreviewForPlan = (
           plan: (typeof orderedPlans)[number],
           mode: 'static' | 'degraded',
         ): ChangesetSignPreviewGroupResult => {
           const unadoptedCount = previewDrafts(plan.group).length
+          const prescriptionSplit = resolvePrescriptionSplit(plan)
           if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
             return {
               groupId: plan.group.group_id,
@@ -256,6 +267,7 @@ export class ChangesetPreviewOrchestrator {
                   : 'ready',
             issues,
             unadoptedAgentDraftCount: unadoptedCount,
+            ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
           }
         }
 
@@ -286,6 +298,7 @@ export class ChangesetPreviewOrchestrator {
               })
 
               const unadoptedCount = previewDrafts(plan.group).length
+              const prescriptionSplit = resolvePrescriptionSplit(plan)
               if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
                 internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,
@@ -345,6 +358,7 @@ export class ChangesetPreviewOrchestrator {
                   status: extraIssues.length > 0 ? 'warning' : 'ready',
                   issues: extraIssues,
                   unadoptedAgentDraftCount: unadoptedCount,
+                  ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
                 })
               } catch (error) {
                 const classified = classifyPreviewExecutionError(error, plan)
@@ -367,6 +381,7 @@ export class ChangesetPreviewOrchestrator {
                   status: hasHardBlock ? 'blocked' : 'warning',
                   issues,
                   unadoptedAgentDraftCount: unadoptedCount,
+                  ...(prescriptionSplit === undefined ? {} : { prescriptionSplit }),
                 })
               }
 
@@ -405,6 +420,9 @@ export class ChangesetPreviewOrchestrator {
             .filter(group => group.status === 'draft')
             .reduce((sum, group) => sum + previewDrafts(group).length, 0)
 
+          const hasPrescriptionSplit = groupResults.some(
+            group => (group.prescriptionSplit?.prescriptionCount ?? 0) > 1,
+          )
           const result = {
             changesetId: loaded.changeset.changeset_id,
             subjectKind: subject.subjectKind,
@@ -416,7 +434,7 @@ export class ChangesetPreviewOrchestrator {
             degraded,
             degradedMessage: degraded ? CHANGESET_PREVIEW_DEGRADED_MESSAGE : null,
             ...(reportReview ? { reportReview } : {}),
-            requiresSummaryConfirmation: !!reportReview || orderedPlans.length > 1 || hasAnyIssue || degraded,
+            requiresSummaryConfirmation: !!reportReview || orderedPlans.length > 1 || hasPrescriptionSplit || hasAnyIssue || degraded,
             unadoptedAgentDraftCount: totalUnadoptedDrafts,
             checkedAt,
             groups: groupResults,

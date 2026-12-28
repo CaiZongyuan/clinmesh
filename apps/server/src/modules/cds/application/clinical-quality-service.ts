@@ -206,8 +206,14 @@ export class ClinicalQualityService {
       input.caseId === undefined
         ? undefined
         : (this.#clinicalData.readActiveOutpatientPrescriptionItems?.(context, input.caseId) ?? [])
-            .filter(item => !item.external)
             .map((item): QualityMedicationCandidate => {
+              if (item.external) {
+                return {
+                  catalogItemId: item.catalogItemId,
+                  display: item.catalogItemId,
+                  pharmacologyClasses: [],
+                }
+              }
               const entry = this.#medicationCatalog.readMedication(context, item.catalogItemId, { medicationKindOnly: true })
               const safety = this.medicationSafety(context, item.catalogItemId)
               return {

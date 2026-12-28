@@ -37,6 +37,7 @@ import {
   checkOutpatientPrerequisites,
   computeSafeSubsetAfterSkippingBlocked,
   formatGroupItemSummary,
+  formatPrescriptionSplitBreakdown,
   groupHasHardBlock,
   groupHasWarning,
   resolveCorrectionTarget,
@@ -918,11 +919,15 @@ export function ClinicalSignBar({
         {signableGroups.map((group) => {
           const checked = !unselectedIds.has(group.groupId)
           const label = labelForGroup(group)
-          const itemSummary = formatGroupItemSummary(group, locale)
           const previewGroup = latestPreviewByGroupId.get(group.groupId)
+          const itemSummary = formatGroupItemSummary(group, locale, previewGroup)
           const isBlocked = groupHasHardBlock(previewGroup)
           const isWarn = groupHasWarning(previewGroup)
           const isReady = previewGroup !== undefined && !isBlocked && !isWarn
+          const splitBreakdown = previewGroup?.prescriptionSplit !== undefined
+            && previewGroup.prescriptionSplit.prescriptionCount > 1
+            ? formatPrescriptionSplitBreakdown(previewGroup.prescriptionSplit, locale)
+            : null
 
           return (
             <div
@@ -957,6 +962,9 @@ export function ClinicalSignBar({
                   <Badge variant="outline" className="shrink-0 border-success/50 text-xs text-success">{zh ? '就绪' : 'Ready'}</Badge>
                 ) : null}
               </div>
+              {splitBreakdown !== null ? (
+                <p className="ml-6 text-xs text-muted-foreground">{splitBreakdown}</p>
+              ) : null}
               {previewGroup !== undefined && previewGroup.issues.length > 0
                 ? renderCompactIssueSnippet(previewGroup, group)
                 : null}

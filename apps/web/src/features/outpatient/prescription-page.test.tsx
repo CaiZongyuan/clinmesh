@@ -674,7 +674,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     const user = userEvent.setup()
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
     expect(pending.getByRole('heading', { name: '处方草稿' })).toBeTruthy()
-    expect(pending.getByText('1 / 8')).toBeTruthy()
+    expect(pending.getByText('已选 1 味')).toBeTruthy()
+    expect(pending.getByTestId('prescription-split-preview').textContent).toContain('共 1 味药 → 1 张本院处方')
     expect(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '套用组套' })).toBeNull()
     expect(pending.getByRole('button', { name: '删除草稿' })).toBeTruthy()
@@ -684,7 +685,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.getByText('合成对乙酰氨基酚')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
-    expect(pending.getByText('0 / 8')).toBeTruthy()
+    expect(pending.getByText('已选 0 味')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull()
   })
 
@@ -951,9 +952,9 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(input).toHaveProperty('value', value)
   })
 
-  it('保留 8 条处方上限并在末行联想中禁选与已选药品存在联用冲突的候选', async () => {
+  it('支持单草稿超过 5 味自动拆方至 32 味上限，并在末行联想中禁选与已选药品存在联用冲突的候选', async () => {
     const user = userEvent.setup()
-    const ids = Array.from({ length: 9 }, (_, index) => `medication-${index + 1}`)
+    const ids = Array.from({ length: 33 }, (_, index) => `medication-${index + 1}`)
     const catalog = ids.map((id, index) => ({ ...medication, allowedCombinationIds: ids, id, nameZh: `合成药品 ${index + 1}` }))
     const eightItems: PrescriptionGroupItem[] = catalog.slice(0, 8).map((item, idx) => ({
       rowId: `rx-${idx + 1}`,
@@ -964,7 +965,21 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
       courseDays: 3,
       quantity: 6,
     }))
-    const { unmount } = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(eightItems)]) })
+    const firstRender = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(eightItems)]) })
+    expect(screen.getByRole('combobox', { name: '搜索并添加药品' })).toHaveProperty('disabled', false)
+    expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 8 味药 → 自动拆为 2 张处方')
+    firstRender.unmount()
+
+    const thirtyTwoItems: PrescriptionGroupItem[] = catalog.slice(0, 32).map((item, idx) => ({
+      rowId: `rx-cap-${idx + 1}`,
+      catalogItemId: item.id,
+      doseText: '500 mg',
+      frequencyCode: 'PRN',
+      routeCode: 'PO',
+      courseDays: 3,
+      quantity: 6,
+    }))
+    const { unmount } = renderPage({ catalog }, { initialChangeset: makeChangesetWithGroups([makePrescriptionGroup(thirtyTwoItems)]) })
     expect(screen.getByRole('combobox', { name: '搜索并添加药品' })).toHaveProperty('disabled', true)
     unmount()
 
@@ -1061,7 +1076,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(mode.compareDocumentPosition(pending)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(pending).getByRole('heading', { name: '处方草稿' })).toBeTruthy()
-    expect(within(pending).getByText('0 / 8')).toBeTruthy()
+    expect(within(pending).getByText('已选 0 味')).toBeTruthy()
     expect(within(pending).getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' })).toBeTruthy()
   })
 
@@ -1167,11 +1182,11 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(screen.getByText(/原处方明细保留，已支付记录不会自动退款/)).toBeTruthy()
   })
 
-  it('提供英文界面（待签批态、双源跨源禁选与已开具态）', async () => {
+  it('提供英文界面（待签批态、双源混选与已开具态）', async () => {
     const user = userEvent.setup()
     const first = renderPage({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
     expect(screen.getByRole('heading', { name: 'Prescription draft' })).toBeTruthy()
-    expect(screen.getByText('0 / 8')).toBeTruthy()
+    expect(screen.getByText('0 med(s)')).toBeTruthy()
     expect(screen.getByRole('group', { name: 'Medication conclusion' })).toBeTruthy()
     first.unmount()
 
@@ -1205,12 +1220,12 @@ describe('处方页签布局、双源目录与安全规则', () => {
     )
     expect(screen.getByRole('button', { name: 'Hospital pharmacy' }).getAttribute('aria-pressed')).toBe('true')
     await user.click(screen.getByRole('button', { name: 'National reference' }))
-    expect(screen.getByText(/generate external electronic prescriptions only/i)).toBeTruthy()
     await user.click(screen.getByRole('combobox', { name: 'Search and add medication' }))
     const listbox = await screen.findByRole('listbox', { name: 'Search and add medication' })
-    const disabledCandidate = within(listbox).getByRole('option', { name: /^合成参考药品/ })
-    expect(disabledCandidate).toHaveProperty('disabled', true)
-    expect(disabledCandidate.textContent).toMatch(/issue separately from hospital prescriptions/i)
+    const refCandidate = within(listbox).getByRole('option', { name: /^合成参考药品/ })
+    expect(refCandidate).toHaveProperty('disabled', false)
+    await user.click(refCandidate)
+    await waitFor(() => expect(screen.getByTestId('prescription-split-preview').textContent).toContain('2 meds → auto-split into 2 Rx: 1 hospital (1), 1 external (1)'))
     second.unmount()
 
     renderPage({
@@ -1258,7 +1273,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     await user.click(within(listbox).getByRole('button', { name: '切换至国家参考目录' }))
     expect(screen.getByRole('button', { name: '国家参考目录' }).getAttribute('aria-pressed')).toBe('true')
     expect(onSearch).toHaveBeenLastCalledWith('氯', 1)
-    expect(screen.getByText(/国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药/)).toBeTruthy()
+    expect(screen.getByText(/国家参考目录药品将自动单独拆为电子外延处方，可与本院药房药品同表混选/)).toBeTruthy()
     first.unmount()
 
     const retrySearch = vi.fn()
@@ -1287,7 +1302,16 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(screen.getByRole('region', { name: '待签批处方清单' }).textContent).toContain('合成对乙酰氨基酚')
   })
 
-  it('跨源候选在行内联想中置灰并写明原因，严格分轨锁定', async () => {
+  it('取消单源加锁，支持本院与国家参考目录同表混选并实时展示确定性拆方预演', async () => {
+    const extraLocalMeds: Medication[] = Array.from({ length: 6 }, (_, index) => ({
+      ...medication,
+      id: `medication-local-${index + 1}`,
+      nameZh: `本院合成药${index + 1}`,
+      nameEn: `Hospital Med ${index + 1}`,
+      priceFen: 120,
+      strength: '500 mg',
+      allowedCombinationIds: Array.from({ length: 6 }, (_, j) => `medication-local-${j + 1}`),
+    }))
     const search: ReferenceCatalogSearches['medications'] = {
       data: { items: [referenceProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' },
       error: null,
@@ -1298,53 +1322,43 @@ describe('处方页签布局、双源目录与安全规则', () => {
     }
     const user = userEvent.setup()
 
-    const first = renderPage(
-      { catalog: [{ ...medication, priceFen: 120, strength: '500 mg' }], referenceSearch: search },
+    renderPage(
+      { catalog: extraLocalMeds, referenceSearch: search },
       {
         initialChangeset: makeChangesetWithGroups([
-          makePrescriptionGroup([{
-            rowId: 'rx-local-1',
-            catalogItemId: medication.id,
-            doseText: '500 mg',
-            frequencyCode: 'PRN',
-            routeCode: 'PO',
-            courseDays: 3,
-            quantity: 6,
-          }]),
+          makePrescriptionGroup(
+            extraLocalMeds.map((med, index) => ({
+              rowId: `rx-local-${index + 1}`,
+              catalogItemId: med.id,
+              doseText: '500 mg',
+              frequencyCode: 'PRN',
+              routeCode: 'PO',
+              courseDays: 3,
+              quantity: 6,
+            })),
+          ),
         ]),
       },
     )
+
+    // 6 味本院药实时预演为 5+1
+    expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 6 味药 → 自动拆为 2 张处方：本院 2 张（5+1）')
+
+    // 自由切换至国家参考目录混加外延药
     await user.click(screen.getByRole('button', { name: '国家参考目录' }))
     await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
     const refListbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
-    const disabledRefCandidate = within(refListbox).getByRole('option', { name: /^合成参考药品/ })
-    expect(disabledRefCandidate).toHaveProperty('disabled', true)
-    expect(disabledRefCandidate.textContent).toContain('已含本院药房药品，需与本院处方分开开具')
-    first.unmount()
+    const refCandidate = within(refListbox).getByRole('option', { name: /^合成参考药品/ })
+    expect(refCandidate).toHaveProperty('disabled', false)
+    await user.click(refCandidate)
 
-    renderPage(
-      { catalog: [{ ...medication, priceFen: 120, strength: '500 mg' }], referenceSearch: search },
-      {
-        initialChangeset: makeChangesetWithGroups([
-          makePrescriptionGroup([{
-            rowId: 'rx-ref-1',
-            catalogItemId: referenceProduct.id,
-            doseText: '75 mg',
-            frequencyCode: 'BID',
-            routeCode: 'PO',
-            courseDays: 5,
-            quantity: 2,
-          }]),
-        ]),
-      },
-    )
-    expect(screen.getByRole('button', { name: '国家参考目录' }).getAttribute('aria-pressed')).toBe('true')
-    await user.click(screen.getByRole('button', { name: '本院药房' }))
-    await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
-    const localListbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
-    const disabledLocalCandidate = within(localListbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
-    expect(disabledLocalCandidate).toHaveProperty('disabled', true)
-    expect(disabledLocalCandidate.textContent).toContain('已含国家参考目录药品，需与外延处方分开开具')
+    await waitFor(() => {
+      expect(screen.getByTestId('prescription-split-preview').textContent).toContain('共 7 味药 → 自动拆为 3 张处方：本院 2 张（5+1）、外延 1 张（1）')
+    })
+    const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
+    expect(pending.getByText('已选 7 味')).toBeTruthy()
+    expect(pending.getAllByText('本院').length).toBeGreaterThan(0)
+    expect(pending.getAllByText('外延').length).toBeGreaterThan(0)
   })
 
   it('带声明式安全规则药品支持行内自由输入多日数量，多途径药品支持受控胶囊切换给药途径', async () => {
@@ -1761,5 +1775,61 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(dialog.getByText('RX-SPLIT-2')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '确认撤回' }))
     expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
+  })
+
+  it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」展开草稿网格且禁止重复开具生效处方已有药', async () => {
+    const activeMed: Medication = {
+      ...medication,
+      id: medication.id,
+      nameZh: '合成对乙酰氨基酚',
+      allowedCombinationIds: ['medication-second'],
+    }
+    const followUpMed: Medication = {
+      ...medication,
+      id: 'medication-second',
+      nameZh: '合成补开药',
+      nameEn: 'Synthetic follow-up med',
+      allowedCombinationIds: [medication.id],
+    }
+    const mounted = renderPage({
+      catalog: [activeMed, followUpMed],
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          prescriptions: [{
+            ...issuedPrescription,
+            items: [issuedPrescription.items[0]!],
+          }],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    // 存在生效处方时，「无需用药」按钮保持可见但禁用（aria-disabled）并展示清晰提示，点击不切入无需用药模式
+    const noMedButton = screen.getByRole('button', { name: '无需用药' })
+    expect(noMedButton.getAttribute('aria-disabled')).toBe('true')
+    const hint = screen.getByTestId('no-medication-disabled-hint')
+    expect(hint.textContent).toContain('撤回全部生效处方')
+    expect(noMedButton.getAttribute('aria-describedby')).toBe(hint.id)
+    await user.click(noMedButton)
+    expect(screen.queryByRole('region', { name: '确认无需用药' })).toBeNull()
+
+    // 初始未展开补开草稿，点击「补开新处方」展开新 Rp 网格
+    expect(screen.queryByRole('region', { name: '待签批处方清单' })).toBeNull()
+    await user.click(screen.getByTestId('add-follow-up-prescription-btn'))
+    const pending = within(await screen.findByRole('region', { name: '待签批处方清单' }))
+    expect(pending.getByRole('heading', { name: '补开新处方草稿' })).toBeTruthy()
+
+    // 生效处方已开具药品在联想中置灰不可重复选，其他药品可正常补开
+    await user.click(pending.getByRole('combobox', { name: '搜索并添加药品' }))
+    const listbox = await screen.findByRole('listbox', { name: '搜索并添加药品' })
+    const dupOption = within(listbox).getByRole('option', { name: /合成对乙酰氨基酚/ })
+    expect(dupOption).toHaveProperty('disabled', true)
+    expect(dupOption.textContent).toContain('已开具')
+    const okOption = within(listbox).getByRole('option', { name: /合成补开药/ })
+    expect(okOption).toHaveProperty('disabled', false)
+    await user.click(okOption)
+    await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(1))
   })
 })
