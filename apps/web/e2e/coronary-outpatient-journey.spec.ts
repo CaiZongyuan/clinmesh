@@ -816,23 +816,33 @@ async function openDoctorExercise(doctor: Page, app: { origin: string; password:
   return entry
 }
 
-test('未完成预问诊时浏览器返回，切换病例后按新选择的 AI 模式重新体验', async ({ page, webRoot }, info) => {
+test('未完成预问诊时关闭新标签页回到原工作台，切换病例后按新选择的 AI 模式重新体验', async ({ page, webRoot }, info) => {
   const app = await clinicServer(webRoot, await buildPatientH5Bundle(info.outputPath('restart-h5')))
   try {
     const entry = await openDoctorExercise(page, app)
     const open = page.getByRole('button', { name: '选择黄金案例' })
-    await entry.getByRole('button', { name: '开始体验' }).click()
-    await expect(page.getByLabel('回复', { exact: true })).toBeVisible()
-    const number = page.getByText(/门诊号 CM-OP-/)
-    const firstNumber = await number.innerText()
-    await page.goBack()
+    const [firstPrevisit] = await Promise.all([
+      page.context().waitForEvent('page'),
+      entry.getByRole('button', { name: '开始体验' }).click(),
+    ])
+    await expect(firstPrevisit).toHaveURL(/\/p\/previsit/)
+    await expect(firstPrevisit.getByLabel('回复', { exact: true })).toBeVisible()
+    const firstNumber = await firstPrevisit.getByText(/门诊号 CM-OP-/).innerText()
+    await firstPrevisit.close()
+    await expect(page).toHaveURL(/\/consultation/)
     await open.click()
     await entry.getByRole('button', { name: /病例二/ }).click()
-    await entry.getByRole('button', { name: '开始体验' }).click()
-    await expect(page.getByLabel('回复', { exact: true })).toBeVisible()
-    await expect(number).toBeVisible()
-    await expect(number).not.toHaveText(firstNumber)
-    await page.goBack()
+    const [secondPrevisit] = await Promise.all([
+      page.context().waitForEvent('page'),
+      entry.getByRole('button', { name: '开始体验' }).click(),
+    ])
+    await expect(secondPrevisit).toHaveURL(/\/p\/previsit/)
+    await expect(secondPrevisit.getByLabel('回复', { exact: true })).toBeVisible()
+    const secondNumber = secondPrevisit.getByText(/门诊号 CM-OP-/)
+    await expect(secondNumber).toBeVisible()
+    await expect(secondNumber).not.toHaveText(firstNumber)
+    await secondPrevisit.close()
+    await expect(page).toHaveURL(/\/consultation/)
     await open.click()
     await entry.getByRole('button', { name: 'AI 自动完成预问诊' }).click()
     await entry.getByRole('button', { name: '重新体验' }).click()
