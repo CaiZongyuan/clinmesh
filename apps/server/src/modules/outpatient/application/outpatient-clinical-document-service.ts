@@ -224,32 +224,15 @@ export class OutpatientClinicalDocumentService {
         encounterId: input.encounterId,
         completedAt,
       })
-      if (
-        !this.#context.requiresLocalPayment
-        && this.#context.hasPharmacy
-        && outpatientCase.status !== 'awaiting-dispense'
-        && outpatientCase.status !== 'completed'
-        && this.#context.pharmacy.hasActiveUndispensedPrescription(input.context, outpatientCase.case_id)
-      ) {
-        const conclusion = this.#context.pharmacy.medicationConclusionState(input.context, outpatientCase.case_id)
-        const prescription = conclusion?.prescription
-        const isExternalElectronic = prescription?.items.every(
-          item => item.referenceProduct !== undefined,
-        ) === true
-        if (prescription !== undefined && !isExternalElectronic) {
-          this.#context.cases.updateCaseStatus(input.context, {
-            caseId: outpatientCase.case_id,
-            status: 'awaiting-dispense',
-            updatedAt: completedAt,
-          })
-          transaction.enqueue({
-            dedupKey: `pharmacy-ready:${outpatientCase.case_id}:${prescription.id}`,
-            kind: 'pharmacy.ready',
-            payload: {
-              caseId: outpatientCase.case_id,
-              prescriptionId: prescription.id,
-            },
-          })
+      let scenarioEffects: CommandEffect[] = []
+      if (this.#context.hasPharmacy) {
+        const reconciledStatus = this.#context.reconcileCaseStatusAfterPrescriptionChange(
+          input.context,
+          outpatientCase.case_id,
+          completedAt,
+        )
+        if (reconciledStatus === 'completed' && outpatientCase.status !== 'completed') {
+          scenarioEffects = this.#context.completeScenarioIfReady(input.context, completedAt).effects
         }
       }
       return {
@@ -263,7 +246,7 @@ export class OutpatientClinicalDocumentService {
           kind: 'updated' as const,
           reference: `Encounter/${input.encounterId}`,
           versionId: completedEncounter.meta.versionId,
-        }, ...reviewEffects, ...handoffEffects, ...quality.effects],
+        }, ...reviewEffects, ...handoffEffects, ...quality.effects, ...scenarioEffects],
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })

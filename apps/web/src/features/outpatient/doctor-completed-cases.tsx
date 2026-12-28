@@ -554,7 +554,9 @@ function CompletedCaseGovernanceView({
     request => request.correctionSupported
       && (request.report !== undefined || request.previousReports.length > 0),
   )
-  const hasWithdrawablePrescription = detail.medicationConclusion?.prescription?.withdrawalSupported === true
+  const hasWithdrawablePrescription = (detail.medicationConclusion?.prescriptions ?? []).some(
+    prescription => prescription.withdrawalSupported === true,
+  )
   const hasAnyCorrection = hasCorrectableClinicalDocument
     || hasCorrectableLaboratoryReport
     || hasWithdrawablePrescription

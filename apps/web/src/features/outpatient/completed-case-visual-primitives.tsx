@@ -18,8 +18,8 @@ import {
 } from './completed-case-medication-history.tsx'
 
 export type CompletedPrescription = NonNullable<
-  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
->
+  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescriptions']
+>[number]
 
 const prescriptionStatusMessageKeys = {
   dispensed: 'prescriptionStatus_dispensed',
@@ -199,7 +199,7 @@ export function CompletedMedicationSection({
   const catalogById = new Map((catalog?.medications ?? []).map(item => [item.id, item]))
   const { activeNoMedication, activePrescription, revisions } = summary
   const fallbackWithdrawnPrescription = activePrescription === undefined && activeNoMedication === undefined
-    ? (detail.medicationConclusion?.prescription ?? summary.allPrescriptions.at(-1))
+    ? (detail.medicationConclusion?.prescriptions?.[0] ?? summary.allPrescriptions.at(-1))
     : undefined
   const displayedPrescription = activePrescription ?? fallbackWithdrawnPrescription
   const fallbackWithdrawnNoMedication = displayedPrescription === undefined && activeNoMedication === undefined

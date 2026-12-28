@@ -1121,7 +1121,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     const issued = issuePrescriptionResponseSchema.parse(await issueResponse.json()).data
     expect(issued).toMatchObject({
       draftVersion: 2,
-      prescription: {
+      prescriptions: [{
         authoredAt: '2026-08-24T09:00:00+08:00',
         authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
         items: [{
@@ -1131,9 +1131,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         }],
         status: 'signed',
         version: 1,
-      },
+      }],
     })
-    const medicationRequestId = issued.prescription.items[0]?.medicationRequestId
+    const issuedPrescription = issued.prescriptions[0]!
+    const medicationRequestId = issuedPrescription.items[0]?.medicationRequestId
     if (medicationRequestId === undefined) throw new Error('Prescription has no MedicationRequest')
     const medicationRequest = fhirResourceSchema.parse(await (
       await runtime.app.request(`/fhir/R5/MedicationRequest/${medicationRequestId}`, {
@@ -1156,7 +1157,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         timing: { repeat: { boundsDuration: { code: 'd', value: 5 } } },
       }],
       encounter: { reference: `Encounter/${started.encounterId}` },
-      groupIdentifier: { value: issued.prescription.number },
+      groupIdentifier: { value: issuedPrescription.number },
       intent: 'order',
       medication: { reference: {
         display: '磷酸奥司他韦胶囊',
@@ -1173,7 +1174,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
       medicationConclusion: {
         draftVersion: 2,
-        prescription: issued.prescription,
+        prescriptions: [issuedPrescription],
       },
     })
     const duplicateResponse = await issue()
@@ -1726,11 +1727,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await completedDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           id: pendingPrescription.prescriptionId,
           status: 'paid',
           withdrawalSupported: true,
-        },
+        }],
       },
     })
 
@@ -1812,10 +1813,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await withdrawnDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptionHistory: [expect.objectContaining({
           status: 'withdrawn',
           withdrawalSupported: false,
-        },
+        })],
       },
     })
     const dispenseResponse = await runtime.app.request(
@@ -2175,17 +2176,18 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       },
     )
     expect(editResponse.status).toBe(409)
-    const medicationRequest = testCase.issued.prescription.items[0]
+    const issuedPrescription = testCase.issued.prescriptions[0]!
+    const medicationRequest = issuedPrescription.items[0]
     if (medicationRequest === undefined) throw new Error('Issued prescription has no medication')
     const withdrawalResponse = await runtime.app.request(
-      `/api/his/v1/prescriptions/${testCase.issued.prescription.id}/actions/withdraw`,
+      `/api/his/v1/prescriptions/${issuedPrescription.id}/actions/withdraw`,
       {
         body: JSON.stringify({
           expectedVersions: {
             [`MedicationRequest/${medicationRequest.medicationRequestId}`]
               : medicationRequest.medicationRequestVersion,
           },
-          input: { expectedPrescriptionVersion: testCase.issued.prescription.version },
+          input: { expectedPrescriptionVersion: issuedPrescription.version },
         }),
         headers: commandHeaders(testCase.doctorCookie),
         method: 'POST',
@@ -2204,15 +2206,17 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       `/api/his/v1/doctor/cases/${testCase.started.caseId}`,
       { headers: { cookie: testCase.doctorCookie } },
     )
-    expect(doctorCaseDetailSchema.parse(await detailResponse.json())).toMatchObject({
+    const parsedAfterNoMed = doctorCaseDetailSchema.parse(await detailResponse.json())
+    expect(parsedAfterNoMed.medicationConclusion?.prescriptions).toBeUndefined()
+    expect(parsedAfterNoMed).toMatchObject({
       medicationConclusion: {
         draftVersion: noMedication.draftVersion,
         noMedication: noMedication.noMedication,
-        prescription: {
-          id: testCase.issued.prescription.id,
+        prescriptionHistory: [expect.objectContaining({
+          id: issuedPrescription.id,
           status: 'withdrawn',
           version: 2,
-        },
+        })],
       },
     })
   })
@@ -2308,10 +2312,10 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       await completedDetailResponse.json(),
     )).toMatchObject({
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           status: 'paid',
           withdrawalSupported: false,
-        },
+        }],
       },
     })
     expectCommandAuditOutcomes(runtime, 'prescription.withdraw', ['failed'])

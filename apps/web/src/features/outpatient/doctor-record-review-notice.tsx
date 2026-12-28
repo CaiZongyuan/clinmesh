@@ -31,7 +31,7 @@ export function useRecordUpdates(caseId: string, authoredAt?: string) {
     ...(detail.imagingRequests?.requests.map(request => request.report?.issuedAt) ?? []),
     ...(detail.pathologyRequests?.requests.map(request => request.report?.issuedAt) ?? []),
     detail.diagnosis?.confirmation?.confirmedAt,
-    detail.medicationConclusion?.prescription?.authoredAt,
+    ...(detail.medicationConclusion?.prescriptions?.map(rx => rx.authoredAt) ?? []),
     detail.medicationConclusion?.noMedication?.authoredAt,
   ]
   return Number.isFinite(recordTime) && sourceTimes.some(time => time !== undefined && Date.parse(time) > recordTime)

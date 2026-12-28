@@ -265,7 +265,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       imagingRequests: [],
       laboratoryRequests: [],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           authoredAt: '2026-08-24T08:35:00+08:00',
           authoredByName: '合成门诊医生',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
@@ -301,7 +301,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
           status: 'paid',
           version: 2,
           withdrawalSupported: false,
-        },
+        }],
       },
       pathologyRequests: [],
       patient,
@@ -994,7 +994,8 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
         version: 1,
       }],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [],
+        prescriptionHistory: [{
           authoredAt: '2026-12-14T14:36:00+08:00',
           authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
           id: 'rx-returned-1',
@@ -1013,7 +1014,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
           status: 'returned',
           version: 1,
           withdrawalSupported: false,
-        },
+        }],
       },
       patient: {
         birthDate: '1968-04-12',

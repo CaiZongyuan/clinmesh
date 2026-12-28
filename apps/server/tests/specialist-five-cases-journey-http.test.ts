@@ -1224,7 +1224,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const revBill = await grantOp('cashier', 'billing.case.get', { caseId: revisit.caseId }, billingCaseSchema)
     await payOutpatientByGrant(revisit.caseId, 'medication', revBill.charges.find(c => c.category === 'medication')!.chargeItemId)
     const revPharm = (await grantOp('pharmacist', 'pharmacy.queue.list', { page: 1, pageSize: 20, status: 'pending' }, pharmacyQueueSchema))
-      .items.find(item => item.prescriptionId === revIssuedRx.prescription.id)!
+      .items.find(item => item.prescriptionId === revIssuedRx.prescriptions[0]!.id)!
     const revReviewed = (await grantOp('pharmacist', 'prescription.review', {
       encounterId: revPharm.encounterId,
       encounterVersion: revPharm.encounterVersion,
@@ -1234,7 +1234,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       prescriptionVersion: revPharm.prescriptionVersion,
     }, prescriptionReviewResponseSchema)).data
     const revPharm2 = (await grantOp('pharmacist', 'pharmacy.queue.list', { page: 1, pageSize: 20, status: 'pending' }, pharmacyQueueSchema))
-      .items.find(item => item.prescriptionId === revIssuedRx.prescription.id)!
+      .items.find(item => item.prescriptionId === revIssuedRx.prescriptions[0]!.id)!
     await grantOp('pharmacist', 'prescription.dispense', {
       encounterId: revPharm2.encounterId,
       encounterVersion: revPharm2.encounterVersion,
@@ -1554,7 +1554,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     await payOutpatientByGrant(op.caseId, 'medication', rxCharge.chargeItemId)
 
     const pharmQueue = await grantOp('pharmacist', 'pharmacy.queue.list', { page: 1, pageSize: 20, status: 'pending' }, pharmacyQueueSchema)
-    const pharmItem = pharmQueue.items.find(item => item.prescriptionId === issuedRx.prescription.id)!
+    const pharmItem = pharmQueue.items.find(item => item.prescriptionId === issuedRx.prescriptions[0]!.id)!
     expect(pharmItem).toBeDefined()
     const medsForReview = pharmItem.medications.map(item => ({
       medicationRequestId: item.medicationRequestId,
@@ -1569,7 +1569,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       prescriptionVersion: pharmItem.prescriptionVersion,
     }, prescriptionReviewResponseSchema)).data
     const pharmAfterReview = (await grantOp('pharmacist', 'pharmacy.queue.list', { page: 1, pageSize: 20, status: 'pending' }, pharmacyQueueSchema))
-      .items.find(item => item.prescriptionId === issuedRx.prescription.id)!
+      .items.find(item => item.prescriptionId === issuedRx.prescriptions[0]!.id)!
     const dispensed = (await grantOp('pharmacist', 'prescription.dispense', {
       encounterId: pharmAfterReview.encounterId,
       encounterVersion: pharmAfterReview.encounterVersion,

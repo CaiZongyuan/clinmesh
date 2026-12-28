@@ -13,6 +13,7 @@ import type {
   DoctorCaseDetail,
   EncounterCompletionPreview,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { diagnosisRoleLabel, diagnosisStatusLabel, hasAdoptedGroupContent } from '../clinical-proposal/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { reportRecords, reportStatus } from '../../shell/outpatient-report-records.ts'
@@ -236,8 +237,8 @@ function deriveStage(
     return 'revise-emr'
   }
 
-  const activeRx = detail.medicationConclusion?.prescription
-  const hasActiveRx = activeRx !== undefined && activeRx.status !== 'withdrawn'
+  const activePrescriptions = (detail.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const hasActiveRx = activePrescriptions.length > 0
   const hasNoMed = Boolean(detail.medicationConclusion?.noMedication && !detail.medicationConclusion.noMedication.withdrawal)
   if (!hasActiveRx && !hasNoMed) {
     return 'treatment-plan'
@@ -742,16 +743,16 @@ export function deriveOutpatientAdviceOverview(
 
   // 4. Treatment & Safety
   const allergyLabels = (detail?.allergies ?? []).map(item => item.display || item.code).filter(Boolean)
-  const activePrescription = detail?.medicationConclusion?.prescription
-  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescription && activePrescription.status !== 'withdrawn'
-    ? activePrescription.items.map((item, idx) => ({
-        id: `${item.catalogItemId}:${idx}`,
-        display: item.display,
-        detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
-          .filter(Boolean)
-          .join(' · '),
-      }))
-    : []
+  const activePrescriptions = (detail?.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const issuedMedications: AdviceOverviewMedicationEntry[] = activePrescriptions.flatMap(rx =>
+    rx.items.map((item, idx) => ({
+      id: `${rx.id}:${item.catalogItemId}:${idx}`,
+      display: item.display,
+      detail: [item.doseText, item.frequencyCode, item.routeCode, item.courseDays ? `${item.courseDays}${zh ? '天' : 'd'}` : '']
+        .filter(Boolean)
+        .join(' · '),
+    })),
+  )
   const openRxGroup = changeset?.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')
   const openRxItems = openRxGroup ? (prescriptionSheetGroupPayloadSchema.safeParse(openRxGroup.payload).data?.items ?? []) : []
   const draftMedications: AdviceOverviewMedicationEntry[] = openRxItems.map(item => {

@@ -454,7 +454,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
         error: { code: 'ROLE_NOT_ALLOWED' },
       })
     }
-    expect((await readDetail(started.caseId)).medicationConclusion?.prescription).toBeUndefined()
+    expect((await readDetail(started.caseId)).medicationConclusion?.prescriptions ?? []).toHaveLength(0)
 
     const ownerRxIssue = await runtime.app.request(
       `/api/his/v1/encounters/${started.encounterId}/prescription/actions/issue`,
@@ -468,7 +468,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       },
     )
     expect(ownerRxIssue.status).toBe(200)
-    expect(issuePrescriptionResponseSchema.parse(await ownerRxIssue.json()).data.prescription.status).toBe('signed')
+    expect(issuePrescriptionResponseSchema.parse(await ownerRxIssue.json()).data.prescriptions[0]!.status).toBe('signed')
 
     // 5. POST /medication-conclusion/actions/confirm-no-medication (on a second case owned by doctor A)
     const noMedReady = await createCompletionReadyConsultation(runtime, password, { medication: false })

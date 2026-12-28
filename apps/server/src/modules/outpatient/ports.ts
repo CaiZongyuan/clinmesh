@@ -404,6 +404,12 @@ export interface OutpatientEncounterCompletionExtension {
     context: ActorContext,
     caseId: string,
   ): readonly z.infer<typeof encounterCompletionPreviewSchema>['items'][number][]
+  /** 判断某张已退回处方是否已在当前变更集中被显式处理（重签或放弃）。 */
+  isPrescriptionReturnResolvedByChangeset?(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): boolean
   /** 完诊通过时在同一事务内自动丢弃未采纳智能体草稿（写审计）并关闭变更（encounter-completed）。 */
   onEncounterCompleted(
     context: ActorContext,

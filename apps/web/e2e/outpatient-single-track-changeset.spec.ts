@@ -195,7 +195,7 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
     expect(response.status, await response.clone().text()).toBe(200)
   }
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
-  await returnPrescription(detail.medicationConclusion!.prescription!.id, detail.medicationConclusion!.prescription!.version)
+  await returnPrescription(detail.medicationConclusion!.prescriptions![0]!.id, detail.medicationConclusion!.prescriptions![0]!.version)
   const bell = page.getByRole('button', { name: '本人事项 1', exact: true })
   const list = page.getByRole('region', { name: '本人事项', exact: true })
   const returned = page.locator(`[data-returned-group-id="${original.groupId}"]`)
@@ -267,7 +267,7 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   const after = readClinicalChangesetResponseSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subjectId}`)).json()).changeset!
   expect(after.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', returnResolution: 'resubmitted' })
   const newDetail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
-  await returnPrescription(newDetail.medicationConclusion!.prescription!.id, newDetail.medicationConclusion!.prescription!.version)
+  await returnPrescription(newDetail.medicationConclusion!.prescriptions![0]!.id, newDetail.medicationConclusion!.prescriptions![0]!.version)
   await page.reload()
   await openWorkspaceTab(page, '处方')
   await expect(returned).toBeHidden()
@@ -396,7 +396,7 @@ test('W3-30 部分采纳结转 → 药师退回 → 浏览器丢弃剩余建议 
   expect(pharmLogin.status).toBe(200)
   const pharmCookie = pharmLogin.headers.get('set-cookie')!.split(';')[0]!
   const pharmActor = sessionContextSchema.parse(await (await server.runtime.app.request('/api/auth/context', { headers: { cookie: pharmCookie } })).json()).actor
-  const returnRes = await server.runtime.app.request(`/api/his/v1/prescriptions/${detail.medicationConclusion!.prescription!.id}/actions/return`, {
+  const returnRes = await server.runtime.app.request(`/api/his/v1/prescriptions/${detail.medicationConclusion!.prescriptions![0]!.id}/actions/return`, {
     method: 'POST',
     headers: {
       cookie: pharmCookie,
@@ -407,7 +407,7 @@ test('W3-30 部分采纳结转 → 药师退回 → 浏览器丢弃剩余建议 
     },
     body: JSON.stringify({
       expectedVersions: {},
-      input: { expectedPrescriptionVersion: detail.medicationConclusion!.prescription!.version, reason: '结转场景下请核对疗程' },
+      input: { expectedPrescriptionVersion: detail.medicationConclusion!.prescriptions![0]!.version, reason: '结转场景下请核对疗程' },
     }),
   })
   expect(returnRes.status, await returnRes.clone().text()).toBe(200)
@@ -469,9 +469,9 @@ test('W3-15 完诊后收到药师退回，从完诊历史入口只读展示来�
   const login = await server.runtime.app.request('/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: server.origin }, body: JSON.stringify({ email: 'pharmacist@demo.clinmesh.local', password: server.password }) })
   expect(login.status).toBe(200)
   const cookie = login.headers.get('set-cookie')!.split(';')[0]!
-  const returned = await server.runtime.app.request(`/api/his/v1/prescriptions/${detail.medicationConclusion!.prescription!.id}/actions/return`, { method: 'POST',
+  const returned = await server.runtime.app.request(`/api/his/v1/prescriptions/${detail.medicationConclusion!.prescriptions![0]!.id}/actions/return`, { method: 'POST',
     headers: { cookie, 'content-type': 'application/json', origin: server.origin, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': 'practitioner-role-pharmacist' },
-    body: JSON.stringify({ expectedVersions: {}, input: { expectedPrescriptionVersion: detail.medicationConclusion!.prescription!.version, reason: '完诊后请核对疗程' } }) })
+    body: JSON.stringify({ expectedVersions: {}, input: { expectedPrescriptionVersion: detail.medicationConclusion!.prescriptions![0]!.version, reason: '完诊后请核对疗程' } }) })
   expect(returned.status, await returned.clone().text()).toBe(200)
   await page.reload()
   await page.getByRole('tab', { name: '完诊', exact: true }).click()

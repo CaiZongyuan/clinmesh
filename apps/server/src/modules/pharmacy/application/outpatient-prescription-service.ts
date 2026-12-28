@@ -28,12 +28,14 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import {
   deriveReferenceMedicationRoutes,
+  isActiveOutpatientPrescription,
   medicationCombinationConflict,
   medicationIndicationMatches,
   medicationQuantityAllowed,
   medicationRegimenDoseAllowed,
   medicationRouteAllowed,
   medicationRouteConcept,
+  splitOutpatientPrescriptionItems,
 } from '@clinmesh/core/medication-safety'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -123,6 +125,16 @@ function isCodedWorkflowLikeError(error: unknown): error is CodedWorkflowLikeErr
   if (!(error instanceof Error)) return false
   const candidate = error as Partial<CodedWorkflowLikeError>
   return typeof candidate.code === 'string' && PHARMACY_WORKFLOW_ERROR_CODES.has(candidate.code)
+}
+
+function normalizeLegacyIssuePrescriptionReplayData(rawData: unknown): unknown {
+  if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) return rawData
+  const record = rawData as Record<string, unknown>
+  if (record.prescriptions === undefined && record.prescription !== undefined) {
+    const { prescription, ...rest } = record
+    return { ...rest, prescriptions: [prescription] }
+  }
+  return rawData
 }
 
 export class OutpatientPrescriptionService {
@@ -352,7 +364,7 @@ export class OutpatientPrescriptionService {
     const prescriptionDraftState = this.#repository.findPrescriptionDraftState(context, caseId)
     if (prescriptionDraftState === undefined) return undefined
     const prescriptionHistory = this.issuedPrescriptions(context, caseId)
-    const issuedPrescription = prescriptionHistory[0]
+    const activePrescriptions = prescriptionHistory.filter(isActiveOutpatientPrescription)
     const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
     const noMedication = noMedicationHistory.find(item => !item.withdrawal)
     return {
@@ -366,7 +378,8 @@ export class OutpatientPrescriptionService {
       draftVersion: prescriptionDraftState.version,
       ...(noMedication === undefined ? {} : { noMedication }),
       ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
-      ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription, prescriptionHistory }),
+      ...(activePrescriptions.length > 0 ? { prescriptions: activePrescriptions } : {}),
+      ...(prescriptionHistory.length > 0 ? { prescriptionHistory } : {}),
     }
   }
 
@@ -379,23 +392,23 @@ export class OutpatientPrescriptionService {
         && !this.prescriptionHasDispensedQuantity(context, prescription.id)
         && (!this.#isLocalPaymentRequired() || !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id)),
     }))
-    const completedPrescription = prescriptionHistory[0]
+    const activePrescriptions = prescriptionHistory.filter(isActiveOutpatientPrescription)
     const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
     const noMedication = noMedicationHistory.find(item => !item.withdrawal)
-    if (completedPrescription === undefined && !noMedicationHistory.length) return undefined
+    if (prescriptionHistory.length === 0 && !noMedicationHistory.length) return undefined
     return {
       ...(noMedication === undefined ? {} : { noMedication }),
       ...(noMedicationHistory.length ? { noMedicationHistory } : {}),
-      ...(completedPrescription === undefined ? {} : { prescription: completedPrescription, prescriptionHistory }),
+      ...(activePrescriptions.length > 0 ? { prescriptions: activePrescriptions } : {}),
+      ...(prescriptionHistory.length > 0 ? { prescriptionHistory } : {}),
     }
   }
 
   medicationCompletionStatus(context: ActorContext, caseId: string) {
-    const prescription = this.issuedPrescription(context, caseId)
     const prescriptionDraft = this.#repository.findPrescriptionDraftState(context, caseId)
     return {
       hasDraft: prescriptionDraft?.draft_json !== null && prescriptionDraft?.draft_json !== undefined,
-      hasIssuedPrescription: prescription !== undefined && !['withdrawn', 'returned'].includes(prescription.status),
+      hasIssuedPrescription: this.#repository.hasActivePrescriptionForCase(context, caseId),
       hasNoMedicationConclusion: this.noMedicationConclusion(context, caseId) !== undefined,
       prescriptionConclusionSupported: this.prescriptionConclusionSupportedInContext(context),
     }
@@ -407,6 +420,26 @@ export class OutpatientPrescriptionService {
 
   hasActiveUndispensedPrescription(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
     return this.#repository.hasActiveUndispensedPrescription(context, caseId)
+  }
+
+  listCasePrescriptionStatuses(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string) {
+    return this.#repository.listCasePrescriptionStatuses(context, caseId).map(row => ({
+      prescriptionId: row.prescription_id,
+      category: row.prescription_category,
+      status: row.status,
+      withdrawn: row.withdrawn,
+    }))
+  }
+
+  findLatestUnresolvedReturnedPrescriptionId(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined {
+    return this.#repository.findLatestUnresolvedReturnedPrescriptionId(context, caseId)
+  }
+
+  hasUnresolvedReturnedPrescription(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
+    return this.#repository.hasUnresolvedReturnedPrescription(context, caseId)
   }
 
   hasPrescriptionDraftState(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, caseId: string): boolean {
@@ -620,19 +653,12 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_NO_MEDICATION_RECORDED',
       )
     }
-    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
-      throw this.#workflowError(
-        'WORKFLOW_CONFLICT',
-        'The Encounter already has a prescription',
-        undefined,
-        'PRESCRIPTION_ALREADY_ISSUED',
-      )
-    }
     const resolvedMedications = this.#validatedPrescriptionDraftMedications(
       input.context,
       input.items,
       false,
       outpatientCase.patient_id,
+      outpatientCase.case_id,
     )
     const current = this.#repository.findPrescriptionDraftState(input.context, outpatientCase.case_id)
     if ((current?.version ?? 0) !== input.expectedDraftVersion) {
@@ -826,6 +852,7 @@ export class OutpatientPrescriptionService {
         expectedDraftVersion: input.expectedDraftVersion,
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
+      normalizeReplayData: normalizeLegacyIssuePrescriptionReplayData,
       operation: 'encounter.issue-prescription',
     }, transaction => this.applyIssuePrescription(transaction, input))
   }
@@ -881,14 +908,6 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DRAFT_STALE',
       )
     }
-    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
-      throw this.#workflowError(
-        'WORKFLOW_CONFLICT',
-        'The Encounter already has a prescription',
-        undefined,
-        'PRESCRIPTION_ALREADY_ISSUED',
-      )
-    }
     this.#outpatient.assertOutpatientOrderPrerequisites(input.context, outpatientCase.case_id)
     const draft = prescriptionDraftContentSchema.parse(JSON.parse(state.draft_json))
     const medications = this.#validatedPrescriptionDraftMedications(
@@ -896,11 +915,36 @@ export class OutpatientPrescriptionService {
       draft.items,
       true,
       outpatientCase.patient_id,
+      outpatientCase.case_id,
     )
+    const activeLocalIds = [...new Set(
+      this.#repository.listActiveCasePrescriptionItems(input.context, outpatientCase.case_id)
+        .filter(item => item.prescription_category !== 'external')
+        .map(item => item.medication_id),
+    )]
+    const activeLocalCatalogRows = activeLocalIds.length === 0
+      ? []
+      : this.#catalog.listOutpatientMedicationsByIds(
+          input.context.workspaceId,
+          input.context.epoch,
+          activeLocalIds,
+        )
+    const combinedLocalCatalogById = new Map<string, PharmacyCatalogRow>()
+    for (const medication of medications) {
+      if (!medication.external) {
+        combinedLocalCatalogById.set(medication.catalogItemId, medication.catalog)
+      }
+    }
+    for (const activeRow of activeLocalCatalogRows) {
+      if (!combinedLocalCatalogById.has(activeRow.item_id)) {
+        combinedLocalCatalogById.set(activeRow.item_id, activeRow)
+      }
+    }
+    const combinedLocalCatalogEntries = [...combinedLocalCatalogById.entries()]
     this.assertMedicationAllergies(
       input.context,
       outpatientCase.patient_id,
-      medications.filter(medication => !medication.external).map(medication => medication.catalog),
+      combinedLocalCatalogEntries.map(([, catalog]) => catalog),
       'PRESCRIPTION_ALLERGY_CONFLICT',
     )
     const confirmedDiagnoses = this.#outpatient.confirmedDiagnoses(
@@ -918,15 +962,14 @@ export class OutpatientPrescriptionService {
       )
     }
     const confirmedCodes = definitive.map(entry => entry.code)
-    const disallowedIds = medications.filter(medication => {
-      if (medication.external) return false
+    const disallowedIds = combinedLocalCatalogEntries.filter(([, catalog]) => {
       const config = prescriptionMedicationCatalogConfigSchema.parse(
-        JSON.parse(medication.catalog.config_json ?? '{}') as unknown,
+        JSON.parse(catalog.config_json ?? '{}') as unknown,
       )
       return config.safety
         ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
         : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
-    }).map(medication => medication.catalogItemId)
+    }).map(([catalogItemId]) => catalogItemId)
     if (disallowedIds.length > 0) {
       throw this.#workflowError(
         'CATALOG_CONFLICT',
@@ -952,210 +995,252 @@ export class OutpatientPrescriptionService {
       patientId: outpatientCase.patient_id,
       subjectReference: `Encounter/${input.encounterId}`,
     })
-    const prescriptionId = uuidv7()
+
+    const buckets = splitOutpatientPrescriptionItems(medications)
+    const batchId = uuidv7()
     const authoredAt = this.#contextPort.virtualTime(input.context)
-    const prescriptionCount = this.#repository.countPrescriptions(input.context) + 1
-    const prescriptionNumber
-      = `CM-RX-${authoredAt.slice(0, 10).replaceAll('-', '')}-${String(prescriptionCount).padStart(4, '0')}`
-    this.#repository.insertPrescription(input.context, {
-      prescriptionId,
-      caseId: outpatientCase.case_id,
-      prescriptionNumber,
-      authoredBy: input.context.actorId,
-      authoredByPractitionerRoleId: input.context.practitionerRoleId,
-      authoredAt,
-    })
-    const issuedItems = medications.map((medication) => {
-      const medicationResourceId = medication.external ? uuidv7() : medication.catalogItemId
-      if (medication.external) {
-        transaction.fhir.create(input.context, {
-          resourceType: 'Medication',
-          id: medicationResourceId,
+    const basePrescriptionCount = this.#repository.countPrescriptions(input.context)
+    const authoredByName = this.#resolvePractitionerRoleDisplayName(
+      input.context,
+      input.context.practitionerRoleId,
+    )
+    const prescriptions: Array<z.infer<typeof issuedPrescriptionSchema>> = []
+    const effects: CommandEffect[] = []
+    const allMedicationRequestIds: string[] = []
+
+    for (const [bucketIndex, bucket] of buckets.entries()) {
+      const prescriptionId = uuidv7()
+      const prescriptionNumber
+        = `CM-RX-${authoredAt.slice(0, 10).replaceAll('-', '')}-${String(basePrescriptionCount + bucketIndex + 1).padStart(4, '0')}`
+      this.#repository.insertPrescription(input.context, {
+        prescriptionId,
+        caseId: outpatientCase.case_id,
+        prescriptionNumber,
+        prescriptionCategory: bucket.category,
+        batchId,
+        batchSequence: bucket.batchSequence,
+        batchTotal: bucket.batchTotal,
+        authoredBy: input.context.actorId,
+        authoredByPractitionerRoleId: input.context.practitionerRoleId,
+        authoredAt,
+      })
+      const issuedItems = bucket.items.map((medication) => {
+        const medicationResourceId = medication.external ? uuidv7() : medication.catalogItemId
+        if (medication.external) {
+          transaction.fhir.create(input.context, {
+            resourceType: 'Medication',
+            id: medicationResourceId,
+            status: 'active',
+            code: {
+              coding: [{
+                code: medication.catalog.code,
+                display: medication.catalog.name_zh,
+                system: medication.referenceProduct?.system,
+                version: medication.referenceProduct?.version,
+              }],
+              text: medication.catalog.name_zh,
+            },
+            doseForm: { text: medication.referenceProduct?.dosageForm },
+            marketingAuthorizationHolder: {
+              display: medication.referenceProduct?.manufacturer,
+            },
+          })
+        }
+        const medicationRequest = transaction.fhir.create(input.context, {
+          resourceType: 'MedicationRequest',
+          id: uuidv7(),
           status: 'active',
-          code: {
-            coding: [{
-              code: medication.catalog.code,
+          intent: 'order',
+          medication: {
+            reference: {
               display: medication.catalog.name_zh,
-              system: medication.referenceProduct?.system,
-              version: medication.referenceProduct?.version,
-            }],
-            text: medication.catalog.name_zh,
+              reference: `Medication/${medicationResourceId}`,
+            },
           },
-          doseForm: { text: medication.referenceProduct?.dosageForm },
-          marketingAuthorizationHolder: {
-            display: medication.referenceProduct?.manufacturer,
+          subject: { reference: `Patient/${outpatientCase.patient_id}` },
+          encounter: { reference: `Encounter/${input.encounterId}` },
+          authoredOn: authoredAt,
+          requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
+          dosageInstruction: [{
+            ...(medication.instructions === undefined ? {} : { patientInstruction: medication.instructions }),
+            route: medicationRouteConcept(medication.routeCode),
+            text: `${medication.doseText} ${medication.frequencyCode} for ${medication.courseDays} days`,
+            timing: {
+              repeat: {
+                boundsDuration: {
+                  code: 'd',
+                  system: 'http://unitsofmeasure.org',
+                  unit: 'days',
+                  value: medication.courseDays,
+                },
+              },
+            },
+          }],
+          dispenseRequest: { quantity: { value: medication.quantity } },
+          groupIdentifier: {
+            system: 'https://caizongyuan.github.io/clinmesh/fhir/prescription-number',
+            value: prescriptionNumber,
+          },
+        })
+        const localPresentation = medication.referenceProduct !== undefined
+          ? undefined
+          : parseCatalogMedicationPresentation(medication.catalog.config_json)
+        const storedReferenceProduct = medication.referenceProduct === undefined
+          ? undefined
+          : referenceMedicationProductSchema.parse({
+              approvalNumber: medication.referenceProduct.approvalNumber,
+              brandName: medication.referenceProduct.brandName,
+              code: medication.referenceProduct.code,
+              dosageForm: medication.referenceProduct.dosageForm,
+              genericName: medication.referenceProduct.genericName,
+              id: medication.referenceProduct.id,
+              manufacturer: medication.referenceProduct.manufacturer,
+              packageDescription: medication.referenceProduct.packageDescription,
+              sourceLocator: medication.referenceProduct.sourceLocator,
+              status: medication.referenceProduct.status,
+              strength: medication.referenceProduct.strength,
+              system: medication.referenceProduct.system,
+              version: medication.referenceProduct.version,
+            })
+        this.#repository.insertPrescriptionItem(input.context, {
+          prescriptionId,
+          medicationRequestId: medicationRequest.id,
+          medicationId: medication.catalogItemId,
+          medicationSnapshotJson: JSON.stringify(storedReferenceProduct ?? {
+            code: medication.catalog.code,
+            display: medication.catalog.name_zh,
+            id: medication.catalogItemId,
+            ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
+            sourceLocator: 'operational:outpatient_catalog',
+            ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
+            system: 'urn:clinmesh:operational:medication',
+            ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
+            version: String(medication.catalog.version),
+          }),
+          quantity: medication.quantity,
+          doseText: medication.doseText,
+          frequencyCode: medication.frequencyCode,
+          routeCode: medication.routeCode,
+          courseDays: medication.courseDays,
+          unitPriceFen: medication.external ? 0 : medication.catalog.price_fen,
+          coverageJson: medication.external
+            ? null
+            : freezeCatalogCoverageJson(
+                `synthetic-med:${medication.catalogItemId}`,
+                `item-v${medication.catalog.version}`,
+                readConfigInsuranceCoverage(medication.catalog.config_json),
+              ),
+        })
+        allMedicationRequestIds.push(medicationRequest.id)
+        return {
+          catalogItemId: medication.catalogItemId,
+          courseDays: medication.courseDays,
+          display: medication.catalog.name_zh,
+          doseText: medication.doseText,
+          frequencyCode: medication.frequencyCode,
+          ...(medication.instructions === undefined ? {} : { instructions: medication.instructions }),
+          medicationRequestId: medicationRequest.id,
+          medicationRequestVersion: medicationRequest.meta?.versionId ?? '1',
+          ...(medication.referenceProduct !== undefined
+            ? {
+                packageDescription: medication.referenceProduct.packageDescription,
+                referenceProduct: medication.referenceProduct,
+                strength: medication.referenceProduct.strength,
+              }
+            : {
+                ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
+                ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
+                ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
+              }),
+          quantity: medication.quantity,
+          routeCode: medication.routeCode,
+        }
+      })
+
+      effects.push(
+        {
+          kind: 'created' as const,
+          reference: `Prescription/${prescriptionId}`,
+          versionId: '1',
+        },
+        ...issuedItems.map(item => ({
+          kind: 'created' as const,
+          reference: `MedicationRequest/${item.medicationRequestId}`,
+          versionId: item.medicationRequestVersion,
+        })),
+      )
+
+      const isExternalPrescription = bucket.category === 'external'
+      if (!isExternalPrescription && this.#isLocalPaymentRequired()) {
+        const medicationTotalFen = bucket.items.reduce(
+          (total, medication) => total + medication.catalog.price_fen * medication.quantity,
+          0,
+        )
+        const totalQuantity = bucket.items.reduce((total, medication) => total + medication.quantity, 0)
+        const chargeItemId = uuidv7()
+        const chargeId = uuidv7()
+        const chargeItem = transaction.fhir.create(input.context, {
+          resourceType: 'ChargeItem',
+          id: chargeItemId,
+          status: 'billable',
+          code: { text: `Prescription ${prescriptionNumber}` },
+          subject: { reference: `Patient/${outpatientCase.patient_id}` },
+          encounter: { reference: `Encounter/${input.encounterId}` },
+          account: [{ reference: `Account/${outpatientCase.account_id}` }],
+          occurrenceDateTime: authoredAt,
+          quantity: { value: totalQuantity },
+          ...(new Set(bucket.items.map(medication => medication.catalog.price_fen)).size === 1
+            ? {
+                unitPriceComponent: {
+                  amount: { currency: 'CNY', value: (bucket.items[0]?.catalog.price_fen ?? 0) / 100 },
+                },
+              }
+            : {}),
+          totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
+        }, { sourceModule: 'billing' })
+        this.#billing.recordOutpatientPrescriptionCharge(input.context, {
+          chargeId,
+          caseId: outpatientCase.case_id,
+          accountId: outpatientCase.account_id,
+          chargeItemId,
+          sourceReference: `Prescription/${prescriptionId}`,
+          quantity: totalQuantity,
+          unitPriceFen: bucket.items.length === 1 ? bucket.items[0]?.catalog.price_fen ?? 0 : medicationTotalFen,
+          totalFen: medicationTotalFen,
+          createdAt: authoredAt,
+        })
+        effects.push({
+          kind: 'created' as const,
+          reference: `ChargeItem/${chargeItem.id}`,
+          versionId: chargeItem.meta?.versionId ?? '1',
+        })
+      } else if (!isExternalPrescription && !this.#isLocalPaymentRequired()) {
+        transaction.enqueue({
+          dedupKey: `pharmacy-ready:${outpatientCase.case_id}:${prescriptionId}`,
+          kind: 'pharmacy.ready',
+          payload: {
+            caseId: outpatientCase.case_id,
+            prescriptionId,
           },
         })
       }
-      const medicationRequest = transaction.fhir.create(input.context, {
-        resourceType: 'MedicationRequest',
-        id: uuidv7(),
-        status: 'active',
-        intent: 'order',
-        medication: {
-          reference: {
-            display: medication.catalog.name_zh,
-            reference: `Medication/${medicationResourceId}`,
-          },
-        },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        authoredOn: authoredAt,
-        requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
-        dosageInstruction: [{
-          ...(medication.instructions === undefined ? {} : { patientInstruction: medication.instructions }),
-          route: medicationRouteConcept(medication.routeCode),
-          text: `${medication.doseText} ${medication.frequencyCode} for ${medication.courseDays} days`,
-          timing: {
-            repeat: {
-              boundsDuration: {
-                code: 'd',
-                system: 'http://unitsofmeasure.org',
-                unit: 'days',
-                value: medication.courseDays,
-              },
-            },
-          },
-        }],
-        dispenseRequest: { quantity: { value: medication.quantity } },
-        groupIdentifier: {
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/prescription-number',
-          value: prescriptionNumber,
-        },
-      })
-      const localPresentation = medication.referenceProduct !== undefined
-        ? undefined
-        : parseCatalogMedicationPresentation(medication.catalog.config_json)
-      const storedReferenceProduct = medication.referenceProduct === undefined
-        ? undefined
-        : referenceMedicationProductSchema.parse({
-            approvalNumber: medication.referenceProduct.approvalNumber,
-            brandName: medication.referenceProduct.brandName,
-            code: medication.referenceProduct.code,
-            dosageForm: medication.referenceProduct.dosageForm,
-            genericName: medication.referenceProduct.genericName,
-            id: medication.referenceProduct.id,
-            manufacturer: medication.referenceProduct.manufacturer,
-            packageDescription: medication.referenceProduct.packageDescription,
-            sourceLocator: medication.referenceProduct.sourceLocator,
-            status: medication.referenceProduct.status,
-            strength: medication.referenceProduct.strength,
-            system: medication.referenceProduct.system,
-            version: medication.referenceProduct.version,
-          })
-      this.#repository.insertPrescriptionItem(input.context, {
-        prescriptionId,
-        medicationRequestId: medicationRequest.id,
-        medicationId: medication.catalogItemId,
-        medicationSnapshotJson: JSON.stringify(storedReferenceProduct ?? {
-          code: medication.catalog.code,
-          display: medication.catalog.name_zh,
-          id: medication.catalogItemId,
-          ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
-          sourceLocator: 'operational:outpatient_catalog',
-          ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
-          system: 'urn:clinmesh:operational:medication',
-          ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
-          version: String(medication.catalog.version),
-        }),
-        quantity: medication.quantity,
-        doseText: medication.doseText,
-        frequencyCode: medication.frequencyCode,
-        routeCode: medication.routeCode,
-        courseDays: medication.courseDays,
-        unitPriceFen: medication.external ? 0 : medication.catalog.price_fen,
-        coverageJson: medication.external
-          ? null
-          : freezeCatalogCoverageJson(
-              `synthetic-med:${medication.catalogItemId}`,
-              `item-v${medication.catalog.version}`,
-              readConfigInsuranceCoverage(medication.catalog.config_json),
-            ),
-      })
-      return {
-        catalogItemId: medication.catalogItemId,
-        courseDays: medication.courseDays,
-        display: medication.catalog.name_zh,
-        doseText: medication.doseText,
-        frequencyCode: medication.frequencyCode,
-        ...(medication.instructions === undefined ? {} : { instructions: medication.instructions }),
-        medicationRequestId: medicationRequest.id,
-        medicationRequestVersion: medicationRequest.meta?.versionId ?? '1',
-        ...(medication.referenceProduct !== undefined
-          ? {
-              packageDescription: medication.referenceProduct.packageDescription,
-              referenceProduct: medication.referenceProduct,
-              strength: medication.referenceProduct.strength,
-            }
-          : {
-              ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
-              ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
-              ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
-            }),
-        quantity: medication.quantity,
-        routeCode: medication.routeCode,
-      }
-    })
-    const isExternalPrescription = medications.every(medication => medication.external)
-    let chargeEffect: { kind: 'created'; reference: string; versionId: string } | undefined
-    if (!isExternalPrescription && this.#isLocalPaymentRequired()) {
-      const medicationTotalFen = medications.reduce(
-        (total, medication) => total + medication.catalog.price_fen * medication.quantity,
-        0,
-      )
-      const totalQuantity = medications.reduce((total, medication) => total + medication.quantity, 0)
-      const chargeItemId = uuidv7()
-      const chargeId = uuidv7()
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        code: { text: `Prescription ${prescriptionNumber}` },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: authoredAt,
-        quantity: { value: totalQuantity },
-        ...(new Set(medications.map(medication => medication.catalog.price_fen)).size === 1
-          ? {
-              unitPriceComponent: {
-                amount: { currency: 'CNY', value: (medications[0]?.catalog.price_fen ?? 0) / 100 },
-              },
-            }
-          : {}),
-        totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
-      }, { sourceModule: 'billing' })
-      this.#billing.recordOutpatientPrescriptionCharge(input.context, {
-        chargeId,
-        caseId: outpatientCase.case_id,
-        accountId: outpatientCase.account_id,
-        chargeItemId,
-        sourceReference: `Prescription/${prescriptionId}`,
-        quantity: totalQuantity,
-        unitPriceFen: medications.length === 1 ? medications[0]?.catalog.price_fen ?? 0 : medicationTotalFen,
-        totalFen: medicationTotalFen,
-        createdAt: authoredAt,
-      })
-      chargeEffect = {
-        kind: 'created' as const,
-        reference: `ChargeItem/${chargeItem.id}`,
-        versionId: chargeItem.meta?.versionId ?? '1',
-      }
+
+      prescriptions.push(issuedPrescriptionSchema.parse({
+        authoredAt,
+        ...(authoredByName === undefined ? {} : { authoredByName }),
+        authoredByPractitionerRoleId: input.context.practitionerRoleId,
+        batchId,
+        batchSequence: bucket.batchSequence,
+        batchTotal: bucket.batchTotal,
+        category: bucket.category,
+        id: prescriptionId,
+        items: issuedItems,
+        number: prescriptionNumber,
+        status: 'signed',
+        version: 1,
+      }))
     }
-    const bound = this.#outpatient.bindCasePrescriptionIfUnset(
-      input.context,
-      outpatientCase.case_id,
-      prescriptionId,
-      authoredAt,
-    )
-    if (!bound) {
-      throw this.#workflowError(
-        'WORKFLOW_CONFLICT',
-        'The Encounter already has a prescription',
-        undefined,
-        'PRESCRIPTION_ALREADY_ISSUED',
-      )
-    }
+
     const draftVersion = state.version + 1
     const updatedDraft = this.#repository.updatePrescriptionDraftStateOptimistic(input.context, {
       caseId: outpatientCase.case_id,
@@ -1174,61 +1259,35 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DRAFT_STALE',
       )
     }
-    const authoredByName = this.#resolvePractitionerRoleDisplayName(
-      input.context,
-      input.context.practitionerRoleId,
-    )
-    const prescription = issuedPrescriptionSchema.parse({
-      authoredAt,
-      ...(authoredByName === undefined ? {} : { authoredByName }),
-      authoredByPractitionerRoleId: input.context.practitionerRoleId,
-      id: prescriptionId,
-      items: issuedItems,
-      number: prescriptionNumber,
-      status: 'signed',
-      version: 1,
-    })
-    let provenanceEffect: CommandEffect | undefined
     if (input.draftingAgentActorIds !== undefined) {
       const provenanceId = uuidv7()
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
         id: provenanceId,
-        target: issuedItems.map(item => ({ reference: `MedicationRequest/${item.medicationRequestId}` })),
+        target: allMedicationRequestIds.map(id => ({ reference: `MedicationRequest/${id}` })),
         recorded: authoredAt,
         activity: { text: 'Outpatient prescription signing' },
         agent: provenanceAgents(input.context, 'Prescription signer', {
           draftingAgentActorIds: input.draftingAgentActorIds,
         }),
       })
-      provenanceEffect = {
+      effects.push({
         kind: 'created' as const,
         reference: `Provenance/${provenance.id}`,
         versionId: provenance.meta?.versionId ?? '1',
-      }
+      })
     }
+    effects.push(
+      {
+        kind: 'updated' as const,
+        reference: `PrescriptionDraft/${outpatientCase.case_id}`,
+        versionId: String(draftVersion),
+      },
+      ...quality.effects,
+    )
     return {
-      data: { draftVersion, prescription },
-      effects: [
-        {
-          kind: 'created' as const,
-          reference: `Prescription/${prescriptionId}`,
-          versionId: '1',
-        },
-        ...issuedItems.map(item => ({
-          kind: 'created' as const,
-          reference: `MedicationRequest/${item.medicationRequestId}`,
-          versionId: item.medicationRequestVersion,
-        })),
-        ...(chargeEffect === undefined ? [] : [chargeEffect]),
-        ...(provenanceEffect === undefined ? [] : [provenanceEffect]),
-        {
-          kind: 'updated' as const,
-          reference: `PrescriptionDraft/${outpatientCase.case_id}`,
-          versionId: String(draftVersion),
-        },
-        ...quality.effects,
-      ],
+      data: { draftVersion, prescriptions },
+      effects,
       ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
     }
   }
@@ -1740,6 +1799,8 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
       }
       this.#outpatient.clearCasePrescription(input.context, prescription.case_id, input.prescriptionId, withdrawnAt)
+      this.#outpatient.reconcileCaseStatusAfterPrescriptionChange?.(input.context, prescription.case_id, withdrawnAt)
+      const scenario = this.#outpatient.completeScenarioIfReady(input.context, withdrawnAt)
       const withdrawal = prescriptionWithdrawalSchema.parse({
         id: withdrawalId,
         prescriptionId: input.prescriptionId,
@@ -1773,6 +1834,7 @@ export class OutpatientPrescriptionService {
             reference: `Prescription/${input.prescriptionId}`,
             versionId: String(nextVersion),
           },
+          ...scenario.effects,
         ],
       }
     })
@@ -1788,7 +1850,6 @@ export class OutpatientPrescriptionService {
     if (input.status === 'exception') {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
     }
-    const caseStatus = input.status === 'pending' ? 'awaiting-dispense' : 'completed'
     const candidateStatuses: readonly ('signed' | 'paid' | 'dispensed')[] = input.status === 'pending'
       ? (this.#isLocalPaymentRequired() ? ['paid'] : ['signed', 'paid'])
       : ['dispensed']
@@ -1799,17 +1860,24 @@ export class OutpatientPrescriptionService {
     if (candidatePrescriptions.length === 0) {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
     }
-    const prescriptionById = new Map(candidatePrescriptions.map(row => [row.prescription_id, row]))
-    const queuedCases = this.#outpatient.listPharmacyQueueCases(input.context, {
-      caseStatus,
-      prescriptionIds: [...prescriptionById.keys()],
-      page: input.page,
-      pageSize: input.pageSize,
+    const uniqueCaseIds = [...new Set(candidatePrescriptions.map(row => row.case_id))]
+    const casesById = this.#outpatient.readCasesByIds !== undefined
+      ? this.#outpatient.readCasesByIds(input.context, uniqueCaseIds)
+      : new Map(
+          uniqueCaseIds.flatMap(caseId => {
+            const row = this.#outpatient.readCaseById(input.context, caseId)
+            return row === undefined ? [] : [[caseId, row] as const]
+          }),
+        )
+    const eligibleEntries = candidatePrescriptions.flatMap(prescription => {
+      const caseRow = casesById.get(prescription.case_id)
+      return caseRow === undefined ? [] : [{ caseRow, prescription }]
     })
+    const offset = (input.page - 1) * input.pageSize
+    const pagedEntries = eligibleEntries.slice(offset, offset + input.pageSize)
     const today = this.#contextPort.virtualTime(input.context).slice(0, 10)
     return {
-      items: queuedCases.rows.map(caseRow => {
-        const prescription = prescriptionById.get(caseRow.prescription_id)!
+      items: pagedEntries.map(({ caseRow, prescription }) => {
         const rawItems = this.#repository.listPrescriptionItemsForQueue(
           input.context,
           prescription.prescription_id,
@@ -1880,7 +1948,7 @@ export class OutpatientPrescriptionService {
                   reviewedBy: prescription.reviewed_by ?? '',
                 },
               }),
-          status: caseRow.case_status === 'completed'
+          status: prescription.status === 'dispensed'
             ? 'completed'
             : medications.some(medication => medication.dispensedQuantity > 0)
               ? 'partially-dispensed'
@@ -1891,7 +1959,7 @@ export class OutpatientPrescriptionService {
       }),
       page: input.page,
       pageSize: input.pageSize,
-      total: queuedCases.total,
+      total: eligibleEntries.length,
     }
   }
 
@@ -1917,7 +1985,8 @@ export class OutpatientPrescriptionService {
     }, transaction => {
       const prescription = this.#repository.findPrescriptionWithReviewAndWithdrawal(input.context, input.prescriptionId)
       const items = this.#repository.listPrescriptionItemDispensingState(input.context, input.prescriptionId)
-      if (prescription === undefined || !['signed', 'paid'].includes(prescription.status)
+      if (prescription === undefined || prescription.prescription_category === 'external'
+        || !['signed', 'paid'].includes(prescription.status)
         || prescription.version !== input.expectedPrescriptionVersion || prescription.withdrawal_id !== null
         || prescription.review_id !== null || items.length === 0 || items.some(item => item.dispensed_quantity > 0)) {
         throw this.#workflowError('WORKFLOW_CONFLICT', '只能退回尚未审方发药的有效处方')
@@ -1938,6 +2007,7 @@ export class OutpatientPrescriptionService {
       }
       this.#downstreamReturnExtension?.onReturned({ context: input.context, subjectKind: 'outpatient', subjectId: prescription.case_id,
         resourceId: input.prescriptionId, source: 'internal-pharmacist-review', reason, returnedAt })
+      this.#outpatient.reconcileCaseStatusAfterPrescriptionChange?.(input.context, prescription.case_id, returnedAt)
       return { data: { prescriptionId: input.prescriptionId, prescriptionVersion: prescription.version + 1, reviewId, status: 'returned' as const },
         effects: [...effects, { kind: 'created', reference: `PrescriptionReview/${reviewId}`, versionId: '1' },
           { kind: 'updated', reference: `Prescription/${input.prescriptionId}`, versionId: String(prescription.version + 1) }] }
@@ -1980,7 +2050,7 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
-      const statusEligible = prescription !== undefined && (
+      const statusEligible = prescription !== undefined && prescription.prescription_category !== 'external' && (
         prescription.status === 'paid'
         || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
       )
@@ -1988,7 +2058,7 @@ export class OutpatientPrescriptionService {
         prescription === undefined
         || caseRow === undefined
         || !statusEligible
-        || caseRow.status !== 'awaiting-dispense'
+        || prescription.review_id !== null
         || prescription.version !== input.expectedPrescriptionVersion
         || prescription.withdrawal_id !== null
       ) {
@@ -2083,7 +2153,7 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
-      const statusEligible = prescription !== undefined && (
+      const statusEligible = prescription !== undefined && prescription.prescription_category !== 'external' && (
         prescription.status === 'paid'
         || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
       )
@@ -2092,7 +2162,6 @@ export class OutpatientPrescriptionService {
         || caseRow === undefined
         || !statusEligible
         || prescription.review_id === null
-        || caseRow.status !== 'awaiting-dispense'
         || prescription.version !== input.expectedPrescriptionVersion
         || prescription.withdrawal_id !== null
       ) {
@@ -2239,7 +2308,11 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
       }
       if (dispenseStatus === 'completed') {
-        this.#outpatient.markCaseCompletedIfAwaitingDispense(input.context, caseRow.case_id, now)
+        if (this.#outpatient.reconcileCaseStatusAfterPrescriptionChange !== undefined) {
+          this.#outpatient.reconcileCaseStatusAfterPrescriptionChange(input.context, caseRow.case_id, now)
+        } else {
+          this.#outpatient.markCaseCompletedIfAwaitingDispense(input.context, caseRow.case_id, now)
+        }
       }
       const scenario = this.#outpatient.completeScenarioIfReady(input.context, now)
       const nextVersion = input.expectedPrescriptionVersion + 1
@@ -2501,6 +2574,7 @@ export class OutpatientPrescriptionService {
     items: PrescriptionDraftItem[],
     trustPersistedSnapshots: boolean,
     patientId?: string,
+    caseId?: string,
   ): Array<PrescriptionDraftItem & { catalog: PharmacyCatalogRow; external: boolean }> {
     const medications: Array<PrescriptionDraftItem & { catalog: PharmacyCatalogRow; external: boolean }> = items.map((item) => {
       const { referenceProduct: untrustedProduct, ...draftItem } = item
@@ -2534,6 +2608,7 @@ export class OutpatientPrescriptionService {
     const attachRedLines = (error: unknown): never => {
       if (isCodedWorkflowLikeError(error)) {
         const check = this.#cds.evaluateOutpatientPrescriptionQuality(context, {
+          caseId,
           patientId,
           medications: localMedications.map(medication => this.#qualityMedication(context, medication)),
         })
@@ -2546,12 +2621,21 @@ export class OutpatientPrescriptionService {
     if (new Set(medications.map(item => item.catalogItemId)).size !== medications.length) {
       return attachRedLines(this.#workflowError('WORKFLOW_CONFLICT', 'A medication can appear only once in a prescription'))
     }
-    if (medications.some(item => item.external) && medications.some(item => !item.external)) {
-      throw this.#workflowError(
-        'CATALOG_CONFLICT',
-        'Hospital pharmacy and national reference catalog medications cannot be mixed in a single prescription',
-        undefined,
-        'PRESCRIPTION_MIXED_CATALOG_SOURCES',
+    const activeCaseItems = caseId === undefined
+      ? []
+      : this.#repository.listActiveCasePrescriptionItems(context, caseId)
+    const activeMedicationIds = new Set(activeCaseItems.map(item => item.medication_id))
+    const duplicatedActive = medications.find(item => activeMedicationIds.has(item.catalogItemId))
+    if (duplicatedActive !== undefined) {
+      return attachRedLines(
+        this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          `Medication ${duplicatedActive.catalogItemId} is already prescribed in an active prescription for this Encounter`,
+          undefined,
+          'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
+          undefined,
+          duplicatedActive.catalogItemId,
+        ),
       )
     }
     for (const medication of medications) {
@@ -2579,6 +2663,53 @@ export class OutpatientPrescriptionService {
         })),
         'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
       )
+      const activeLocalIds = [...new Set(
+        activeCaseItems
+          .filter(item => item.prescription_category !== 'external')
+          .map(item => item.medication_id),
+      )]
+      if (localMedications.length > 0 && activeLocalIds.length > 0) {
+        const activeCatalogConfigs = this.#catalog.listOutpatientMedicationsByIds(
+          context.workspaceId,
+          context.epoch,
+          activeLocalIds,
+        ).map(activeRow => ({
+          itemId: activeRow.item_id,
+          config: legacyMedicationCatalogConfigSchema.parse(
+            JSON.parse(activeRow.config_json ?? '{}') as unknown,
+          ),
+        }))
+        for (const candidate of localMedications) {
+          const candidateConfig = legacyMedicationCatalogConfigSchema.parse(
+            JSON.parse(candidate.catalog.config_json ?? '{}') as unknown,
+          )
+          const conflictsWithActive = activeCatalogConfigs.some(({ itemId, config: activeConfig }) => {
+            if (candidateConfig.safety && activeConfig.safety) {
+              return medicationCombinationConflict(
+                candidateConfig.safety.pharmacologyClasses,
+                activeConfig.safety.pharmacologyClasses,
+              )
+            }
+            if (!candidateConfig.safety && !activeConfig.safety) {
+              return !candidateConfig.allowedCombinationIds.includes(itemId)
+                || !activeConfig.allowedCombinationIds.includes(candidate.catalogItemId)
+            }
+            return !candidateConfig.safety
+              ? !candidateConfig.allowedCombinationIds.includes(itemId)
+              : !activeConfig.allowedCombinationIds.includes(candidate.catalogItemId)
+          })
+          if (conflictsWithActive) {
+            throw this.#workflowError(
+              'CATALOG_CONFLICT',
+              `The medication combination is not allowed for ${candidate.catalogItemId}`,
+              undefined,
+              'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
+              undefined,
+              candidate.catalogItemId,
+            )
+          }
+        }
+      }
     } catch (error) {
       return attachRedLines(error)
     }
@@ -2719,6 +2850,10 @@ export class OutpatientPrescriptionService {
       authoredAt: prescription.authored_at,
       ...(authoredByName === undefined ? {} : { authoredByName }),
       authoredByPractitionerRoleId,
+      batchId: prescription.batch_id ?? prescription.prescription_id,
+      batchSequence: prescription.batch_sequence,
+      batchTotal: prescription.batch_total,
+      category: prescription.prescription_category,
       id: prescription.prescription_id,
       items,
       number: prescription.prescription_number,

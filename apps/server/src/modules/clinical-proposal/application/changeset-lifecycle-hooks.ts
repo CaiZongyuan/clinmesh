@@ -296,6 +296,20 @@ export class ChangesetLifecycleHooks {
   }
 
 
+  isPrescriptionReturnResolvedByChangeset(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): boolean {
+    const group = this.#ctx.repository.findCommittedInternalGroup(
+      context,
+      'outpatient',
+      caseId,
+      prescriptionId,
+    )
+    return group !== undefined && group.return_resolution !== null
+  }
+
   evaluateEncounterCompletionConditions(
     context: ActorContext,
     caseId: string,

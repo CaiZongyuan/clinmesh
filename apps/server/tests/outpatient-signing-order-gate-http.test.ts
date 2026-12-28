@@ -919,7 +919,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const issuedPrescription = issuePrescriptionResponseSchema.parse(await (await runtime.app.request(
       `${encounterPath}/prescription/actions/issue`,
       mutation(doctor, { expectedVersions: expectedAfterConfirm, input: { expectedDraftVersion: rxDraft.draftVersion } }),
-    )).json()).data.prescription
+    )).json()).data.prescriptions[0]!
     expect(issuedPrescription.status).toBe('signed')
 
     // Pay & dispatch all 4 investigations and acknowledge reports

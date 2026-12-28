@@ -228,7 +228,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       method: 'POST', headers: commandHeaders(visit.doctor), body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: encounterVersion }, input: { expectedDraftVersion: draft.draftVersion } }),
     })
     expect(issued.status, await issued.clone().text()).toBe(200)
-    expect(issuePrescriptionResponseSchema.parse(await issued.json()).data.prescription.items).toHaveLength(5)
+    expect(issuePrescriptionResponseSchema.parse(await issued.json()).data.prescriptions[0]!.items).toHaveLength(5)
   })
 
   it('lets an outpatient doctor select the national thyroid diagnosis', async () => {
@@ -279,7 +279,8 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: draft.draftVersion } }),
     })
     expect(issued.status, await issued.clone().text()).toBe(200)
-    const { prescription } = issuePrescriptionResponseSchema.parse(await issued.json()).data
+    const { prescriptions } = issuePrescriptionResponseSchema.parse(await issued.json()).data
+    const prescription = prescriptions[0]!
     expect(prescription.items).toHaveLength(1)
     expect(prescription.items[0]).toMatchObject(regimen)
   })
@@ -400,7 +401,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       },
     )
     expect(issueRes.status).toBe(200)
-    const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data.prescription
+    const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data.prescriptions[0]!
     expect(issued).toMatchObject({
       authoredByName: '门诊医生',
       authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
@@ -423,7 +424,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const detailFromSnapshot = doctorCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, { headers: { cookie: visit.doctor } })).json(),
     )
-    expect(detailFromSnapshot.medicationConclusion?.prescription).toMatchObject({
+    expect(detailFromSnapshot.medicationConclusion?.prescriptions?.[0]).toMatchObject({
       authoredByName: '门诊医生',
       items: [{
         catalogItemId: 'medication-oseltamivir',
@@ -449,14 +450,14 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const detailLegacyFallback = doctorCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, { headers: { cookie: visit.doctor } })).json(),
     )
-    expect(detailLegacyFallback.medicationConclusion?.prescription?.items[0]).toMatchObject({
+    expect(detailLegacyFallback.medicationConclusion?.prescriptions?.[0]?.items[0]).toMatchObject({
       packageDescription: '99粒/瓶',
       strength: '75 mg',
       unit: '粒',
     })
   })
 
-  it('rejects mixing hospital pharmacy and national reference medications across draft save and direct issue', async () => {
+  it('allows mixing hospital pharmacy and national reference medications in one draft and deterministically auto-splits them on issue', async () => {
     const { password, runtime } = await setupRuntime()
     const visit = await startActiveVisit(runtime, password)
     await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
@@ -490,62 +491,46 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
-          input: { expectedDraftVersion: 0, items: [localItem, referenceItem] },
+          input: { expectedDraftVersion: 0, items: [referenceItem, localItem] },
         }),
         headers: commandHeaders(visit.doctor),
         method: 'PUT',
       },
     )
-    expect(draftMixed.status).toBe(409)
-    expect(apiErrorSchema.parse(await draftMixed.json())).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_MIXED_CATALOG_SOURCES' },
-    })
-
-    const confirmMixed = await issuePrescriptionUsingDraft(runtime, visit.caseId,
-      {
-        body: JSON.stringify({
-          expectedVersions: { [visit.encounterRef]: encounterVersion },
-          input: {
-            expectedDraftVersion: 0,
-            selections: [
-              { ...localItem, kind: 'prescription', source: 'manual' },
-              { ...referenceItem, kind: 'prescription', referenceProduct, source: 'manual' },
-            ],
-          },
-        }),
-        headers: commandHeaders(visit.doctor),
-        method: 'POST',
-      },
-    )
-    expect(confirmMixed.status).toBe(409)
-    expect(apiErrorSchema.parse(await confirmMixed.json())).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_MIXED_CATALOG_SOURCES' },
-    })
-
-    // Also guard direct issue if a persisted draft state ever contains mixed items.
-    runtime.database.driver.prepare(`
-      INSERT INTO prescription_draft_state (
-        workspace_id, epoch, case_id, version, draft_json, updated_by, updated_at
-      ) VALUES ('workspace-demo', 'epoch-1', ?, 1, ?, 'actor-outpatient-doctor', '2026-08-24T09:00:00+08:00')
-    `).run(visit.caseId, JSON.stringify({
-      items: [localItem, { ...referenceItem, referenceProduct: { ...referenceProduct, defaultRouteCode: 'PO', allowedRouteCodes: ['PO'] } }],
-    }))
+    expect(draftMixed.status, await draftMixed.clone().text()).toBe(200)
+    const savedMixed = prescriptionDraftResponseSchema.parse(await draftMixed.json()).data
 
     const issueMixed = await runtime.app.request(
       `/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
-          input: { expectedDraftVersion: 1 },
+          input: { expectedDraftVersion: savedMixed.draftVersion },
         }),
         headers: commandHeaders(visit.doctor),
         method: 'POST',
       },
     )
-    expect(issueMixed.status).toBe(409)
-    expect(apiErrorSchema.parse(await issueMixed.json())).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_MIXED_CATALOG_SOURCES' },
+    expect(issueMixed.status, await issueMixed.clone().text()).toBe(200)
+    const issuedMixed = issuePrescriptionResponseSchema.parse(await issueMixed.json())
+    expect(issuedMixed.data.prescriptions).toHaveLength(2)
+    const [hospitalRx, externalRx] = issuedMixed.data.prescriptions
+    expect(hospitalRx).toMatchObject({
+      batchSequence: 1,
+      batchTotal: 2,
+      category: 'western-or-patent',
+      items: [expect.objectContaining({ catalogItemId: 'medication-oseltamivir' })],
+      status: 'signed',
     })
+    expect(externalRx).toMatchObject({
+      batchId: hospitalRx!.batchId,
+      batchSequence: 2,
+      batchTotal: 2,
+      category: 'external',
+      items: [expect.objectContaining({ catalogItemId: referenceProduct.id })],
+      status: 'signed',
+    })
+    expect(issuedMixed.effects.filter(effect => effect.reference.startsWith('ChargeItem/'))).toHaveLength(1)
   })
 
   it('returns fine-grained PRESCRIPTION_* reasons from prescription draft save and issue', async () => {
@@ -671,7 +656,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ALLERGY_CONFLICT' },
     })
 
-    // 6. Confirm influenza and issue oseltamivir, then verify PRESCRIPTION_ALREADY_ISSUED
+    // 6. Confirm influenza and issue oseltamivir, then verify cross-prescription duplicate rejection
     encounterVersion = await confirmDiagnosis(
       runtime,
       visit.doctor,
@@ -684,10 +669,10 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issued.status).toBe(200)
     const issuedData = issuePrescriptionResponseSchema.parse(await issued.json()).data
 
-    const alreadyIssued = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
-    expect(alreadyIssued.status).toBe(409)
-    expect(apiErrorSchema.parse(await alreadyIssued.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ALREADY_ISSUED' },
+    const duplicateActive = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
+    expect(duplicateActive.status).toBe(409)
+    expect(apiErrorSchema.parse(await duplicateActive.json())).toMatchObject({
+      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED' },
     })
 
     // 7. Complete encounter, then verify PRESCRIPTION_ENCOUNTER_NOT_ACTIVE
@@ -837,7 +822,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       })).json(),
     )
     expect(detailAfterIssue.medicationConclusion?.draft).toBeUndefined()
-    expect(detailAfterIssue.medicationConclusion?.prescription).toMatchObject({
+    expect(detailAfterIssue.medicationConclusion?.prescriptions?.[0]).toMatchObject({
       items: [{
         catalogItemId: referenceProduct.id,
         display: referenceProduct.genericName,
@@ -954,7 +939,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issueResB.status).toBe(200)
     const issuedB = issuePrescriptionResponseSchema.parse(await issueResB.json())
     expect(issuedB.effects.some(effect => effect.reference.startsWith('ChargeItem/'))).toBe(false)
-    const rxB = issuedB.data.prescription
+    const rxB = issuedB.data.prescriptions[0]!
 
     const withdrawResB = await runtime.app.request(
       `/api/his/v1/prescriptions/${rxB.id}/actions/withdraw`,
@@ -1036,19 +1021,20 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       return issuePrescriptionResponseSchema.parse(await response.json()).data
     }
     const first = await issue(0, 6)
-    const old = first.prescription
+    const old = first.prescriptions[0]!
     const withdrawal = await runtime.app.request(`/api/his/v1/prescriptions/${old.id}/actions/withdraw`,
       command({ expectedPrescriptionVersion: old.version }, Object.fromEntries(
         old.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
       )))
     expect(withdrawal.status).toBe(200)
-    const { prescription } = await issue(first.draftVersion, 3)
+    const { prescriptions: reissuedPrescriptions } = await issue(first.draftVersion, 3)
+    const prescription = reissuedPrescriptions[0]!
     expect(prescription.id).not.toBe(old.id)
     const read = async (path: string) => (await runtime.app.request(`/api/his/v1/doctor/${path}/${visit.caseId}`,
       { headers: { cookie: visit.doctor } })).json()
     const current = doctorCaseDetailSchema.parse(await read('cases'))
     const expected = {
-      prescription: { id: prescription.id, status: 'signed', items: [{ quantity: 3 }] },
+      prescriptions: [{ id: prescription.id, status: 'signed', items: [{ quantity: 3 }] }],
       prescriptionHistory: [
         { id: prescription.id, status: 'signed' },
         { id: old.id, status: 'withdrawn', items: [{ quantity: 6 }], withdrawal: { prescriptionId: old.id } },
@@ -1176,7 +1162,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     expect(issueRes.status).toBe(200)
     const issuedPayload = issuePrescriptionResponseSchema.parse(await issueRes.json()).data
-    const issued = issuedPayload.prescription
+    const issued = issuedPayload.prescriptions[0]!
 
     const withdrawRes = await runtime.app.request(
       `/api/his/v1/prescriptions/${issued.id}/actions/withdraw`,
@@ -1484,7 +1470,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       },
     )
     expect(issueRes.status, await issueRes.clone().text()).toBe(200)
-    const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data.prescription
+    const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data.prescriptions[0]!
     expect(issued.items[0]).toMatchObject({ catalogItemId: 'medication-nitroglycerin', routeCode: 'SL' })
 
     const medRequestRes = await runtime.app.request(
@@ -1518,7 +1504,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const completedCase = doctorCompletedCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${visit.caseId}`, { headers: { cookie: visit.doctor } })).json(),
     )
-    expect(completedCase.medicationConclusion?.prescription?.items[0]).toMatchObject({ routeCode: 'SL' })
+    expect(completedCase.medicationConclusion?.prescriptions?.[0]?.items[0]).toMatchObject({ routeCode: 'SL' })
 
     const bill = billingQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/billing/queue?category=medication&status=pending&pageSize=20', {

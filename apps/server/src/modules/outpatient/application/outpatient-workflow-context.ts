@@ -1,6 +1,6 @@
 import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { createHmac } from 'node:crypto'
-import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry } from '@clinmesh/contracts/his'
+import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry, EncounterCompletionItem } from '@clinmesh/contracts/his'
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
 import type {
   ActorContext,
@@ -23,13 +23,16 @@ import type {
 import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
+  deriveOutpatientCaseStatusFromPrescriptions,
   primaryDiagnosisState,
   consultationTurnDto,
   extractAllergyCodes,
   extractAllergyWarnings,
   extractPractitionerDisplayName,
   filterActiveMedicationAllergies,
+  outpatientCaseStatusSchema,
   type OutpatientCaseRow,
+  type OutpatientCaseStatus,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
@@ -461,8 +464,13 @@ export class OutpatientWorkflowContext {
       const isEffectivelyFinished = encounter?.status === 'completed'
         && !['awaiting-medication-payment', 'awaiting-dispense'].includes(candidate.status)
         && (!this.#hasPharmacy || (
-          this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
-          && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+          !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+          && !this.hasUnresolvedReturnedPrescription(context, candidate.case_id)
+          && (
+            this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
+            || this.pharmacy.listCasePrescriptionStatuses(context, candidate.case_id)
+              .some(item => !item.withdrawn && (item.status === 'dispensed' || item.category === 'external'))
+          )
         ))
         && (!this.requiresLocalPayment || !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id))
       if (!isEffectivelyFinished) {
@@ -883,6 +891,80 @@ export class OutpatientWorkflowContext {
   }
 
   get reportClosureExtension() { return this.#reportClosureExtension }
+
+  hasUnresolvedReturnedPrescription(
+    context: ActorContext,
+    caseId: string,
+    precomputedExtensionItems?: readonly EncounterCompletionItem[],
+  ): boolean {
+    const extensionItems = precomputedExtensionItems
+      ?? this.#encounterCompletionExtension?.evaluateCompletionConditions(context, caseId)
+      ?? []
+    if (extensionItems.some(
+      item => item.code === 'medication-conclusion-recorded' && item.status === 'incomplete',
+    )) {
+      return true
+    }
+    if (!this.#hasPharmacy) return false
+    const latestReturnedId = this.pharmacy.findLatestUnresolvedReturnedPrescriptionId?.(context, caseId)
+    if (latestReturnedId === undefined) {
+      return this.pharmacy.findLatestUnresolvedReturnedPrescriptionId === undefined
+        && (this.pharmacy.hasUnresolvedReturnedPrescription?.(context, caseId) ?? false)
+    }
+    if (
+      this.#encounterCompletionExtension?.isPrescriptionReturnResolvedByChangeset?.(
+        context,
+        caseId,
+        latestReturnedId,
+      ) === true
+    ) {
+      return false
+    }
+    return true
+  }
+
+  reconcileCaseStatusAfterPrescriptionChange(
+    context: ActorContext,
+    caseId: string,
+    updatedAt: string,
+    options?: { readonly paidPrescriptionId?: string | null | undefined },
+  ): OutpatientCaseStatus | undefined {
+    const row = this.cases.findCaseById(context, caseId)
+    if (row === undefined) return undefined
+    const parsedStatus = outpatientCaseStatusSchema.safeParse(row.status)
+    if (!parsedStatus.success) return undefined
+    const encounter = this.fhir.read(context, 'Encounter', row.encounter_id)
+    const encounterStatus: 'in-progress' | 'completed' = encounter.status === 'completed' ? 'completed' : 'in-progress'
+    const hasConsultation = this.consultations.hasConsultation(context, caseId)
+    const rawPrescriptions = this.#hasPharmacy
+      ? this.pharmacy.listCasePrescriptionStatuses(context, caseId)
+      : []
+    const prescriptions = rawPrescriptions.map(prescription => (
+      options?.paidPrescriptionId != null
+      && prescription.prescriptionId === options.paidPrescriptionId
+      && !prescription.withdrawn
+      && prescription.status === 'signed'
+        ? { category: prescription.category, status: 'paid' as const }
+        : { category: prescription.category, status: prescription.status }
+    ))
+    const nextStatus = deriveOutpatientCaseStatusFromPrescriptions({
+      currentStatus: parsedStatus.data,
+      encounterStatus,
+      hasConsultation,
+      requiresLocalPayment: this.requiresLocalPayment,
+      hasNoMedicationConclusion: this.#hasPharmacy && this.pharmacy.hasNoMedicationConclusion(context, caseId),
+      hasUnresolvedReturnedPrescription: this.hasUnresolvedReturnedPrescription(context, caseId),
+      prescriptions,
+    })
+    if (nextStatus !== parsedStatus.data) {
+      this.cases.updateCaseStatus(context, {
+        caseId,
+        status: nextStatus,
+        updatedAt,
+      })
+    }
+    return nextStatus
+  }
 
   completeScenarioIfReady(
     context: ActorContext,

@@ -1,5 +1,6 @@
 import type { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import type { DoctorCaseDetail, EncounterCompletionItem, EncounterCompletionPreview, EncounterCompletionTarget } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { Button } from '@clinmesh/ui/components/button'
 import { CircleAlertIcon, CheckCircleIcon } from 'lucide-react'
 import type { WorkspaceLocale, WorkspaceMessages } from '../../shell/workspace-i18n.ts'
@@ -96,10 +97,11 @@ export function EncounterCompletionChecklist({ completion, detail, documents, lo
           complete('disposition-complete') && complete('follow-up-complete')
             ? (zh ? '处置、随访已完善' : 'Plan and follow-up recorded') : undefined].filter(Boolean).join(' · ')
       : undefined)
+  const activePrescriptions = (medication?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
   append('medication-conclusion-recorded', zh ? '用药结论' : 'Medication plan',
     medication?.noMedication ? messages.noMedicationMode
-      : complete('medication-conclusion-recorded') && medication?.prescription
-        ? `${messages.prescriptionNumber} ${medication.prescription.number}` : undefined)
+      : complete('medication-conclusion-recorded') && activePrescriptions.length > 0
+        ? `${messages.prescriptionNumber} ${activePrescriptions.map(rx => rx.number).join(zh ? '、' : ', ')}` : undefined)
   if (detail) {
     const label = zh ? '外院资料' : 'External records'
     const current = documents?.filter(doc => !doc.hasSupplement)

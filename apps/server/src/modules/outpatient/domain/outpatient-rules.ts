@@ -15,6 +15,7 @@ import {
   type EncounterCompletionTarget,
   type PatientPayerType,
   type PatientSummary,
+  type PrescriptionCategory,
 } from '@clinmesh/contracts/his'
 import {
   medicationPackageInsertSchema,
@@ -85,6 +86,95 @@ export function canTransitionOutpatientCase(
   toStatus: OutpatientCaseStatus,
 ): boolean {
   return OUTPATIENT_CASE_TRANSITIONS[fromStatus].has(toStatus)
+}
+
+export interface OutpatientCasePrescriptionSnapshot {
+  readonly category: PrescriptionCategory
+  readonly status: 'draft' | 'signed' | 'paid' | 'dispensed' | 'withdrawn' | 'returned'
+}
+
+export interface DeriveOutpatientCaseStatusInput {
+  readonly currentStatus: OutpatientCaseStatus
+  readonly encounterStatus: 'in-progress' | 'completed'
+  readonly hasConsultation: boolean
+  readonly requiresLocalPayment: boolean
+  readonly hasNoMedicationConclusion: boolean
+  readonly hasUnresolvedReturnedPrescription?: boolean | undefined
+  readonly prescriptions: readonly OutpatientCasePrescriptionSnapshot[]
+}
+
+/**
+ * 门诊病例处方维度的纯聚合状态推导总账：
+ * - 现代 Consultation 诊中（`Encounter = in-progress`）始终保留原就诊中状态，不提前将病例推入
+ *   `awaiting-dispense` 或 `completed`，保证病例留在医生在诊队列中且 `ScenarioRun` 不提前完结；
+ * - 完诊后（或传统复诊签发路径）按同诊次全部活跃本院处方聚合计算：
+ *   任意一张本院处方待发药 -> `awaiting-dispense`；
+ *   存在未缴费本院处方或未处理药师退回 -> 不得标为 `completed`（已发部分或原为发药/缴费态时落入 `awaiting-medication-payment`）；
+ *   全部活跃本院处方均已发药且无未处理退回 -> `completed`；
+ *   若无本院处方但原处于缴费/发药态且存在活跃外延处方或无需用药结论 -> `completed`。
+ */
+export function deriveOutpatientCaseStatusFromPrescriptions(
+  input: DeriveOutpatientCaseStatusInput,
+): OutpatientCaseStatus {
+  if (input.hasConsultation && input.encounterStatus === 'in-progress') {
+    return input.currentStatus
+  }
+
+  const activeInHouse = input.prescriptions.filter(
+    prescription => prescription.category !== 'external'
+      && (prescription.status === 'signed' || prescription.status === 'paid' || prescription.status === 'dispensed'),
+  )
+  const activeExternal = input.prescriptions.filter(
+    prescription => prescription.category === 'external'
+      && (prescription.status === 'signed' || prescription.status === 'paid' || prescription.status === 'dispensed'),
+  )
+  const unresolvedReturn = input.hasUnresolvedReturnedPrescription === true
+
+  if (activeInHouse.length > 0) {
+    const hasReadyToDispense = activeInHouse.some(
+      prescription => prescription.status === 'paid'
+        || (!input.requiresLocalPayment && prescription.status === 'signed'),
+    )
+    if (hasReadyToDispense) {
+      return 'awaiting-dispense'
+    }
+    const hasUnpaid = input.requiresLocalPayment && activeInHouse.some(prescription => prescription.status === 'signed')
+    const hasDispensed = activeInHouse.some(prescription => prescription.status === 'dispensed')
+    if (hasUnpaid || unresolvedReturn) {
+      if (
+        !input.hasConsultation
+        || input.currentStatus === 'awaiting-dispense'
+        || input.currentStatus === 'awaiting-medication-payment'
+        || input.currentStatus === 'completed'
+        || hasDispensed
+      ) {
+        return 'awaiting-medication-payment'
+      }
+      return input.currentStatus
+    }
+    return 'completed'
+  }
+
+  if (unresolvedReturn) {
+    return input.currentStatus === 'completed' || input.currentStatus === 'awaiting-dispense'
+      ? 'awaiting-medication-payment'
+      : input.currentStatus
+  }
+
+  if (activeExternal.length > 0 || input.hasNoMedicationConclusion) {
+    if (
+      input.currentStatus === 'awaiting-dispense'
+      || input.currentStatus === 'awaiting-medication-payment'
+    ) {
+      return 'completed'
+    }
+    return input.currentStatus
+  }
+
+  if (input.currentStatus === 'awaiting-dispense' || input.currentStatus === 'completed') {
+    return 'awaiting-medication-payment'
+  }
+  return input.currentStatus
 }
 
 // ── 7-Point Encounter Completion Gate (pure domain rules) ───────────────────

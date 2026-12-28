@@ -89,7 +89,7 @@ async function setup() {
   const signed = await sign(draft.rev, draft.groups.map(group => group.groupId))
   const prescription = signed.groups.find(group => group.groupKind === 'prescription-sheet')!
   const receipt = prescription.receipt!
-  const prescriptionId = String(((receipt.data as Record<string, unknown>).prescription as Record<string, unknown>).id)
+  const prescriptionId = String((((receipt.data as Record<string, unknown>).prescriptions as Array<Record<string, unknown>>)[0]!).id)
   expect(prescriptionId).not.toBe('undefined')
   return { runtime, request, doctor, pharmacist, encounter, read, edit, sign, prescription, prescriptionId, rx }
 }
@@ -262,8 +262,8 @@ it('退回处方重新签批创建新有效处方和新幂等键，并在提交�
     status: 'committed', returnResolution: 'resubmitted', returnResolvedByGroupId: replacement.groupId,
   })
   expect(signed.groups[0]!.executionIdempotencyKey).not.toBe(s.prescription.executionIdempotencyKey)
-  const data = signed.groups[0]!.receipt!.data as { prescription: { id: string } }
-  expect(data.prescription.id).not.toBe(s.prescriptionId)
+  const data = signed.groups[0]!.receipt!.data as { prescriptions: Array<{ id: string }> }
+  expect(data.prescriptions[0]!.id).not.toBe(s.prescriptionId)
 })
 
 it('药师可退回未执行处方，原签批不改写，医生仍可编辑并放弃退回', async () => {

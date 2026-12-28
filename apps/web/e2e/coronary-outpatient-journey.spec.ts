@@ -619,7 +619,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     expect(reviewed.clinicalDocument?.signed.find(item => item.revisionNumber === 2)?.content).toMatchObject({
       auxiliaryExamination: expect.stringMatching(/6\.3/), disposition: expect.stringContaining('降脂治疗'),
     })
-    expect(reviewed.medicationConclusion?.prescription?.status).toBe('signed')
+    expect(reviewed.medicationConclusion?.prescriptions?.[0]?.status).toBe('signed')
     await expect(rail).toBeHidden()
     expect(await completion()).toMatchObject({ encounterId, canComplete: true })
     await doctor.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()

@@ -195,6 +195,9 @@ export function createClinicalProposalModule(
               evaluateCompletionConditions: (actorContext, caseId) => (
                 service.evaluateEncounterCompletionConditions(actorContext, caseId)
               ),
+              isPrescriptionReturnResolvedByChangeset: (actorContext, caseId, prescriptionId) => (
+                service.isPrescriptionReturnResolvedByChangeset(actorContext, caseId, prescriptionId)
+              ),
               onEncounterCompleted: (actorContext, completionInput) => (
                 service.onEncounterCompleted(actorContext, completionInput)
               ),

@@ -369,9 +369,11 @@ export class ClinicalProposalRepository {
         AND (g.group_kind = 'prescription-sheet' OR (g.group_kind = 'inpatient-order' AND g.order_action = 'issue'))
         AND (? IN (json_extract(g.receipt_json, '$.data.prescription.id'), json_extract(g.receipt_json, '$.data.orderId'),
           json_extract(g.receipt_json, '$.response.data.prescription.id'), json_extract(g.receipt_json, '$.response.data.orderId'))
+          OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(g.receipt_json, '$.data.prescriptions'), json_extract(g.receipt_json, '$.response.data.prescriptions'), '[]')) rx
+            WHERE json_extract(rx.value, '$.id') = ?)
           OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(g.receipt_json, '$.effects'), json_extract(g.receipt_json, '$.response.effects'), '[]')) effect
             WHERE json_extract(effect.value, '$.reference') IN ('Prescription/' || ?, 'MedicationRequest/' || ?, 'ServiceRequest/' || ?)))
-    `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId, resourceId, resourceId, resourceId, resourceId))
+    `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId, resourceId, resourceId, resourceId, resourceId, resourceId))
     return row === undefined ? undefined : this.findGroupById(scope, row.changeset_id, row.group_id)
   }
 

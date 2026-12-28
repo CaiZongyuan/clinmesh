@@ -200,6 +200,7 @@ function linkOutpatientHooks(
   context: ModuleLinkContext,
   outpatient: OutpatientPort,
   cases?: OutpatientCaseRepository,
+  workflowContext?: OutpatientWorkflowContext,
 ): void {
   const inTransactionHooks = context.kernel.inTransactionHooks
   if (inTransactionHooks === undefined) {
@@ -229,6 +230,15 @@ function linkOutpatientHooks(
     inTransactionHooks.register(BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK, {
       subscriberModuleId: 'outpatient',
       handler: (payload) => {
+        if (payload.category === 'medication' && workflowContext !== undefined) {
+          workflowContext.reconcileCaseStatusAfterPrescriptionChange(
+            payload.context,
+            payload.caseId,
+            payload.updatedAt,
+            { paidPrescriptionId: payload.prescriptionId },
+          )
+          return
+        }
         cases?.updateCaseStatus(payload.context, {
           caseId: payload.caseId,
           status: payload.nextStatus,
@@ -1008,6 +1018,26 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               status: row.status,
             }
           },
+          readCasesByIds: (scope, caseIds) => {
+            const bindings = cases.readBillingCaseBindingsByIds(scope, caseIds)
+            const result = new Map<string, {
+              readonly case_id: string
+              readonly encounter_id: string
+              readonly patient_id: string
+              readonly scenario_run_id: string
+              readonly status: string
+            }>()
+            for (const [caseId, row] of bindings) {
+              result.set(caseId, {
+                case_id: row.caseId,
+                encounter_id: row.encounterId,
+                patient_id: row.patientId,
+                scenario_run_id: row.scenarioRunId,
+                status: row.status,
+              })
+            }
+            return result
+          },
           listPharmacyQueueCases: (scope, input) => cases.listPharmacyQueueCases(scope, input),
           clearCasePrescription: (scope, caseId, prescriptionId, updatedAt) => cases.clearPrescription(scope, caseId, prescriptionId, updatedAt),
           bindCasePrescriptionIfUnset: (scope, caseId, prescriptionId, updatedAt) => (
@@ -1020,6 +1050,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               updatedAt,
               expectedStatus: 'awaiting-dispense',
             })
+          },
+          reconcileCaseStatusAfterPrescriptionChange: (actor, caseId, updatedAt) => {
+            workflowContext.reconcileCaseStatusAfterPrescriptionChange(actor, caseId, updatedAt)
           },
           confirmedDiagnoses: (actor, caseId) => workflowContext.confirmedDiagnoses(actor, caseId),
           patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
@@ -1363,7 +1396,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               },
             })
           }
-          linkOutpatientHooks(linkContext, outpatient, cases)
+          linkOutpatientHooks(linkContext, outpatient, cases, workflowContext)
 
           const clockNow = options.now
           const resolveActiveScope = (requested?: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined }) => {

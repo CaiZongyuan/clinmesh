@@ -25,6 +25,7 @@ import type { ReferenceMedicationCatalogItem, ReferenceMedicationProduct } from 
 import {
   formatMedicationFrequency,
   formatMedicationRoute,
+  isActiveOutpatientPrescription,
   medicationCombinationConflict,
 } from '@clinmesh/core/medication-safety'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -261,9 +262,10 @@ function PrescriptionPageContent({
 
   const withdrawNone = actions.withdrawNoMedication
   const state = detail.medicationConclusion
-  const prescription = state?.prescription
+  const activePrescriptions = (state?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const prescription = activePrescriptions[0] ?? state?.prescriptions?.[0] ?? state?.prescriptionHistory?.[0]
   const noMedicationConclusion = state?.noMedication
-  const hasActivePrescription = prescription !== undefined && !['withdrawn', 'returned'].includes(prescription.status)
+  const hasActivePrescription = activePrescriptions.length > 0
   const risks = useOrderSetRisks({ caseId: detail.caseId, scope: 'outpatient' }, recommendationScope)
 
   const rxGroup = findOpenDraftGroup(controller?.changeset, 'prescription-sheet')
@@ -1917,7 +1919,7 @@ function PrescriptionPageContent({
 
   const allPrescriptions = [...new Map([
     ...(state?.prescriptionHistory ?? []),
-    ...(prescription === undefined ? [] : [prescription]),
+    ...(state?.prescriptions ?? []),
   ].map(item => [item.id, item])).values()]
   const allNoMedications = [...new Map([
     ...(state?.noMedicationHistory ?? []),
@@ -2110,7 +2112,7 @@ function PrescriptionPageContent({
       {!showPrescriptionHistory ? null : (
         <PrescriptionHistory
           activeNoMedicationId={noMedicationConclusion?.id}
-          activePrescriptionId={hasActivePrescription ? prescription.id : undefined}
+          activePrescriptionId={hasActivePrescription ? prescription?.id : undefined}
           catalogById={catalogById}
           locale={locale}
           noMedications={allNoMedications}

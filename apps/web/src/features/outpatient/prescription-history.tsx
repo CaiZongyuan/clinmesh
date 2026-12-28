@@ -9,8 +9,8 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { resolveMedicationDisplayMeta } from './medication-display.ts'
 
 type PrescriptionHistoryRecord = NonNullable<
-  NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription']
->
+  NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']
+>[number]
 
 type NoMedicationHistoryRecord = NonNullable<
   NonNullable<DoctorCaseDetail['medicationConclusion']>['noMedication']

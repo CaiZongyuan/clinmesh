@@ -1149,7 +1149,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                     ? withdrawCasePrescription.error
                     : null,
                   onSubmit: () => {
-                    const prescription = detail.data.medicationConclusion?.prescription
+                    const prescription = detail.data.medicationConclusion?.prescriptions?.[0]
                     if (prescription !== undefined) {
                       withdrawCasePrescription.mutate({
                         caseId: detail.data.caseId,

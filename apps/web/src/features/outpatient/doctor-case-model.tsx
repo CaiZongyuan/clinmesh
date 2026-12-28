@@ -943,7 +943,8 @@ export function useDoctorCaseModel({
   const withdrawCasePrescription = useMutation({
     mutationFn: ({ caseId, prescriptionId }: { caseId: string; prescriptionId: string }) => {
       const current = detail.data
-      const prescription = current?.medicationConclusion?.prescription
+      const prescription = current?.medicationConclusion?.prescriptions?.find(item => item.id === prescriptionId)
+        ?? current?.medicationConclusion?.prescriptionHistory?.find(item => item.id === prescriptionId)
       if (current?.caseId !== caseId || prescription?.id !== prescriptionId) {
         throw new Error(messages.consultationUnavailable)
       }

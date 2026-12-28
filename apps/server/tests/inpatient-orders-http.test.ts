@@ -3,7 +3,7 @@ import { isRetiredCapturedTable, prePaymentCutoverMigrations } from './fixtures/
 import { apiErrorSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import type { ReferenceConcept } from '@clinmesh/contracts/reference-data'
 import { applyMigrations, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { dispenseResponseSchema, issuePrescriptionResponseSchema, prescriptionDraftItemSchema, prescriptionReviewResponseSchema, pharmacyQueueSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
+import { dispenseResponseSchema, prescriptionDraftItemSchema, prescriptionReviewResponseSchema, pharmacyQueueSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { inpatientPharmacySchema, inpatientPharmacyListSchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { scenarioStateSchema, sessionContextSchema } from '@clinmesh/contracts/his'
@@ -1269,7 +1269,22 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
       const issueReceipt = z.object({ response_json: z.string() }).parse(
         database.driver.prepare("SELECT response_json FROM command_receipt WHERE idempotency_key = 'legacy-ref-issue-receipt'").get(),
       )
-      expect(issuePrescriptionResponseSchema.parse(JSON.parse(issueReceipt.response_json)).data.prescription.items[0]).toMatchObject({
+      const parsedLegacyIssueReceipt = z.object({
+        data: z.object({
+          draftVersion: z.number().int(),
+          prescription: z.object({
+            items: z.array(z.object({
+              catalogItemId: z.string(),
+              referenceProduct: z.object({
+                allowedRouteCodes: z.array(z.string()),
+                defaultRouteCode: z.string(),
+              }).optional(),
+              routeCode: z.string(),
+            })),
+          }),
+        }),
+      }).parse(JSON.parse(issueReceipt.response_json))
+      expect(parsedLegacyIssueReceipt.data.prescription.items[0]).toMatchObject({
         catalogItemId: 'reference:SYN-REF-TOP',
         referenceProduct: {
           allowedRouteCodes: ['TOP'],

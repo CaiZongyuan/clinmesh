@@ -211,6 +211,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#lifecycle.onInternalDownstreamReturned(input)
   }
 
+  isPrescriptionReturnResolvedByChangeset(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): boolean {
+    return this.#lifecycle.isPrescriptionReturnResolvedByChangeset(context, caseId, prescriptionId)
+  }
+
   evaluateEncounterCompletionConditions(
     context: ActorContext,
     caseId: string,

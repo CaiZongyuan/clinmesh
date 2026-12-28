@@ -335,8 +335,8 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     const postSignCase = doctorCaseDetailSchema.parse(
       await fetchJson(runtime, '/api/his/v1/doctor/cases/case-landing-001'),
     )
-    expect(postSignCase.medicationConclusion?.prescription?.status).toBe('signed')
-    expect(postSignCase.medicationConclusion?.prescription?.items).toHaveLength(2)
+    expect(postSignCase.medicationConclusion?.prescriptions?.[0]?.status).toBe('signed')
+    expect(postSignCase.medicationConclusion?.prescriptions?.[0]?.items).toHaveLength(2)
 
     const postSignBilling = billingQueueSchema.parse(await fetchJson(runtime, '/api/his/v1/billing/queue'))
     expect(postSignBilling.total).toBe(1)

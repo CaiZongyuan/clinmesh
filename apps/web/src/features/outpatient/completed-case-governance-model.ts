@@ -3,6 +3,7 @@ import type {
   ClinicalDocumentContent,
   DoctorCompletedCaseDetail,
 } from '@clinmesh/contracts/his'
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export type CompletedDocumentFieldKey = keyof ClinicalDocumentContent
@@ -37,8 +38,8 @@ export type CompletedLaboratoryRequest = DoctorCompletedCaseDetail['laboratoryRe
 export type CompletedLaboratoryReport = NonNullable<CompletedLaboratoryRequest['report']>
 export type CompletedLaboratoryResult = CompletedLaboratoryReport['results'][number]
 export type CompletedPrescriptionRecord = NonNullable<
-  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
->
+  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescriptions']
+>[number]
 export type CompletedNoMedicationRecord = NonNullable<
   NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['noMedication']
 >
@@ -80,11 +81,11 @@ function parseSortableTime(value: string): number {
 export function resolveCompletedMedicationHistory(
   conclusion: DoctorCompletedCaseDetail['medicationConclusion'],
 ): CompletedMedicationHistorySummary {
-  const prescription = conclusion?.prescription
+  const prescriptions = conclusion?.prescriptions ?? []
   const noMedication = conclusion?.noMedication
   const allPrescriptions = [
     ...new Map(
-      [...(conclusion?.prescriptionHistory ?? []), ...(prescription === undefined ? [] : [prescription])]
+      [...(conclusion?.prescriptionHistory ?? []), ...prescriptions]
         .map(item => [item.id, item]),
     ).values(),
   ]
@@ -94,9 +95,9 @@ export function resolveCompletedMedicationHistory(
         .map(item => [item.id, item]),
     ).values(),
   ]
-  const activePrescription = prescription !== undefined && prescription.status !== 'withdrawn'
-    ? prescription
-    : undefined
+  const activePrescriptions = prescriptions.filter(isActiveOutpatientPrescription)
+  const activePrescription = activePrescriptions[0]
+  const activePrescriptionIds = new Set(activePrescriptions.map(item => item.id))
   const activeNoMedication = noMedication !== undefined && noMedication.withdrawal === undefined
     ? noMedication
     : undefined
@@ -107,7 +108,7 @@ export function resolveCompletedMedicationHistory(
   > = [
     ...allPrescriptions.map(record => ({
       authoredAt: record.authoredAt,
-      isCurrent: activePrescription !== undefined && record.id === activePrescription.id,
+      isCurrent: activePrescriptionIds.has(record.id),
       key: `prescription:${record.id}`,
       kind: 'prescription' as const,
       record,
@@ -471,7 +472,8 @@ export function computeCompletedCaseGovernanceMetrics(
   let medicationClosureLabel = zh ? '未记录用药结论' : 'No medication record'
   let medicationClosureTone: 'info' | 'secondary' | 'success' | 'warning' = 'secondary'
   const medicationSummary = resolveCompletedMedicationHistory(detail.medicationConclusion)
-  const prescription = detail.medicationConclusion?.prescription
+  const activePrescriptions = (detail.medicationConclusion?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
+  const prescription = activePrescriptions[0] ?? medicationSummary.allPrescriptions.at(-1)
   const { activeNoMedication } = medicationSummary
   if (prescription !== undefined) {
     if (prescription.status === 'dispensed') {

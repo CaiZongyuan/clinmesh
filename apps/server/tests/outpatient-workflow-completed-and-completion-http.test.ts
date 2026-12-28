@@ -263,7 +263,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         serviceRequestId: testCase.order.serviceRequestId,
       }),
     ])
-    expect(detail.medicationConclusion?.prescription).toEqual(expect.objectContaining({
+    expect(detail.medicationConclusion?.prescriptions?.[0]).toEqual(expect.objectContaining({
       id: testCase.draft.prescriptionId,
       items: [expect.objectContaining({
         medicationRequestId: testCase.draft.medicationRequestIds[0],
@@ -903,10 +903,10 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
         status: 'acknowledged',
       }],
       medicationConclusion: {
-        prescription: {
+        prescriptions: [{
           items: [{ catalogItemId: 'medication-oseltamivir' }],
           status: 'signed',
-        },
+        }],
       },
     })
     expect(JSON.stringify(detail)).not.toMatch(/"draft(?:Version)?"/)

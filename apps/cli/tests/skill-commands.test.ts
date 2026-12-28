@@ -843,8 +843,8 @@ it('keeps unified billing and recorded payment recovery examples aligned with th
     ['clinmesh refund confirm ', 'refund.confirm', 1],
     ['clinmesh refund recover ', 'refund.recover', 2],
     ['clinmesh insurance get ', 'insurance.get', 1],
-    ['clinmesh insurance preview ', 'insurance.preview', 2],
-    ['clinmesh insurance confirm ', 'insurance.confirm', 1],
+    ['clinmesh insurance preview ', 'insurance.preview', 3],
+    ['clinmesh insurance confirm ', 'insurance.confirm', 2],
     ['clinmesh insurance cancel ', 'insurance.cancel', 1],
   ] as const) {
     const line = commandLines(skill).find(line => line.startsWith(prefix))!
@@ -862,7 +862,7 @@ it('keeps unified billing and recorded payment recovery examples aligned with th
     'Recovery queries the channel without collecting again', 'only a fully paid charge',
     'Registration charges remain unpaid and read-only']) expect(skill).toContain(term)
   for (const term of ['expectedBalanceVersion', 'annualBalances', 'INSURANCE_PREVIEW_STALE', 'not payment tenders',
-    'calendar year', 'preserves later transactions and clinical progress', 'INSURANCE_FUNDS_CONFLICT', 'INSURANCE_COVERAGE_UNAVAILABLE', 'completed Encounter']) expect(skill).toContain(term)
+    'calendar year', 'preserves later transactions and clinical progress', 'INSURANCE_FUNDS_CONFLICT', 'INSURANCE_COVERAGE_UNAVAILABLE', 'immediately upon signing']) expect(skill).toContain(term)
   for (const id of ['insurance.preview', 'insurance.confirm']) expect(getHisOperation(id).summary).toContain('INSURANCE_FUNDS_CONFLICT')
   for (const term of ['current-Epoch human cashier', 'completed Scenario Run', 'closed Run and completed Agent Grant are rejected']) expect(skill).toContain(term)
   for (const term of ['current-Epoch human cashier', 'active/completed Scenario Run', 'closed Run and completed Agent Grant are rejected']) expect(getHisOperation('refund.recover').summary).toContain(term)
@@ -1055,7 +1055,7 @@ it('keeps consultation recovery examples aligned with durable attempt semantics'
     }
     expect(operation.input.safeParse({ encounterId: 'synthetic', arbitraryPayload: {} }).success).toBe(false)
   }
-  expect(getHisOperation('doctor.case.get').version).toBe(23)
+  expect(getHisOperation('doctor.case.get').version).toBe(24)
   expect(getHisOperation('doctor.case.get').summary).toContain('consultation.replyAttempt')
   expect(skill).toContain('consultation.replyAttempt')
   expect(skill).toContain('same ask/retry key')
@@ -1259,11 +1259,11 @@ describe('ClinMesh CLI Agent Skills', () => {
       expect(getHisOperation(id).summary).toContain('CLINICAL_HISTORY_REQUIRED')
     }
     const read = getHisOperation('doctor.case.get')
-    expect(read.version).toBe(23)
+    expect(read.version).toBe(24)
     expect(read.summary).toContain('clinicalHistory.requiredFields')
     expect(read.summary).toContain('twelve-field')
     const completed = getHisOperation('doctor.completed-cases.get')
-    expect(completed.version).toBe(8)
+    expect(completed.version).toBe(9)
     for (const field of ['menstrualHistory', 'obstetricHistory']) expect(completed.summary).toContain(field)
     expect(skill).toContain('clinicalHistory.requiredFields')
     expect(skill).toContain('普通门诊可留空；适用女性专科初诊要求两项')
@@ -1299,7 +1299,7 @@ describe('ClinMesh CLI Agent Skills', () => {
     ), 'utf8')
     for (const id of ['doctor.queue.list', 'doctor.case.get']) {
       const operation = getHisOperation(id)
-      expect(operation.version).toBe(id === 'doctor.case.get' ? 23 : 4)
+      expect(operation.version).toBe(id === 'doctor.case.get' ? 24 : 4)
       expect(operation.summary).toContain('presentation')
       expect(operation.summary).toContain('registrationNumber')
       const line = commandLines(doctorSkill).find(line => line.startsWith(id === 'doctor.case.get' ? 'clinmesh doctor case get ' : 'clinmesh doctor queue list'))!
@@ -1569,8 +1569,8 @@ it('药物频次、审方拒绝与CLI Skill的当前合同保持一致', async (
   expect(operation.input.safeParse({ ...example, selection: { ...example.selection, routeCode: 'ORAL' } }).success).toBe(false)
   for (const reason of ['MEDICATION_COMBINATION_NOT_ALLOWED', 'MEDICATION_DIAGNOSIS_NOT_ALLOWED', 'MEDICATION_ALLERGY_CONFLICT', 'MEDICATION_DOSAGE_NOT_ALLOWED', 'MEDICATION_ROUTE_NOT_ALLOWED', 'MEDICATION_ONCE_REQUIRES_TEMPORARY']) expect(skill).toContain(reason)
   expect(getHisOperation('inpatient.execution.request-prn').version).toBe(6)
-  expect(getHisOperation('encounter.prescription.draft.set').version).toBe(4)
-  expect(getHisOperation('encounter.prescription.issue').version).toBe(7)
+  expect(getHisOperation('encounter.prescription.draft.set').version).toBe(5)
+  expect(getHisOperation('encounter.prescription.issue').version).toBe(8)
   expect(getHisOperation('encounter.medication-conclusion.confirm-none').version).toBe(2)
 })
 
@@ -1586,12 +1586,12 @@ it('参考诊断精确读取示例与操作版本、schema 保持一致', async 
   expect(inspectExample(program, example!).operation?.id).toBe(operation.id)
 })
 
-it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明保持一致', async () => {
+it('门诊处方操作、错误reason与clinmesh-doctor多张自动拆方及外延处方说明保持一致', async () => {
   const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const workflowsRef = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/references/clinical-workflows.md'), 'utf8')
   const pharmacySkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-pharmacy/SKILL.md'), 'utf8')
-  expect(getHisOperation('encounter.prescription.draft.set').summary).toContain('single-source')
-  expect(getHisOperation('encounter.prescription.issue').summary).toContain('external electronic prescription')
+  expect(getHisOperation('encounter.prescription.draft.set').summary).toContain('auto-split')
+  expect(getHisOperation('encounter.prescription.issue').summary).toContain('external electronic prescriptions')
   expect(getHisOperation('reference.medications.search').version).toBe(5)
   expect(getHisOperation('reference.medications.search').input.safeParse({ query: '氯' }).success).toBe(true)
   expect(doctorSkill).toContain('`reference.medications.search` version 5')
@@ -1603,7 +1603,7 @@ it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明�
   expect(pharmacySkill).toContain('routeCode')
   for (const reason of prescriptionConflictReasonSchema.options) {
     expect(hisOperationErrorSchema.parse({
-      code: reason === 'PRESCRIPTION_MIXED_CATALOG_SOURCES' || reason === 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' || reason === 'PRESCRIPTION_ROUTE_NOT_ALLOWED' ? 'CATALOG_CONFLICT' : 'WORKFLOW_CONFLICT',
+      code: reason === 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' || reason === 'PRESCRIPTION_ROUTE_NOT_ALLOWED' ? 'CATALOG_CONFLICT' : 'WORKFLOW_CONFLICT',
       message: 'Synthetic prescription conflict',
       operationId: 'encounter.prescription.issue',
       outcome: 'definitely_not_sent',

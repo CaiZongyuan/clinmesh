@@ -1,3 +1,4 @@
+import { prescriptionCategorySchema, type PrescriptionCategory } from '@clinmesh/contracts/his'
 import {
   inpatientExecutionSchema,
   inpatientMedicationOrderSchema,
@@ -38,6 +39,7 @@ export const prescriptionWithdrawalRowSchema = z.object({
 })
 
 const prescriptionStatusRowSchema = z.enum(['dispensed', 'draft', 'paid', 'signed', 'withdrawn', 'returned'])
+const prescriptionCategoryRowSchema = prescriptionCategorySchema
 
 export const prescriptionWithdrawalLookupRowSchema = z.object({
   case_id: z.string().min(1),
@@ -47,8 +49,13 @@ export const prescriptionWithdrawalLookupRowSchema = z.object({
 })
 
 export const prescriptionReviewLookupRowSchema = z.object({
+  authored_at: z.string(),
   authored_by: z.string(),
+  batch_id: z.string().nullable(),
+  batch_sequence: z.number().int().positive(),
+  batch_total: z.number().int().positive(),
   case_id: z.string().min(1),
+  prescription_category: prescriptionCategoryRowSchema,
   prescription_id: z.string().min(1),
   prescription_number: z.string().min(1),
   review_id: z.string().min(1).nullable(),
@@ -63,10 +70,34 @@ export const prescriptionReviewLookupRowSchema = z.object({
 export const issuedPrescriptionRowSchema = z.object({
   authored_at: z.string().datetime({ offset: true }),
   authored_by_practitioner_role_id: z.string().min(1).nullable(),
+  batch_id: z.string().min(1).nullable(),
+  batch_sequence: z.number().int().positive(),
+  batch_total: z.number().int().positive(),
+  prescription_category: prescriptionCategoryRowSchema,
   prescription_id: z.string().min(1),
   prescription_number: z.string().min(1),
   status: z.enum(['dispensed', 'paid', 'signed', 'withdrawn', 'returned']),
   version: z.number().int().positive(),
+})
+
+export const casePrescriptionStatusRowSchema = z.object({
+  prescription_id: z.string().min(1),
+  prescription_category: prescriptionCategoryRowSchema,
+  status: prescriptionStatusRowSchema,
+  withdrawn: z.boolean(),
+})
+
+export const activeCasePrescriptionItemRowSchema = z.object({
+  prescription_id: z.string().min(1),
+  prescription_category: prescriptionCategoryRowSchema,
+  medication_request_id: z.string().min(1),
+  medication_id: z.string().min(1),
+  medication_snapshot_json: z.string(),
+  quantity: z.number().int().positive(),
+  dose_text: z.string().min(1),
+  frequency_code: z.string().min(1),
+  route_code: medicationRouteSchema,
+  course_days: z.number().int().positive(),
 })
 
 export const issuedPrescriptionItemRowSchema = z.object({
@@ -372,19 +403,73 @@ export class PharmacyRepository {
   }
 
   hasActivePrescriptionForCase(context: ScopeContext, caseId: string): boolean {
-    const row = z.object({ withdrawal_id: z.string().nullable() }).optional().parse(
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present
+      FROM prescription
+      LEFT JOIN prescription_withdrawal AS withdrawal
+        ON withdrawal.workspace_id = prescription.workspace_id
+       AND withdrawal.epoch = prescription.epoch
+       AND withdrawal.prescription_id = prescription.prescription_id
+      WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+        AND prescription.case_id = ?
+        AND prescription.status NOT IN ('draft', 'withdrawn', 'returned')
+        AND withdrawal.withdrawal_id IS NULL
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
+  }
+
+  listCasePrescriptionStatuses(context: ScopeContext, caseId: string): Array<z.infer<typeof casePrescriptionStatusRowSchema>> {
+    return z.array(z.object({
+      prescription_id: z.string().min(1),
+      prescription_category: prescriptionCategoryRowSchema,
+      status: prescriptionStatusRowSchema,
+      withdrawal_id: z.string().nullable(),
+    })).parse(
       this.#database.driver.prepare(`
-        SELECT withdrawal.withdrawal_id
+        SELECT prescription.prescription_id, prescription.prescription_category,
+          prescription.status, withdrawal.withdrawal_id
         FROM prescription
         LEFT JOIN prescription_withdrawal AS withdrawal
           ON withdrawal.workspace_id = prescription.workspace_id
          AND withdrawal.epoch = prescription.epoch
          AND withdrawal.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
-          AND prescription.case_id = ? AND prescription.status NOT IN ('withdrawn', 'returned')
-      `).get(context.workspaceId, context.epoch, caseId),
+          AND prescription.case_id = ?
+        ORDER BY prescription.authored_at ASC, prescription.batch_sequence ASC, prescription.prescription_id ASC
+      `).all(context.workspaceId, context.epoch, caseId),
+    ).map(row => ({
+      prescription_id: row.prescription_id,
+      prescription_category: row.prescription_category,
+      status: row.withdrawal_id !== null ? 'withdrawn' as const : row.status,
+      withdrawn: row.withdrawal_id !== null,
+    }))
+  }
+
+  listActiveCasePrescriptionItems(
+    context: ScopeContext,
+    caseId: string,
+  ): Array<z.infer<typeof activeCasePrescriptionItemRowSchema>> {
+    return z.array(activeCasePrescriptionItemRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT prescription.prescription_id, prescription.prescription_category,
+          item.medication_request_id, item.medication_id, item.medication_snapshot_json,
+          item.quantity, item.dose_text, item.frequency_code, item.route_code, item.course_days
+        FROM prescription
+        JOIN prescription_item AS item
+          ON item.workspace_id = prescription.workspace_id
+         AND item.epoch = prescription.epoch
+         AND item.prescription_id = prescription.prescription_id
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+          AND prescription.case_id = ?
+          AND prescription.status NOT IN ('draft', 'withdrawn', 'returned')
+          AND withdrawal.withdrawal_id IS NULL
+        ORDER BY prescription.authored_at ASC, prescription.batch_sequence ASC, item.medication_request_id ASC
+      `).all(context.workspaceId, context.epoch, caseId),
     )
-    return row !== undefined && row.withdrawal_id === null
   }
 
   countPrescriptions(context: ScopeContext): number {
@@ -401,6 +486,10 @@ export class PharmacyRepository {
       readonly prescriptionId: string
       readonly caseId: string
       readonly prescriptionNumber: string
+      readonly prescriptionCategory?: PrescriptionCategory | undefined
+      readonly batchId?: string | undefined
+      readonly batchSequence?: number | undefined
+      readonly batchTotal?: number | undefined
       readonly authoredBy: string
       readonly authoredByPractitionerRoleId: string
       readonly authoredAt: string
@@ -409,14 +498,19 @@ export class PharmacyRepository {
     this.#database.driver.prepare(`
       INSERT INTO prescription (
         workspace_id, epoch, prescription_id, case_id, prescription_number,
+        prescription_category, batch_id, batch_sequence, batch_total,
         status, version, authored_by, authored_at, signed_at
-      ) VALUES (?, ?, ?, ?, ?, 'signed', 1, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'signed', 1, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
       input.prescriptionId,
       input.caseId,
       input.prescriptionNumber,
+      input.prescriptionCategory ?? 'western-or-patent',
+      input.batchId ?? input.prescriptionId,
+      input.batchSequence ?? 1,
+      input.batchTotal ?? 1,
       input.authoredBy,
       input.authoredAt,
       input.authoredAt,
@@ -519,8 +613,10 @@ export class PharmacyRepository {
     return prescriptionReviewLookupRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.prescription_category, prescription.batch_id,
+          prescription.batch_sequence, prescription.batch_total,
           prescription.case_id, prescription.version, prescription.status,
-          prescription.authored_by,
+          prescription.authored_by, prescription.authored_at,
           review.review_id, review.note AS review_note,
           review.reviewed_at, review.reviewed_by,
           withdrawal.withdrawal_id
@@ -554,8 +650,10 @@ export class PharmacyRepository {
     return z.array(prescriptionReviewLookupRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.prescription_category, prescription.batch_id,
+          prescription.batch_sequence, prescription.batch_total,
           prescription.case_id, prescription.version, prescription.status,
-          prescription.authored_by,
+          prescription.authored_by, prescription.authored_at,
           review.review_id, review.note AS review_note,
           review.reviewed_at, review.reviewed_by,
           NULL AS withdrawal_id
@@ -566,12 +664,14 @@ export class PharmacyRepository {
          AND review.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
           AND prescription.status IN (${statuses.map(() => '?').join(',')})
+          AND prescription.prescription_category != 'external'
           AND NOT EXISTS (
             SELECT 1 FROM prescription_withdrawal AS withdrawal
             WHERE withdrawal.workspace_id = prescription.workspace_id
               AND withdrawal.epoch = prescription.epoch
               AND withdrawal.prescription_id = prescription.prescription_id
           )
+        ORDER BY prescription.authored_at ASC, prescription.batch_sequence ASC, prescription.prescription_id ASC
       `).all(context.workspaceId, context.epoch, ...statuses),
     )
   }
@@ -580,6 +680,8 @@ export class PharmacyRepository {
     return z.array(issuedPrescriptionRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.prescription_category, prescription.batch_id,
+          prescription.batch_sequence, prescription.batch_total,
           prescription.status, prescription.version, prescription.authored_at,
           authorship.authored_by_practitioner_role_id
         FROM prescription
@@ -589,7 +691,10 @@ export class PharmacyRepository {
          AND authorship.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
           AND prescription.case_id = ? AND prescription.status != 'draft'
-        ORDER BY prescription.status IN ('withdrawn', 'returned'), prescription.authored_at DESC, prescription.prescription_id DESC
+        ORDER BY prescription.status IN ('withdrawn', 'returned'),
+          prescription.authored_at DESC,
+          prescription.batch_sequence ASC,
+          prescription.prescription_id ASC
       `).all(context.workspaceId, context.epoch, caseId),
     )
   }
@@ -1632,7 +1737,9 @@ export class PharmacyRepository {
       LEFT JOIN prescription_withdrawal AS w
         ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
       WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
-        AND w.withdrawal_id IS NULL AND p.status NOT IN ('dispensed', 'returned', 'withdrawn')
+        AND w.withdrawal_id IS NULL
+        AND p.prescription_category != 'external'
+        AND p.status NOT IN ('dispensed', 'returned', 'withdrawn')
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId) !== undefined
   }
@@ -1962,7 +2069,12 @@ export class PharmacyRepository {
         WHERE p.workspace_id = ? AND p.epoch = ? AND p.prescription_id = ?
       `).get(context.workspaceId, context.epoch, prescriptionId),
     )
-    return row === undefined ? undefined : { status: row.status, withdrawn: row.withdrawal_id !== null }
+    return row === undefined
+      ? undefined
+      : {
+          status: row.status,
+          withdrawn: row.withdrawal_id !== null || row.status === 'withdrawn' || row.status === 'returned',
+        }
   }
 
   listPrescriptionChargeItemRows(
@@ -2000,6 +2112,89 @@ export class PharmacyRepository {
         frequencyCode: z.string().optional(),
       }).loose()),
     }).loose().parse(JSON.parse(draft.draft_json)).items
+  }
+
+  readActiveOutpatientPrescriptionItems(
+    context: ScopeContext,
+    caseId: string,
+  ): Array<{
+    readonly catalogItemId: string
+    readonly external: boolean
+    readonly doseText: string
+    readonly frequencyCode: string
+  }> {
+    return this.listActiveCasePrescriptionItems(context, caseId).map(item => ({
+      catalogItemId: item.medication_id,
+      external: item.prescription_category === 'external',
+      doseText: item.dose_text,
+      frequencyCode: item.frequency_code,
+    }))
+  }
+
+  findLatestUnresolvedReturnedPrescriptionId(context: ScopeContext, caseId: string): string | undefined {
+    const latestReturned = z.object({
+      prescription_id: z.string(),
+      batch_id: z.string(),
+      review_id: z.string().nullable(),
+      returned_at: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT p.prescription_id,
+          COALESCE(p.batch_id, p.prescription_id) AS batch_id,
+          r.review_id,
+          COALESCE(r.reviewed_at, p.authored_at) AS returned_at
+        FROM prescription AS p
+        LEFT JOIN prescription_review AS r
+          ON r.workspace_id = p.workspace_id AND r.epoch = p.epoch
+         AND r.prescription_id = p.prescription_id AND r.status = 'returned'
+        WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ? AND p.status = 'returned'
+        ORDER BY COALESCE(r.reviewed_at, p.authored_at) DESC, COALESCE(r.review_id, p.prescription_id) DESC
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (latestReturned === undefined) return undefined
+    const returnWatermarkId = latestReturned.review_id ?? latestReturned.prescription_id
+    const newerActiveRx = this.#database.driver.prepare(`
+      SELECT 1 FROM prescription AS p
+      LEFT JOIN prescription_withdrawal AS w
+        ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
+      WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
+        AND p.status NOT IN ('draft', 'withdrawn', 'returned')
+        AND w.withdrawal_id IS NULL
+        AND COALESCE(p.batch_id, p.prescription_id) != ?
+        AND (p.authored_at > ? OR (p.authored_at = ? AND p.prescription_id > ?))
+      LIMIT 1
+    `).get(
+      context.workspaceId,
+      context.epoch,
+      caseId,
+      latestReturned.batch_id,
+      latestReturned.returned_at,
+      latestReturned.returned_at,
+      returnWatermarkId,
+    )
+    if (newerActiveRx !== undefined) return undefined
+    const newerNoMed = this.#database.driver.prepare(`
+      SELECT 1 FROM no_medication_conclusion AS c
+      LEFT JOIN no_medication_conclusion_withdrawal AS w
+        ON w.workspace_id = c.workspace_id AND w.epoch = c.epoch AND w.conclusion_id = c.conclusion_id
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+        AND w.withdrawal_id IS NULL
+        AND (c.authored_at > ? OR (c.authored_at = ? AND c.conclusion_id > ?))
+      LIMIT 1
+    `).get(
+      context.workspaceId,
+      context.epoch,
+      caseId,
+      latestReturned.returned_at,
+      latestReturned.returned_at,
+      returnWatermarkId,
+    )
+    return newerNoMed === undefined ? latestReturned.prescription_id : undefined
+  }
+
+  hasUnresolvedReturnedPrescription(context: ScopeContext, caseId: string): boolean {
+    return this.findLatestUnresolvedReturnedPrescriptionId(context, caseId) !== undefined
   }
 
   readLocalPrescriptionMetaByMedicationRequestId(

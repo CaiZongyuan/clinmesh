@@ -8,6 +8,56 @@ import {
 
 export const MEDICATION_ROUTE_CODE_SYSTEM = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/medication-route' as const
 
+export const MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS = 5
+export const MAX_PRESCRIPTION_DRAFT_ITEMS = 32
+
+export interface SplittablePrescriptionItem {
+  readonly external: boolean
+}
+
+export interface PrescriptionSplitBucket<Item extends SplittablePrescriptionItem> {
+  readonly category: 'western-or-patent' | 'external'
+  readonly batchSequence: number
+  readonly batchTotal: number
+  readonly items: readonly Item[]
+}
+
+/**
+ * 门诊西药／中成药确定性自动拆方：
+ * 1. 先按目录来源分张（先全部本院药房处方，再全部国家参考目录外延处方）；
+ * 2. 同来源内按原始录入顺序每张最多 5 种药品切分；
+ * 3. 为整批连续赋予 1-based `batchSequence` 与 `batchTotal`。
+ */
+export function splitOutpatientPrescriptionItems<Item extends SplittablePrescriptionItem>(
+  items: readonly Item[],
+  maxItemsPerPrescription = MAX_WESTERN_PATENT_PRESCRIPTION_ITEMS,
+): PrescriptionSplitBucket<Item>[] {
+  if (!Number.isInteger(maxItemsPerPrescription) || maxItemsPerPrescription <= 0) {
+    throw new RangeError('maxItemsPerPrescription must be a positive integer')
+  }
+  if (items.length === 0) return []
+  const chunk = (list: readonly Item[], category: 'western-or-patent' | 'external') => {
+    const groups: Array<{ category: 'western-or-patent' | 'external'; items: Item[] }> = []
+    for (let index = 0; index < list.length; index += maxItemsPerPrescription) {
+      groups.push({ category, items: list.slice(index, index + maxItemsPerPrescription) })
+    }
+    return groups
+  }
+  const localItems = items.filter(item => !item.external)
+  const externalItems = items.filter(item => item.external)
+  const rawBuckets = [
+    ...chunk(localItems, 'western-or-patent'),
+    ...chunk(externalItems, 'external'),
+  ]
+  const batchTotal = rawBuckets.length
+  return rawBuckets.map((bucket, index) => ({
+    category: bucket.category,
+    batchSequence: index + 1,
+    batchTotal,
+    items: bucket.items,
+  }))
+}
+
 const exclusiveClasses = [['acei', 'arb'], ['acei', 'arni'], ['arb', 'arni'], ['p2y12', 'p2y12'], ['statin', 'statin']] as const
 
 export function medicationCombinationConflict(left: readonly string[], right: readonly string[]): boolean {
@@ -182,6 +232,15 @@ export function medicationRegimenDoseAllowed(config: { safety?: MedicationSafety
   if (!config.safety) return config.allowedDoseTexts.includes(doseText)
   const parsed = medicationFrequencySchema.safeParse(frequency)
   return parsed.success && medicationDoseConflict(config.safety.doseLimits, doseText, parsed.data) === undefined
+}
+
+export function isActiveOutpatientPrescription(
+  prescription: { readonly status: string; readonly withdrawal?: unknown },
+): boolean {
+  return prescription.status !== 'draft'
+    && prescription.status !== 'withdrawn'
+    && prescription.status !== 'returned'
+    && prescription.withdrawal === undefined
 }
 
 export function medicationQuantityAllowed(

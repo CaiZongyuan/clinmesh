@@ -1,3 +1,4 @@
+import { isActiveOutpatientPrescription } from '@clinmesh/core/medication-safety'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
   updateAgentExecutionPolicyRequestSchema,
@@ -705,7 +706,7 @@ function createEncounterCompletion(
   unadoptedDraftCount: number,
   adoptedDraftGroupCount: number,
 ): EncounterCompletionPreview {
-  const hasMedicationConclusion = detail.medicationConclusion?.prescription !== undefined
+  const hasMedicationConclusion = (detail.medicationConclusion?.prescriptions?.length ?? 0) > 0
     || detail.medicationConclusion?.noMedication !== undefined
   const noPendingDrafts = unadoptedDraftCount === 0 && adoptedDraftGroupCount === 0
   return {
@@ -1836,8 +1837,8 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       let resolvedIsError = plan.toolIsError === true
 
       if (plan.proposePrescription) {
-        const activePrescription = state.doctorCase.medicationConclusion?.prescription
-        if (activePrescription !== undefined && !['withdrawn', 'returned'].includes(activePrescription.status)) {
+        const activePrescription = state.doctorCase.medicationConclusion?.prescriptions?.find(isActiveOutpatientPrescription)
+        if (activePrescription !== undefined) {
           resolvedOutput = {
             skipped: true,
             reason: 'PRESCRIPTION_ALREADY_SIGNED',
@@ -3269,7 +3270,10 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
             },
             medicationConclusion: {
               draftVersion: (state.doctorCase.medicationConclusion?.draftVersion ?? 0) + 1,
-              prescription: issuedPrescription,
+              prescriptions: [
+                ...(state.doctorCase.medicationConclusion?.prescriptions ?? []),
+                issuedPrescription,
+              ],
             },
           }
           state.billingQueueItems = [

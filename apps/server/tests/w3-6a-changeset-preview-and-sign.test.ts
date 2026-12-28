@@ -1047,7 +1047,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(caseDetail.clinicalDocument?.signed[0]?.content.auxiliaryExamination).toBeUndefined()
     expect(caseDetail.diagnosis?.confirmation?.entries.some(e => e.role === 'primary')).toBe(true)
     expect(caseDetail.laboratoryRequests?.requests).toHaveLength(1)
-    expect(caseDetail.medicationConclusion?.prescription?.items).toHaveLength(1)
+    expect(caseDetail.medicationConclusion?.prescriptions?.[0]?.items).toHaveLength(1)
 
     const repoCtx = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
     for (const outcome of signed.groups) {
@@ -2547,7 +2547,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.caseId}`, { headers: { cookie: doctorCookie } },
     )).json())
-    expect(detail.medicationConclusion?.prescription?.items).toMatchObject([{ doseText: '75 mg' }])
+    expect(detail.medicationConclusion?.prescriptions?.[0]?.items).toMatchObject([{ doseText: '75 mg' }])
     expect(detail.laboratoryRequests?.requests).toHaveLength(1)
   })
 

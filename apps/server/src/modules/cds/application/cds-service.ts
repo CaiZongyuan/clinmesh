@@ -241,6 +241,7 @@ export class CdsService implements CdsPort {
       readonly caseId?: string | undefined
       readonly patientId?: string | undefined
       readonly diagnosisCodes?: readonly string[] | undefined
+      readonly activeMedications?: readonly QualityMedication[] | undefined
       readonly medications: readonly QualityMedicationCandidate[]
     },
   ): ClinicalQualityCheck {

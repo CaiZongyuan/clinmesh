@@ -156,13 +156,32 @@ export class OutpatientClinicalDocumentQueries {
       context,
       outpatientCase.case_id,
     ) ?? []
-    if (extraItems.length === 0) return basePolicy
+    const unresolvedReturn = this.#context.hasUnresolvedReturnedPrescription(
+      context,
+      outpatientCase.case_id,
+      extraItems,
+    )
     const allItems = [...basePolicy.items]
+    if (
+      unresolvedReturn
+      && !extraItems.some(item => item.code === 'medication-conclusion-recorded' && item.status === 'incomplete')
+    ) {
+      const existing = allItems.findIndex(candidate => candidate.code === 'medication-conclusion-recorded')
+      const returnBlocker = {
+        code: 'medication-conclusion-recorded' as const,
+        status: 'incomplete' as const,
+        statusText: '存在尚未处理的药师退回处方，请先重开或处理',
+        target: 'medication-conclusion' as const,
+      }
+      if (existing < 0) allItems.push(returnBlocker)
+      else allItems[existing] = returnBlocker
+    }
     for (const item of extraItems) {
       const existing = allItems.findIndex(candidate => candidate.code === item.code)
       if (existing < 0) allItems.push(item)
       else if (item.status === 'incomplete') allItems[existing] = item
     }
+    if (extraItems.length === 0 && !unresolvedReturn) return basePolicy
     return {
       ...basePolicy,
       canComplete: encounter.status === 'in-progress'

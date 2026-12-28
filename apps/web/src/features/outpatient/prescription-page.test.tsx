@@ -77,7 +77,7 @@ const detail: DoctorCaseDetail = {
   taskVersion: '1',
 }
 
-const issuedPrescription: NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription'] = {
+const issuedPrescription: NonNullable<NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']>[number] = {
   authoredAt: '2026-10-10T09:40:00+08:00',
   authoredByPractitionerRoleId: 'role-doctor',
   id: 'prescription-1',
@@ -288,13 +288,11 @@ describe('开具拦截文案', () => {
       ['PRESCRIPTION_ENCOUNTER_NOT_ACTIVE', '请回到候诊队列确认患者状态'],
       ['PRESCRIPTION_NO_MEDICATION_RECORDED', '已记录"无需用药"'],
       ['PRESCRIPTION_DRAFT_STALE', '请刷新处方页签后重试'],
-      ['PRESCRIPTION_ALREADY_ISSUED', '已有正式处方'],
       ['PRESCRIPTION_ALLERGY_CONFLICT', '与患者活动过敏冲突'],
       ['PRESCRIPTION_DIAGNOSIS_UNCONFIRMED', '请先在诊断页签确认主诊断'],
       ['PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', '不在该药品允许的目录范围'],
       ['PRESCRIPTION_DOSAGE_NOT_ALLOWED', '剂量、频次、疗程或数量不在该药品目录允许的范围'],
       ['PRESCRIPTION_ROUTE_NOT_ALLOWED', '给药途径不在该药品目录允许的范围'],
-      ['PRESCRIPTION_MIXED_CATALOG_SOURCES', '不能同时包含本院药房药品与国家参考目录药品'],
     ]
     for (const [reason, fragment] of expectations) {
       expect(getPrescriptionIssueErrorMessage(errorWith('WORKFLOW_CONFLICT', reason), messages)).toContain(fragment)
@@ -425,7 +423,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   it('先通过行内表格建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
       groupId: 'original-rx', status: 'committed' as const, downstreamStatusSeq: 1, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
-    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
+    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescriptions: [], prescriptionHistory: [{ ...issuedPrescription!, status: 'returned' }] } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
     const user = userEvent.setup()
     await pickInlineMedication(user, /合成对乙酰氨基酚/)
     const pending = within(screen.getByRole('region', { name: '待签批处方清单' }))
@@ -445,7 +443,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   })
 
   it('已退回处方保留原记录，同时允许医生行内另起待签批处方', async () => {
-    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } })
+    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescriptions: [], prescriptionHistory: [{ ...issuedPrescription!, status: 'returned' }] } } })
     const user = userEvent.setup()
     expect(screen.getByText('已退回')).toBeTruthy()
     await user.click(screen.getByRole('combobox', { name: '搜索并添加药品' }))
@@ -995,7 +993,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 
   it('已开具只保留处方卡片与药品表，不再提供搜索或空的待签批区', async () => {
     const { props } = renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
     })
 
     expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
@@ -1019,7 +1017,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   it.each(['signed', 'paid', 'dispensed', 'withdrawn'] as const)('只读病例在 %s 处方状态下保留浏览且不暴露写操作', status => {
     renderPage({
       allowWithdrawal: false,
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: { ...issuedPrescription, status } } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: status === 'withdrawn' ? [] : [{ ...issuedPrescription, status }], prescriptionHistory: [{ ...issuedPrescription, status }] } },
       readOnly: true,
     })
     expect(within(screen.getByRole('region', { name: '药品列表' })).getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
@@ -1105,7 +1103,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: {
+          prescriptions: [{
             ...issuedPrescription,
             items: [{
               catalogItemId: craft.id,
@@ -1119,7 +1117,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
               quantity: 10,
               referenceProduct: craft,
             }],
-          },
+          }],
         },
       },
     })
@@ -1132,7 +1130,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
 
   it('开具后状态收敛为单行徽章与处方进度，撤回终态保留明细与退款说明', () => {
     const { container, unmount } = renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
     })
     const statusRow = container.querySelector('[data-prescription-status]')
     expect(statusRow).not.toBeNull()
@@ -1149,7 +1147,8 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: {
+          prescriptions: [],
+          prescriptionHistory: [{
             ...issuedPrescription,
             status: 'withdrawn',
             withdrawal: {
@@ -1160,7 +1159,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
               withdrawnByActorId: 'actor-synthetic',
               withdrawnByPractitionerRoleId: 'role-doctor',
             },
-          },
+          }],
         },
       },
     })
@@ -1215,7 +1214,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     second.unmount()
 
     renderPage({
-      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2, prescriptions: [issuedPrescription] } },
       locale: 'en-US',
       messages: getWorkspaceMessages('en-US'),
     })
@@ -1571,7 +1570,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
       ...detail,
       medicationConclusion: {
         draftVersion: 2,
-        prescription: {
+        prescriptions: [{
           ...issuedPrescription,
           authoredByName: '合成门诊医生',
           items: [{
@@ -1589,7 +1588,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
             strength: '47.5 mg',
             unit: '片',
           }],
-        },
+        }],
       },
     }} />)
     const statusRow = document.querySelector('[data-prescription-status]') as HTMLElement
@@ -1687,7 +1686,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         ...detail,
         medicationConclusion: {
           draftVersion: 2,
-          prescription: activeRx,
+          prescriptions: [activeRx],
           prescriptionHistory: [activeRx],
         },
       },
@@ -1701,7 +1700,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
         medicationConclusion: {
           draftVersion: 5,
           noMedicationHistory: [withdrawnNoMed],
-          prescription: activeRx,
+          prescriptions: [activeRx],
           prescriptionHistory: [withdrawnRx, activeRx],
         },
       },

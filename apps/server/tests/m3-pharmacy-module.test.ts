@@ -276,6 +276,8 @@ function createStubPharmacyPort(): PharmacyPort {
     medicationCompletionStatus: unsupported,
     hasNoMedicationConclusion: unsupported,
     hasActiveUndispensedPrescription: unsupported,
+    listCasePrescriptionStatuses: unsupported,
+    hasUnresolvedReturnedPrescription: unsupported,
     hasPrescriptionDraftState: unsupported,
     assertMedicationAllergies: unsupported,
     assertMedicationCatalogRules: unsupported,
@@ -829,7 +831,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })
     expect(issuedResp.status, await issuedResp.clone().text()).toBe(200)
     const issuedPayload = issuePrescriptionResponseSchema.parse(await issuedResp.json())
-    const issuedRx = issuedPayload.data.prescription
+    const issuedRx = issuedPayload.data.prescriptions[0]!
 
     const replayIssuedResp = await runtime.app.request(`/api/his/v1/encounters/${case1.encounterId}/prescription/actions/issue`, {
       method: 'POST',
@@ -1013,14 +1015,14 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(issue2Resp.status).toBe(200)
     const issued2 = issuePrescriptionResponseSchema.parse(await issue2Resp.json()).data
 
-    const withdrawResp = await second.runtime.app.request(`/api/his/v1/prescriptions/${issued2.prescription.id}/actions/withdraw`, {
+    const withdrawResp = await second.runtime.app.request(`/api/his/v1/prescriptions/${issued2.prescriptions[0]!.id}/actions/withdraw`, {
       method: 'POST',
       headers: commandHeaders(secondDoctorCookie),
       body: JSON.stringify({
         expectedVersions: Object.fromEntries(
-          issued2.prescription.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
+          issued2.prescriptions[0]!.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
         ),
-        input: { expectedPrescriptionVersion: issued2.prescription.version },
+        input: { expectedPrescriptionVersion: issued2.prescriptions[0]!.version },
       }),
     })
     expect(withdrawResp.status, await withdrawResp.clone().text()).toBe(200)

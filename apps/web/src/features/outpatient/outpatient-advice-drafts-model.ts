@@ -311,7 +311,9 @@ function resolveMedicationInfo(
         sourceCatalogLabel: zh ? '本院药房' : 'Hospital pharmacy',
       }
     }
-    const fromRx = ctx.detail?.medicationConclusion?.prescription?.items.find(item => item.catalogItemId === catalogItemId)
+    const fromRx = ctx.detail?.medicationConclusion?.prescriptions
+      ?.flatMap(rx => rx.items)
+      .find(item => item.catalogItemId === catalogItemId)
     if (fromRx) {
       return {
         name: fromRx.display,
