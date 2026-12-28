@@ -1148,17 +1148,18 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                   error: withdrawCasePrescription.variables?.caseId === detail.data.caseId
                     ? withdrawCasePrescription.error
                     : null,
-                  onSubmit: () => {
-                    const prescription = detail.data.medicationConclusion?.prescriptions?.[0]
-                    if (prescription !== undefined) {
-                      withdrawCasePrescription.mutate({
-                        caseId: detail.data.caseId,
-                        prescriptionId: prescription.id,
-                      })
-                    }
+                  onSubmit: prescriptionId => {
+                    withdrawCasePrescription.mutate({
+                      caseId: detail.data.caseId,
+                      prescriptionId,
+                    })
                   },
                   pending: withdrawCasePrescription.isPending
                     && withdrawCasePrescription.variables?.caseId === detail.data.caseId,
+                  pendingPrescriptionId: withdrawCasePrescription.isPending
+                    && withdrawCasePrescription.variables?.caseId === detail.data.caseId
+                    ? withdrawCasePrescription.variables?.prescriptionId
+                    : undefined,
                 },
               }}
               referenceCatalogSearches={referenceCatalogSearches}

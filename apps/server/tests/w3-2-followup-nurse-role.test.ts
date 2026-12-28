@@ -165,12 +165,23 @@ function seedBaselineWithAllReferencingTables(
   `).run(ws, epoch, fixedTs, ws, epoch, fixedTs)
 
   // 处方 + 引用表 3：prescription_authorship + 引用表 4：prescription_withdrawal
-  database.driver.prepare(`
-    INSERT INTO prescription (
-      workspace_id, epoch, prescription_id, case_id, prescription_number,
-      status, version, authored_by, authored_at, signed_at
-    ) VALUES (?, ?, 'rx-0146', 'case-rx-0146', 'RX-20261208-0001', ?, 1, 'actor-doc-0146', ?, ?)
-  `).run(ws, epoch, options.includeFollowupNurseRole ? 'withdrawn' : 'signed', fixedTs, fixedTs)
+  if (options.includeFollowupNurseRole) {
+    // 0203 在旧库升级时会自动回填 batch_id = COALESCE(batch_id, prescription_id)；
+    // 全新建库路径在此写入等价 batch_id，保持 canonicalStateHash 一致。
+    database.driver.prepare(`
+      INSERT INTO prescription (
+        workspace_id, epoch, prescription_id, case_id, prescription_number,
+        status, version, authored_by, authored_at, signed_at, batch_id
+      ) VALUES (?, ?, 'rx-0146', 'case-rx-0146', 'RX-20261208-0001', 'withdrawn', 1, 'actor-doc-0146', ?, ?, 'rx-0146')
+    `).run(ws, epoch, fixedTs, fixedTs)
+  } else {
+    database.driver.prepare(`
+      INSERT INTO prescription (
+        workspace_id, epoch, prescription_id, case_id, prescription_number,
+        status, version, authored_by, authored_at, signed_at
+      ) VALUES (?, ?, 'rx-0146', 'case-rx-0146', 'RX-20261208-0001', 'signed', 1, 'actor-doc-0146', ?, ?)
+    `).run(ws, epoch, fixedTs, fixedTs)
+  }
 
   database.driver.prepare(`
     INSERT INTO prescription_authorship (

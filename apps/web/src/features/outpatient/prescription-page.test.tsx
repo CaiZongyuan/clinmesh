@@ -1714,4 +1714,52 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(historyRegion.getAllByText('已撤回')).toHaveLength(2)
     expect(historyRegion.getByText(/RX-OLD-001/)).toBeTruthy()
   })
+
+  it('同批次拆分出多张有效处方且首张已发药时，仍可撤回后续未发药处方并传回目标处方 ID', async () => {
+    const dispensedRx = {
+      ...issuedPrescription,
+      batchId: 'batch-1',
+      batchSequence: 1,
+      batchTotal: 2,
+      id: 'prescription-dispensed',
+      number: 'RX-SPLIT-1',
+      status: 'dispensed' as const,
+    }
+    const signedSecondRx = {
+      ...issuedPrescription,
+      batchId: 'batch-1',
+      batchSequence: 2,
+      batchTotal: 2,
+      id: 'prescription-second-signed',
+      items: [issuedPrescription.items[1]!],
+      number: 'RX-SPLIT-2',
+      status: 'signed' as const,
+    }
+    const actions = createActions()
+    renderPage({
+      actions,
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 3,
+          prescriptions: [dispensedRx, signedSecondRx],
+          prescriptionHistory: [dispensedRx, signedSecondRx],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    expect(screen.getByText(/RX-SPLIT-1/)).toBeTruthy()
+    expect(screen.getByText(/RX-SPLIT-2/)).toBeTruthy()
+    expect(screen.getByText('1/2')).toBeTruthy()
+    expect(screen.getByText('2/2')).toBeTruthy()
+
+    const withdrawButtons = screen.getAllByRole('button', { name: '撤回处方' })
+    expect(withdrawButtons).toHaveLength(1)
+    await user.click(withdrawButtons[0]!)
+    const dialog = within(await screen.findByRole('alertdialog', { name: '确认撤回处方' }))
+    expect(dialog.getByText('RX-SPLIT-2')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '确认撤回' }))
+    expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
+  })
 })

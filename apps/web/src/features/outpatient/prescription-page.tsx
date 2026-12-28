@@ -175,8 +175,9 @@ export interface PrescriptionPageActions {
   }
   withdraw: {
     error: Error | null
-    onSubmit: () => void
+    onSubmit: (prescriptionId: string) => void
     pending: boolean
+    pendingPrescriptionId?: string | undefined
   }
 }
 
@@ -263,7 +264,12 @@ function PrescriptionPageContent({
   const withdrawNone = actions.withdrawNoMedication
   const state = detail.medicationConclusion
   const activePrescriptions = (state?.prescriptions ?? []).filter(isActiveOutpatientPrescription)
-  const prescription = activePrescriptions[0] ?? state?.prescriptions?.[0] ?? state?.prescriptionHistory?.[0]
+  const fallbackPrescription = state?.prescriptions?.[0] ?? state?.prescriptionHistory?.[0]
+  const displayedPrescriptions = activePrescriptions.length > 0
+    ? activePrescriptions
+    : fallbackPrescription !== undefined
+      ? [fallbackPrescription]
+      : []
   const noMedicationConclusion = state?.noMedication
   const hasActivePrescription = activePrescriptions.length > 0
   const risks = useOrderSetRisks({ caseId: detail.caseId, scope: 'outpatient' }, recommendationScope)
@@ -990,8 +996,6 @@ function PrescriptionPageContent({
         disabled: atCapacity,
       }))
   }, [adoptedCatalogIds, agentProposedCatalogIds, atCapacity, canCombineWithCurrentItems, catalog, catalogSource, lockedSource, zh])
-
-  const visibleRecords = prescription?.items ?? []
 
   const expiredRemovals = safeRxDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = useMemo(() => {
@@ -1806,116 +1810,171 @@ function PrescriptionPageContent({
     </section>
   )
 
-  const issuedSummary = prescription === undefined ? null : (
-    <div className="flex flex-col gap-3">
-      {readOnly || !hasActivePrescription ? null : (
-        <DoctorRecordReviewNotice
-          authoredAt={prescription.authoredAt}
-          caseId={detail.caseId}
-          locale={locale}
-          onReview={() => {
-            recordListRef.current?.scrollIntoView({ block: 'nearest' })
-            recordListRef.current?.focus()
-          }}
-        />
-      )}
-      {/* 终态收敛为一行：状态徽章为主行，编号、时间与条目说明为辅，撤回动作就近；进度条继续承载发放链路。 */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-status="">
-        <Badge className="shrink-0 gap-1" variant={prescription.status === 'returned' ? 'warning' : prescription.status === 'withdrawn' ? 'outline' : 'secondary'}>
-          {prescription.status === 'withdrawn'
-            ? <RotateCcwIcon aria-hidden="true" className="size-3" />
-            : <PillIcon aria-hidden="true" className="size-3" />}
-          {prescriptionStatusLabel(prescription.status, messages)}
-        </Badge>
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-          {messages.prescriptionNumber} {prescription.number} · {formatClinicalDateTime(prescription.authoredAt, locale)}
-          {prescription.authoredByName === undefined ? null : ` · ${zh ? '开方医生' : 'Prescribed by'} ${prescription.authoredByName}`}
-          {prescription.status === 'withdrawn'
-            ? prescription.withdrawal === undefined ? null : ` · ${formatClinicalDateTime(prescription.withdrawal.withdrawnAt, locale)}`
-            : ` · ${zh ? `${prescription.items.length} 味药` : `${prescription.items.length} medications`}`}
-        </p>
-        {canNavigateToRecordRevision && prescription.status !== 'withdrawn' ? (
-          <Button
-            className="h-auto max-w-full whitespace-normal py-1 text-left"
-            onClick={() => onReviseRecord?.(`已开具门诊处方（${prescription.number}，共 ${prescription.items.length} 项药品）。`)}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            {zh ? '补充病历评估/处置/随访' : 'Update clinical record'}
-          </Button>
-        ) : null}
-        {allowWithdrawal && (prescription.status === 'signed' || prescription.status === 'paid') ? (
-          <AlertDialog pending={actions.withdraw.pending}>
-            <AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" />}>
-              <RotateCcwIcon data-icon="inline-start" />{messages.withdrawPrescription}
-            </AlertDialogTrigger>
-            <AlertDialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto">
-              <AlertDialogHeader>
-                <AlertDialogTitle>{messages.withdrawPrescriptionTitle}</AlertDialogTitle>
-                <AlertDialogDescription>{messages.withdrawPrescriptionDescription}</AlertDialogDescription>
-              </AlertDialogHeader>
-              <dl className="grid grid-cols-2 gap-3 text-sm">
-                <div>
-                  <dt className="text-xs text-muted-foreground">{messages.prescriptionNumber}</dt>
-                  <dd className="mt-1 font-medium">{prescription.number}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">{messages.prescriptionStatus}</dt>
-                  <dd className="mt-1 font-medium">{prescriptionStatusLabel(prescription.status, messages)}</dd>
-                </div>
-              </dl>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
-                <AlertDialogAction
-                  data-agent-confirm={messages.confirmWithdrawal}
-                  disabled={actions.withdraw.pending}
-                  onClick={actions.withdraw.onSubmit}
-                >
-                  <RotateCcwIcon data-icon="inline-start" />{messages.confirmWithdrawal}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        ) : null}
-      </div>
-      {!hasActivePrescription ? (
-        <p className="text-xs text-muted-foreground">
-          {zh ? '原处方明细保留，已支付记录不会自动退款。' : 'Original prescription details are retained. Payments are not automatically refunded.'}
-        </p>
-      ) : prescription.items.length > 0 && prescription.items.every(item => item.referenceProduct !== undefined) ? (
-        <p className="text-xs text-muted-foreground">
-          {zh ? '电子外延处方已开具，不在本院收费或药房发药。' : 'External electronic prescription issued; not billed or dispensed at this hospital.'}
-        </p>
-      ) : (
-        <ol aria-label={zh ? '处方进度' : 'Prescription progress'} className="grid min-w-0 grid-cols-3 gap-3 text-xs">
-          {(['signed', 'paid', 'dispensed'] as const).map((status, index) => {
-            const completed = ['signed', 'paid', 'dispensed'].indexOf(prescription.status) >= index
-            return (
-              <li className={cn('flex min-w-0 flex-col gap-1 border-t-2 pt-2', completed ? 'border-primary' : 'text-muted-foreground')} key={status}>
-                <span className="flex items-center gap-1">
-                  {completed ? <CheckIcon aria-hidden="true" className="size-3 shrink-0" /> : null}
-                  {status === 'signed'
-                    ? (zh ? '开具' : 'Issuance')
-                    : status === 'paid'
-                      ? (zh ? '缴费' : 'Payment')
-                      : (zh ? '调剂' : 'Dispensing')}
-                </span>
-                {status === 'signed' ? <span>{formatClinicalDateTime(prescription.authoredAt, locale)}</span> : null}
-                {completed ? null : <span>{zh ? '待完成' : 'Pending'}</span>}
-              </li>
-            )
-          })}
-        </ol>
-      )}
-      {!allowWithdrawal || actions.withdraw.error === null ? null : (
-        <ErrorAlert
-          message={getWorkspaceErrorMessage(actions.withdraw.error, messages)}
-          title={getWorkspaceErrorTitle(actions.withdraw.error, messages, messages.operationFailed)}
-        />
-      )}
-    </div>
+  const latestDisplayedAuthoredAt = displayedPrescriptions.reduce<string | undefined>(
+    (latest, item) => (latest === undefined || item.authoredAt > latest ? item.authoredAt : latest),
+    undefined,
   )
+
+  const renderPrescriptionCard = (
+    rx: NonNullable<NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']>[number],
+    cardIndex: number,
+  ) => {
+    const isExternal = rx.category === 'external'
+      || (rx.items.length > 0 && rx.items.every(item => item.referenceProduct !== undefined))
+    const isActive = isActiveOutpatientPrescription(rx)
+    const isWithdrawingThis = actions.withdraw.pending
+      && (actions.withdraw.pendingPrescriptionId === undefined || actions.withdraw.pendingPrescriptionId === rx.id)
+    const batchBadge = rx.batchTotal !== undefined && rx.batchTotal > 1 && rx.batchSequence !== undefined
+      ? `${rx.batchSequence}/${rx.batchTotal}`
+      : null
+
+    return (
+      <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3" key={rx.id}>
+        <div className="flex flex-col gap-3">
+          {/* 终态收敛为一行：状态徽章为主行，编号、时间与条目说明为辅，撤回动作就近；进度条继续承载发放链路。 */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-id={rx.id} data-prescription-status="">
+            <Badge className="shrink-0 gap-1" variant={rx.status === 'returned' ? 'warning' : rx.status === 'withdrawn' ? 'outline' : 'secondary'}>
+              {rx.status === 'withdrawn'
+                ? <RotateCcwIcon aria-hidden="true" className="size-3" />
+                : <PillIcon aria-hidden="true" className="size-3" />}
+              {prescriptionStatusLabel(rx.status, messages)}
+            </Badge>
+            {isExternal ? (
+              <Badge className="shrink-0" variant="outline">{zh ? '外延' : 'External'}</Badge>
+            ) : null}
+            {batchBadge === null ? null : (
+              <Badge className="shrink-0 font-mono tabular-nums" variant="outline">{batchBadge}</Badge>
+            )}
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+              {messages.prescriptionNumber} {rx.number} · {formatClinicalDateTime(rx.authoredAt, locale)}
+              {rx.authoredByName === undefined ? null : ` · ${zh ? '开方医生' : 'Prescribed by'} ${rx.authoredByName}`}
+              {rx.status === 'withdrawn'
+                ? rx.withdrawal === undefined ? null : ` · ${formatClinicalDateTime(rx.withdrawal.withdrawnAt, locale)}`
+                : ` · ${zh ? `${rx.items.length} 味药` : `${rx.items.length} medications`}`}
+            </p>
+            {canNavigateToRecordRevision && rx.status !== 'withdrawn' ? (
+              <Button
+                className="h-auto max-w-full whitespace-normal py-1 text-left"
+                onClick={() => onReviseRecord?.(`已开具门诊处方（${rx.number}，共 ${rx.items.length} 项药品）。`)}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '补充病历评估/处置/随访' : 'Update clinical record'}
+              </Button>
+            ) : null}
+            {allowWithdrawal && (rx.status === 'signed' || rx.status === 'paid') ? (
+              <AlertDialog pending={isWithdrawingThis}>
+                <AlertDialogTrigger render={<Button disabled={actions.withdraw.pending} size="sm" type="button" variant="outline" />}>
+                  <RotateCcwIcon data-icon="inline-start" />{messages.withdrawPrescription}
+                </AlertDialogTrigger>
+                <AlertDialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto">
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{messages.withdrawPrescriptionTitle}</AlertDialogTitle>
+                    <AlertDialogDescription>{messages.withdrawPrescriptionDescription}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <dl className="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{messages.prescriptionNumber}</dt>
+                      <dd className="mt-1 font-medium">{rx.number}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{messages.prescriptionStatus}</dt>
+                      <dd className="mt-1 font-medium">{prescriptionStatusLabel(rx.status, messages)}</dd>
+                    </div>
+                  </dl>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
+                    <AlertDialogAction
+                      data-agent-confirm={messages.confirmWithdrawal}
+                      disabled={actions.withdraw.pending}
+                      onClick={() => actions.withdraw.onSubmit(rx.id)}
+                    >
+                      <RotateCcwIcon data-icon="inline-start" />{messages.confirmWithdrawal}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : null}
+          </div>
+          {!isActive ? (
+            <p className="text-xs text-muted-foreground">
+              {zh ? '原处方明细保留，已支付记录不会自动退款。' : 'Original prescription details are retained. Payments are not automatically refunded.'}
+            </p>
+          ) : isExternal ? (
+            <p className="text-xs text-muted-foreground">
+              {zh ? '电子外延处方已开具，不在本院收费或药房发药。' : 'External electronic prescription issued; not billed or dispensed at this hospital.'}
+            </p>
+          ) : (
+            <ol aria-label={zh ? '处方进度' : 'Prescription progress'} className="grid min-w-0 grid-cols-3 gap-3 text-xs">
+              {(['signed', 'paid', 'dispensed'] as const).map((status, index) => {
+                const completed = ['signed', 'paid', 'dispensed'].indexOf(rx.status) >= index
+                return (
+                  <li className={cn('flex min-w-0 flex-col gap-1 border-t-2 pt-2', completed ? 'border-primary' : 'text-muted-foreground')} key={status}>
+                    <span className="flex items-center gap-1">
+                      {completed ? <CheckIcon aria-hidden="true" className="size-3 shrink-0" /> : null}
+                      {status === 'signed'
+                        ? (zh ? '开具' : 'Issuance')
+                        : status === 'paid'
+                          ? (zh ? '缴费' : 'Payment')
+                          : (zh ? '调剂' : 'Dispensing')}
+                    </span>
+                    {status === 'signed' ? <span>{formatClinicalDateTime(rx.authoredAt, locale)}</span> : null}
+                    {completed ? null : <span>{zh ? '待完成' : 'Pending'}</span>}
+                  </li>
+                )
+              })}
+            </ol>
+          )}
+        </div>
+        <section
+          aria-label={displayedPrescriptions.length > 1 ? `${zh ? '药品列表' : 'Medication list'} ${rx.number}` : (zh ? '药品列表' : 'Medication list')}
+          className="flex min-w-0 flex-col gap-3 outline-none"
+          ref={cardIndex === 0 ? recordListRef : undefined}
+          tabIndex={-1}
+        >
+          {rx.items.length === 0 ? null : (
+            <div className="min-w-0 overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{zh ? '药品通用名' : 'Medication'}</TableHead>
+                    <TableHead>{zh ? '规格与包装' : 'Strength & package'}</TableHead>
+                    <TableHead>{zh ? '用法用量与疗程' : 'Directions & course'}</TableHead>
+                    <TableHead className="w-20">{messages.quantity}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rx.items.map((item) => {
+                    const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(item, catalogById.get(item.catalogItemId))
+                    return (
+                      <TableRow key={item.medicationRequestId}>
+                        <TableCell className="whitespace-normal break-words font-medium">
+                          <span className="break-words" data-agent-medication-name="">{item.display}</span>
+                        </TableCell>
+                        <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                          {specText ? <span title={packageDescription}>{specText}</span> : '—'}
+                        </TableCell>
+                        <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                          {item.doseText} · {formatMedicationFrequency(item.frequencyCode, locale)} · {formatMedicationRoute(item.routeCode, locale)} · {item.courseDays} {messages.days}{item.instructions ? ` · ${item.instructions}` : ''}
+                        </TableCell>
+                        <TableCell className="tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+          {readOnly || !isActive || (rx.status !== 'signed' && rx.status !== 'paid') ? null : (
+            <p className="text-xs text-muted-foreground">
+              {zh ? '要改药先撤回处方。' : 'Withdraw the prescription before changing medications.'}
+            </p>
+          )}
+        </section>
+      </div>
+    )
+  }
 
   const allPrescriptions = [...new Map([
     ...(state?.prescriptionHistory ?? []),
@@ -1927,13 +1986,16 @@ function PrescriptionPageContent({
   ].map(item => [item.id, item])).values()]
   const hasWithdrawnRecord = allPrescriptions.some(item => item.status === 'withdrawn')
     || allNoMedications.some(item => item.withdrawal !== undefined)
-  const showActiveOrReadOnlyPrescriptionCard = prescription !== undefined && (
-    prescription.status !== 'withdrawn'
-    || (readOnly && noMedicationConclusion === undefined)
-  )
+  const visiblePrescriptionCards = displayedPrescriptions.filter(rx => (
+    rx.status !== 'withdrawn' || (readOnly && noMedicationConclusion === undefined)
+  ))
+  const visibleCardIds = new Set(visiblePrescriptionCards.map(rx => rx.id))
+  const showActiveOrReadOnlyPrescriptionCard = visiblePrescriptionCards.length > 0
+  const hasAdditionalHistoryEntries = allPrescriptions.some(rx => !visibleCardIds.has(rx.id))
+    || allNoMedications.some(nm => nm.id !== noMedicationConclusion?.id)
   const showPrescriptionHistory = readOnly && showActiveOrReadOnlyPrescriptionCard
-    ? allPrescriptions.length + allNoMedications.length > 1
-    : hasWithdrawnRecord || allPrescriptions.length + allNoMedications.length > 1
+    ? hasAdditionalHistoryEntries
+    : hasWithdrawnRecord || hasAdditionalHistoryEntries
 
   return (
     <section
@@ -2021,45 +2083,26 @@ function PrescriptionPageContent({
         )}
         hasRecords={showActiveOrReadOnlyPrescriptionCard}
         pending={pendingPrescriptionSection}
-        records={!showActiveOrReadOnlyPrescriptionCard || prescription === undefined ? null : (
-          <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
-            {issuedSummary}
-            <section aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3 outline-none" ref={recordListRef} tabIndex={-1}>
-              {visibleRecords.length === 0 ? null : (
-                <div className="min-w-0 overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{zh ? '药品通用名' : 'Medication'}</TableHead>
-                        <TableHead>{zh ? '规格与包装' : 'Strength & package'}</TableHead>
-                        <TableHead>{zh ? '用法用量与疗程' : 'Directions & course'}</TableHead>
-                        <TableHead className="w-20">{messages.quantity}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {visibleRecords.map((item) => {
-                        const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(item, catalogById.get(item.catalogItemId))
-                        return (
-                          <TableRow key={item.medicationRequestId}>
-                            <TableCell className="whitespace-normal break-words font-medium">
-                              <span className="break-words" data-agent-medication-name="">{item.display}</span>
-                            </TableCell>
-                            <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                              {specText ? <span title={packageDescription}>{specText}</span> : '—'}
-                            </TableCell>
-                            <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                              {item.doseText} · {formatMedicationFrequency(item.frequencyCode, locale)} · {formatMedicationRoute(item.routeCode, locale)} · {item.courseDays} {messages.days}{item.instructions ? ` · ${item.instructions}` : ''}
-                            </TableCell>
-                            <TableCell className="tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-              {readOnly || !hasActivePrescription ? null : <p className="text-xs text-muted-foreground">{zh ? '要改药先撤回处方。' : 'Withdraw the prescription before changing medications.'}</p>}
-            </section>
+        records={!showActiveOrReadOnlyPrescriptionCard ? null : (
+          <div className="flex min-w-0 flex-col gap-3">
+            {readOnly || !hasActivePrescription || latestDisplayedAuthoredAt === undefined ? null : (
+              <DoctorRecordReviewNotice
+                authoredAt={latestDisplayedAuthoredAt}
+                caseId={detail.caseId}
+                locale={locale}
+                onReview={() => {
+                  recordListRef.current?.scrollIntoView({ block: 'nearest' })
+                  recordListRef.current?.focus()
+                }}
+              />
+            )}
+            {visiblePrescriptionCards.map((rx, index) => renderPrescriptionCard(rx, index))}
+            {!allowWithdrawal || actions.withdraw.error === null ? null : (
+              <ErrorAlert
+                message={getWorkspaceErrorMessage(actions.withdraw.error, messages)}
+                title={getWorkspaceErrorTitle(actions.withdraw.error, messages, messages.operationFailed)}
+              />
+            )}
           </div>
         )}
       />
@@ -2112,7 +2155,7 @@ function PrescriptionPageContent({
       {!showPrescriptionHistory ? null : (
         <PrescriptionHistory
           activeNoMedicationId={noMedicationConclusion?.id}
-          activePrescriptionId={hasActivePrescription ? prescription?.id : undefined}
+          activePrescriptionIds={hasActivePrescription ? new Set(activePrescriptions.map(rx => rx.id)) : undefined}
           catalogById={catalogById}
           locale={locale}
           noMedications={allNoMedications}
