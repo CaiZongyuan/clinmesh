@@ -1051,10 +1051,15 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await entry.getByRole('button', { name: '真人面对面' }).click()
     await entry.getByRole('button', { name: '自动交接' }).click()
     await entry.getByRole('button', { name: '亲自体验预问诊（默认）', exact: true }).click()
-    await entry.getByRole('button', { name: '开始体验' }).click()
-    await expect(doctor).toHaveURL(/\/p\/previsit/)
-    await submitPrevisit(doctor)
-    await doctor.goto(app.origin + '/consultation')
+    const [previsitPage] = await Promise.all([
+      doctor.context().waitForEvent('page'),
+      entry.getByRole('button', { name: '开始体验' }).click(),
+    ])
+    await expect(previsitPage).toHaveURL(/\/p\/previsit/)
+    expect(await previsitPage.evaluate(() => window.opener)).toBeNull()
+    await expect(doctor).toHaveURL(/\/consultation/)
+    await submitPrevisit(previsitPage)
+    await previsitPage.close()
     await doctor.getByRole('button', { name: '选择黄金案例' }).click()
     const freshEntry = doctor.getByRole('region', { name: '黄金案例' })
     await freshEntry.getByRole('button', { name: /病例二/ }).click()
