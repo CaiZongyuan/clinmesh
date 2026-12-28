@@ -12,8 +12,10 @@ import {
   RuntimeAssemblyStore,
   WorldModeBootError,
   DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
+  DEFAULT_SERVER_CREDENTIALS_FILENAME,
   demoProfileIdSchema,
   isServerDevelopmentMode,
+  resolveSandboxMasterKeySelection,
   type DemoProfileId,
   type ModuleWorld,
   type RuntimeAssemblyProfile,
@@ -514,10 +516,22 @@ export function readServerStartupConfig(
     'CLINMESH_AUTH_SECRET', 'CLINMESH_CURSOR_SECRET', 'CLINMESH_CREDENTIAL_MASTER_KEY',
     'CLINMESH_DATABASE_PATH', 'CLINMESH_DEMO_PASSWORD',
   ] as const
-  // Older sandboxes keep their existing credential-store key and encrypted credentials.
-  const legacyKey = join(dirname(resolve(startDirectory, startup.data.CLINMESH_DATABASE_PATH)), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+  // Older sandboxes keep their existing credential-store key, while sandboxes whose encrypted
+  // credentials match .data/development.env must not be shadowed by a stray .dev-credential-master-key.
+  const dataDir = dirname(resolve(startDirectory, startup.data.CLINMESH_DATABASE_PATH))
+  const legacyKey = join(dataDir, DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+  const credentialsPath = environment.CLINMESH_CREDENTIALS_PATH?.trim()
+    ? resolve(startDirectory, environment.CLINMESH_CREDENTIALS_PATH.trim())
+    : join(dataDir, DEFAULT_SERVER_CREDENTIALS_FILENAME)
+  const sandboxKeySelection = resolveSandboxMasterKeySelection({
+    runtimeDataDir: dataDir,
+    filePath: credentialsPath,
+    allowGenerate: false,
+  })
+  const preferLegacyKeyFile = existsSync(legacyKey)
+    && (sandboxKeySelection.source === 'legacy-key-file' || sandboxKeySelection.source === undefined)
   const missing = required.filter(key => environment[key] === undefined
-    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !existsSync(legacyKey)))
+    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !preferLegacyKeyFile))
   if (missing.length === 0 || resolveConfiguredWorldMode(startup.data, startDirectory, undefined) !== 'sandbox') {
     const config = readServerConfig(environment, startDirectory)
     return {

@@ -1,6 +1,7 @@
 import type { VoiceConfigResponse, VoiceSynthesizeRequest } from '@clinmesh/contracts/voice'
 import type { DeploymentPolicyGuard, ServerCredentialStorePort } from '../../kernel/index.ts'
 import {
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
   connectDashScopeWebSocket, defaultSambertVoiceOf, resolveBailianCredentials, VoiceServiceError,
   type ConnectVoiceUpstream, type ServerVoiceConfig, type VoiceCredentialOverrides,
 } from './bailian-voice-config.ts'
@@ -32,7 +33,14 @@ export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
 
   constructor(options: BailianProviderOptions) {
     this.#options = options
-    this.#connect = options.connectUpstream ?? connectDashScopeWebSocket
+    this.#connect = options.connectUpstream ?? ((credentials, signal) => connectDashScopeWebSocket(
+      credentials,
+      signal,
+      DEFAULT_HANDSHAKE_TIMEOUT_MS,
+      {
+        isRegisteredDestination: url => options.deploymentPolicy?.isRegisteredEndpoint('speech', url.href) === true,
+      },
+    ))
     this.defaultVoice = this.#publicVoice(defaultSambertVoiceOf(options.config))
   }
 

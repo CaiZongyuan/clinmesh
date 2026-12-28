@@ -1,7 +1,6 @@
-import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from 'node:dns'
 import { isIP } from 'node:net'
 import type { FetchFunction } from '@earendil-works/pi-ai'
-import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici'
+import { Agent, ProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici'
 import {
   compileAllowlist,
   createPrivateHostAllowlistMatcher,
@@ -17,8 +16,17 @@ import {
   stripIpv6Brackets,
   type PrivateHostAllowlistMatcher,
 } from '../../kernel/ip-address-guard.ts'
+import {
+  OutboundProxyError,
+  assertHostnameResolvesToAllowedIps,
+  makeGuardedDnsLookup,
+  resolveOutboundProxy,
+  sanitizeProxyErrorMessage,
+  type OutboundDnsLookup,
+} from '../../kernel/outbound-proxy.ts'
 
 export {
+  OutboundProxyError,
   createPrivateHostAllowlistMatcher,
   isPrivateOrNonPublicIp,
   isPrivateOrNonPublicIpv4,
@@ -94,60 +102,38 @@ export function assertSafeClientLlmUrl(rawUrl: string): URL {
   return assertSafeLlmUrl(rawUrl, () => false)
 }
 
+type ProxyAgentInitOptions = Exclude<ConstructorParameters<typeof ProxyAgent>[0], string>
+type ProxyAgentTlsOptions = NonNullable<ProxyAgentInitOptions['requestTls']>
+
 export function createByokSsrfGuard(options: {
   allowPrivateHosts?: readonly string[] | undefined
   isRegisteredDestination?: ((url: URL) => boolean) | undefined
   assertDestinationAllowed?: ((url: URL) => void) | undefined
+  env?: NodeJS.ProcessEnv | undefined
+  lookup?: OutboundDnsLookup | undefined
+  proxyTls?: ProxyAgentTlsOptions | undefined
+  proxyRequestTls?: ProxyAgentTlsOptions | undefined
 } = {}): ByokSsrfGuard {
   const rules = compileAllowlist(options.allowPrivateHosts ?? [])
 
-  const assertSafeUrl = (rawUrl: string | URL): URL => assertSafeLlmUrl(rawUrl, url =>
-    options.isRegisteredDestination?.(url) === true
-    || hostnameMatchesRules(stripIpv6Brackets(url.hostname), effectivePort(url), rules))
-
-  const makeGuardedLookup = (port: number, registered: boolean) => (
-    hostname: string,
-    lookupOptions: LookupOptions,
-    callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
-  ): void => {
-    const bareHost = stripIpv6Brackets(hostname)
-    const hostAllowlisted = hostnameMatchesRules(bareHost, port, rules)
-
-    dnsLookup(hostname, { ...lookupOptions, all: true }, (err, addresses) => {
-      if (err !== null) {
-        callback(err, [])
-        return
-      }
-      if (!Array.isArray(addresses) || addresses.length === 0) {
-        callback(new ByokSsrfError(`无法解析 BYOK 主机 "${hostname}"。`) as NodeJS.ErrnoException, [])
-        return
-      }
-      for (const entry of addresses) {
-        const ip = entry.address
-        const allowed = registered || hostAllowlisted || ipMatchesRules(ip, port, rules)
-        if (isAlwaysForbiddenIp(ip) || (!allowed && isPrivateOrNonPublicIp(ip))) {
-          callback(
-            new ByokSsrfError(`BYOK 主机 "${hostname}" 解析到受限地址 ${ip}（回环/私网/链路本地/元数据），已拦截。`) as NodeJS.ErrnoException,
-            [],
-          )
-          return
-        }
-      }
-      if (lookupOptions.all === true) {
-        callback(null, addresses)
-      } else {
-        const first = addresses[0]!
-        callback(null, first.address, first.family)
-      }
-    })
+  const isExplicitlyPrivateOrRegistered = (url: URL): boolean => {
+    const bareHost = stripIpv6Brackets(url.hostname)
+    const port = effectivePort(url)
+    return options.isRegisteredDestination?.(url) === true
+      || hostnameMatchesRules(bareHost, port, rules)
+      || (isIP(bareHost) !== 0 && ipMatchesRules(bareHost, port, rules))
   }
+
+  const assertSafeUrl = (rawUrl: string | URL): URL => assertSafeLlmUrl(rawUrl, isExplicitlyPrivateOrRegistered)
 
   type AgentConnectLookup = NonNullable<ConstructorParameters<typeof Agent>[0]> extends { connect?: infer C }
     ? C extends { lookup?: infer L } ? L : never
     : never
 
   const agents = new Map<string, Agent>()
-  const getAgent = (url: URL): Agent => {
+  const proxyAgents = new Map<string, ProxyAgent>()
+
+  const getDirectAgent = (url: URL): Agent => {
     const port = effectivePort(url)
     const registered = options.isRegisteredDestination?.(url) === true
     const key = `${port}:${registered}`
@@ -155,10 +141,29 @@ export function createByokSsrfGuard(options: {
     if (existing !== undefined) return existing
     const created = new Agent({
       connect: {
-        lookup: makeGuardedLookup(port, registered) as AgentConnectLookup,
+        lookup: makeGuardedDnsLookup(port, {
+          rules,
+          registered,
+          lookup: options.lookup,
+          createError: message => new ByokSsrfError(message),
+        }) as AgentConnectLookup,
       },
     })
     agents.set(key, created)
+    return created
+  }
+
+  const getProxyAgent = (proxyUrl: URL, authorizationHeader: string | undefined): ProxyAgent => {
+    const key = `${proxyUrl.origin}|${authorizationHeader ?? ''}`
+    const existing = proxyAgents.get(key)
+    if (existing !== undefined) return existing
+    const created = new ProxyAgent({
+      uri: proxyUrl.origin,
+      ...(authorizationHeader === undefined ? {} : { token: authorizationHeader }),
+      ...(options.proxyTls === undefined ? {} : { proxyTls: options.proxyTls }),
+      ...(options.proxyRequestTls === undefined ? {} : { requestTls: options.proxyRequestTls }),
+    })
+    proxyAgents.set(key, created)
     return created
   }
 
@@ -187,26 +192,66 @@ export function createByokSsrfGuard(options: {
       options.assertDestinationAllowed?.(currentUrl)
     }
 
+    const activeEnv = options.env ?? process.env
+
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-      const response = globalThis.fetch !== ORIGINAL_GLOBAL_FETCH
-        ? await globalThis.fetch(currentUrl, {
-            ...(method === undefined ? {} : { method }),
-            headers,
-            ...(body === undefined || body === null ? {} : { body }),
-            ...(signal === undefined || signal === null ? {} : { signal }),
-            redirect: 'manual',
-          })
-        : await undiciFetch(currentUrl, {
+      let response: Awaited<ReturnType<typeof globalThis.fetch>> | Awaited<ReturnType<typeof undiciFetch>>
+
+      if (globalThis.fetch !== ORIGINAL_GLOBAL_FETCH) {
+        response = await globalThis.fetch(currentUrl, {
+          ...(method === undefined ? {} : { method }),
+          headers,
+          ...(body === undefined || body === null ? {} : { body }),
+          ...(signal === undefined || signal === null ? {} : { signal }),
+          redirect: 'manual',
+        })
+      } else {
+        const forceDirect = isExplicitlyPrivateOrRegistered(currentUrl)
+        const proxy = resolveOutboundProxy(currentUrl, { env: activeEnv, forceDirect })
+        if (proxy !== undefined) {
+          await assertHostnameResolvesToAllowedIps(
+            stripIpv6Brackets(currentUrl.hostname),
+            effectivePort(currentUrl),
+            {
+              rules,
+              registered: false,
+              lookup: options.lookup,
+              createError: message => new ByokSsrfError(message),
+            },
+          )
+          response = await undiciFetch(currentUrl, {
             ...(method === undefined ? {} : { method }),
             headers: Array.from(headers.entries()),
             ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
             ...(signal === undefined || signal === null ? {} : { signal }),
             redirect: 'manual',
-            dispatcher: getAgent(currentUrl),
+            dispatcher: getProxyAgent(proxy.proxyUrl, proxy.authorizationHeader),
+          }).catch((error: unknown) => {
+            if (signal?.aborted) throw error
+            if (error instanceof ByokSsrfError) throw error
+            if (error instanceof Error && error.cause instanceof ByokSsrfError) throw error.cause
+            const rawMsg = error instanceof Error ? error.message : String(error)
+            const causeMsg = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : ''
+            throw new OutboundProxyError(
+              'OUTBOUND_PROXY_FAILED',
+              sanitizeProxyErrorMessage(`通过环境代理 ${proxy.sanitizedProxy} 连接失败（${rawMsg}${causeMsg}）`, proxy.proxyUrl),
+            )
+          })
+        } else {
+          response = await undiciFetch(currentUrl, {
+            ...(method === undefined ? {} : { method }),
+            headers: Array.from(headers.entries()),
+            ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
+            ...(signal === undefined || signal === null ? {} : { signal }),
+            redirect: 'manual',
+            dispatcher: getDirectAgent(currentUrl),
           }).catch((error: unknown) => {
             if (error instanceof Error && error.cause instanceof ByokSsrfError) throw error.cause
             throw error
           })
+        }
+      }
+
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response as unknown as Response
       }
@@ -247,8 +292,12 @@ export function createByokSsrfGuard(options: {
     assertSafeUrl,
     fetch: safeFetch,
     close: async () => {
-      await Promise.all([...agents.values()].map(agent => agent.close().catch(() => undefined)))
+      await Promise.all([
+        ...[...agents.values()].map(agent => agent.close().catch(() => undefined)),
+        ...[...proxyAgents.values()].map(agent => agent.close().catch(() => undefined)),
+      ])
       agents.clear()
+      proxyAgents.clear()
     },
   }
 }

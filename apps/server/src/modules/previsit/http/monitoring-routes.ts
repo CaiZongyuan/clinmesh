@@ -5,7 +5,7 @@ import {
   validatePrevisitServiceModelRequestSchema,
 } from '@clinmesh/contracts/previsit-monitor'
 import { apiErrorBody, deploymentPolicyErrorResponse, invalidInputResponse } from '../../../http/http-helpers.ts'
-import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
+import { ByokSsrfError, OutboundProxyError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import {
   CredentialStoreError,
   DeploymentPolicyError,
@@ -32,6 +32,9 @@ export function createPrevisitMonitoringRoutes(deps: PrevisitMonitoringRoutesDep
     }
     if (error instanceof ByokSsrfError) {
       return c.json(apiErrorBody(c, error.code, error.message), 400)
+    }
+    if (error instanceof OutboundProxyError) {
+      return c.json(apiErrorBody(c, error.code, error.message), error.status)
     }
     if (error instanceof DeploymentPolicyError) {
       return deploymentPolicyErrorResponse(c, error)

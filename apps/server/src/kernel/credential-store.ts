@@ -10,7 +10,9 @@ import {
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -20,6 +22,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { parseEnv } from 'node:util'
 import {
   credentialProviderKindSchema,
   type CredentialProviderKind,
@@ -36,6 +39,7 @@ import { createPortToken } from './unit-of-work.ts'
 
 export const DEFAULT_SERVER_CREDENTIALS_FILENAME = 'server-credentials.enc.json'
 export const DEFAULT_SANDBOX_MASTER_KEY_FILENAME = '.dev-credential-master-key'
+export const DEFAULT_DEVELOPMENT_ENV_FILENAME = 'development.env'
 const MINIMUM_MASTER_KEY_LENGTH = 32
 const FILE_SCHEMA_VERSION = 'clinmesh.server-credentials.v1' as const
 const HKDF_SALT = Buffer.from('clinmesh-credential-store-v1', 'utf8')
@@ -303,20 +307,171 @@ function writeAtomicSecureFile(filePath: string, content: string): void {
   }
 }
 
-function resolveOrBootstrapSandboxMasterKey(runtimeDataDir: string | undefined): string {
-  if (runtimeDataDir === undefined) {
-    return randomBytes(32).toString('hex')
+function readSecureTextFileIfRegular(filePath: string): string | undefined {
+  let fd: number
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  } catch {
+    return undefined
   }
-  const keyFilePath = join(resolve(runtimeDataDir), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
-  if (existsSync(keyFilePath)) {
-    const existing = readFileSync(keyFilePath, 'utf8').trim()
-    if (existing.length >= MINIMUM_MASTER_KEY_LENGTH) {
-      return existing
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return undefined
+    return readFileSync(fd, 'utf8')
+  } catch {
+    return undefined
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function readDevelopmentEnvMasterKey(runtimeDataDir: string): string | undefined {
+  const raw = readSecureTextFileIfRegular(join(resolve(runtimeDataDir), DEFAULT_DEVELOPMENT_ENV_FILENAME))
+  if (raw === undefined) return undefined
+  try {
+    const parsed = parseEnv(raw)
+    const key = parsed.CLINMESH_CREDENTIAL_MASTER_KEY?.trim()
+    return key !== undefined && key.length >= MINIMUM_MASTER_KEY_LENGTH ? key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readLegacySandboxMasterKey(runtimeDataDir: string): string | undefined {
+  const raw = readSecureTextFileIfRegular(join(resolve(runtimeDataDir), DEFAULT_SANDBOX_MASTER_KEY_FILENAME))
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  return trimmed.length >= MINIMUM_MASTER_KEY_LENGTH ? trimmed : undefined
+}
+
+function peekExistingCredentialKeyVersions(filePath: string): {
+  readonly exists: boolean
+  readonly activeKeyVersion?: string | undefined
+  readonly entryKeyVersions: ReadonlySet<string>
+} {
+  const snapshot = captureCredentialFileSnapshot(filePath)
+  if (!snapshot.exists || snapshot.rawText === undefined) {
+    return { exists: false, entryKeyVersions: new Set() }
+  }
+  try {
+    const parsed = parseCredentialFileText(snapshot.rawText)
+    const entryKeyVersions = new Set<string>()
+    for (const entry of Object.values(parsed.entries)) {
+      entryKeyVersions.add(entry.keyVersion)
+    }
+    return {
+      exists: true,
+      activeKeyVersion: parsed.activeKeyVersion,
+      entryKeyVersions,
+    }
+  } catch {
+    return { exists: true, entryKeyVersions: new Set() }
+  }
+}
+
+export type SandboxMasterKeySource = 'development-env' | 'legacy-key-file' | 'generated'
+
+export interface SandboxMasterKeySelection {
+  readonly activeKey?: DerivedMasterKey | undefined
+  readonly activeRawKey?: string | undefined
+  readonly source?: SandboxMasterKeySource | undefined
+  readonly additionalKeys: readonly DerivedMasterKey[]
+  readonly mismatchExpectedVersion?: string | undefined
+}
+
+export function resolveSandboxMasterKeySelection(options: {
+  readonly runtimeDataDir?: string | undefined
+  readonly filePath: string
+  readonly allowGenerate: boolean
+}): SandboxMasterKeySelection {
+  const existingFile = peekExistingCredentialKeyVersions(options.filePath)
+
+  if (options.runtimeDataDir === undefined) {
+    if (!options.allowGenerate || existingFile.exists) {
+      return {
+        additionalKeys: [],
+        ...(existingFile.exists && existingFile.activeKeyVersion !== undefined
+          ? { mismatchExpectedVersion: existingFile.activeKeyVersion }
+          : {}),
+      }
+    }
+    const generated = randomBytes(32).toString('hex')
+    const derived = deriveMasterKey(generated, 'Sandbox ephemeral master key')
+    return {
+      activeKey: derived,
+      activeRawKey: generated,
+      source: 'generated',
+      additionalKeys: [],
     }
   }
+
+  const candidates: Array<{
+    readonly source: Exclude<SandboxMasterKeySource, 'generated'>
+    readonly rawKey: string
+    readonly derived: DerivedMasterKey
+  }> = []
+  const seenVersions = new Set<string>()
+  const pushCandidate = (
+    source: Exclude<SandboxMasterKeySource, 'generated'>,
+    rawKey: string | undefined,
+    label: string,
+  ): void => {
+    if (rawKey === undefined) return
+    const derived = deriveMasterKey(rawKey, label)
+    if (seenVersions.has(derived.keyVersion)) return
+    seenVersions.add(derived.keyVersion)
+    candidates.push({ source, rawKey, derived })
+  }
+
+  pushCandidate('development-env', readDevelopmentEnvMasterKey(options.runtimeDataDir), 'Sandbox development.env master key')
+  pushCandidate('legacy-key-file', readLegacySandboxMasterKey(options.runtimeDataDir), 'Sandbox legacy master key file')
+
+  if (existingFile.exists) {
+    const matched = candidates.find(candidate => candidate.derived.keyVersion === existingFile.activeKeyVersion)
+      ?? candidates.find(candidate => existingFile.entryKeyVersions.has(candidate.derived.keyVersion))
+    if (matched !== undefined) {
+      return {
+        activeKey: matched.derived,
+        activeRawKey: matched.rawKey,
+        source: matched.source,
+        additionalKeys: candidates
+          .filter(candidate => candidate.derived.keyVersion !== matched.derived.keyVersion)
+          .map(candidate => candidate.derived),
+      }
+    }
+    // 已有加密凭据库但任何候选主密钥都不匹配时，绝不静默生成新的 .dev-credential-master-key 覆盖或污染现场。
+    return {
+      additionalKeys: candidates.map(candidate => candidate.derived),
+      ...(existingFile.activeKeyVersion !== undefined
+        ? { mismatchExpectedVersion: existingFile.activeKeyVersion }
+        : {}),
+    }
+  }
+
+  if (candidates.length > 0) {
+    const first = candidates[0]!
+    return {
+      activeKey: first.derived,
+      activeRawKey: first.rawKey,
+      source: first.source,
+      additionalKeys: candidates.slice(1).map(candidate => candidate.derived),
+    }
+  }
+
+  if (!options.allowGenerate) {
+    return { additionalKeys: [] }
+  }
+
+  const keyFilePath = join(resolve(options.runtimeDataDir), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
   const generated = randomBytes(32).toString('hex')
   writeAtomicSecureFile(keyFilePath, `${generated}\n`)
-  return generated
+  const derived = deriveMasterKey(generated, 'Sandbox auto-bootstrapped master key')
+  return {
+    activeKey: derived,
+    activeRawKey: generated,
+    source: 'generated',
+    additionalKeys: [],
+  }
 }
 
 interface CredentialFileSnapshot {
@@ -491,6 +646,7 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
   readonly filePath: string
   readonly worldMode: WorldMode
   readonly #activeKey: DerivedMasterKey | undefined
+  readonly #mismatchExpectedVersion: string | undefined
   readonly #keyRingByVersion = new Map<string, DerivedMasterKey>()
   readonly #now: () => Date
   readonly #lockTimeoutMs: number
@@ -510,14 +666,27 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
     if (explicitMasterKey !== undefined && explicitMasterKey.length > 0) {
       const derived = deriveMasterKey(explicitMasterKey, 'CLINMESH_CREDENTIAL_MASTER_KEY')
       this.#activeKey = derived
+      this.#mismatchExpectedVersion = undefined
       this.#keyRingByVersion.set(derived.keyVersion, derived)
     } else if (options.worldMode === 'sandbox' && options.autoBootstrapSandboxKey !== false) {
-      const sandboxKey = resolveOrBootstrapSandboxMasterKey(options.runtimeDataDir)
-      const derived = deriveMasterKey(sandboxKey, 'Sandbox auto-bootstrapped master key')
-      this.#activeKey = derived
-      this.#keyRingByVersion.set(derived.keyVersion, derived)
+      const selection = resolveSandboxMasterKeySelection({
+        runtimeDataDir: options.runtimeDataDir,
+        filePath: this.filePath,
+        allowGenerate: true,
+      })
+      this.#activeKey = selection.activeKey
+      this.#mismatchExpectedVersion = selection.mismatchExpectedVersion
+      if (selection.activeKey !== undefined) {
+        this.#keyRingByVersion.set(selection.activeKey.keyVersion, selection.activeKey)
+      }
+      for (const extra of selection.additionalKeys) {
+        if (!this.#keyRingByVersion.has(extra.keyVersion)) {
+          this.#keyRingByVersion.set(extra.keyVersion, extra)
+        }
+      }
     } else {
       this.#activeKey = undefined
+      this.#mismatchExpectedVersion = undefined
     }
 
     for (const rawPrev of options.previousMasterKeys ?? []) {
@@ -544,6 +713,12 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
 
   #requireActiveKey(featureName = 'credential store'): DerivedMasterKey {
     if (this.#activeKey === undefined) {
+      if (this.#mismatchExpectedVersion !== undefined) {
+        throw new CredentialStoreError(
+          'CREDENTIAL_MASTER_KEY_MISMATCH',
+          `Existing credential store requires master key version "${this.#mismatchExpectedVersion}" before using ${featureName}. Set CLINMESH_CREDENTIAL_MASTER_KEY (or restore matching .data/development.env / .data/.dev-credential-master-key); refusing to generate a conflicting key.`,
+        )
+      }
       throw new CredentialStoreError(
         'CREDENTIAL_MASTER_KEY_REQUIRED',
         `CLINMESH_CREDENTIAL_MASTER_KEY is required in ${this.worldMode} mode before starting or using ${featureName}`,
@@ -596,6 +771,9 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
   }
 
   assertReadyForDecryption(featureName: string): void {
+    if (this.worldMode === 'sandbox' && this.#activeKey === undefined && this.#mismatchExpectedVersion === undefined) {
+      this.#readFile()
+    }
     this.#requireActiveKey(featureName)
     const file = this.#readFile()
     if (file === undefined) return
