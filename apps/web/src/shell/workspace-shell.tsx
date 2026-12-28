@@ -510,7 +510,7 @@ function UserMenu({
                       return (
                         <DropdownMenuRadioItem
                           aria-label={label}
-                          className="min-h-14 items-start rounded-lg border border-border/90 bg-card px-2.5 py-2 pr-7 transition-colors hover:border-info/50 hover:bg-accent/40 focus:bg-accent/40 data-highlighted:border-info/50 data-highlighted:bg-accent/40 aria-checked:border-info aria-checked:bg-info/10 aria-checked:shadow-2xs"
+                          className="min-h-14 items-start rounded-lg border border-border bg-card px-2.5 py-2 pr-7 transition-colors hover:border-info/50 hover:bg-accent/40 focus:bg-accent/40 data-highlighted:border-info/50 data-highlighted:bg-accent/40 aria-checked:border-info aria-checked:bg-info/10"
                           disabled={roleChangePending || identityChangeBlocked}
                           title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
                           key={role.id}
@@ -618,7 +618,7 @@ function UserMenu({
             >
               {themeOptions.map(option => (
                 <DropdownMenuRadioItem
-                  className="justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-2xs aria-checked:ring-1 aria-checked:ring-border/80 [&>[data-slot=dropdown-menu-radio-item-indicator]]:hidden"
+                  className="justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-card aria-checked:text-foreground aria-checked:ring-1 aria-checked:ring-border/80 [&>[data-slot=dropdown-menu-radio-item-indicator]]:hidden"
                   key={option.value}
                   value={option.value}
                 >

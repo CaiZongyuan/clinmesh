@@ -244,7 +244,7 @@
   --info-foreground: #ffffff;
   --brand: var(--info);
   --brand-foreground: var(--info-foreground);
-  --surface-shadow: 0 12px 32px -4px rgb(15 23 42 / 0.14), 0 4px 12px -2px rgb(15 23 42 / 0.08), 0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent);
+  --surface-shadow: 0 6px 16px -4px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.05);
   --surface-1: var(--card);
   --surface-2: var(--muted);
   --surface-3: var(--secondary);
@@ -371,7 +371,7 @@
   --border: #ffffff1f;
   --input: #848b96;
   --sidebar: #1b1b1c;
-  --surface-shadow: 0 16px 36px -4px rgb(0 0 0 / 0.56), 0 4px 12px -2px rgb(0 0 0 / 0.36), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --surface-shadow: 0 10px 24px -6px rgb(0 0 0 / 0.42), 0 2px 8px -2px rgb(0 0 0 / 0.28);
   --specimen-cap-purple: #c084fc;
   --specimen-cap-yellow: #facc15;
   --specimen-cap-blue: #38bdf8;
@@ -506,7 +506,7 @@
   box-shadow: var(--clinmesh-glow);
 }
 
-/* 消费主题语义阴影令牌：仅作用于临时覆盖层（Menu/Popover/Dialog/Select 等），普通卡片坚持纯边界无常驻阴影。
+/* 消费主题语义阴影令牌：仅作用于临时覆盖层（Menu/Popover/Dialog/Select 等），保持轻柔利落；普通卡片坚持纯边界无常驻阴影。
  * 归入 @layer components 以便调用处显式 shadow-* utility 仍可覆盖，不再吞掉 Tailwind 样式。 */
 @layer components {
   :where(
@@ -520,8 +520,8 @@
   ) {
     box-shadow: var(
       --surface-shadow,
-      0 12px 32px -4px rgb(15 23 42 / 0.14),
-      0 4px 12px -2px rgb(15 23 42 / 0.08)
+      0 6px 16px -4px rgb(15 23 42 / 0.08),
+      0 2px 6px -2px rgb(15 23 42 / 0.05)
     );
   }
 }

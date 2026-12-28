@@ -412,7 +412,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#2b61d1',
         ring: '#2b61d1',
         radius: '0.625rem',
-        'surface-shadow': '0 10px 28px -4px rgb(15 23 42 / 0.12), 0 3px 10px -2px rgb(15 23 42 / 0.06), 0 0 0 1px rgb(15 23 42 / 0.04)',
+        'surface-shadow': '0 6px 16px -4px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.05)',
       },
       dark: {
         'app-shell': '#111216',
@@ -434,7 +434,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#7da8ff',
         ring: '#7da8ff',
         radius: '0.625rem',
-        'surface-shadow': '0 14px 32px -4px rgb(0 0 0 / 0.48), 0 4px 12px -2px rgb(0 0 0 / 0.30), 0 0 0 1px rgb(255 255 255 / 0.08)',
+        'surface-shadow': '0 10px 24px -6px rgb(0 0 0 / 0.42), 0 2px 8px -2px rgb(0 0 0 / 0.28)',
       },
     },
   }),
@@ -499,7 +499,7 @@ export const BUILT_IN_THEMES: readonly BuiltInTheme[] = [
         brand: '#1e5bb8',
         ring: '#1e5bb8',
         radius: '0.25rem',
-        'surface-shadow': '0 10px 26px -4px rgb(15 23 42 / 0.14), 0 2px 8px -2px rgb(15 23 42 / 0.08), 0 0 0 1px rgb(15 23 42 / 0.05)',
+        'surface-shadow': '0 6px 16px -4px rgb(15 23 42 / 0.09), 0 2px 6px -2px rgb(15 23 42 / 0.05)',
       },
       dark: {
         'app-shell': '#161d27',

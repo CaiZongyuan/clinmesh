@@ -17,6 +17,7 @@ const uiPrimitivesMetricsSchema = z.object({
   cardRadiusPx: z.number(),
   cardBoxShadow: z.string(),
   menuBorderWidthPx: z.number(),
+  menuBorderColor: z.string(),
   menuBoxShadow: z.string(),
   table: z.object({
     fontSizePx: z.number(),
@@ -84,6 +85,8 @@ test('enforces real @clinmesh/ui Button, Input, Card, and Table computed geometr
   // Resting Card keeps hairline ring only (zero offset & zero blur, no floating drop shadow).
   expect(metrics.cardBoxShadow).not.toMatch(/[1-9]\d*px\s+[1-9]\d*px/)
   expect(metrics.menuBorderWidthPx).toBeGreaterThanOrEqual(1)
+  expect(metrics.menuBorderColor).not.toBe('rgba(0, 0, 0, 0)')
+  expect(metrics.menuBorderColor).not.toBe('rgb(255, 255, 255)')
   expect(metrics.menuBoxShadow).not.toBe('none')
   expect(metrics.menuBoxShadow).toMatch(/[1-9]\d*px\s+[1-9]\d*px/)
   expect(metrics.table.fontSizePx).toBe(13)

@@ -85,6 +85,7 @@ const metrics = {
   cardRadiusPx: parsePx(cardStyle.borderTopLeftRadius),
   cardBoxShadow: cardStyle.boxShadow,
   menuBorderWidthPx: parsePx(menuStyle.borderTopWidth),
+  menuBorderColor: menuStyle.borderTopColor,
   menuBoxShadow: menuStyle.boxShadow,
   table: {
     fontSizePx: parsePx(tableStyle.fontSize),
