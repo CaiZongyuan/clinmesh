@@ -40,14 +40,19 @@ export function isEnvProxyEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   return env.NODE_USE_ENV_PROXY?.trim() === '1'
 }
 
+const KNOWN_PROXY_SCHEMES = new Set(['http:', 'https:', 'socks:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:', 'ftp:'])
+
 export function sanitizeProxyUrlForLogs(raw: string | URL): string {
   try {
     const parsed = raw instanceof URL ? new URL(raw.href) : new URL(raw.trim())
+    if (parsed.host.length === 0 || !KNOWN_PROXY_SCHEMES.has(parsed.protocol)) {
+      return '[invalid-proxy-url]'
+    }
     parsed.username = ''
     parsed.password = ''
     return `${parsed.protocol}//${parsed.host}`
   } catch {
-    return String(raw).trim().replace(/:\/\/[^/@\s]+@/g, '://[redacted]@')
+    return '[invalid-proxy-url]'
   }
 }
 
@@ -153,15 +158,8 @@ export function isHostBypassedByNoProxy(targetUrl: URL, noProxyRaw: string | und
       if (targetHost.startsWith(prefix)) return true
       continue
     }
-    if (pattern.startsWith('*.') || pattern.startsWith('.')) {
-      const suffix = pattern.replace(/^\*?\./, '')
-      if (suffix.length > 0 && (targetHost === suffix || targetHost.endsWith(`.${suffix}`))) {
-        return true
-      }
-      continue
-    }
-    if (pattern.startsWith('*')) {
-      const suffix = pattern.slice(1).replace(/^\./, '')
+    if (pattern.startsWith('*') || pattern.startsWith('.')) {
+      const suffix = pattern.replace(/^\*?\./, '').replace(/^\*/, '')
       if (suffix.length > 0 && (targetHost === suffix || targetHost.endsWith(`.${suffix}`))) {
         return true
       }

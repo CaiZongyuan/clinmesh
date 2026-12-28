@@ -1,4 +1,4 @@
-import { ByokSsrfError, OutboundProxyError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
+import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
   compactAgentSessionRequestSchema,
@@ -55,6 +55,7 @@ import {
   DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
+  OutboundProxyError,
   WorkspaceContextError,
   type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'

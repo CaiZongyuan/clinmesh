@@ -528,10 +528,11 @@ export function readServerStartupConfig(
     filePath: credentialsPath,
     allowGenerate: false,
   })
-  const preferLegacyKeyFile = existsSync(legacyKey)
-    && (sandboxKeySelection.source === 'legacy-key-file' || sandboxKeySelection.source === undefined)
+  const withholdDevMasterKey = sandboxKeySelection.mismatchExpectedVersion !== undefined
+    || (existsSync(legacyKey)
+      && (sandboxKeySelection.source === 'legacy-key-file' || sandboxKeySelection.source === undefined))
   const missing = required.filter(key => environment[key] === undefined
-    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !preferLegacyKeyFile))
+    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !withholdDevMasterKey))
   if (missing.length === 0 || resolveConfiguredWorldMode(startup.data, startDirectory, undefined) !== 'sandbox') {
     const config = readServerConfig(environment, startDirectory)
     return {

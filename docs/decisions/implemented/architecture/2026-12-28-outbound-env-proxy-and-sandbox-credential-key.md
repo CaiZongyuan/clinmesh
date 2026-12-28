@@ -22,8 +22,10 @@ ClinMesh 在以下两类本地开发与受限网络部署场景存在可复现�
    - `connectDashScopeWebSocket` 通过经认证的 HTTP/HTTPS `CONNECT` 隧道承载 `wss://` 握手（透传 `Authorization: Bearer` 与 `X-DashScope-WorkSpace`，隧道建连成功后清除连接超时避免误断长连接，支持 `AbortSignal` 与连接失败清理）。
 
 3. **统一 `sandbox` 凭据主密钥按密文版本匹配（`live` 零改动）**：
-   - 在 `ServerCredentialStore` 与 `readServerStartupConfig` 共用 `resolveSandboxMasterKeySelection`：仅在 `worldMode === 'sandbox'` 且未显式传入 `CLINMESH_CREDENTIAL_MASTER_KEY` 时，按 `.data/server-credentials.enc.json` 的 `activeKeyVersion`（及条目 `keyVersion`）同时匹配 `.data/development.env` 中的主密钥（只读该字段，不加载认证/演示口令）与旧版 `.data/.dev-credential-master-key`。
-   - 若既有凭据文件与所有候选密钥均不匹配，则 fail-closed 报错 `CREDENTIAL_MASTER_KEY_MISMATCH` 且**拒绝**生成新的 `.dev-credential-master-key` 污染目录；仅在全新的空沙箱目录且无候选密钥时自动生成 `0600` 的 `.dev-credential-master-key`。`readServerStartupConfig` 仅在旧文件确为当前有效密钥源时才让位给 `.dev-credential-master-key`，防止残留文件遮蔽 `.data/development.env`。`worldMode === 'live'` 保持完全忽略两份本地文件，缺显式主密钥时确定拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。
+   - 在 `ServerCredentialStore` 与 `readServerStartupConfig` 共用 `resolveSandboxMasterKeySelection`：仅在 `worldMode === 'sandbox'` 且未显式传入 `CLINMESH_CREDENTIAL_MASTER_KEY` 时，按 `.data/server-credentials.enc.json` 的 `activeKeyVersion`（及条目 `keyVersion`）同时匹配 `.data/development.env` 中的主密钥（只读经 schema 校验的该字段，不加载认证/演示口令）与旧版 `.data/.dev-credential-master-key`。
+   - 若既有凭据文件与所有候选密钥均不匹配，则 fail-closed 报错 `CREDENTIAL_MASTER_KEY_MISMATCH` 且**拒绝**生成新的 `.dev-credential-master-key` 污染目录（`readServerStartupConfig` 亦不再注入不匹配的开发主密钥覆盖 `activeKeyVersion`）；仅在全新的空沙箱目录且无候选密钥时自动生成 `0600` 的 `.dev-credential-master-key`。`worldMode === 'live'` 保持完全忽略两份本地文件，缺显式主密钥时确定拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。
+
+部分取代关系：本决策部分更新[8 项部署策略、服务端加密凭据存储与能力矩阵扩展](2026-12-08-deployment-policy-and-encrypted-credentials.md#decision)与[本机开发启动配置与离线资料准备](../process/2026-12-09-development-bootstrap.md#decision)中关于 `sandbox` 缺失显式 `CLINMESH_CREDENTIAL_MASTER_KEY` 时回退与覆盖 `.data/.dev-credential-master-key` 的条款，两份原决策中的其余加密、轮换、开发自举与 `live` 隔离条款继续有效。
 
 ## Alternatives considered
 

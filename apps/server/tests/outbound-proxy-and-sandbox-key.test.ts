@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws'
 import { readServerStartupConfig } from '../src/config.ts'
 import { classifyLlmError } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import { ByokSsrfError, createByokSsrfGuard } from '../src/infrastructure/agents/byok-ssrf-guard.ts'
+import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
   connectDashScopeWebSocket,
   VoiceServiceError,
@@ -21,6 +22,7 @@ import {
   DEFAULT_SERVER_CREDENTIALS_FILENAME,
   OutboundProxyError,
   ServerCredentialStore,
+  effectivePort,
   isEnvProxyEnabled,
   isHostBypassedByNoProxy,
   resolveOutboundProxy,
@@ -116,14 +118,20 @@ async function startMockConnectProxy(options: {
   readonly expectedProxyAuth?: string | undefined
   readonly rejectWithStatus?: number | undefined
   readonly stallConnect?: boolean | undefined
+  readonly tlsCert?: { key: string; cert: string } | undefined
 }): Promise<MockConnectProxy> {
   const connectRequests: Array<{ target: string; proxyAuthorization?: string | undefined }> = []
   const openSockets = new Set<net.Socket>()
 
-  const server = http.createServer((_req, res) => {
-    res.writeHead(405)
-    res.end('CONNECT only')
-  })
+  const server = options.tlsCert === undefined
+    ? http.createServer((_req, res) => {
+        res.writeHead(405)
+        res.end('CONNECT only')
+      })
+    : https.createServer(options.tlsCert, (_req, res) => {
+        res.writeHead(405)
+        res.end('CONNECT only')
+      })
 
   server.on('connect', (req, clientSocket, head) => {
     const socket = clientSocket as net.Socket
@@ -241,6 +249,18 @@ describe('outbound-proxy helpers and NO_PROXY matching', () => {
     expect(isHostBypassedByNoProxy(new URL('https://api.example.com:8443/v1'), 'api.example.com:8443')).toBe(true)
     expect(isHostBypassedByNoProxy(new URL('https://api.example.com/v1'), 'api.example.com:8443')).toBe(false)
     expect(isHostBypassedByNoProxy(new URL('https://api.example.com/v1'), '*')).toBe(true)
+
+    // Default wss:// port is 443 (not 80), matching :443 NO_PROXY rules
+    expect(effectivePort(new URL('wss://dashscope.aliyuncs.com/api-ws/v1/inference'))).toBe(443)
+    expect(effectivePort(new URL('ws://onprem.local/asr'))).toBe(80)
+    expect(isHostBypassedByNoProxy(
+      new URL('wss://dashscope.aliyuncs.com/api-ws/v1/inference'),
+      'dashscope.aliyuncs.com:443',
+    )).toBe(true)
+    expect(isHostBypassedByNoProxy(
+      new URL('wss://dashscope.aliyuncs.com/api-ws/v1/inference'),
+      'dashscope.aliyuncs.com:80',
+    )).toBe(false)
   })
 
   it('fails closed on unsupported or malformed proxy URLs and redacts proxy credentials', () => {
@@ -268,12 +288,31 @@ describe('outbound-proxy helpers and NO_PROXY matching', () => {
       expect(proxyErr.message).not.toContain('alice')
     }
 
-    expect(() => resolveOutboundProxy(target, {
-      env: {
-        NODE_USE_ENV_PROXY: '1',
-        HTTPS_PROXY: 'not-a-valid-proxy-url',
-      },
-    })).toThrowError(OutboundProxyError)
+    for (const malformed of [
+      'not-a-valid-proxy-url',
+      'http://u:p@ss-secret@host:bad',
+      'http://u:space secret@host:bad',
+      '1u:raw-secret@host:7890',
+      'alice:raw-secret@host:7890',
+    ]) {
+      try {
+        resolveOutboundProxy(target, {
+          env: {
+            NODE_USE_ENV_PROXY: '1',
+            HTTPS_PROXY: malformed,
+          },
+        })
+        expect.unreachable(`should reject malformed proxy ${malformed}`)
+      } catch (error) {
+        expect(error).toBeInstanceOf(OutboundProxyError)
+        const proxyErr = error as OutboundProxyError
+        expect(proxyErr.code).toBe('OUTBOUND_PROXY_INVALID')
+        expect(proxyErr.message).not.toContain('ss-secret')
+        expect(proxyErr.message).not.toContain('space secret')
+        expect(proxyErr.message).not.toContain('raw-secret')
+        expect(proxyErr.message).not.toContain('alice:')
+      }
+    }
 
     const proxyUrl = new URL('http://alice:p%40ssword@127.0.0.1:7890')
     expect(sanitizeProxyUrlForLogs(proxyUrl)).toBe('http://127.0.0.1:7890')
@@ -304,7 +343,7 @@ describe('ByokSsrfGuard with NODE_USE_ENV_PROXY', () => {
         auth: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
         apiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
       })
-      if (req.url === '/redirect-public') {
+      if (req.url === '/redirect-public' || req.url === '/redirect-public/chat/completions') {
         res.writeHead(302, { location: `https://other.public.test:${httpsPort}/final` })
         res.end()
         return
@@ -381,6 +420,18 @@ describe('ByokSsrfGuard with NODE_USE_ENV_PROXY', () => {
     expect(proxy.connectRequests.length).toBe(beforeOnPremCount)
 
     // 3. Pre-proxy local DNS SSRF block (loopback, private, metadata, Clash Fake-IP) NEVER touches proxy
+    //    Even when a CIDR rule allows 10.0.0.0/8 for direct on-prem targets, a non-allowlisted hostname
+    //    resolving to 10.0.0.5 MUST NOT be routed to an external proxy.
+    const cidrGuard = createByokSsrfGuard({
+      allowPrivateHosts: ['10.0.0.0/8'],
+      env: {
+        NODE_USE_ENV_PROXY: '1',
+        HTTPS_PROXY: `http://clinmesh-proxy:proxy-secret-99@127.0.0.1:${proxy.port}`,
+      },
+      lookup,
+      proxyRequestTls: { ca: tlsCert.cert },
+    })
+    registerCleanup(() => cidrGuard.close())
     const beforeSsrfCount = proxy.connectRequests.length
     for (const evilHost of [
       'loopback.evil.test',
@@ -390,6 +441,7 @@ describe('ByokSsrfGuard with NODE_USE_ENV_PROXY', () => {
     ]) {
       await expect(guard.fetch(`https://${evilHost}:${httpsPort}/v1`)).rejects.toThrowError(ByokSsrfError)
     }
+    await expect(cidrGuard.fetch(`https://private.evil.test:${httpsPort}/v1`)).rejects.toThrowError(ByokSsrfError)
     expect(proxy.connectRequests.length).toBe(beforeSsrfCount)
 
     // 4. Cross-origin 302 redirect strips Authorization / x-api-key headers
@@ -442,6 +494,44 @@ describe('ByokSsrfGuard with NODE_USE_ENV_PROXY', () => {
     const directRes = await disabledProxyGuard.fetch(`http://127.0.0.1:${onPremPort}/v1`)
     expect(directRes.status).toBe(200)
     expect(proxy.connectRequests.length).toBe(beforeDisabled)
+
+    // 8. OpenAIChatCompletionsClient wired with followRedirects:false routes via HTTPS proxy and rejects 302
+    const httpsProxyCert = generateSelfSignedCert(['proxy.corp.test'])
+    const httpsProxy = await startMockConnectProxy({
+      tlsCert: httpsProxyCert,
+      expectedProxyAuth: expectedAuth,
+      routeTarget: (authority) => (
+        authority === `llm.public.test:${httpsPort}`
+          ? { host: '127.0.0.1', port: httpsPort }
+          : undefined
+      ),
+    })
+    const chatGuard = createByokSsrfGuard({
+      followRedirects: false,
+      env: {
+        NODE_USE_ENV_PROXY: '1',
+        HTTPS_PROXY: `https://clinmesh-proxy:proxy-secret-99@127.0.0.1:${httpsProxy.port}`,
+      },
+      lookup,
+      proxyTls: { ca: httpsProxyCert.cert },
+      proxyRequestTls: { ca: tlsCert.cert },
+    })
+    registerCleanup(() => chatGuard.close())
+    const chatDirect302 = await chatGuard.fetch(`https://llm.public.test:${httpsPort}/redirect-public`)
+    expect(chatDirect302.status).toBe(302)
+    expect(httpsProxy.connectRequests).toHaveLength(1)
+    const chatClient = new OpenAIChatCompletionsClient({
+      apiKey: 'sk-server-default',
+      baseUrl: `https://llm.public.test:${httpsPort}/redirect-public`,
+      fetch: chatGuard.fetch,
+    })
+    await expect(chatClient.completeJson({
+      model: 'synthetic-model',
+      schemaName: 'test',
+      jsonSchema: { type: 'object', properties: {} },
+      systemPrompt: 'sys',
+      userPayload: { hello: true },
+    })).rejects.toThrow(/redirects are disabled/)
   })
 
   it('fails closed when proxy is unreachable or invalid without leaking proxy credentials', async () => {
@@ -547,7 +637,73 @@ describe('connectDashScopeWebSocket with NODE_USE_ENV_PROXY', () => {
       'evil-fakeip.voice.test': '198.18.0.5',
     })
 
-    // 1. Proxied WSS handshake + text & binary frames
+    // 1. Proxied WSS handshake (including portless default wss:// -> CONNECT :443) + text & binary frames
+    const defaultPortProxy = await startMockConnectProxy({
+      expectedProxyAuth: expectedAuth,
+      routeTarget: (authority) => (
+        authority === 'dashscope.public.test:443'
+          ? { host: '127.0.0.1', port: wssPort }
+          : undefined
+      ),
+    })
+    const defaultPortUpstream = await connectDashScopeWebSocket(
+      {
+        token: 'sk-dashscope-token-xyz',
+        workspace: 'ws-clinic-01',
+        wsUrl: 'wss://dashscope.public.test/api-ws/v1/inference',
+        source: 'server',
+      },
+      undefined,
+      5_000,
+      {
+        env: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTPS_PROXY: `http://voice-proxy:voice-secret-42@127.0.0.1:${defaultPortProxy.port}`,
+        },
+        lookup,
+        tlsOptions: { ca: tlsCert.cert },
+      },
+    )
+    expect(defaultPortProxy.connectRequests).toEqual([{
+      target: 'dashscope.public.test:443',
+      proxyAuthorization: expectedAuth,
+    }])
+    defaultPortUpstream.close()
+
+    // 1b. HTTPS proxy with distinct proxy certificate validates proxy host/IP (not target Host header)
+    const httpsProxyCert = generateSelfSignedCert(['proxy.corp.test'])
+    const httpsVoiceProxy = await startMockConnectProxy({
+      tlsCert: httpsProxyCert,
+      expectedProxyAuth: expectedAuth,
+      routeTarget: (authority) => (
+        authority === `dashscope.public.test:${wssPort}`
+          ? { host: '127.0.0.1', port: wssPort }
+          : undefined
+      ),
+    })
+    const httpsProxiedUpstream = await connectDashScopeWebSocket(
+      {
+        token: 'sk-dashscope-token-xyz',
+        workspace: 'ws-clinic-01',
+        wsUrl: `wss://dashscope.public.test:${wssPort}/api-ws/v1/inference`,
+        source: 'server',
+      },
+      undefined,
+      5_000,
+      {
+        env: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTPS_PROXY: `https://voice-proxy:voice-secret-42@127.0.0.1:${httpsVoiceProxy.port}`,
+        },
+        lookup,
+        proxyTlsOptions: { ca: httpsProxyCert.cert },
+        tlsOptions: { ca: tlsCert.cert },
+      },
+    )
+    expect(httpsVoiceProxy.connectRequests).toHaveLength(1)
+    httpsProxiedUpstream.close()
+
+    // 1c. Proxied WSS handshake + text & binary frames over HTTP CONNECT proxy
     const upstream = await connectDashScopeWebSocket(
       {
         token: 'sk-dashscope-token-xyz',
@@ -609,7 +765,7 @@ describe('connectDashScopeWebSocket with NODE_USE_ENV_PROXY', () => {
     directUpstream.close()
     expect(proxy.connectRequests.length).toBe(beforeDirectCount)
 
-    // 3. Pre-proxy DNS SSRF block (loopback & Fake-IP) NEVER hits proxy
+    // 3. Pre-proxy DNS SSRF block (loopback, Fake-IP, and CIDR-allowlisted private IP) NEVER hits proxy
     const beforeSsrfCount = proxy.connectRequests.length
     for (const evilHost of ['evil-loopback.voice.test', 'evil-fakeip.voice.test']) {
       await expect(connectDashScopeWebSocket(
@@ -629,6 +785,23 @@ describe('connectDashScopeWebSocket with NODE_USE_ENV_PROXY', () => {
         },
       )).rejects.toThrowError(VoiceServiceError)
     }
+    await expect(connectDashScopeWebSocket(
+      {
+        token: 'sk-dashscope-token-xyz',
+        wsUrl: `wss://rebind-cidr.voice.test:${wssPort}/api-ws/v1/inference`,
+        source: 'server',
+      },
+      undefined,
+      5_000,
+      {
+        allowPrivateHosts: ['10.0.0.0/8'],
+        env: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTPS_PROXY: `http://voice-proxy:voice-secret-42@127.0.0.1:${proxy.port}`,
+        },
+        lookup: makeFixedLookup({ 'rebind-cidr.voice.test': '10.0.0.5' }),
+      },
+    )).rejects.toThrowError(VoiceServiceError)
     expect(proxy.connectRequests.length).toBe(beforeSsrfCount)
 
     // 4. Proxy HTTP 407 auth failure fails closed and never leaks password or token
@@ -832,6 +1005,35 @@ describe('sandbox credential master key alignment across dev and production star
       expect((error as CredentialStoreError).code).toBe('CREDENTIAL_MASTER_KEY_MISMATCH')
     }
     expect(existsSync(join(dataDir, DEFAULT_SANDBOX_MASTER_KEY_FILENAME))).toBe(false)
+
+    // Also verify `dev` startup (readServerStartupConfig) withholds non-matching development.env key
+    // when .dev-credential-master-key is absent so writes cannot silently overwrite activeKeyVersion.
+    const devWorkspace = makeTempDir('clinmesh-sandbox-dev-mismatch-')
+    const devDataDir = join(devWorkspace, '.data')
+    writeFileSync(join(devWorkspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+    readServerStartupConfig({}, devWorkspace)
+    const externalStore = new ServerCredentialStore({
+      worldMode: 'sandbox',
+      runtimeDataDir: devDataDir,
+      masterKey: UNKNOWN_KEY,
+    })
+    externalStore.setLlmCredential('actor-doctor', {
+      provider: 'openai-compatible',
+      apiKey: 'sk-unknown-key-secret',
+    })
+    const devStartup = readServerStartupConfig({}, devWorkspace)
+    expect(devStartup.config.credentialMasterKey).toBeUndefined()
+    const devMismatchStore = new ServerCredentialStore({
+      worldMode: 'sandbox',
+      runtimeDataDir: devDataDir,
+      masterKey: devStartup.config.credentialMasterKey,
+    })
+    expect(devMismatchStore.hasMasterKey()).toBe(false)
+    expect(() => devMismatchStore.setLlmCredential('actor-doctor', {
+      provider: 'openai-compatible',
+      apiKey: 'sk-should-not-overwrite',
+    })).toThrowError(CredentialStoreError)
+    expect(existsSync(join(devDataDir, DEFAULT_SANDBOX_MASTER_KEY_FILENAME))).toBe(false)
   })
 
   it('auto-generates 0600 .dev-credential-master-key only in fresh empty sandbox and keeps live strictly isolated', () => {

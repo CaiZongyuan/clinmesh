@@ -1,5 +1,14 @@
+import { isIP } from 'node:net'
 import type { VoiceConfigResponse, VoiceSynthesizeRequest } from '@clinmesh/contracts/voice'
-import type { DeploymentPolicyGuard, ServerCredentialStorePort } from '../../kernel/index.ts'
+import {
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
+  isBlockedSpecialHostname,
+  isPrivateOrNonPublicIp,
+  stripIpv6Brackets,
+  type DeploymentPolicyGuard,
+  type ServerCredentialStorePort,
+} from '../../kernel/index.ts'
 import {
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
   connectDashScopeWebSocket, defaultSambertVoiceOf, resolveBailianCredentials, VoiceServiceError,
@@ -24,6 +33,25 @@ export interface BailianProviderOptions {
   now?: (() => Date) | undefined
 }
 
+function parseCanonicalUrl(raw: string | undefined): URL | undefined {
+  const trimmed = raw?.trim()
+  if (trimmed === undefined || trimmed.length === 0) return undefined
+  try {
+    return new URL(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
+function isAllowedServerPrivateTarget(url: URL): boolean {
+  const bareHost = stripIpv6Brackets(url.hostname)
+  if (isAlwaysBlockedMetadataHost(bareHost)) return false
+  if (isIP(bareHost) !== 0) {
+    return isPrivateOrNonPublicIp(bareHost) && !isAlwaysForbiddenIp(bareHost)
+  }
+  return isBlockedSpecialHostname(bareHost)
+}
+
 export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
   readonly options: VoiceConfigResponse['ttsOptions'] = ['rate', 'pitch', 'volume', 'patient-demographics']
   readonly voices = CURATED_SAMBERT_VOICES.map((voice, i) => ({ ...voice, id: VOICE_IDS[i]! }))
@@ -33,12 +61,20 @@ export class BailianVoiceProvider implements SttProviderPort, TtsProviderPort {
 
   constructor(options: BailianProviderOptions) {
     this.#options = options
+    const configuredServerWsUrl = parseCanonicalUrl(options.config?.bailianWsUrl)
     this.#connect = options.connectUpstream ?? ((credentials, signal) => connectDashScopeWebSocket(
       credentials,
       signal,
       DEFAULT_HANDSHAKE_TIMEOUT_MS,
       {
-        isRegisteredDestination: url => options.deploymentPolicy?.isRegisteredEndpoint('speech', url.href) === true,
+        isRegisteredDestination: url => (
+          options.deploymentPolicy?.isRegisteredEndpoint('speech', url.href) === true
+          || (
+            configuredServerWsUrl !== undefined
+            && url.href === configuredServerWsUrl.href
+            && isAllowedServerPrivateTarget(url)
+          )
+        ),
       },
     ))
     this.defaultVoice = this.#publicVoice(defaultSambertVoiceOf(options.config))

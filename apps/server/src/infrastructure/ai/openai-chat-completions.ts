@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome, type ModelUsageUrgency } from '@clinmesh/contracts/model-usage'
+import { OutboundProxyError } from '../../kernel/index.ts'
 import type { ModelUsageRecorder } from '../../modules/agent-runtime/ports.ts'
 
 const providerMessageSchema = z.object({
@@ -363,9 +364,11 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
             cause: error, cancelled: !!input.signal?.aborted,
           })
         }
-        throw new ChatCompletionsError('AI_REQUEST_FAILED', 'The AI provider request failed', {
-          cause: error,
-        })
+        throw new ChatCompletionsError(
+          'AI_REQUEST_FAILED',
+          error instanceof OutboundProxyError ? error.message : 'The AI provider request failed',
+          { cause: error },
+        )
       }
     }
     let response: Response | undefined

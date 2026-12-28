@@ -307,7 +307,11 @@ function writeAtomicSecureFile(filePath: string, content: string): void {
   }
 }
 
-function readSecureTextFileIfRegular(filePath: string): string | undefined {
+const developmentEnvMasterKeySchema = z.object({
+  CLINMESH_CREDENTIAL_MASTER_KEY: z.string().trim().min(MINIMUM_MASTER_KEY_LENGTH),
+})
+
+function readRegularFileNoFollow(filePath: string): string | undefined {
   let fd: number
   try {
     fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
@@ -326,19 +330,18 @@ function readSecureTextFileIfRegular(filePath: string): string | undefined {
 }
 
 function readDevelopmentEnvMasterKey(runtimeDataDir: string): string | undefined {
-  const raw = readSecureTextFileIfRegular(join(resolve(runtimeDataDir), DEFAULT_DEVELOPMENT_ENV_FILENAME))
+  const raw = readRegularFileNoFollow(join(resolve(runtimeDataDir), DEFAULT_DEVELOPMENT_ENV_FILENAME))
   if (raw === undefined) return undefined
   try {
-    const parsed = parseEnv(raw)
-    const key = parsed.CLINMESH_CREDENTIAL_MASTER_KEY?.trim()
-    return key !== undefined && key.length >= MINIMUM_MASTER_KEY_LENGTH ? key : undefined
+    const parsed = developmentEnvMasterKeySchema.safeParse(parseEnv(raw))
+    return parsed.success ? parsed.data.CLINMESH_CREDENTIAL_MASTER_KEY : undefined
   } catch {
     return undefined
   }
 }
 
 function readLegacySandboxMasterKey(runtimeDataDir: string): string | undefined {
-  const raw = readSecureTextFileIfRegular(join(resolve(runtimeDataDir), DEFAULT_SANDBOX_MASTER_KEY_FILENAME))
+  const raw = readRegularFileNoFollow(join(resolve(runtimeDataDir), DEFAULT_SANDBOX_MASTER_KEY_FILENAME))
   if (raw === undefined) return undefined
   const trimmed = raw.trim()
   return trimmed.length >= MINIMUM_MASTER_KEY_LENGTH ? trimmed : undefined
@@ -373,7 +376,6 @@ export type SandboxMasterKeySource = 'development-env' | 'legacy-key-file' | 'ge
 
 export interface SandboxMasterKeySelection {
   readonly activeKey?: DerivedMasterKey | undefined
-  readonly activeRawKey?: string | undefined
   readonly source?: SandboxMasterKeySource | undefined
   readonly additionalKeys: readonly DerivedMasterKey[]
   readonly mismatchExpectedVersion?: string | undefined
@@ -399,7 +401,6 @@ export function resolveSandboxMasterKeySelection(options: {
     const derived = deriveMasterKey(generated, 'Sandbox ephemeral master key')
     return {
       activeKey: derived,
-      activeRawKey: generated,
       source: 'generated',
       additionalKeys: [],
     }
@@ -407,7 +408,6 @@ export function resolveSandboxMasterKeySelection(options: {
 
   const candidates: Array<{
     readonly source: Exclude<SandboxMasterKeySource, 'generated'>
-    readonly rawKey: string
     readonly derived: DerivedMasterKey
   }> = []
   const seenVersions = new Set<string>()
@@ -420,7 +420,7 @@ export function resolveSandboxMasterKeySelection(options: {
     const derived = deriveMasterKey(rawKey, label)
     if (seenVersions.has(derived.keyVersion)) return
     seenVersions.add(derived.keyVersion)
-    candidates.push({ source, rawKey, derived })
+    candidates.push({ source, derived })
   }
 
   pushCandidate('development-env', readDevelopmentEnvMasterKey(options.runtimeDataDir), 'Sandbox development.env master key')
@@ -432,7 +432,6 @@ export function resolveSandboxMasterKeySelection(options: {
     if (matched !== undefined) {
       return {
         activeKey: matched.derived,
-        activeRawKey: matched.rawKey,
         source: matched.source,
         additionalKeys: candidates
           .filter(candidate => candidate.derived.keyVersion !== matched.derived.keyVersion)
@@ -452,7 +451,6 @@ export function resolveSandboxMasterKeySelection(options: {
     const first = candidates[0]!
     return {
       activeKey: first.derived,
-      activeRawKey: first.rawKey,
       source: first.source,
       additionalKeys: candidates.slice(1).map(candidate => candidate.derived),
     }
@@ -468,7 +466,6 @@ export function resolveSandboxMasterKeySelection(options: {
   const derived = deriveMasterKey(generated, 'Sandbox auto-bootstrapped master key')
   return {
     activeKey: derived,
-    activeRawKey: generated,
     source: 'generated',
     additionalKeys: [],
   }

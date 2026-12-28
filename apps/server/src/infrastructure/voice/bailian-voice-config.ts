@@ -8,7 +8,6 @@ import {
   compileAllowlist,
   effectivePort,
   hostnameMatchesRules,
-  ipMatchesRules,
   isAlwaysBlockedMetadataHost,
   isAlwaysForbiddenIp,
   isBlockedSpecialHostname,
@@ -221,6 +220,7 @@ export interface ConnectDashScopeWebSocketOptions {
   readonly allowPrivateHosts?: readonly string[] | undefined
   readonly isRegisteredDestination?: ((url: URL) => boolean) | undefined
   readonly tlsOptions?: tls.ConnectionOptions | undefined
+  readonly proxyTlsOptions?: tls.ConnectionOptions | undefined
 }
 
 function assertSafeDashScopeWsUrl(
@@ -297,7 +297,19 @@ function openHttpConnectTunnel(
       path: connectAuthority,
       headers,
       timeout: timeoutMs,
-      ...(proxy.proxyUrl.protocol === 'https:' && proxyTlsOptions ? proxyTlsOptions : {}),
+      ...(proxy.proxyUrl.protocol === 'https:'
+        ? {
+            ...(isIP(proxyHost) === 0
+              ? { servername: proxyHost }
+              : {
+                  servername: '',
+                  checkServerIdentity: (_host: string, cert: tls.PeerCertificate) => (
+                    tls.checkServerIdentity(proxyHost, cert)
+                  ),
+                }),
+            ...proxyTlsOptions,
+          }
+        : {}),
     })
 
     let settled = false
@@ -421,7 +433,6 @@ export async function connectDashScopeWebSocket(
     const port = effectivePort(url)
     return options.isRegisteredDestination?.(url) === true
       || hostnameMatchesRules(bareHost, port, rules)
-      || (isIP(bareHost) !== 0 && ipMatchesRules(bareHost, port, rules))
   }
 
   const targetUrl = assertSafeDashScopeWsUrl(credentials.wsUrl, isPrivateOrRegistered)
@@ -442,11 +453,12 @@ export async function connectDashScopeWebSocket(
   let tunnelSocket: Socket | undefined
 
   if (proxy !== undefined) {
+    // 经外部代理派发前仅允许解析为真实公网 IP，防止 CIDR 私网白名单把内网流量泄露到外部代理。
     await assertHostnameResolvesToAllowedIps(
       stripIpv6Brackets(targetUrl.hostname),
       effectivePort(targetUrl),
       {
-        rules,
+        rules: [],
         registered: false,
         lookup: options.lookup,
         createError: message => new VoiceServiceError('VOICE_UPSTREAM_FAILED', message, 502),
@@ -457,7 +469,7 @@ export async function connectDashScopeWebSocket(
       targetUrl,
       handshakeTimeoutMs,
       signal,
-      options.tlsOptions,
+      options.proxyTlsOptions ?? options.tlsOptions,
     )
     proxyAgent = createPreconnectedWsAgent(targetUrl, tunnelSocket, options.tlsOptions)
   }

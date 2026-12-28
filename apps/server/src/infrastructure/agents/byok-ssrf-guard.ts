@@ -6,7 +6,6 @@ import {
   createPrivateHostAllowlistMatcher,
   effectivePort,
   hostnameMatchesRules,
-  ipMatchesRules,
   isAlwaysBlockedMetadataHost,
   isAlwaysForbiddenIp,
   isBlockedSpecialHostname,
@@ -26,7 +25,6 @@ import {
 } from '../../kernel/outbound-proxy.ts'
 
 export {
-  OutboundProxyError,
   createPrivateHostAllowlistMatcher,
   isPrivateOrNonPublicIp,
   isPrivateOrNonPublicIpv4,
@@ -109,19 +107,20 @@ export function createByokSsrfGuard(options: {
   allowPrivateHosts?: readonly string[] | undefined
   isRegisteredDestination?: ((url: URL) => boolean) | undefined
   assertDestinationAllowed?: ((url: URL) => void) | undefined
+  followRedirects?: boolean | undefined
   env?: NodeJS.ProcessEnv | undefined
   lookup?: OutboundDnsLookup | undefined
   proxyTls?: ProxyAgentTlsOptions | undefined
   proxyRequestTls?: ProxyAgentTlsOptions | undefined
 } = {}): ByokSsrfGuard {
   const rules = compileAllowlist(options.allowPrivateHosts ?? [])
+  const followRedirects = options.followRedirects ?? true
 
   const isExplicitlyPrivateOrRegistered = (url: URL): boolean => {
     const bareHost = stripIpv6Brackets(url.hostname)
     const port = effectivePort(url)
     return options.isRegisteredDestination?.(url) === true
       || hostnameMatchesRules(bareHost, port, rules)
-      || (isIP(bareHost) !== 0 && ipMatchesRules(bareHost, port, rules))
   }
 
   const assertSafeUrl = (rawUrl: string | URL): URL => assertSafeLlmUrl(rawUrl, isExplicitlyPrivateOrRegistered)
@@ -208,23 +207,27 @@ export function createByokSsrfGuard(options: {
       } else {
         const forceDirect = isExplicitlyPrivateOrRegistered(currentUrl)
         const proxy = resolveOutboundProxy(currentUrl, { env: activeEnv, forceDirect })
+        const undiciInit: UndiciRequestInit = {
+          ...(method === undefined ? {} : { method }),
+          headers: Array.from(headers.entries()),
+          ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
+          ...(signal === undefined || signal === null ? {} : { signal }),
+          redirect: 'manual',
+        }
         if (proxy !== undefined) {
+          // 经外部代理派发前仅允许解析为真实公网 IP，防止 CIDR 私网白名单把内网流量泄露到外部代理。
           await assertHostnameResolvesToAllowedIps(
             stripIpv6Brackets(currentUrl.hostname),
             effectivePort(currentUrl),
             {
-              rules,
+              rules: [],
               registered: false,
               lookup: options.lookup,
               createError: message => new ByokSsrfError(message),
             },
           )
           response = await undiciFetch(currentUrl, {
-            ...(method === undefined ? {} : { method }),
-            headers: Array.from(headers.entries()),
-            ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
-            ...(signal === undefined || signal === null ? {} : { signal }),
-            redirect: 'manual',
+            ...undiciInit,
             dispatcher: getProxyAgent(proxy.proxyUrl, proxy.authorizationHeader),
           }).catch((error: unknown) => {
             if (signal?.aborted) throw error
@@ -239,11 +242,7 @@ export function createByokSsrfGuard(options: {
           })
         } else {
           response = await undiciFetch(currentUrl, {
-            ...(method === undefined ? {} : { method }),
-            headers: Array.from(headers.entries()),
-            ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
-            ...(signal === undefined || signal === null ? {} : { signal }),
-            redirect: 'manual',
+            ...undiciInit,
             dispatcher: getDirectAgent(currentUrl),
           }).catch((error: unknown) => {
             if (error instanceof Error && error.cause instanceof ByokSsrfError) throw error.cause
@@ -252,7 +251,7 @@ export function createByokSsrfGuard(options: {
         }
       }
 
-      if (!REDIRECT_STATUSES.has(response.status)) {
+      if (!followRedirects || !REDIRECT_STATUSES.has(response.status)) {
         return response as unknown as Response
       }
 

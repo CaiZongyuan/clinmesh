@@ -5,10 +5,11 @@ import {
   validatePrevisitServiceModelRequestSchema,
 } from '@clinmesh/contracts/previsit-monitor'
 import { apiErrorBody, deploymentPolicyErrorResponse, invalidInputResponse } from '../../../http/http-helpers.ts'
-import { ByokSsrfError, OutboundProxyError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
+import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import {
   CredentialStoreError,
   DeploymentPolicyError,
+  OutboundProxyError,
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'

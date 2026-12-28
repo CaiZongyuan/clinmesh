@@ -12,7 +12,7 @@ Status: implemented
 
 - `dev:prepared` 执行完整的 `db:prepare`，取代原先仅迁移的准备步骤。快速 watch 入口仍按原决策执行。见[运行时启动与参考数据核验](../architecture/2026-12-04-runtime-startup-reference-verification-and-targeted-pack-lookup.md#decision)。
 - 离线准备与 Server 独立运行。Server 复用启动校验得到的参考库发布数来选择[开发沙箱的临床目录](../../../guides/deployment.md#3-参考目录drg-与指南同步)。同一份 SQLite 也继续提供已登记的离线清单查询。
-- 源码开发启动将缺失的凭据主密钥持久化至 `.data/development.env`，并沿用工作区已有的 `.data/.dev-credential-master-key`。绕过开发引导的沙箱继续使用运行时的旧路径回退。凭据加密、轮换与真实世界密钥规则由[部署策略与加密凭据](../architecture/2026-12-08-deployment-policy-and-encrypted-credentials.md#decision)定义。
+- 源码开发启动将缺失的凭据主密钥持久化至 `.data/development.env`，并按密文版本兼容工作区已有的 `.data/.dev-credential-master-key`（`sandbox` 下 `dev` 与生产直跑 `start` 的统一主密钥版本匹配及失配 fail-closed 规则由[大模型与百炼云语音安全环境代理与沙箱凭据主密钥匹配](../architecture/2026-12-28-outbound-env-proxy-and-sandbox-credential-key.md#decision)部分更新）。凭据加密、轮换与真实世界密钥规则由[部署策略与加密凭据](../architecture/2026-12-08-deployment-policy-and-encrypted-credentials.md#decision)定义。
 
 ## Alternatives considered
 
