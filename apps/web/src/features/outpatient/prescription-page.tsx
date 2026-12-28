@@ -871,6 +871,11 @@ function PrescriptionPageContent({
 
     let addedCount = 0
     let reviewCount = 0
+    let refillAddedCount = 0
+    let alreadyInDraftCount = 0
+    let overVisitLimitSkippedCount = 0
+    let conflictSkippedCount = 0
+    let capacitySkippedCount = 0
     for (const entry of draft.items) {
       const candidate = entry.candidate
       if (candidate?.kind !== 'medication' || !candidate.outpatient) continue
@@ -878,11 +883,28 @@ function PrescriptionPageContent({
         reviewCount += 1
         continue
       }
-      if (working.some(item => item.catalogItemId === candidate.catalogItemId)) continue
-      if (activeMedicationById.has(candidate.catalogItemId)) continue
-      const catalogItem = catalogById.get(candidate.catalogItemId)
-      if (working.length >= MAX_PRESCRIPTION_DRAFT_ITEMS || (catalogItem && !canCombineWithCurrentItems(catalogItem, undefined, working))) {
+      if (working.some(item => item.catalogItemId === candidate.catalogItemId)) {
+        alreadyInDraftCount += 1
         continue
+      }
+      if (working.length >= MAX_PRESCRIPTION_DRAFT_ITEMS) {
+        capacitySkippedCount += 1
+        continue
+      }
+      const catalogItem = catalogById.get(candidate.catalogItemId)
+      if (catalogItem && !canCombineWithCurrentItems(catalogItem, undefined, working)) {
+        conflictSkippedCount += 1
+        continue
+      }
+      const activeUsage = activeMedicationById.get(candidate.catalogItemId)
+      if (activeUsage !== undefined) {
+        const visitMax = catalogItem !== undefined
+          ? medicationMaxVisitQuantity(catalogItem, candidate.outpatient.courseDays, candidate.frequencyCode)
+          : 1000
+        if (visitMax !== undefined && activeUsage.totalQuantity + candidate.outpatient.quantity > visitMax) {
+          overVisitLimitSkippedCount += 1
+          continue
+        }
       }
       const rowId = buildSafeChangesetRowId('rx', candidate.catalogItemId)
       const nextItem: PrescriptionGroupItem = {
@@ -903,6 +925,9 @@ function PrescriptionPageContent({
         value: nextItem,
       })
       addedCount += 1
+      if (activeUsage !== undefined) {
+        refillAddedCount += 1
+      }
     }
 
     if (operations.length > 0) {
@@ -918,7 +943,40 @@ function PrescriptionPageContent({
       void runEdits(edits)
     }
 
-    return { addedCount, removedCount, reviewCount }
+    const extraParts: string[] = []
+    if (refillAddedCount > 0) {
+      extraParts.push(zh
+        ? `其中 ${refillAddedCount} 项本诊已开（可删去无需补开的药品）`
+        : `${refillAddedCount} already prescribed this visit (remove any unneeded refills)`)
+    }
+    if (overVisitLimitSkippedCount > 0) {
+      extraParts.push(zh
+        ? `超同诊累计上限跳过 ${overVisitLimitSkippedCount} 项`
+        : `${overVisitLimitSkippedCount} skipped (exceeds visit limit)`)
+    }
+    if (conflictSkippedCount > 0) {
+      extraParts.push(zh
+        ? `联用互斥跳过 ${conflictSkippedCount} 项`
+        : `${conflictSkippedCount} skipped (interaction conflict)`)
+    }
+    if (alreadyInDraftCount > 0) {
+      extraParts.push(zh
+        ? `已在待开清单 ${alreadyInDraftCount} 项`
+        : `${alreadyInDraftCount} already in draft`)
+    }
+    if (capacitySkippedCount > 0) {
+      extraParts.push(zh
+        ? `超单批上限跳过 ${capacitySkippedCount} 项`
+        : `${capacitySkippedCount} skipped (draft limit)`)
+    }
+    const extraNote = extraParts.length > 0 ? extraParts.join(' · ') : undefined
+
+    return {
+      addedCount,
+      ...(extraNote === undefined ? {} : { extraNote }),
+      removedCount,
+      reviewCount,
+    }
   }
 
   const adoptedCatalogIds = useMemo(

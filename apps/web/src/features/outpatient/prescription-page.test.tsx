@@ -6,6 +6,7 @@ import type {
   PrescriptionGroupItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -1840,6 +1841,293 @@ describe('处方页签布局、双源目录与安全规则', () => {
     await user.click(refillOption)
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(1))
     expect(pending.getByText(/本诊已开/)).toBeTruthy()
+  })
+
+  it('补开草稿套用组套时带入未超上限的本诊已开同品规并标黄牌，同时跳过超上限与药理互斥项并说明原因', async () => {
+    const sha = 'a'.repeat(64)
+    const aspirinMed: Medication = {
+      ...medication,
+      id: 'medication-aspirin',
+      nameEn: 'Aspirin',
+      nameZh: '阿司匹林肠溶片',
+      allowedCombinationIds: [],
+      allowedCourseDays: [1, 7, 14, 30],
+      allowedDoseTexts: ['100 mg'],
+      allowedFrequencyCodes: ['QD'],
+      allowedQuantities: [1, 30],
+      defaultCourseDays: 30,
+      defaultDoseText: '100 mg',
+      defaultFrequencyCode: 'QD',
+      defaultQuantity: 30,
+      unit: '片',
+      safety: {
+        doseLimits: { maximumDailyDose: 300, maximumSingleDose: 300, minimumSingleDose: 50, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 3,
+        pharmacologyClasses: ['antiplatelet-aspirin'],
+      },
+    }
+    const atorvastatinMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-atorvastatin',
+      nameEn: 'Atorvastatin',
+      nameZh: '阿托伐他汀钙片',
+      allowedDoseTexts: ['20 mg'],
+      allowedFrequencyCodes: ['QN'],
+      defaultDoseText: '20 mg',
+      defaultFrequencyCode: 'QN',
+      safety: {
+        doseLimits: { maximumDailyDose: 80, maximumSingleDose: 80, minimumSingleDose: 10, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 4,
+        pharmacologyClasses: ['statin'],
+      },
+    }
+    const perindoprilMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-perindopril',
+      nameEn: 'Perindopril',
+      nameZh: '培哚普利片',
+      allowedDoseTexts: ['4 mg'],
+      defaultDoseText: '4 mg',
+      safety: {
+        doseLimits: { maximumDailyDose: 8, maximumSingleDose: 8, minimumSingleDose: 2, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 2,
+        pharmacologyClasses: ['acei'],
+      },
+    }
+    const clopidogrelMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-clopidogrel',
+      nameEn: 'Clopidogrel',
+      nameZh: '硫酸氢氯吡格雷片',
+      allowedDoseTexts: ['75 mg'],
+      defaultDoseText: '75 mg',
+      safety: {
+        doseLimits: { maximumDailyDose: 300, maximumSingleDose: 300, minimumSingleDose: 75, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 4,
+        pharmacologyClasses: ['p2y12'],
+      },
+    }
+    const ticagrelorMed: Medication = {
+      ...aspirinMed,
+      id: 'medication-ticagrelor',
+      nameEn: 'Ticagrelor',
+      nameZh: '替格瑞洛片',
+      allowedDoseTexts: ['90 mg'],
+      allowedFrequencyCodes: ['BID'],
+      defaultDoseText: '90 mg',
+      defaultFrequencyCode: 'BID',
+      defaultQuantity: 60,
+      safety: {
+        doseLimits: { maximumDailyDose: 180, maximumSingleDose: 180, minimumSingleDose: 60, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 2,
+        pharmacologyClasses: ['p2y12'],
+      },
+    }
+
+    const orderSetBundle = orderSetDraftBundleSchema.parse({
+      drafts: [{
+        counts: { excluded: 0, needsReview: 0, ready: 4, unavailable: 0 },
+        fingerprint: sha,
+        items: [
+          {
+            candidate: {
+              catalogItemId: aspirinMed.id,
+              catalogVersion: 1,
+              display: aspirinMed.nameZh,
+              doseText: '100 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'aspirin',
+            kind: 'medication',
+            matchedCatalogId: aspirinMed.id,
+            reasons: [],
+            titleZh: '阿司匹林',
+          },
+          {
+            candidate: {
+              catalogItemId: atorvastatinMed.id,
+              catalogVersion: 1,
+              display: atorvastatinMed.nameZh,
+              doseText: '20 mg',
+              frequencyCode: 'QN',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'statin',
+            kind: 'medication',
+            matchedCatalogId: atorvastatinMed.id,
+            reasons: [],
+            titleZh: '阿托伐他汀',
+          },
+          {
+            candidate: {
+              catalogItemId: perindoprilMed.id,
+              catalogVersion: 1,
+              display: perindoprilMed.nameZh,
+              doseText: '4 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'acei',
+            kind: 'medication',
+            matchedCatalogId: perindoprilMed.id,
+            reasons: [],
+            titleZh: '培哚普利',
+          },
+          {
+            candidate: {
+              catalogItemId: clopidogrelMed.id,
+              catalogVersion: 1,
+              display: clopidogrelMed.nameZh,
+              doseText: '75 mg',
+              frequencyCode: 'QD',
+              inpatient: null,
+              instructionsZh: null,
+              kind: 'medication',
+              outpatient: { courseDays: 30, quantity: 30 },
+              routeCode: 'PO',
+            },
+            disposition: 'ready',
+            key: 'p2y12-inhibitor',
+            kind: 'medication',
+            matchedCatalogId: clopidogrelMed.id,
+            reasons: [],
+            titleZh: '氯吡格雷',
+          },
+        ],
+        template: {
+          descriptionZh: '二级预防标准用药',
+          fingerprint: sha,
+          id: 'cad-pci-secondary-prevention',
+          scopes: ['outpatient', 'inpatient'],
+          titleEn: 'CAD/PCI secondary prevention',
+          titleZh: '冠心病/PCI 二级预防',
+          version: '2026-11-18.r1',
+        },
+      }],
+      evaluatedAt: NOW,
+      patientFacts: {
+        allergies: [],
+        egfr: { sourceReferences: [], status: 'present', valueMlMin173: 82 },
+        vitalSigns: {
+          diastolicMmHg: 76,
+          pulseBpm: 72,
+          recordedAt: NOW,
+          reference: 'Observation/vitals-1',
+          source: 'triage',
+          status: 'present',
+          systolicMmHg: 122,
+          versionId: '1',
+        },
+        weight: { status: 'missing' },
+      },
+      target: { caseId: detail.caseId, encounterId: detail.encounter.id, encounterVersion: '1', scope: 'outpatient' },
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/order-set-drafts')) {
+        return Response.json(orderSetBundle)
+      }
+      return Response.json({ items: [] })
+    }))
+
+    const mounted = renderPage({
+      catalog: [aspirinMed, atorvastatinMed, perindoprilMed, clopidogrelMed, ticagrelorMed],
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          prescriptions: [{
+            ...issuedPrescription,
+            items: [
+              {
+                catalogItemId: aspirinMed.id,
+                courseDays: 30,
+                display: aspirinMed.nameZh,
+                doseText: '100 mg',
+                frequencyCode: 'QD',
+                medicationRequestId: 'req-asp',
+                medicationRequestVersion: '1',
+                quantity: 30,
+                routeCode: 'PO',
+              },
+              {
+                catalogItemId: perindoprilMed.id,
+                courseDays: 30,
+                display: perindoprilMed.nameZh,
+                doseText: '4 mg',
+                frequencyCode: 'QD',
+                medicationRequestId: 'req-per',
+                medicationRequestVersion: '1',
+                quantity: 60,
+                routeCode: 'PO',
+              },
+              {
+                catalogItemId: ticagrelorMed.id,
+                courseDays: 30,
+                display: ticagrelorMed.nameZh,
+                doseText: '90 mg',
+                frequencyCode: 'BID',
+                medicationRequestId: 'req-tic',
+                medicationRequestVersion: '1',
+                quantity: 60,
+                routeCode: 'PO',
+              },
+            ],
+          }],
+        },
+      },
+    })
+    const user = userEvent.setup()
+
+    await user.click(screen.getByTestId('add-follow-up-prescription-btn'))
+    const pending = within(await screen.findByRole('region', { name: '待签批处方清单' }))
+    await user.click(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
+
+    await waitFor(() => {
+      const rxGroup = mounted.recorder.current?.getChangeset()?.groups.find(g => g.groupKind === 'prescription-sheet')
+      const items = (rxGroup?.payload.items ?? []) as PrescriptionGroupItem[]
+      expect(items.map(i => i.catalogItemId)).toEqual([aspirinMed.id, atorvastatinMed.id])
+    })
+
+    // 本诊已开但未超上限的阿司匹林被带入并显示黄牌累计提示，超上限的培哚普利与互斥的氯吡格雷被跳过并说明原因
+    expect(pending.getByText(/本诊已开 30片 · 累计 60片/)).toBeTruthy()
+    const feedbackStatus = document.querySelector('[data-order-set-feedback="status"]')
+    expect(feedbackStatus).not.toBeNull()
+    const statusText = feedbackStatus?.textContent ?? ''
+    expect(statusText).toContain('加入待开清单 2 项')
+    expect(statusText).toContain('其中 1 项本诊已开（可删去无需补开的药品）')
+    expect(statusText).toContain('超同诊累计上限跳过 1 项')
+    expect(statusText).toContain('联用互斥跳过 1 项')
+
+    // 再次点击同组套时，已加入草稿的项不再重复加入并明确说明原因
+    await user.click(pending.getByRole('button', { name: '套用组套 冠心病/PCI 二级预防' }))
+    await waitFor(() => {
+      const text = document.querySelector('[data-order-set-feedback="status"]')?.textContent ?? ''
+      expect(text).toContain('加入待开清单 0 项')
+      expect(text).toContain('已在待开清单 2 项')
+    })
   })
 
   it('主诊断为初步或疑似时，开具处方仍提示主诊断仍为初步，切换至无需用药不再误报需确诊', async () => {
