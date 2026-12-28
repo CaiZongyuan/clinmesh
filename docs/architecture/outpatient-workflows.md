@@ -49,8 +49,8 @@
   -> 挂号员选择待挂号病例与科室/号别/诊室 -> Registration + Encounter + Account + 挂号 ChargeItem + Consultation (awaiting-triage)
   -> 分诊录入体征 Observation + Queue Task ready (awaiting-doctor) -> 负责医生接诊绑定责任
   -> 受控问诊 + 12 字段首版病历整理与正式电子签名 -> 确认主次诊断 Condition
-  -> 独立医技申请收齐放行与报告查看 + 本院/外延处方或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
-  -> 七项完诊门禁与事中质控通过 -> Encounter completed -> 药房发药与取消检查退款收敛 -> Scenario Run completed
+  -> 独立医技申请收齐放行与报告查看 + 门诊西药/中成药多张处方（5 味自动拆方与本院/外延分张，签发即开放收费与药房调剂）或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
+  -> 七项完诊门禁与事中质控通过（不得残留未处理退回处方） -> Encounter completed -> 各张有效本院处方独立缴费发药与取消检查退款聚合收敛 -> Scenario Run completed
 ```
 
 ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、分诊、首诊、医技检查与当日复诊，不为结果回报新建 `Encounter`；预约（`Appointment`）、号源时段（`Slot`）、急诊、退号与取消就诊不属于现场普通挂号状态机，不能从现场挂号状态反推其语义。
@@ -137,11 +137,11 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 一个普通门诊 `Encounter` 同时只能有一名主接诊医生，由 `outpatient_case_responsibility` 按 `Workspace`、`Epoch` 与病例唯一记录首次分配的 `Practitioner Role` 与虚拟时间。无责任人的 `awaiting-doctor` 病例须先由接诊 Command 分配责任才开放临床写入，他人抢占接管返回权限冲突，完诊后纠错同样校验该持久责任。
 
-`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已查看（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已查看；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，预览中 `reports` 列出当前报告版本与复核状态，完诊核对展示其中尚未复核的报告。责任医生签署完诊时一并复核，提交失败时复核事实随完诊回滚。通过后更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
+`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已查看（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已查看；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（至少一张未撤回、未退回的本院／外延生效处方或正式无需用药结论，且病例内不得残留任何未处理药师退回处方）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，预览中 `reports` 列出当前报告版本与复核状态，完诊核对展示其中尚未复核的报告。责任医生签署完诊时一并复核，提交失败时复核事实随完诊回滚。通过后更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务或挂号；病例对外状态与 `Scenario Run` 收口由全量有效处方集合聚合推导（`deriveOutpatientCaseStatusFromPrescriptions`）：诊中发药保持原诊中态不移出医生队列，完诊后仅当全部有效本院处方完成收费发药且无未处理退回与待退款项时收敛至 `completed`（外延与已撤回处方不阻塞完结）。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)与[门诊西药与中成药多张处方决策](../decisions/implemented/architecture/2026-12-28-outpatient-multi-prescription-and-sign-to-flow.md)。未处理的下游退回处方（无论来自直接接口还是单轨变更集）使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位仅回填被退回单张处方的药品并重签或独立放弃，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 
-`GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、处方／撤回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与处方撤回作为独立逆向事件输出，前端只读按序渲染）。详情标注 `correctionSupported` 与 `withdrawalSupported`：病历修订与未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
+`GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、纯复数多张处方／局部撤回／迟到退回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与逐张处方撤回作为独立逆向事件输出，前端只读按序渲染；用药演化标签按同批 `batchId` 分组统计，同批并存的多张拆方处方不误报增删替换）。详情逐张标注 `withdrawalSupported` 与 `correctionSupported`：病历修订与单张未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
 
 ## 沙盘真人问诊
 

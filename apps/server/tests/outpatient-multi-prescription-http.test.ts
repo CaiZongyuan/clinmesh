@@ -24,6 +24,10 @@ import {
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
+import {
+  insurancePreviewResponseSchema,
+  insuranceResponseSchema,
+} from '@clinmesh/contracts/insurance'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { deriveOutpatientCaseStatusFromPrescriptions } from '../src/modules/outpatient/domain/outpatient-rules.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
@@ -724,5 +728,252 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     )
     expect([403, 409]).toContain(confirmNoneLater.status)
     void confirmNoMedicationResponseSchema
+  }, 90_000)
+
+  it('6 味本院药按 5+1 自动拆方各自收费发药独立闭环，3 味本院 + 2 味外延混开仅本院进入收费与药房队列', async () => {
+    // 场景 A：6 味西药/中成药按 5 + 1 自动拆方 → 完诊 → 各自收费与发药独立闭环 → ScenarioRun 收口
+    const visitA = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
+    const sixLocal = [
+      { catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: 'medication-pci-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: 'medication-metoprolol', doseText: '47.5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: 'medication-nitroglycerin', doseText: '0.5 mg', frequencyCode: 'PRN', routeCode: 'SL', courseDays: 14, quantity: 1 },
+    ]
+    const draftARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/prescription/draft`, {
+      method: 'PUT',
+      headers: commandHeaders(visitA.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion },
+        input: { expectedDraftVersion: 0, items: sixLocal },
+      }),
+    })
+    expect(draftARes.status, await draftARes.clone().text()).toBe(200)
+    const draftA = prescriptionDraftResponseSchema.parse(await draftARes.json()).data
+    const issueARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/prescription/actions/issue`, {
+      method: 'POST',
+      headers: commandHeaders(visitA.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion },
+        input: { expectedDraftVersion: draftA.draftVersion },
+      }),
+    })
+    expect(issueARes.status, await issueARes.clone().text()).toBe(200)
+    const [rxA1, rxA2] = issuePrescriptionResponseSchema.parse(await issueARes.json()).data.prescriptions
+    expect(rxA1!.items).toHaveLength(5)
+    expect(rxA2!.items).toHaveLength(1)
+    expect(rxA1).toMatchObject({ batchSequence: 1, batchTotal: 2, category: 'western-or-patent' })
+    expect(rxA2).toMatchObject({ batchId: rxA1!.batchId, batchSequence: 2, batchTotal: 2, category: 'western-or-patent' })
+
+    // 完诊后各自收费与发药独立推进，第一张发完仍保持未完结，第二张发完 ScenarioRun 收口
+    const completeARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/actions/complete`, {
+      method: 'POST',
+      headers: commandHeaders(visitA.doctor),
+      body: JSON.stringify({ expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion }, input: {} }),
+    })
+    expect(completeARes.status, await completeARes.clone().text()).toBe(200)
+    const billA = billingCaseSchema.parse(await (await visitA.runtime.app.request(
+      `/api/his/v1/billing/cases/${visitA.caseId}`,
+      { headers: { cookie: visitA.cashier } },
+    )).json())
+    const chargeA1 = billA.charges.find(c => c.sourceReference === `Prescription/${rxA1!.id}`)!
+    const chargeA2 = billA.charges.find(c => c.sourceReference === `Prescription/${rxA2!.id}`)!
+    expect(chargeA1.descriptionZh).toContain(rxA1!.number)
+    expect(chargeA1.descriptionZh).toContain('1/2')
+    expect(chargeA2.descriptionZh).toContain(rxA2!.number)
+    expect(chargeA2.descriptionZh).toContain('2/2')
+
+    await payCharge(visitA, chargeA1.chargeItemId, chargeA1.chargeVersion)
+    const dispenseA1 = await reviewAndDispense(visitA, rxA1!.id)
+    expect(dispenseA1.scenarioStatus).toBe('active')
+
+    await payCharge(visitA, chargeA2.chargeItemId, chargeA2.chargeVersion)
+    const dispenseA2 = await reviewAndDispense(visitA, rxA2!.id)
+    expect(dispenseA2.status).toBe('completed')
+    expect(dispenseA2.scenarioStatus).toBe('completed')
+
+    // 场景 B：3 味本院药 + 2 味国家参考外延药同草稿混开 → 1 本院（3 味）进收费与药房，1 外延（2 味）零院内计费
+    const visitB = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
+    const ref1 = syntheticNhsaMedicationProductSnapshot[0]!
+    const ref2 = syntheticNhsaMedicationProductSnapshot[1]!
+    const mixedItems = [
+      { catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: ref1.id, doseText: ref1.strength, frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 1 },
+      { catalogItemId: 'medication-pci-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
+      { catalogItemId: ref2.id, doseText: ref2.strength, frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 1 },
+      { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
+    ]
+    const draftBRes = await visitB.runtime.app.request(`/api/his/v1/encounters/${visitB.encounterId}/prescription/draft`, {
+      method: 'PUT',
+      headers: commandHeaders(visitB.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion },
+        input: { expectedDraftVersion: 0, items: mixedItems },
+      }),
+    })
+    expect(draftBRes.status, await draftBRes.clone().text()).toBe(200)
+    const draftB = prescriptionDraftResponseSchema.parse(await draftBRes.json()).data
+    const issueBRes = await visitB.runtime.app.request(`/api/his/v1/encounters/${visitB.encounterId}/prescription/actions/issue`, {
+      method: 'POST',
+      headers: commandHeaders(visitB.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion },
+        input: { expectedDraftVersion: draftB.draftVersion },
+      }),
+    })
+    expect(issueBRes.status, await issueBRes.clone().text()).toBe(200)
+    const [rxBLocal, rxBExternal] = issuePrescriptionResponseSchema.parse(await issueBRes.json()).data.prescriptions
+    expect(rxBLocal).toMatchObject({ category: 'western-or-patent', batchSequence: 1, batchTotal: 2 })
+    expect(rxBLocal!.items).toHaveLength(3)
+    expect(rxBExternal).toMatchObject({ category: 'external', batchSequence: 2, batchTotal: 2 })
+    expect(rxBExternal!.items).toHaveLength(2)
+
+    const billB = billingCaseSchema.parse(await (await visitB.runtime.app.request(
+      `/api/his/v1/billing/cases/${visitB.caseId}`,
+      { headers: { cookie: visitB.cashier } },
+    )).json())
+    const medChargesB = billB.charges.filter(c => c.category === 'medication')
+    expect(medChargesB).toHaveLength(1)
+    expect(medChargesB[0]!.sourceReference).toBe(`Prescription/${rxBLocal!.id}`)
+
+    await payCharge(visitB, medChargesB[0]!.chargeItemId, medChargesB[0]!.chargeVersion)
+    const pharmacyQueueB = pharmacyQueueSchema.parse(await (await visitB.runtime.app.request(
+      '/api/his/v1/pharmacy/queue?status=pending&pageSize=20',
+      { headers: { cookie: visitB.pharmacist } },
+    )).json())
+    expect(pharmacyQueueB.items.filter(item => item.caseId === visitB.caseId).map(item => item.prescriptionId)).toEqual([rxBLocal!.id])
+    expect(pharmacyQueueB.items.find(item => item.prescriptionId === rxBLocal!.id)).toMatchObject({
+      batchId: rxBLocal!.batchId,
+      batchSequence: 1,
+      batchTotal: 2,
+    })
+  }, 90_000)
+
+  it('签发即开放病例级医保结算多张处方，撤销医保后允许单张撤回未发药处方并由剩余处方推进 ScenarioRun 收口', async () => {
+    const visit = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
+    const issueSingle = async (
+      expectedDraftVersion: number,
+      item: { catalogItemId: string; doseText: string; frequencyCode: string; routeCode: string; courseDays: number; quantity: number },
+    ) => {
+      const saveRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
+        method: 'PUT',
+        headers: commandHeaders(visit.doctor),
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
+          input: { expectedDraftVersion, items: [item] },
+        }),
+      })
+      expect(saveRes.status, await saveRes.clone().text()).toBe(200)
+      const saved = prescriptionDraftResponseSchema.parse(await saveRes.json()).data
+      const issueRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`, {
+        method: 'POST',
+        headers: commandHeaders(visit.doctor),
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
+          input: { expectedDraftVersion: saved.draftVersion },
+        }),
+      })
+      expect(issueRes.status, await issueRes.clone().text()).toBe(200)
+      return issuePrescriptionResponseSchema.parse(await issueRes.json()).data
+    }
+
+    const first = await issueSingle(0, {
+      catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14,
+    })
+    const second = await issueSingle(first.draftVersion, {
+      catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14,
+    })
+    const rx1 = first.prescriptions[0]!
+    const rx2 = second.prescriptions[0]!
+
+    // 诊中未完诊即允许病例级门诊医保打包试算与确认覆盖两张本院处方
+    const insurancePath = `/api/his/v1/insurance/outpatient/${visit.caseId}`
+    const previewRes = await visit.runtime.app.request(`${insurancePath}/preview`, {
+      method: 'POST',
+      headers: commandHeaders(visit.cashier),
+      body: JSON.stringify({ expectedVersions: {}, input: { planCode: 'employee-v1' } }),
+    })
+    expect(previewRes.status, await previewRes.clone().text()).toBe(200)
+    const preview = insurancePreviewResponseSchema.parse(await previewRes.json()).data
+    const billBefore = billingCaseSchema.parse(await (await visit.runtime.app.request(
+      `/api/his/v1/billing/cases/${visit.caseId}`,
+      { headers: { cookie: visit.cashier } },
+    )).json())
+    const rx1Charge = billBefore.charges.find(c => c.sourceReference === `Prescription/${rx1.id}`)!
+    const rx2Charge = billBefore.charges.find(c => c.sourceReference === `Prescription/${rx2.id}`)!
+    expect(preview.settlement.allocations.map(a => a.reference)).toEqual(
+      expect.arrayContaining([`ChargeItem/${rx1Charge.chargeItemId}`, `ChargeItem/${rx2Charge.chargeItemId}`]),
+    )
+
+    const confirmInsRes = await visit.runtime.app.request(`${insurancePath}/confirm`, {
+      method: 'POST',
+      headers: commandHeaders(visit.cashier),
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: { previewId: preview.previewId, commitToken: preview.commitToken },
+      }),
+    })
+    expect(confirmInsRes.status, await confirmInsRes.clone().text()).toBe(200)
+    const settled = insuranceResponseSchema.parse(await confirmInsRes.json()).data
+    expect(settled.active).toBeTruthy()
+
+    // 有效医保结算期间撤回 Rx-2 被拦截
+    const withdrawBlocked = await visit.runtime.app.request(`/api/his/v1/prescriptions/${rx2.id}/actions/withdraw`, {
+      method: 'POST',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({
+        expectedVersions: Object.fromEntries(rx2.items.map(i => [`MedicationRequest/${i.medicationRequestId}`, i.medicationRequestVersion])),
+        input: { expectedPrescriptionVersion: rx2.version },
+      }),
+    })
+    expect(withdrawBlocked.status).toBe(409)
+
+    // 撤销病例级医保结算后，允许独立撤回未发药的 Rx-2，保留 Rx-1
+    const cancelInsRes = await visit.runtime.app.request(`${insurancePath}/cancel`, {
+      method: 'POST',
+      headers: commandHeaders(visit.cashier),
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: { settlementId: settled.active!.id, expectedBalanceVersion: settled.balance.version },
+      }),
+    })
+    expect(cancelInsRes.status, await cancelInsRes.clone().text()).toBe(200)
+    insuranceResponseSchema.parse(await cancelInsRes.json())
+
+    const detailAfterCancel = doctorCaseDetailSchema.parse(await (await visit.runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.caseId}`,
+      { headers: { cookie: visit.doctor } },
+    )).json())
+    const rx2Latest = detailAfterCancel.medicationConclusion!.prescriptions!.find(rx => rx.id === rx2.id)!
+
+    const withdrawRx2 = await visit.runtime.app.request(`/api/his/v1/prescriptions/${rx2.id}/actions/withdraw`, {
+      method: 'POST',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({
+        expectedVersions: Object.fromEntries(rx2Latest.items.map(i => [`MedicationRequest/${i.medicationRequestId}`, i.medicationRequestVersion])),
+        input: { expectedPrescriptionVersion: rx2Latest.version },
+      }),
+    })
+    expect(withdrawRx2.status, await withdrawRx2.clone().text()).toBe(200)
+    withdrawPrescriptionResponseSchema.parse(await withdrawRx2.json())
+
+    // 完诊并仅对剩余有效的 Rx-1 完成缴费与发药 → ScenarioRun 顺利收口为 completed
+    const completeRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/actions/complete`, {
+      method: 'POST',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: visit.encounterVersion }, input: {} }),
+    })
+    expect(completeRes.status, await completeRes.clone().text()).toBe(200)
+
+    const billAfterWithdraw = billingCaseSchema.parse(await (await visit.runtime.app.request(
+      `/api/his/v1/billing/cases/${visit.caseId}`,
+      { headers: { cookie: visit.cashier } },
+    )).json())
+    const rx1LatestCharge = billAfterWithdraw.charges.find(c => c.sourceReference === `Prescription/${rx1.id}`)!
+    await payCharge(visit, rx1LatestCharge.chargeItemId, rx1LatestCharge.chargeVersion)
+    const finalDispense = await reviewAndDispense(visit, rx1.id)
+    expect(finalDispense.status).toBe('completed')
+    expect(finalDispense.scenarioStatus).toBe('completed')
   }, 90_000)
 })

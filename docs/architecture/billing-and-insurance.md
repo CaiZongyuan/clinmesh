@@ -10,14 +10,14 @@
 
 ### 门诊只读账单与分次／多费用合并收款
 
-门诊账单按单次就诊 `Account` 只读聚合既有 `Charge Record`，展示挂号、检验、放射、病理、功能检查与本院处方应收、累计成功收款、有效医保覆盖、当前未收余额及分页支付历史；账单不维护可手工覆盖的独立余额字段，正式财政票据暂未实现（院内收款统一由本地 `PaymentTransaction` 与关联分配表表达，不混同 `ChargeItem` 可计费活动或 `Invoice` 账单，不保存逗号拼接 ID 字符串，也不滥用 FHIR `PaymentNotice` / `PaymentReconciliation`）。挂号费保留为只读应收；未收款即已撤回的处方退出有效应收汇总，已全额收款后撤回的处方保留原实收历史等待财务处理。
+门诊账单按单次就诊 `Account` 只读聚合既有 `Charge Record`，展示挂号、检验、放射、病理、功能检查与各张本院处方应收（每张本院处方签发即生成独立 `ChargeItem` 并在描述中标示处方号与同批分张序号如 `CM-RX-...（1/2）`，外延处方零院内账项）、累计成功收款、有效医保覆盖、当前未收余额及分页支付历史；账单不维护可手工覆盖的独立余额字段，正式财政票据暂未实现（院内收款统一由本地 `PaymentTransaction` 与关联分配表表达，不混同 `ChargeItem` 可计费活动或 `Invoice` 账单，不保存逗号拼接 ID 字符串，也不滥用 FHIR `PaymentNotice` / `PaymentReconciliation`）。挂号费保留为只读应收；未收款即已撤回的单张处方退出有效应收汇总，已全额收款后撤回的处方保留原实收历史等待财务处理。
 
 收费员支持单项分次收款与同次就诊多费用合并收款，所有金额均以整数分计量，单笔尝试可组合现金、银行卡与移动支付（每种渠道至多出现一次，显式金额须为正整数，未指定方式时默认现金结清剩余应收）：
 
-- **单项分次收款**：预览冻结目标 `ChargeItem`、本次金额、支付方式、费用版本、岗位上下文与真实时间五分钟有效期，凭 `commitToken` 确认；部分收款保持剩余应收可继续收取。
-- **多费用合并收款（`payment.multi-charge.preview` / `confirm`）**：允许明确勾选同患者、同次就诊的 2–20 项可收款费用（可跨四类医技与已完诊未撤回本院处方，一项失格即整单拒绝而不静默剔除）；每项本次收款金额固定等于其当前剩余应收，组合支付方式总额必须精确等于所选余额总和（不支持多项不足额任意分摊）。确认在同一共享 Command 事务内重验全部冻结项与版本，仅创建一笔共享原款 `PaymentTransaction` 与多条逐项分配记录；成功、拒付或结果未知作用于整笔尝试，绝不产生部分费用资金成功。
+- **单项分次收款**：预览冻结目标 `ChargeItem`、本次金额、支付方式、费用版本、岗位上下文与真实时间五分钟有效期，凭 `commitToken` 确认；部分收款保持剩余应收可继续收取。本院处方签发即开放收费，不再卡 `Encounter = completed`。
+- **多费用合并收款（`payment.multi-charge.preview` / `confirm`）**：允许明确勾选同患者、同次就诊的 2–20 项可收款费用（可跨四类医技与同诊多张已签发未撤回本院处方，一项失格即整单拒绝而不静默剔除）；每项本次收款金额固定等于其当前剩余应收，组合支付方式总额必须精确等于所选余额总和（不支持多项不足额任意分摊）。确认在同一共享 Command 事务内重验全部冻结项与版本，仅创建一笔共享原款 `PaymentTransaction` 与多条逐项分配记录；成功、拒付或结果未知作用于整笔尝试，绝不产生部分费用资金成功。
 
-当某项原费用的“成功收款减成功退款再加有效医保基金与个人账户分配”足额覆盖净应收（原费用减累计冲减）且无未决资金时，按费用策略触发一次临床放行（放行医技受理或移交完诊处方至药房；后续医保撤销产生的补收仅改变财务余额，不回退或重复触发临床执行）。任一关联收款或退款处于结果 `unknown` 未决状态时，严格阻断该费用的新收退款预览、确认与医保变更；收费员须通过支付历史调用 `payment.recover` 或 `payment.multi-charge.recover`（提交原支付版本与全部关联 `ChargeItem` 版本，不接受新金额或结果覆盖），按原收款时冻结的渠道结果追加唯一终态后方可继续办理。合并原款与恢复取舍见[门诊多费用合并收款决策](../decisions/implemented/architecture/2026-11-10-outpatient-multi-charge-collection.md)。
+当某项原费用的“成功收款减成功退款再加有效医保基金与个人账户分配”足额覆盖净应收（原费用减累计冲减）且无未决资金时，按费用策略触发一次临床放行（放行医技受理或移交该张本院处方至药房待审／待发，诊中发药不移出医生接诊队列；后续医保撤销产生的补收仅改变财务余额，不回退或重复触发临床执行）。任一关联收款或退款处于结果 `unknown` 未决状态时，严格阻断该费用的新收退款预览、确认与医保变更；收费员须通过支付历史调用 `payment.recover` 或 `payment.multi-charge.recover`（提交原支付版本与全部关联 `ChargeItem` 版本，不接受新金额或结果覆盖），按原收款时冻结的渠道结果追加唯一终态后方可继续办理。合并原款与恢复取舍见[门诊多费用合并收款决策](../decisions/implemented/architecture/2026-11-10-outpatient-multi-charge-collection.md)。
 
 ### 费用冲减与逐分配原路退款
 
@@ -45,7 +45,7 @@
 
 药品与医技目录维护品规级甲／乙／丙医保属性（甲类 `included=true, priorSelfPayBps=0`；乙类 `included=true, priorSelfPayBps=1..9999`；丙类目录外 `included=false, priorSelfPayBps=0`），在门诊开立处方／检查及住院下达医嘱／计费时分别冻结写入 `prescription_item`、`charge_record`、`inpatient_order` 与 `inpatient_charge`（门诊挂号、放射与病理固定为目录外；仅历史未冻结存量行兼容回退旧类别默认比例；缺失医保映射一律以 `INSURANCE_COVERAGE_UNAVAILABLE` 拒绝预览，绝不以零报销静默放行，后续目录调整不溯及已开立账项）。包含甲乙丙多品规的混合处方先在明细级逐条截断算出目录外全自费 `outsideFen`、乙类先行自付 `priorSelfPayFen` 与纳入统筹合规费用 `eligibleFen` 并汇总至对应 `ChargeItem`（若收费员做过费用冲减，按最大余数确定性比例回填各明细净额），再统一扣减年度剩余起付线、按方案比例与年度封顶切分统筹基金、以个人账户余额抵扣目录内个人自付部分，剩余差额由患者现金承担，完整明细拆分保留在 `allocations[].items` 供展示与审计。
 
-门诊药品待遇预览与确认要求 `Encounter` 已完诊（否则返回 `INSURANCE_FUNDS_CONFLICT`），已收取患者现金的费用须先完成财务更正方可重新结算医保；住院首次医保待遇仅允许在患者已出区（`departed`）、未首次封账、未归档且无未知收退款时确认或撤销，一旦完成首次封账即冻结为病案归档核账基线（归档强制核验“原患者现金 + 原统筹基金 + 原个人账户 === 原费用净额”）。医保撤销必须指定原结算记录及其所属原年度的 `expectedBalanceVersion`（通过 `annualBalances` 读取，禁止用新年度版本撤销跨年旧单），每份原结算至多追加一份负向年度补偿记录并完整保留历史链。患者待遇与混合处方明细规则见[患者医保待遇内核决策](../decisions/implemented/architecture/2026-10-22-patient-insurance-benefits.md)与[品规级甲乙丙医保属性与混合处方明细结算决策](../decisions/implemented/architecture/2026-11-19-item-insurance-coverage-and-mixed-prescriptions.md)。
+门诊药品待遇预览与确认采用签发即开放的病例级按批打包结算（本院处方签发后即可与同病例可结算医技项一起试算与确认，不再卡 `Encounter` 完诊；若医生后续补开新处方，可独立完成新一批自费或医保结算），已收取患者现金的费用须先完成财务更正方可重新结算医保；撤回已参与医保结算的单张未发药处方前须先撤销对应病例级医保结算单（前端撤销确认弹窗显式列出关联处方／费用），撤销后可仅撤回目标单张处方而不影响同病例其他处方。住院首次医保待遇仅允许在患者已出区（`departed`）、未首次封账、未归档且无未知收退款时确认或撤销，一旦完成首次封账即冻结为病案归档核账基线（归档强制核验“原患者现金 + 原统筹基金 + 原个人账户 === 原费用净额”）。医保撤销必须指定原结算记录及其所属原年度的 `expectedBalanceVersion`（通过 `annualBalances` 读取，禁止用新年度版本撤销跨年旧单），每份原结算至多追加一份负向年度补偿记录并完整保留历史链。患者待遇与混合处方明细规则见[患者医保待遇内核决策](../decisions/implemented/architecture/2026-10-22-patient-insurance-benefits.md)、[品规级甲乙丙医保属性与混合处方明细结算决策](../decisions/implemented/architecture/2026-11-19-item-insurance-coverage-and-mixed-prescriptions.md)与[门诊西药与中成药多张处方决策](../decisions/implemented/architecture/2026-12-28-outpatient-multi-prescription-and-sign-to-flow.md)。
 
 ## 手术与住院 DRG 费用推演口径
 
