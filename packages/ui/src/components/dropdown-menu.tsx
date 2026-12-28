@@ -87,7 +87,7 @@ function DropdownMenuContent({
         ? { container: containerElement }
         : {})}
       className={cn(
-        "isolate z-50 max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border-0 bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none data-closed:pointer-events-none",
+        "isolate z-50 max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground outline-none data-closed:pointer-events-none",
         className
       )}
       {...omitUndefined(props)}
@@ -259,7 +259,7 @@ function DropdownMenuSubContent({
   return (
     <MenuSubContentPrimitive
       className={cn(
-        "isolate z-50 max-h-(--available-height) w-auto min-w-[96px] origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border-0 bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none data-closed:pointer-events-none",
+        "isolate z-50 max-h-(--available-height) w-auto min-w-[96px] origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground outline-none data-closed:pointer-events-none",
         className
       )}
       align={align}

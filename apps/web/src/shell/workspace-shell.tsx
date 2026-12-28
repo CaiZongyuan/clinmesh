@@ -78,7 +78,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
@@ -424,8 +424,8 @@ function UserMenu({
           <Button
             className={placement === 'rail'
               ? (expanded
-                  ? 'h-9 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-left text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground'
-                  : 'size-10 shrink-0 rounded-lg p-0 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground')
+                  ? 'h-9 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-left text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground aria-expanded:ring-1 aria-expanded:ring-border'
+                  : 'size-10 shrink-0 rounded-lg p-0 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground aria-expanded:ring-1 aria-expanded:ring-border')
               : 'max-w-40 min-w-0 justify-start gap-1.5 px-2 sm:max-w-56'}
             data-cm={placement === 'rail' ? 'rail-user-menu' : 'header-user-menu'}
             size={placement === 'rail' ? (expanded ? 'sm' : 'icon') : 'sm'}
@@ -456,165 +456,214 @@ function UserMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="max-h-[82dvh] w-[min(95vw,42rem)] overflow-y-auto p-2"
+        className="max-h-[min(84dvh,44rem)] w-[min(calc(100vw-1.5rem),37rem)] overflow-y-auto rounded-lg border border-border bg-popover p-0"
+        collisionPadding={12}
         data-role-card-switcher=""
         side={placement === 'rail' ? 'right' : 'bottom'}
-        sideOffset={placement === 'rail' ? 8 : 4}
+        sideOffset={placement === 'rail' ? 10 : 6}
       >
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <span className="block text-foreground">{session.user.name}</span>
-              <span className="block text-xs font-normal text-muted-foreground">{session.user.email}</span>
+          <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2 bg-muted/45 px-3 py-2.5">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <span
+                aria-hidden="true"
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-xs font-semibold text-foreground"
+              >
+                {session.user.name.slice(0, 1) || 'U'}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold leading-tight text-foreground">{session.user.name}</span>
+                <span className="mt-0.5 block truncate text-xs font-normal leading-tight text-muted-foreground">{session.user.email}</span>
+              </span>
             </span>
-            <Badge variant="outline">{zh ? '切换工作台 · 保留原单与草稿' : 'Switch workbench · drafts preserved'}</Badge>
+            <Badge className="bg-card/85 text-[11px] font-normal text-muted-foreground" variant="outline">
+              {zh ? '切换工作台 · 保留原单与草稿' : 'Switch workbench · drafts preserved'}
+            </Badge>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{messages.practitionerRole}</DropdownMenuLabel>
-        </DropdownMenuGroup>
-        {roleGroupSections.map(section => {
-          const members = [...people.values()].filter(role => roleGroups[role.code] === section.key)
-          if (members.length === 0) return null
-          return (
-            <Fragment key={section.key}>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup aria-label={messages[section.messageKey]}>
-                <DropdownMenuLabel>{messages[section.messageKey]}</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  className="grid grid-cols-1 gap-2 px-1 pb-1 sm:grid-cols-2 md:grid-cols-3"
-                  onValueChange={onRoleChange}
-                  value={session.actor.practitionerRoleId}
-                >
-                  {members.map(role => {
-                    const isCurrent = role.id === session.actor.practitionerRoleId
-                    const todoCount = roleTodoCount(role.code)
-                    const label = actingPractitionerLabel(role, messages)
-                    const monogram = role.practitionerName.slice(0, 1) || label.slice(0, 1)
-                    return (
-                      <DropdownMenuRadioItem
-                        aria-label={label}
-                        className="min-h-20 items-start rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:border-info/60 aria-checked:border-info aria-checked:bg-info/10"
-                        disabled={roleChangePending || identityChangeBlocked}
-                        title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
-                        key={role.id}
-                        value={role.id}
-                      >
-                        <span className="flex w-full min-w-0 items-start gap-2.5">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-semibold',
-                              isCurrent ? 'bg-info text-info-foreground' : 'bg-muted text-foreground',
-                            )}
-                          >
-                            {monogram}
-                          </span>
-                          <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-                            <span className="line-clamp-1 font-medium text-foreground">{label}</span>
-                            <span className="line-clamp-1 text-xs text-muted-foreground">
-                              {role.locationName ?? role.locationId}
-                            </span>
-                            <span className="mt-0.5 flex flex-wrap items-center gap-1">
-                              {isCurrent ? (
-                                <Badge variant="info" className="px-1.5 py-0 text-[10px]">{zh ? '当前岗位' : 'Current role'}</Badge>
-                              ) : null}
-                              {todoCount > 0 ? (
-                                <Badge variant="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
-                                  {zh ? `待办理 · ${todoCount}` : `Pending · ${todoCount}`}
-                                </Badge>
-                              ) : null}
-                            </span>
-                          </span>
-                        </span>
-                      </DropdownMenuRadioItem>
-                    )
-                  })}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-            </Fragment>
-          )
-        })}
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {session.worldMode === 'live' && session.actor.roleCode === 'administrator' ? (
-            <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
-              <LayoutDashboardIcon aria-hidden="true" />
-              {messages.staffAccounts}
-            </DropdownMenuItem>
-          ) : (
-            getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled, session.demoProfile).map(route => {
-              const Icon = route.icon
+        <DropdownMenuSeparator className="mx-0 my-0" />
+        <div className="bg-muted/20 px-2.5 py-2">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="px-1 pt-0 pb-1 text-[11px] font-semibold text-muted-foreground">
+              {messages.practitionerRole}
+            </DropdownMenuLabel>
+          </DropdownMenuGroup>
+          <div className="space-y-2">
+            {roleGroupSections.map(section => {
+              const members = [...people.values()].filter(role => roleGroups[role.code] === section.key)
+              if (members.length === 0) return null
               return (
-                <DropdownMenuItem key={route.key} render={<Link to={route.path} />}>
-                  <Icon aria-hidden="true" />
-                  {messages[route.key]}
-                </DropdownMenuItem>
+                <DropdownMenuGroup aria-label={messages[section.messageKey]} key={section.key}>
+                  <DropdownMenuLabel className="px-1 pt-0.5 pb-1 text-[11px] font-medium text-muted-foreground">
+                    {messages[section.messageKey]}
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3"
+                    onValueChange={onRoleChange}
+                    value={session.actor.practitionerRoleId}
+                  >
+                    {members.map(role => {
+                      const isCurrent = role.id === session.actor.practitionerRoleId
+                      const todoCount = roleTodoCount(role.code)
+                      const label = actingPractitionerLabel(role, messages)
+                      const monogram = role.practitionerName.slice(0, 1) || label.slice(0, 1)
+                      return (
+                        <DropdownMenuRadioItem
+                          aria-label={label}
+                          className="min-h-14 items-start rounded-lg border border-border/90 bg-card px-2.5 py-2 pr-7 transition-colors hover:border-info/50 hover:bg-accent/40 focus:bg-accent/40 data-highlighted:border-info/50 data-highlighted:bg-accent/40 aria-checked:border-info aria-checked:bg-info/10 aria-checked:shadow-2xs"
+                          disabled={roleChangePending || identityChangeBlocked}
+                          title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
+                          key={role.id}
+                          value={role.id}
+                        >
+                          <span className="flex w-full min-w-0 items-start gap-2">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
+                                isCurrent ? 'bg-info text-info-foreground!' : 'bg-muted text-foreground',
+                              )}
+                            >
+                              {monogram}
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                              <span className="line-clamp-1 text-[13px] font-medium leading-snug text-foreground">{label}</span>
+                              <span className="line-clamp-1 text-[11px] leading-snug text-muted-foreground">
+                                {role.locationName ?? role.locationId}
+                              </span>
+                              {isCurrent || todoCount > 0 ? (
+                                <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                                  {isCurrent ? (
+                                    <Badge variant="info" className="px-1.5 py-0 text-[10px] leading-4">{zh ? '当前岗位' : 'Current role'}</Badge>
+                                  ) : null}
+                                  {todoCount > 0 ? (
+                                    <Badge variant="warning" className="px-1.5 py-0 text-[10px] leading-4 tabular-nums">
+                                      {zh ? `待办理 · ${todoCount}` : `Pending · ${todoCount}`}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              ) : null}
+                            </span>
+                          </span>
+                        </DropdownMenuRadioItem>
+                      )
+                    })}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
               )
-            })
-          )}
-          {chatEnabled ? (
-            <DropdownMenuItem render={<Link to="/chat" />}>
-              <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
-            </DropdownMenuItem>
-          ) : null}
-          {agentsEnabled ? (
-            <DropdownMenuItem render={<Link to="/agents" />}>
-              <BotIcon aria-hidden="true" />{messages.agentsSpace}
-            </DropdownMenuItem>
-          ) : null}
-          {researchEnabled ? (
-            <DropdownMenuItem render={<Link to="/research" />}>
-              <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem onClick={() => onSelectSpace('settings')}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
-          {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{messages.themeLabel}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            onValueChange={value => onThemeChange(value as WorkspaceTheme)}
-            value={theme}
-          >
-            {themeOptions.map(option => (
-              <DropdownMenuRadioItem key={option.value} value={option.value}>
-                <option.icon aria-hidden="true" />
-                {messages[option.label]}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <PaletteIcon aria-hidden="true" data-icon="inline-start" />
-              <span>{zh ? '界面皮肤' : 'Interface Theme'}</span>
-              <span className="ml-auto text-xs text-muted-foreground">
-                {zh ? activeTheme.name : (activeTheme.enName ?? activeTheme.name)}
-              </span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-52">
-              <DropdownMenuRadioGroup
-                onValueChange={value => setTheme(value)}
-                value={activeTheme.id}
+            })}
+          </div>
+        </div>
+        <DropdownMenuSeparator className="mx-0 my-0" />
+        <div className="p-1.5">
+          <DropdownMenuGroup>
+            {session.worldMode === 'live' && session.actor.roleCode === 'administrator' ? (
+              <DropdownMenuItem
+                className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]"
+                render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}
               >
-                {allThemes.map(item => (
-                  <DropdownMenuRadioItem key={item.id} value={item.id}>
-                    <ThemeSwatch mode={resolvedColorMode} theme={item} />
-                    <span className="truncate">{zh ? item.name : (item.enName ?? item.name)}</span>
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={signOutPending || identityChangeBlocked} onClick={onSignOut}
-          title={identityChangeBlocked ? (zh ? '原操作恢复完成后可退出登录' : 'Finish recovering the original action before signing out') : undefined}>
-          <LogOutIcon aria-hidden="true" />
-          {signOutPending ? messages.signingOut : messages.signOut}
-        </DropdownMenuItem>
+                <LayoutDashboardIcon aria-hidden="true" className="text-muted-foreground" />
+                {messages.staffAccounts}
+              </DropdownMenuItem>
+            ) : (
+              getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled, session.demoProfile).map(route => {
+                const Icon = route.icon
+                return (
+                  <DropdownMenuItem
+                    className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]"
+                    key={route.key}
+                    render={<Link to={route.path} />}
+                  >
+                    <Icon aria-hidden="true" className="text-muted-foreground" />
+                    {messages[route.key]}
+                  </DropdownMenuItem>
+                )
+              })
+            )}
+            {chatEnabled ? (
+              <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" render={<Link to="/chat" />}>
+                <MessageSquareIcon aria-hidden="true" className="text-muted-foreground" />
+                {messages.chatSpace}
+              </DropdownMenuItem>
+            ) : null}
+            {agentsEnabled ? (
+              <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" render={<Link to="/agents" />}>
+                <BotIcon aria-hidden="true" className="text-muted-foreground" />
+                {messages.agentsSpace}
+              </DropdownMenuItem>
+            ) : null}
+            {researchEnabled ? (
+              <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" render={<Link to="/research" />}>
+                <MicroscopeIcon aria-hidden="true" className="text-muted-foreground" />
+                {messages.researchSpace}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" onClick={() => onSelectSpace('settings')}>
+              <SettingsIcon aria-hidden="true" className="text-muted-foreground" />
+              {messages.settings}
+            </DropdownMenuItem>
+            {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
+          </DropdownMenuGroup>
+        </div>
+        <DropdownMenuSeparator className="mx-0 my-0" />
+        <div className="p-1.5">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="px-2 pt-0.5 pb-1 text-[11px] font-medium text-muted-foreground">
+              {messages.themeLabel}
+            </DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              className="mx-1 mb-1 grid grid-cols-3 gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5"
+              onValueChange={value => onThemeChange(value as WorkspaceTheme)}
+              value={theme}
+            >
+              {themeOptions.map(option => (
+                <DropdownMenuRadioItem
+                  className="justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-2xs aria-checked:ring-1 aria-checked:ring-border/80 [&>[data-slot=dropdown-menu-radio-item-indicator]]:hidden"
+                  key={option.value}
+                  value={option.value}
+                >
+                  <option.icon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span>{messages[option.label]}</span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]">
+                <PaletteIcon aria-hidden="true" className="text-muted-foreground" data-icon="inline-start" />
+                <span className="flex-1">{zh ? '界面皮肤' : 'Interface Theme'}</span>
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <ThemeSwatch mode={resolvedColorMode} theme={activeTheme} />
+                  <span>{zh ? activeTheme.name : (activeTheme.enName ?? activeTheme.name)}</span>
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-56 p-1.5" sideOffset={6}>
+                <DropdownMenuRadioGroup
+                  onValueChange={value => setTheme(value)}
+                  value={activeTheme.id}
+                >
+                  {allThemes.map(item => (
+                    <DropdownMenuRadioItem className="h-8 gap-2 rounded-md px-2 pr-8 text-[13px]" key={item.id} value={item.id}>
+                      <ThemeSwatch mode={resolvedColorMode} theme={item} />
+                      <span className="truncate">{zh ? item.name : (item.enName ?? item.name)}</span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </DropdownMenuGroup>
+        </div>
+        <DropdownMenuSeparator className="mx-0 my-0" />
+        <div className="p-1.5">
+          <DropdownMenuItem
+            className="h-8 gap-2.5 rounded-md px-2.5 text-[13px] text-muted-foreground hover:text-destructive focus:bg-destructive/10 focus:text-destructive data-highlighted:bg-destructive/10 data-highlighted:text-destructive dark:focus:bg-destructive/20 dark:data-highlighted:bg-destructive/20"
+            disabled={signOutPending || identityChangeBlocked}
+            onClick={onSignOut}
+            title={identityChangeBlocked ? (zh ? '原操作恢复完成后可退出登录' : 'Finish recovering the original action before signing out') : undefined}
+          >
+            <LogOutIcon aria-hidden="true" />
+            {signOutPending ? messages.signingOut : messages.signOut}
+          </DropdownMenuItem>
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -622,7 +671,12 @@ function UserMenu({
 
 function SettingsNavigationItem({ label }: { label: string }) {
   const { toggleSidebar } = useSidebar()
-  return <DropdownMenuItem onClick={toggleSidebar}><LayoutDashboardIcon aria-hidden="true" />{label}</DropdownMenuItem>
+  return (
+    <DropdownMenuItem className="h-8 gap-2.5 rounded-md px-2.5 text-[13px]" onClick={toggleSidebar}>
+      <LayoutDashboardIcon aria-hidden="true" className="text-muted-foreground" />
+      {label}
+    </DropdownMenuItem>
+  )
 }
 
 function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {

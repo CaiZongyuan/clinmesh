@@ -42,7 +42,7 @@ function HoverCardContent({
   return (
     <HoverCardContentPrimitive
       className={cn(
-        "z-50 w-72 rounded-lg border bg-popover p-3 text-xs text-popover-foreground shadow-lg ring-1 ring-border/60 outline-none data-closed:pointer-events-none",
+        "z-50 w-72 rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground outline-none data-closed:pointer-events-none",
         className,
       )}
       sideOffset={sideOffset}

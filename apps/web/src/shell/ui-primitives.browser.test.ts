@@ -15,6 +15,9 @@ const uiPrimitivesMetricsSchema = z.object({
   smallControlRadiusPx: z.number(),
   inputRadiusPx: z.number(),
   cardRadiusPx: z.number(),
+  cardBoxShadow: z.string(),
+  menuBorderWidthPx: z.number(),
+  menuBoxShadow: z.string(),
   table: z.object({
     fontSizePx: z.number(),
     fontVariantNumeric: z.string(),
@@ -78,6 +81,11 @@ test('enforces real @clinmesh/ui Button, Input, Card, and Table computed geometr
   expect(metrics.smallControlRadiusPx).toBe(6)
   expect(metrics.inputRadiusPx).toBe(8)
   expect(metrics.cardRadiusPx).toBe(8)
+  // Resting Card keeps hairline ring only (zero offset & zero blur, no floating drop shadow).
+  expect(metrics.cardBoxShadow).not.toMatch(/[1-9]\d*px\s+[1-9]\d*px/)
+  expect(metrics.menuBorderWidthPx).toBeGreaterThanOrEqual(1)
+  expect(metrics.menuBoxShadow).not.toBe('none')
+  expect(metrics.menuBoxShadow).toMatch(/[1-9]\d*px\s+[1-9]\d*px/)
   expect(metrics.table.fontSizePx).toBe(13)
   expect(metrics.table.fontVariantNumeric).toContain('tabular-nums')
 })
