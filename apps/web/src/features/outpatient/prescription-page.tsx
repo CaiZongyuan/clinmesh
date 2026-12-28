@@ -1199,45 +1199,33 @@ function PrescriptionPageContent({
   }
 
   const conclusionModeControl = readOnly || noMedicationConclusion !== undefined ? null : (
-    <div className="flex flex-wrap items-center gap-2">
-      <ToggleGroup
-        aria-labelledby="medication-conclusion-heading"
-        className="max-w-full flex-wrap"
-        data-view-switch=""
-        disabled={mutationPending}
-        onValueChange={(value) => {
-          const selectedMode = value[0]
-          if (selectedMode === 'prescription' || selectedMode === 'no-medication') {
-            void switchMode(selectedMode)
-          }
-        }}
-        size="sm"
-        spacing={1}
-        value={[mode]}
-        variant="outline"
+    <ToggleGroup
+      aria-labelledby="medication-conclusion-heading"
+      className="max-w-full flex-wrap"
+      data-view-switch=""
+      disabled={mutationPending}
+      onValueChange={(value) => {
+        const selectedMode = value[0]
+        if (selectedMode === 'prescription' || selectedMode === 'no-medication') {
+          void switchMode(selectedMode)
+        }
+      }}
+      size="sm"
+      spacing={1}
+      value={[mode]}
+      variant="outline"
+    >
+      <ToggleGroupItem value="prescription">{messages.prescriptionMode}</ToggleGroupItem>
+      <ToggleGroupItem
+        disabled={hasActivePrescription || mutationPending}
+        title={hasActivePrescription
+          ? (zh ? '请先撤回全部生效处方' : 'Withdraw all active prescriptions first')
+          : undefined}
+        value="no-medication"
       >
-        <ToggleGroupItem value="prescription">{messages.prescriptionMode}</ToggleGroupItem>
-        <ToggleGroupItem
-          aria-describedby={hasActivePrescription ? `no-medication-disabled-hint-${detail.caseId}` : undefined}
-          disabled={hasActivePrescription || mutationPending}
-          title={hasActivePrescription
-            ? (zh ? '存在生效处方，需先撤回全部生效处方后才可确认无需用药' : 'Withdraw all active prescriptions before confirming no medication')
-            : undefined}
-          value="no-medication"
-        >
-          {messages.noMedicationMode}
-        </ToggleGroupItem>
-      </ToggleGroup>
-      {hasActivePrescription ? (
-        <span
-          className="text-xs text-muted-foreground"
-          data-testid="no-medication-disabled-hint"
-          id={`no-medication-disabled-hint-${detail.caseId}`}
-        >
-          {zh ? '存在生效处方，需先撤回全部生效处方后才可确认无需用药' : 'Withdraw all active prescriptions before confirming no medication'}
-        </span>
-      ) : null}
-    </div>
+        {messages.noMedicationMode}
+      </ToggleGroupItem>
+    </ToggleGroup>
   )
 
   const serverNoMedReason = typeof noMedGroup?.payload.reason === 'string' ? noMedGroup.payload.reason : undefined

@@ -1890,12 +1890,11 @@ describe('处方页签布局、双源目录与安全规则', () => {
     })
     const user = userEvent.setup()
 
-    // 存在生效处方时，「无需用药」按钮保持可见但禁用（aria-disabled）并展示清晰提示，点击不切入无需用药模式
+    // 存在生效处方时，「无需用药」按钮保持可见但禁用（aria-disabled），页面不额外铺陈解释文本，点击不切入无需用药模式
     const noMedButton = screen.getByRole('button', { name: '无需用药' })
     expect(noMedButton.getAttribute('aria-disabled')).toBe('true')
-    const hint = screen.getByTestId('no-medication-disabled-hint')
-    expect(hint.textContent).toContain('撤回全部生效处方')
-    expect(noMedButton.getAttribute('aria-describedby')).toBe(hint.id)
+    expect(noMedButton.getAttribute('title')).toContain('撤回全部生效处方')
+    expect(screen.queryByTestId('no-medication-disabled-hint')).toBeNull()
     await user.click(noMedButton)
     expect(screen.queryByRole('region', { name: '确认无需用药' })).toBeNull()
 

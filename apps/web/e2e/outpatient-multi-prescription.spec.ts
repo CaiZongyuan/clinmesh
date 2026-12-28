@@ -192,7 +192,6 @@ test('门诊西药/中成药混源自动拆方、签发即收费审方、局部�
   await expect(page.getByText('Rp 3', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('外延', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: '无需用药', exact: true })).toHaveAttribute('aria-disabled', 'true')
-  await expect(page.getByTestId('no-medication-disabled-hint')).toContainText('撤回全部生效处方')
   await expect(page.getByTestId('add-follow-up-prescription-btn')).toBeVisible()
 
   const detailAfterSign = doctorCaseDetailSchema.parse(
