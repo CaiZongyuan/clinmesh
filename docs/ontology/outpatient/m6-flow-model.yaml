@@ -254,7 +254,7 @@ flows:
             label: 确认无需用药
 
       - id: ACT-DOC-ISSUE-RX
-        name: 医生签发单源门诊处方（含药事安全与途径校验）
+        name: 医生签发门诊多张处方（混源 5 味自动拆方、跨方药事安全与途径校验）
         activityType: USER_TASK
         roleRef: ROLE-OUTPATIENT-DOCTOR
         behaviorRef: BEH-RX-ISSUE

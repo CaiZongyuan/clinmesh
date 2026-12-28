@@ -385,7 +385,7 @@ screens:
         required: false
         permissionRef: PERM-ADMIN-REPORT-CORRECT
       - elementId: btnIssuePrescription
-        name: 签发单源门诊处方
+        name: 签发门诊多张处方（5 味自动拆方）
         label: 签发处方
         elementType: BUTTON
         io: ACTION
@@ -687,7 +687,7 @@ screens:
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-REPORT-CORRECT
       - eventId: EV-DOC-ISSUE-RX
-        name: 签发单源门诊处方
+        name: 签发门诊多张处方（5 味自动拆方）
         triggerElementId: btnIssuePrescription
         triggerAction: CLICK
         permissions:
@@ -950,7 +950,7 @@ screens:
     name: 门诊药房工作台
     screenType: MASTER_DETAIL_FORM
     route: /pharmacy
-    description: 药师审阅已完诊且已结清费用的本院处方、核对受控给药途径与库存批次并完成发药。
+    description: 药师审阅已签发且已结清费用的本院处方（签发即流转、支持同病例多张独立处方）、核对受控给药途径与库存批次并完成发药。
     roleRefs:
       - ROLE-PHARMACIST
     layout: |

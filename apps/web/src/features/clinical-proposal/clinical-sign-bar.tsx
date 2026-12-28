@@ -30,7 +30,13 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
-import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
+import {
+  locateSignIssues,
+  outpatientSignAction,
+  resolvePrescriptionSplitPreview,
+  signFacts,
+  type SignItemName,
+} from './sign-facts.ts'
 import type { ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import { locateClinicalProposalTarget } from './locator-store.ts'
 import {
@@ -199,6 +205,7 @@ export interface ClinicalSignBarProps {
   readonly fallback?: ReactNode
   readonly center?: ReactNode
   readonly getItemName?: SignItemName
+  readonly hospitalMedicationIds?: ReadonlySet<string> | undefined
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly paperMeta?: ClinicalSignPaperMeta | undefined
   readonly className?: string | undefined
@@ -234,6 +241,7 @@ export function ClinicalSignBar({
   ariaLabel,
   getGroupLabel,
   getItemName,
+  hospitalMedicationIds,
   paperMeta,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
@@ -412,12 +420,13 @@ export function ClinicalSignBar({
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
   const outpatient = changeset?.subjectKind === 'outpatient'
-  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh, latestPreviewByGroupId).review : null
+  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh, latestPreviewByGroupId, hospitalMedicationIds).review : null
   const signLabel = outpatient && activePreview
     ? outpatientSignAction(
         signableGroups.filter(group => activePreview.selectedGroupIds.includes(group.groupId)),
         zh,
         activePreviewByGroupId,
+        hospitalMedicationIds,
       ).sign
     : null
   const pendingApprovalCount = pendingActionProposals.length
@@ -934,13 +943,13 @@ export function ClinicalSignBar({
           const checked = !unselectedIds.has(group.groupId)
           const label = labelForGroup(group)
           const previewGroup = latestPreviewByGroupId.get(group.groupId)
-          const itemSummary = formatGroupItemSummary(group, locale, previewGroup)
+          const itemSummary = formatGroupItemSummary(group, locale, previewGroup, hospitalMedicationIds)
           const isBlocked = groupHasHardBlock(previewGroup)
           const isWarn = groupHasWarning(previewGroup)
           const isReady = previewGroup !== undefined && !isBlocked && !isWarn
-          const splitBreakdown = previewGroup?.prescriptionSplit !== undefined
-            && previewGroup.prescriptionSplit.prescriptionCount > 1
-            ? formatPrescriptionSplitBreakdown(previewGroup.prescriptionSplit, locale)
+          const resolvedSplit = resolvePrescriptionSplitPreview(group, previewGroup, hospitalMedicationIds)
+          const splitBreakdown = resolvedSplit !== undefined && resolvedSplit.prescriptionCount > 1
+            ? formatPrescriptionSplitBreakdown(resolvedSplit, locale)
             : null
 
           return (
@@ -1153,7 +1162,11 @@ export function ClinicalSignBar({
 
     // 4. 单组门诊多张拆方处方在左下透出紧凑分源拆方摘要；住院单组保留简洁条目名
     if (outpatient && signableCount === 1 && signableGroups[0]?.groupKind === 'prescription-sheet') {
-      const rxSplit = latestPreviewByGroupId.get(signableGroups[0].groupId)?.prescriptionSplit
+      const rxSplit = resolvePrescriptionSplitPreview(
+        signableGroups[0],
+        latestPreviewByGroupId.get(signableGroups[0].groupId),
+        hospitalMedicationIds,
+      )
       if (rxSplit !== undefined && rxSplit.prescriptionCount > 1) {
         return (
           <span

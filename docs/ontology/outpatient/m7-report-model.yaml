@@ -408,7 +408,7 @@ query_reports:
     alias: 药房待发药队列
     queryType: LIST_QUERY
     behaviorRef: BEH-QRY-PHARMACY-QUEUE
-    description: 按调剂状态列出已完诊、未撤回且费用结清的本院药房处方、给药途径 routeCode 及可用批次库存。
+    description: 按调剂状态列出已签发、未撤回、未退回且费用结清的本院药房处方（同病例支持多张独立处方与批次元数据）、给药途径 routeCode 及可用批次库存。
     primarySource:
       aggregateRef: AGG-DISPENSE
       alias: disp

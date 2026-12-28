@@ -242,7 +242,7 @@ events:
   - id: EVT-RX-ISSUED
     name: Prescription.Issued
     label: 门诊处方已签发
-    description: 通过双前置门禁与声明式药事安全规则后签发本院药房或国家参考目录单源处方。
+    description: 通过双前置门禁与跨处方声明式药事安全规则后，按本院/外延分张且每张至多 5 味自动拆方并原子签发一张或多张处方。
     producerType: BEHAVIOR
     producerBehaviorRef: BEH-RX-ISSUE
     sourceAggregate: AGG-PRESCRIPTION

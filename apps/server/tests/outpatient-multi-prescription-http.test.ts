@@ -730,8 +730,61 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     void confirmNoMedicationResponseSchema
   }, 90_000)
 
-  it('6 味本院药按 5+1 自动拆方各自收费发药独立闭环，3 味本院 + 2 味外延混开仅本院进入收费与药房队列', async () => {
-    // 场景 A：6 味西药/中成药按 5 + 1 自动拆方 → 完诊 → 各自收费与发药独立闭环 → ScenarioRun 收口
+  async function saveAndIssuePrescription(
+    visit: Awaited<ReturnType<typeof setupVisit>>,
+    expectedDraftVersion: number,
+    items: Array<{
+      catalogItemId: string
+      doseText: string
+      frequencyCode: string
+      routeCode: string
+      courseDays: number
+      quantity: number
+    }>,
+  ) {
+    const saveRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
+      method: 'PUT',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
+        input: { expectedDraftVersion, items },
+      }),
+    })
+    expect(saveRes.status, await saveRes.clone().text()).toBe(200)
+    const saved = prescriptionDraftResponseSchema.parse(await saveRes.json()).data
+    const issueRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`, {
+      method: 'POST',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({
+        expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
+        input: { expectedDraftVersion: saved.draftVersion },
+      }),
+    })
+    expect(issueRes.status, await issueRes.clone().text()).toBe(200)
+    return issuePrescriptionResponseSchema.parse(await issueRes.json()).data
+  }
+
+  async function withdrawPrescription(
+    visit: Awaited<ReturnType<typeof setupVisit>>,
+    rx: {
+      readonly id: string
+      readonly version: number
+      readonly items: ReadonlyArray<{ readonly medicationRequestId: string; readonly medicationRequestVersion: string }>
+    },
+  ) {
+    return visit.runtime.app.request(`/api/his/v1/prescriptions/${rx.id}/actions/withdraw`, {
+      method: 'POST',
+      headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({
+        expectedVersions: Object.fromEntries(
+          rx.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
+        ),
+        input: { expectedPrescriptionVersion: rx.version },
+      }),
+    })
+  }
+
+  it('6 味本院药按 5+1 自动拆方，完诊后各自缴费与发药独立闭环并收敛 ScenarioRun', async () => {
     const visitA = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
     const sixLocal = [
       { catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
@@ -741,32 +794,12 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       { catalogItemId: 'medication-amlodipine', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14 },
       { catalogItemId: 'medication-nitroglycerin', doseText: '0.5 mg', frequencyCode: 'PRN', routeCode: 'SL', courseDays: 14, quantity: 1 },
     ]
-    const draftARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/prescription/draft`, {
-      method: 'PUT',
-      headers: commandHeaders(visitA.doctor),
-      body: JSON.stringify({
-        expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion },
-        input: { expectedDraftVersion: 0, items: sixLocal },
-      }),
-    })
-    expect(draftARes.status, await draftARes.clone().text()).toBe(200)
-    const draftA = prescriptionDraftResponseSchema.parse(await draftARes.json()).data
-    const issueARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/prescription/actions/issue`, {
-      method: 'POST',
-      headers: commandHeaders(visitA.doctor),
-      body: JSON.stringify({
-        expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion },
-        input: { expectedDraftVersion: draftA.draftVersion },
-      }),
-    })
-    expect(issueARes.status, await issueARes.clone().text()).toBe(200)
-    const [rxA1, rxA2] = issuePrescriptionResponseSchema.parse(await issueARes.json()).data.prescriptions
+    const [rxA1, rxA2] = (await saveAndIssuePrescription(visitA, 0, sixLocal)).prescriptions
     expect(rxA1!.items).toHaveLength(5)
     expect(rxA2!.items).toHaveLength(1)
     expect(rxA1).toMatchObject({ batchSequence: 1, batchTotal: 2, category: 'western-or-patent' })
     expect(rxA2).toMatchObject({ batchId: rxA1!.batchId, batchSequence: 2, batchTotal: 2, category: 'western-or-patent' })
 
-    // 完诊后各自收费与发药独立推进，第一张发完仍保持未完结，第二张发完 ScenarioRun 收口
     const completeARes = await visitA.runtime.app.request(`/api/his/v1/encounters/${visitA.encounterId}/actions/complete`, {
       method: 'POST',
       headers: commandHeaders(visitA.doctor),
@@ -792,8 +825,9 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     const dispenseA2 = await reviewAndDispense(visitA, rxA2!.id)
     expect(dispenseA2.status).toBe('completed')
     expect(dispenseA2.scenarioStatus).toBe('completed')
+  }, 60_000)
 
-    // 场景 B：3 味本院药 + 2 味国家参考外延药同草稿混开 → 1 本院（3 味）进收费与药房，1 外延（2 味）零院内计费
+  it('3 味本院 + 2 味国家参考外延药同草稿混开仅本院进收费与药房队列，外延处方不阻塞 ScenarioRun 收口', async () => {
     const visitB = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
     const ref1 = syntheticNhsaMedicationProductSnapshot[0]!
     const ref2 = syntheticNhsaMedicationProductSnapshot[1]!
@@ -804,26 +838,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       { catalogItemId: ref2.id, doseText: ref2.strength, frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 1 },
       { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14 },
     ]
-    const draftBRes = await visitB.runtime.app.request(`/api/his/v1/encounters/${visitB.encounterId}/prescription/draft`, {
-      method: 'PUT',
-      headers: commandHeaders(visitB.doctor),
-      body: JSON.stringify({
-        expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion },
-        input: { expectedDraftVersion: 0, items: mixedItems },
-      }),
-    })
-    expect(draftBRes.status, await draftBRes.clone().text()).toBe(200)
-    const draftB = prescriptionDraftResponseSchema.parse(await draftBRes.json()).data
-    const issueBRes = await visitB.runtime.app.request(`/api/his/v1/encounters/${visitB.encounterId}/prescription/actions/issue`, {
-      method: 'POST',
-      headers: commandHeaders(visitB.doctor),
-      body: JSON.stringify({
-        expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion },
-        input: { expectedDraftVersion: draftB.draftVersion },
-      }),
-    })
-    expect(issueBRes.status, await issueBRes.clone().text()).toBe(200)
-    const [rxBLocal, rxBExternal] = issuePrescriptionResponseSchema.parse(await issueBRes.json()).data.prescriptions
+    const [rxBLocal, rxBExternal] = (await saveAndIssuePrescription(visitB, 0, mixedItems)).prescriptions
     expect(rxBLocal).toMatchObject({ category: 'western-or-patent', batchSequence: 1, batchTotal: 2 })
     expect(rxBLocal!.items).toHaveLength(3)
     expect(rxBExternal).toMatchObject({ category: 'external', batchSequence: 2, batchTotal: 2 })
@@ -848,42 +863,26 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       batchSequence: 1,
       batchTotal: 2,
     })
-  }, 90_000)
+
+    const completeBRes = await visitB.runtime.app.request(`/api/his/v1/encounters/${visitB.encounterId}/actions/complete`, {
+      method: 'POST',
+      headers: commandHeaders(visitB.doctor),
+      body: JSON.stringify({ expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion }, input: {} }),
+    })
+    expect(completeBRes.status, await completeBRes.clone().text()).toBe(200)
+    const dispenseB = await reviewAndDispense(visitB, rxBLocal!.id)
+    expect(dispenseB.status).toBe('completed')
+    expect(dispenseB.scenarioStatus).toBe('completed')
+  }, 60_000)
 
   it('签发即开放病例级医保结算多张处方，撤销医保后允许单张撤回未发药处方并由剩余处方推进 ScenarioRun 收口', async () => {
     const visit = await setupVisit(['diagnosis-coronary-heart-disease', 'diagnosis-hypertension'])
-    const issueSingle = async (
-      expectedDraftVersion: number,
-      item: { catalogItemId: string; doseText: string; frequencyCode: string; routeCode: string; courseDays: number; quantity: number },
-    ) => {
-      const saveRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
-        method: 'PUT',
-        headers: commandHeaders(visit.doctor),
-        body: JSON.stringify({
-          expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
-          input: { expectedDraftVersion, items: [item] },
-        }),
-      })
-      expect(saveRes.status, await saveRes.clone().text()).toBe(200)
-      const saved = prescriptionDraftResponseSchema.parse(await saveRes.json()).data
-      const issueRes = await visit.runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`, {
-        method: 'POST',
-        headers: commandHeaders(visit.doctor),
-        body: JSON.stringify({
-          expectedVersions: { [visit.encounterRef]: visit.encounterVersion },
-          input: { expectedDraftVersion: saved.draftVersion },
-        }),
-      })
-      expect(issueRes.status, await issueRes.clone().text()).toBe(200)
-      return issuePrescriptionResponseSchema.parse(await issueRes.json()).data
-    }
-
-    const first = await issueSingle(0, {
+    const first = await saveAndIssuePrescription(visit, 0, [{
       catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 14, quantity: 14,
-    })
-    const second = await issueSingle(first.draftVersion, {
+    }])
+    const second = await saveAndIssuePrescription(visit, first.draftVersion, [{
       catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 14, quantity: 14,
-    })
+    }])
     const rx1 = first.prescriptions[0]!
     const rx2 = second.prescriptions[0]!
 
@@ -919,14 +918,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     expect(settled.active).toBeTruthy()
 
     // 有效医保结算期间撤回 Rx-2 被拦截
-    const withdrawBlocked = await visit.runtime.app.request(`/api/his/v1/prescriptions/${rx2.id}/actions/withdraw`, {
-      method: 'POST',
-      headers: commandHeaders(visit.doctor),
-      body: JSON.stringify({
-        expectedVersions: Object.fromEntries(rx2.items.map(i => [`MedicationRequest/${i.medicationRequestId}`, i.medicationRequestVersion])),
-        input: { expectedPrescriptionVersion: rx2.version },
-      }),
-    })
+    const withdrawBlocked = await withdrawPrescription(visit, rx2)
     expect(withdrawBlocked.status).toBe(409)
 
     // 撤销病例级医保结算后，允许独立撤回未发药的 Rx-2，保留 Rx-1
@@ -947,14 +939,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     )).json())
     const rx2Latest = detailAfterCancel.medicationConclusion!.prescriptions!.find(rx => rx.id === rx2.id)!
 
-    const withdrawRx2 = await visit.runtime.app.request(`/api/his/v1/prescriptions/${rx2.id}/actions/withdraw`, {
-      method: 'POST',
-      headers: commandHeaders(visit.doctor),
-      body: JSON.stringify({
-        expectedVersions: Object.fromEntries(rx2Latest.items.map(i => [`MedicationRequest/${i.medicationRequestId}`, i.medicationRequestVersion])),
-        input: { expectedPrescriptionVersion: rx2Latest.version },
-      }),
-    })
+    const withdrawRx2 = await withdrawPrescription(visit, rx2Latest)
     expect(withdrawRx2.status, await withdrawRx2.clone().text()).toBe(200)
     withdrawPrescriptionResponseSchema.parse(await withdrawRx2.json())
 

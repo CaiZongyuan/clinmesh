@@ -141,7 +141,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 
-`GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、纯复数多张处方／局部撤回／迟到退回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与逐张处方撤回作为独立逆向事件输出，前端只读按序渲染；用药演化标签按同批 `batchId` 分组统计，同批并存的多张拆方处方不误报增删替换）。详情逐张标注 `withdrawalSupported` 与 `correctionSupported`：病历修订与单张未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
+`GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、纯复数多张处方／局部撤回／迟到退回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与逐张处方撤回作为独立逆向事件输出，前端只读按序渲染；用药演化标签按同批 `batchId` 分组统计，同批并存的多张拆方处方不误报增删替换）。详情按处方逐张标注 `withdrawalSupported`（报告与文书纠错继续按各自对象级别标注）：病历修订与单张未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
 
 ## 沙盘真人问诊
 

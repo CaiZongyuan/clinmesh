@@ -1368,8 +1368,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: dispenseRequiresCompletedEncounterAndPaidRx
-        expression: status != "dispensed" || (encounterCompleted == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false)
-        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回、未退回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
+        expression: status != "dispensed" || (prescriptionSigned == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false && prescriptionReturned == false)
+        violationMessage: 门诊药房仅对已签发、未撤回、未退回的本院处方开放审方与发药（签发即开放流转，不等待完诊）；全院 required 收费门禁策略下要求先结清本院费用。
         enforcedAt: ON_UPDATE
 
 aggregate_associations:
@@ -1507,7 +1507,7 @@ aggregate_associations:
     targetRole: 已缴本院处方
     cardinality: ONE_TO_ONE
     referenceField: prescriptionId
-    description: 门诊药房审核并调剂已完诊且已收齐费用的本院处方。
+    description: 门诊药房审核并调剂已签发且满足收费门禁条件的本院处方（签发即流转）。
   - id: ASSOC-DISPENSE-ENCOUNTER
     sourceAggregate: AGG-DISPENSE
     targetAggregate: AGG-ENCOUNTER

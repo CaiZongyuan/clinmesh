@@ -13,7 +13,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { mapGroupKindToOutpatientSection, type OutpatientChangesetSection } from './merge-layer.ts'
-import { noteFields } from './sign-facts.ts'
+import { noteFields, resolvePrescriptionSplitPreview } from './sign-facts.ts'
 
 export interface OutpatientPrerequisiteStatus {
   readonly clinicalNoteSigned: boolean
@@ -262,6 +262,7 @@ export function formatGroupItemSummary(
   group: ClinicalChangesetGroupView,
   locale: WorkspaceLocale,
   previewGroup?: ChangesetSignPreviewGroupResult | undefined,
+  hospitalMedicationIds?: ReadonlySet<string> | undefined,
 ): string | null {
   const zh = locale === 'zh-CN'
   switch (group.groupKind) {
@@ -287,7 +288,7 @@ export function formatGroupItemSummary(
     case 'prescription-sheet': {
       const count = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
       if (count <= 0) return null
-      const splitCount = previewGroup?.prescriptionSplit?.prescriptionCount
+      const splitCount = resolvePrescriptionSplitPreview(group, previewGroup, hospitalMedicationIds)?.prescriptionCount
       if (splitCount !== undefined && splitCount > 1) {
         return zh ? `${count} 种药 → 拆 ${splitCount} 张` : `${count} meds → ${splitCount} Rx`
       }

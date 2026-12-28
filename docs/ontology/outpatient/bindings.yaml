@@ -791,6 +791,7 @@ operations:
     testRefs:
       - apps/server/tests/outpatient-signing-order-gate-http.test.ts
       - apps/server/tests/outpatient-prescription-catalog-http.test.ts
+      - apps/server/tests/outpatient-multi-prescription-http.test.ts
 
   - ontologyId: BEH-RX-CONFIRM-NONE
     operationId: encounter.medication-conclusion.confirm-none

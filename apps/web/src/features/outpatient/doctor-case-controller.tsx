@@ -567,6 +567,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     },
   })
   const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN', catalog.isError)
+  const hospitalMedicationIds = useMemo(
+    () => (catalog.data ? new Set(catalog.data.medications.map(medication => medication.id)) : undefined),
+    [catalog.data],
+  )
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -672,6 +676,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               primaryDiagnosisConfirmed: detail.data.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary') === true,
             }}
             getItemName={getItemName}
+            hospitalMedicationIds={hospitalMedicationIds}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending

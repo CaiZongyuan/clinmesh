@@ -9,9 +9,15 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import {
   apiErrorSchema,
+  billingCaseSchema,
   createPatientResponseSchema,
   directIntakeResponseSchema,
+  dispenseResponseSchema,
   encounterCompletionPreviewSchema,
+  paymentPreviewResponseSchema,
+  paymentResponseSchema,
+  pharmacyQueueSchema,
+  prescriptionReviewResponseSchema,
   registrationCatalogSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -55,6 +61,7 @@ async function setup() {
   runtimes.push(runtime)
 
   const admin = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+  const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local', PASSWORD)
   const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local', PASSWORD)
   const pharmacist = await signIn(runtime, 'pharmacist@demo.clinmesh.local', PASSWORD)
   const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local', PASSWORD)
@@ -203,7 +210,7 @@ async function setup() {
   ])
   await sign(baseDraft.rev, baseDraft.groups.map(group => group.groupId))
 
-  return { runtime, doctor, pharmacist, encounter, post, postAsAgent, read, edit, preview, sign }
+  return { runtime, cashier, doctor, pharmacist, encounter, post, postAsAgent, read, edit, preview, sign }
 }
 
 describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交裂变', () => {
@@ -343,12 +350,17 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
     expect((committed[1]!.payload.items as Array<{ rowId: string }>).map(item => item.rowId)).toEqual(['ext-1', 'ext-2'])
   })
 
-  it('仅退回 Rx-2 时精准命中 G_2、不干扰 G_1；回填重签触发跨 Rx-1 安全联检并在修改后仅结算 G_2', async () => {
+  it('Rx-1 诊中已缴费发药且仅退回 Rx-2 时精准命中 G_2；回填重签触发跨 Rx-1 重复与药理互斥安全联检并在修改后仅结算 G_2', async () => {
     const s = await setup()
     const current = await s.read()
+    const sixWithAcei = [
+      ...SIX_LOCAL_ITEMS.slice(0, 4),
+      { rowId: 'rx-5', catalogItemId: 'medication-perindopril', doseText: '4 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 14, courseDays: 14 },
+      SIX_LOCAL_ITEMS[5],
+    ]
     const drafted = await s.edit(current.rev, [{
       groupKind: 'prescription-sheet',
-      operations: SIX_LOCAL_ITEMS.map(({ rowId, ...value }) => ({
+      operations: sixWithAcei.map(({ rowId, ...value }) => ({
         kind: 'upsert-row',
         fieldPath: 'prescription.items',
         rowId,
@@ -362,9 +374,64 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
     const [g1, g2] = afterSign.groups.filter(
       group => group.groupKind === 'prescription-sheet' && group.status === 'committed',
     )
+    const rx1Id = g1!.prescriptionMeta!.prescriptionId
     const rx2Id = g2!.prescriptionMeta!.prescriptionId
 
-    // 药师仅退回 Rx-2
+    // 签发即流转：诊中未完诊先对 Rx-1 完成缴费与审方发药
+    const bill = billingCaseSchema.parse(await (await s.runtime.app.request(
+      `/api/his/v1/billing/cases/${s.encounter.caseId}`,
+      { headers: { cookie: s.cashier } },
+    )).json())
+    const rx1Charge = bill.charges.find(c => c.sourceReference === `Prescription/${rx1Id}`)!
+    const payPreviewRes = await s.post(s.cashier, '/api/his/v1/payments/actions/preview', {
+      caseId: s.encounter.caseId,
+      category: 'medication',
+      chargeItemId: rx1Charge.chargeItemId,
+      simulatorRule: 'success',
+    }, { [`ChargeItem/${rx1Charge.chargeItemId}`]: String(rx1Charge.chargeVersion) })
+    expect(payPreviewRes.status, await payPreviewRes.clone().text()).toBe(200)
+    const payPreview = paymentPreviewResponseSchema.parse(await payPreviewRes.json()).data
+    const payConfirmRes = await s.post(s.cashier, `/api/his/v1/payments/${payPreview.previewId}/actions/confirm`, {
+      commitToken: payPreview.commitToken,
+    }, { [`ChargeItem/${payPreview.chargeItemId}`]: String(payPreview.chargeVersion) })
+    expect(payConfirmRes.status, await payConfirmRes.clone().text()).toBe(200)
+    paymentResponseSchema.parse(await payConfirmRes.json())
+
+    const pendingQueue = pharmacyQueueSchema.parse(await (await s.runtime.app.request(
+      '/api/his/v1/pharmacy/queue?status=pending&pageSize=20',
+      { headers: { cookie: s.pharmacist } },
+    )).json())
+    const rx1Queue = pendingQueue.items.find(item => item.prescriptionId === rx1Id)!
+    const rx1ReviewRes = await s.post(s.pharmacist, `/api/his/v1/prescriptions/${rx1Id}/actions/review`, {
+      expectedPrescriptionVersion: rx1Queue.prescriptionVersion,
+      note: '诊中审发 Rx-1',
+    }, {
+      [`Encounter/${rx1Queue.encounterId}`]: rx1Queue.encounterVersion,
+      ...Object.fromEntries(rx1Queue.medications.map(m => [`MedicationRequest/${m.medicationRequestId}`, m.medicationRequestVersion])),
+    })
+    expect(rx1ReviewRes.status, await rx1ReviewRes.clone().text()).toBe(200)
+    const rx1Reviewed = prescriptionReviewResponseSchema.parse(await rx1ReviewRes.json()).data
+
+    const readyQueue = pharmacyQueueSchema.parse(await (await s.runtime.app.request(
+      '/api/his/v1/pharmacy/queue?status=pending&pageSize=20',
+      { headers: { cookie: s.pharmacist } },
+    )).json())
+    const rx1Ready = readyQueue.items.find(item => item.prescriptionId === rx1Id)!
+    const rx1DispenseRes = await s.post(s.pharmacist, `/api/his/v1/prescriptions/${rx1Id}/actions/dispense`, {
+      expectedPrescriptionVersion: rx1Reviewed.prescriptionVersion,
+      lotSelections: rx1Ready.medications.map(m => ({
+        expectedVersion: m.lots[0]!.version,
+        lotId: m.lots[0]!.id,
+        quantity: m.remainingQuantity,
+      })),
+    }, {
+      [`Encounter/${rx1Ready.encounterId}`]: rx1Ready.encounterVersion,
+      ...Object.fromEntries(rx1Ready.medications.map(m => [`MedicationRequest/${m.medicationRequestId}`, m.medicationRequestVersion])),
+    })
+    expect(rx1DispenseRes.status, await rx1DispenseRes.clone().text()).toBe(200)
+    dispenseResponseSchema.parse(await rx1DispenseRes.json())
+
+    // 药师仅退回未发药的 Rx-2
     const retRes = await s.post(s.pharmacist, `/api/his/v1/prescriptions/${rx2Id}/actions/return`, {
       expectedPrescriptionVersion: 1,
       reason: '硝酸甘油用法需复核',
@@ -394,7 +461,7 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
       status: 'incomplete',
     }))
 
-    // 医生点击修改后重签：先故意写入与有效 Rx-1 重复的阿司匹林，验证跨方安全联检在预演与静态预检均精准定位
+    // 医生点击修改后重签：同时写入与已发药 Rx-1 重复的阿司匹林和与 Rx-1 培哚普利（ACEI）互斥的缬沙坦（ARB），验证跨方重复与互斥联检
     const conflictDraft = await s.edit(afterReturn.rev, [{
       groupKind: 'prescription-sheet',
       returnSource: { changesetId: afterReturn.changesetId, groupId: g2!.groupId, downstreamStatusSeq: 1 },
@@ -412,11 +479,24 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
             courseDays: 14,
           },
         },
+        {
+          kind: 'upsert-row',
+          fieldPath: 'prescription.items',
+          rowId: 'excl-from-rx1',
+          value: {
+            catalogItemId: 'medication-valsartan',
+            doseText: '80 mg',
+            frequencyCode: 'QD',
+            routeCode: 'PO',
+            quantity: 14,
+            courseDays: 14,
+          },
+        },
       ],
     }])
     const replacementDraft = conflictDraft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
 
-    // 静态预检（propose）也命中跨 Rx-1 重复/互斥红线
+    // 静态预检（propose）也命中跨已发药 Rx-1 的重复/互斥红线
     const proposeRes = await s.postAsAgent('/api/his/v1/clinical-changesets/actions/propose', {
       subjectKind: 'outpatient',
       subjectId: s.encounter.caseId,
@@ -448,20 +528,36 @@ describe('ClinicalChangeset 门诊多张处方预演拆方摘要与 1→N 提交
     expect(precheck.status).toBe('blocked')
     expect(precheck.issues.some(issue => issue.code === 'MEDICATION_CLASS_DUPLICATION')).toBe(true)
 
-    // 预演（preview-sign）同样阻断并定位到 dup-from-rx1 行
+    // 预演（preview-sign）先阻断重复行 dup-from-rx1；移除重复行后，继续命中与已发药 Rx-1 培哚普利（ACEI）互斥的缬沙坦（ARB）
     const conflictPreview = await s.preview(proposed.changeset.rev, [replacementDraft.groupId])
     expect(conflictPreview.canSign).toBe(false)
     expect(conflictPreview.groups[0]!.issues).toContainEqual(expect.objectContaining({
       severity: 'hard-block',
+      code: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
       fieldPath: 'prescription.items[dup-from-rx1]',
     }))
 
-    // 改回合理的硝酸甘油并重新签批：结算 G_2，不触碰 G_1，变更恢复 open
-    const fixedDraft = await s.edit(proposed.changeset.rev, [{
+    const exclOnlyDraft = await s.edit(proposed.changeset.rev, [{
       groupId: replacementDraft.groupId,
       groupKind: 'prescription-sheet',
       operations: [
         { kind: 'delete-row', fieldPath: 'prescription.items', rowId: 'dup-from-rx1' },
+      ],
+    }])
+    const exclPreview = await s.preview(exclOnlyDraft.rev, [replacementDraft.groupId])
+    expect(exclPreview.canSign).toBe(false)
+    expect(exclPreview.groups[0]!.issues).toContainEqual(expect.objectContaining({
+      severity: 'hard-block',
+      code: 'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
+      fieldPath: 'prescription.items[excl-from-rx1]',
+    }))
+
+    // 改回合理的硝酸甘油并重新签批：结算 G_2，不触碰 G_1，变更恢复 open
+    const fixedDraft = await s.edit(exclOnlyDraft.rev, [{
+      groupId: replacementDraft.groupId,
+      groupKind: 'prescription-sheet',
+      operations: [
+        { kind: 'delete-row', fieldPath: 'prescription.items', rowId: 'excl-from-rx1' },
         {
           kind: 'upsert-row',
           fieldPath: 'prescription.items',

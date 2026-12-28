@@ -132,7 +132,7 @@ roles:
       - PERM-PHARMACIST-RETURN
     dataScope: DEPARTMENT
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor_role == "pharmacist"
-    description: 审方与发药受已完诊、有效处方及收费门禁约束；退回仅由药师本人办理，要求尚未审方发药并填写理由。
+    description: 审方与发药受已签发有效本院处方及收费门禁约束（签发即流转，不等待完诊）；退回仅由药师本人按单张处方办理，要求尚未审方发药并填写理由。
   - id: ROLE-FOLLOWUP-NURSE
     name: 随访护士岗位
     code: followup-nurse

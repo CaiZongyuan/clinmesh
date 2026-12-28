@@ -227,18 +227,18 @@ rules:
       - EV-DOC-COMPLETE-ENCOUNTER
 
   - id: RULE-RX-SINGLE-SOURCE-AND-SAFETY
-    name: 门诊处方单一目录来源与声明式药事安全规则
-    alias: 处方分轨与药事安全规则
+    name: 门诊处方混源 5 味自动拆方与跨处方声明式药事安全规则
+    alias: 处方拆方与药事安全规则
     ruleType: RISK_CONTROL
     scope: CROSS_OBJECT
-    version: "4.0"
-    description: 强制单张处方只能来自本院药房或国家参考目录之一（混选返回 PRESCRIPTION_MIXED_CATALOG_SOURCES），校验受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/联合禁忌/适应证/极量及肾功能红线。
+    version: "5.0"
+    description: 单草稿支持至多 32 味混选本院药房与国家参考目录药品，正式签发时按本院/外延来源自动分张且每张至多 5 味顺序切分；对同病例其余全部有效处方与本次提交药品的并集执行跨处方重复用药、药理互斥禁忌、受控给药途径 routeCode（PRESCRIPTION_ROUTE_NOT_ALLOWED）、过敏/适应证/极量及肾功能红线校验。
     referencedObjects:
       - AGG-PRESCRIPTION
       - AGG-DIAGNOSIS
       - AGG-PATIENT
-    expression: singleCatalogSource(items) && allRoutesAllowed(items) && noMedicationSafetyViolation(items, diagnosis, allergies)
-    violationMessage: 处方违反单一目录来源约束、受控给药途径或共享声明式药事安全红线。
+    expression: allItemsSplitBySourceAndMaxFive(items) && allRoutesAllowed(items) && noCrossPrescriptionMedicationSafetyViolation(activePrescriptions, items, diagnosis, allergies)
+    violationMessage: 处方违反受控给药途径或跨同病例有效处方的共享声明式药事安全红线。
     reusedBy:
       - BEH-RX-ISSUE
     triggeredByEvents: []
@@ -308,18 +308,18 @@ rules:
     triggeredBehaviors: []
 
   - id: RULE-PHARMACY-DISPENSE-ELIGIBILITY
-    name: 本院药房审方发药资格与库存非负规则
+    name: 本院药房签即流转审方发药资格与库存非负规则
     alias: 药房发药资格规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "2.0"
-    description: 门诊药房仅受理 Encounter 已完诊、未撤回、未退回的本院药房处方（全院 required 策略要求费用已全额结清；external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    version: "3.0"
+    description: 门诊药房受理已签发、未撤回、未退回的本院药房处方（签发即开放流转，不等待完诊；全院 required 策略要求费用已全额结清，external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
     referencedObjects:
       - AGG-DISPENSE
       - AGG-PRESCRIPTION
       - AGG-ENCOUNTER
-    expression: encounter.status == "completed" && prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
-    violationMessage: 处方尚未满足已完诊、已缴费、已审方、未撤回或批次库存充足条件，禁止发药。
+    expression: prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
+    violationMessage: 处方尚未满足已缴费、已审方、未撤回、未退回或批次库存充足条件，禁止发药。
     reusedBy:
       - BEH-RX-REVIEW
       - BEH-RX-DISPENSE
