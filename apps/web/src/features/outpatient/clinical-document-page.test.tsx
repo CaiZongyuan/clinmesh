@@ -1645,3 +1645,24 @@ it('#1124 病历页「按轻症观察结案」遇到已有手写处置或随访�
   })
   unflushedView.unmount()
 })
+
+it('无已签病历的在诊病例转为已完诊只读态时稳定返回 null，不触发 React Hook 数量异常', () => {
+  const { props } = setup()
+  const unsignedInProgress: DoctorCaseDetail = {
+    ...inProgressDetail,
+    clinicalDocument: undefined,
+    encounter: { ...inProgressDetail.encounter, status: 'in-progress' },
+  }
+  const unsignedCompleted: DoctorCaseDetail = {
+    ...unsignedInProgress,
+    encounter: { ...unsignedInProgress.encounter, status: 'completed' },
+  }
+  const view = render(
+    <ClinicalDocumentPage {...props} detail={unsignedInProgress} workingDocument={blankDocument} />,
+  )
+  expect(screen.getByRole('button', { name: '按轻症观察结案' })).toBeTruthy()
+  view.rerender(
+    <ClinicalDocumentPage {...props} detail={unsignedCompleted} workingDocument={blankDocument} />,
+  )
+  expect(screen.queryByRole('button', { name: '按轻症观察结案' })).toBeNull()
+})

@@ -1040,20 +1040,6 @@ function ClinicalDocumentPageContent({
     </div>
   )
 
-  if (signedDocuments.length === 0 && !isInProgress) {
-    return null
-  }
-
-  const isEditingSurface = signedDocuments.length === 0 || (allowRevision && revisionOpen)
-  const showRevisionControls = signedDocuments.length > 0 && allowRevision && latestSignedDocument !== undefined
-  const headingText = showRevisionControls
-    ? (revisionOpen
-      ? (zh ? '更新病历记录' : 'Update clinical document')
-      : (zh ? '门诊病历已签署' : 'Signed clinical document'))
-    : (zh ? '门诊病历' : messages.structuredClinicalDocument)
-  const mutationPending = confirming || controller !== undefined
-    && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
-
   const [mildClosureApplying, setMildClosureApplying] = useState(false)
   const [mildClosureDialogOpen, setMildClosureDialogOpen] = useState(false)
 
@@ -1213,6 +1199,20 @@ function ClinicalDocumentPageContent({
     }
     void applyMildObservationClosure('replace')
   }, [applyMildObservationClosure, readDoctorWrittenConclusionField])
+
+  if (signedDocuments.length === 0 && !isInProgress) {
+    return null
+  }
+
+  const isEditingSurface = signedDocuments.length === 0 || (allowRevision && revisionOpen)
+  const showRevisionControls = signedDocuments.length > 0 && allowRevision && latestSignedDocument !== undefined
+  const headingText = showRevisionControls
+    ? (revisionOpen
+      ? (zh ? '更新病历记录' : 'Update clinical document')
+      : (zh ? '门诊病历已签署' : 'Signed clinical document'))
+    : (zh ? '门诊病历' : messages.structuredClinicalDocument)
+  const mutationPending = confirming || controller !== undefined
+    && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
   const reportReview = (field: keyof ClinicalDocumentContent) => {
     if (!reportSummary || reportSummary.status === 'stale' || !needsReportReview(field)) return
