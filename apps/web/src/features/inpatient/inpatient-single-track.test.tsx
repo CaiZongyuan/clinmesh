@@ -119,10 +119,13 @@ it('住院重取仅恢复当前组问题，另一窗口同修订替换预演即�
   }])
   const restored = { ...cs, lastPreview: { ...preview, payloadDigest: 'c'.repeat(64) }, lastPreviewRev: cs.rev, lastPreviewAt: preview.checkedAt }
   await s.updateChangeset(restored)
-  expect(await screen.findByText('请核对饮食指导')).toBeTruthy()
+  const blockerPill = await screen.findByRole('button', { name: '1 项签批拦截 · 查看' })
   expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+  await user.click(blockerPill)
+  expect(await screen.findByText('请核对饮食指导')).toBeTruthy()
   await s.updateChangeset({ ...restored, lastPreview: { ...preview, subjectId: 'other-stay' } })
   await waitFor(() => expect(screen.queryByText('请核对饮食指导')).toBeNull())
+  expect(screen.queryByRole('button', { name: '1 项签批拦截 · 查看' })).toBeNull()
   expect(s.requests.some(request => request.path.endsWith('/actions/sign'))).toBe(false)
 })
 
@@ -556,7 +559,7 @@ it('跨日累积的待签批组超过协议容量时保留全部内容，调整�
   await s.updateChangeset({ ...before, rev: before.rev + 1, updatedAt: days[2]!, groups: Array.from({ length: 33 }, (_, index) => ({ ...before.groups[0]!, groupId: `accumulated-${index}`, createdSeq: index + 1, createdAt: days[Math.floor(index / 11)]!, updatedAt: days[Math.floor(index / 11)]! })) })
   expect(await screen.findByRole('button', { name: '签批 (33)' })).toHaveProperty('disabled', true)
   expect(screen.getByText('所选内容过多，请分次签批')).toBeDefined()
-  await user.click(screen.getByRole('button', { name: '选择签批项' }))
+  await user.click(screen.getByRole('button', { name: /选择签批项（33\/33 项）/ }))
   const choices = screen.getAllByRole('checkbox'); expect(choices).toHaveLength(33)
   await user.click(choices[0]!)
   expect(screen.getByRole('button', { name: '签批 (32)' })).toHaveProperty('disabled', false)
