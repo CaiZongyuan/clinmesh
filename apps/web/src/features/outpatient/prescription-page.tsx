@@ -51,6 +51,8 @@ import { Textarea } from '@clinmesh/ui/components/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { cn } from '@clinmesh/ui/lib/utils'
 import {
+  ArrowDownWideNarrowIcon,
+  ArrowUpNarrowWideIcon,
   CheckIcon,
   CircleAlertIcon,
   PillIcon,
@@ -350,6 +352,7 @@ function PrescriptionPageContent({
 
   const [catalogSource, setCatalogSource] = useState<'local' | 'reference'>('local')
   const [additionalDraftRequested, setAdditionalDraftRequested] = useState(false)
+  const [prescriptionSortOrder, setPrescriptionSortOrder] = useState<'asc' | 'desc'>('asc')
   const [searchInput, setSearchInput] = useState('')
   const [searchPage, setSearchPage] = useState(1)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -2053,6 +2056,7 @@ function PrescriptionPageContent({
 
   const renderPrescriptionCard = (
     rx: NonNullable<NonNullable<DoctorCaseDetail['medicationConclusion']>['prescriptions']>[number],
+    sequenceNumber: number,
     cardIndex: number,
   ) => {
     const isExternal = rx.category === 'external'
@@ -2068,9 +2072,9 @@ function PrescriptionPageContent({
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-id={rx.id} data-prescription-status="">
             <span
               className="shrink-0 font-serif text-sm leading-none font-bold italic text-info tabular-nums"
-              data-prescription-sequence={cardIndex + 1}
+              data-prescription-sequence={sequenceNumber}
             >
-              {`Rp ${cardIndex + 1}`}
+              {`Rp ${sequenceNumber}`}
             </span>
             <Badge className="shrink-0 gap-1" variant={rx.status === 'returned' ? 'warning' : rx.status === 'withdrawn' ? 'outline' : 'secondary'}>
               {rx.status === 'withdrawn'
@@ -2227,6 +2231,13 @@ function PrescriptionPageContent({
   const visiblePrescriptionCards = displayedPrescriptions.filter(rx => (
     rx.status !== 'withdrawn' || (readOnly && noMedicationConclusion === undefined)
   ))
+  const numberedVisiblePrescriptionCards = visiblePrescriptionCards.map((rx, index) => ({
+    rx,
+    sequenceNumber: index + 1,
+  }))
+  const orderedVisiblePrescriptionCards = prescriptionSortOrder === 'asc'
+    ? numberedVisiblePrescriptionCards
+    : [...numberedVisiblePrescriptionCards].reverse()
   const visibleCardIds = new Set(visiblePrescriptionCards.map(rx => rx.id))
   const showActiveOrReadOnlyPrescriptionCard = visiblePrescriptionCards.length > 0
   const hasAdditionalHistoryEntries = allPrescriptions.some(rx => !visibleCardIds.has(rx.id))
@@ -2285,6 +2296,27 @@ function PrescriptionPageContent({
           {messages.medicationConclusion}
         </h3>
         {conclusionModeControl}
+        {visiblePrescriptionCards.length > 1 ? (
+          <Button
+            aria-label={prescriptionSortOrder === 'asc'
+              ? (zh ? '切换为按时间倒序（最新在前）' : 'Switch to newest first')
+              : (zh ? '切换为按时间正序（最早在前）' : 'Switch to oldest first')}
+            className="ml-auto shrink-0"
+            data-prescription-sort-order={prescriptionSortOrder}
+            data-testid="prescription-sort-order-toggle"
+            onClick={() => setPrescriptionSortOrder(current => (current === 'asc' ? 'desc' : 'asc'))}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {prescriptionSortOrder === 'asc'
+              ? <ArrowUpNarrowWideIcon aria-hidden="true" data-icon="inline-start" />
+              : <ArrowDownWideNarrowIcon aria-hidden="true" data-icon="inline-start" />}
+            {prescriptionSortOrder === 'asc'
+              ? (zh ? '按时间正序' : 'Oldest first')
+              : (zh ? '按时间倒序' : 'Newest first')}
+          </Button>
+        ) : null}
       </div>
       {noMedGroup && !hasActivePrescription && noMedicationConclusion === undefined ? decisionDrafts.map(draft => (
         <OutpatientSuggestionRow
@@ -2334,7 +2366,7 @@ function PrescriptionPageContent({
                 }}
               />
             )}
-            {visiblePrescriptionCards.map((rx, index) => renderPrescriptionCard(rx, index))}
+            {orderedVisiblePrescriptionCards.map(({ rx, sequenceNumber }, index) => renderPrescriptionCard(rx, sequenceNumber, index))}
             {!readOnly && hasActivePrescription && noMedicationConclusion === undefined && !showAdditionalPrescriptionDraft ? (
               <div className="flex items-center justify-end">
                 <Button

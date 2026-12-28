@@ -1780,7 +1780,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     expect(actions.withdraw.onSubmit).toHaveBeenCalledWith('prescription-second-signed')
   })
 
-  it('后端按最新批次倒序返回多张生效处方时，按最早开具时间升序排为 Rp 1、Rp 2、Rp 3', () => {
+  it('后端按最新批次倒序返回多张生效处方时，默认按最早开具时间升序排为 Rp 1、Rp 2、Rp 3，并支持正反排序切换且保持原 Rp 编号不变', async () => {
     const firstBatchRx1 = {
       ...issuedPrescription,
       id: 'rx-earliest-1',
@@ -1822,15 +1822,36 @@ describe('处方页签布局、双源目录与安全规则', () => {
         },
       },
     })
+    const user = userEvent.setup()
 
-    const rows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
-    expect(rows).toHaveLength(3)
-    expect(rows[0]?.textContent).toContain('Rp 1')
-    expect(rows[0]?.textContent).toContain('CM-RX-20261228-0001')
-    expect(rows[1]?.textContent).toContain('Rp 2')
-    expect(rows[1]?.textContent).toContain('CM-RX-20261228-0002')
-    expect(rows[2]?.textContent).toContain('Rp 3')
-    expect(rows[2]?.textContent).toContain('CM-RX-20261228-0003')
+    const sortButton = screen.getByTestId('prescription-sort-order-toggle')
+    expect(sortButton.textContent).toContain('按时间正序')
+    const ascRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(ascRows).toHaveLength(3)
+    expect(ascRows[0]?.textContent).toContain('Rp 1')
+    expect(ascRows[0]?.textContent).toContain('CM-RX-20261228-0001')
+    expect(ascRows[1]?.textContent).toContain('Rp 2')
+    expect(ascRows[1]?.textContent).toContain('CM-RX-20261228-0002')
+    expect(ascRows[2]?.textContent).toContain('Rp 3')
+    expect(ascRows[2]?.textContent).toContain('CM-RX-20261228-0003')
+
+    // 切换为按时间倒序：展示顺序翻转为 0003 -> 0002 -> 0001，但每张处方保持各自固定 Rp 编号（Rp 3 -> Rp 2 -> Rp 1）
+    await user.click(sortButton)
+    expect(sortButton.textContent).toContain('按时间倒序')
+    const descRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(descRows[0]?.textContent).toContain('Rp 3')
+    expect(descRows[0]?.textContent).toContain('CM-RX-20261228-0003')
+    expect(descRows[1]?.textContent).toContain('Rp 2')
+    expect(descRows[1]?.textContent).toContain('CM-RX-20261228-0002')
+    expect(descRows[2]?.textContent).toContain('Rp 1')
+    expect(descRows[2]?.textContent).toContain('CM-RX-20261228-0001')
+
+    // 再次点击切回正序
+    await user.click(sortButton)
+    expect(sortButton.textContent).toContain('按时间正序')
+    const restoredRows = Array.from(document.querySelectorAll('[data-prescription-status=""]'))
+    expect(restoredRows[0]?.textContent).toContain('Rp 1')
+    expect(restoredRows[0]?.textContent).toContain('CM-RX-20261228-0001')
   })
 
   it('存在生效处方时禁用「无需用药」切换并提示原因，点击「补开新处方」允许带黄牌提示补量同品规，同时仍禁选药理互斥药', async () => {
