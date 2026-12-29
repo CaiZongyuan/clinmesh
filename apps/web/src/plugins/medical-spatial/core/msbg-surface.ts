@@ -261,7 +261,8 @@ export class NativeSurface3DRenderer {
   readonly #buffers = new Map<string, { readonly surface: ParsedMsbgSurface; readonly gpu: UploadedMeshBuffers }>()
 
   constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, preserveDrawingBuffer: false })
+    const raw = canvas.getContext('webgl2', { antialias: true, alpha: true, preserveDrawingBuffer: false })
+    const gl = raw && typeof raw.createShader === 'function' ? raw : null
     this.#gl = gl
     this.#program = gl ? this.#createProgram(gl) : null
   }

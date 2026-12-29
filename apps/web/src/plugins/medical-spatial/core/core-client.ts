@@ -189,6 +189,43 @@ export function extractVolumeDescriptor(detail: CoreArtifactRevisionDetail): Cor
   }
 }
 
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + CHUNK))
+    binary += String.fromCharCode(...slice)
+  }
+  return btoa(binary)
+}
+
+export function sanitizeUploadFileName(rawName: string, fallback = 'file.bin'): string {
+  const base = rawName.split(/[/\\]/).pop()?.trim() ?? ''
+  let filtered = ''
+  for (const ch of base) {
+    const code = ch.charCodeAt(0)
+    if (code < 0x20 || code === 0x7f || '<>:"|?*'.includes(ch)) {
+      filtered += '_'
+    } else {
+      filtered += ch
+    }
+  }
+  const cleaned = filtered
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .slice(0, 200)
+  return cleaned.length > 0 ? cleaned : fallback
+}
+
+export function extractArtifactRefFromUnknown(raw: unknown): ArtifactRef | null {
+  const rec = asRecord(raw)
+  if (!rec) return null
+  if (typeof rec.id === 'string' && typeof rec.revision === 'number' && Number.isSafeInteger(rec.revision)) {
+    return { id: rec.id, revision: rec.revision }
+  }
+  return null
+}
+
 export class MedicalSpatialCoreClient {
   readonly basePath: string
   readonly workspaceId: string
@@ -536,53 +573,210 @@ export class MedicalSpatialCoreClient {
     }
   }
 
-  async exportProjectArchive(projectId: string): Promise<{ readonly blob: Blob; readonly fileName: string }> {
-    const created = await this.requestJson(`/v1/projects/${encodeURIComponent(projectId)}/export`, {
-      method: 'POST',
-      body: { workspaceId: this.workspaceId },
-    })
-    const data = asRecord(created.data)
-    const exportId = typeof data?.exportId === 'string' ? data.exportId : null
-    if (!exportId) {
-      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '项目包导出未返回导出编号。', 500)
+  async runOpAndWait(
+    operationId: string,
+    options: {
+      readonly projectId?: string | undefined
+      readonly idempotencyKey?: string | undefined
+      readonly input?: Record<string, unknown> | undefined
+      readonly signal?: AbortSignal | undefined
+      readonly timeoutMs?: number | undefined
+      readonly onJobId?: ((jobId: string) => void) | undefined
+      readonly onProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    const env = await this.execOp(operationId, options)
+    const jobId = typeof env.jobId === 'string' && env.jobId.length > 0
+      ? env.jobId
+      : (typeof asRecord(env.data)?.jobId === 'string' ? asRecord(env.data)!.jobId as string : null)
+    if (jobId) {
+      options.onJobId?.(jobId)
+      const job = await this.waitForJob(jobId, {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        onProgress: options.onProgress,
+      })
+      return asRecord(job.result) ?? {}
     }
-    const query = new URLSearchParams({ workspaceId: this.workspaceId })
-    const download = await fetch(
-      `${this.basePath}/v1/projects/${encodeURIComponent(projectId)}/exports/${encodeURIComponent(exportId)}?${query.toString()}`,
-      {
-        method: 'GET',
-        credentials: 'include',
-        headers: this.#buildHeaders(),
+    return asRecord(env.data) ?? {}
+  }
+
+  async importDicomFiles(options: {
+    readonly projectId: string
+    readonly files: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>
+    readonly studyName?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onStageProgress?: ((staged: number, total: number) => void) | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<{ readonly volumeRef: ArtifactRef | null; readonly raw: Record<string, unknown> }> {
+    const uploadSessionId = await this.createUploadSession(options.projectId)
+    for (let i = 0; i < options.files.length; i += 1) {
+      const f = options.files[i]!
+      const safeName = sanitizeUploadFileName(f.name, `slice_${String(i + 1).padStart(4, '0')}.dcm`)
+      await this.stageUploadFile(uploadSessionId, safeName, f.bytes, options.projectId, options.signal)
+      options.onStageProgress?.(i + 1, options.files.length)
+    }
+    const raw = await this.runOpAndWait('study.import', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-dicom-import-${uploadSessionId}`,
+      input: {
+        source: { kind: 'uploadSession', uploadSessionId },
+        ...(options.studyName?.trim() ? { name: options.studyName.trim() } : {}),
       },
-    )
-    if (!download.ok) {
-      throw new MedicalSpatialCoreClientError('EXPORT_DOWNLOAD_FAILED', `下载项目包失败（HTTP ${download.status}）`, download.status)
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    const volumeRef = extractArtifactRefFromUnknown(raw.volume) ?? extractArtifactRefFromUnknown(raw.volumeRef)
+    return { volumeRef, raw }
+  }
+
+  async importNiftiVolume(options: {
+    readonly projectId: string
+    readonly fileName: string
+    readonly bytes: Uint8Array
+    readonly name?: string | undefined
+    readonly modality?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<{ readonly volumeRef: ArtifactRef | null; readonly raw: Record<string, unknown> }> {
+    const uploadSessionId = await this.createUploadSession(options.projectId)
+    const safeName = sanitizeUploadFileName(options.fileName, 'volume.nii.gz')
+    await this.stageUploadFile(uploadSessionId, safeName, options.bytes, options.projectId, options.signal)
+    const raw = await this.runOpAndWait('nifti.importVolume', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-nifti-vol-${uploadSessionId}`,
+      input: {
+        source: { kind: 'upload', uploadId: uploadSessionId, fileName: safeName },
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+        ...(options.modality?.trim() ? { modality: options.modality.trim() } : {}),
+      },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    const volumeRef = extractArtifactRefFromUnknown(raw.volume)
+    return { volumeRef, raw }
+  }
+
+  async importNiftiMask(options: {
+    readonly projectId: string
+    readonly referenceVolume: ArtifactRef
+    readonly fileName: string
+    readonly bytes: Uint8Array
+    readonly segmentId: string
+    readonly segmentLabel: string
+    readonly segmentationName?: string | undefined
+    readonly labelValue?: number | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<{ readonly segmentationRef: ArtifactRef | null; readonly raw: Record<string, unknown> }> {
+    const uploadSessionId = await this.createUploadSession(options.projectId)
+    const safeName = sanitizeUploadFileName(options.fileName, 'mask.nii.gz')
+    await this.stageUploadFile(uploadSessionId, safeName, options.bytes, options.projectId, options.signal)
+    const raw = await this.runOpAndWait('nifti.importMask', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-nifti-mask-${uploadSessionId}`,
+      input: {
+        referenceVolume: options.referenceVolume,
+        source: { kind: 'upload', uploadId: uploadSessionId, fileName: safeName },
+        segments: [
+          {
+            segmentId: options.segmentId,
+            label: options.segmentLabel,
+            fileName: safeName,
+            ...(options.labelValue !== undefined ? { labelValue: options.labelValue } : {}),
+          },
+        ],
+        ...(options.segmentationName?.trim() ? { name: options.segmentationName.trim() } : {}),
+      },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    const segmentationRef = extractArtifactRefFromUnknown(raw.segmentation)
+    return { segmentationRef, raw }
+  }
+
+  async importDicomSeg(options: {
+    readonly projectId: string
+    readonly volume: ArtifactRef
+    readonly fileName: string
+    readonly bytes: Uint8Array
+    readonly name?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly onJobId?: ((jobId: string) => void) | undefined
+    readonly onJobProgress?: ((snapshot: CoreJobSnapshot) => void) | undefined
+  }): Promise<{ readonly segmentationRef: ArtifactRef | null; readonly raw: Record<string, unknown> }> {
+    const uploadSessionId = await this.createUploadSession(options.projectId)
+    const safeName = sanitizeUploadFileName(options.fileName, 'seg.dcm')
+    await this.stageUploadFile(uploadSessionId, safeName, options.bytes, options.projectId, options.signal)
+    const raw = await this.runOpAndWait('segmentation.import', {
+      projectId: options.projectId,
+      idempotencyKey: `clinmesh-seg-import-${uploadSessionId}`,
+      input: {
+        volume: options.volume,
+        source: { kind: 'uploadSession', uploadSessionId, fileName: safeName },
+        ...(options.name?.trim() ? { name: options.name.trim() } : {}),
+      },
+      signal: options.signal,
+      onJobId: options.onJobId,
+      onProgress: options.onJobProgress,
+    })
+    const segmentationRef = extractArtifactRefFromUnknown(raw.segmentation)
+    return { segmentationRef, raw }
+  }
+
+  async exportProjectArchive(projectId: string, signal?: AbortSignal): Promise<{ readonly blob: Blob; readonly fileName: string }> {
+    const data = await this.runOpAndWait('project.export', {
+      projectId,
+      idempotencyKey: `clinmesh-proj-export-${projectId}-${Date.now()}`,
+      input: {},
+      signal,
+    })
+    const pkgAsset = asRecord(data.packageAsset)
+    const assetId = typeof pkgAsset?.assetId === 'string' ? pkgAsset.assetId : null
+    if (!assetId) {
+      throw new MedicalSpatialCoreClientError('EXPORT_FAILED', '项目包导出未返回归档资产编号。', 500)
     }
+    const fileName = typeof data.packageFileName === 'string' && data.packageFileName.length > 0
+      ? data.packageFileName
+      : `${projectId}.msproj.tar`
+    const downloaded = await this.readAsset(assetId, { projectId, signal })
     return {
-      blob: await download.blob(),
-      fileName: `${projectId}.msproj.tar`,
+      blob: new Blob([new Uint8Array(downloaded.bytes)], { type: 'application/x-tar' }),
+      fileName,
     }
   }
 
-  async importProjectArchive(bytes: Uint8Array, targetProjectId?: string): Promise<Record<string, unknown>> {
-    const query = new URLSearchParams({ workspaceId: this.workspaceId })
-    if (targetProjectId) query.set('projectId', targetProjectId)
-    const headers = this.#buildHeaders({
-      'Content-Type': 'application/x-tar',
-      'X-MS-Workspace-Id': this.workspaceId,
+  async importProjectArchive(options: {
+    readonly bytes: Uint8Array
+    readonly projectId?: string | undefined
+    readonly projectName?: string | undefined
+    readonly duplicateStrategy?: 'prompt' | 'create_new_copy' | undefined
+    readonly signal?: AbortSignal | undefined
+  }): Promise<{ readonly projectId: string; readonly projectName: string; readonly raw: Record<string, unknown> }> {
+    const raw = await this.runOpAndWait('project.import', {
+      idempotencyKey: `clinmesh-proj-import-${Date.now()}`,
+      input: {
+        source: {
+          kind: 'bundleBase64',
+          bundleBase64: bytesToBase64(options.bytes),
+        },
+        ...(options.projectId?.trim() ? { projectId: options.projectId.trim() } : {}),
+        ...(options.projectName?.trim() ? { projectName: options.projectName.trim() } : {}),
+        duplicateStrategy: options.duplicateStrategy ?? 'create_new_copy',
+      },
+      signal: options.signal,
     })
-    const response = await fetch(`${this.basePath}/v1/projects/import?${query.toString()}`, {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: new Uint8Array(bytes),
-    })
-    const raw = await response.json().catch(() => null)
-    const parsed = coreEnvelopeSchema.safeParse(raw)
-    if (!response.ok || !parsed.success || parsed.data.ok === false) {
-      throw new MedicalSpatialCoreClientError('PROJECT_IMPORT_FAILED', `导入项目包失败（HTTP ${response.status}）`, response.status)
+    return {
+      projectId: typeof raw.projectId === 'string' ? raw.projectId : (options.projectId ?? 'imported-project'),
+      projectName: typeof raw.projectName === 'string' ? raw.projectName : (options.projectName ?? '导入项目'),
+      raw,
     }
-    return asRecord(parsed.data.data) ?? {}
   }
 
   async replayRun(runId: string, projectId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {

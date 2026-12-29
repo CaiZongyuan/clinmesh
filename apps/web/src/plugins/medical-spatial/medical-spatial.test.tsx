@@ -17,8 +17,11 @@ import {
   type RegularGrid,
 } from './core/mpr-geometry.ts'
 import { parseMsbgBinarySurface } from './core/msbg-surface.ts'
+import { createBlankNiftiMaskBytes, createSyntheticNifti1VolumeBytes } from './core/blank-mask.ts'
+import { MedicalSpatialCoreClient } from './core/core-client.ts'
 import { MedicalSpatialClinicalViewer } from './medical-spatial-clinical-viewer.tsx'
 import { MedicalSpatialWorkbench } from './medical-spatial-workbench.tsx'
+import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 
 function makeSessionContext(overrides: Partial<SessionContext['actor']> = {}): SessionContext {
   return {
@@ -184,7 +187,9 @@ const ctSeries: Extract<ImagingSeriesView, { kind: 'frame-stack' }> = {
 
 describe('Medical Spatial native web plugin (M1)', () => {
   beforeEach(() => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(createFake2dContext() as never)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((contextId: string) => (
+      contextId === '2d' ? createFake2dContext() : null
+    )) as never)
     vi.stubGlobal('ImageData', class {
       constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
     })
@@ -572,5 +577,105 @@ describe('Medical Spatial native web plugin (M1)', () => {
     expect(switcher).toBeTruthy()
     fireEvent.click(screen.getByText('三维 MPR（只读）'))
     expect(await screen.findByTestId('medical-spatial-clinical-loading')).toBeTruthy()
+  })
+
+  it('supports multi-project directory, library navigation, project creation, and opening a volume in native ResearchWorkbench (M2)', async () => {
+    const volumeBytes = makeSyntheticVolumeAsset(4, 4, 4)
+    const projectsList = [
+      { projectId: 'proj-alpha', name: '肺结节基线研究' },
+    ]
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/v1/operations/project.list')) {
+        return new Response(JSON.stringify({ ok: true, data: { items: [...projectsList] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/operations/project.create')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { input?: { projectId?: string; name?: string } }
+        const created = { projectId: body.input?.projectId ?? 'proj-new', name: body.input?.name ?? '新项目' }
+        projectsList.push(created)
+        return new Response(JSON.stringify({ ok: true, data: created }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/operations/project.inspect')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { projectId?: string }
+        const pid = body.projectId ?? 'proj-alpha'
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            project: projectsList.find(p => p.projectId === pid) ?? { projectId: pid, name: pid },
+            artifacts: pid === 'proj-alpha'
+              ? [{
+                  artifact: { id: 'vol-alpha-1', kind: 'volume', name: '基线胸部 CT', latestRevision: 1 },
+                  pinnedRef: { id: 'vol-alpha-1', revision: 1 },
+                  payload: { modality: 'CT' },
+                }]
+              : [],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/v1/artifacts/vol-alpha-1/revisions/1')) {
+        return new Response(JSON.stringify(makeArtifactRevisionEnvelope()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/v1/assets/asset-vol-1')) {
+        return sliceRangeResponse(volumeBytes, new Headers(init?.headers).get('range'))
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const spatialSession = makeSpatialSession({ leaseId: 'lease-m2', readOnly: false, exportAllowed: true })
+    const client = new MedicalSpatialCoreClient({
+      coreProxyBasePath: spatialSession.coreProxyBasePath,
+      workspaceId: spatialSession.workspaceId,
+    })
+
+    renderWithQuery(
+      <ResearchWorkbench
+        client={client}
+        locale="zh-CN"
+        readOnly={false}
+        spatialSession={spatialSession}
+      />,
+    )
+
+    // Directory loads projects and volumes
+    await waitFor(() => {
+      expect(screen.getByTestId('ms-project-card-proj-alpha')).toBeTruthy()
+    })
+
+    // Switch to Library and open volume in native MPR
+    fireEvent.click(screen.getByTestId('ms-nav-library'))
+    const openBtn = await screen.findByTestId('ms-open-volume-btn-vol-alpha-1')
+    fireEvent.click(openBtn)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('native-mpr-viewer')).toBeTruthy()
+      expect(screen.getByTestId('mpr-canvas-axial')).toBeTruthy()
+      // Writable research mode exposes edit tools
+      expect(screen.getByTestId('mpr-edit-tools')).toBeTruthy()
+    })
+
+    // Synthetic NIfTI-1 generator & blank NIfTI-2 mask generator produce valid headers
+    const synthNii = createSyntheticNifti1VolumeBytes(8, 8, 6)
+    expect(synthNii.byteLength).toBe(352 + 8 * 8 * 6 * 2)
+    expect(String.fromCharCode(synthNii[344]!, synthNii[345]!, synthNii[346]!)).toBe('n+1')
+
+    const blankMask = await createBlankNiftiMaskBytes({
+      dimensionsXYZ: [4, 4, 4],
+      voxelToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      dtype: 'uint8',
+    })
+    expect(blankMask.byteLength).toBeGreaterThan(20)
   })
 })

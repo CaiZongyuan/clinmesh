@@ -244,6 +244,8 @@ const CORE_PROXY_EXPORT_PATTERNS: readonly RegExp[] = [
   /^\/v1\/projects\/[A-Za-z0-9_-]+\/export$/,
   /^\/v1\/projects\/[A-Za-z0-9_-]+\/exports\/[A-Za-z0-9._-]+$/,
   /^\/v1\/operations\/project\.export$/,
+  /^\/v1\/operations\/export\.[A-Za-z0-9_]+$/,
+  /^\/v1\/operations\/workspace\.backup$/,
 ]
 
 /**

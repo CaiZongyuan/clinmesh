@@ -29,6 +29,7 @@ import {
   releaseMedicalSpatialLease,
   useMedicalSpatialLeaseLifecycle,
 } from './medical-spatial-api.ts'
+import { ResearchWorkbench } from './workbench/research-workbench.tsx'
 
 export interface MedicalSpatialWorkbenchProps {
   readonly locale: WorkspaceLocale
@@ -157,6 +158,7 @@ function ActiveNativeWorkbenchHost({
   readonly onClose: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const [dirty, setDirty] = useState(false)
   const { invalidated, renewError } = useMedicalSpatialLeaseLifecycle({
     session: spatialSession,
     practitionerRoleId,
@@ -189,6 +191,9 @@ function ActiveNativeWorkbenchHost({
           <Badge variant={spatialSession.readOnly ? 'secondary' : 'outline'}>
             {spatialSession.readOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研模式' : 'Research')}
           </Badge>
+          {dirty && !spatialSession.readOnly ? (
+            <Badge variant="warning">{zh ? '未保存编辑' : 'Unsaved edits'}</Badge>
+          ) : null}
           {healthQuery.isSuccess && !invalidated ? (
             <span className="inline-flex items-center gap-1.5 text-success" data-testid="medical-spatial-status-ready">
               <span aria-hidden="true" className="size-2 rounded-full bg-success" />
@@ -256,11 +261,19 @@ function ActiveNativeWorkbenchHost({
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-        {invalidated
-          ? (zh ? '会话已结束，三维影像租约已安全释放。' : 'Session ended and lease released.')
-          : (zh ? '原生核心代理已连接（将在 M2 接入完整项目目录、影像库与三维分割工作台）。' : 'Native Core proxy connected.')}
-      </div>
+      {invalidated ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
+          {zh ? '会话已结束，三维影像租约已安全释放。' : 'Session ended and lease released.'}
+        </div>
+      ) : (
+        <ResearchWorkbench
+          client={client}
+          locale={locale}
+          onDirtyChange={setDirty}
+          readOnly={spatialSession.readOnly}
+          spatialSession={spatialSession}
+        />
+      )}
     </div>
   )
 }
