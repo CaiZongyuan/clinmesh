@@ -76,7 +76,7 @@ export interface PrevisitReferenceTriggerMeta {
 export interface PrevisitReferenceState {
   readonly kind: 'handoff' | 'consultation-facts' | 'error' | null
   readonly triggerMeta: PrevisitReferenceTriggerMeta | null
-  readonly renderDrawer: (onCollapse: () => void) => ReactNode
+  readonly renderDrawer: (onCollapse?: () => void) => ReactNode
   readonly modals: ReactNode
 }
 
@@ -377,17 +377,19 @@ export function usePrevisitReferenceState({
           <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
             <ClipboardListIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
             <h3 className="text-[13px] font-semibold text-foreground">{label}</h3>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={onCollapse}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
+            {onCollapse === undefined ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={true}
+                className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
+              </Button>
+            )}
           </header>
           <p className="px-3 py-2 text-xs text-warning" role="status">
             {zh ? '诊前交接暂不可用，请当面核对。' : 'Previsit handoff unavailable. Verify in person.'}
@@ -507,17 +509,19 @@ export function usePrevisitReferenceState({
             {factCountsSummary ? (
               <span className="text-xs text-muted-foreground tabular-nums">{factCountsSummary}</span>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={onCollapse}
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
+            {onCollapse === undefined ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={true}
+                className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={onCollapse}
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <span>{zh ? '收起' : 'Collapse'}</span>
+              </Button>
+            )}
           </header>
           {renderFactsList(false)}
         </section>

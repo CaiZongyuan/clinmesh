@@ -232,7 +232,6 @@ export function InvestigationOverview({
               <Badge variant={isUnread ? 'warning' : record.request.report?.acknowledgement ? 'success' : 'info'}>
                 {statusLabel}
               </Badge>
-              <span className="text-xs font-medium text-muted-foreground">{toggleLabel}</span>
               <ChevronDownIcon aria-hidden="true" className={cn('size-4 shrink-0 text-muted-foreground transition-transform', isExpanded && 'rotate-180')} />
             </span>
           </Button>

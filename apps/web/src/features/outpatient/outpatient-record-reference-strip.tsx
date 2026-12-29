@@ -148,8 +148,6 @@ export function OutpatientRecordReferenceStrip({
     updateActive(resolvedActive === key ? null : key)
   }
 
-  const closeDrawer = () => updateActive(null)
-
   if (items.length === 0) {
     return <>{previsitState.modals}</>
   }
@@ -173,17 +171,6 @@ export function OutpatientRecordReferenceStrip({
                 {zh ? `${reportMeta.unviewedCount} 待查看` : `${reportMeta.unviewedCount} unread`}
               </Badge>
             ) : null}
-            <Button
-              aria-expanded={true}
-              className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={closeDrawer}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '收起' : 'Collapse'}</span>
-            </Button>
           </header>
           <VisitReportSummaryContent
             detail={detail}
@@ -197,7 +184,7 @@ export function OutpatientRecordReferenceStrip({
     }
 
     if (key === 'previsit-handoff' || key === 'consultation-facts') {
-      return previsitState.renderDrawer(closeDrawer)
+      return previsitState.renderDrawer()
     }
 
     const historyTitle = doctorHistoryRegionLabel(locale)
@@ -209,17 +196,6 @@ export function OutpatientRecordReferenceStrip({
         <header className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/20 px-3 py-1.5">
           <HistoryIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           <h3 className="text-[13px] font-semibold text-foreground">{historyTitle}</h3>
-          <Button
-            aria-expanded={true}
-            className="ml-auto h-6 gap-1 px-1.5 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={closeDrawer}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <ChevronUpIcon aria-hidden="true" className="size-3.5" />
-            <span>{zh ? '收起' : 'Collapse'}</span>
-          </Button>
         </header>
         <SectionErrorBoundary
           locale={locale}

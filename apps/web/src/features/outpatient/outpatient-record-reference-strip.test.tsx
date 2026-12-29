@@ -260,8 +260,9 @@ it('默认全部收起为单行参考条，透出关键状态徽标，互斥切�
   await within(historyDrawer).findByRole('button', { name: /门诊完诊记录/ })
   await waitFor(() => expect(historyCalls).toEqual(['/api/his/v1/doctor/cases/case-strip-full/history']))
 
-  // 抽屉内点击收起按钮关闭
-  fireEvent.click(within(historyDrawer).getByRole('button', { name: '收起' }))
+  // 抽屉内不再重复放收起按钮，再次点击顶部胶囊关闭
+  expect(within(historyDrawer).queryByRole('button', { name: '收起' })).toBeNull()
+  fireEvent.click(historyTrigger)
   expect(historyTrigger.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByRole('region', { name: '本院既往诊疗（门诊与已出院住院）' })).toBeNull()
 })
@@ -324,7 +325,8 @@ it('无预问诊仅含诊中事实时支持统一折叠收起，点击芯片仍�
   expect(dialog.textContent).toContain(quote)
   fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
 
-  fireEvent.click(within(drawer).getByRole('button', { name: '收起' }))
+  expect(within(drawer).queryByRole('button', { name: '收起' })).toBeNull()
+  fireEvent.click(factsTrigger)
   expect(screen.queryByRole('region', { name: '诊中事实' })).toBeNull()
 })
 
