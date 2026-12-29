@@ -12,7 +12,7 @@ import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { createPreloadableLoader, lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { doctorHistoryRegionLabel } from './doctor-document-entry.tsx'
@@ -27,8 +27,20 @@ import {
   type VisitReportSummaryOpenHandler,
 } from './visit-report-summary.tsx'
 
-const loadDoctorHistoryContent = () => import('./doctor-history-panel.tsx').then(mod => ({ default: mod.DoctorHistoryContent }))
-const DoctorHistoryContent = lazyWorkspace(loadDoctorHistoryContent, 'parent')
+const doctorHistoryContentLoader = createPreloadableLoader(
+  async () => ({ default: (await import('./doctor-history-panel.tsx')).DoctorHistoryContent }),
+)
+const DoctorHistoryContent = lazyWorkspace(
+  doctorHistoryContentLoader,
+  'parent',
+  ({ locale }) => (
+    <div className="px-3 py-2.5 text-sm">
+      <p className="text-xs text-muted-foreground" role="status">
+        {locale === 'zh-CN' ? '正在读取病史…' : 'Loading history…'}
+      </p>
+    </div>
+  ),
+)
 
 export type OutpatientRecordReferenceKey =
   | 'visit-reports'
@@ -209,6 +221,14 @@ export function OutpatientRecordReferenceStrip({
     )
   }
 
+  const preloadItem = (key: OutpatientRecordReferenceKey) => {
+    if (key === 'local-history') {
+      doctorHistoryContentLoader.preload()
+    } else if (key === 'previsit-handoff') {
+      previsitState.preloadDrawer()
+    }
+  }
+
   return (
     <div
       aria-label={zh ? '病历参考资料' : 'Clinical record references'}
@@ -239,6 +259,8 @@ export function OutpatientRecordReferenceStrip({
               )}
               data-record-reference-trigger={item.key}
               onClick={() => toggleItem(item.key)}
+              onFocus={() => preloadItem(item.key)}
+              onPointerEnter={() => preloadItem(item.key)}
               size="sm"
               title={buttonTitle}
               type="button"

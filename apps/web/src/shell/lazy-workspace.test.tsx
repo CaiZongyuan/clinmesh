@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { lazyWorkspace } from './lazy-workspace.tsx'
+import { createPreloadableLoader, lazyWorkspace } from './lazy-workspace.tsx'
 
 afterEach(cleanup)
 
@@ -128,4 +129,81 @@ it('overlay 模式加载浮层模块时不渲染占位骨架屏，避免顶栏�
 
   await act(async () => { resolveLoad() })
   expect(await screen.findByText('已挂载浮层')).toBeDefined()
+})
+
+it('成功加载后缓存组件实例，重挂与 preload 预热后同步渲染不再闪烁占位', async () => {
+  const load = vi.fn(async () => ({ default: ({ label }: { label: string }) => <p>{label}</p> }))
+  const loader = createPreloadableLoader(load)
+  const Cached = lazyWorkspace(loader, 'parent', () => <p>加载中占位</p>)
+
+  // 预热完成后首次挂载直接同步渲染，不落入 fallback
+  loader.preload()
+  await act(async () => { await Promise.resolve() })
+  expect(load).toHaveBeenCalledTimes(1)
+
+  const first = render(<Cached label="预热即出" />)
+  expect(screen.queryByText('加载中占位')).toBeNull()
+  expect(screen.getByText('预热即出')).toBeDefined()
+  first.unmount()
+
+  // 再次挂载直接复用已解析组件，不重调 load 也不闪烁占位
+  render(<Cached label="二次秒开" />)
+  expect(screen.queryByText('加载中占位')).toBeNull()
+  expect(screen.getByText('二次秒开')).toBeDefined()
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
+it('首次异步加载完成后父级重渲染不会卸载子组件状态，卸载后再挂则同步渲染', async () => {
+  function StatefulPanel({ label }: { label: string }) {
+    const [count, setCount] = useState(0)
+    return (
+      <div>
+        <span>{label}:{count}</span>
+        <button type="button" onClick={() => setCount(value => value + 1)}>+1</button>
+      </div>
+    )
+  }
+
+  let resolveLoad!: () => void
+  const gate = new Promise<void>(resolve => { resolveLoad = resolve })
+  const load = vi.fn(async () => {
+    await gate
+    return { default: StatefulPanel }
+  })
+  const Cached = lazyWorkspace(load, 'parent', () => <p>加载中占位</p>)
+
+  const view = render(<Cached label="v1" />)
+  expect(screen.getByText('加载中占位')).toBeDefined()
+
+  await act(async () => { resolveLoad() })
+  expect(await screen.findByText('v1:0')).toBeDefined()
+
+  fireEvent.click(screen.getByRole('button', { name: '+1' }))
+  expect(screen.getByText('v1:1')).toBeDefined()
+
+  // 父级重渲染：不能从 Suspense 切换为直出而导致子组件卸载丢状态
+  view.rerender(<Cached label="v2" />)
+  expect(screen.getByText('v2:1')).toBeDefined()
+
+  // 卸载后再挂载：复用已解析组件，同步渲染不闪烁占位
+  view.unmount()
+  render(<Cached label="v3" />)
+  expect(screen.queryByText('加载中占位')).toBeNull()
+  expect(screen.getByText('v3:0')).toBeDefined()
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
+it('preload 失败时不污染缓存，后续挂载仍可重试成功', async () => {
+  const load = vi.fn(async () => ({ default: () => <p>重试恢复</p> }))
+    .mockRejectedValueOnce(new Error('network blip'))
+  const loader = createPreloadableLoader(load)
+  const Cached = lazyWorkspace(loader, 'local')
+
+  loader.preload()
+  await act(async () => { await Promise.resolve() })
+  expect(loader.getResolved()).toBeUndefined()
+
+  render(<Cached />)
+  expect(await screen.findByText('重试恢复')).toBeDefined()
+  expect(load).toHaveBeenCalledTimes(2)
 })
