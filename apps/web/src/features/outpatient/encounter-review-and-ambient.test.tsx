@@ -605,4 +605,119 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     expect(within(detail).getAllByText('医生手写')).toHaveLength(1)
     await user.keyboard('{Escape}')
   })
+
+  it('A7 失败、暂缓与存在缺口时不误报“已整理 0 个字段”，为所有可恢复状态展示重试按钮并区分查询失败', async () => {
+    const user = userEvent.setup()
+    const base = sampleEncounterReview()
+    const deferredData: EncounterReviewResponse = {
+      ...base,
+      activeTriggerStatus: 'deferred',
+      turnProgress: { completed: 1, total: 2, pending: 0, failed: 1, failedTurnIndices: [2] },
+      agentWorkLog: [{
+        ...base.agentWorkLog[0]!,
+        status: 'deferred',
+        outcome: 'deferred-doctor-edit',
+        affectedFields: [],
+        summary: '已提取 1/2 轮问诊信息，第 2 轮超时，原始问答已保存',
+        errorMessage: undefined,
+      }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(deferredData)))
+    function Probe() {
+      const ambient = useAmbientRecordControls(base.caseId, { enabled: true, zh: true })
+      return (
+        <div>
+          {ambient.toolbar}
+          <div data-testid="source-d2">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-2')}</div>
+        </div>
+      )
+    }
+    wrap(<Probe />)
+    const retryBtn = await screen.findByTestId('ambient-retry-btn')
+    expect(retryBtn).toBeTruthy()
+    await user.click(screen.getByLabelText('已暂缓写入'))
+    expect(screen.getByText('已提取 1/2 轮问诊信息，第 2 轮超时，原始问答已保存')).toBeTruthy()
+    expect(screen.queryByText('已整理 0 个字段')).toBeNull()
+
+    // 查询异常与整理异常明确区分，且不误报字段数
+    cleanup()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })))
+    wrap(<Probe />)
+    expect(await screen.findByTestId('ambient-query-error')).toBeTruthy()
+    expect(screen.queryByTestId('ambient-retry-btn')).toBeNull()
+  })
+
+  it('A7 fieldSource 按 draftId 精确匹配多条同字段草稿来源', async () => {
+    const data: EncounterReviewResponse = {
+      ...sampleEncounterReview(),
+      recordChanges: [
+        {
+          id: 'chg-1', field: 'presentIllness', fieldLabel: '现病史', at: NOW,
+          actorLabel: '助手', sourceKind: 'ambient-trigger', status: 'pending-review',
+          currentValue: '', proposedValue: '一', sourceQuote: '第一条原话', draftId: 'draft-1',
+        },
+        {
+          id: 'chg-2', field: 'presentIllness', fieldLabel: '现病史', at: NOW,
+          actorLabel: '助手', sourceKind: 'ambient-trigger', status: 'pending-review',
+          currentValue: '', proposedValue: '二', sourceQuote: '第二条原话', draftId: 'draft-2',
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)))
+    function Probe() {
+      const ambient = useAmbientRecordControls(data.caseId, { enabled: true, zh: true })
+      return (
+        <div>
+          <div data-testid="src-1">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-1')}</div>
+          <div data-testid="src-2">{ambient.fieldSource('historyOfPresentIllness', '现病史', 'draft-2')}</div>
+        </div>
+      )
+    }
+    wrap(<Probe />)
+    await waitFor(() => {
+      expect(screen.getByTestId('src-1').textContent).toBe('第一条原话')
+      expect(screen.getByTestId('src-2').textContent).toBe('第二条原话')
+    })
+  })
+
+  it('A8 诊疗回顾渲染月经史与孕产史中文标签并展示候选结果与覆盖范围提示，且保持只读', async () => {
+    const data = sampleEncounterReview()
+    data.agentWorkLog = [{
+      ...data.agentWorkLog[0]!,
+      status: 'needs-review',
+      outcome: 'partial-applied',
+      errorMessage: undefined,
+      affectedFields: ['menstrualHistory', 'obstetricHistory'],
+      candidateOutcomes: [
+        { field: 'menstrualHistory', status: 'submitted', reason: 'submitted' },
+        { field: 'obstetricHistory', status: 'filtered', reason: 'reproductive-quote-required' },
+      ],
+      coverage: {
+        totalProposalsGenerated: 2,
+        proposalsProcessed: 2,
+        truncatedProposals: false,
+        totalSpeechSegments: 70,
+        speechSegmentsIncluded: 60,
+        totalExternalFacts: 0,
+        externalFactsIncluded: 0,
+        batchesRun: 3,
+        truncated: true,
+        note: '本轮听写片段覆盖 60/70 条，其余未纳入本批',
+      },
+      summary: '已提出 月经史 待审病历建议',
+    }]
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)))
+    const user = userEvent.setup()
+    useEncounterReviewStore.getState().openReview({ caseId: data.caseId, tab: 'agent-work' })
+    wrap(<EncounterReviewWindow caseId={data.caseId} locale="zh-CN" patientName={data.patientName} />)
+    const detail = await screen.findByTestId('encounter-review-agent-run-detail')
+    await waitFor(() => {
+      expect(detail.textContent).toContain('月经史')
+      expect(detail.textContent).toContain('孕产史')
+      expect(detail.textContent).toContain('缺少明确月经或孕产原话')
+      expect(detail.textContent).toContain('本轮听写片段覆盖 60/70 条')
+    })
+    expect(within(detail).queryByRole('button', { name: /重试整理|暂停/ })).toBeNull()
+    await user.keyboard('{Escape}')
+  })
 })

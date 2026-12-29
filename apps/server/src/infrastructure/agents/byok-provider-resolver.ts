@@ -2206,7 +2206,11 @@ export class ClinMeshProviderRegistry {
         } catch (error) {
           if (settled) return
           settled = true
-          const messageText = error instanceof Error ? error.message : String(error)
+          const rawMessage = error instanceof Error ? error.message : String(error)
+          const errorCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim().length > 0
+            ? error.code.trim()
+            : undefined
+          const messageText = errorCode && !rawMessage.includes(errorCode) ? `${errorCode}: ${rawMessage}` : rawMessage
           const errorMessage: AssistantMessage = {
             role: 'assistant',
             content: [],

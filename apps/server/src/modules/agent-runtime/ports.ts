@@ -994,11 +994,19 @@ export interface AmbientVoiceReaderPort {
   onAmbientSegmentSaved?(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void
 }
 
+export interface AmbientRunStatusEvent {
+  readonly scope: { readonly workspaceId: string; readonly epoch: string }
+  readonly caseId: string
+  readonly runId?: string | undefined
+  readonly status?: AmbientTriggerRun['status'] | undefined
+}
+
 export interface AmbientTriggerPort {
   readEncounterReview(actor: ActorContext, caseId: string): Promise<EncounterReviewResponse>
   retry(actor: ActorContext, caseId: string): AmbientTriggerActionResponse
   setPaused(actor: ActorContext, caseId: string, paused: boolean): AmbientTriggerActionResponse
   schedule(actor: ActorContext, caseId: string, triggerKind: AmbientTriggerKind, options?: { readonly force?: boolean }): AmbientTriggerRun | undefined
+  onRunUpdated?(listener: (event: AmbientRunStatusEvent) => void): () => void
   attachAmbientVoiceReader?(reader: AmbientVoiceReaderPort | undefined): void
   waitForIdle(scope: { workspaceId: string; epoch: string }, caseId: string): Promise<void>
   stopAll(): void

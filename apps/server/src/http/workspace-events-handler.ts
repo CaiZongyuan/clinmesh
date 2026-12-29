@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { CreateAppOptions } from '../app.ts'
 import { CLINICAL_EVIDENCE_PORT } from '../modules/clinical-evidence/ports.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../modules/clinical-proposal/ports.ts'
+import { AGENT_RUNTIME_PORT } from '../modules/agent-runtime/ports.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT } from '../modules/identity/ports.ts'
 import { LONGITUDINAL_SCOPE_LOOKUP_PORT } from '../modules/longitudinal-care/ports.ts'
 import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../modules/outpatient/ports.ts'
@@ -95,11 +96,19 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
     if (event.caseId) publish(event.context, { family: 'outpatient', subjectId: event.caseId, revision: ++revision })
   })
 
+  const agentRuntime = ports?.tryResolve(AGENT_RUNTIME_PORT)
+  const stopAmbientRuns = agentRuntime?.ambientTrigger?.onRunUpdated?.(event => {
+    if (event.scope.workspaceId && event.scope.epoch && event.caseId) {
+      publish(event.scope, { family: 'outpatient', subjectId: event.caseId, revision: ++revision })
+    }
+  })
+
   shutdown.addEventListener('abort', () => {
     stopClock()
     stopCommands?.()
     stopOutbox?.()
     stopExternalDocuments?.()
+    stopAmbientRuns?.()
     for (const close of streams) close()
     history.length = 0
   }, { once: true })

@@ -136,18 +136,20 @@ it('A12 从 0201 升级至 0202 后保留历史冻结交接、旧会话与未提
 
   await seedRuntime.close()
 
-  // 3. 回退到 0201 结构再执行真实 applyMigrations 升级至 0202
+  // 3. 回退到 0201 结构再执行真实 applyMigrations 升级至最新迁移
   const restoredPath = join(root, 'restored.sqlite')
   const db = openClinMeshDatabase({ databasePath, busyTimeoutMs: 5000 })
   try {
     db.driver.exec(`
+      DROP TABLE IF EXISTS ambient_case_state;
+      DROP TABLE IF EXISTS ambient_fact_turn_state;
       DROP TABLE IF EXISTS previsit_task_supplement;
       DROP TABLE IF EXISTS previsit_task_utterance;
-      DELETE FROM schema_migration WHERE migration_id = '0202_previsit-task-baseline.sql';
+      DELETE FROM schema_migration WHERE migration_id IN ('0202_previsit-task-baseline.sql', '0204_ambient-turn-extraction-state.sql');
     `)
     const migration = applyMigrations(db)
     expect(migration).toEqual({
-      applied: ['0202_previsit-task-baseline.sql'],
+      applied: ['0202_previsit-task-baseline.sql', '0204_ambient-turn-extraction-state.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(db.diagnostics().integrity).toBe('ok')

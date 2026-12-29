@@ -6,6 +6,8 @@ import {
   ChatCompletionRequestControlError,
   ChatCompletionsError,
   OpenAIChatCompletionsClient,
+  createAbortReason,
+  resolveSuppressedReasoningEffort,
 } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { DeploymentPolicyError, DeploymentPolicyService } from '../src/kernel/deployment-policy.ts'
 
@@ -538,4 +540,128 @@ describe('OpenAI-compatible Chat Completions client', () => {
       }
     },
   )
+
+  it('feeds structured validate mismatch feedback into system prompt while keeping user payload JSON intact', async () => {
+    const bodies: Array<{ messages: Array<{ role: string; content: string }> }> = []
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> })
+        return Response.json({
+          choices: [{
+            message: {
+              content: bodies.length === 1
+                ? JSON.stringify({ chiefComplaint: '' })
+                : JSON.stringify({ chiefComplaint: '活动后胸闷' }),
+            },
+            finish_reason: 'stop',
+          }],
+          usage: { prompt_tokens: 12, completion_tokens: 8, completion_tokens_details: { reasoning_tokens: 0 } },
+        })
+      },
+    })
+    let telemetry: unknown
+    const result = await client.completeJson({
+      ...completionInput,
+      maxAttempts: 2,
+      validate: value => {
+        const obj = value as { chiefComplaint?: string }
+        if (!obj.chiefComplaint) {
+          return { ok: false, reason: 'chiefComplaint 不能为空', issues: [{ code: 'custom', path: 'chiefComplaint' }] }
+        }
+        return { ok: true }
+      },
+      onTelemetry: entry => { telemetry = entry },
+    })
+    expect(result.content).toBe('{"chiefComplaint":"活动后胸闷"}')
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]!.messages[0]!.content).toContain('chiefComplaint 不能为空')
+    expect(JSON.parse(bodies[1]!.messages.at(-1)!.content)).toEqual(completionInput.userPayload)
+    expect(telemetry).toMatchObject({
+      attempts: 2,
+      inputTokens: 12,
+      outputTokens: 8,
+      reasoningTokens: 0,
+      finishReason: 'stop',
+      stopKind: 'succeeded',
+    })
+  })
+
+  it('uses max_completion_tokens & suppressed reasoning for confirmed models and falls back on HTTP 400', async () => {
+    expect(resolveSuppressedReasoningEffort('gpt-5.6-luna')).toBe('minimal')
+    expect(resolveSuppressedReasoningEffort('o3-mini')).toBe('low')
+    expect(resolveSuppressedReasoningEffort('gemini-2.5-flash')).toBe('none')
+    expect(resolveSuppressedReasoningEffort('custom-local-model')).toBeUndefined()
+
+    const bodies: Array<Record<string, unknown>> = []
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        bodies.push(body)
+        if ('max_completion_tokens' in body) return new Response('{}', { status: 400 })
+        return Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
+      },
+    })
+    await expect(client.completeJson({
+      ...completionInput,
+      model: 'gpt-5.6-luna',
+      maxOutputTokens: 512,
+      reasoningEffort: 'minimal',
+      maxAttempts: 2,
+    })).resolves.toMatchObject({ content: '{"chiefComplaint":"头晕"}' })
+    expect(bodies[0]).toMatchObject({ max_completion_tokens: 512, reasoning_effort: 'minimal' })
+    expect(bodies[1]).toMatchObject({ max_tokens: 512 })
+    expect(bodies[1]).not.toHaveProperty('reasoning_effort')
+
+    const genericBodies: Array<Record<string, unknown>> = []
+    const genericClient = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        genericBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
+      },
+    })
+    await genericClient.completeJson({
+      ...completionInput,
+      model: 'custom-local-model',
+      maxOutputTokens: 256,
+      reasoningEffort: 'none',
+    })
+    expect(genericBodies[0]).toMatchObject({ max_tokens: 256, temperature: 0 })
+    expect(genericBodies[0]).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('distinguishes timeout from explicit supersede/cancel in error and telemetry', async () => {
+    const events: string[] = []
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret,
+      baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('aborted')), { once: true })
+      }),
+      timeoutMs: 1000,
+    })
+
+    const timedOut = await client.completeJson({
+      ...completionInput,
+      timeoutMs: 10,
+      onTelemetry: t => events.push(t.stopKind),
+    }).catch(err => err)
+    expect(timedOut).toMatchObject({ code: 'AI_TIMEOUT', cancelled: false, abortReason: 'timeout' })
+
+    const controller = new AbortController()
+    const promise = client.completeJson({
+      ...completionInput,
+      signal: controller.signal,
+      onTelemetry: t => events.push(t.stopKind),
+    }).catch(err => err)
+    setTimeout(() => controller.abort(createAbortReason('superseded')), 10)
+    const superseded = await promise
+    expect(superseded).toMatchObject({ code: 'AI_TIMEOUT', cancelled: true, abortReason: 'superseded' })
+    expect(events).toEqual(['timeout', 'superseded'])
+  })
 })
