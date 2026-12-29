@@ -153,7 +153,7 @@ export function MedicalSpatialClinicalViewer({
   const boundGen = boundSession.generation
   return (
     <MedicalSpatialFrame
-      heightClassName="h-[min(66vh,600px)]"
+      heightClassName="h-[min(72vh,720px)]"
       key={`${scopeKey}:${studyId}:${boundSession.session.leaseId}`}
       locale={locale}
       onFrameShown={() => handleFrameShown(boundGen)}

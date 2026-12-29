@@ -244,10 +244,8 @@ export function ClinicalResearchSpaceSlot(props: ClinicalResearchSpaceProps): Re
   }
   if (registry.isEnabled('medical-spatial')) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-          <MedicalSpatialWorkbenchSlot locale={props.locale} session={props.session} />
-        </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+        <MedicalSpatialWorkbenchSlot locale={props.locale} session={props.session} />
       </div>
     )
   }

@@ -401,6 +401,10 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
 
     const researchIframe = page.getByTestId('medical-spatial-iframe')
     await expect(researchIframe).toBeVisible()
+    const researchBox = await researchIframe.boundingBox()
+    expect(researchBox).not.toBeNull()
+    expect(researchBox!.width).toBeGreaterThan(1200)
+    expect(researchBox!.height).toBeGreaterThan(600)
     const researchSrc = await researchIframe.getAttribute('src')
     expect(researchSrc).toBeTruthy()
     expect(researchSrc!).toContain('embed=1')
@@ -451,6 +455,9 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
 
     const clinicalIframe = page.getByTestId('medical-spatial-iframe')
     await expect(clinicalIframe).toBeVisible()
+    const clinicalBox = await clinicalIframe.boundingBox()
+    expect(clinicalBox).not.toBeNull()
+    expect(clinicalBox!.height).toBeGreaterThan(450)
     const clinicalSrc = await clinicalIframe.getAttribute('src')
     expect(clinicalSrc!).toContain('readOnly=1')
     expect(clinicalSrc!).not.toContain(clinicalSession.sessionToken)

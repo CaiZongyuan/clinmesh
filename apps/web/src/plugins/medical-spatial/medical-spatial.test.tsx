@@ -140,6 +140,9 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
     )
 
     const iframe = screen.getByTestId('medical-spatial-iframe') as HTMLIFrameElement
+    const viewport = screen.getByTestId('medical-spatial-frame-viewport')
+    expect(viewport.contains(iframe)).toBe(true)
+    expect(viewport.className).toContain('min-h-[480px]')
     expect(iframe.src).not.toContain(spatialSession.sessionToken)
     const { fakeWindow, postMessage } = createFakeIframeWindow()
     Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWindow })

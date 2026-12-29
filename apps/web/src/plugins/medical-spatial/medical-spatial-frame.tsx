@@ -34,7 +34,10 @@ export interface MedicalSpatialFrameProps {
   readonly readOnly: boolean
   readonly practitionerRoleId?: string | null | undefined
   readonly title?: string | undefined
+  readonly fillHeight?: boolean | undefined
   readonly heightClassName?: string | undefined
+  readonly headerBadges?: React.ReactNode | undefined
+  readonly headerActions?: React.ReactNode | undefined
   readonly testId?: string | undefined
   readonly onFrameShown?: ((payload: MedicalSpatialEmbedFrameShownPayload) => void) | undefined
   readonly onDirtyChange?: ((dirty: boolean) => void) | undefined
@@ -56,7 +59,10 @@ export function MedicalSpatialFrame({
   readOnly,
   practitionerRoleId,
   title,
-  heightClassName = 'h-[min(72vh,720px)]',
+  fillHeight = false,
+  heightClassName,
+  headerBadges,
+  headerActions,
   testId = 'medical-spatial-frame',
   onFrameShown,
   onDirtyChange,
@@ -257,17 +263,24 @@ export function MedicalSpatialFrame({
       : (zh ? 'Medical Spatial 三维影像工作台' : 'Medical Spatial 3D Imaging Workbench')
   )
 
+  const viewportHeightClass = fillHeight
+    ? `relative min-h-[480px] w-full flex-1 ${heightClassName ?? ''}`.trim()
+    : `relative min-h-[480px] w-full ${heightClassName ?? 'h-[min(72vh,760px)]'}`.trim()
+
   return (
     <div
-      className="flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card"
+      className={fillHeight
+        ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card'
+        : 'flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card'}
       data-testid={testId}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">{resolvedTitle}</span>
           <Badge variant={effectiveReadOnly ? 'secondary' : 'outline'}>
             {effectiveReadOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研可写' : 'Research')}
           </Badge>
+          {headerBadges}
           {dirty && !effectiveReadOnly ? (
             <Badge variant="warning">{zh ? '未保存编辑' : 'Unsaved edits'}</Badge>
           ) : null}
@@ -288,18 +301,19 @@ export function MedicalSpatialFrame({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {onRetry !== undefined ? (
             <Button onClick={onRetry} size="xs" type="button" variant="outline">
               <RefreshCwIcon aria-hidden="true" className="size-3" />
               <span>{zh ? '重新连接' : 'Reconnect'}</span>
             </Button>
           ) : null}
+          {headerActions}
         </div>
       </div>
 
       {session.degradedMessage !== null ? (
-        <div className="border-b px-3 py-2">
+        <div className="shrink-0 border-b px-3 py-2">
           <Alert data-testid="medical-spatial-degraded-banner">
             <AlertTriangleIcon aria-hidden="true" />
             <AlertDescription className="text-xs">{session.degradedMessage}</AlertDescription>
@@ -308,7 +322,7 @@ export function MedicalSpatialFrame({
       ) : null}
 
       {!session.exportAllowed && !effectiveReadOnly ? (
-        <div className="border-b px-3 py-2">
+        <div className="shrink-0 border-b px-3 py-2">
           <Alert data-testid="medical-spatial-export-policy-banner">
             <ShieldAlertIcon aria-hidden="true" />
             <AlertDescription className="text-xs">
@@ -321,7 +335,7 @@ export function MedicalSpatialFrame({
       ) : null}
 
       {frameError !== null ? (
-        <div className="border-b px-3 py-2">
+        <div className="shrink-0 border-b px-3 py-2">
           <Alert data-testid="medical-spatial-frame-error" variant="destructive">
             <AlertTriangleIcon aria-hidden="true" />
             <AlertDescription className="text-xs">{frameError}</AlertDescription>
@@ -329,46 +343,48 @@ export function MedicalSpatialFrame({
         </div>
       ) : null}
 
-      <SectionErrorBoundary
-        className={`relative min-h-[360px] w-full ${heightClassName}`}
-        description={zh
-          ? '三维影像视图出现异常，不影响核心诊疗与文字报告阅读。'
-          : 'The 3D imaging viewport encountered an error. Clinical records remain accessible.'}
-        locale={locale}
-        resetKey={`${session.leaseId}:${session.projectId}`}
-        sectionLabel={resolvedTitle}
-        testId="medical-spatial-error-boundary"
-        variant="panel"
-      >
-        {!trustedLoopback || invalidated ? (
-          <div className="flex h-full items-center justify-center p-6">
-            <Alert className="max-w-md" data-testid="medical-spatial-untrusted-alert" variant="destructive">
-              <ShieldAlertIcon aria-hidden="true" />
-              <AlertTitle>
-                {invalidated
-                  ? (zh ? '会话已释放' : 'Session released')
-                  : (zh ? '已阻止非本机回环地址' : 'Blocked non-loopback origin')}
-              </AlertTitle>
-              <AlertDescription className="text-xs">
-                {invalidated
-                  ? (zh ? '当前登录状态已结束，三维影像嵌入会话已销毁。' : 'Your session ended and the embedded viewer was torn down.')
-                  : (zh ? '三维影像侧车地址不符合 127.0.0.1 本机回环约束，已拒绝加载。' : 'Sidecar URL failed strict 127.0.0.1 loopback validation and was blocked.')}
-              </AlertDescription>
-            </Alert>
-          </div>
-        ) : (
-          <iframe
-            className="size-full border-0 bg-background"
-            data-agent-hidden="true"
-            data-testid="medical-spatial-iframe"
-            key={session.leaseId}
-            ref={iframeRef}
-            referrerPolicy="no-referrer"
-            src={iframeSrc}
-            title={resolvedTitle}
-          />
-        )}
-      </SectionErrorBoundary>
+      <div className={viewportHeightClass} data-testid={`${testId}-viewport`}>
+        <SectionErrorBoundary
+          className="size-full"
+          description={zh
+            ? '三维影像视图出现异常，不影响核心诊疗与文字报告阅读。'
+            : 'The 3D imaging viewport encountered an error. Clinical records remain accessible.'}
+          locale={locale}
+          resetKey={`${session.leaseId}:${session.projectId}`}
+          sectionLabel={resolvedTitle}
+          testId="medical-spatial-error-boundary"
+          variant="panel"
+        >
+          {!trustedLoopback || invalidated ? (
+            <div className="flex size-full items-center justify-center p-6">
+              <Alert className="max-w-md" data-testid="medical-spatial-untrusted-alert" variant="destructive">
+                <ShieldAlertIcon aria-hidden="true" />
+                <AlertTitle>
+                  {invalidated
+                    ? (zh ? '会话已释放' : 'Session released')
+                    : (zh ? '已阻止非本机回环地址' : 'Blocked non-loopback origin')}
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  {invalidated
+                    ? (zh ? '当前登录状态已结束，三维影像嵌入会话已销毁。' : 'Your session ended and the embedded viewer was torn down.')
+                    : (zh ? '三维影像侧车地址不符合 127.0.0.1 本机回环约束，已拒绝加载。' : 'Sidecar URL failed strict 127.0.0.1 loopback validation and was blocked.')}
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : (
+            <iframe
+              className="block size-full border-0 bg-background"
+              data-agent-hidden="true"
+              data-testid="medical-spatial-iframe"
+              key={session.leaseId}
+              ref={iframeRef}
+              referrerPolicy="no-referrer"
+              src={iframeSrc}
+              title={resolvedTitle}
+            />
+          )}
+        </SectionErrorBoundary>
+      </div>
     </div>
   )
 }
