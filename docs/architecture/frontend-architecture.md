@@ -80,7 +80,7 @@ packages/agent-mirage    ──> packages/contracts
 
 `tiled-pyramid` 条目是 RGB 分层瓦片引擎，病理切片使用，瓦片路径为 `levels/{层级}/tiles/{列}/{行}`，第 0 层是最高分辨率。平移、连续缩放、导航小图和瓦片调度由 OpenSeadragon（BSD-3-Clause）完成，用二维 canvas 绘制；OpenSeadragon 不按 URL 读取任何内容，所有瓦片均经外壳读取函数解码后绘制并释放，主视图与导航小图合计同时最多六个瓦片请求，主视图解码缓存不超过 64 MiB，不应用切片 ICC profile 并在页面注明未做颜色管理。切片金字塔几何与倍率规则由 `@clinmesh/core/imaging-pyramid` 纯函数提供，最高显示 20×，引擎选型依据与实测见 [病理切片阅片引擎决策](../decisions/implemented/architecture/2026-10-02-slide-pyramid-engine.md)。
 
-当可选插件 `medical-spatial` 同时启用且后端侧车与 Python 3.12 Spatial Worker 就绪时，`imaging-viewer` 对具备临床上下文的胸部 CT 平扫（`chest-ct-plain`）额外提供「2D 常规阅片 / 三维 MPR（只读）」视图切换，通过懒加载插槽 `MedicalSpatialClinicalViewerSlot` 以严格回环 `iframe` 与 `medical-spatial.studio.embed` v1.0 `postMessage` 握手嵌入只读三维 MPR（`sessionToken` 绝不进入 URL，关闭侧车内置助手并标注 `data-agent-hidden="true"`）；首帧合法 `frameShown` 后单次触发既有 `onFrameShown` 放行报告已阅，切换病例、切岗、重置世代、卸载或退出登录时立即中止在途请求、阻断迟到事件并释放租约。插件未启用、非 CT 检查或侧车降级时保持既有 2D `frame-stack` 与病理 `tiled-pyramid` 零改动。
+当可选插件 `medical-spatial` 同时启用且后端无头 Core 侧车与 Python 3.12 Spatial Worker 就绪时，`imaging-viewer` 对具备临床上下文的胸部 CT 平扫（`chest-ct-plain`）额外提供「2D 常规阅片 / 三维 MPR（只读）」视图切换，通过懒加载插槽 `MedicalSpatialClinicalViewerSlot` 经同源白名单 Core 代理 `/api/medical-spatial/v1/leases/:leaseId/core/*` 驱动原生 HTML5 2D `<canvas>` 三平面 MPR 与 WebGL2 3D 表面渲染（零 `iframe`、`sessionToken` 与侧车回环地址永不暴露到浏览器，关闭侧车内置助手并标注 `data-agent-hidden="true"`）；原生 `<canvas>` 首帧体数据实际绘制后单次触发既有 `onFrameShown` 放行报告已阅，切换病例、切岗、重置世代、卸载或退出登录时立即中止在途请求、阻断迟到响应并释放租约。另通过懒加载插槽在 `/settings` 与 `/settings/modules` 分别挂载三维阅片默认偏好与引擎／AI 分割模型设置。插件未启用、非 CT 检查或侧车降级时保持既有 2D `frame-stack` 与病理 `tiled-pyramid` 零改动。
 
 ## 状态所有权
 

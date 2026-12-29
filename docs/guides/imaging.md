@@ -161,19 +161,19 @@ Provider 不支持定向生成时，“定向病例”不显示，生成行为�
 
 ## 可选三维影像工作台与临床只读 MPR
 
-除内置 2D `frame-stack` 阅片器外，ClinMesh 提供默认关闭的 L4 可选侧车插件 `medical-spatial`（集成外部构建的 `CaiZongyuan/medical-spatial` 运行时，不向 ClinMesh 仓库拷贝源码，也不为 `pnpm dev` / `pnpm check` 增加 Python 或三维渲染硬依赖）。
+除内置 2D `frame-stack` 阅片器外，ClinMesh 提供默认关闭的 L4 可选侧车插件 `medical-spatial`（采用无头 `CaiZongyuan/medical-spatial` Core 侧车 + 同源白名单反向代理 + ClinMesh 原生 HTML5 2D Canvas MPR / WebGL2 3D 表面前端，零 `iframe`、不向 ClinMesh 仓库拷贝源码，也不为 `pnpm dev` / `pnpm check` 增加 Python 或重型 3D 前端依赖）。
 
 ### 启用与配置
 
-1. 在仓库外部独立检出并构建 `CaiZongyuan/medical-spatial`（完成 Node Core / Studio / Host 构建与 `engine/spatial` 的 Python 3.12 SimpleITK / VTK 虚拟环境同步）。
-2. 为 ClinMesh 服务端配置外部运行时路径（至少指定 `CLINMESH_MEDICAL_SPATIAL_ROOT`，或分别指定 `CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY`、`CLINMESH_MEDICAL_SPATIAL_WEB_DIR`、`CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND` 与 `CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR`）。
-3. 在「设置 → 模块与数据包」中开启 `medical-spatial` 可选插件并重启服务。工作空间数据默认隔离存放于 `.data/medical-spatial/`，不写入 ClinMesh 业务 SQLite。
+1. 在仓库外部独立检出并构建 `CaiZongyuan/medical-spatial` 的 Core 服务端与 `engine/spatial` 的 Python 3.12 SimpleITK / VTK 虚拟环境（无需构建外部 Studio 前端）。
+2. 为 ClinMesh 服务端配置外部运行时路径（至少指定 `CLINMESH_MEDICAL_SPATIAL_ROOT`，或分别指定 `CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY`、`CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND` 与 `CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR`）。
+3. 在「设置 → 模块与数据包」中开启 `medical-spatial` 可选插件并重启服务。工作空间数据默认隔离存放于 `.data/medical-spatial/`，不写入 ClinMesh 业务 SQLite；三维阅片默认偏好与 AI 分割模型配置分别集成在「设置 → 外观」与「设置 → 模块与数据包」中。
 
 ### 科研工作台与临床只读三维 MPR
 
-- **科研空间（`/research`）**：启用 `medical-spatial` 后可在「临床科研」空间打开「三维影像工作台」（与 `lakehouse` 共存时通过顶部页签切换），开展 DICOM / NIfTI 多平面重建、交互式分割、三维表面重建与定量体积测量。同一用户与同一执业岗位下在临床工作台、聊天、智能体与科研之间切换时，工作台会在后台保持会话不卸载，返回即恢复当前切片与未保存编辑；点击「关闭工作台」、进入设置页、切换岗位、重置工作区或退出登录时立即释放会话。若部署策略关闭 `plugin-write-business-db`，仅允许只读打开；若关闭 `local-file-export`，页面显式提示导出受限。
-- **临床胸部 CT 只读三维 MPR**：在门诊与住院报告阅读窗口打开已发布的胸部 CT 平扫（`chest-ct-plain`）影像时，当 `medical-spatial` 与 Python 3.12 Spatial Worker 均就绪，顶部会展示「2D 常规阅片 / 三维 MPR（只读）」切换。切换到三维视图时，服务端在核验当前医生／病区护士权限与原始 `.dcm` SHA-256 后签发严格只读租约（Core 独立拒绝写请求，关闭侧车内置助手，绝不向前端泄露 `assetId` 或宿主机路径）；首帧渲染完成后与 2D 阅片器同等触发报告查看解锁，切病例、切岗、重置世代或退出登录时自动释放租约。
-- **平滑降级**：未配置外部运行时、缺少静态资源包或缺少 Python Worker 时，界面清晰提示降级原因且绝不返回 500；胸片、病理切片及侧车不可用时的胸部 CT 均无缝保持既有 2D 阅片体验。
+- **科研空间（`/research`）**：启用 `medical-spatial` 后可在「临床科研」空间打开原生「三维影像工作台」（与 `lakehouse` 共存时通过顶部页签切换），开展多项目管理与归档导入导出、DICOM / NIfTI / DICOM-SEG 浏览器上传、三平面 MPR 调窗与 3D 测距、交互式笔刷／多边形／剪刀分割与草稿撤销重做、VTK 3D 表面重建与定量体积测量、AI 自动分割、LPS 空间批注、修订审核（含绿／红体素差异覆盖层）及科研运行历史零副作用重放。同一用户与同一执业岗位下在临床工作台、聊天、智能体与科研之间切换时，工作台会在后台保持会话不卸载，返回即恢复当前切片与未保存编辑；点击「关闭工作台」、进入设置页、切换岗位、重置工作区或退出登录时立即释放会话。若部署策略关闭 `plugin-write-business-db`，仅允许只读打开；若关闭 `local-file-export`，导出控件与代理导出端点同步受限。
+- **临床胸部 CT 只读三维 MPR**：在门诊与住院报告阅读窗口打开已发布的胸部 CT 平扫（`chest-ct-plain`）影像时，当 `medical-spatial` 与 Python 3.12 Spatial Worker 均就绪，顶部会展示「2D 常规阅片 / 三维 MPR（只读）」切换。切换到三维视图时，服务端在核验当前医生／病区护士权限与原始 `.dcm` SHA-256 后签发严格只读租约（经同源代理透传，原始 `sessionToken` 与回环地址永不暴露到浏览器，Core 独立拒绝写请求，关闭侧车内置助手，绝不向前端泄露 `assetId` 或宿主机路径）；原生 `<canvas>` 首帧渲染完成后与 2D 阅片器同等触发报告查看解锁，切病例、切岗、重置世代或退出登录时自动释放租约。
+- **平滑降级**：未配置外部运行时、缺少 Core 产物或缺少 Python Worker 时，界面清晰提示降级原因且绝不返回 500；胸片、病理切片及侧车不可用时的胸部 CT 均无缝保持既有 2D 阅片体验。
 
 ## Agent 与 CLI
 
