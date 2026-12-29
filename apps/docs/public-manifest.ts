@@ -379,6 +379,14 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     group: '架构决策（Agent Notes）',
     order: 37,
   },
+  {
+    source: 'docs/decisions/implemented/architecture/2026-12-29-medical-spatial-optional-plugin.md',
+    route: 'architecture/decisions/medical-spatial-optional-plugin.md',
+    title: 'Medical Spatial 可选侧车插件与临床只读三维 MPR 阅片',
+    nav: 'architecture',
+    group: '架构决策（Agent Notes）',
+    order: 38,
+  },
 
   // UI 与组件 (/ui/)
   {

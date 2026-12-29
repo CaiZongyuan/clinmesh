@@ -56,6 +56,7 @@ const OWNER_MODULE_LABELS: Readonly<Record<OperationOwnerModule, { readonly zh: 
   'imaging-viewer': { zh: '影像阅片器', en: 'Imaging Viewer' },
   lakehouse: { zh: '临床科研', en: 'Clinical Research' },
   'agent-mirage': { zh: '虚拟视图', en: 'Agent Mirage' },
+  'medical-spatial': { zh: '影像空间工作台', en: 'Medical Spatial' },
 }
 
 const MODE_OPTIONS: ReadonlyArray<{

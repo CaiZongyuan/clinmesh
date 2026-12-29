@@ -131,6 +131,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   'imaging-viewer': { zh: '影像与病理阅片器', en: 'Imaging & Pathology Viewer' },
   lakehouse: { zh: '临床科研', en: 'Clinical Research (Lakehouse)' },
   'agent-mirage': { zh: 'Mirage 虚拟文件系统投影（实验）', en: 'Mirage VFS Projection (Experimental)' },
+  'medical-spatial': { zh: 'Medical Spatial 三维影像工作台', en: 'Medical Spatial 3D Imaging' },
 }
 
 const TIER_META: readonly {
@@ -158,8 +159,8 @@ const TIER_META: readonly {
     tier: 'optional',
     titleZh: '可选插件层（Optional · 按需启停）',
     titleEn: 'Optional Plugins (Toggleable)',
-    descriptionZh: '按需启停的可选插件（DRG-CN、远端分发、语音、FHIR R5、协作画布、影像阅片器、临床科研与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
-    descriptionEn: 'On-demand optional plugins (DRG-CN, Remote Distribution, Voice, FHIR R5, Collaboration Canvas, Imaging Viewer, Clinical Research, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
+    descriptionZh: '按需启停的可选插件（DRG-CN、远端分发、语音、FHIR R5、协作画布、影像阅片器、临床科研、Mirage 与 Medical Spatial 三维影像）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
+    descriptionEn: 'On-demand optional plugins (DRG-CN, Remote Distribution, Voice, FHIR R5, Collaboration Canvas, Imaging Viewer, Clinical Research, Mirage, Medical Spatial 3D); persisted in .data/runtime-assembly.json and activated on restart.',
   },
 ]
 

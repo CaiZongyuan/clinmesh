@@ -24,6 +24,7 @@ export const CONTRACT_MODULE_IDS = [
   'imaging-viewer',
   'lakehouse',
   'agent-mirage',
+  'medical-spatial',
 ] as const
 
 export const contractModuleIdSchema = z.enum(CONTRACT_MODULE_IDS)

@@ -185,6 +185,11 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Optional Mirage VFS and virtual CLI projection adapter',
   },
+  'medical-spatial': {
+    dependsOn: ['identity'],
+    implementedInModuleHost: true,
+    summary: 'Optional Medical Spatial 3D imaging sidecar workbench and read-only clinical CT MPR viewer plugin',
+  },
 }
 
 export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = CLINMESH_MODULE_CATALOG.map((entry) => {

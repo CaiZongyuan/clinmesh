@@ -127,14 +127,18 @@ it.each([
   '../../packages/contracts/src/agent-sessions.ts',
   '../../packages/contracts/src/artifacts.ts',
   '../../packages/contracts/src/open-artifact.ts',
+  '../../packages/contracts/src/medical-spatial.ts',
   'src/shell/simulation-api.ts',
   'src/shell/registration-api.ts',
   '../../packages/contracts/src/scenario.ts',
   '../../packages/contracts/src/disease-pack-exam.ts',
   'src/plugins/imaging-viewer/index.tsx',
+  'src/plugins/medical-spatial/plugin.tsx',
   'node_modules/chart.js/dist/chart.js',
   'node_modules/dompurify/dist/purify.es.mjs',
   'node_modules/openseadragon/build/openseadragon.js',
+  'node_modules/@medical-spatial/host/dist/react.js',
+  'node_modules/@cornerstonejs/core/dist/esm/index.js',
 ])('identifies %s folded into a shared chunk', source => {
   fixture(10)
   writeFileSync(join(dist, '.vite/staff-modules.json'), JSON.stringify({

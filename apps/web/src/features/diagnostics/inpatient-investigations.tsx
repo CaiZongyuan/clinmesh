@@ -138,15 +138,16 @@ function InpatientImage({admissionId,request,locale,scope,onShown,children}:{adm
   const actions = <>
     <Button variant="outline" onClick={()=>setOpen(!open)}>{open?(zh?'收起影像':'Hide images'):(zh?'查看影像':'View images')}</Button>
   </>
+  const scopeKey = `${JSON.stringify(scope)}:${admissionId}:${studyId}`
   const viewer = <>
     {study.error?<Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(study.error,getWorkspaceMessages(locale))}</AlertDescription></Alert>:null}
-    {open&&source?<InpatientImageViewer key={`${studyId}:${available}`} locale={locale} source={source} reportId={reportId} available={available} onShown={onShown}/>:null}
+    {open&&source?<InpatientImageViewer key={`${scopeKey}:${available}`} locale={locale} scopeKey={scopeKey} source={source} reportId={reportId} available={available} onShown={onShown}/>:null}
   </>
   return children(actions, viewer)
 }
 
-function InpatientImageViewer({ locale, source, reportId, available, onShown }: { locale: WorkspaceLocale; source: ImagingViewerSource; reportId: string; available: boolean; onShown: (reportId: string, shown: boolean) => void }) {
+function InpatientImageViewer({ locale, scopeKey, source, reportId, available, onShown }: { locale: WorkspaceLocale; scopeKey: string; source: ImagingViewerSource; reportId: string; available: boolean; onShown: (reportId: string, shown: boolean) => void }) {
   const [shown, setShown] = useState(false)
   useEffect(() => { onShown(reportId, shown && available); return () => onShown(reportId, false) }, [onShown, reportId, shown, available])
-  return <ImagingViewerSlot locale={locale} source={source} onFrameShown={() => setShown(true)} />
+  return <ImagingViewerSlot clinicalContext={{ scopeKey }} locale={locale} source={source} onFrameShown={() => setShown(true)} />
 }

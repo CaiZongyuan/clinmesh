@@ -40,6 +40,7 @@
     "./his-operations": "./src/his-operations.ts",
     "./his-operations-runtime": "./src/his-operations-runtime.ts",
     "./imaging": "./src/imaging.ts",
+    "./medical-spatial": "./src/medical-spatial.ts",
     "./pathology": "./src/pathology.ts",
     "./reference-data": "./src/reference-data.ts",
     "./drg": "./src/drg.ts",

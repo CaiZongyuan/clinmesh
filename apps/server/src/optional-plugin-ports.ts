@@ -1,6 +1,14 @@
 import type { Server as HttpServer } from 'node:http'
 import type { CapabilityStatement, FhirSliceExposureInput, SupportedFhirResourceType } from '@clinmesh/contracts/fhir'
 import type {
+  MedicalSpatialCreateSessionRequest,
+  MedicalSpatialReleaseLeaseResponse,
+  MedicalSpatialRenewLeaseResponse,
+  MedicalSpatialRuntimeConfig,
+  MedicalSpatialSessionResponse,
+  MedicalSpatialStatusResponse,
+} from '@clinmesh/contracts/medical-spatial'
+import type {
   OpenArtifactConfig,
   OpenArtifactListResponse,
   OpenArtifactOpenResponse,
@@ -215,6 +223,84 @@ export interface RuntimeRemoteDistributionHandle {
 
 export interface RuntimeImagingViewerHandle {
   readonly enabled: true
+}
+
+export interface RuntimeMedicalSpatialStudioRuntime {
+  acquire(options: {
+    readonly workspaceDir: string
+    readonly parentOrigin: string
+    readonly readOnly?: boolean | undefined
+    readonly headless?: boolean | undefined
+    readonly seedFixture?: 'none' | 'synthetic-phantom' | undefined
+  }): Promise<{
+    readonly leaseId: string
+    readonly leaseExpiresAt: string
+    readonly origin: string
+    readonly workspaceId: string
+    readonly projectId: string
+    readonly sessionToken: string
+    readonly volumeRef?: string | undefined
+    readonly segmentationRef?: string | undefined
+  }>
+  renewLease(workspaceDir: string, leaseId: string): boolean
+  release(workspaceDir: string, leaseId: string): void
+  close(workspaceDir: string): Promise<void>
+  shutdown(): Promise<void>
+}
+
+export interface RuntimeMedicalSpatialOptions {
+  readonly config?: MedicalSpatialRuntimeConfig | undefined
+  readonly runtimeFactory?: ((options: {
+    readonly root?: string | undefined
+    readonly serverEntry?: string | undefined
+    readonly webDir?: string | undefined
+    readonly workerCommand?: string | undefined
+    readonly workerArgs?: readonly string[] | undefined
+    readonly projectId: string
+    readonly leaseTtlMs: number
+    readonly idleGraceMs: number
+    readonly maxLifetimeMs: number
+    readonly maxSessions: number
+  }) => Promise<RuntimeMedicalSpatialStudioRuntime> | RuntimeMedicalSpatialStudioRuntime) | undefined
+  readonly studyImporter?: ((input: {
+    readonly origin: string
+    readonly workspaceId: string
+    readonly projectId: string
+    readonly sessionToken: string
+    readonly studyCacheKey: string
+    readonly dicomFiles: ReadonlyArray<{
+      readonly fileName: string
+      readonly filePath: string
+      readonly bytes: number
+      readonly sha256: string
+    }>
+  }) => Promise<{ readonly projectId: string; readonly volumeRef: string }>) | undefined
+  readonly simulatedPythonWorkerAvailable?: boolean | undefined
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined
+  readonly now?: (() => Date) | undefined
+}
+
+export interface RuntimeMedicalSpatialHandle {
+  getStatus(actor: ActorContext): Promise<MedicalSpatialStatusResponse>
+  createResearchSession(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly request?: MedicalSpatialCreateSessionRequest | undefined
+  }): Promise<MedicalSpatialSessionResponse>
+  createClinicalStudySession(input: {
+    readonly actor: ActorContext
+    readonly parentOrigin: string
+    readonly studyId: string
+  }): Promise<MedicalSpatialSessionResponse>
+  renewLease(input: {
+    readonly actor: ActorContext
+    readonly leaseId: string
+  }): MedicalSpatialRenewLeaseResponse
+  releaseLease(input: {
+    readonly actor: ActorContext
+    readonly leaseId: string
+  }): MedicalSpatialReleaseLeaseResponse
+  shutdown(): Promise<void>
 }
 
 export type RuntimeVoiceConfig = ServerVoiceConfig

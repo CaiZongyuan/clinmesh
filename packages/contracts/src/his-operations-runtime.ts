@@ -1308,6 +1308,10 @@ export interface HisOperationRuntimeDefinition {
   output: z.ZodType
 }
 
+import {
+  medicalSpatialSessionResponseSchema,
+  medicalSpatialStudySessionOperationInputSchema,
+} from './medical-spatial.ts'
 import { ambientActions, ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
 import { ambientTriggerActionResponseSchema, ambientTriggerPauseRequestSchema, encounterReviewResponseSchema } from './encounter-review.ts'
 
@@ -1318,6 +1322,16 @@ const ambientTriggerPauseOperationInputSchema = z.object({
 }).strict()
 
 const rawOperationRuntimeDefinitions = [
+  {
+    id: 'medical-spatial.study-session.create',
+    http: {
+      method: 'POST' as const,
+      path: '/api/medical-spatial/v1/studies/:studyId/sessions',
+      encodeBody: () => ({}),
+    },
+    input: medicalSpatialStudySessionOperationInputSchema,
+    output: medicalSpatialSessionResponseSchema,
+  },
   { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
   ...ambientActions.map(action => ({
     id: `voice.ambient-scribe.${action}`,

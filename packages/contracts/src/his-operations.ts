@@ -49,6 +49,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'LocalSourceIngestionService',
   'ClinicalEvidenceService',
   'ClinicalProposalService',
+  'MedicalSpatialService',
 ])
 export const hisOperationSkillSchema = z.enum([
   'clinmesh-administrator',
@@ -134,6 +135,20 @@ const ambientMetadata = (['read', ...ambientActions, 'manual-segment'] as const)
   mode: action === 'read' ? 'query' : 'command', risk: action === 'read' ? 'read' : 'write',
   requirements: { expectedVersions: false, idempotency: action === 'read' ? 'none' : 'required' },
 }))
+const medicalSpatialMetadata: HisOperationCliMetadata[] = [
+  {
+    id: 'medical-spatial.study-session.create',
+    cliPath: ['medical-spatial', 'study-session', 'create'],
+    identities: ['human'],
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '人类临床医生/护士本人操作：为已授权胸部 CT 签发严格只读三维 MPR 阅片会话（严禁任何 Agent Grant 调用）',
+    version: 1,
+    worlds: ['sandbox', 'live'],
+  },
+]
 const encounterReviewMetadata: HisOperationCliMetadata[] = [
   {
     id: 'doctor.case.encounter-review.read',
@@ -171,6 +186,7 @@ const encounterReviewMetadata: HisOperationCliMetadata[] = [
 const operationCliMetadataList = [
   ...ambientMetadata,
   ...encounterReviewMetadata,
+  ...medicalSpatialMetadata,
   ...closureActionMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
@@ -4268,6 +4284,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.model-usage.feature-quotas.update': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
+  'medical-spatial.study-session.create': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
   'triage.record': 'clinmesh-triage',
 }
@@ -4314,6 +4331,9 @@ function handlerOwnerFor(
   }
   if (operation.id.startsWith('clinical-changeset.')) {
     return 'ClinicalProposalService'
+  }
+  if (operation.id.startsWith('medical-spatial.')) {
+    return 'MedicalSpatialService'
   }
   return 'WorkflowService'
 }
@@ -4759,6 +4779,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'fhir.resource.vread': 'fhir-interop',
   'fhir.resource.history': 'fhir-interop',
   'fhir.resource.search': 'fhir-interop',
+  // medical-spatial
+  'medical-spatial.study-session.create': 'medical-spatial',
 }
 
 function ownerModuleFor(operationId: string): OperationOwnerModule {
@@ -5050,6 +5072,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'inpatient.order.return',
   'inpatient.dispense.return',
   'outpatient.case.direct-intake',
+  'medical-spatial.study-session.create',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

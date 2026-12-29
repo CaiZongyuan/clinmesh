@@ -1,0 +1,1033 @@
+import { randomUUID } from 'node:crypto'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  apiErrorSchema,
+  doctorCaseDetailSchema,
+  imagingRequestDraftResponseSchema,
+  issueImagingRequestResponseSchema,
+} from '@clinmesh/contracts/his'
+import {
+  containsLocalFilesystemPath,
+  medicalSpatialReleaseLeaseResponseSchema,
+  medicalSpatialRenewLeaseResponseSchema,
+  medicalSpatialSessionResponseSchema,
+  medicalSpatialStatusResponseSchema,
+} from '@clinmesh/contracts/medical-spatial'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  DEFAULT_ENABLED_MODULE_IDS,
+  ModuleLoaderError,
+} from '../src/kernel/index.ts'
+import {
+  isOptionalPluginInstalled,
+  loadOptionalPluginEntry,
+} from '../src/optional-plugin-loader.ts'
+import {
+  importCtDicomFilesToCore,
+  MEDICAL_SPATIAL_PORT,
+  type MedicalSpatialRuntimeFactory,
+  type MedicalSpatialStudioOpenOptions,
+  type MedicalSpatialStudioRuntime,
+  type MedicalSpatialStudyImportInput,
+} from '../src/modules/medical-spatial/index.ts'
+import { SqlitePerformanceProbe } from '../src/performance/sqlite-performance-probe.ts'
+import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
+import {
+  caseBundle,
+  generateCase,
+  lungCancer,
+  mutation,
+  prepareImaging,
+  SequenceSyntheaProvider,
+  signIn,
+  snomed,
+  startConsultation,
+  persona,
+} from './fixtures/imaging-scenario.ts'
+import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
+import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
+import { practitionerRoleHeader } from './fixtures/request-role.ts'
+import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
+
+const ORIGIN = 'http://localhost'
+const AUTH_SECRET = 'medical-spatial-test-auth-secret-32-chars'
+const CURSOR_SECRET = 'medical-spatial-test-cursor-secret-32-chars'
+const DEMO_PASSWORD = 'Synthetic-Demo-Password-2026!'
+const MASS_CT = 'synthetic-mass-ct'
+const MASS_RADIOGRAPH = 'synthetic-mass-radiograph'
+
+type TestRuntime = Awaited<ReturnType<typeof createTestClinMeshRuntime>>
+
+interface FakeRuntimeRecorder {
+  readonly factory: MedicalSpatialRuntimeFactory
+  readonly acquireCalls: Array<MedicalSpatialStudioOpenOptions & { readonly projectId: string; readonly leaseId: string }>
+  readonly renewCalls: Array<{ readonly workspaceDir: string; readonly leaseId: string }>
+  readonly releaseCalls: Array<{ readonly workspaceDir: string; readonly leaseId: string }>
+  readonly closeCalls: string[]
+  shutdownCount: number
+}
+
+function createFakeStudioRuntimeRecorder(options: {
+  readonly portStart?: number
+  readonly volumeRefOnReadOnly?: string
+  readonly forceBadOrigin?: string
+} = {}): FakeRuntimeRecorder {
+  let nextPort = options.portStart ?? 43100
+  const activeLeases = new Map<string, { workspaceDir: string }>()
+  const acquireCalls: FakeRuntimeRecorder['acquireCalls'] = []
+  const renewCalls: FakeRuntimeRecorder['renewCalls'] = []
+  const releaseCalls: FakeRuntimeRecorder['releaseCalls'] = []
+  const closeCalls: string[] = []
+  const recorder: FakeRuntimeRecorder = {
+    acquireCalls,
+    renewCalls,
+    releaseCalls,
+    closeCalls,
+    shutdownCount: 0,
+    factory: async (factoryOpts): Promise<MedicalSpatialStudioRuntime> => {
+      const origin = options.forceBadOrigin ?? `http://127.0.0.1:${nextPort++}`
+      return {
+        async acquire(openOpts) {
+          const leaseId = `lease_${randomUUID().slice(0, 12)}`
+          activeLeases.set(leaseId, { workspaceDir: openOpts.workspaceDir })
+          acquireCalls.push({
+            ...openOpts,
+            projectId: factoryOpts.projectId,
+            leaseId,
+          })
+          return {
+            leaseId,
+            leaseExpiresAt: new Date(Date.now() + factoryOpts.leaseTtlMs).toISOString(),
+            origin,
+            workspaceId: 'ws_medical_spatial_test',
+            projectId: factoryOpts.projectId,
+            sessionToken: `ms_tok_${randomUUID().replaceAll('-', '')}`,
+            ...(openOpts.readOnly === true && options.volumeRefOnReadOnly !== undefined
+              ? { volumeRef: options.volumeRefOnReadOnly }
+              : {}),
+          }
+        },
+        renewLease(workspaceDir, leaseId) {
+          renewCalls.push({ workspaceDir, leaseId })
+          return activeLeases.has(leaseId)
+        },
+        release(workspaceDir, leaseId) {
+          releaseCalls.push({ workspaceDir, leaseId })
+          activeLeases.delete(leaseId)
+        },
+        async close(workspaceDir) {
+          closeCalls.push(workspaceDir)
+        },
+        async shutdown() {
+          recorder.shutdownCount += 1
+          activeLeases.clear()
+        },
+      }
+    },
+  }
+  return recorder
+}
+
+function headersWithRole(cookie: string, includeOrigin = true): Record<string, string> {
+  return {
+    cookie,
+    ...practitionerRoleHeader(cookie),
+    ...(includeOrigin ? { origin: ORIGIN } : {}),
+  }
+}
+
+describe('Medical Spatial L4 optional plugin & clinical read-only CT bridge', () => {
+  const runtimes: TestRuntime[] = []
+  const tempDirs: string[] = []
+  const httpServers: Array<ReturnType<typeof createServer>> = []
+
+  afterEach(async () => {
+    for (const server of httpServers.splice(0).reverse()) {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+    for (const runtime of runtimes.splice(0).reverse()) {
+      await runtime.close()
+    }
+    for (const dir of tempDirs.splice(0).reverse()) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  async function bootRuntime(overrides: Partial<CreateClinMeshRuntimeOptions> = {}) {
+    const dir = await makeTempDir('clinmesh-ms-test-')
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: DEMO_PASSWORD,
+      migrationMode: 'apply',
+      trustedOrigins: [ORIGIN],
+      ...overrides,
+    })
+    runtimes.push(runtime)
+    return { dir, runtime }
+  }
+
+  async function bootClinicalImagingRuntime(options: {
+    readonly recorder?: FakeRuntimeRecorder
+    readonly simulatedPythonWorkerAvailable?: boolean
+    readonly onImport?: (input: MedicalSpatialStudyImportInput) => Promise<{ projectId: string; volumeRef: string }>
+    readonly performanceObserver?: SqlitePerformanceProbe
+    readonly examCode?: 'chest-ct-plain' | 'chest-radiograph'
+  } = {}) {
+    const dir = await makeTempDir('clinmesh-ms-clinical-')
+    const catalogDirectory = join(dir, 'imaging-catalog')
+    const assetDirectory = join(dir, 'imaging-assets')
+    const recorder = options.recorder ?? createFakeStudioRuntimeRecorder()
+    const importCalls: MedicalSpatialStudyImportInput[] = []
+    const syntheaProvider = new SequenceSyntheaProvider([
+      caseBundle({
+        gender: 'male',
+        index: [{ ...lungCancer, resourceType: 'Condition' }],
+        name: '肺部肿块患者',
+      }),
+    ])
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: DEMO_PASSWORD,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+      imagingAssetDirectory: assetDirectory,
+      imagingCatalogDirectory: catalogDirectory,
+      medicalSpatial: {
+        config: { workspaceDir: join(dir, 'medical-spatial') },
+        runtimeFactory: recorder.factory,
+        simulatedPythonWorkerAvailable: options.simulatedPythonWorkerAvailable ?? true,
+        studyImporter: async (input: MedicalSpatialStudyImportInput) => {
+          importCalls.push(input)
+          if (options.onImport !== undefined) {
+            return options.onImport(input)
+          }
+          return {
+            projectId: input.projectId,
+            volumeRef: 'vol_ct_bridge_001@1',
+          }
+        },
+      },
+      migrationMode: 'apply',
+      outboxRetryDelayMs: 0,
+      pathologyAssetDirectory: join(dir, 'pathology-assets'),
+      pathologyCatalogDirectory: join(dir, 'pathology-catalog'),
+      ...(options.performanceObserver === undefined ? {} : { performanceObserver: options.performanceObserver }),
+      chatCompletionsProvider: {
+        completeJson: async input => ({
+          content: JSON.stringify(input.schemaName === 'patient_dialogue_reply' ? { reply: '好的，医生。' } : persona),
+          model: 'fake-brief-model',
+        }),
+      },
+      consultationModel: 'fake-consultation-model',
+      investigationModel: 'fake-investigation-model',
+      patientPersonaModel: 'fake-brief-model',
+      syntheaProvider,
+      trustedOrigins: [ORIGIN],
+    })
+    runtimes.push(runtime)
+
+    await installSyntheticImagingAssets({
+      assetDirectory,
+      assets: [
+        { assetId: MASS_CT, examCode: 'chest-ct-plain' },
+        { assetId: MASS_RADIOGRAPH, examCode: 'chest-radiograph' },
+      ],
+      catalogDirectory,
+      matching: {
+        codeSystem: snomed,
+        profiles: [{
+          ageRange: [40, 79],
+          assets: { 'chest-ct-plain': MASS_CT, 'chest-radiograph': MASS_RADIOGRAPH },
+          conditionCodes: [lungCancer.code],
+          finding: 'positive',
+          id: 'lung-mass-male',
+          label: '肺部单发肿块（成年男性）',
+          sex: 'male',
+        }],
+        ruleVersion: 1,
+        schemaVersion: 1,
+        sourceExamCodes: {},
+        uncoveredConditions: [],
+      },
+    })
+
+    const administrator = await signIn(runtime)
+    const syntheticCaseId = await generateCase(runtime, administrator)
+    await prepareImaging(runtime, administrator, [syntheticCaseId])
+    const visit = await startConsultation(runtime, administrator, syntheticCaseId)
+    const prereq = await satisfyOutpatientOrderPrerequisites(runtime, visit.doctor, visit.outpatientCaseId)
+    const expectedVersions = { [`Encounter/${visit.encounterId}`]: prereq.encounterVersion }
+    const examCode = options.examCode ?? 'chest-ct-plain'
+    const serviceId = examCode === 'chest-ct-plain' ? 'imaging-chest-ct-plain' : 'imaging-chest-radiograph'
+
+    const draft = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/imaging-request/draft`,
+      mutation(visit.doctor, {
+        expectedVersions,
+        input: { expectedDraftVersion: 0, indication: '咳嗽两周', serviceId },
+      }, 'PUT'),
+    )
+    expect(draft.status).toBe(200)
+    const { draftVersion } = imagingRequestDraftResponseSchema.parse(await draft.json()).data
+    const issued = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/imaging-request/actions/issue`,
+      mutation(visit.doctor, { expectedVersions, input: { expectedDraftVersion: draftVersion } }),
+    )
+    expect(issued.status).toBe(200)
+    const request = issueImagingRequestResponseSchema.parse(await issued.json()).data.request
+    await payOutpatientInvestigation(runtime, {
+      caseId: visit.outpatientCaseId,
+      category: 'imaging',
+      chargeItemId: request.billing!.chargeItemId,
+    })
+    while (await runtime.dispatcher.dispatchOnce() !== undefined) { /* publish report */ }
+
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: visit.doctor } },
+    )).json())
+    const studyId = detail.imagingRequests!.requests[0]!.report!.studyId
+    return {
+      administrator,
+      assetDirectory,
+      catalogDirectory,
+      dir,
+      importCalls,
+      recorder,
+      runtime,
+      studyId,
+      ...visit,
+    }
+  }
+
+  it('keeps medical-spatial disabled by default with 503 MODULE_DISABLED and surfaces PLUGIN_NOT_INSTALLED when pruned', async () => {
+    const recorder = createFakeStudioRuntimeRecorder()
+    const { runtime } = await bootRuntime({
+      medicalSpatial: { runtimeFactory: recorder.factory },
+    })
+
+    expect(runtime.moduleHost.bootedModules).not.toContain('medical-spatial')
+    expect(runtime.moduleHost.ports.has(MEDICAL_SPATIAL_PORT)).toBe(false)
+    expect(runtime.medicalSpatial).toBeUndefined()
+
+    const adminCookie = await signIn(runtime)
+    for (const [method, path] of [
+      ['GET', '/api/medical-spatial/v1/status'],
+      ['POST', '/api/medical-spatial/v1/sessions'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
+    ] as const) {
+      const response = await runtime.app.request(path, {
+        method,
+        headers: headersWithRole(adminCookie),
+      })
+      expect(response.status, `${method} ${path}`).toBe(503)
+      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('MODULE_DISABLED')
+    }
+    expect(recorder.acquireCalls).toHaveLength(0)
+
+    // Simulate pruned optional plugin directory: loader fails closed with PLUGIN_NOT_INSTALLED.
+    const emptyPluginsDir = await makeTempDir('clinmesh-ms-pruned-')
+    expect(isOptionalPluginInstalled('medical-spatial', { pluginsRootDir: emptyPluginsDir })).toBe(false)
+    await expect(
+      loadOptionalPluginEntry('medical-spatial', { pluginsRootDir: emptyPluginsDir }),
+    ).rejects.toSatisfy((error: unknown) => (
+      error instanceof ModuleLoaderError
+      && error.code === 'PLUGIN_NOT_INSTALLED'
+      && error.moduleId === 'medical-spatial'
+    ))
+  })
+
+  it('enforces human-only auth, practitioner role header, trusted Origin, and rejects Agent Capability Grant Bearer tokens', async () => {
+    const recorder = createFakeStudioRuntimeRecorder()
+    const { runtime } = await bootRuntime({
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+      medicalSpatial: { runtimeFactory: recorder.factory },
+    })
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    // 1. Unauthenticated requests -> 401
+    expect((await runtime.app.request('/api/medical-spatial/v1/status')).status).toBe(401)
+    expect((await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: { origin: ORIGIN },
+    })).status).toBe(401)
+
+    // 2. Missing X-ClinMesh-Practitioner-Role header -> 400
+    const missingRoleRes = await runtime.app.request('/api/medical-spatial/v1/status', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(missingRoleRes.status).toBe(400)
+
+    // 3. Missing or untrusted Origin on mutation -> 403
+    const missingOriginRes = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: headersWithRole(doctorCookie, false),
+    })
+    expect(missingOriginRes.status).toBe(403)
+
+    const evilOriginRes = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: {
+        ...headersWithRole(doctorCookie, false),
+        origin: 'https://evil.example',
+      },
+    })
+    expect(evilOriginRes.status).toBe(403)
+
+    // 4. External Agent Capability Grant Bearer token is strictly rejected on every endpoint
+    const adminCtx = await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json() as { actor: { practitionerRoleId: string } }
+    const clientResp = await runtime.app.request('/api/agent/v1/clients', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-client-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({ name: 'Medical Spatial Test Agent' }),
+    })
+    expect(clientResp.status).toBe(200)
+    const { agentClientId } = await clientResp.json() as { agentClientId: string }
+
+    // Attempting to include human-only medical-spatial.study-session.create in a grant fails closed
+    const forbiddenGrantResp = await runtime.app.request('/api/agent/v1/grants', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-bad-grant-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({
+        agentClientId,
+        practitionerRoleId: adminCtx.actor.practitionerRoleId,
+        purpose: 'evaluation',
+        operationIds: ['medical-spatial.study-session.create'],
+        ttlSeconds: 300,
+      }),
+    })
+    expect(forbiddenGrantResp.status).toBe(403)
+
+    // Valid read grant still cannot access any /api/medical-spatial/v1/* endpoint
+    const validGrantResp = await runtime.app.request('/api/agent/v1/grants', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': `ms-ok-grant-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminCookie),
+      },
+      body: JSON.stringify({
+        agentClientId,
+        practitionerRoleId: adminCtx.actor.practitionerRoleId,
+        purpose: 'evaluation',
+        operationIds: ['admin.deployment-policy.read'],
+        ttlSeconds: 300,
+      }),
+    })
+    expect(validGrantResp.status).toBe(200)
+    const { token: agentToken } = await validGrantResp.json() as { token: string }
+
+    for (const [method, path] of [
+      ['GET', '/api/medical-spatial/v1/status'],
+      ['POST', '/api/medical-spatial/v1/sessions'],
+      ['POST', '/api/medical-spatial/v1/studies/study-1/sessions'],
+    ] as const) {
+      const resp = await runtime.app.request(path, {
+        method,
+        headers: {
+          authorization: `Bearer ${agentToken}`,
+          origin: ORIGIN,
+        },
+      })
+      expect(resp.status, `Agent token must be rejected on ${method} ${path}`).toBe(403)
+    }
+    expect(recorder.acquireCalls).toHaveLength(0)
+  })
+
+  it('manages research lease lifecycle, cross-user/epoch isolation, Zone 2 workspace isolation, zero Operational SQLite writes, and DeploymentPolicyGuard', async () => {
+    const probe = new SqlitePerformanceProbe()
+    const recorder = createFakeStudioRuntimeRecorder()
+    const dir = await makeTempDir('clinmesh-ms-lifecycle-')
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: DEMO_PASSWORD,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+      medicalSpatial: {
+        config: { workspaceDir: join(dir, 'medical-spatial') },
+        runtimeFactory: recorder.factory,
+      },
+      migrationMode: 'apply',
+      performanceObserver: probe,
+      trustedOrigins: [ORIGIN],
+    })
+    runtimes.push(runtime)
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    // 1. Healthy status
+    const statusRes = await runtime.app.request('/api/medical-spatial/v1/status', {
+      headers: headersWithRole(doctorCookie, false),
+    })
+    expect(statusRes.status).toBe(200)
+    const statusBody = medicalSpatialStatusResponseSchema.parse(await statusRes.json())
+    expect(statusBody).toMatchObject({
+      enabled: true,
+      state: 'ready',
+      available: true,
+      clinicalBridgeAvailable: true,
+      pythonWorkerAvailable: true,
+      pythonWorkerStatus: 'ready',
+      assistantEnabled: false,
+      writeAllowed: true,
+      exportAllowed: true,
+      workspaceIsolation: 'zone-2-medical-spatial',
+    })
+
+    // 2. Acquire, renew, release write ZERO rows into Operational SQLite & isolate workspace under Zone 2 dir
+    probe.reset()
+    const createRes = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: {
+        ...headersWithRole(doctorCookie),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ projectId: 'lung-nodule-cohort' }),
+    })
+    expect(createRes.status).toBe(201)
+    expect(createRes.headers.get('cache-control')).toBe('no-store')
+    const createdText = await createRes.text()
+    expect(containsLocalFilesystemPath(createdText)).toBe(false)
+    const session = medicalSpatialSessionResponseSchema.parse(JSON.parse(createdText))
+    expect(session.projectId).toBe('lung-nodule-cohort')
+    expect(session.readOnly).toBe(false)
+    expect(session.assistantEnabled).toBe(false)
+    expect(session.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(probe.snapshot().writeCount).toBe(0)
+    expect(recorder.acquireCalls[0]?.workspaceDir.startsWith(join(dir, 'medical-spatial', 'research'))).toBe(true)
+    expect(existsSync(recorder.acquireCalls[0]!.workspaceDir)).toBe(true)
+
+    // Cross-user renew & release -> 403
+    const crossRenew = await runtime.app.request(`/api/medical-spatial/v1/leases/${session.leaseId}/renew`, {
+      method: 'POST',
+      headers: headersWithRole(adminCookie),
+    })
+    expect(crossRenew.status).toBe(403)
+    const crossRelease = await runtime.app.request(`/api/medical-spatial/v1/leases/${session.leaseId}/release`, {
+      method: 'POST',
+      headers: headersWithRole(adminCookie),
+    })
+    expect(crossRelease.status).toBe(403)
+
+    // Owner renew -> 200 with zero SQLite writes
+    probe.reset()
+    const renewRes = await runtime.app.request(`/api/medical-spatial/v1/leases/${session.leaseId}/renew`, {
+      method: 'POST',
+      headers: headersWithRole(doctorCookie),
+    })
+    expect(renewRes.status).toBe(200)
+    expect(medicalSpatialRenewLeaseResponseSchema.parse(await renewRes.json()).renewed).toBe(true)
+    expect(probe.snapshot().writeCount).toBe(0)
+
+    // Owner release -> 200, idempotent on second call
+    probe.reset()
+    const releaseRes = await runtime.app.request(`/api/medical-spatial/v1/leases/${session.leaseId}/release`, {
+      method: 'POST',
+      headers: headersWithRole(doctorCookie),
+    })
+    expect(releaseRes.status).toBe(200)
+    expect(medicalSpatialReleaseLeaseResponseSchema.parse(await releaseRes.json()).released).toBe(true)
+    expect(probe.snapshot().writeCount).toBe(0)
+
+    const releaseAgain = await runtime.app.request(`/api/medical-spatial/v1/leases/${session.leaseId}/release`, {
+      method: 'POST',
+      headers: headersWithRole(doctorCookie),
+    })
+    expect(releaseAgain.status).toBe(200)
+
+    // 3. Epoch reset invalidates active lease -> 409 MEDICAL_SPATIAL_LEASE_EXPIRED
+    const epochSessionRes = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorCookie), 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(epochSessionRes.status).toBe(201)
+    const epochSession = medicalSpatialSessionResponseSchema.parse(await epochSessionRes.json())
+
+    const resetRes = await runtime.app.request(
+      '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset',
+      mutation(adminCookie, {}),
+    )
+    expect(resetRes.status).toBe(200)
+    const doctorAfterReset = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const staleRenew = await runtime.app.request(`/api/medical-spatial/v1/leases/${epochSession.leaseId}/renew`, {
+      method: 'POST',
+      headers: headersWithRole(doctorAfterReset),
+    })
+    expect(staleRenew.status).toBe(409)
+    expect(apiErrorSchema.parse(await staleRenew.json()).error.code).toBe('MEDICAL_SPATIAL_LEASE_EXPIRED')
+
+    // 4. DeploymentPolicyGuard: turning off pluginWriteBusinessDb & localFileExport blocks writable sessions while preserving readOnly
+    const adminAfterReset = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const policyRes = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminAfterReset,
+        'idempotency-key': `ms-policy-${randomUUID()}`,
+        origin: ORIGIN,
+        ...practitionerRoleHeader(adminAfterReset),
+      },
+      body: JSON.stringify({
+        pluginWriteBusinessDb: false,
+        localFileExport: false,
+      }),
+    })
+    expect(policyRes.status).toBe(200)
+
+    const restrictedStatus = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
+      '/api/medical-spatial/v1/status',
+      { headers: headersWithRole(doctorAfterReset, false) },
+    )).json())
+    expect(restrictedStatus).toMatchObject({
+      state: 'degraded',
+      degradedReasonCode: 'DEPLOYMENT_POLICY_RESTRICTED',
+      writeAllowed: false,
+      exportAllowed: false,
+      assistantEnabled: false,
+    })
+
+    const blockedWrite = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorAfterReset), 'content-type': 'application/json' },
+      body: JSON.stringify({ readOnly: false }),
+    })
+    expect(blockedWrite.status).toBe(403)
+    expect(apiErrorSchema.parse(await blockedWrite.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+
+    const allowedReadOnly = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+      method: 'POST',
+      headers: { ...headersWithRole(doctorAfterReset), 'content-type': 'application/json' },
+      body: JSON.stringify({ readOnly: true }),
+    })
+    expect(allowedReadOnly.status).toBe(201)
+    const roSession = medicalSpatialSessionResponseSchema.parse(await allowedReadOnly.json())
+    expect(roSession.readOnly).toBe(true)
+    expect(roSession.exportAllowed).toBe(false)
+
+    // 5. runtime.close() cleanly shuts down managed sidecar runtimes
+    await runtime.close()
+    runtimes.pop()
+    expect(recorder.shutdownCount).toBeGreaterThanOrEqual(1)
+  })
+
+  it('degrades gracefully without 500 crashes when external runtime, bundle, host, or Python worker are missing', async () => {
+    const emptyEnv = { PATH: '' }
+
+    // Case A: Completely unconfigured external runtime
+    {
+      const { runtime } = await bootRuntime({
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+        medicalSpatial: { env: emptyEnv },
+      })
+      try {
+        const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        const status = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
+          '/api/medical-spatial/v1/status',
+          { headers: headersWithRole(doctor, false) },
+        )).json())
+        expect(status).toMatchObject({
+          state: 'unavailable',
+          available: false,
+          degradedReasonCode: 'RUNTIME_NOT_CONFIGURED',
+        })
+        const openResp = await runtime.app.request('/api/medical-spatial/v1/sessions', {
+          method: 'POST',
+          headers: headersWithRole(doctor),
+        })
+        expect(openResp.status).toBe(503)
+        const openText = await openResp.text()
+        expect(containsLocalFilesystemPath(openText)).toBe(false)
+        expect(apiErrorSchema.parse(JSON.parse(openText)).error.reason).toBe('RUNTIME_NOT_CONFIGURED')
+      } finally {
+        await runtime.close()
+        runtimes.pop()
+      }
+    }
+
+    // Case B: Root exists but serverEntry is missing -> SERVER_ENTRY_MISSING
+    const fakeRoot = await makeTempDir('clinmesh-ms-fakeroot-')
+    {
+      const { runtime } = await bootRuntime({
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+        medicalSpatial: { config: { root: fakeRoot }, env: emptyEnv },
+      })
+      try {
+        const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        const status = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
+          '/api/medical-spatial/v1/status',
+          { headers: headersWithRole(doctor, false) },
+        )).json())
+        expect(status.degradedReasonCode).toBe('SERVER_ENTRY_MISSING')
+        expect(containsLocalFilesystemPath(JSON.stringify(status))).toBe(false)
+      } finally {
+        await runtime.close()
+        runtimes.pop()
+      }
+    }
+
+    // Case C: serverEntry exists, webDir index.html missing -> WEB_BUNDLE_MISSING
+    await mkdir(join(fakeRoot, 'apps', 'server', 'dist'), { recursive: true })
+    await writeFile(join(fakeRoot, 'apps', 'server', 'dist', 'service-manager.js'), '// stub\n', 'utf8')
+    {
+      const { runtime } = await bootRuntime({
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+        medicalSpatial: { config: { root: fakeRoot }, env: emptyEnv },
+      })
+      try {
+        const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        const status = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
+          '/api/medical-spatial/v1/status',
+          { headers: headersWithRole(doctor, false) },
+        )).json())
+        expect(status.degradedReasonCode).toBe('WEB_BUNDLE_MISSING')
+      } finally {
+        await runtime.close()
+        runtimes.pop()
+      }
+    }
+
+    // Case D: serverEntry + webDir + runtime-worker.js exist, Python worker missing -> degraded PYTHON_WORKER_MISSING
+    await mkdir(join(fakeRoot, 'apps', 'studio', 'dist'), { recursive: true })
+    await writeFile(join(fakeRoot, 'apps', 'studio', 'dist', 'index.html'), '<!doctype html>\n', 'utf8')
+    await mkdir(join(fakeRoot, 'packages', 'host', 'dist'), { recursive: true })
+    await writeFile(join(fakeRoot, 'packages', 'host', 'dist', 'runtime-worker.js'), '// stub\n', 'utf8')
+    {
+      const { runtime } = await bootRuntime({
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'medical-spatial'],
+        medicalSpatial: {
+          config: { root: fakeRoot, workerCommand: join(fakeRoot, 'missing-python.exe') },
+          env: emptyEnv,
+        },
+      })
+      try {
+        const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        const status = medicalSpatialStatusResponseSchema.parse(await (await runtime.app.request(
+          '/api/medical-spatial/v1/status',
+          { headers: headersWithRole(doctor, false) },
+        )).json())
+        expect(status).toMatchObject({
+          state: 'degraded',
+          available: true,
+          clinicalBridgeAvailable: false,
+          pythonWorkerAvailable: false,
+          pythonWorkerStatus: 'missing',
+          degradedReasonCode: 'PYTHON_WORKER_MISSING',
+        })
+        expect(containsLocalFilesystemPath(JSON.stringify(status))).toBe(false)
+      } finally {
+        await runtime.close()
+        runtimes.pop()
+      }
+    }
+  }, 60_000)
+
+  it('bridges authorized chest-ct-plain DICOM slices via server-internal headless import, caches by studyId+hash, issues strictly readOnly leases, and never leaks assetId or paths', async () => {
+    const probe = new SqlitePerformanceProbe()
+    const {
+      administrator,
+      assetDirectory,
+      doctor,
+      importCalls,
+      recorder,
+      runtime,
+      studyId,
+    } = await bootClinicalImagingRuntime({ performanceObserver: probe })
+
+    // 1. Responsible doctor creates clinical 3D MPR session -> headless import + close + readOnly browser lease
+    probe.reset()
+    const firstResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: {
+        ...headersWithRole(doctor),
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+    expect(firstResp.status).toBe(201)
+    expect(firstResp.headers.get('cache-control')).toBe('no-store')
+    const firstText = await firstResp.text()
+    expect(firstText).not.toContain(MASS_CT)
+    expect(containsLocalFilesystemPath(firstText)).toBe(false)
+    const firstSession = medicalSpatialSessionResponseSchema.parse(JSON.parse(firstText))
+    expect(firstSession).toMatchObject({
+      readOnly: true,
+      assistantEnabled: false,
+      exportAllowed: false,
+      pythonWorkerAvailable: true,
+      volumeRef: 'vol_ct_bridge_001@1',
+    })
+    expect(probe.snapshot().writeCount).toBe(0)
+
+    // Verify exact two-phase handoff: headless writable acquire -> studyImporter -> release + close -> readOnly browser acquire
+    expect(importCalls).toHaveLength(1)
+    expect(importCalls[0]!.dicomFiles).toHaveLength(3)
+    expect(recorder.acquireCalls).toHaveLength(2)
+    expect(recorder.acquireCalls[0]).toMatchObject({ readOnly: false, headless: true })
+    expect(recorder.closeCalls).toEqual([recorder.acquireCalls[0]!.workspaceDir])
+    expect(recorder.acquireCalls[1]).toMatchObject({
+      readOnly: true,
+      headless: false,
+      workspaceDir: recorder.acquireCalls[0]!.workspaceDir,
+    })
+
+    // 2. Second request for the same studyId hits studyId + assetOutputHash cache -> zero re-import!
+    const secondResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: {
+        ...headersWithRole(doctor),
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+    expect(secondResp.status).toBe(201)
+    const secondSession = medicalSpatialSessionResponseSchema.parse(await secondResp.json())
+    expect(secondSession.readOnly).toBe(true)
+    expect(secondSession.volumeRef).toBe('vol_ct_bridge_001@1')
+    expect(importCalls).toHaveLength(1)
+    expect(recorder.acquireCalls).toHaveLength(3)
+    expect(recorder.acquireCalls[2]).toMatchObject({ readOnly: true, headless: false })
+
+    // 3. Unauthorized roles and guessed assetId are rejected without leaking paths or assetId
+    const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
+    for (const cookie of [registrar, administrator]) {
+      const denied = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+        method: 'POST',
+        headers: headersWithRole(cookie),
+      })
+      expect(denied.status).toBe(403)
+      const deniedText = await denied.text()
+      expect(deniedText).not.toContain(MASS_CT)
+      expect(containsLocalFilesystemPath(deniedText)).toBe(false)
+    }
+
+    const guessedAsset = await runtime.app.request(`/api/medical-spatial/v1/studies/${MASS_CT}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(doctor),
+    })
+    expect(guessedAsset.status).toBe(404)
+
+    // 4. Corrupted retained .dcm fails SHA-256 verification cleanly with 409 IMAGING_STUDY_UNAVAILABLE
+    const seriesDir = join(assetDirectory, 'sources', MASS_CT, '0')
+    const dcmNames = await readdir(seriesDir)
+    const targetSlice = join(seriesDir, dcmNames[0]!)
+    const originalSliceBytes = await readFile(targetSlice)
+    await writeFile(targetSlice, Buffer.from('tampered-dicom-bytes'))
+
+    const tamperedResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(doctor),
+    })
+    expect(tamperedResp.status).toBe(409)
+    const tamperedText = await tamperedResp.text()
+    expect(tamperedText).not.toContain(MASS_CT)
+    expect(containsLocalFilesystemPath(tamperedText)).toBe(false)
+    expect(apiErrorSchema.parse(JSON.parse(tamperedText)).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
+
+    // Restore slice bytes, then reset Epoch -> old studyId returns 404
+    await writeFile(targetSlice, originalSliceBytes)
+    expect((await runtime.app.request(
+      '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset',
+      mutation(administrator, {}),
+    )).status).toBe(200)
+    const doctorAfterReset = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const crossEpochResp = await runtime.app.request(`/api/medical-spatial/v1/studies/${studyId}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(doctorAfterReset),
+    })
+    expect(crossEpochResp.status).toBe(404)
+  })
+
+  it('rejects non-CT studies (chest-radiograph) with 409 and rejects CT bridge when Python worker is missing', async () => {
+    // 1. Non-CT study (chest-radiograph) -> 409 IMAGING_STUDY_UNAVAILABLE without touching sidecar
+    const xr = await bootClinicalImagingRuntime({ examCode: 'chest-radiograph' })
+    const xrResp = await xr.runtime.app.request(`/api/medical-spatial/v1/studies/${xr.studyId}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(xr.doctor),
+    })
+    expect(xrResp.status).toBe(409)
+    expect(apiErrorSchema.parse(await xrResp.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
+    expect(xr.importCalls).toHaveLength(0)
+    expect(xr.recorder.acquireCalls).toHaveLength(0)
+
+    // 2. Python Spatial Worker missing -> 503 PYTHON_WORKER_MISSING
+    const noPy = await bootClinicalImagingRuntime({ simulatedPythonWorkerAvailable: false })
+    const noPyResp = await noPy.runtime.app.request(`/api/medical-spatial/v1/studies/${noPy.studyId}/sessions`, {
+      method: 'POST',
+      headers: headersWithRole(noPy.doctor),
+    })
+    expect(noPyResp.status).toBe(503)
+    const noPyBody = apiErrorSchema.parse(await noPyResp.json())
+    expect(noPyBody.error.code).toBe('MEDICAL_SPATIAL_UNAVAILABLE')
+    expect(noPyBody.error.reason).toBe('PYTHON_WORKER_MISSING')
+    expect(noPy.importCalls).toHaveLength(0)
+  })
+
+  it('imports DICOM bytes through loopback Core HTTP upload session and sanitizes upstream filesystem paths on failure', async () => {
+    const dir = await makeTempDir('clinmesh-ms-core-http-')
+    const slice1 = join(dir, 'slice-001.dcm')
+    const slice2 = join(dir, 'slice-002.dcm')
+    await writeFile(slice1, Buffer.from('DICM-SLICE-1'))
+    await writeFile(slice2, Buffer.from('DICM-SLICE-2'))
+
+    const receivedRequests: Array<{ method: string; url: string; fileName?: string; byteLength?: number }> = []
+    let failOnUpload = false
+    let jobPollCount = 0
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '/'
+      const method = req.method ?? 'GET'
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      const rawBody = Buffer.concat(chunks)
+      const fileNameHeader = req.headers['x-ms-file-name']
+      receivedRequests.push({
+        method,
+        url,
+        ...(typeof fileNameHeader === 'string' ? { fileName: fileNameHeader } : {}),
+        byteLength: rawBody.byteLength,
+      })
+
+      res.setHeader('Content-Type', 'application/json')
+      if (url === '/v1/operations/project.list') {
+        res.end(JSON.stringify({ ok: true, data: { items: [] } }))
+        return
+      }
+      if (url === '/v1/operations/project.create') {
+        res.end(JSON.stringify({ ok: true, data: { projectId: 'clinical-study' } }))
+        return
+      }
+      if (url === '/v1/uploads') {
+        if (failOnUpload) {
+          res.statusCode = 500
+          res.end(JSON.stringify({
+            ok: false,
+            error: {
+              code: 'UPLOAD_FAILED',
+              message: 'Cannot write under C:\\secret\\private\\upload-dir',
+            },
+          }))
+          return
+        }
+        res.end(JSON.stringify({ ok: true, data: { uploadSessionId: 'up_test_001' } }))
+        return
+      }
+      if (url.startsWith('/v1/uploads/up_test_001/files')) {
+        res.end(JSON.stringify({ ok: true, data: { stored: true } }))
+        return
+      }
+      if (url === '/v1/operations/study.import') {
+        res.end(JSON.stringify({ ok: true, jobId: 'job_import_001' }))
+        return
+      }
+      if (url.startsWith('/v1/jobs/job_import_001')) {
+        jobPollCount += 1
+        if (jobPollCount === 1) {
+          res.end(JSON.stringify({ ok: true, data: { status: 'running', result: null, error: null } }))
+          return
+        }
+        res.end(JSON.stringify({
+          ok: true,
+          data: {
+            status: 'succeeded',
+            result: { volume: { id: 'vol_core_001', revision: 1 } },
+            error: null,
+          },
+        }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Not found' } }))
+    })
+    httpServers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Expected TCP port')
+    const origin = `http://127.0.0.1:${address.port}`
+
+    const imported = await importCtDicomFilesToCore({
+      origin,
+      workspaceId: 'ws_1',
+      projectId: 'clinical-study',
+      sessionToken: 'ms_tok_loopback',
+      studyCacheKey: 'cachekey001',
+      dicomFiles: [
+        { fileName: '00001.dcm', filePath: slice1, bytes: 12, sha256: '0'.repeat(64) },
+        { fileName: '00002.dcm', filePath: slice2, bytes: 12, sha256: '1'.repeat(64) },
+      ],
+    })
+    expect(imported).toEqual({
+      projectId: 'clinical-study',
+      volumeRef: 'vol_core_001@1',
+    })
+    expect(receivedRequests.map(r => `${r.method} ${r.url.split('?')[0]}`)).toEqual([
+      'POST /v1/operations/project.list',
+      'POST /v1/operations/project.create',
+      'POST /v1/uploads',
+      'POST /v1/uploads/up_test_001/files',
+      'POST /v1/uploads/up_test_001/files',
+      'POST /v1/operations/study.import',
+      'GET /v1/jobs/job_import_001',
+      'GET /v1/jobs/job_import_001',
+    ])
+
+    // Upstream error containing Windows filesystem path is sanitized before surfacing.
+    failOnUpload = true
+    await expect(importCtDicomFilesToCore({
+      origin,
+      workspaceId: 'ws_1',
+      projectId: 'clinical-study',
+      sessionToken: 'ms_tok_loopback',
+      studyCacheKey: 'cachekey002',
+      dicomFiles: [
+        { fileName: '00001.dcm', filePath: slice1, bytes: 12, sha256: '0'.repeat(64) },
+      ],
+    })).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Error)
+      expect(containsLocalFilesystemPath((error as Error).message)).toBe(false)
+      return true
+    })
+  })
+})

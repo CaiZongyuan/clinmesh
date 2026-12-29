@@ -6,6 +6,12 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
+import {
+  medicalSpatialRuntimeConfigSchema,
+  parseMedicalSpatialWorkerArgsEnv,
+  type MedicalSpatialRuntimeConfig,
+} from '@clinmesh/contracts/medical-spatial'
+import type { RuntimeMedicalSpatialOptions } from './optional-plugin-ports.ts'
 import { sambertVoiceIdSchema } from './infrastructure/voice/bailian-voices.ts'
 import type { ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import {
@@ -105,6 +111,12 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_ROOT: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_WEB_DIR: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_WORKER_ARGS: z.string().trim().min(1).optional(),
+  CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_INTEGRATION_PROBE_ENDPOINTS: z.string().trim().optional(),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
@@ -348,6 +360,7 @@ export interface ServerConfig {
   launch?: LaunchConfig
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
+  medicalSpatial?: RuntimeMedicalSpatialOptions
   localCliProvidersEnabled: boolean
   integrationProbeEndpoints: string[]
   llmAllowPrivateHosts: string[]
@@ -442,6 +455,10 @@ export function readServerEnvironment(
     'CLINMESH_LAUNCH_PUBLIC_KEY_FILE',
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
+    'CLINMESH_MEDICAL_SPATIAL_ROOT',
+    'CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY',
+    'CLINMESH_MEDICAL_SPATIAL_WEB_DIR',
+    'CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR',
     'CLINMESH_REFERENCE_DATABASE_PATH',
     'CLINMESH_RUNTIME_ASSEMBLY_PATH',
     'CLINMESH_VOICE_ENV_FILE',
@@ -685,6 +702,26 @@ export function readServerConfig(
       }
     : undefined
 
+  const parsedMedicalSpatialWorkerArgs = parseMedicalSpatialWorkerArgsEnv(
+    parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_ARGS,
+  )
+  const hasMedicalSpatialConfig = parsed.CLINMESH_MEDICAL_SPATIAL_ROOT !== undefined
+    || parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY !== undefined
+    || parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR !== undefined
+    || parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND !== undefined
+    || parsedMedicalSpatialWorkerArgs !== undefined
+    || parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR !== undefined
+  const medicalSpatialConfig: MedicalSpatialRuntimeConfig | undefined = hasMedicalSpatialConfig
+    ? medicalSpatialRuntimeConfigSchema.parse({
+        ...(parsed.CLINMESH_MEDICAL_SPATIAL_ROOT === undefined ? {} : { root: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_ROOT) }),
+        ...(parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY === undefined ? {} : { serverEntry: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_SERVER_ENTRY) }),
+        ...(parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR === undefined ? {} : { webDir: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_WEB_DIR) }),
+        ...(parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND === undefined ? {} : { workerCommand: parsed.CLINMESH_MEDICAL_SPATIAL_WORKER_COMMAND }),
+        ...(parsedMedicalSpatialWorkerArgs === undefined ? {} : { workerArgs: parsedMedicalSpatialWorkerArgs }),
+        ...(parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR === undefined ? {} : { workspaceDir: resolve(startDirectory, parsed.CLINMESH_MEDICAL_SPATIAL_WORKSPACE_DIR) }),
+      })
+    : undefined
+
   return {
     diseasePackDevDirectories: readDiseasePackDevDirectories(environment, startDirectory),
     diseasePackTrustStore: readDiseasePackTrustStore(environment, startDirectory),
@@ -738,6 +775,7 @@ export function readServerConfig(
     ...(launchConfig === undefined ? {} : { launch: launchConfig }),
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
+    ...(medicalSpatialConfig === undefined ? {} : { medicalSpatial: { config: medicalSpatialConfig } }),
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
     integrationProbeEndpoints: parseIntegrationProbeEndpointsEnv(parsed.CLINMESH_INTEGRATION_PROBE_ENDPOINTS),
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),

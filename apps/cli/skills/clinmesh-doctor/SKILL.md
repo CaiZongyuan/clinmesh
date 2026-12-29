@@ -285,7 +285,7 @@ clinmesh examination-report correct --input @examination-correction.json --idemp
 
 放射申请（胸片、胸部 CT 平扫）与检验申请共用同一套状态，但使用各自的草稿和操作；检验操作不能作用于放射申请。先读取当前病例的放射服务目录：`available: false` 表示本院当前未开展该检查，与病例病情无关，签发会以 `CATALOG_CONFLICT` 拒绝。草稿只包含服务和检查指征；正式开立冻结门诊价目并生成原费用，由收费员收款，足额确定资金后系统受理原申请。
 
-申请状态为 `generation-failed` 时本次检查没有取得结果，不会有报告：`IMAGING_RESULT_UNAVAILABLE` 表示该病例没有可用影像，`IMAGING_RESULT_FAILED` 表示系统连续执行失败；两者都可按当前申请版本重试或取消，重试不会改变已固定的影像。报告包含检查技术、所见、印象和本院检查标识，CLI 不提供影像像素；需要阅片时在医生工作台打开影像。签署复核返回 `IMAGING_STUDY_UNAVAILABLE` 时等待影像恢复后重新核对。报告更正需要管理员在 `sandbox` 下的 `evaluation` Grant（或人类管理员会话），只能选择同一检查另一份已核对的报告内容，更正后当前报告需要重新确认。
+申请状态为 `generation-failed` 时本次检查没有取得结果，不会有报告：`IMAGING_RESULT_UNAVAILABLE` 表示该病例没有可用影像，`IMAGING_RESULT_FAILED` 表示系统连续执行失败；两者都可按当前申请版本重试或取消，重试不会改变已固定的影像。报告包含检查技术、所见、印象和本院检查标识，CLI 不提供影像像素；需要阅片时在医生工作台打开影像（启用可选 `medical-spatial` 插件时，`medical-spatial.study-session.create` 仅限人类医生／病区护士在工作台打开胸部 CT 只读三维 MPR，属于零像素人类专属操作，智能体不得调用或申领授权）。签署复核返回 `IMAGING_STUDY_UNAVAILABLE` 时等待影像恢复后重新核对。报告更正需要管理员在 `sandbox` 下的 `evaluation` Grant（或人类管理员会话），只能选择同一检查另一份已核对的报告内容，更正后当前报告需要重新确认。
 
 ```bash
 clinmesh doctor case imaging-services list --case-id <case-id>

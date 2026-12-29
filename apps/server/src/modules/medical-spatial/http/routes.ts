@@ -1,0 +1,218 @@
+import {
+  isMedicalSpatialParentOrigin,
+  medicalSpatialCreateSessionRequestSchema,
+  medicalSpatialCreateStudySessionRequestSchema,
+  medicalSpatialSafeIdSchema,
+  sanitizeMedicalSpatialPublicMessage,
+} from '@clinmesh/contracts/medical-spatial'
+import { Hono, type Context } from 'hono'
+import { z } from 'zod'
+import {
+  apiErrorBody,
+  deploymentPolicyErrorResponse,
+  invalidInputResponse,
+} from '../../../http/http-helpers.ts'
+import {
+  DeploymentPolicyError,
+  type ActorContext,
+} from '../../../kernel/index.ts'
+import {
+  DiagnosticsError,
+  ImagingStudyReadError,
+} from '../../diagnostics/ports.ts'
+import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import {
+  MedicalSpatialError,
+  type MedicalSpatialPort,
+} from '../ports.ts'
+
+export interface MedicalSpatialRouterDeps {
+  readonly identity: IdentityPort
+  readonly medicalSpatial: MedicalSpatialPort
+  readonly trustedOrigins: readonly string[]
+}
+
+function extractRequestOrigin(headers: Headers): string | undefined {
+  const origin = headers.get('origin')?.trim()
+  if (origin && isMedicalSpatialParentOrigin(origin)) {
+    return origin
+  }
+  const referer = headers.get('referer')?.trim()
+  if (referer) {
+    try {
+      const parsed = new URL(referer)
+      if (isMedicalSpatialParentOrigin(parsed.origin)) {
+        return parsed.origin
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+async function readOptionalJsonBody(context: Context): Promise<unknown> {
+  const contentLength = context.req.header('content-length')
+  const contentType = context.req.header('content-type') ?? ''
+  if (contentLength === '0' || !contentType.toLowerCase().includes('application/json')) {
+    return {}
+  }
+  const raw = await context.req.text()
+  if (raw.trim().length === 0) return {}
+  return JSON.parse(raw)
+}
+
+function medicalSpatialErrorResponse(
+  context: Context,
+  error: unknown,
+  invalidInputMessage?: string,
+) {
+  if (error instanceof SyntaxError || error instanceof z.ZodError) {
+    return invalidInputResponse(context, invalidInputMessage)
+  }
+  if (error instanceof IdentityError) {
+    return context.json(
+      apiErrorBody(context, error.code, sanitizeMedicalSpatialPublicMessage(error.message, '身份或权限校验失败。')),
+      error.status,
+    )
+  }
+  if (error instanceof DeploymentPolicyError) {
+    return deploymentPolicyErrorResponse(context, error)
+  }
+  if (error instanceof ImagingStudyReadError) {
+    return context.json(
+      apiErrorBody(context, error.code, sanitizeMedicalSpatialPublicMessage(error.message, '影像检查不可用。')),
+      error.status,
+    )
+  }
+  if (error instanceof DiagnosticsError) {
+    return context.json(
+      apiErrorBody(context, error.code, sanitizeMedicalSpatialPublicMessage(error.message, '影像访问权限校验失败。')),
+      error.status,
+    )
+  }
+  if (error instanceof MedicalSpatialError) {
+    const body = apiErrorBody(
+      context,
+      error.code,
+      sanitizeMedicalSpatialPublicMessage(error.message, 'Medical Spatial 服务暂不可用。'),
+      undefined,
+      error.degradedReasonCode,
+    )
+    return context.json(body, error.status)
+  }
+  throw error
+}
+
+export function createMedicalSpatialRouter(deps: MedicalSpatialRouterDeps): Hono {
+  const router = new Hono()
+  const { identity, medicalSpatial } = deps
+
+  const resolveHumanActor = async (context: Context): Promise<ActorContext> => {
+    // Reject Agent Bearer tokens and delegated agent sessions first via resolveRequestActor,
+    // then require explicit X-ClinMesh-Practitioner-Role header for all Medical Spatial endpoints.
+    await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+    const session = await identity.resolveSessionContext(context.req.raw.headers, {
+      requirePractitionerRoleHeader: true,
+    })
+    if (session.actor.actorKind !== undefined && session.actor.actorKind !== 'human') {
+      throw new MedicalSpatialError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Medical Spatial 仅允许已登录人类职工直接访问。',
+        403,
+      )
+    }
+    return session.actor
+  }
+
+  router.get('/api/medical-spatial/v1/status', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await resolveHumanActor(context)
+      return context.json(await medicalSpatial.getStatus(actor))
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/sessions', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveHumanActor(context)
+      const parentOrigin = extractRequestOrigin(context.req.raw.headers)
+      if (parentOrigin === undefined) {
+        throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
+      }
+      const body = medicalSpatialCreateSessionRequestSchema.parse(await readOptionalJsonBody(context))
+      const session = await medicalSpatial.createResearchSession({
+        actor,
+        parentOrigin,
+        request: body,
+      })
+      return context.json(session, 201)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The Medical Spatial session payload is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/leases/:leaseId/renew', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveHumanActor(context)
+      const leaseId = medicalSpatialSafeIdSchema.parse(context.req.param('leaseId'))
+      return context.json(medicalSpatial.renewLease({ actor, leaseId }))
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The Medical Spatial lease identifier is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/leases/:leaseId/release', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveHumanActor(context)
+      const leaseId = medicalSpatialSafeIdSchema.parse(context.req.param('leaseId'))
+      return context.json(medicalSpatial.releaseLease({ actor, leaseId }))
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The Medical Spatial lease identifier is invalid')
+    }
+  })
+
+  router.post('/api/medical-spatial/v1/studies/:studyId/sessions', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      // Explicitly resolve via HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS catalog entry + strict human check.
+      const actor = await identity.resolveActorContext(
+        context.req.raw.headers,
+        'medical-spatial.study-session.create',
+        { requirePractitionerRoleHeader: true },
+      )
+      if (actor.actorKind !== undefined && actor.actorKind !== 'human') {
+        throw new MedicalSpatialError(
+          'OPERATION_IDENTITY_NOT_ALLOWED',
+          '临床三维 MPR 阅片会话仅允许人类职工访问，禁止智能体调用。',
+          403,
+        )
+      }
+      const studyId = medicalSpatialSafeIdSchema.parse(context.req.param('studyId'))
+      medicalSpatialCreateStudySessionRequestSchema.parse(await readOptionalJsonBody(context))
+      const parentOrigin = extractRequestOrigin(context.req.raw.headers)
+      if (parentOrigin === undefined) {
+        throw new MedicalSpatialError('UNTRUSTED_ORIGIN', '缺少有效的请求 Origin 头。', 403)
+      }
+      const session = await medicalSpatial.createClinicalStudySession({
+        actor,
+        parentOrigin,
+        studyId,
+      })
+      return context.json(session, 201)
+    } catch (error) {
+      return medicalSpatialErrorResponse(context, error, 'The clinical imaging study identifier is invalid')
+    }
+  })
+
+  return router
+}

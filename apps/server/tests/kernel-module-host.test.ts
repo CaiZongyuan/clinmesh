@@ -82,6 +82,7 @@ import { imagingViewerModule } from '../src/modules/imaging-viewer/module.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/ports.ts'
 import { inpatientModule } from '../src/modules/inpatient/module.ts'
 import { lakehouseModule } from '../src/modules/lakehouse/module.ts'
+import { medicalSpatialModule } from '../src/modules/medical-spatial/module.ts'
 import { createOutpatientModule, outpatientModule } from '../src/modules/outpatient/module.ts'
 import { remoteDistributionModule } from '../src/modules/remote-distribution/module.ts'
 import type { OutpatientPort } from '../src/modules/outpatient/ports.ts'
@@ -1506,8 +1507,8 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 23 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(23)
+  it('declares all 24 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(24)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1532,6 +1533,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'imaging-viewer',
       'lakehouse',
       'agent-mirage',
+      'medical-spatial',
     ])
 
     const byId = new Map(CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry]))
@@ -1566,6 +1568,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'imaging-viewer',
       'lakehouse',
       'agent-mirage',
+      'medical-spatial',
     ])
 
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.tier === 'core').map(entry => entry.id)).toEqual([
@@ -1582,6 +1585,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'imaging-viewer',
       'lakehouse',
       'agent-mirage',
+      'medical-spatial',
     ])
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.experimental === true).map(entry => entry.id)).toEqual([
       'agent-mirage',
@@ -1613,6 +1617,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     expect(byId.get('imaging-viewer')?.disabledRoutePrefixes).toEqual([])
     expect(byId.get('lakehouse')?.disabledRoutePrefixes).toEqual(['/api/data/v1/lakehouse/*'])
     expect(byId.get('agent-mirage')?.disabledRoutePrefixes).toEqual(['/api/agent/mirage/*'])
+    expect(byId.get('medical-spatial')?.disabledRoutePrefixes).toEqual(['/api/medical-spatial/*'])
 
     // Consumers derive directly from CLINMESH_MODULE_CATALOG
     expect([...CLINMESH_MODULE_IDS]).toEqual(CLINMESH_MODULE_CATALOG.map(entry => entry.id))
@@ -1657,6 +1662,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       imagingViewerModule,
       lakehouseModule,
       agentMirageModule,
+      medicalSpatialModule,
     ]
     const realById = new Map<ClinMeshModuleId, ModuleDefinition>(
       realModuleDefinitions.map(mod => [mod.id, mod]),
@@ -1679,7 +1685,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }).success).toBe(false)
   })
 
-  it('mounts all 7 disabled optional module 503 guards directly in ModuleHost (and app.ts delegates without iterating catalog)', async () => {
+  it('mounts all 8 disabled optional module 503 guards directly in ModuleHost (and app.ts delegates without iterating catalog)', async () => {
     const appSource = readFileSync(
       resolve(fileURLToPath(new URL('../src/app.ts', import.meta.url))),
       'utf8',
@@ -1703,6 +1709,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
         'collaboration-canvas',
         'lakehouse',
         'agent-mirage',
+        'medical-spatial',
       ])
 
       const disabledSamples: ReadonlyArray<readonly [ClinMeshModuleId, string]> = [
@@ -1714,6 +1721,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
         ['collaboration-canvas', '/api/open-artifact/status'],
         ['lakehouse', '/api/data/v1/lakehouse/status'],
         ['agent-mirage', '/api/agent/mirage/v1/status'],
+        ['medical-spatial', '/api/medical-spatial/v1/status'],
       ]
 
       // Direct ModuleHost.app returns 503 MODULE_DISABLED even without createApp()

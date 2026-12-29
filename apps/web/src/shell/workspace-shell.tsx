@@ -380,10 +380,11 @@ function UserMenu({
   const queryClient = useQueryClient()
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
   const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
-  const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const researchEnabled = (lakehouseEnabled || medicalSpatialEnabled) && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
   const cachedScenarios = queryClient.getQueriesData<ScenarioState>({ queryKey: ['scenario-current'] })
   const activeHandoffs = cachedScenarios.find(([, data]) => data?.epoch === session.actor.epoch)?.[1]?.handoffs ?? []
   const roleTodoCount = (code: RoleCode): number => {
@@ -881,12 +882,13 @@ function CompactSpaceSheet({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const allItems: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
-    ...(lakehouseEnabled
+    ...(lakehouseEnabled || medicalSpatialEnabled
       ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },

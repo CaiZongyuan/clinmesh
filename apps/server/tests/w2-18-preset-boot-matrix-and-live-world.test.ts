@@ -404,12 +404,13 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     )
     expect(clock.mode).toBe('virtual')
 
-    // 4 default-OFF optional plugins return 503 MODULE_DISABLED
+    // 5 default-OFF optional plugins return 503 MODULE_DISABLED
     for (const [method, path] of [
       ['GET', '/api/open-artifact/status'],
       ['GET', '/api/data/v1/remotes'],
       ['GET', '/api/data/v1/lakehouse/status'],
       ['GET', '/api/agent/mirage/v1/status'],
+      ['GET', '/api/medical-spatial/v1/status'],
     ] as const) {
       await expectRouteModuleDisabled(runtime.app, adminLogin.cookie, method, path)
     }
@@ -419,7 +420,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       adminLogin.cookie,
       runtime.bootedModules,
       'sandbox',
-      ['collaboration-canvas', 'remote-distribution', 'lakehouse', 'agent-mirage'],
+      ['collaboration-canvas', 'remote-distribution', 'lakehouse', 'agent-mirage', 'medical-spatial'],
     )
 
     // Core full-hospital smoke: registration catalog, patient create, inpatient list

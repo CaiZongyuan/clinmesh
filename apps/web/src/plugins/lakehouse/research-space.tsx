@@ -17,6 +17,7 @@ import { runtimeCapabilityQueryKeys, useRuntimeCapabilities } from '../../shell/
 import { beginApiMutation, endApiMutation, observeServerBuildVersion } from '../../shell/web-version-sync.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { MedicalSpatialWorkbenchSlot, useIsPluginEnabled } from '../../shell/plugin-registry.tsx'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import {
   assertClinicalResearchCsvExportAllowed,
@@ -72,6 +73,8 @@ export function ResearchSpace({
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
   const [isExporting, setIsExporting] = useState(false)
+  const [activeResearchTab, setActiveResearchTab] = useState<'cohort' | 'medical-spatial'>('cohort')
+  const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
   const capabilitiesQuery = useRuntimeCapabilities()
   const csvExportAllowed = isClinicalResearchCsvExportAllowed(capabilitiesQuery.data)
 
@@ -295,6 +298,32 @@ export function ResearchSpace({
       {/* Main Research Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto flex max-w-5xl flex-col gap-5 pb-12">
+          {medicalSpatialEnabled ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SegmentedControl
+                aria-label={zh ? '临床科研工作面切换' : 'Clinical research workbench switcher'}
+                data-testid="research-workbench-switcher"
+                onValueChange={value => {
+                  if (value === 'cohort' || value === 'medical-spatial') {
+                    setActiveResearchTab(value)
+                  }
+                }}
+                value={activeResearchTab}
+              >
+                <SegmentedControlItem value="cohort">
+                  {zh ? '患者队列与湖仓' : 'Cohort & Lakehouse'}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="medical-spatial">
+                  {zh ? '三维影像空间工作台' : '3D Spatial Workbench'}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+          ) : null}
+
+          {medicalSpatialEnabled && activeResearchTab === 'medical-spatial' ? (
+            <MedicalSpatialWorkbenchSlot locale={locale} session={session} />
+          ) : (
+            <>
           {!canLoadCohort ? (
             <Alert data-testid="research-role-unsupported-alert">
               <InfoIcon aria-hidden="true" />
@@ -520,6 +549,8 @@ export function ResearchSpace({
               />
             </CardContent>
           </Card>
+            </>
+          )}
         </div>
       </div>
     </div>

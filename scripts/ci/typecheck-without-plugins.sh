@@ -19,7 +19,7 @@ for app in apps/server apps/web; do
 done
 cp apps/server/performance-baselines.json "$copy/apps/server/"
 cp -R apps/web/{widget-runtime,vite.config.ts,vitest.config.ts} "$copy/apps/web/"
-for plugin in drg-cn remote-distribution voice fhir-interop collaboration-canvas imaging-viewer lakehouse agent-mirage; do
+for plugin in drg-cn remote-distribution voice fhir-interop collaboration-canvas imaging-viewer lakehouse agent-mirage medical-spatial; do
   rm -rf -- "$copy/apps/server/src/modules/$plugin"
 done
 rm -rf -- "$copy/apps/web/src/plugins"

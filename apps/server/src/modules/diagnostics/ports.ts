@@ -266,6 +266,20 @@ export interface ImagingStudyAccess {
   examCode: ImagingExamCode
 }
 
+export interface VerifiedCtDicomFile {
+  readonly bytes: number
+  readonly fileName: string
+  readonly filePath: string
+  readonly sha256: string
+}
+
+export interface VerifiedCtDicomSource {
+  readonly studyId: string
+  readonly examCode: 'chest-ct-plain'
+  readonly assetOutputHash: string
+  readonly dicomFiles: readonly VerifiedCtDicomFile[]
+}
+
 export interface PathologyStudyAccess {
   assetId: string
   assetOutput: unknown
@@ -895,6 +909,10 @@ export interface DiagnosticsPort {
     studyId: string,
     position: { blockIndex: number; frameIndex: number; seriesIndex: number },
   ): Promise<Uint8Array>
+  resolveVerifiedCtDicomSource?(
+    context: ActorContext,
+    studyId: string,
+  ): Promise<VerifiedCtDicomSource>
   describeImagingAsset(
     context: ActorContext,
     assetId: string,

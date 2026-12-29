@@ -92,12 +92,14 @@ export function AppRail({
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
+  const researchPluginEnabled = lakehouseEnabled || medicalSpatialEnabled
   const assistantUx = useAssistantUxPreferences()
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const visibleSpaceItems = MAIN_SPACE_ITEMS.filter(item =>
     isSpaceEnabled(item.id, enabledModules, runtimeDisabled)
-    && (item.id !== 'research' || lakehouseEnabled),
+    && (item.id !== 'research' || researchPluginEnabled),
   )
   const {
     appearance,

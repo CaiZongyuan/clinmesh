@@ -22,7 +22,7 @@ export const careOperationsEntry: StaffEntrySpec = {
   controller: 'src/features/longitudinal-care/care-operations-workspace.tsx',
   otherWorkspace: careOperationsOtherWorkspace,
 }
-const heavyModule = /^(?:src\/plugins\/imaging-viewer\/|virtual:clinmesh-chart-umd-raw)|(?:^|\/)node_modules\/(?:chart\.js|openseadragon|dompurify)\//
+const heavyModule = /^(?:src\/plugins\/(?:imaging-viewer|medical-spatial)\/|virtual:clinmesh-chart-umd-raw)|(?:^|\/)node_modules\/(?:chart\.js|openseadragon|dompurify|@medical-spatial|@cornerstonejs)\//
 const moduleSchema = z.record(z.string(), z.array(z.string()))
 const nonDefaultTab = /^src\/features\/outpatient\/(?:closure-panel|prescription-page|diagnosis-page|catalog-picker-dialogs|consultation-page)\.tsx$/
 const nonDefaultRuntime = /^(?:src\/features\/data-governance\/modules-and-packs-settings-page\.tsx|src\/shell\/(?:inpatient-write-intent|simulation-api|registration-api|billing-api|staff-accounts-api|pharmacy-api)\.ts|\.\.\/\.\.\/packages\/contracts\/src\/(?:his-operations(?:-runtime)?|inpatient-drg-payer|inpatient-surgery|disease-pack-exam|scenario|refunds|insurance|staff-accounts)\.ts)$/
@@ -57,7 +57,7 @@ export function measureStaffEntry(
     if (!sources) throw new Error(`Missing module attribution for ${chunk.file}`)
     for (const source of new Set([key, ...sources])) {
       if ((source !== entry.controller && otherWorkspace.test(source)) || heavyModule.test(source) || nonDefaultRuntime.test(source)
-        || /^\.\.\/\.\.\/packages\/contracts\/src\/(?:agent-sessions|artifacts|open-artifact)\.ts$/.test(source)
+        || /^\.\.\/\.\.\/packages\/contracts\/src\/(?:agent-sessions|artifacts|open-artifact|medical-spatial)\.ts$/.test(source)
         || nonDefaultTab.test(source) || source === 'src/features/cds/clinical-scores-panel.tsx' || source === 'src/shell/workspace-en-US.ts'
         || /^\.\.\/\.\.\/packages\/ui\/src\/components\/(?:command|radio-group|message-scroller)\.tsx$/.test(source)) {
         forbidden.push(`${chunk.file}: ${source}`)

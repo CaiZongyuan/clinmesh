@@ -14,6 +14,7 @@ export const WEB_PLUGIN_IDS = [
   'remote-distribution',
   'imaging-viewer',
   'lakehouse',
+  'medical-spatial',
 ] as const
 
 export type WebPluginId = (typeof WEB_PLUGIN_IDS)[number]
@@ -32,6 +33,10 @@ export interface ImagingViewerSource {
 }
 
 export interface ImagingViewerSlotProps {
+  /** 临床检查上下文（门诊/住院报告阅读窗传入，用于绑定病例/岗位/Epoch 切换隔离与只读 3D MPR 开关）。 */
+  clinicalContext?: {
+    readonly scopeKey: string
+  } | undefined
   locale: WorkspaceLocale
   /** 首次有图像成功显示时调用一次，供确认已阅等依赖“已看到影像”的操作使用。 */
   onFrameShown?: () => void
@@ -40,6 +45,21 @@ export interface ImagingViewerSlotProps {
 
 export interface ImagingViewerPluginModule {
   readonly ImagingViewer: ComponentType<ImagingViewerSlotProps>
+}
+
+/** 统一生成绑定当前工作区、Epoch、执业岗位及检查上下文的临床阅片隔离键。 */
+export function buildClinicalImagingScopeKey(
+  actor: {
+    readonly workspaceId?: string | undefined
+    readonly epoch?: string | undefined
+    readonly practitionerRoleId?: string | undefined
+  } | undefined,
+  ...parts: readonly (string | undefined)[]
+): string {
+  const actorScope = actor === undefined
+    ? 'session'
+    : `${actor.workspaceId ?? 'ws'}:${actor.epoch ?? 'ep'}:${actor.practitionerRoleId ?? 'role'}`
+  return [actorScope, ...parts.map(part => part ?? 'none')].join(':')
 }
 
 export type OpenArtifactContentBlock = Extract<AgentContentBlock, { type: 'open-artifact' }>
@@ -118,9 +138,30 @@ export interface LakehousePluginModule {
   readonly ClinicalResearchSpace: ComponentType<ClinicalResearchSpaceProps>
 }
 
+export interface MedicalSpatialWorkbenchProps {
+  readonly locale: WorkspaceLocale
+  readonly session: SessionContext
+}
+
+export interface MedicalSpatialClinicalViewerProps {
+  readonly locale: WorkspaceLocale
+  readonly studyId: string
+  readonly scopeKey: string
+  readonly onFrameShown?: () => void
+  readonly onFallbackTo2d?: () => void
+  readonly onStatusChange?: (status: 'loading' | 'ready' | 'degraded' | 'failed') => void
+}
+
+export interface MedicalSpatialPluginModule {
+  readonly MedicalSpatialWorkbench: ComponentType<MedicalSpatialWorkbenchProps>
+  readonly MedicalSpatialClinicalViewer: ComponentType<MedicalSpatialClinicalViewerProps>
+  readonly probeClinicalBridgeAvailable: (signal?: AbortSignal) => Promise<boolean>
+}
+
 export interface WebPluginModuleMap {
   readonly 'imaging-viewer': ImagingViewerPluginModule
   readonly 'collaboration-canvas': CollaborationCanvasPluginModule
   readonly 'remote-distribution': RemoteDistributionPluginModule
   readonly lakehouse: LakehousePluginModule
+  readonly 'medical-spatial': MedicalSpatialPluginModule
 }

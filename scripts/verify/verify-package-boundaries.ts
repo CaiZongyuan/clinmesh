@@ -191,6 +191,7 @@ export const WEB_PLUGIN_IDS: ReadonlySet<string> = new Set([
   'remote-distribution',
   'imaging-viewer',
   'lakehouse',
+  'medical-spatial',
 ])
 
 /** 仅允许经受控校验的可信内部加载入口使用非字面量动态 `import(...)`；其余服务端源码禁止动态导入以杜绝执行专病包算子脚本。 */
@@ -658,6 +659,22 @@ function isOpenSeadragonSpecifier(spec: string): boolean {
 
 function isDuckDbSpecifier(spec: string): boolean {
   return spec.startsWith('@duckdb/')
+}
+
+function isMedicalSpatialSpecifier(spec: string): boolean {
+  return spec === '@medical-spatial/host' || spec.startsWith('@medical-spatial/')
+}
+
+function isCornerstoneViewerSpecifier(spec: string): boolean {
+  return (
+    spec.startsWith('@cornerstonejs/')
+    && spec !== '@cornerstonejs/codec-openjpeg'
+    && !spec.startsWith('@cornerstonejs/codec-openjpeg/')
+  )
+}
+
+function isAnyCornerstoneSpecifier(spec: string): boolean {
+  return spec.startsWith('@cornerstonejs/')
 }
 
 function resolveRelativeTarget(
@@ -2989,6 +3006,20 @@ export function verifyPackageBoundaries(
             continue
           }
         }
+        if (!relPath.startsWith('apps/server/src/modules/medical-spatial/')) {
+          if (isMedicalSpatialSpecifier(imp.specifier)) {
+            errors.push(
+              `${relPath}:${imp.line}: server code outside modules/medical-spatial/ must not import "${imp.specifier}" (keep @medical-spatial/* isolated inside optional plugin modules/medical-spatial/)`,
+            )
+            continue
+          }
+          if (isCornerstoneViewerSpecifier(imp.specifier)) {
+            errors.push(
+              `${relPath}:${imp.line}: server code outside modules/medical-spatial/ must not import "${imp.specifier}" (keep @cornerstonejs/* viewer packages isolated outside core server modules)`,
+            )
+            continue
+          }
+        }
 
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
         if (resolved === undefined) continue
@@ -3394,6 +3425,16 @@ export function verifyPackageBoundaries(
         if (webPlugin?.pluginId !== 'collaboration-canvas' && isOpenArtifactSpecifier(imp.specifier)) {
           errors.push(
             `${relPath}:${imp.line}: web code outside plugins/collaboration-canvas/ must not import "${imp.specifier}" (keep @open-artifact/* isolated in the lazy collaboration-canvas plugin)`,
+          )
+        }
+        if (webPlugin?.pluginId !== 'medical-spatial' && isMedicalSpatialSpecifier(imp.specifier)) {
+          errors.push(
+            `${relPath}:${imp.line}: web code outside plugins/medical-spatial/ must not import "${imp.specifier}" (keep @medical-spatial/* isolated in the lazy medical-spatial plugin)`,
+          )
+        }
+        if (webPlugin?.pluginId !== 'medical-spatial' && isAnyCornerstoneSpecifier(imp.specifier)) {
+          errors.push(
+            `${relPath}:${imp.line}: web code outside plugins/medical-spatial/ must not import "${imp.specifier}" (keep @cornerstonejs/* isolated outside core web shell and features)`,
           )
         }
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)

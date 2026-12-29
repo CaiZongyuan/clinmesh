@@ -2,14 +2,15 @@ import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-pro
 import { XIcon } from 'lucide-react'
 import { useReportViewerDisplay } from './use-report-viewer-display.ts'
 import { ExaminationReportText } from '../diagnostics/index.ts'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { DoctorCaseDetail, SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { getImagingStudy, getImagingStudyBlock } from '../../shell/api-client.ts'
+import { getImagingStudy, getImagingStudyBlock, sessionQueryKey } from '../../shell/api-client.ts'
+import { buildClinicalImagingScopeKey } from '../../shell/plugin-contracts.ts'
 import {
   ImagingViewerSlot,
   useIsPluginEnabled,
@@ -129,7 +130,7 @@ export function OutpatientReportReader({ initialId, onClose: close, context, det
           })}</section>
           <div className="min-w-0">
             {selected && failedIdentities.has(selected) && <p role="alert">{zh ? '查看记录未保存，请重新打开最新报告。' : 'View not saved. Reopen the current report.'}</p>}
-            {current ? <ReportPreview key={selected} record={current} locale={locale} onReady={onReady} status={status(current)} />
+            {current ? <ReportPreview key={`${context.caseId}:${selected}`} record={current} locale={locale} onReady={onReady} scopePrefix={`outpatient:${context.caseId}`} status={status(current)} />
               : <p>{zh ? '请打开最新报告全文。' : 'Open a current report.'}</p>}
           </div>
         </div>
@@ -138,16 +139,29 @@ export function OutpatientReportReader({ initialId, onClose: close, context, det
   )
 }
 
-export function ReportPreview({ record, locale, onReady, status }: {
+export function ReportPreview({ record, locale, onReady, scopePrefix, status }: {
+  scopePrefix?: string
   status?: string
   record: ReportRecord | { kind?: undefined; title: string; request: Pick<ReportRecord['request'], 'report'> }; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
+  // Reactive read-only cache subscription so Epoch / role changes immediately update scopeKey and tear down 3D iframes.
+  const sessionQuery = useQuery<SessionContext | undefined>({
+    queryKey: sessionQueryKey,
+    queryFn: () => Promise.resolve(undefined),
+    enabled: false,
+  })
   const report = record.request.report
   const studyId = imagingViewerEnabled && report && 'studyId' in report ? report.studyId : undefined
-  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', studyId ?? 'none'], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
+  const scopeKey = buildClinicalImagingScopeKey(
+    sessionQuery.data?.actor,
+    scopePrefix ?? 'outpatient-report',
+    report?.diagnosticReportId,
+    studyId,
+  )
+  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', scopeKey], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
-  const display = useReportViewerDisplay(JSON.stringify([report?.diagnosticReportId, report?.diagnosticReportVersion]),
+  const display = useReportViewerDisplay(JSON.stringify([scopeKey, report?.diagnosticReportId, report?.diagnosticReportVersion]),
     study.isError ? undefined : source)
   useEffect(() => {
     onReady(!!report && (studyId === undefined || display.shown))
@@ -167,6 +181,6 @@ export function ReportPreview({ record, locale, onReady, status }: {
           </Button>
         </AlertDescription>
       </Alert>
-        : <ImagingViewerSlot key={display.generation} locale={locale} source={source} onFrameShown={display.markShown} />}
+        : <ImagingViewerSlot clinicalContext={{ scopeKey }} key={`${scopeKey}:${display.generation}`} locale={locale} source={source} onFrameShown={display.markShown} />}
   </article>
 }

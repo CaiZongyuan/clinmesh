@@ -200,6 +200,14 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     disabledRoutePrefixes: ['/api/agent/mirage/*'],
     experimental: true,
   },
+  {
+    id: 'medical-spatial',
+    layer: 4,
+    tier: 'optional',
+    worlds: ['sandbox', 'live'],
+    disabledRoutePrefixes: ['/api/medical-spatial/*'],
+    requiredDeploymentPolicies: ['plugin-write-business-db'],
+  },
 ] as const satisfies readonly ClinMeshModuleCatalogEntry[]
 
 export type ClinMeshModuleId = (typeof CLINMESH_MODULE_CATALOG_ENTRIES)[number]['id']
