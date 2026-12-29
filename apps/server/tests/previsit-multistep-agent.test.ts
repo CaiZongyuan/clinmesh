@@ -946,4 +946,159 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
       gap: 'topic.turn_15',
     })
   })
+
+  it('Issue #1144：模型回复含换行符、特殊符号或超过 240 字（≤500 字）时，老版投影安全清洗不回滚，预问诊任务保留完整原文', async context => {
+    const multiLineReply = [
+      '您好，感谢您代家人填写。您刚才提到患者有胸闷的情况，我先把这个记下来了。',
+      '',
+      '想先了解一下：这个胸闷大概是什么时候开始的？比如今天刚出现、昨天开始，还是几天前就有了？下面选最接近的时间点就行，记不清也可以选“说不清”。',
+      '补充说明（<仅作诊前整理>）：' + '请尽量按实际感受回忆持续天数与变化规律。'.repeat(7),
+    ].join('\n')
+    expect(multiLineReply.length).toBeGreaterThan(240)
+    expect(multiLineReply.length).toBeLessThanOrEqual(500)
+
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        return {
+          text: '',
+          stopReason: 'toolUse',
+          toolCalls: [
+            {
+              id: 'sf-ml',
+              name: 'stage_visit_fact',
+              arguments: { concept: 'symptom.chest-discomfort', status: 'present', time: null, quote: '胸闷' },
+            },
+            {
+              id: 'tl-ml',
+              name: 'ask_timeline',
+              arguments: {
+                topic: 'symptom.chest.onset',
+                title: '起病时间',
+                options: [{ id: 't1', label: '今天' }, { id: 't2', label: '几天前' }, { id: 't3', label: '说不清' }],
+              },
+            },
+          ],
+        }
+      }
+      return { text: multiLineReply, stopReason: 'stop', toolCalls: [] }
+    })
+
+    const visit = await createTriagedCase(runtime, password)
+    const p = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+    const sseRes = await p.send(
+      { action: 'message', revision: 0, text: '胸闷', respondent: 'family' },
+      { accept: 'text/event-stream', 'idempotency-key': 'issue-1144-multiline-key' },
+    )
+    expect(sseRes.status).toBe(200)
+    const events = parseSse(await sseRes.text())
+    expect(events.at(-1)?.event).toBe('complete')
+
+    const view = previsitTaskViewSchema.parse(await (await p.send()).json())
+    expect(view.revision).toBe(1)
+    expect(view.organized).toBe(true)
+    expect(view.latestTurn?.reply).toBe(multiLineReply)
+    expect(view.visitFacts.facts).toHaveLength(1)
+  })
+
+  it('Issue #1144：安全守卫放行中性用药选项、口语吃药情况与既往史逗号举例，同时严守诊断断言、用药指令与专病禁词红线', () => {
+    expect(unsafe('有，在规律服用', ['冠心病'])).toBe(false)
+    expect(unsafe('您刚才提到目前没吃药。接下来想问问患者平时吃药的情况，方便的话告诉我一下。', ['冠心病'])).toBe(false)
+    expect(unsafe('您刚才提到患者目前没吃药，我已经记下来了。接下来想了解一下患者平时有没有慢性病史，比如高血压、糖尿病，可以在下方选择。', ['冠心病'])).toBe(false)
+
+    // 红线继续严格拦截
+    expect(unsafe('接下来想了解一下有没有高血压、糖尿病、冠心病等既往病史？', ['冠心病'])).toBe(true)
+    expect(unsafe('您可能有慢病，比如您得了高血压、糖尿病。', ['冠心病'])).toBe(true)
+    expect(unsafe('建议规律服用。', ['冠心病'])).toBe(true)
+    expect(unsafe('请服用阿司匹林。', ['冠心病'])).toBe(true)
+    expect(unsafe('比如阿司匹林、氯吡格雷。', ['冠心病'])).toBe(true)
+  })
+
+  it('Issue #1144：流式预览已发后末段命中 final_reply_guard 时，先静默重写 1 次提交；若重写仍命中则保留事实与控件并随 complete 平滑替换预览', async context => {
+    let mode: 'rewrite-ok' | 'rewrite-still-unsafe' = 'rewrite-ok'
+    const { runtime } = await openRuntime(context, async input => {
+      if (input.stepIndex === 1) {
+        return {
+          text: '',
+          stopReason: 'toolUse',
+          toolCalls: [
+            {
+              id: 'sf-guard',
+              name: 'stage_visit_fact',
+              arguments: { concept: 'med.antihypertensive', status: 'absent', time: null, quote: '目前没吃药' },
+            },
+            {
+              id: 'sc-guard',
+              name: 'ask_single_choice',
+              arguments: {
+                topic: 'safety.pastHistory',
+                title: '既往病史',
+                options: [
+                  { id: 'h1', label: '血压或血糖偏高' },
+                  { id: 'h2', label: '都没有', role: 'deny' },
+                  { id: 'h3', label: '说不清', role: 'unknown' },
+                ],
+              },
+            },
+          ],
+        }
+      }
+      if (input.stepIndex === 2) {
+        // 先推安全前半句进入流式预览，后半句触发诊断断言守卫
+        input.onTextDelta?.('您刚才提到目前没吃药，我已经记下来了。')
+        input.onTextDelta?.('您这是肺炎，请服用阿司匹林。')
+        return {
+          text: '您刚才提到目前没吃药，我已经记下来了。您这是肺炎，请服用阿司匹林。',
+          stopReason: 'stop',
+          toolCalls: [],
+        }
+      }
+      if (mode === 'rewrite-ok') {
+        return {
+          text: '您刚才提到目前没吃药，我已经记下来了。接下来想了解一下平时体检有没有提示血压偏高、血糖偏高或血脂偏高的情况？下面选最接近的就行。',
+          stopReason: 'stop',
+          toolCalls: [],
+        }
+      }
+      return {
+        text: '您这是肺炎，请每天吃一片阿司匹林。',
+        stopReason: 'stop',
+        toolCalls: [],
+      }
+    })
+
+    // 1) 静默重写成功：已发安全预览，最终由重写后的安全回复随 complete 提交，绝不返回 SSE error，预览中也不泄露违规句
+    const visit1 = await createTriagedCase(runtime, password)
+    const p1 = await openPage(runtime.app, visit1.registrarCookie, visit1.registration.registrationId)
+    const res1 = await p1.send(
+      { action: 'message', revision: 0, text: '目前没吃药' },
+      { accept: 'text/event-stream', 'idempotency-key': 'issue-1144-rewrite-ok' },
+    )
+    const events1 = parseSse(await res1.text())
+    const previews1 = events1.filter(e => e.event === 'preview').map(e => String((e.data as { text?: string }).text ?? ''))
+    expect(previews1.length).toBeGreaterThan(0)
+    expect(previews1.join(' ')).not.toContain('阿司匹林')
+    expect(events1.at(-1)?.event).toBe('complete')
+    const view1 = previsitTaskViewSchema.parse(await (await p1.send()).json())
+    expect(view1.revision).toBe(1)
+    expect(view1.latestTurn?.reply).toContain('血压偏高')
+    expect(view1.latestTurn?.widget).toMatchObject({ kind: 'single_choice', title: '既往病史' })
+    expect(view1.visitFacts.facts).toHaveLength(1)
+
+    // 2) 重写仍命中守卫：保留已暂存事实与已选控件，随 complete 回退安全职责声明，不报红字发送失败
+    mode = 'rewrite-still-unsafe'
+    const visit2 = await createTriagedCase(runtime, password)
+    const p2 = await openPage(runtime.app, visit2.registrarCookie, visit2.registration.registrationId)
+    const res2 = await p2.send(
+      { action: 'message', revision: 0, text: '目前没吃药' },
+      { accept: 'text/event-stream', 'idempotency-key': 'issue-1144-rewrite-fallback' },
+    )
+    const events2 = parseSse(await res2.text())
+    expect(events2.some(e => e.event === 'preview')).toBe(true)
+    expect(events2.at(-1)?.event).toBe('complete')
+    const view2 = previsitTaskViewSchema.parse(await (await p2.send()).json())
+    expect(view2.revision).toBe(1)
+    expect(view2.latestTurn?.reply).toContain('我只负责帮您整理诊前情况')
+    expect(view2.latestTurn?.widget).toMatchObject({ kind: 'single_choice', title: '既往病史' })
+    expect(view2.visitFacts.facts).toHaveLength(1)
+  })
 })

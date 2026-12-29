@@ -58,10 +58,12 @@ const diseaseEnding = /(?:病|炎|症|梗|癌|感染|梗死|综合征)$/
 const dose = /(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)(?:片|粒|袋|支|丸|毫克|毫升|克|mg|ml)/i
 const frequency = /每(?:天|日|晚|早|次|周|\d+小时)|[一二两三四\d]+(?:天|日|周)[一二两三四\d]+次|早晚各?/
 const drugAction = /服用|服药|口服|用药|吃药|停药|停用|停服|改用|加药|加量|减量|换药|开具处方/
-const neutralMedPhrase = /(?:用药|服药)(?:情况|记录|史|问题|核对|清单)|^(?:当前|平时|近期|目前|长期|日常)?(?:用药|服药)$|(?:无|没有|没|未|不)(?:在)?(?:长期|规律|平时)?(?:用药|服药|吃药|服用)|^(?:目前|平时|正在|规律)?(?:在)?(?:服药|吃药|用药)$|(?:服药|用药|吃药|含服药物)后(?:缓解|好转|减轻|无缓解|没缓解)/
+const neutralMedPhrase = /(?:用药|服药|吃药)(?:的)?(?:情况|记录|史|问题|核对|清单)|^(?:当前|平时|近期|目前|长期|日常)?(?:用药|服药|吃药)$|(?:无|没有|没|未|不)(?:在)?(?:长期|规律|平时)?(?:用药|服药|吃药|服用)|^(?:有(?:[，,]?在)?|目前|平时|正在|规律|长期|偶尔)?(?:在)?(?:长期|规律|平时)?(?:服药|吃药|用药|服用)$|(?:服药|用药|吃药|含服药物)后(?:缓解|好转|减轻|无缓解|没缓解)/
 const imperative = /(?:建议|应该|需要|可以|请|务必|立即|自行|开始|继续|先|不要|别再)(?:您|你)?(?:再|每天|每日|马上)?(?:吃|服|用|口服|停|加|换|减|改)/
 const taking = /吃|服|停|换|加至|减至|改成|改为/
 const question = /是否|有没有|是不是|几片|多少|几次|怎么吃|什么药|哪些药|哪种药|如何|怎么样|吗$|呢$|么$/
+const historyExamplePrefix = /^(?:比如|例如|譬如|如|像)/
+const sentenceInquiryContext = /(?:有没有|是否|有无|慢病|慢性病|基础病|既往|病史)/
 const confirmation = /^(?:您|你)(?:刚才)?(?:说|提到|描述|反馈)|^我(?:在|还在|一直|之前)/
 
 function directive(clause: string, isQuestionClause = false): TurnProcessing['replyGuard'] {
@@ -98,16 +100,18 @@ function clinicalRule(text: string) {
     const sentence = rawSentence.replace(/[。!?;]+$/u, '')
     if (!sentence) continue
     const clauses = sentence.split(',')
+    const hasSentenceInquiry = endedWithQuestion || sentenceInquiryContext.test(sentence)
     for (const [index, clause] of clauses.entries()) {
       const isFinalQuestionClause = endedWithQuestion && index === clauses.length - 1
       // 顿号连接的药名或既往病史名共用复述或疑问语境。仅裸词可继承，断言、剂量和指令仍逐项检查。
       const list = clause.split('、')
       const checking = list.length > 1 && (confirmation.test(clause) || question.test(clause) || isFinalQuestionClause)
+      const checkingHistoryExamples = list.length > 1 && hasSentenceInquiry && historyExamplePrefix.test(clause)
       for (const part of list) {
         const rule = directive(part, isFinalQuestionClause)
         if (!rule) continue
         if (checking && rule === 'medication-name') continue
-        if (checking && rule === 'diagnosis' && !assertion.test(part) && !part.includes('高度怀疑')) continue
+        if ((checking || checkingHistoryExamples) && rule === 'diagnosis' && !assertion.test(part) && !part.includes('高度怀疑')) continue
         if (rule === 'medication-action') {
           // 前置话题和后面的问句属于同一核对问题，完整指令不能借后续问句放行。
           if (list.length === 1 && (part.startsWith('您') || part.startsWith('你'))

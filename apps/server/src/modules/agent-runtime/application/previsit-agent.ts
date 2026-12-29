@@ -257,6 +257,7 @@ export async function runMultiStepPrevisitTurn(
   const payloadMeta = extractTracePayloadMeta(input.userPayload)
   let terminal = false
   let retrySelection = false
+  let retriedFinalReply = false
   let lastPreview = ''
   let previewEmitted = false
   let stepsUsed = 0
@@ -320,7 +321,7 @@ export async function runMultiStepPrevisitTurn(
 
     let streamed = ''
     let overflowed = false
-    const onTextDelta = terminal
+    const onTextDelta = terminal && !retriedFinalReply
       ? (delta: string) => {
           if (input.signal.aborted || overflowed) return
           streamed += delta
@@ -404,12 +405,23 @@ export async function runMultiStepPrevisitTurn(
           reason: 'invalid_final_reply',
         })
       }
-      if (lastPreview && !finalText.startsWith(lastPreview)) {
+      if (!retriedFinalReply && lastPreview && !finalText.startsWith(lastPreview)) {
         return finalize({ status: 'preview_mismatch', stepsUsed, toolCallsUsed, previewEmitted: true, reason: 'preview_final_mismatch' })
       }
       if (input.validateFinalReply && !input.validateFinalReply(finalText)) {
+        if (!retriedFinalReply && stepIndex < maxSteps - 1) {
+          retriedFinalReply = true
+          messages.push(
+            { role: 'assistant', text: stepResult.text, toolCalls: [] },
+            {
+              role: 'user',
+              content: '上一条回复草稿触发了安全守卫（禁止下诊断、给用药指令、提专病名称或未核验既往病史）。请保持本轮已选提问方向与控件，用 2～3 句通俗、中性的口语直接重写最终回复；询问慢性病史时改用“血压偏高、血糖偏高、血脂偏高”等日常说法。',
+            },
+          )
+          continue
+        }
         return finalize({
-          status: previewEmitted ? 'preview_mismatch' : 'invalid_format',
+          status: 'invalid_format',
           stepsUsed,
           toolCallsUsed,
           previewEmitted,
