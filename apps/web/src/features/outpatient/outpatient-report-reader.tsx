@@ -158,7 +158,7 @@ export function ReportPreview({ record, locale, onReady, scopePrefix, status }: 
     report?.diagnosticReportId,
     studyId,
   )
-  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', scopeKey], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
+  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', studyId, scopeKey], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
   const display = useReportViewerDisplay(JSON.stringify([scopeKey, report?.diagnosticReportId, report?.diagnosticReportVersion]),

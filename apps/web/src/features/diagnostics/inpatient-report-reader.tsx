@@ -35,7 +35,7 @@ function ReportPreview({ record, locale, onReady, scopePrefix }: { record: Repor
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const report = record.request.report, studyId = imagingViewerEnabled && report && 'studyId' in report ? report.studyId : undefined
   const scopeKey = `${scopePrefix}:${studyId ?? 'none'}`
-  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['inpatient-reader-study', scopeKey], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
+  const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['inpatient-reader-study', studyId ?? 'none', scopeKey], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
   const shown = useRef(false)
@@ -67,6 +67,7 @@ const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['
 function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
 function ReportReaderSession({ admission, session, locale, write, data, refresh, loading, minimumUnreadCount = 0 }: InpatientReportReaderProps) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
+  const scopePrefix = `${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}:${admission.id}`
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const canRecover = session.actor.roleCode === 'inpatient-doctor'
   const submissionReason = !canRecover ? text(['当前岗位不能确认住院报告已阅。', 'Your current role cannot acknowledge inpatient reports.'])
@@ -83,7 +84,7 @@ function ReportReaderSession({ admission, session, locale, write, data, refresh,
         return open && current && ready.has(reportIdentity(current)) && report && 'studyId' in report ? [{ identity: reportIdentity(current), studyId: report.studyId }] : []
       })
     : []
-  const studyStates = useQueries({ queries: displayedStudies.map(item => ({ queryKey: ['inpatient-reader-study', item.studyId],
+  const studyStates = useQueries({ queries: displayedStudies.map(item => ({ queryKey: ['inpatient-reader-study', item.studyId, `${scopePrefix}:${item.studyId}`],
     queryFn: ({ signal }: { signal: AbortSignal }) => getImagingStudy(item.studyId, signal), gcTime: 0 })) })
   const unavailable = displayedStudies.filter((_, index) => studyStates[index]?.isError || studyStates[index]?.data?.available !== true).map(item => item.identity)
   const unavailableKey = JSON.stringify(unavailable)
@@ -155,7 +156,7 @@ function ReportReaderSession({ admission, session, locale, write, data, refresh,
               {visible.length === 0 ? <p>{text(['没有匹配的报告', 'No matching reports'])}</p> : <ul className="space-y-2">{visible.map(record => <li key={recordId(record)} className="space-y-2 rounded-lg border p-2"><Button className="h-auto w-full justify-start whitespace-normal text-left" variant={selectedId === recordId(record) ? 'secondary' : 'ghost'} disabled={!record.request.report} aria-label={`${text(['打开报告：', 'Open report: '])}${record.title}`} onClick={() => setSelectedId(recordId(record))}>{record.title}</Button><Field orientation="horizontal"><Checkbox aria-label={`${text(['选择已阅：', 'Select acknowledgement: '])}${record.title}`} checked={rows.some(row => row.selected && sameReport(row, record))} disabled={blocked || !eligible(record)} onCheckedChange={checked => choose([record], checked)} /><FieldLabel>{text(['确认已阅', 'Acknowledge'])}</FieldLabel></Field><p className="text-xs text-muted-foreground">{eligible(record) ? text(['本轮已阅读，可选择', 'Read this session; eligible for selection']) : reason(record)}</p></li>)}</ul>}
               <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{text(['上一页报告', 'Previous reports page'])}</Button><span className="text-xs">{currentPage + 1}/{Math.max(1, Math.ceil(filtered.length / 10))} · {text(['每页10项', '10 per page'])}</span><Button size="sm" variant="outline" disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)}>{text(['下一页报告', 'Next reports page'])}</Button></div>
             </section>
-            <section className="min-w-0 rounded-lg border p-3">{selectedRecord && shownIdentity ? <ReportPreview key={`${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}:${admission.id}:${shownIdentity}`} record={selectedRecord} locale={locale} onReady={onReady} scopePrefix={`${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}:${admission.id}`} /> : <p className="text-sm text-muted-foreground">{text(['请从列表打开一份报告，全文在此显示。', 'Open a report from the list to display its full content here.'])}</p>}</section>
+            <section className="min-w-0 rounded-lg border p-3">{selectedRecord && shownIdentity ? <ReportPreview key={`${scopePrefix}:${shownIdentity}`} record={selectedRecord} locale={locale} onReady={onReady} scopePrefix={scopePrefix} /> : <p className="text-sm text-muted-foreground">{text(['请从列表打开一份报告，全文在此显示。', 'Open a report from the list to display its full content here.'])}</p>}</section>
             <section role="region" aria-label={text(['报告完整待确认清单', 'Complete pending report acknowledgements'])} className="min-w-0 space-y-3">
               <h3 className="text-sm font-semibold">{text(['待确认', 'Pending'])} {rows.length}/20 · {text(['已选', 'Selected'])} {selected.length}</h3>
               <div className="flex flex-wrap gap-2"><Button size="sm" disabled={blocked || selected.length === 0 || selected.some(row => !rowEligible(row))} onClick={() => setReview(structuredClone(selected))}>{text(['核对选中报告', 'Review selected reports'])}</Button><Button size="sm" variant="outline" disabled={blocked || selected.length === 0} onClick={() => writer.change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) }))}>{text(['清空已阅选择', 'Clear acknowledgement selection'])}</Button><Button size="sm" variant="outline" disabled={writer.busy || write.mutation.isPending || write.pending !== null || writer.draft?.intent != null || rows.length === 0 && !writer.error} onClick={() => setDiscard(true)}>{text(['丢弃已阅清单', 'Discard acknowledgement list'])}</Button></div>
