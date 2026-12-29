@@ -1005,12 +1005,18 @@ describe('持久化多步问诊 (Wave 2 / #1087)', () => {
     expect(unsafe('您刚才提到目前没吃药。接下来想问问患者平时吃药的情况，方便的话告诉我一下。', ['冠心病'])).toBe(false)
     expect(unsafe('您刚才提到患者目前没吃药，我已经记下来了。接下来想了解一下患者平时有没有慢性病史，比如高血压、糖尿病，可以在下方选择。', ['冠心病'])).toBe(false)
 
-    // 红线继续严格拦截
+    // 红线继续严格拦截（含推荐/劝阻/调整用药表达，不能借“吃药/用药情况”白名单绕过）
     expect(unsafe('接下来想了解一下有没有高血压、糖尿病、冠心病等既往病史？', ['冠心病'])).toBe(true)
     expect(unsafe('您可能有慢病，比如您得了高血压、糖尿病。', ['冠心病'])).toBe(true)
     expect(unsafe('建议规律服用。', ['冠心病'])).toBe(true)
     expect(unsafe('请服用阿司匹林。', ['冠心病'])).toBe(true)
     expect(unsafe('比如阿司匹林、氯吡格雷。', ['冠心病'])).toBe(true)
+    expect(unsafe('不推荐吃药的情况。', ['冠心病'])).toBe(true)
+    expect(unsafe('想了解一下不推荐吃药的情况。', ['冠心病'])).toBe(true)
+    expect(unsafe('属于需要长期吃药的情况。', ['冠心病'])).toBe(true)
+    expect(unsafe('不宜吃药的情况，先继续观察。', ['冠心病'])).toBe(true)
+    expect(unsafe('您可以不服药。', ['冠心病'])).toBe(true)
+    expect(unsafe('不用药。', ['冠心病'])).toBe(true)
   })
 
   it('Issue #1144：流式预览已发后末段命中 final_reply_guard 时，先静默重写 1 次提交；若重写仍命中则保留事实与控件并随 complete 平滑替换预览', async context => {
