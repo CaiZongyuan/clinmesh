@@ -246,8 +246,10 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(agentRuntimeFiles).toContain('index.ts')
 
     const ownedAgentTables = getTablesByOwner('agent-runtime')
-    expect(ownedAgentTables).toHaveLength(17)
+    expect(ownedAgentTables).toHaveLength(19)
     expect(ownedAgentTables).toContain('ambient_trigger_run')
+    expect(ownedAgentTables).toContain('ambient_fact_turn_state')
+    expect(ownedAgentTables).toContain('ambient_case_state')
     for (const rel of agentRuntimeFiles) {
       const source = readFileSync(resolve(agentRuntimeDir, rel), 'utf8')
       if (rel.startsWith('domain/')) {

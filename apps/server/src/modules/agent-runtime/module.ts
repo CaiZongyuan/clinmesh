@@ -671,15 +671,21 @@ export function createAgentRuntimeModule(
         },
       }
 
+      const ambientRuns = new AmbientRunRepository(database)
       const ambientTrigger = new AmbientTriggerService({
-        runs: new AmbientRunRepository(database),
+        runs: ambientRuns,
         executeAmbientTurn: input => agentSessions.executeAmbientTurn(input),
-        async collectFacts(actor, caseId, detail, signal) {
+        async collectFacts(actor, caseId, detail, signal, collectOptions) {
           const resolver = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
           const facts = context.ports.tryResolve(VISIT_FACTS_PORT)
           if (resolver && facts) {
-            await collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal)
+            return collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal, {
+              turnStates: ambientRuns,
+              isManualRetry: collectOptions?.isManualRetry,
+              nowIso: collectOptions?.nowIso,
+            })
           }
+          return undefined
         },
         readVisitFacts(actor, caseId) {
           if (!outpatientPortRef || !clinicalEvidencePortRef) return undefined

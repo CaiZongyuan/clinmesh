@@ -64,6 +64,8 @@ const CLINICAL_FIELD_LABELS: Readonly<Record<string, [string, string]>> = {
   historyOfPresentIllness: ['现病史', 'History of present illness'],
   pastHistory: ['既往史', 'Past history'],
   priorMedicalHistory: ['既往史', 'Past history'],
+  menstrualHistory: ['月经史', 'Menstrual history'],
+  obstetricHistory: ['孕产史', 'Obstetric history'],
   familyHistory: ['家族史', 'Family history'],
   allergyHistory: ['过敏史', 'Allergy history'],
   physicalExamination: ['体格检查', 'Physical exam'],
@@ -131,6 +133,8 @@ function runStatusMeta(status: AmbientTriggerRun['status'], zh: boolean): {
       return { label: zh ? '进行中' : 'Running', variant: 'info' }
     case 'needs-review':
       return { label: zh ? '待核对' : 'Needs review', variant: 'warning' }
+    case 'deferred':
+      return { label: zh ? '已暂缓' : 'Deferred', variant: 'warning' }
     case 'completed':
       return { label: zh ? '已完成' : 'Completed', variant: 'success' }
     case 'superseded':
@@ -138,6 +142,25 @@ function runStatusMeta(status: AmbientTriggerRun['status'], zh: boolean): {
     case 'failed':
       return { label: zh ? '失败' : 'Failed', variant: 'destructive' }
   }
+}
+
+function candidateReasonLabel(reason: string, zh: boolean): string {
+  const map: Readonly<Record<string, [string, string]>> = {
+    submitted: ['已提交待审', 'Submitted'],
+    unchanged: ['与当前内容一致', 'Unchanged'],
+    'quote-mismatch': ['原话未逐字匹配', 'Quote mismatch'],
+    'reference-mismatch': ['来源编号不匹配', 'Reference mismatch'],
+    'ambiguous-source': ['命中多个来源未消歧', 'Ambiguous source'],
+    'allergy-namespace-mismatch': ['过敏史来源命名空间不符', 'Allergy namespace mismatch'],
+    'exam-lane-required': ['查体须来自口述查体专道', 'Exam lane required'],
+    'exam-segment-missing': ['口述查体片段缺失', 'Exam segment missing'],
+    'reproductive-quote-required': ['缺少明确月经或孕产原话', 'Explicit quote required'],
+    'deferred-doctor-edit': ['医生编辑暂缓写入', 'Deferred for edit'],
+    'deferred-signoff-preview': ['签批预演暂缓写入', 'Deferred for signoff'],
+    'proposal-failed': ['待签批写入失败', 'Proposal failed'],
+  }
+  const pair = map[reason]
+  return pair ? (zh ? pair[0] : pair[1]) : reason
 }
 
 export function EncounterReviewWindow({
@@ -247,8 +270,16 @@ export function EncounterReviewWindow({
         ? (zh ? '运行中' : 'Running')
         : data?.activeTriggerStatus === 'failed'
           ? (zh ? '异常' : 'Error')
-          : agentWorkLog.length > 0 ? String(agentWorkLog.length) : undefined,
-      badgeVariant: data?.activeTriggerStatus === 'failed' ? 'destructive' : data?.activeTriggerStatus === 'running' ? 'info' : 'secondary',
+          : data?.activeTriggerStatus === 'deferred'
+            ? (zh ? '暂缓' : 'Deferred')
+            : agentWorkLog.length > 0 ? String(agentWorkLog.length) : undefined,
+      badgeVariant: data?.activeTriggerStatus === 'failed'
+        ? 'destructive'
+        : data?.activeTriggerStatus === 'running'
+          ? 'info'
+          : data?.activeTriggerStatus === 'deferred'
+            ? 'warning'
+            : 'secondary',
     },
     {
       id: 'advice',
@@ -429,7 +460,21 @@ export function EncounterReviewWindow({
                             </div>
                             <p className="mt-1 line-clamp-2 text-muted-foreground">{run.summary}</p>
                             <div className="mt-1 flex w-full items-center justify-between text-[11px] text-muted-foreground">
-                              <span>{run.source === 'advice' ? null : run.affectedFields.length > 0 ? (zh ? `影响 ${run.affectedFields.length} 项` : `${run.affectedFields.length} fields`) : (zh ? '无新增改动' : 'No changes')}</span>
+                              <span>
+                                {run.source === 'advice'
+                                  ? null
+                                  : run.affectedFields.length > 0
+                                    ? (zh ? `影响 ${run.affectedFields.length} 项` : `${run.affectedFields.length} fields`)
+                                    : run.status === 'failed'
+                                      ? (zh ? '未完成' : 'Failed')
+                                      : run.status === 'deferred'
+                                        ? (zh ? '暂缓写入' : 'Deferred')
+                                        : run.status === 'superseded'
+                                          ? (zh ? '已替代' : 'Superseded')
+                                          : run.status === 'running'
+                                            ? (zh ? '执行中' : 'Running')
+                                            : (zh ? '无新增改动' : 'No changes')}
+                              </span>
                               <time className="tabular-nums">{formatClinicalDateTime(run.startedAt, locale)}</time>
                             </div>
                           </Button>
@@ -598,7 +643,34 @@ export function EncounterReviewWindow({
                   {activeRun.source !== 'assistant-chat' && <p className="text-xs text-muted-foreground">
                     {zh ? '输入事实版本' : 'Fact version'} · {activeRun.inputFactVersion ?? unknown}
                   </p>}
+                  {'turnProgress' in activeRun && activeRun.turnProgress && activeRun.turnProgress.total > 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {zh
+                        ? `问诊抽取进度：已提取 ${activeRun.turnProgress.completed}/${activeRun.turnProgress.total} 轮${activeRun.turnProgress.failed > 0 ? `，失败 ${activeRun.turnProgress.failed} 轮` : ''}${activeRun.turnProgress.pending > 0 ? `，待核对 ${activeRun.turnProgress.pending} 轮` : ''}`
+                        : `Extraction progress: ${activeRun.turnProgress.completed}/${activeRun.turnProgress.total} turns`}
+                    </p>
+                  ) : null}
+                  {'coverage' in activeRun && activeRun.coverage?.note ? (
+                    <p className="rounded-md bg-warning/10 px-3 py-1.5 text-xs text-warning">
+                      {activeRun.coverage.note}
+                    </p>
+                  ) : null}
                   {activeRun.summary && <p className="leading-relaxed text-foreground">{activeRun.summary}</p>}
+                  {'candidateOutcomes' in activeRun && activeRun.candidateOutcomes && activeRun.candidateOutcomes.length > 0 ? (
+                    <div className="space-y-1">
+                      <h4 className="text-xs font-medium text-muted-foreground">{zh ? '候选字段处理结果' : 'Candidate outcomes'}</h4>
+                      <ul className="space-y-1 text-xs">
+                        {activeRun.candidateOutcomes.map((item, idx) => (
+                          <li key={`${item.field}-${idx}`} className="flex items-center justify-between gap-2 rounded border border-border/70 px-2.5 py-1">
+                            <span>{formatClinicalFieldLabel(item.field, zh)}</span>
+                            <Badge variant={item.status === 'submitted' ? 'success' : item.status === 'deferred' ? 'warning' : item.status === 'filtered' ? 'destructive' : 'outline'}>
+                              {candidateReasonLabel(item.reason, zh)}
+                            </Badge>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   {activeRun.source === 'ambient-trigger' && activeRun.output?.proposals.map((item, index) => (
                     <section key={index} className="space-y-1 rounded-lg border p-3">
                       <h4 className="font-medium">{formatClinicalFieldLabel(item.field, zh)}</h4>

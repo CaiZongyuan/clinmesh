@@ -1082,7 +1082,7 @@ function ClinicalDocumentPageContent({
           safeReportChoices={reports}
           reportDisabled={mutationPending || !!localEdits.auxiliaryExamination}
           onSubmitReportChoice={choice => void adopt([choice])}
-          ambientFieldSource={(field, label) => (showSources ? ambient.fieldSource(field, label) : null)}
+          ambientFieldSource={(field, label, draftId) => (showSources ? ambient.fieldSource(field, label, draftId) : null)}
           origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
           previsitImportBatch={latestSignedDocument === undefined ? activeImportBatch : undefined}
           disabled={readOnly}
@@ -1706,7 +1706,7 @@ function ClinicalRecordEditor({
   safeReportChoices: readonly ReportChoice[]
   reportDisabled: boolean
   onSubmitReportChoice: (choice: ReportChoice) => void
-  ambientFieldSource: (field: keyof ClinicalDocumentContent, label: string) => ReactNode
+  ambientFieldSource: (field: keyof ClinicalDocumentContent, label: string, draftId?: string) => ReactNode
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
@@ -1932,7 +1932,8 @@ function ClinicalRecordEditor({
               )
             })()}
             {(() => {
-              const sourceNode = ambientFieldSource(field, label)
+              const activeDraftId = resolution.mode === 'none' ? undefined : resolution.draft.draftId
+              const sourceNode = ambientFieldSource(field, label, activeDraftId)
               return sourceNode ? (
                 <div className="cm-emr-edit-only cm-emr-print-hide font-sans">{sourceNode}</div>
               ) : null

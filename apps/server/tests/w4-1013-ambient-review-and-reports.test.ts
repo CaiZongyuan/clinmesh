@@ -644,8 +644,10 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     const deferredReview = encounterReviewResponseSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
     )
-    expect(deferredReview.agentWorkLog[0]!.status).toBe('completed')
+    expect(deferredReview.agentWorkLog[0]!.status).toBe('deferred')
+    expect(deferredReview.agentWorkLog[0]!.outcome).toBe('deferred-doctor-edit')
     expect(deferredReview.agentWorkLog[0]!.summary).toContain('暂缓')
+    expect(deferredReview.agentWorkLog[0]!.summary).not.toContain('诊疗回顾重试')
 
     // 诊断草稿组只剩助手建议、医生未动过时，不算医生正在编辑，后台病历整理照常写入。
     const discardDxRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {

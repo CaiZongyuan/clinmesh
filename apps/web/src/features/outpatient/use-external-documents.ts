@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
 import { apiGet } from '../../shell/api-client.ts'
+import { encounterReviewQueryKey } from './encounter-review-store.ts'
 
 export function useExternalDocuments(caseId: string, scope: unknown, enabled: boolean) {
   const client = useQueryClient()
@@ -23,6 +24,7 @@ export function useExternalDocuments(caseId: string, scope: unknown, enabled: bo
     if (!enabled || !changed) return
     void invalidateReportedFactQueries(client, scope, { kind: 'outpatient', caseId })
     void client.invalidateQueries({ queryKey: ['clinical-proposal', 'changeset', 'outpatient', caseId] })
+    void client.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
   }, [enabled, changed, client, scope, caseId])
   return query
 }

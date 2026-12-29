@@ -162,7 +162,7 @@ describe('0201_clinical-changeset-dismissed-drafts migration', () => {
 
     // 执行 0201 及后续迁移
     expect(applyMigrations(database)).toEqual({
-      applied: [MIGRATION_FILE, '0202_previsit-task-baseline.sql'],
+      applied: [MIGRATION_FILE, '0202_previsit-task-baseline.sql', '0203_ambient-turn-extraction-state.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     // 幂等重跑
@@ -295,7 +295,7 @@ describe('0201_clinical-changeset-dismissed-drafts migration', () => {
     `).run(JSON.stringify({ diagnoses: [], _dismissedDrafts: { unexpected: true } }), NOW, NOW)
 
     expect(applyMigrations(database)).toEqual({
-      applied: [MIGRATION_FILE, '0202_previsit-task-baseline.sql'],
+      applied: [MIGRATION_FILE, '0202_previsit-task-baseline.sql', '0203_ambient-turn-extraction-state.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
 
