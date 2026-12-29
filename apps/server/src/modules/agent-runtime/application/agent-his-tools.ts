@@ -780,6 +780,67 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
     return { drafts }
   }
 
+  if (opId === 'doctor.case.encounter-review.read') {
+    const rawRuns = Array.isArray(obj.agentWorkLog) ? (obj.agentWorkLog as Array<Record<string, unknown>>) : []
+    const ambientRuns = rawRuns.filter(r => r.source === 'ambient-trigger').slice(0, 4)
+    const assistantRuns = rawRuns.filter(r => r.source === 'assistant-chat').slice(0, 4)
+    const keptRunIds = new Set<unknown>()
+    const selectedRuns: Array<Record<string, unknown>> = []
+    for (const run of [...ambientRuns.slice(0, 3), ...assistantRuns.slice(0, 3)]) {
+      if (selectedRuns.length >= 6 || keptRunIds.has(run.runId)) continue
+      keptRunIds.add(run.runId)
+      const { output: _output, telemetry: _telemetry, ...rest } = run
+      selectedRuns.push({
+        ...rest,
+        toolCalls: Array.isArray(run.toolCalls) ? run.toolCalls.slice(0, 6) : [],
+        candidateOutcomes: Array.isArray(run.candidateOutcomes) ? run.candidateOutcomes.slice(0, 12) : undefined,
+      })
+    }
+    const trimStr = (val: unknown, max: number) =>
+      typeof val === 'string' && val.length > max ? `${val.slice(0, max - 1)}…` : val
+    const rawChanges = Array.isArray(obj.recordChanges) ? (obj.recordChanges as Array<Record<string, unknown>>) : []
+    const recordChanges = rawChanges.slice(0, 20).map(change => ({
+      ...change,
+      ...(typeof change.currentValue === 'string' ? { currentValue: trimStr(change.currentValue, 200) } : {}),
+      ...(typeof change.proposedValue === 'string' ? { proposedValue: trimStr(change.proposedValue, 200) } : {}),
+      ...(typeof change.previousValue === 'string' ? { previousValue: trimStr(change.previousValue, 200) } : {}),
+      ...(typeof change.sourceQuote === 'string' ? { sourceQuote: trimStr(change.sourceQuote, 200) } : {}),
+      ...(typeof change.rationale === 'string' ? { rationale: trimStr(change.rationale, 160) } : {}),
+    }))
+    const rawTimeline = Array.isArray(obj.timeline) ? (obj.timeline as Array<Record<string, unknown>>) : []
+    const timeline = rawTimeline.slice(-10).map(item => ({
+      ...item,
+      ...(typeof item.body === 'string' ? { body: trimStr(item.body, 160) } : {}),
+    }))
+    const rawAdvice = Array.isArray(obj.adviceHistory) ? (obj.adviceHistory as unknown[]) : []
+    const base: Record<string, unknown> = {
+      caseId: obj.caseId,
+      encounterId: obj.encounterId,
+      patientName: obj.patientName,
+      paused: obj.paused,
+      activeTriggerStatus: obj.activeTriggerStatus,
+      ...(obj.lastError !== undefined ? { lastError: obj.lastError } : {}),
+      ...(obj.turnProgress !== undefined ? { turnProgress: obj.turnProgress } : {}),
+      timeline,
+      recordChanges,
+      agentWorkLog: selectedRuns,
+      adviceHistory: rawAdvice.slice(-3),
+    }
+    if (JSON.stringify(base).length <= 6_500) return base
+    const noAdvice = { ...base, adviceHistory: [] }
+    if (JSON.stringify(noAdvice).length <= 6_500) return noAdvice
+    const noTimeline = { ...noAdvice, timeline: [] }
+    if (JSON.stringify(noTimeline).length <= 6_500) return noTimeline
+    return {
+      ...noTimeline,
+      agentWorkLog: selectedRuns.map(run => ({
+        ...run,
+        candidateOutcomes: undefined,
+        toolCalls: Array.isArray(run.toolCalls) ? run.toolCalls.slice(0, 3) : [],
+      })),
+    }
+  }
+
   const serialized = JSON.stringify(raw)
   if (serialized.length <= 6_500) return raw
   return { _truncated: true, preview: serialized.slice(0, 6_200) }
