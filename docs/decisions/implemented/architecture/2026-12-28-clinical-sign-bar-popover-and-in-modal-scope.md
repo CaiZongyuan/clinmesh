@@ -24,4 +24,4 @@ Status: implemented
 ## Consequences
 
 - 门诊与住院底栏在各种待签组合与阻塞恢复状态下保持单行紧凑，医生可在核对弹窗内一次完成“定位修改”或“跳过拦截 → 原地重演 → 人工确认签署”闭环。
-- 涉及底栏测试（`clinical-proposal.test.tsx`、`inpatient-single-track.test.tsx`、`inpatient-order-batch.test.tsx`、`clinical-document-a4-paper.spec.ts`、`outpatient-single-track-changeset.spec.ts`、`staff-entry.spec.ts`）须同步断言新的分段范围按钮、紧凑拦截胶囊与统一「前往修改 →」定位入口，并受 `staff-entry-budget` 持续门禁保护。
+- 临床签批栏单测与跨岗位 Playwright 回归持续守卫分段范围按钮、紧凑拦截胶囊、统一「前往修改 →」定位入口及 `staff-entry-budget` 冷启动体积门禁。

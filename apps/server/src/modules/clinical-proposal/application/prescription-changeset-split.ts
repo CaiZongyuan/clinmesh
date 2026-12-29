@@ -260,6 +260,18 @@ export function buildSplitPrescriptionCommitPlan(input: {
   }
 }
 
+const prescriptionReceiptDataSchema = z.object({
+  prescriptions: z.unknown().optional(),
+  prescription: z.unknown().optional(),
+}).loose()
+
+const committedPrescriptionReceiptSchema = z.object({
+  data: prescriptionReceiptDataSchema.optional(),
+  response: z.object({
+    data: prescriptionReceiptDataSchema.optional(),
+  }).loose().optional(),
+}).loose()
+
 /**
  * 从已提交 `prescription-sheet` 组的 `receipt_json` 提取 1:1 处方元信息，
  * 供读模型与 `DownstreamReturnPanel` 精准识别处方号、本院／外延类别与同批分张序号。
@@ -271,17 +283,10 @@ export function extractCommittedPrescriptionMeta(
     return undefined
   }
   try {
-    const parsedReceipt = z.record(z.string(), z.unknown()).parse(JSON.parse(group.receipt_json))
-    const directData = typeof parsedReceipt.data === 'object' && parsedReceipt.data !== null
-      ? parsedReceipt.data as Record<string, unknown>
-      : undefined
-    const recoveredResponse = typeof parsedReceipt.response === 'object' && parsedReceipt.response !== null
-      ? parsedReceipt.response as Record<string, unknown>
-      : undefined
-    const recoveredData = recoveredResponse !== undefined && typeof recoveredResponse.data === 'object' && recoveredResponse.data !== null
-      ? recoveredResponse.data as Record<string, unknown>
-      : undefined
-    const prescriptions = parseIssuedPrescriptionsFromData(directData ?? recoveredData)
+    const parsedReceipt = committedPrescriptionReceiptSchema.safeParse(JSON.parse(group.receipt_json))
+    if (!parsedReceipt.success) return undefined
+    const receiptData = parsedReceipt.data.data ?? parsedReceipt.data.response?.data
+    const prescriptions = parseIssuedPrescriptionsFromData(receiptData)
     if (prescriptions.length !== 1) return undefined
     const rx = prescriptions[0]!
     return committedPrescriptionMetaSchema.parse({

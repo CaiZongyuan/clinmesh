@@ -57,12 +57,14 @@ export function CompletedCaseOverviewTab({
   locale,
   metrics,
   onNavigateTab,
+  onOpenMedicationCorrection,
 }: {
   catalog: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
   locale: WorkspaceLocale
   metrics: CompletedCaseGovernanceMetrics
   onNavigateTab: (tab: CompletedCaseTabId, subOption?: 'matrix' | 'dag' | 'assets' | 'audit') => void
+  onOpenMedicationCorrection?: (() => void) | undefined
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
@@ -313,9 +315,9 @@ export function CompletedCaseOverviewTab({
               <span>{messages.medicationConclusion}</span>
             </CardTitle>
             <div className="flex items-center gap-1.5">
-              {medicationSummary.revisions.length === 0 ? null : (
+              {medicationSummary.cohorts.length === 0 ? null : (
                 <Badge className="font-mono text-xs" variant="secondary">
-                  {zh ? `处方 v${medicationSummary.revisions.length}` : `Rx v${medicationSummary.revisions.length}`}
+                  {zh ? `处方 v${medicationSummary.cohorts.length}` : `Rx v${medicationSummary.cohorts.length}`}
                 </Badge>
               )}
               <Button onClick={() => onNavigateTab('diagnosis-med')} size="xs" type="button" variant="ghost">
@@ -325,7 +327,12 @@ export function CompletedCaseOverviewTab({
             </div>
           </CardHeader>
           <CardContent className="p-3.5">
-            <CompletedMedicationSection catalog={catalog} detail={detail} locale={locale} />
+            <CompletedMedicationSection
+              catalog={catalog}
+              detail={detail}
+              locale={locale}
+              onOpenMedicationCorrection={onOpenMedicationCorrection}
+            />
           </CardContent>
         </Card>
       </div>

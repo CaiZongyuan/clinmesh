@@ -302,18 +302,27 @@ export class ChangesetLifecycleHooks {
   }
 
 
-  isPrescriptionReturnResolvedByChangeset(
+  getPrescriptionReturnChangesetStatus(
     context: ActorContext,
     caseId: string,
     prescriptionId: string,
-  ): boolean {
+  ): 'resolved' | 'unresolved' | 'untracked' {
     const group = this.#ctx.repository.findCommittedInternalGroup(
       context,
       'outpatient',
       caseId,
       prescriptionId,
     )
-    return group !== undefined && group.return_resolution !== null
+    if (group === undefined) return 'untracked'
+    return group.return_resolution !== null ? 'resolved' : 'unresolved'
+  }
+
+  isPrescriptionReturnResolvedByChangeset(
+    context: ActorContext,
+    caseId: string,
+    prescriptionId: string,
+  ): boolean {
+    return this.getPrescriptionReturnChangesetStatus(context, caseId, prescriptionId) === 'resolved'
   }
 
   evaluateEncounterCompletionConditions(

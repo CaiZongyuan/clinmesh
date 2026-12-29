@@ -469,6 +469,13 @@ export class OutpatientPrescriptionService {
     })
   }
 
+  readReturnedPrescriptionResolutionSnapshot(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) {
+    return this.#repository.readReturnedPrescriptionResolutionSnapshot(context, caseId)
+  }
+
   findLatestUnresolvedReturnedPrescriptionId(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     caseId: string,

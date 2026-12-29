@@ -94,7 +94,7 @@ behaviors:
     ownerEntity: AGG-ENCOUNTER
     behaviorType: QUERY
     triggerType: USER_ACTION
-    description: 只读计算并返回当前 Encounter 的七项稳定完诊门禁检查项及缺项页签导航目标（含签后未提交病历修订草稿拦截）。
+    description: 只读计算并返回当前 Encounter 的两档七项稳定完诊门禁检查项、缺项页签导航目标（含签后未提交病历修订草稿拦截与未处理药师退回拦截）以及轻症无用药场景下的弹窗一键确认无需用药资格标记 canConfirmNoMedication。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -109,6 +109,10 @@ behaviors:
         label: 七项门禁明细
         type: Array
         required: true
+      - name: canConfirmNoMedication
+        label: 弹窗是否可直接确认无需用药
+        type: Boolean
+        required: false
     invokedRules: []
     producedEvents: []
     requiredPermissions:

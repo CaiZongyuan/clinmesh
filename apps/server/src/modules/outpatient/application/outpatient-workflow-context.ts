@@ -24,6 +24,7 @@ import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
   deriveOutpatientCaseStatusFromPrescriptions,
+  findUnresolvedReturnedPrescriptionIds,
   primaryDiagnosisState,
   consultationTurnDto,
   extractAllergyCodes,
@@ -927,6 +928,29 @@ export class OutpatientWorkflowContext {
       return true
     }
     if (!this.#hasPharmacy) return false
+    const snapshot = this.pharmacy.readReturnedPrescriptionResolutionSnapshot?.(context, caseId)
+    if (snapshot !== undefined) {
+      const resolveStatus = (prescriptionId: string) => {
+        if (this.#encounterCompletionExtension?.getPrescriptionReturnChangesetStatus !== undefined) {
+          return this.#encounterCompletionExtension.getPrescriptionReturnChangesetStatus(
+            context,
+            caseId,
+            prescriptionId,
+          )
+        }
+        return this.#encounterCompletionExtension?.isPrescriptionReturnResolvedByChangeset?.(
+          context,
+          caseId,
+          prescriptionId,
+        ) === true
+          ? 'resolved' as const
+          : 'untracked' as const
+      }
+      return findUnresolvedReturnedPrescriptionIds({
+        ...snapshot,
+        resolveChangesetStatus: resolveStatus,
+      }).length > 0
+    }
     const latestReturnedId = this.pharmacy.findLatestUnresolvedReturnedPrescriptionId?.(context, caseId)
     if (latestReturnedId === undefined) {
       return this.pharmacy.findLatestUnresolvedReturnedPrescriptionId === undefined

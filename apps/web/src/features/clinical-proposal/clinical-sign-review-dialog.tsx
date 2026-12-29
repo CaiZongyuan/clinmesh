@@ -104,6 +104,7 @@ export interface ClinicalSignReviewDialogProps {
   readonly overrideReasonCode: ClinicalOverrideReason
   readonly overrideNote: string
   readonly totalUnadoptedDrafts: number
+  readonly canRemoveGroup?: ((groupId: string) => boolean) | undefined
   readonly labelForGroup: (group: Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'investigationKind'>) => string
   readonly onOpenChange: (open: boolean) => void
   readonly onToggleScope: (groupId: string, checked: boolean) => void
@@ -142,6 +143,7 @@ export function ClinicalSignReviewDialog({
   overrideReasonCode,
   overrideNote,
   totalUnadoptedDrafts,
+  canRemoveGroup,
   labelForGroup,
   onOpenChange,
   onToggleScope,
@@ -187,7 +189,9 @@ export function ClinicalSignReviewDialog({
   ) => {
     if (!isBlocked) return null
     const canFix = outpatient && resolveCorrectionTarget(group, draftGroup) !== null
-    const canRemove = activePreview !== null && activePreview.groups.length > 1
+    const canRemove = activePreview !== null
+      && activePreview.groups.length > 1
+      && (canRemoveGroup?.(group.groupId) ?? true)
     if (!canFix && !canRemove) return null
     return (
       <div className="flex flex-wrap items-center gap-1.5">
@@ -207,6 +211,7 @@ export function ClinicalSignReviewDialog({
             type="button"
             size="xs"
             variant="ghost"
+            agentResponsibility
             disabled={modalBusy}
             onClick={() => onToggleScope(group.groupId, false)}
           >
@@ -277,6 +282,7 @@ export function ClinicalSignReviewDialog({
                     >
                       <Checkbox
                         checked={inPreview}
+                        data-agent-responsibility=""
                         disabled={modalBusy}
                         aria-label={zh ? `签批范围：${label}` : `Scope: ${label}`}
                         onCheckedChange={nextChecked => onToggleScope(group.groupId, nextChecked)}
@@ -642,6 +648,7 @@ export function ClinicalSignReviewDialog({
             <Button
               type="button"
               variant="secondary"
+              agentResponsibility
               data-modal-skip-blocked="true"
               disabled={modalBusy}
               onClick={onSkipBlocked}

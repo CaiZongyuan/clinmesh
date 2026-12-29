@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CompletedCaseOverviewTab } from './completed-case-overview-tab.tsx'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
 import {
   computeCompletedCaseGovernanceMetrics,
@@ -1191,5 +1192,23 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(withdrawLinks).toHaveLength(1)
     await userEvent.setup().click(withdrawLinks[0]!)
     expect(onOpenCorrection).toHaveBeenCalledTimes(1)
+
+    // 4. 概览页同样按 cohorts 展示「处方 v1」（不误报 v2），并透传撤回回跳入口
+    cleanup()
+    const onOverviewCorrection = vi.fn()
+    render(
+      <CompletedCaseOverviewTab
+        catalog={undefined}
+        detail={detail}
+        locale="zh-CN"
+        metrics={metrics}
+        onNavigateTab={vi.fn()}
+        onOpenMedicationCorrection={onOverviewCorrection}
+      />,
+    )
+    expect(screen.getByText('处方 v1')).toBeTruthy()
+    expect(screen.queryByText('处方 v2')).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: '前往撤回处方' }))
+    expect(onOverviewCorrection).toHaveBeenCalledTimes(1)
   })
 })

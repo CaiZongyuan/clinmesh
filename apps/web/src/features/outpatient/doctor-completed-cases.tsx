@@ -863,6 +863,7 @@ function CompletedCaseGovernanceView({
               locale={locale}
               metrics={metrics}
               onNavigateTab={navigateToTab}
+              onOpenMedicationCorrection={() => onOpenCorrection(detail.caseId, 'medication-conclusion')}
             />
           </TabsContent>
 

@@ -2265,6 +2265,60 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       catalogItemId: 'diagnosis-observation-suspected-condition',
       confirmNoMed: true,
     })
+    const draftSelectCard = clinicalPromptCardSchema.parse({
+      basedOnFactVersions: [],
+      blockingTier: 'red-line',
+      cardId: 'order-draft-select:abandoned-high-risk',
+      category: 'indication-alert',
+      deliveryMode: 'display',
+      detail: '草稿试选时触发的高危提示，放弃草稿后不应锁死完诊。',
+      factSummaryZh: '已放弃草稿提示',
+      indicator: 'critical',
+      knowledgeSnapshotVersion: null,
+      knowledgeStatus: 'published',
+      overrideReasons: [],
+      packId: null,
+      packVersion: null,
+      riskTags: [],
+      ruleId: 'synthetic-draft-select-alert',
+      sideBySideGroupKey: null,
+      source: { conclusionKind: 'rule', label: '草稿试选规则' },
+      status: 'active',
+      suggestions: [],
+      summary: '草稿试选高危提示',
+      timing: 'order-draft-select',
+      trialBadgeZh: null,
+      trialDisclaimerZh: null,
+    })
+    const staleCard = clinicalPromptCardSchema.parse({
+      ...draftSelectCard,
+      cardId: 'report-arrived:stale-high-risk',
+      stale: true,
+      timing: 'report-arrived',
+    })
+    for (const ignoredCard of [draftSelectCard, staleCard]) {
+      runtime.database.driver.prepare(`
+        INSERT INTO clinical_prompt_card_snapshot (
+          workspace_id, epoch, subject_kind, subject_id, encounter_id, card_id,
+          timing, pack_id, pack_version, knowledge_snapshot_version, delivery_mode,
+          based_on_fact_versions_json, card_json, created_at, created_as_of
+        ) VALUES (?, ?, 'outpatient', ?, ?, ?, ?, NULL, NULL, NULL, 'display', '[]', ?, '2026-08-24T09:04:00+08:00', '2026-08-24T09:04:00+08:00')
+      `).run(
+        'workspace-demo',
+        'epoch-1',
+        promptBlockedCase.started.caseId,
+        promptBlockedCase.started.encounterId,
+        ignoredCard.cardId,
+        ignoredCard.timing,
+        JSON.stringify(ignoredCard),
+      )
+    }
+    const ignoredSnapshotPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/encounters/${promptBlockedCase.started.encounterId}/completion`,
+      { headers: { cookie: promptBlockedCase.doctorCookie } },
+    )).json())
+    expect(ignoredSnapshotPreview.canComplete).toBe(true)
+
     const cardId = 'report-arrived:synthetic-high-risk-alert'
     const persistedCard = clinicalPromptCardSchema.parse({
       basedOnFactVersions: [],

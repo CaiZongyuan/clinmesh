@@ -357,6 +357,11 @@ test('门诊西药/中成药混源自动拆方、签发即收费审方、局部�
   await expect(replacementCard).toBeVisible()
   await expect(replacementCard).toContainText('2')
   await expect(page.getByText('外延', { exact: true }).first()).toBeVisible()
-  // 同批拆方并存的 Rx-1 与 Rx-3 加重签后的替换处方并集含全部 7 味药，不误报任何「− 移除 ...」演进徽标
+  // 同批拆方并存的 Rx-1 与 Rx-3 加重签后的替换处方并集含全部 7 味药，不误报任何「− 移除 ...」演进徽标，且正向展示用法用量调整与同批修改历史
   await expect(page.locator('[data-slot="badge"]', { hasText: /^− 移除/ })).toHaveCount(0)
+  await expect(page.locator('[data-slot="badge"]', { hasText: /硝酸甘油片：调整用法用量/ })).toBeVisible()
+  await page.getByRole('button', { name: '查看修改历史', exact: true }).last().click()
+  const historyDialog = page.getByRole('dialog', { name: '处方修改历史', exact: true })
+  await expect(historyDialog).toBeVisible()
+  await expect(historyDialog).toContainText('同批 3 张处方')
 })

@@ -671,9 +671,10 @@ export class ClinicalQualityService {
   #check(context: ActorContext, gate: ClinicalQualityGate, facts: Facts): ClinicalQualityCheck {
     const medications = facts.medications ?? []
     const activeMedications = facts.activeMedications ?? []
-    const combinedMedications = activeMedications.length === 0
-      ? medications
-      : [...medications, ...activeMedications]
+    // 门诊跨方联合安全检查覆盖「本诊有效处方 ∪ 当前草稿」；住院新开医嘱仅对当前拟开药做过敏／极量／肾功红线校验，避免既有在用药误阻无关新医嘱。
+    const crossPrescriptionScope = gate === 'outpatient-prescription' && activeMedications.length > 0
+      ? [...medications, ...activeMedications]
+      : medications
     const redLines: ClinicalQualityRedLine[] = []
     const seenRedLineKeys = new Set<string>()
     const pushRedLine = (finding: ClinicalQualityRedLine) => {
@@ -684,7 +685,7 @@ export class ClinicalQualityService {
     }
     const alerts: ClinicalQualityAlert[] = []
     if (facts.allergyCodes !== undefined) {
-      for (const medication of combinedMedications) {
+      for (const medication of crossPrescriptionScope) {
         const code = 'code' in medication ? medication.code : undefined
         if (code !== undefined && facts.allergyCodes.has(code)) {
           pushRedLine({
@@ -697,17 +698,17 @@ export class ClinicalQualityService {
         }
       }
     }
-    for (const finding of doseLimitFindings(combinedMedications)) pushRedLine(finding)
+    for (const finding of doseLimitFindings(crossPrescriptionScope)) pushRedLine(finding)
     for (const finding of classDuplicationFindings(medications, activeMedications, {
       allowSameCatalogIdWithActive: gate === 'outpatient-prescription',
     })) pushRedLine(finding)
-    const hasRenalMonitoredCombined = combinedMedications.some(
+    const hasRenalMonitoredInScope = crossPrescriptionScope.some(
       medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item)),
     )
-    if (hasRenalMonitoredCombined && facts.renal !== undefined) {
+    if (hasRenalMonitoredInScope && facts.renal !== undefined) {
       const measuredRenal = facts.renal()
-      const combinedRenal = renalMedicationFindings(combinedMedications, measuredRenal)
-      for (const finding of combinedRenal.redLines) pushRedLine(finding)
+      const scopedRenal = renalMedicationFindings(crossPrescriptionScope, measuredRenal)
+      for (const finding of scopedRenal.redLines) pushRedLine(finding)
       if (medications.some(medication => medication.pharmacologyClasses.some(item => (renalMonitoredClasses as readonly string[]).includes(item)))) {
         alerts.push(...renalMedicationFindings(medications, measuredRenal).alerts)
       }

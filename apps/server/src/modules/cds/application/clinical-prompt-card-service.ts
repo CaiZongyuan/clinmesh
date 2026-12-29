@@ -437,6 +437,7 @@ export class ClinicalPromptCardService {
     const virtualNow = this.#outpatient.virtualTime(context)
     const isHighRiskOrBlocking = (card: ClinicalPromptCard): boolean => (
       card.status === 'active'
+      && card.stale !== true
       && (
         card.blockingTier === 'red-line'
         || card.blockingTier === 'alert'
@@ -466,6 +467,10 @@ export class ClinicalPromptCardService {
       true,
     )
     if (reportBundle.cards.some(isHighRiskOrBlocking)) return true
+    const liveEvaluatedCardIds = new Set([
+      ...openBundle.cards.map(card => card.cardId),
+      ...reportBundle.cards.map(card => card.cardId),
+    ])
     const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubject(context, 'outpatient', caseId)
     if (persistedRows.length === 0) return false
     const runtimeSummary = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, virtualNow)
@@ -486,17 +491,30 @@ export class ClinicalPromptCardService {
       const parsed = clinicalPromptCardSchema.safeParse(JSON.parse(row.card_json) as unknown)
       if (!parsed.success) return []
       const card = parsed.data
+      if (card.stale === true) return []
       if (card.cardId.startsWith('rec:') || card.cardId.startsWith('cons:') || card.category === 'guideline-advice') {
         return []
       }
-      if (card.timing === 'encounter-complete' || card.timing === 'order-sign' || card.timing === 'action') {
+      // 仅保留诊次级持久时机；排除草稿选择（order-draft-select）与签批/完诊瞬时卡片
+      if (card.timing !== 'encounter-open' && card.timing !== 'report-arrived') {
         return []
       }
-      if (card.packId !== null && inactivePackIds.has(card.packId)) return []
+      if (card.packId !== null) {
+        if (inactivePackIds.has(card.packId)) return []
+        // 专病包卡片已在上方 live 重算，若当前事实不再命中则忽略历史陈旧快照
+        if (!liveEvaluatedCardIds.has(card.cardId)) return []
+      }
       return [card]
     })
     if (persistedCandidates.length === 0) return false
-    return this.applyDismissalsToCards(context, subject, persistedCandidates).some(isHighRiskOrBlocking)
+    const fullLedger = this.#factLedger.buildInternalLedger(context, subject, {
+      asOf: virtualNow,
+      includeSuperseded: true,
+    })
+    const freshPersisted = markStalePromptCardsForLedger(persistedCandidates, fullLedger)
+      .filter(card => card.stale !== true)
+    if (freshPersisted.length === 0) return false
+    return this.applyDismissalsToCards(context, subject, freshPersisted).some(isHighRiskOrBlocking)
   }
 
   readAdviceHistory(context: ActorContext, caseId: string) {

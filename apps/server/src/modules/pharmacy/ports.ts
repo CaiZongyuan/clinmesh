@@ -429,6 +429,23 @@ export interface PharmacyPort {
     readonly unit?: string | undefined
     readonly displayName: string
   }>
+  readReturnedPrescriptionResolutionSnapshot?(context: RepositoryContext, caseId: string): {
+    readonly returned: ReadonlyArray<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly returnedAt: string
+      readonly returnWatermarkId: string
+    }>
+    readonly candidateReplacements: ReadonlyArray<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly authoredAt: string
+    }>
+    readonly latestActiveNoMedication?: {
+      readonly authoredAt: string
+      readonly conclusionId: string
+    } | undefined
+  }
   findLatestUnresolvedReturnedPrescriptionId?(context: RepositoryContext, caseId: string): string | undefined
   hasUnresolvedReturnedPrescription?(context: RepositoryContext, caseId: string): boolean
   hasPrescriptionDraftState(context: RepositoryContext, caseId: string): boolean

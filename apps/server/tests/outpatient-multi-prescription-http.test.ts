@@ -29,7 +29,10 @@ import {
   insuranceResponseSchema,
 } from '@clinmesh/contracts/insurance'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
-import { deriveOutpatientCaseStatusFromPrescriptions } from '../src/modules/outpatient/domain/outpatient-rules.ts'
+import {
+  deriveOutpatientCaseStatusFromPrescriptions,
+  findUnresolvedReturnedPrescriptionIds,
+} from '../src/modules/outpatient/domain/outpatient-rules.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
@@ -178,6 +181,39 @@ describe('deriveOutpatientCaseStatusFromPrescriptions 聚合状态机', () => {
       requiresLocalPayment: true,
       prescriptions: [],
     })).toBe('completed')
+  })
+
+  it('findUnresolvedReturnedPrescriptionIds 逐张核验多张退回处方，防止单次重开或补开绕过完诊门禁', () => {
+    const twoReturns = [
+      { prescriptionId: 'rx-1', batchId: 'batch-1', returnedAt: '2026-08-24T10:00:00+08:00', returnWatermarkId: 'rev-1' },
+      { prescriptionId: 'rx-2', batchId: 'batch-1', returnedAt: '2026-08-24T10:01:00+08:00', returnWatermarkId: 'rev-2' },
+    ]
+    // 直调路径：2 张退回仅补开 1 张新方 -> 仍剩 1 张未处理
+    expect(findUnresolvedReturnedPrescriptionIds({
+      returned: twoReturns,
+      candidateReplacements: [
+        { prescriptionId: 'rx-3', batchId: 'batch-2', authoredAt: '2026-08-24T10:02:00+08:00' },
+      ],
+    })).toEqual(['rx-2'])
+
+    // 直调路径：2 张退回补开 2 张新方 -> 全部配对完成
+    expect(findUnresolvedReturnedPrescriptionIds({
+      returned: twoReturns,
+      candidateReplacements: [
+        { prescriptionId: 'rx-3', batchId: 'batch-2', authoredAt: '2026-08-24T10:02:00+08:00' },
+        { prescriptionId: 'rx-4', batchId: 'batch-3', authoredAt: '2026-08-24T10:03:00+08:00' },
+      ],
+    })).toEqual([])
+
+    // 变更集路径：已解决较新的 rx-2 但 rx-1 仍未解决 -> 即使有新补开处方仍阻断
+    expect(findUnresolvedReturnedPrescriptionIds({
+      returned: twoReturns,
+      candidateReplacements: [
+        { prescriptionId: 'rx-3', batchId: 'batch-2', authoredAt: '2026-08-24T10:02:00+08:00' },
+        { prescriptionId: 'rx-4', batchId: 'batch-3', authoredAt: '2026-08-24T10:03:00+08:00' },
+      ],
+      resolveChangesetStatus: id => (id === 'rx-2' ? 'resolved' : 'unresolved'),
+    })).toEqual(['rx-1'])
   })
 })
 
@@ -827,6 +863,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       body: JSON.stringify({ expectedVersions: { [visitA.encounterRef]: visitA.encounterVersion }, input: {} }),
     })
     expect(completeARes.status, await completeARes.clone().text()).toBe(200)
+    encounterCompletionResponseSchema.parse(await completeARes.json())
     const billA = billingCaseSchema.parse(await (await visitA.runtime.app.request(
       `/api/his/v1/billing/cases/${visitA.caseId}`,
       { headers: { cookie: visitA.cashier } },
@@ -891,6 +928,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       body: JSON.stringify({ expectedVersions: { [visitB.encounterRef]: visitB.encounterVersion }, input: {} }),
     })
     expect(completeBRes.status, await completeBRes.clone().text()).toBe(200)
+    encounterCompletionResponseSchema.parse(await completeBRes.json())
     const dispenseB = await reviewAndDispense(visitB, rxBLocal!.id)
     expect(dispenseB.status).toBe('completed')
     expect(dispenseB.scenarioStatus).toBe('completed')
@@ -941,6 +979,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
     // 有效医保结算期间撤回 Rx-2 被拦截
     const withdrawBlocked = await withdrawPrescription(visit, rx2)
     expect(withdrawBlocked.status).toBe(409)
+    apiErrorSchema.parse(await withdrawBlocked.json())
 
     // 撤销病例级医保结算后，允许独立撤回未发药的 Rx-2，保留 Rx-1
     const cancelInsRes = await visit.runtime.app.request(`${insurancePath}/cancel`, {
@@ -971,6 +1010,7 @@ describe('门诊西药/中成药多张处方、自动拆方、签发即流转与
       body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: visit.encounterVersion }, input: {} }),
     })
     expect(completeRes.status, await completeRes.clone().text()).toBe(200)
+    encounterCompletionResponseSchema.parse(await completeRes.json())
 
     const billAfterWithdraw = billingCaseSchema.parse(await (await visit.runtime.app.request(
       `/api/his/v1/billing/cases/${visit.caseId}`,

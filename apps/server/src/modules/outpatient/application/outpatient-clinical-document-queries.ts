@@ -228,13 +228,18 @@ export class OutpatientClinicalDocumentQueries {
       if (existing < 0) allItems.push(item)
       else if (item.status === 'incomplete') allItems[existing] = item
     }
+    const hasExtraMedicationIncomplete = extraItems.some(
+      item => item.code === 'medication-conclusion-recorded' && item.status === 'incomplete',
+    )
     const canConfirmNoMedication = signing
       && encounter.status === 'in-progress'
+      && this.#context.hasPharmacy
       && medicationConclusion.enforced
       && !medicationConclusion.recorded
       && !medicationConclusion.hasPendingDraft
       && medicationConclusion.hasActivePrescription !== true
       && !unresolvedReturn
+      && !hasExtraMedicationIncomplete
       && signedDocument !== undefined
       && primary !== 'missing'
       && reportClosure.allClosed

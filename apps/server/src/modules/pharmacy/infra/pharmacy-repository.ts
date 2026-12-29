@@ -2131,13 +2131,29 @@ export class PharmacyRepository {
     }))
   }
 
-  findLatestUnresolvedReturnedPrescriptionId(context: ScopeContext, caseId: string): string | undefined {
-    const latestReturned = z.object({
+  readReturnedPrescriptionResolutionSnapshot(context: ScopeContext, caseId: string): {
+    readonly returned: Array<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly returnedAt: string
+      readonly returnWatermarkId: string
+    }>
+    readonly candidateReplacements: Array<{
+      readonly prescriptionId: string
+      readonly batchId: string
+      readonly authoredAt: string
+    }>
+    readonly latestActiveNoMedication?: {
+      readonly authoredAt: string
+      readonly conclusionId: string
+    } | undefined
+  } {
+    const returnedRows = z.array(z.object({
       prescription_id: z.string(),
       batch_id: z.string(),
       review_id: z.string().nullable(),
       returned_at: z.string(),
-    }).optional().parse(
+    })).parse(
       this.#database.driver.prepare(`
         SELECT p.prescription_id,
           COALESCE(p.batch_id, p.prescription_id) AS batch_id,
@@ -2148,49 +2164,101 @@ export class PharmacyRepository {
           ON r.workspace_id = p.workspace_id AND r.epoch = p.epoch
          AND r.prescription_id = p.prescription_id AND r.status = 'returned'
         WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ? AND p.status = 'returned'
-        ORDER BY COALESCE(r.reviewed_at, p.authored_at) DESC, COALESCE(r.review_id, p.prescription_id) DESC
+        ORDER BY COALESCE(r.reviewed_at, p.authored_at) ASC, COALESCE(r.review_id, p.prescription_id) ASC
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+    if (returnedRows.length === 0) {
+      return { returned: [], candidateReplacements: [] }
+    }
+    const replacementRows = z.array(z.object({
+      prescription_id: z.string(),
+      batch_id: z.string(),
+      authored_at: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT p.prescription_id,
+          COALESCE(p.batch_id, p.prescription_id) AS batch_id,
+          p.authored_at
+        FROM prescription AS p
+        LEFT JOIN prescription_withdrawal AS w
+          ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
+        WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
+          AND p.status NOT IN ('draft', 'withdrawn', 'returned')
+          AND w.withdrawal_id IS NULL
+        ORDER BY p.authored_at ASC, p.prescription_id ASC
+      `).all(context.workspaceId, context.epoch, caseId),
+    )
+    const latestNoMed = z.object({
+      conclusion_id: z.string(),
+      authored_at: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT c.conclusion_id, c.authored_at
+        FROM no_medication_conclusion AS c
+        LEFT JOIN no_medication_conclusion_withdrawal AS w
+          ON w.workspace_id = c.workspace_id AND w.epoch = c.epoch AND w.conclusion_id = c.conclusion_id
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+          AND w.withdrawal_id IS NULL
+        ORDER BY c.authored_at DESC, c.conclusion_id DESC
         LIMIT 1
       `).get(context.workspaceId, context.epoch, caseId),
     )
-    if (latestReturned === undefined) return undefined
-    const returnWatermarkId = latestReturned.review_id ?? latestReturned.prescription_id
-    const newerActiveRx = this.#database.driver.prepare(`
-      SELECT 1 FROM prescription AS p
-      LEFT JOIN prescription_withdrawal AS w
-        ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
-      WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
-        AND p.status NOT IN ('draft', 'withdrawn', 'returned')
-        AND w.withdrawal_id IS NULL
-        AND COALESCE(p.batch_id, p.prescription_id) != ?
-        AND (p.authored_at > ? OR (p.authored_at = ? AND p.prescription_id > ?))
-      LIMIT 1
-    `).get(
-      context.workspaceId,
-      context.epoch,
-      caseId,
-      latestReturned.batch_id,
-      latestReturned.returned_at,
-      latestReturned.returned_at,
-      returnWatermarkId,
-    )
-    if (newerActiveRx !== undefined) return undefined
-    const newerNoMed = this.#database.driver.prepare(`
-      SELECT 1 FROM no_medication_conclusion AS c
-      LEFT JOIN no_medication_conclusion_withdrawal AS w
-        ON w.workspace_id = c.workspace_id AND w.epoch = c.epoch AND w.conclusion_id = c.conclusion_id
-      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
-        AND w.withdrawal_id IS NULL
-        AND (c.authored_at > ? OR (c.authored_at = ? AND c.conclusion_id > ?))
-      LIMIT 1
-    `).get(
-      context.workspaceId,
-      context.epoch,
-      caseId,
-      latestReturned.returned_at,
-      latestReturned.returned_at,
-      returnWatermarkId,
-    )
-    return newerNoMed === undefined ? latestReturned.prescription_id : undefined
+    return {
+      returned: returnedRows.map(row => ({
+        prescriptionId: row.prescription_id,
+        batchId: row.batch_id,
+        returnedAt: row.returned_at,
+        returnWatermarkId: row.review_id ?? row.prescription_id,
+      })),
+      candidateReplacements: replacementRows.map(row => ({
+        prescriptionId: row.prescription_id,
+        batchId: row.batch_id,
+        authoredAt: row.authored_at,
+      })),
+      ...(latestNoMed === undefined
+        ? {}
+        : {
+            latestActiveNoMedication: {
+              authoredAt: latestNoMed.authored_at,
+              conclusionId: latestNoMed.conclusion_id,
+            },
+          }),
+    }
+  }
+
+  findLatestUnresolvedReturnedPrescriptionId(context: ScopeContext, caseId: string): string | undefined {
+    const snapshot = this.readReturnedPrescriptionResolutionSnapshot(context, caseId)
+    if (snapshot.returned.length === 0) return undefined
+    const usedReplacements = new Set<string>()
+    let latestUnresolved: string | undefined
+    for (const item of snapshot.returned) {
+      if (
+        snapshot.latestActiveNoMedication !== undefined
+        && (
+          snapshot.latestActiveNoMedication.authoredAt > item.returnedAt
+          || (
+            snapshot.latestActiveNoMedication.authoredAt === item.returnedAt
+            && snapshot.latestActiveNoMedication.conclusionId > item.returnWatermarkId
+          )
+        )
+      ) {
+        continue
+      }
+      const matched = snapshot.candidateReplacements.find(candidate => (
+        !usedReplacements.has(candidate.prescriptionId)
+        && candidate.batchId !== item.batchId
+        && (
+          candidate.authoredAt > item.returnedAt
+          || (candidate.authoredAt === item.returnedAt && candidate.prescriptionId > item.returnWatermarkId)
+        )
+      ))
+      if (matched !== undefined) {
+        usedReplacements.add(matched.prescriptionId)
+      } else {
+        latestUnresolved = item.prescriptionId
+      }
+    }
+    return latestUnresolved
   }
 
   hasUnresolvedReturnedPrescription(context: ScopeContext, caseId: string): boolean {

@@ -283,22 +283,22 @@ flows:
         branches: []
 
       - id: GW-POST-COMPLETE-DISPENSE
-        name: 临床完诊后本院处方缴费与发药分流
+        name: 本院处方签发即流转与完诊后剩余履约聚合分流
         activityType: XOR_GATEWAY
         branches:
-          - branchName: 存在本院药房待发处方进入收费与药房
+          - branchName: 存在未缴费或待发药的本院有效处方（签发即开放收费与药房，完诊后继续聚合跟踪至全部发药完成）
             targetActivity: ACT-CASHIER-COLLECT-RX
-            condition: prescription.catalogSource == "hospital-pharmacy" && prescription.status == "signed"
+            condition: activeHospitalPrescriptions.some(rx => rx.status == "signed" || rx.status == "paid")
             isDefault: true
-            label: 本院处方待收费发药
-          - branchName: 外延处方或无需用药临床完诊结束
+            label: 本院处方待收费或待发药
+          - branchName: 全部本院处方已发药，或仅外延处方／已确认无需用药结束临床接诊
             targetActivity: ACT-END-ENCOUNTER-COMPLETED
-            condition: prescription == null || prescription.catalogSource == "national-reference"
+            condition: activeHospitalPrescriptions.every(rx => rx.status == "dispensed")
             isDefault: false
-            label: 无本院发药任务（Encounter completed）
+            label: 无待履约本院发药任务（Encounter completed）
 
       - id: ACT-CASHIER-COLLECT-RX
-        name: 收费员收取完诊后本院处方药费
+        name: 收费员收取已签发本院处方药费（签发即开放，支持分张／合并收款与病例级医保结算）
         activityType: USER_TASK
         roleRef: ROLE-CASHIER
         behaviorRef: BEH-PAY-CONFIRM

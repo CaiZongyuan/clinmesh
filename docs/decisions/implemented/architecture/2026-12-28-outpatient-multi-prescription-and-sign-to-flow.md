@@ -27,6 +27,6 @@ Status: implemented
 
 ## Consequences
 
-- 数据库迁移、纯复数接口、收费/药房按处方独立流转、`CommandExecutor` 历史重放兼容、单轨 `ClinicalChangeset` 1→N 裂变提交/恢复及多张处方全角色前端工作面均已落地，需持续通过 `outpatient-multi-prescription-migration.test.ts`、`outpatient-multi-prescription-http.test.ts`、`outpatient-multi-prescription-changeset.test.ts` 与前端组件单测及 `outpatient-multi-prescription.spec.ts` 守卫 `canonicalStateHash`、外键完整性、局部退回隔离与并发版本边界。
+- 数据库迁移、纯复数接口、收费/药房按处方独立流转、`CommandExecutor` 历史重放兼容、单轨 `ClinicalChangeset` 1→N 裂变提交/恢复及多张处方全角色前端工作面均已落地，由服务端迁移与多方 HTTP/变更集回归测试、前端组件单测及跨岗位 Playwright E2E 持续守卫 `canonicalStateHash`、外键完整性、局部退回隔离与并发版本边界。
 - 临床页面与操作入口必须以每张处方 ID 为粒度（例如撤回任意一张未发药的有效处方），避免默认取 `prescriptions[0]` 导致首张已发药后无法撤回其余处方。
 - 排除范围：中药饮片（`herbal-decoction`）拆方与煎服规则不在本次范围，由预留分类枚举解耦承接；门诊医保保持病例级打包结算，不提供按单张处方部分撤销医保分摊的能力（撤回已参保处方须先整单撤销并按需重算）。

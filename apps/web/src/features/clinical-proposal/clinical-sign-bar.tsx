@@ -262,9 +262,31 @@ export function ClinicalSignBar({
   const groupSelectorOpen = openPopover === 'scope'
   const singleIssuePopoverOpen = openPopover === 'issues'
   const approvalsExpanded = openPopover === 'approvals'
+  const scopeClosedInCurrentTickRef = useRef(false)
+  const suppressNextScopePillClickRef = useRef(false)
   const handlePopoverOpenChange = useCallback((kind: 'scope' | 'issues' | 'approvals', open: boolean) => {
-    setOpenPopover(current => (open ? kind : current === kind ? null : current))
+    setOpenPopover((current) => {
+      if (!open && kind === 'scope' && current === 'scope') {
+        scopeClosedInCurrentTickRef.current = true
+        queueMicrotask(() => { scopeClosedInCurrentTickRef.current = false })
+      }
+      return open ? kind : current === kind ? null : current
+    })
   }, [])
+  const handleScopePillPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    if (groupSelectorOpen || scopeClosedInCurrentTickRef.current) {
+      suppressNextScopePillClickRef.current = true
+    }
+  }
+  const handleScopePillClick = () => {
+    if (suppressNextScopePillClickRef.current) {
+      suppressNextScopePillClickRef.current = false
+      handlePopoverOpenChange('scope', false)
+      return
+    }
+    handlePopoverOpenChange('scope', !groupSelectorOpen)
+  }
 
   // 预演与确认状态
   const [confirmation, setConfirmation] = useState<{
@@ -765,8 +787,15 @@ export function ClinicalSignBar({
         ? (zh ? '已同步移出依赖前置病历／主诊断的检验或处方分组。' : 'Removed dependent order groups requiring note/diagnosis.')
         : null
     if (nextSelectedIds.length === 0) {
-      setUnselectedIds(nextUnselectedIds)
-      resetConfirmation()
+      setModalScopeNotice(
+        syncNotice === 'auto-removed-dependents'
+          ? (zh
+            ? '移出前置病历／主诊断后本次已无可独立签批的分组，请先前往修改前置项。'
+            : 'Removing the prerequisite leaves no independent groups to sign; edit the prerequisite first.')
+          : (zh
+            ? '至少需保留 1 个签批分组；如需放弃本次核对，请点击「返回修改」。'
+            : 'Keep at least one group selected, or choose Cancel to return.'),
+      )
       return
     }
     void runPreviewForGroups(nextSelectedIds, {
@@ -777,6 +806,20 @@ export function ClinicalSignBar({
         setModalScopeNotice(nextScopeNotice)
       },
     })
+  }
+
+  const canRemoveGroupInModal = (groupId: string): boolean => {
+    if (activePreview === null || activePreview.groups.length <= 1) return false
+    const currentPreviewSet = new Set(activePreview.selectedGroupIds)
+    const effectiveUnselected = new Set(
+      signableGroups.filter(group => !currentPreviewSet.has(group.groupId)).map(group => group.groupId),
+    )
+    const { nextSelectedIds } = resolveModalScopeToggle(prerequisiteContext, {
+      groupId,
+      checked: false,
+      currentUnselectedIds: effectiveUnselected,
+    })
+    return nextSelectedIds.length > 0
   }
 
   const handleSkipBlockedInModal = () => {
@@ -1080,11 +1123,12 @@ export function ClinicalSignBar({
             type="button"
             size="xs"
             variant="outline"
+            aria-expanded={groupSelectorOpen}
             data-changeset-blocker-pill="true"
             className={pillClass}
             title={zh ? '点击查看预演问题并定位修改' : 'View preview issues'}
-            onPointerDown={event => event.stopPropagation()}
-            onClick={() => handlePopoverOpenChange('scope', !groupSelectorOpen)}
+            onPointerDown={handleScopePillPointerDown}
+            onClick={handleScopePillClick}
           >
             <span className={dotClass} aria-hidden="true" />
             <span className="truncate">{pillLabel}</span>
@@ -1149,10 +1193,11 @@ export function ClinicalSignBar({
           type="button"
           size="xs"
           variant="outline"
+          aria-expanded={groupSelectorOpen}
           data-changeset-prereq-pill="true"
           className="h-7 min-w-0 max-w-full shrink border-warning/40 bg-warning/10 px-2 text-xs text-warning hover:bg-warning/15 hover:text-warning"
-          onPointerDown={event => event.stopPropagation()}
-          onClick={() => handlePopoverOpenChange('scope', !groupSelectorOpen)}
+          onPointerDown={handleScopePillPointerDown}
+          onClick={handleScopePillClick}
         >
           <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">{zh ? '缺少前置病历/主诊断' : 'Missing prerequisites'}</span>
@@ -1505,6 +1550,7 @@ export function ClinicalSignBar({
           overrideReasonCode={overrideReasonCode}
           overrideNote={overrideNote}
           totalUnadoptedDrafts={totalUnadoptedDrafts}
+          canRemoveGroup={canRemoveGroupInModal}
           labelForGroup={labelForGroup}
           onOpenChange={(open) => {
             if (!open && !signPending) {
