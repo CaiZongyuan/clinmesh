@@ -74,7 +74,19 @@ export function ResearchSpace({
   const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
   const [isExporting, setIsExporting] = useState(false)
   const [activeResearchTab, setActiveResearchTab] = useState<'cohort' | 'medical-spatial'>('cohort')
+  const [medicalSpatialTabMounted, setMedicalSpatialTabMounted] = useState(false)
   const medicalSpatialEnabled = useIsPluginEnabled('medical-spatial')
+  const researchScopeKey = `${session.user.id}:${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`
+
+  useEffect(() => {
+    setMedicalSpatialTabMounted(false)
+  }, [researchScopeKey, medicalSpatialEnabled])
+
+  useEffect(() => {
+    if (medicalSpatialEnabled && activeResearchTab === 'medical-spatial') {
+      setMedicalSpatialTabMounted(true)
+    }
+  }, [activeResearchTab, medicalSpatialEnabled])
   const capabilitiesQuery = useRuntimeCapabilities()
   const csvExportAllowed = isClinicalResearchCsvExportAllowed(capabilitiesQuery.data)
 
@@ -318,12 +330,18 @@ export function ResearchSpace({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      {showMedicalSpatial ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3">
+      {medicalSpatialEnabled && (showMedicalSpatial || medicalSpatialTabMounted) ? (
+        <div
+          aria-hidden={!showMedicalSpatial || undefined}
+          className={showMedicalSpatial ? 'flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3' : 'hidden'}
+          data-keepalive-hidden={showMedicalSpatial ? undefined : 'true'}
+          inert={!showMedicalSpatial || undefined}
+        >
           {workbenchSwitcher}
           <MedicalSpatialWorkbenchSlot locale={locale} session={session} />
         </div>
-      ) : (
+      ) : null}
+      {showMedicalSpatial ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="mx-auto flex max-w-5xl flex-col gap-5 pb-12">
             {workbenchSwitcher}

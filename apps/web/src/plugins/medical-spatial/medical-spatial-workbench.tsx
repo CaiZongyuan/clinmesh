@@ -1,9 +1,10 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
-import type { MedicalSpatialSessionResponse } from '@clinmesh/contracts/medical-spatial'
+import type { MedicalSpatialSessionResponse, MedicalSpatialStatusResponse } from '@clinmesh/contracts/medical-spatial'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@clinmesh/ui/components/popover'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
@@ -12,7 +13,6 @@ import {
   InfoIcon,
   PlayIcon,
   RefreshCwIcon,
-  ShieldCheckIcon,
   SquareIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -30,6 +30,108 @@ import { MedicalSpatialFrame } from './medical-spatial-frame.tsx'
 export interface MedicalSpatialWorkbenchProps {
   readonly locale: WorkspaceLocale
   readonly session: SessionContext
+}
+
+function TechnicalDetailsPopover({
+  locale,
+  statusData,
+  isFetching,
+  onRefresh,
+  compact = false,
+}: {
+  readonly locale: WorkspaceLocale
+  readonly statusData: MedicalSpatialStatusResponse
+  readonly isFetching: boolean
+  readonly onRefresh: () => void
+  readonly compact?: boolean | undefined
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          compact ? (
+            <Button
+              aria-label={zh ? '查看连接与技术详情' : 'View connection & technical details'}
+              className="size-6 text-muted-foreground"
+              data-testid="medical-spatial-tech-details-btn"
+              size="icon-xs"
+              title={zh ? '连接与技术详情' : 'Technical details'}
+              type="button"
+              variant="ghost"
+            />
+          ) : (
+            <Button
+              className="text-muted-foreground"
+              data-testid="medical-spatial-tech-details-btn"
+              size="xs"
+              type="button"
+              variant="ghost"
+            />
+          )
+        }
+      >
+        <InfoIcon aria-hidden="true" className="size-3.5" />
+        {compact ? null : <span>{zh ? '技术详情' : 'Details'}</span>}
+      </PopoverTrigger>
+      <PopoverContent
+        align={compact ? 'start' : 'end'}
+        className="w-80 space-y-2.5 p-3 text-xs"
+        data-testid="medical-spatial-tech-details-popover"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <PopoverTitle className="text-xs font-semibold">
+            {zh ? '三维影像引擎详情' : '3D Imaging Engine Details'}
+          </PopoverTitle>
+          <Button
+            disabled={isFetching}
+            onClick={onRefresh}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            <RefreshCwIcon aria-hidden="true" className="size-3" />
+            <span>{zh ? '刷新状态' : 'Refresh'}</span>
+          </Button>
+        </div>
+        <dl className="space-y-1.5 text-muted-foreground">
+          <div className="flex items-center justify-between gap-2">
+            <dt>{zh ? '引擎状态' : 'Runtime'}</dt>
+            <dd className="font-medium text-foreground">
+              {statusData.state === 'ready'
+                ? (zh ? '已就绪' : 'Ready')
+                : statusData.state === 'degraded'
+                  ? (zh ? '部分功能降级' : 'Degraded')
+                  : (zh ? '未配置' : 'Unavailable')}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt>{zh ? 'Python 计算引擎' : 'Python Engine'}</dt>
+            <dd className="font-medium text-foreground">
+              {statusData.pythonWorkerAvailable
+                ? (zh ? 'Python 3.12 就绪' : 'Python 3.12 ready')
+                : (zh ? '未就绪 / 降级' : 'Unavailable')}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt>{zh ? '当前活跃会话' : 'Active sessions'}</dt>
+            <dd className="font-medium tabular-nums text-foreground">{statusData.activeLeaseCount}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt>{zh ? '本机文件导出' : 'Local export'}</dt>
+            <dd className="font-medium text-foreground">
+              {statusData.exportAllowed ? (zh ? '允许' : 'Allowed') : (zh ? '策略受限' : 'Restricted')}
+            </dd>
+          </div>
+        </dl>
+        <p className="border-t pt-2 leading-relaxed text-muted-foreground">
+          {zh
+            ? '科研影像与标注仅独立保存于本机工作空间，不写入临床病历库；影像像素不对智能体开放。'
+            : 'Research volumes and annotations are isolated locally and never written to clinical records; imaging pixels are never exposed to AI agents.'}
+        </p>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 export function MedicalSpatialWorkbench({
@@ -51,6 +153,8 @@ export function MedicalSpatialWorkbench({
     queryFn: ({ signal }) => getMedicalSpatialStatus(signal, session.actor.practitionerRoleId),
     retry: false,
   })
+  const refetchStatusRef = useRef(statusQuery.refetch)
+  refetchStatusRef.current = statusQuery.refetch
 
   const releaseActiveSession = useCallback(() => {
     const previous = activeSessionRef.current
@@ -60,7 +164,11 @@ export function MedicalSpatialWorkbench({
     void releaseMedicalSpatialLease(previous.leaseId, {
       keepalive: true,
       practitionerRoleId: session.actor.practitionerRoleId,
-    }).catch(() => undefined)
+    })
+      .then(() => {
+        void refetchStatusRef.current()
+      })
+      .catch(() => undefined)
   }, [session.actor.practitionerRoleId])
 
   // Destroy active iframe & release lease immediately whenever user, workspace, epoch, or role changes.
@@ -90,6 +198,7 @@ export function MedicalSpatialWorkbench({
         return
       }
       setActiveSession(created)
+      void refetchStatusRef.current()
     },
     onError: (error) => {
       setSessionError(getWorkspaceErrorMessage(error, messages))
@@ -111,31 +220,6 @@ export function MedicalSpatialWorkbench({
   const statusData = statusQuery.data
   const disabledByServer = statusQuery.isError && isModuleDisabledError(statusQuery.error)
 
-  const runtimeStatusBadges = statusData !== undefined ? (
-    <>
-      <Badge variant={statusData.state === 'ready' ? 'success' : statusData.state === 'degraded' ? 'warning' : 'destructive'}>
-        {statusData.state === 'ready'
-          ? (zh ? '运行时就绪' : 'Runtime ready')
-          : statusData.state === 'degraded'
-            ? (zh ? '降级运行' : 'Degraded')
-            : (zh ? '未配置外部运行时' : 'Runtime unavailable')}
-      </Badge>
-      <Badge variant={statusData.pythonWorkerAvailable ? 'outline' : 'warning'}>
-        {statusData.pythonWorkerAvailable
-          ? (zh ? 'Python 3.12 Worker 就绪' : 'Python 3.12 Worker ready')
-          : (zh ? 'Python Worker 缺失/降级' : 'Python Worker missing')}
-      </Badge>
-      <span className="inline-flex items-center gap-1 text-muted-foreground">
-        <ShieldCheckIcon aria-hidden="true" className="size-3.5 text-success" />
-        <span>
-          {zh
-            ? `活跃租约 ${statusData.activeLeaseCount} · 零像素智能体隔离`
-            : `Active leases: ${statusData.activeLeaseCount} · Zero-pixel agent isolation`}
-        </span>
-      </span>
-    </>
-  ) : null
-
   return (
     <div
       className={activeSession === null
@@ -151,15 +235,13 @@ export function MedicalSpatialWorkbench({
                 <div className="flex flex-wrap items-center gap-2">
                   <BoxIcon aria-hidden="true" className="size-4 text-info" />
                   <CardTitle className="text-base">
-                    {zh ? '影像空间工作台（Medical Spatial）' : 'Medical Spatial 3D Imaging Workbench'}
+                    {zh ? '三维影像工作台' : '3D Imaging Workbench'}
                   </CardTitle>
-                  <Badge variant="outline">{zh ? 'Zone 2 隔离' : 'Zone 2 Isolated'}</Badge>
-                  <Badge variant="secondary">{zh ? '内置助手关闭' : 'Built-in Assistant OFF'}</Badge>
                 </div>
                 <CardDescription className="text-xs">
                   {zh
-                    ? '通过本机受管回环侧车提供 DICOM / NIfTI 三维浏览、交互式笔刷分割、3D 表面重建与定量体积测量；工作空间独立存放于 `.data/medical-spatial/`，不写入业务库。'
-                    : 'Managed local loopback sidecar for 3D DICOM/NIfTI exploration, interactive segmentation, 3D surface reconstruction, and volumetric measurement, isolated under `.data/medical-spatial/`.'}
+                    ? '支持 DICOM / NIfTI 三维浏览、交互式笔刷分割、3D 表面重建与体积测量；科研项目独立保存于本机，不影响临床正式病历。'
+                    : 'Explore 3D DICOM/NIfTI volumes, interactive segmentation, 3D surface reconstruction, and volumetric measurement locally without modifying clinical records.'}
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -171,7 +253,7 @@ export function MedicalSpatialWorkbench({
                   variant="ghost"
                 >
                   <RefreshCwIcon aria-hidden="true" className="size-3.5" />
-                  <span>{zh ? '刷新状态' : 'Refresh status'}</span>
+                  <span>{zh ? '刷新状态' : 'Refresh'}</span>
                 </Button>
                 <Button
                   agentResponsibility
@@ -184,10 +266,10 @@ export function MedicalSpatialWorkbench({
                   <PlayIcon aria-hidden="true" className="size-3.5" />
                   <span>
                     {openMutation.isPending
-                      ? (zh ? '正在启动侧车…' : 'Starting sidecar…')
+                      ? (zh ? '正在打开工作台…' : 'Opening workbench…')
                       : statusData?.writeAllowed === false
                         ? (zh ? '以只读模式打开工作台' : 'Open read-only workbench')
-                        : (zh ? '打开三维影像工作台' : 'Launch 3D Workbench')}
+                        : (zh ? '打开三维影像工作台' : 'Open 3D Workbench')}
                   </span>
                 </Button>
               </div>
@@ -196,29 +278,41 @@ export function MedicalSpatialWorkbench({
 
           <CardContent className="space-y-3">
             {statusQuery.isLoading ? (
-              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-16 w-full" />
             ) : disabledByServer ? (
               <Alert data-testid="medical-spatial-disabled-alert">
                 <InfoIcon aria-hidden="true" />
-                <AlertTitle>{zh ? 'Medical Spatial 插件未启用' : 'Medical Spatial plugin is disabled'}</AlertTitle>
+                <AlertTitle>{zh ? '三维影像工作台未启用' : '3D Imaging Workbench is disabled'}</AlertTitle>
                 <AlertDescription className="text-xs">
                   {zh
-                    ? '请在「设置 → 模块与数据包」中启用 `medical-spatial` 可选插件并重启服务。'
-                    : 'Enable the optional `medical-spatial` plugin in Settings → Modules & Data Packs and restart.'}
+                    ? '请在「设置 → 模块与数据包」中启用三维影像模块并重启服务。'
+                    : 'Enable the 3D imaging module in Settings → Modules & Data Packs and restart.'}
                 </AlertDescription>
               </Alert>
             ) : statusQuery.isError ? (
               <Alert data-testid="medical-spatial-status-error" variant="destructive">
                 <AlertTriangleIcon aria-hidden="true" />
-                <AlertTitle>{zh ? '无法读取侧车状态' : 'Unable to check sidecar status'}</AlertTitle>
+                <AlertTitle>{zh ? '无法读取服务状态' : 'Unable to check service status'}</AlertTitle>
                 <AlertDescription className="text-xs">
                   {getWorkspaceErrorMessage(statusQuery.error, messages)}
                 </AlertDescription>
               </Alert>
             ) : statusData !== undefined ? (
               <>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  {runtimeStatusBadges}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant={statusData.state === 'ready' ? 'success' : statusData.state === 'degraded' ? 'warning' : 'destructive'}>
+                    {statusData.state === 'ready'
+                      ? (zh ? '服务就绪' : 'Ready')
+                      : statusData.state === 'degraded'
+                        ? (zh ? '部分功能降级' : 'Degraded')
+                        : (zh ? '服务暂不可用' : 'Unavailable')}
+                  </Badge>
+                  <TechnicalDetailsPopover
+                    isFetching={statusQuery.isFetching}
+                    locale={locale}
+                    onRefresh={() => void statusQuery.refetch()}
+                    statusData={statusData}
+                  />
                 </div>
 
                 {statusData.degradedMessage !== null ? (
@@ -229,8 +323,8 @@ export function MedicalSpatialWorkbench({
                     <AlertTriangleIcon aria-hidden="true" />
                     <AlertTitle>
                       {statusData.available
-                        ? (zh ? '三维影像工作台处于降级状态' : '3D imaging workbench is running in degraded mode')
-                        : (zh ? '三维影像外部运行时未就绪' : 'External Medical Spatial runtime is not ready')}
+                        ? (zh ? '三维影像工作台当前部分功能受限' : '3D imaging workbench is running in degraded mode')
+                        : (zh ? '三维影像服务尚未就绪' : '3D imaging service is not ready')}
                     </AlertTitle>
                     <AlertDescription className="text-xs">{statusData.degradedMessage}</AlertDescription>
                   </Alert>
@@ -241,7 +335,7 @@ export function MedicalSpatialWorkbench({
             {sessionError !== null ? (
               <Alert data-testid="medical-spatial-session-error" variant="destructive">
                 <AlertTriangleIcon aria-hidden="true" />
-                <AlertTitle>{zh ? '无法建立三维影像会话' : 'Failed to start 3D imaging session'}</AlertTitle>
+                <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
                 <AlertDescription className="text-xs">{sessionError}</AlertDescription>
               </Alert>
             ) : null}
@@ -252,44 +346,34 @@ export function MedicalSpatialWorkbench({
           {sessionError !== null ? (
             <Alert className="shrink-0" data-testid="medical-spatial-session-error" variant="destructive">
               <AlertTriangleIcon aria-hidden="true" />
-              <AlertTitle>{zh ? '无法建立三维影像会话' : 'Failed to start 3D imaging session'}</AlertTitle>
+              <AlertTitle>{zh ? '无法打开三维影像工作台' : 'Failed to open 3D imaging workbench'}</AlertTitle>
               <AlertDescription className="text-xs">{sessionError}</AlertDescription>
             </Alert>
           ) : null}
           <MedicalSpatialFrame
             fillHeight
             headerActions={(
-              <>
-                <Button
-                  disabled={statusQuery.isFetching}
-                  onClick={() => void statusQuery.refetch()}
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <RefreshCwIcon aria-hidden="true" className="size-3" />
-                  <span>{zh ? '刷新状态' : 'Refresh'}</span>
-                </Button>
-                <Button
-                  agentResponsibility
-                  data-testid="medical-spatial-stop-btn"
-                  onClick={stopWorkbench}
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  <SquareIcon aria-hidden="true" className="size-3" />
-                  <span>{zh ? '关闭并释放租约' : 'Close & release lease'}</span>
-                </Button>
-              </>
+              <Button
+                agentResponsibility
+                data-testid="medical-spatial-stop-btn"
+                onClick={stopWorkbench}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <SquareIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '关闭工作台' : 'Close'}</span>
+              </Button>
             )}
-            headerBadges={(
-              <>
-                <Badge variant="outline">{zh ? 'Zone 2 隔离' : 'Zone 2 Isolated'}</Badge>
-                <Badge variant="secondary">{zh ? '内置助手关闭' : 'Built-in Assistant OFF'}</Badge>
-                {runtimeStatusBadges}
-              </>
-            )}
+            headerInfo={statusData !== undefined ? (
+              <TechnicalDetailsPopover
+                compact
+                isFetching={statusQuery.isFetching}
+                locale={locale}
+                onRefresh={() => void statusQuery.refetch()}
+                statusData={statusData}
+              />
+            ) : undefined}
             key={`${scopeKey}:${activeSession.leaseId}`}
             locale={locale}
             onRetry={() => launchWorkbench(activeSession.readOnly)}

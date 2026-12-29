@@ -133,6 +133,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+  const [mountedResearchScopeKey, setMountedResearchScopeKey] = useState<string | null>(null)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
 
   const session = useQuery({
@@ -183,6 +184,27 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const worldMode = session.data?.worldMode
   const enabledModules = session.data?.enabledModules
   const demoProfile = session.data?.demoProfile
+  const sessionScopeKey = getSessionScopeKey(session.data)
+  const medicalSpatialPluginEnabled = pluginEnabledModules.includes('medical-spatial')
+  const researchSectionVisible = session.data !== undefined
+    && activeSection === 'researchSpace'
+    && isAppSectionEnabled('researchSpace', session.data.enabledModules, runtimeDisabled, session.data.demoProfile)
+
+  useEffect(() => {
+    if (sessionScopeKey === null || !medicalSpatialPluginEnabled) {
+      setMountedResearchScopeKey(null)
+      return
+    }
+    if (researchSectionVisible) {
+      setMountedResearchScopeKey(sessionScopeKey)
+      return
+    }
+    if (isSettingsSection(activeSection)) {
+      setMountedResearchScopeKey(null)
+      return
+    }
+    setMountedResearchScopeKey(current => (current === sessionScopeKey ? current : null))
+  }, [activeSection, medicalSpatialPluginEnabled, researchSectionVisible, sessionScopeKey])
 
   useEffect(() => {
     if (worldMode !== 'sandbox') return
@@ -281,6 +303,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const sectionDisabledByDemoProfile = !sectionEnabled
     && session.data.demoProfile === 'm1-outpatient'
     && (effectiveSection === 'careOperations' || effectiveSection === 'inpatient')
+  const showResearchSpace = sectionEnabled && effectiveSection === 'researchSpace'
+  const keepResearchMounted = showResearchSpace || (
+    !isSettingsSection(effectiveSection)
+    && medicalSpatialPluginEnabled
+    && sessionScopeKey !== null
+    && mountedResearchScopeKey === sessionScopeKey
+  )
   const zh = preferences.locale === 'zh-CN'
 
   return (
@@ -314,7 +343,23 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
           </Alert>
         ) : null}
-        {!sectionEnabled ? (
+        {keepResearchMounted ? (
+          <div
+            aria-hidden={!showResearchSpace || undefined}
+            className={showResearchSpace ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+            data-keepalive-hidden={showResearchSpace ? undefined : 'true'}
+            data-testid="research-space-keepalive-host"
+            inert={!showResearchSpace || undefined}
+          >
+            <ClinicalResearchSpaceSlot
+              key={sessionScopeKey ?? 'research-space'}
+              locale={preferences.locale}
+              onNavigate={path => handleJump(path)}
+              session={session.data}
+            />
+          </div>
+        ) : null}
+        {showResearchSpace ? null : !sectionEnabled ? (
           <section className="mx-auto flex w-full max-w-lg flex-col justify-center gap-3 p-6">
             <Card>
               <CardHeader>
@@ -370,13 +415,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             onNavigate={path => handleJump(path)}
             session={session.data}
           />
-        ) : effectiveSection === 'researchSpace' ? (
-          <ClinicalResearchSpaceSlot
-            locale={preferences.locale}
-            onNavigate={path => handleJump(path)}
-            session={session.data}
-          />
-        ) : (
+        ) : effectiveSection === 'researchSpace' ? null : (
           <RoleWorkspace
             activeSection={effectiveSection}
             locale={preferences.locale}

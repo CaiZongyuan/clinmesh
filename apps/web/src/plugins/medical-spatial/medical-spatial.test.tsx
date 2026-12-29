@@ -327,6 +327,10 @@ describe('Medical Spatial web plugin (M03 & M04)', () => {
       expect(screen.getByTestId('medical-spatial-workbench-degraded-alert')).toBeTruthy()
     })
     expect((screen.getByTestId('medical-spatial-launch-btn') as HTMLButtonElement).disabled).toBe(true)
+    // Clinician-facing UI omits internal architecture jargon badges (Zone 2 / built-in assistant off)
+    expect(screen.queryByText('Zone 2 隔离')).toBeNull()
+    expect(screen.queryByText('内置助手关闭')).toBeNull()
+    expect(screen.getByTestId('medical-spatial-tech-details-btn')).toBeTruthy()
     cleanup()
 
     vi.useFakeTimers()

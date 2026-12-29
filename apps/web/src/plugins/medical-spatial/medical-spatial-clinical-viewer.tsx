@@ -113,8 +113,8 @@ export function MedicalSpatialClinicalViewer({
         <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" />
         <span>
           {zh
-            ? '正在核验影像权限并建立只读三维 MPR 阅片会话…'
-            : 'Verifying study permissions and initializing read-only 3D MPR session…'}
+            ? '正在加载胸部 CT 三维视图…'
+            : 'Loading 3D chest CT viewer…'}
         </span>
       </div>
     )
@@ -161,7 +161,7 @@ export function MedicalSpatialClinicalViewer({
       readOnly
       session={boundSession.session}
       testId="medical-spatial-clinical-frame"
-      title={zh ? '胸部 CT 三维 MPR（只读）' : 'Chest CT 3D MPR (Read-only)'}
+      title={zh ? '胸部 CT 三维 MPR' : 'Chest CT 3D MPR'}
     />
   )
 }

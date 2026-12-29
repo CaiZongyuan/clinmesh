@@ -382,10 +382,26 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     await page.getByLabel('账户密码').fill(server.password)
     await page.getByRole('button', { name: '登录', exact: true }).click()
 
-    // 2. /research 3D Spatial Workbench: real handshake + zero token in iframe URL + lease release
+    // 2. /research 3D Spatial Workbench: real handshake + zero token in iframe URL + same-scope keep-alive + lease release
     await expect(page.getByTestId('medical-spatial-workbench')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByTestId('medical-spatial-workbench')).toContainText('运行时就绪')
-    await expect(page.getByTestId('medical-spatial-workbench')).toContainText('Python 3.12 Worker 就绪')
+    await expect(page.getByTestId('medical-spatial-workbench')).toContainText('服务就绪')
+    await expect(page.getByText('Zone 2 隔离')).toHaveCount(0)
+    await expect(page.getByText('内置助手关闭')).toHaveCount(0)
+    await page.getByTestId('medical-spatial-tech-details-btn').click()
+    await expect(page.getByTestId('medical-spatial-tech-details-popover')).toContainText('Python 3.12 就绪')
+    await page.keyboard.press('Escape')
+
+    let researchSessionCreateCount = 0
+    let researchLeaseReleasedEarly = false
+    const onResearchRequest = (req: { url(): string; method(): string }) => {
+      if (req.url().endsWith('/api/medical-spatial/v1/sessions') && req.method() === 'POST') {
+        researchSessionCreateCount += 1
+      }
+      if (req.url().includes('/api/medical-spatial/v1/leases/') && req.url().endsWith('/release')) {
+        researchLeaseReleasedEarly = true
+      }
+    }
+    page.on('request', onResearchRequest)
 
     const researchSessionPromise = page.waitForResponse(
       resp => resp.url().endsWith('/api/medical-spatial/v1/sessions') && resp.request().method() === 'POST',
@@ -413,6 +429,18 @@ test('Medical Spatial real sidecar E2E: /research 3D workbench handshake + clini
     expect(researchSrc!).not.toContain('sessionToken')
 
     await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible({ timeout: 60_000 })
+
+    // Option 3 keep-alive: switching to /chat and back to /research within the same scope keeps the iframe & lease alive
+    await page.getByRole('button', { name: /聊天/ }).first().click()
+    await expect(page.getByTestId('research-space-keepalive-host')).toHaveAttribute('data-keepalive-hidden', 'true')
+    expect(researchLeaseReleasedEarly).toBe(false)
+    await page.getByRole('button', { name: /科研/ }).first().click()
+    await expect(page.getByTestId('research-space-keepalive-host')).not.toHaveAttribute('data-keepalive-hidden', 'true')
+    await expect(researchIframe).toBeVisible()
+    await expect(page.getByTestId('medical-spatial-status-ready')).toBeVisible()
+    expect(researchSessionCreateCount).toBe(1)
+    expect(researchLeaseReleasedEarly).toBe(false)
+    page.off('request', onResearchRequest)
 
     const researchReleasePromise = page.waitForResponse(
       resp => resp.url().includes(`/api/medical-spatial/v1/leases/${researchSession.leaseId}/release`),

@@ -13,7 +13,6 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import {
   AlertTriangleIcon,
-  CheckIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -36,7 +35,7 @@ export interface MedicalSpatialFrameProps {
   readonly title?: string | undefined
   readonly fillHeight?: boolean | undefined
   readonly heightClassName?: string | undefined
-  readonly headerBadges?: React.ReactNode | undefined
+  readonly headerInfo?: React.ReactNode | undefined
   readonly headerActions?: React.ReactNode | undefined
   readonly testId?: string | undefined
   readonly onFrameShown?: ((payload: MedicalSpatialEmbedFrameShownPayload) => void) | undefined
@@ -61,7 +60,7 @@ export function MedicalSpatialFrame({
   title,
   fillHeight = false,
   heightClassName,
-  headerBadges,
+  headerInfo,
   headerActions,
   testId = 'medical-spatial-frame',
   onFrameShown,
@@ -259,8 +258,8 @@ export function MedicalSpatialFrame({
 
   const resolvedTitle = title ?? (
     effectiveReadOnly
-      ? (zh ? '三维 MPR 阅片（只读）' : '3D MPR Viewer (Read-only)')
-      : (zh ? 'Medical Spatial 三维影像工作台' : 'Medical Spatial 3D Imaging Workbench')
+      ? (zh ? '三维 MPR 阅片' : '3D MPR Viewer')
+      : (zh ? '三维影像工作台' : '3D Imaging Workbench')
   )
 
   const viewportHeightClass = fillHeight
@@ -278,28 +277,28 @@ export function MedicalSpatialFrame({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">{resolvedTitle}</span>
           <Badge variant={effectiveReadOnly ? 'secondary' : 'outline'}>
-            {effectiveReadOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研可写' : 'Research')}
+            {effectiveReadOnly ? (zh ? '只读' : 'Read-only') : (zh ? '科研模式' : 'Research')}
           </Badge>
-          {headerBadges}
           {dirty && !effectiveReadOnly ? (
             <Badge variant="warning">{zh ? '未保存编辑' : 'Unsaved edits'}</Badge>
           ) : null}
           {status === 'ready' ? (
-            <span className="inline-flex items-center gap-1 text-success" data-testid="medical-spatial-status-ready">
-              <CheckIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '首帧已就绪' : 'Frame ready'}</span>
+            <span className="inline-flex items-center gap-1.5 text-success" data-testid="medical-spatial-status-ready">
+              <span aria-hidden="true" className="size-2 rounded-full bg-success" />
+              <span>{zh ? '已连接' : 'Connected'}</span>
             </span>
           ) : status === 'loading' ? (
             <span className="inline-flex items-center gap-1 text-muted-foreground" role="status">
               <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
-              <span>{zh ? '正在与本地侧车握手并渲染…' : 'Connecting to local sidecar…'}</span>
+              <span>{zh ? '正在连接…' : 'Connecting…'}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-destructive">
               <AlertTriangleIcon aria-hidden="true" className="size-3.5" />
-              <span>{zh ? '视图未就绪' : 'Viewer unavailable'}</span>
+              <span>{zh ? '连接不可用' : 'Unavailable'}</span>
             </span>
           )}
+          {headerInfo}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {onRetry !== undefined ? (
@@ -327,8 +326,8 @@ export function MedicalSpatialFrame({
             <ShieldAlertIcon aria-hidden="true" />
             <AlertDescription className="text-xs">
               {zh
-                ? '导出到本机文件已被部署策略关闭（local-file-export），工作台导出入口受限。'
-                : 'Local file export is closed by deployment policy (local-file-export).'}
+                ? '当前策略未开放导出到本机文件，工作台导出功能受限。'
+                : 'Local file export is currently restricted by deployment policy.'}
             </AlertDescription>
           </Alert>
         </div>

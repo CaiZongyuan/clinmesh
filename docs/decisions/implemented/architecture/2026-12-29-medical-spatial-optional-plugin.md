@@ -28,7 +28,8 @@ ClinMesh 既有 2D 放射阅片器（`frame-stack` canvas）与病理切片阅�
    - 所有研究与临床会话固定下发 `assistantEnabled: false`，绝不替代 ClinMesh 内置 `pi-durable` 临床助手；前端嵌入容器标注 `data-agent-hidden="true"` 且启动／停止控件声明 `agentResponsibility`，禁止 UI 智能体桥接访问像素或代点操作。
 3. **前端懒加载嵌入与 `medical-spatial.studio.embed` v1.0 协议（`apps/web/src/plugins/medical-spatial/`）**：
    - 经 `shell/plugin-registry.tsx` 的 `import.meta.glob` 懒加载注册 `MedicalSpatialWorkbenchSlot` 与 `MedicalSpatialClinicalViewerSlot`，主入口与 `apps/patient-h5` 零静态导入；`verify-package-boundaries.ts` 与 `staff-entry-budget.ts` 联合守卫隔离边界。
-   - `/research` 空间在启用 `lakehouse` 或 `medical-spatial` 任一插件时可见；同时启用时提供「队列与湖仓 / 影像空间工作台」切换。
+   - `/research` 空间在启用 `lakehouse` 或 `medical-spatial` 任一插件时可见；同时启用时提供「患者队列与湖仓 / 三维影像空间工作台」切换。面向医生的工作台顶栏仅呈现名称、模式、简洁连接状态与按需展开的技术详情弹窗（异常或降级时再展示明确提示）。
+   - 科研三维工作台（`/research`）采用**同会话作用域保活隐藏**：在同一用户、同一 Workspace/Epoch、同一执业岗位下切往临床工作台、聊天、智能体或在科研两页签间切换时，仅隐藏容器而不销毁 iframe，保留当前切片位置与未保存编辑并维持心跳续期；进入系统设置、显式点击「关闭工作台」、切换岗位、重置世代、停用插件、关闭标签页或退出登录时立刻销毁并释放租约（临床胸部 CT 只读 MPR 仍严格随切病例/关窗立即销毁，不做保活）。
    - 嵌入 `iframe` URL 仅携带 `embed=1&parentOrigin=...&workspaceId=...`（只读时附 `readOnly=1`），**严禁把 `sessionToken` 拼入 URL 查询串或 hash**；仅在收到匹配 `event.source`、精确回环 `event.origin`、`protocol === 'medical-spatial.studio.embed'`、`protocolVersion === '1.0'` 且单次挂载 `sessionId` 的 `ready` 消息后，通过 `postMessage` 指定目标 `origin`（禁用 `*`）发送 `open` 载荷。租约按 `renewIntervalMs` 续期，在卸载、`pagehide` 及 `registerSignOutCleanup(..., { priority: 'before' })` 退出清理时释放。
 4. **临床放射只读三维 MPR 桥接（`POST /api/medical-spatial/v1/studies/:studyId/sessions`）**：
    - 复用 `diagnostics` 的 `resolveVerifiedCtDicomSource` 完整权限与完整性链路：强制校验岗位、`ACCESS_JUDGMENT_PORT`、Workspace/Epoch、报告已发布、`chest-ct-plain` 模态以及 `.data/imaging-assets/sources/<assetId>/<seriesIndex>/*.dcm` 字节长度与 SHA-256，返回不透明元数据（绝不向前端或错误报文暴露 `assetId` 或本机路径）。
